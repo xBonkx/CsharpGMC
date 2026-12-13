@@ -1,0 +1,69 @@
+using System.Data;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>One targeted read of existing procurement fields. This is not
+/// a complete Materials/BuyRow projection or a financial total.</summary>
+internal static class SqlProcurementFeedProjection
+{
+    private static readonly (SqlPositionFeedFields Group, SqlProcurementField Field, int Ordinal, int Companion)[] Fields =
+    [
+        (SqlPositionFeedFields.FactCost, SqlProcurementField.FactCost, 13, -1),
+        (SqlPositionFeedFields.ProcurementNote, SqlProcurementField.Note, 14, -1),
+        (SqlPositionFeedFields.OrderRef, SqlProcurementField.OrderRef, 15, 18),
+        (SqlPositionFeedFields.InvoiceRef, SqlProcurementField.InvoiceRef, 16, -1),
+        (SqlPositionFeedFields.DueDate, SqlProcurementField.DueDate, 17, -1),
+        (SqlPositionFeedFields.ProcurementStage, SqlProcurementField.Stage, 18, 19),
+        (SqlPositionFeedFields.Supplier, SqlProcurementField.Supplier, 20, 19)
+    ];
+
+    internal static IReadOnlyList<SqlPositionFeedFields> FieldGroups { get; } =
+        Array.AsReadOnly(Fields.Select(f => f.Group).ToArray());
+
+    internal static SqlPositionFeedFields GroupFor(string field) => field switch
+    {
+        "cost_price" => SqlPositionFeedFields.FactCost,
+        "note" => SqlPositionFeedFields.ProcurementNote,
+        "order_ref" => SqlPositionFeedFields.OrderRef,
+        "invoice_ref" => SqlPositionFeedFields.InvoiceRef,
+        "due_date" => SqlPositionFeedFields.DueDate,
+        "stage" => SqlPositionFeedFields.ProcurementStage | SqlPositionFeedFields.OrderRef,
+        "source" => SqlPositionFeedFields.ProcurementStage | SqlPositionFeedFields.Supplier,
+        "supplier_id" => SqlPositionFeedFields.Supplier,
+        _ => 0
+    };
+
+    internal static IReadOnlyList<SqlProcurementFieldOriginal> Read(SqlConnection conn, SqlTransaction tx,
+        SqlNoteFeedView view, IReadOnlyList<(long Id, SqlPositionFeedFields Fields)> targets)
+    {
+        var map = view.ProcurementPositions ?? throw new InvalidOperationException("No captured procurement map.");
+        var reverse = targets.ToDictionary(t => map[t.Id], t => t.Id);
+        var originals = new List<SqlProcurementFieldOriginal>();
+        long bytes = 0;
+        _ = SqlPlainPositionRead.ReadProcurementProjection(conn, tx,
+            targets.Select(t => (view.ContractId, map[t.Id], t.Fields)).ToArray(), Project);
+        return originals.AsReadOnly();
+
+        bool Project(SqlDataReader reader, long contract, long position)
+        {
+            var id = SqlInteger.ReadInt64(reader, 11);
+            if (id != reverse[position]) throw new SqlWriteDependencyException("Displayed procurement identity changed.");
+            var fields = (SqlPositionFeedFields)reader.GetInt32(12);
+            if (!reader.IsDBNull(14))
+            {
+                var length = reader.GetChars(14, 0, null, 0, 0);
+                if (length > SqlWriteBinaryCodec.MaxTextLength || length * 2 > SqlWriteBinaryCodec.MaxPayloadBytes - bytes)
+                    throw new SqlWriteDependencyException("Procurement note budget exceeded.");
+                bytes += length * 2;
+            }
+            var identity = new SqlNoteWriteBaseline(reader, contract, position);
+            SqlWriteValue Value(int ordinal) => SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetValue(ordinal));
+            foreach (var (group, field, ordinal, companion) in Fields)
+                if ((fields & group) != 0)
+                    originals.Add(new(identity, id, field, Value(ordinal), companion < 0 ? null : Value(companion),
+                        field == SqlProcurementField.Supplier && !reader.IsDBNull(21) ? reader.GetString(21) : null));
+            return true;
+        }
+    }
+}

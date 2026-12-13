@@ -77,16 +77,46 @@ internal static class SqlPlainPositionRead
             throw new InvalidOperationException("Active original-read transaction required.");
         SqlServerWorkspace.RequirePilotDatabase(conn.ConnectionString);
         var column = SqlProcurementFieldPolicy.Column(field);
-        var template = CandidateSql
-            .Replace("CROSS JOIN dbo.gmc_write_protocol pm",
-                "JOIN dbo.procurement pr ON pr.position_id=p.id CROSS JOIN dbo.gmc_write_protocol pm")
-            .Replace("AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)", "")
+        var template = ProcurementTemplate
             .Replace("{{value}}", "CAST(NULL AS nvarchar(max))")
             .Replace("{{extra}}", ",pr.id,pr.[" + column + "]," +
                 (SqlProcurementFieldPolicy.CompanionColumn(field) is string companion ? "pr.[" + companion + "]" : "CAST(NULL AS nvarchar(16))") +
                 (field == SqlProcurementField.Supplier ? ",(SELECT s.name FROM dbo.suppliers s WHERE s.id=pr.supplier_id)" : ""))
             .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
         return ReadCore(conn, tx, targets, template, project, null);
+    }
+
+    private static readonly string ProcurementTemplate = CandidateSql
+        .Replace("CROSS JOIN dbo.gmc_write_protocol pm",
+            "JOIN dbo.procurement pr ON pr.position_id=p.id CROSS JOIN dbo.gmc_write_protocol pm")
+        .Replace("AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)", "");
+
+    internal static IReadOnlyList<T> ReadProcurementProjection<T>(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyList<(long ContractId, long PositionId, SqlPositionFeedFields Fields)> targets,
+        Func<SqlDataReader, long, long, T> project)
+    {
+        if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
+            targets.Any(t => t.Fields == 0 || (t.Fields & ~SqlPositionFeedFields.ProcurementAll) != 0))
+            throw new ArgumentOutOfRangeException(nameof(targets));
+        if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot)
+            throw new InvalidOperationException("Procurement projection requires active Snapshot.");
+        SqlServerWorkspace.RequirePilotDatabase(conn.ConnectionString);
+        var template = ProcurementTemplate.Replace("{{value}}", "CAST(NULL AS nvarchar(max))")
+            .Replace("{{extra}}", """
+                ,pr.id,requested.mask
+                ,CASE WHEN (requested.mask & 128)<>0 THEN pr.cost_price END
+                ,CASE WHEN (requested.mask & 256)<>0 THEN pr.note END
+                ,CASE WHEN (requested.mask & 512)<>0 THEN pr.order_ref END
+                ,CASE WHEN (requested.mask & 1024)<>0 THEN pr.invoice_ref END
+                ,CASE WHEN (requested.mask & 2048)<>0 THEN pr.due_date END
+                ,CASE WHEN (requested.mask & 4608)<>0 THEN pr.stage END
+                ,CASE WHEN (requested.mask & 12288)<>0 THEN pr.source END
+                ,CASE WHEN (requested.mask & 8192)<>0 THEN pr.supplier_id END
+                ,CASE WHEN (requested.mask & 8192)<>0 THEN (SELECT s.name FROM dbo.suppliers s WHERE s.id=pr.supplier_id) END
+                """)
+            .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
+        return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),
+            template, project, targets.Select(t => (int)t.Fields).ToArray());
     }
 
     // The projected rows are selected once, even when several fields of the same row

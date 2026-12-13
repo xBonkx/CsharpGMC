@@ -18,7 +18,7 @@ public sealed class SqlProcurementFieldOriginal
     public SqlWriteValue? Stage => Field == SqlProcurementField.OrderRef ? Companion : null;
     public string? SupplierName { get; }
 
-    private SqlProcurementFieldOriginal(SqlNoteWriteBaseline identity, long procurementId,
+    internal SqlProcurementFieldOriginal(SqlNoteWriteBaseline identity, long procurementId,
         SqlProcurementField field, SqlWriteValue value, SqlWriteValue? companion, string? supplierName = null)
     {
         if (procurementId <= 0) throw new InvalidDataException("Missing procurement identity.");

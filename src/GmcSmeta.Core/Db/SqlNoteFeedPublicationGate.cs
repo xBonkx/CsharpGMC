@@ -9,7 +9,10 @@ public enum SqlPositionFeedFields
     WorkCost = 32, WorkSell = 64,
     FormulaNumeric = PurchasePrice | Quantity | SalePrice | WorkPrice,
     Numeric = FormulaNumeric | WorkCost | WorkSell,
-    All = Note | Numeric
+    All = Note | Numeric,
+    FactCost = 128, ProcurementNote = 256, OrderRef = 512, InvoiceRef = 1024,
+    DueDate = 2048, ProcurementStage = 4096, Supplier = 8192,
+    ProcurementAll = FactCost | ProcurementNote | OrderRef | InvoiceRef | DueDate | ProcurementStage | Supplier
 }
 
 /// <summary>
@@ -22,18 +25,35 @@ public sealed class SqlNoteFeedView
     public long ContractId { get; }
     internal FrozenSet<long> Positions { get; }
     public SqlPositionFeedFields Fields { get; }
+    internal FrozenDictionary<long, long>? ProcurementPositions { get; } // procurement ID -> position ID
 
     public SqlNoteFeedView(long contractId, IEnumerable<long> positions,
-        SqlPositionFeedFields fields = SqlPositionFeedFields.Note)
+        SqlPositionFeedFields fields = SqlPositionFeedFields.Note,
+        IEnumerable<(long ProcurementId, long PositionId)>? procurements = null)
     {
         if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
         ArgumentNullException.ThrowIfNull(positions);
-        if (fields == 0 || (fields & ~SqlPositionFeedFields.All) != 0)
+        if (fields == 0 || (fields & ~(SqlPositionFeedFields.All | SqlPositionFeedFields.ProcurementAll)) != 0)
             throw new ArgumentOutOfRangeException(nameof(fields));
         ContractId = contractId;
         Fields = fields;
         Positions = positions.ToFrozenSet();
         if (Positions.Any(id => id <= 0)) throw new ArgumentException("Existing position identities required.", nameof(positions));
+        if (procurements is not null)
+        {
+            var map = procurements.ToFrozenDictionary(p => p.ProcurementId, p => p.PositionId);
+            if (map.Any(p => p.Key <= 0 || !Positions.Contains(p.Value)) ||
+                map.Values.Distinct().Count() != map.Count)
+                throw new ArgumentException("Exact distinct displayed procurement identities required.", nameof(procurements));
+            ProcurementPositions = map;
+        }
+        if (((fields & SqlPositionFeedFields.ProcurementAll) != 0) != (ProcurementPositions is not null))
+            throw new ArgumentException("Procurement field projection requires an explicit displayed identity map.");
+        // Existing plain position readback deliberately excludes procurement
+        // rows. Do not mix it with a procurement projection until that guard
+        // has been widened with all dependent financial/UI effects.
+        if (ProcurementPositions is not null && (fields & SqlPositionFeedFields.All) != 0)
+            throw new ArgumentException("Use a narrow procurement-only projection.");
     }
 }
 
@@ -92,7 +112,7 @@ public sealed class SqlNoteFeedPublicationGate
         if (!_view.Positions.Contains(positionId)) throw new ArgumentOutOfRangeException(nameof(positionId));
         if (fields == 0 || (fields & ~_view.Fields) != 0) throw new ArgumentOutOfRangeException(nameof(fields));
         var changed = false;
-        foreach (var field in SqlPositionFeedProjection.FieldGroups)
+        foreach (var field in SqlPositionFeedProjection.FieldGroups.Concat(SqlProcurementFeedProjection.FieldGroups))
             if ((fields & field) != 0)
                 changed |= pending ? _pending.Add((positionId, field)) : _pending.Remove((positionId, field));
         if (changed) Retire();
