@@ -5,7 +5,8 @@ namespace GmcSmeta.Core.Db;
 
 /// <summary>Read-only schema evidence for the S-1 migration review.
 /// This report is never write admission. No business rows, DDL, or schema
-/// markers are changed. Only the exact nonce-owned synthetic LocalDB is accepted.
+/// markers are changed. Accepts only exact owned synthetic LocalDB or a separately
+/// selected, server-enforced READ_ONLY LocalDB review copy.
 /// </summary>
 internal static class SqlWriteSchemaReview
 {
@@ -75,6 +76,53 @@ internal static class SqlWriteSchemaReview
     internal static Report Capture(SqlConnection conn, SqlTransaction tx, string nonce, CancellationToken token = default)
     {
         SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
+        return CaptureCore(conn, tx, token);
+    }
+
+    // Separately selected restored copy, never the existing synthetic fixture
+    // or an ordinary test/working catalog. No write permission follows from
+    // the file name or ApplicationIntent; actual database READ_ONLY is required.
+    internal static void RequireRestoredReviewTarget(string connectionString, string nonce)
+    {
+        SqlWriteClientAdmission.RequireScopedPilot(connectionString);
+        var builder = new SqlConnectionStringBuilder(connectionString);
+        if (!Guid.TryParseExact(nonce, "N", out _) ||
+            !System.Text.RegularExpressions.Regex.IsMatch(builder.DataSource,
+                @"\A\(localdb\)\\GmcSqlConcur_[0-9a-f]{8}\z", System.Text.RegularExpressions.RegexOptions.IgnoreCase) ||
+            !string.Equals(builder.InitialCatalog, "GmcSmetaPilot_S1Review_" + nonce[..12], StringComparison.Ordinal) ||
+            !builder.IntegratedSecurity)
+            throw new InvalidOperationException("Explicit isolated restored schema review copy required.");
+    }
+
+    internal static Report CaptureRestoredReviewCopy(string connectionString, string nonce,
+        CancellationToken token = default)
+    {
+        RequireRestoredReviewTarget(connectionString, nonce);
+        token.ThrowIfCancellationRequested();
+        using var conn = new SqlConnection(new SqlConnectionStringBuilder(connectionString)
+        {
+            ConnectTimeout = 5, Pooling = false, ApplicationName = "GMC S1 read-only copy review"
+        }.ConnectionString);
+        conn.Open();
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
+        using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+        using (var identity = new SqlCommand("""
+            SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('IsLocalDB'))=1
+                AND CONVERT(nvarchar(32),DATABASEPROPERTYEX(DB_NAME(),'Updateability'))=N'READ_ONLY'
+                THEN 1 ELSE 0 END;
+            """, conn, tx) { CommandTimeout = 5 })
+        {
+            using var cancel = SqlReadCancellation.Register(identity, token);
+            if (!Equals(identity.ExecuteScalar(), 1))
+                throw new InvalidOperationException("The selected copy must be actual LocalDB READ_ONLY.");
+        }
+        var result = CaptureCore(conn, tx, token);
+        tx.Commit();
+        return result;
+    }
+
+    private static Report CaptureCore(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    {
         token.ThrowIfCancellationRequested();
         using var command = new SqlCommand("""
             SELECT CONVERT(nvarchar(128),SERVERPROPERTY('ProductVersion')),CONVERT(int,d.compatibility_level),
