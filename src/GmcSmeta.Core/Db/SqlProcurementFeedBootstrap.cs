@@ -30,9 +30,9 @@ public sealed class SqlProcurementFeedBootstrap
         token.ThrowIfCancellationRequested();
         // Capture cursor BEFORE reading the displayed originals, in the same
         // transaction; never combine a freshly polled cursor with an old view.
-        var cursor = SqlWriteNotificationFeed.CaptureCursor(conn, tx);
+        var cursor = SqlWriteNotificationFeed.CaptureCursor(conn, tx, token);
         token.ThrowIfCancellationRequested();
-        var originals = SqlProcurementFeedProjection.Capture(conn, tx, contractId, ids, fields);
+        var originals = SqlProcurementFeedProjection.Capture(conn, tx, contractId, ids, fields, token);
         token.ThrowIfCancellationRequested();
         var map = originals.Select(o => (o.ProcurementId, o.PositionId)).Distinct().ToArray();
         if (map.Length != ids.Length || originals.Any(o => o.ProtocolEpoch != cursor.ProtocolEpoch))
