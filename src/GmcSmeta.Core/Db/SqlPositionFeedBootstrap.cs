@@ -120,9 +120,11 @@ public sealed class SqlPositionFeedBootstrap
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         var builder = new SqlConnectionStringBuilder(connectionString);
-        if (!builder.DataSource.StartsWith("(localdb)\\GmcSqlConcur_", StringComparison.OrdinalIgnoreCase) ||
-            !builder.InitialCatalog.StartsWith("GmcSmetaPilot_SqlConcur_", StringComparison.Ordinal) ||
-            !builder.IntegratedSecurity || string.IsNullOrWhiteSpace(nonce) || nonce.Length > 40)
+        if (!Guid.TryParseExact(nonce, "N", out _) ||
+            !System.Text.RegularExpressions.Regex.IsMatch(builder.DataSource,
+                @"\A\(localdb\)\\GmcSqlConcur_[0-9a-f]{8}\z", System.Text.RegularExpressions.RegexOptions.IgnoreCase) ||
+            !string.Equals(builder.InitialCatalog, "GmcSmetaPilot_SqlConcur_" + nonce[..12], StringComparison.Ordinal) ||
+            !builder.IntegratedSecurity || !string.IsNullOrEmpty(builder.AttachDBFilename))
             throw new InvalidOperationException("Owned SQL concurrency fixture required.");
         var ids = ValidateLargeSelection(contractId, positions, SqlPositionFeedFields.Note);
         if (ids.Length == 0) throw new ArgumentException("Select displayed notes.", nameof(positions));
