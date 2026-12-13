@@ -17,6 +17,26 @@ internal static class GridEditInteraction
             new MouseButtonEventHandler(BeginOnDoubleClick));
         EventManager.RegisterClassHandler(typeof(DataGrid), TextCompositionManager.PreviewTextInputEvent,
             new TextCompositionEventHandler(BeginOnTyping));
+        EventManager.RegisterClassHandler(typeof(DataGrid), Keyboard.PreviewKeyDownEvent,
+            new KeyEventHandler(PasteIntoFinancialCell));
+    }
+
+    private static void PasteIntoFinancialCell(object sender, KeyEventArgs e)
+    {
+        if (e.Handled || e.Key != Key.V || Keyboard.Modifiers != ModifierKeys.Control ||
+            sender is not DataGrid grid || grid.Name is not ("MaterialsGrid" or "SummaryGrid") ||
+            !grid.IsEnabled || grid.IsReadOnly ||
+            e.OriginalSource is not DependencyObject source || IsEditorInput(source)) return;
+
+        // A focused text editor handles its own paste. Only bridge the gap
+        // while the active cell is editing but its inner editor lacks focus.
+        var cell = source as DataGridCell ?? Ancestor<DataGridCell>(source);
+        if (cell is not { IsEditing: true, IsEnabled: true, IsReadOnly: false } ||
+            Ancestor<DataGrid>(cell) != grid ||
+            grid.CurrentCell is not { IsValid: true, Column: { IsReadOnly: false } column } current ||
+            cell.Column != column || !ReferenceEquals(cell.DataContext, current.Item)) return;
+
+        if (TryPasteInEditingCell(grid)) e.Handled = true;
     }
 
     private static void BeginOnTyping(object sender, TextCompositionEventArgs e)

@@ -41,6 +41,25 @@ public sealed class GridEditInteractionSourceTests
     }
 
     [Fact]
+    public void FinancialCellPasteUsesExistingEditorBeforeFocusAndRejectsOtherTargets()
+    {
+        var shared = Source("GridEditInteraction.cs");
+        Assert.Contains("RegisterClassHandler(typeof(DataGrid), Keyboard.PreviewKeyDownEvent", shared);
+        var start = shared.IndexOf("private static void PasteIntoFinancialCell", StringComparison.Ordinal);
+        var end = shared.IndexOf("private static void BeginOnTyping", start, StringComparison.Ordinal);
+        var route = shared[start..end];
+        Assert.Contains("e.Key != Key.V || Keyboard.Modifiers != ModifierKeys.Control", route);
+        Assert.Contains("grid.Name is not (\"MaterialsGrid\" or \"SummaryGrid\")", route);
+        Assert.Contains("grid.IsReadOnly", route);
+        Assert.Contains("IsEditorInput(source)", route);
+        Assert.Contains("IsEditing: true, IsEnabled: true, IsReadOnly: false", route);
+        Assert.Contains("Ancestor<DataGrid>(cell) != grid", route);
+        Assert.Contains("cell.Column != column || !ReferenceEquals(cell.DataContext, current.Item)", route);
+        Assert.Contains("if (TryPasteInEditingCell(grid)) e.Handled = true;", route);
+        Assert.DoesNotContain("PasteRows", route);
+    }
+
+    [Fact]
     public void SummaryNamesRequireDoubleMouseClickWithoutBlockingKeyboard()
     {
         var shared = Source("GridEditInteraction.cs");
