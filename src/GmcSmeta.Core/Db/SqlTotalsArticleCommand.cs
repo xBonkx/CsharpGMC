@@ -120,6 +120,31 @@ public sealed class SqlTotalsArticleOriginal
         return result;
     }
 
+    /// <summary>Merge only fields named by a ready readback for the same view.
+    /// Owner must still check its live publication gate and commit the cursor
+    /// only after publishing. Unrequested/pending values remain untouched.</summary>
+    public SqlTotalsArticleOriginal MergeObserved(SqlNoteFeedRefreshResult refresh)
+    {
+        ArgumentNullException.ThrowIfNull(refresh);
+        if (refresh.State != SqlNoteFeedRefreshState.Ready || !refresh.Ticket.View.IsTotalsArticles ||
+            refresh.Ticket.View.ContractId != ContractId || refresh.Ticket.Cursor.ProtocolEpoch != ProtocolEpoch ||
+            (refresh.ArticleFields & ~refresh.Ticket.View.Fields) != 0)
+            throw new InvalidOperationException("Exact ready article readback required.");
+        if (refresh.ArticleFields == 0)
+        {
+            if (refresh.ArticleOriginal is not null) throw new InvalidOperationException("Unexpected article original.");
+            return this;
+        }
+        var observed = refresh.ArticleOriginal;
+        if (observed is null || !SameIdentity(observed))
+            throw new SqlWriteDependencyException("Displayed article identity changed.");
+        var next = (SqlWriteValue[])values.Clone();
+        foreach (var article in SqlTotalsArticlePolicy.Articles)
+            if ((refresh.ArticleFields & SqlTotalsArticleFeed.GroupFor(article)) != 0)
+                next[(int)article] = observed.Value(article);
+        return new(ContractId, ObjectId, ProtocolEpoch, Form, next);
+    }
+
     internal SqlTotalsArticleOriginal Advance(SqlWriteReceipt receipt)
     {
         var next = (SqlWriteValue[])values.Clone();
