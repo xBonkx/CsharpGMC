@@ -128,7 +128,7 @@ public static partial class SqlServerStages
             update.Parameters.Add("@own", SqlDbType.Bit).Value = independent;
             update.Parameters.Add("@smr", SqlDbType.Float).Value = (double)Money.Round2(smr);
             update.Parameters.Add("@tr", SqlDbType.Float).Value = (double)Money.Round2(transport);
-            if (update.ExecuteNonQuery() != 1)
+            if (SqlDmlCount.Execute(update) != 1)
                 throw new InvalidOperationException("Этап больше не существует.");
         }
         if (!independent) RefreshMoney(conn, tx, fullId, stageId);

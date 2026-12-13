@@ -7,7 +7,7 @@ using Microsoft.Data.SqlClient;
 
 // Independent real-SQL API checks. Direct SQL is restricted to fixture setup,
 // read-back assertions, fault injection and measurements (not business mutations).
-internal static class PilotCases
+internal static partial class PilotCases
 {
     public static void RunAll(PilotRunner p)
     {

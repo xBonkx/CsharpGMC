@@ -111,7 +111,7 @@ public static partial class SqlServerDatabase
                     WHERE sy.contract_id=@contract", conn, tx))
         {
             update.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            if (update.ExecuteNonQuery() != assignments.Length)
+            if (SqlDmlCount.Execute(update) != assignments.Length)
                 throw new DBConcurrencyException("Не все позиции были перенумерованы; перенос отменён.");
         }
 
@@ -227,7 +227,7 @@ public static partial class SqlServerDatabase
                     WHERE sy.contract_id=@contract", conn, tx))
         {
             update.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            if (update.ExecuteNonQuery() != sections.Count)
+            if (SqlDmlCount.Execute(update) != sections.Count)
                 throw new DBConcurrencyException("Перенос раздела не завершился целиком.");
         }
         using (var log = new SqlCommand(

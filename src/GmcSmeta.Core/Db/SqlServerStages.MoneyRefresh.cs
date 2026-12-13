@@ -121,7 +121,7 @@ public static partial class SqlServerStages
                 update.Parameters.Add("@pnr", SqlDbType.Float).Value =
                     (double)StageMoneyAllocation.Proportional(fullPnr, share);
                 update.Parameters.Add("@id2", SqlDbType.BigInt).Value = stageId;
-                if (update.ExecuteNonQuery() != 1)
+                if (SqlDmlCount.Execute(update) != 1)
                     throw new DBConcurrencyException("Этап больше не существует.");
             }
         }

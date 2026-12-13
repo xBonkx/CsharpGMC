@@ -169,7 +169,7 @@ public static partial class SqlServerDatabase
         {
             insert.Parameters.Add("@section", SqlDbType.BigInt).Value = sectionId;
             insert.Parameters.Add("@at", SqlDbType.Int).Value = insertAt;
-            if (insert.ExecuteNonQuery() != rows.Count)
+            if (SqlDmlCount.Execute(insert) != rows.Count)
                 throw new DBConcurrencyException("Вставка строк неполная. Транзакция отменена.");
         }
         // Комплектующие: цена 0, родитель — своя строка из #made.
@@ -184,7 +184,7 @@ public static partial class SqlServerDatabase
         {
             insertKids.Parameters.Add("@section", SqlDbType.BigInt).Value = sectionId;
             insertKids.Parameters.Add("@at", SqlDbType.Int).Value = insertAt;
-            if (insertKids.ExecuteNonQuery() != total - rows.Count)
+            if (SqlDmlCount.Execute(insertKids) != total - rows.Count)
                 throw new DBConcurrencyException("Вставка комплектующих неполная. Транзакция отменена.");
         }
         var insertedIds = ReadBatchInsertedIds(conn, tx,
@@ -455,7 +455,7 @@ public static partial class SqlServerDatabase
                 catalogId is null ? DBNull.Value : (object)catalogId.Value);
             update.Parameters.AddWithValue("@formulas", formulas.ToJsonString());
             update.Parameters.AddWithValue("@id", u.PositionId);
-            if (update.ExecuteNonQuery() != 1)
+            if (SqlDmlCount.Execute(update) != 1)
                 throw new DBConcurrencyException("Позиция исчезла во время замены.");
         }
 
@@ -693,7 +693,7 @@ public static partial class SqlServerDatabase
         {
             insert.Parameters.Add("@section", SqlDbType.BigInt).Value = sectionId;
             insert.Parameters.Add("@at", SqlDbType.Int).Value = insertAt;
-            if (insert.ExecuteNonQuery() != rows.Count)
+            if (SqlDmlCount.Execute(insert) != rows.Count)
                 throw new DBConcurrencyException("Импорт позиций неполный. Транзакция отменена.");
         }
         var insertedIds = ReadBatchInsertedIds(conn, tx,

@@ -1,5 +1,6 @@
 [CmdletBinding()]
-param([switch]$ProtocolProbe)
+param([switch]$ProtocolProbe, [switch]$LegacyBatchProbe)
+if ($ProtocolProbe -and $LegacyBatchProbe) { throw "Choose one bounded probe mode" }
 $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $taskRun = Join-Path $taskRoot ('artifacts/sql-concurrency/baseline-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ'))
@@ -10,6 +11,7 @@ $taskState = [ordered]@{ Instance = $taskInstance; Created = $false; Retained = 
 $taskPreviousAdmin = $env:GMC_SQL_CONCUR_ADMIN
 $taskPreviousOut = $env:GMC_SQL_CONCUR_OUT
 $taskPreviousSha = $env:GMC_SQL_CONCUR_SHA
+$taskPreviousPilotReport = $env:GMC_PILOT_E2E_REPORT_DIR
 try {
     & dotnet build (Join-Path $taskRoot 'tests/GmcSmeta.Pilot.E2E/GmcSmeta.Pilot.E2E.csproj') --nologo -v quiet
     if ($LASTEXITCODE -ne 0) { throw 'Baseline harness build failed' }
@@ -21,13 +23,15 @@ try {
     $env:GMC_SQL_CONCUR_ADMIN = "Data Source=(localdb)\$taskInstance;Initial Catalog=master;Integrated Security=True;Encrypt=False"
     $env:GMC_SQL_CONCUR_OUT = $taskRun
     $env:GMC_SQL_CONCUR_SHA = (& git -C $taskRoot rev-parse HEAD).Trim()
-    $taskMode = if ($ProtocolProbe) { '--sql-concurrency-protocol-probe' } else { '--sql-concurrency-baseline' }
+    $env:GMC_PILOT_E2E_REPORT_DIR = $taskRun
+    $taskMode = if ($LegacyBatchProbe) { '--sql-concurrency-legacy-batch-probe' } elseif ($ProtocolProbe) { '--sql-concurrency-protocol-probe' } else { '--sql-concurrency-baseline' }
     & dotnet (Join-Path $taskRoot 'tests/GmcSmeta.Pilot.E2E/bin/Debug/net10.0/GmcSmeta.Pilot.E2E.dll') $taskMode
     if ($LASTEXITCODE -ne 0) { throw ('Baseline failed; evidence and database retained: ' + $taskRun) }
 } finally {
     $env:GMC_SQL_CONCUR_ADMIN = $taskPreviousAdmin
     $env:GMC_SQL_CONCUR_OUT = $taskPreviousOut
     $env:GMC_SQL_CONCUR_SHA = $taskPreviousSha
+    $env:GMC_PILOT_E2E_REPORT_DIR = $taskPreviousPilotReport
     if ($taskState.Created) {
         # Stop only the exact instance created above; preserve its database files and registration.
         & $taskLocalDb.Source stop $taskInstance

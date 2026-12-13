@@ -13,6 +13,8 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--sql-concurrency-legacy-batch-probe")
+            return new PilotRunner().Run(retainedS1: true);
         if (args.Length == 1 && args[0] == "--sql-concurrency-baseline")
             return SqlConcurrencyBaselineChecks.Run();
         if (args.Length == 1 && args[0] == "--sql-concurrency-protocol-probe")
@@ -74,19 +76,30 @@ internal sealed class PilotRunner
     private SqlConnectionStringBuilder? _admin;
     private bool _created;
 
-    public int Run()
+    public int Run(bool retainedS1 = false)
     {
         try
         {
-            var raw = Environment.GetEnvironmentVariable("GMC_PILOT_E2E_ADMIN");
+            var raw = Environment.GetEnvironmentVariable(retainedS1 ? "GMC_SQL_CONCUR_ADMIN" : "GMC_PILOT_E2E_ADMIN");
             if (string.IsNullOrWhiteSpace(raw))
             {
                 Skip("sql-server", "GMC_PILOT_E2E_ADMIN absent; SQL was NOT tested");
                 return 2;
             }
+            if (retainedS1)
+            {
+                var ownedAdmin = new SqlConnectionStringBuilder(raw);
+                Check(Regex.IsMatch(ownedAdmin.DataSource, @"\A\(localdb\)\\GmcSqlConcur_[0-9a-f]{8}\z", RegexOptions.IgnoreCase) &&
+                    ownedAdmin.IntegratedSecurity && ownedAdmin.InitialCatalog.Equals("master", StringComparison.OrdinalIgnoreCase),
+                    "Retained S-1 checks require a fresh owned SQL-CONCUR LocalDB master.");
+            }
             _admin = ValidateAdmin(raw);
             using (var master = ConnectWithRetry(_admin.ConnectionString))
             {
+                if (retainedS1)
+                    Check(Long(master, "SELECT CONVERT(bigint,SERVERPROPERTY('IsLocalDB'))") == 1 &&
+                        Long(master, "SELECT COUNT_BIG(*) FROM sys.databases WHERE database_id>4") == 0,
+                        "Retained S-1 runner requires a fresh LocalDB instance without user databases.");
                 using var info = new SqlCommand(
                     "SELECT DB_NAME(), CONVERT(nvarchar(256),@@SERVERNAME)," +
                     "CONVERT(nvarchar(128),SERVERPROPERTY('ProductVersion'))", master);
@@ -116,13 +129,15 @@ internal sealed class PilotRunner
                 RequireOwned(conn);
             }
             Pass("sql-server-and-v28-fixture", "Real SQL Server / nonce-marked synthetic subset");
-            PilotCases.RunAll(this);
+            if (retainedS1) PilotCases.RunS1Retained(this);
+            else PilotCases.RunAll(this);
         }
         catch (Exception ex) { Fail("infrastructure", Error(ex)); }
         finally
         {
-            CleanupOwnedDatabase();
-            Report();
+            if (!retainedS1) CleanupOwnedDatabase();
+            else if (_created) Pass("owned-database-retained", "Nonce-owned S-1 fixture preserved; no database deletion");
+            Report(retainedS1);
         }
         return _outcomes.Any(x => x.Status == "FAIL") ? 1 : 0;
     }
@@ -338,7 +353,7 @@ internal sealed class PilotRunner
         }
     }
 
-    private void Report()
+    private void Report(bool retained = false)
     {
         try
         {
@@ -363,6 +378,8 @@ internal sealed class PilotRunner
                 sql_server = ServerName, sql_version = _version,
                 database = _created ? DatabaseName : "(not created)",
                 fixture_kind = "synthetic partial schema v28, not production migration",
+                database_retained = retained && _created, database_deleted = retained ? false : (bool?)null,
+                hosts_touched = retained ? false : (bool?)null,
                 run_id = _runId, raw_timing_version = 1, stopwatch_frequency = Stopwatch.Frequency,
                 write_evidence_contract_version = 2,
                 pass, fail, skip, scenarios = _outcomes, measurements = _metrics,

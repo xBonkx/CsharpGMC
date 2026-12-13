@@ -167,7 +167,7 @@ public static partial class SqlServerDatabase
             "JOIN #section_order AS o ON o.id=sy.id WHERE sy.contract_id=@contract", conn, tx))
         {
             renumber.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            if (renumber.ExecuteNonQuery() != ordered.Count)
+            if (SqlDmlCount.Execute(renumber) != ordered.Count)
                 throw new DBConcurrencyException("Порядок разделов изменился во время записи.");
         }
 
@@ -191,7 +191,7 @@ public static partial class SqlServerDatabase
             "UPDATE dbo.meta SET [value]=@rev WHERE [key]=N'rev'", conn, tx))
         {
             update.Parameters.Add("@rev", SqlDbType.NVarChar, -1).Value = newRev;
-            if (update.ExecuteNonQuery() != 1)
+            if (SqlDmlCount.Execute(update) != 1)
                 throw new DBConcurrencyException("Не удалось обновить meta.rev.");
         }
         var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, currentRev, newRev, before);
@@ -250,7 +250,7 @@ public static partial class SqlServerDatabase
             update.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = next;
             update.Parameters.Add("@id", SqlDbType.BigInt).Value = systemId;
             update.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            if (update.ExecuteNonQuery() != 1)
+            if (SqlDmlCount.Execute(update) != 1)
                 throw new DBConcurrencyException("Раздел исчез при переименовании.");
         }
         using (var log = new SqlCommand(
@@ -271,7 +271,7 @@ public static partial class SqlServerDatabase
             "UPDATE dbo.meta SET [value]=@rev WHERE [key]=N'rev'", conn, tx))
         {
             revUpdate.Parameters.Add("@rev", SqlDbType.NVarChar, -1).Value = newRev;
-            if (revUpdate.ExecuteNonQuery() != 1)
+            if (SqlDmlCount.Execute(revUpdate) != 1)
                 throw new DBConcurrencyException("Не удалось обновить meta.rev.");
         }
         var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, currentRev, newRev, before);

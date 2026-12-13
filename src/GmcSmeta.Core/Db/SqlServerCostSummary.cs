@@ -154,7 +154,7 @@ public static partial class SqlServerCostSummary
                     update.Parameters.Add("@v", SqlDbType.Float).Value =
                         value is null ? DBNull.Value : (object)(double)value.Value;
                     update.Parameters.AddWithValue("@id", contractId);
-                    if (update.ExecuteNonQuery() != 1)
+                    if (SqlDmlCount.Execute(update) != 1)
                         return SqlServerDatabase.SaveResult.Fail("Договор не найден.", rev);
                 }
                 using (var log = new SqlCommand(
@@ -299,7 +299,7 @@ public static partial class SqlServerCostSummary
                     edit.Value is null ? DBNull.Value : (object)(double)edit.Value.Value;
                 update.Parameters.Add("@id", SqlDbType.BigInt).Value = edit.Id;
                 update.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-                if (update.ExecuteNonQuery() != 1)
+                if (SqlDmlCount.Execute(update) != 1)
                     return SqlServerDatabase.SaveResult.Fail("Позиция не принадлежит этому договору.", revision);
                 using var log = new SqlCommand(
                     "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id) " +
@@ -514,7 +514,7 @@ public static partial class SqlServerCostSummary
         update.CommandText = "UPDATE p SET work_sell=v.amount FROM dbo.positions p" + source +
             " ON v.id=p.id JOIN dbo.systems sy ON sy.id=p.system_id" +
             " WHERE sy.contract_id=@contract AND p.parent_id IS NULL AND p.out_of_kp=0";
-        if (update.ExecuteNonQuery() != rows.Count)
+        if (SqlDmlCount.Execute(update) != rows.Count)
             throw new DBConcurrencyException("Не все строки СМР принадлежат договору или доступны. Операция отменена.");
     }
 
@@ -605,7 +605,7 @@ public static partial class SqlServerCostSummary
             "UPDATE dbo.contracts SET smr_mode=N'systems' WHERE id=@id", conn, tx))
         {
             mode.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-            if (mode.ExecuteNonQuery() != 1)
+            if (SqlDmlCount.Execute(mode) != 1)
                 throw new DBConcurrencyException("Документ изменился при переносе СМР.");
         }
         var total = decimal.Round(amounts.Sum(a => a.Amount), 2);

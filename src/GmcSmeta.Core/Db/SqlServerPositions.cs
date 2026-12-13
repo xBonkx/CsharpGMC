@@ -162,7 +162,9 @@ public static partial class SqlServerDatabase
             }
             log.CommandText = "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id) VALUES " +
                 string.Join(",", values);
-            if (log.ExecuteNonQuery() != chunk.Length)
+            // Earlier set-based writers may leave NOCOUNT enabled on this
+            // connection. Its TDS row count is not evidence of audit coverage.
+            if (SqlDmlCount.Execute(log) != chunk.Length)
                 throw new DBConcurrencyException("Не все изменения позиций записаны в журнал.");
         }
     }
@@ -174,7 +176,7 @@ public static partial class SqlServerDatabase
         using var cmd = new SqlCommand(
             "UPDATE dbo.meta SET [value]=@rev WHERE [key]=N'rev'", conn, tx);
         cmd.Parameters.Add("@rev", SqlDbType.NVarChar, -1).Value = next;
-        if (cmd.ExecuteNonQuery() != 1)
+        if (SqlDmlCount.Execute(cmd) != 1)
             throw new DBConcurrencyException("Не удалось обновить meta.rev.");
         return next;
     }
@@ -352,7 +354,7 @@ public static partial class SqlServerDatabase
         {
             deleteRoot.Parameters.Add("@id", SqlDbType.BigInt).Value = positionId;
             deleteRoot.Parameters.Add("@system", SqlDbType.BigInt).Value = systemId;
-            if (deleteRoot.ExecuteNonQuery() != 1)
+            if (SqlDmlCount.Execute(deleteRoot) != 1)
                 throw new DBConcurrencyException("Позиция исчезла во время удаления.");
         }
 

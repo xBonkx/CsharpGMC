@@ -70,7 +70,7 @@ public static partial class SqlServerDatabase
             "UPDATE sy SET [order]=s.ord FROM dbo.systems sy " +
             "JOIN #new_section_order s ON s.id=sy.id WHERE sy.contract_id=@contract", conn, tx);
         update.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-        if (update.ExecuteNonQuery() != sectionIds.Count)
+        if (SqlDmlCount.Execute(update) != sectionIds.Count)
             throw new DBConcurrencyException("Порядок разделов изменился во время сохранения.");
     }
 
@@ -263,7 +263,7 @@ public static partial class SqlServerDatabase
         {
             update.Parameters.Add("@to", SqlDbType.BigInt).Value = targetSectionId;
             update.Parameters.Add("@from", SqlDbType.BigInt).Value = sourceSectionId;
-            if (update.ExecuteNonQuery() != group.Count)
+            if (SqlDmlCount.Execute(update) != group.Count)
                 throw new DBConcurrencyException("Состав комплектующих изменился во время переноса.");
         }
         WritePositionOrder(conn, tx, sourceSectionId, sourceRemaining);

@@ -17,7 +17,7 @@ public sealed class SqlIntegerFollowupProjectionTests
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName,"GmcSmeta.slnx"))) dir = dir.Parent;
         Assert.NotNull(dir);
         var source = File.ReadAllText(Path.Combine(dir!.FullName,relative));
-        Assert.DoesNotMatch(@"Convert\.To(?:Int32|Int64|Boolean)\(r\.GetValue\(",source);
-        Assert.Matches(@"Sql(?:Integer\.ReadInt(?:32|64)|Flag\.Read)\(r,",source);
+        Assert.DoesNotMatch(@"Convert\.To(?:Int32|Int64|Boolean)\([A-Za-z_][A-Za-z0-9_]*\.GetValue\(",source);
+        Assert.Matches(@"Sql(?:Integer\.ReadInt(?:32|64)|Flag\.Read)\([A-Za-z_][A-Za-z0-9_]*,",source);
     }
 }

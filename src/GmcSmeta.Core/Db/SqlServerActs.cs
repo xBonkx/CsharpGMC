@@ -781,7 +781,7 @@ public static partial class SqlServerActs
             update.Parameters.Add("@pnr", SqlDbType.Float).Value = (double)charges.Pnr;
             update.Parameters.Add("@id", SqlDbType.BigInt).Value = actId;
             update.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
-            if (update.ExecuteNonQuery() != 1)
+            if (SqlDmlCount.Execute(update) != 1)
                 throw new DBConcurrencyException("Не удалось сохранить суммы акта.");
         }
 
@@ -1138,7 +1138,7 @@ public static partial class SqlServerActs
             update.Parameters.Add("@wasSigned", SqlDbType.Bit).Value = oldSigned;
             update.Parameters.Add("@id", SqlDbType.BigInt).Value = actId;
             update.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            if (update.ExecuteNonQuery() != 1)
+            if (SqlDmlCount.Execute(update) != 1)
                 return SqlServerDatabase.SaveResult.Fail("Акт изменился; перечитайте данные.", rev);
         }
         using (var log = new SqlCommand(
