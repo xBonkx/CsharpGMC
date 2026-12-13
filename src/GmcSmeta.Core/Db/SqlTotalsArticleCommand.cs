@@ -149,16 +149,9 @@ public sealed class SqlTotalsArticleOriginal
         CancellationToken token = default) =>
         SqlFeedSnapshot.RunAsync(connectionString, (conn, tx, ct) => Capture(conn, tx, contractId, ct), token);
 
-    internal static SqlTotalsArticleOriginal Read(SqlConnection conn, SqlTransaction tx, long contractId,
-        CancellationToken token = default)
-    {
-        if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
-        if (!ReferenceEquals(tx.Connection, conn) ||
-            tx.IsolationLevel is not (IsolationLevel.ReadCommitted or IsolationLevel.Snapshot))
-            throw new InvalidOperationException("Active original-read transaction required.");
-        SqlServerWorkspace.RequirePilotDatabase(conn.ConnectionString);
-        token.ThrowIfCancellationRequested();
-        using var cmd = new SqlCommand("""
+    // Shared SQL identity/eligibility projection. The SMR evidence batch uses
+    // this same statement rather than a second provider call or a weaker guard.
+    internal const string OriginalSql = """
             SELECT pm.epoch,c.object_id,c.form,c.pnr_cost,c.transport_cost,c.consumables_cost,c.other_cost,c.reserve_cost,
                    c.pnr_amount,c.transport_amount,c.smr_amount,c.smr_percent,c.locked,c.smr_mode
             FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id CROSS JOIN dbo.gmc_write_protocol pm
@@ -169,10 +162,38 @@ public sealed class SqlTotalsArticleOriginal
               AND o.archived=0
               AND NOT EXISTS(SELECT 1 FROM dbo.meta km WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)
               AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id);
-            """, conn, tx);
+            """;
+
+    internal static void RequireReadTransaction(SqlConnection conn, SqlTransaction tx, long contractId,
+        CancellationToken token)
+    {
+        if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
+        if (!ReferenceEquals(tx.Connection, conn) ||
+            tx.IsolationLevel is not (IsolationLevel.ReadCommitted or IsolationLevel.Snapshot))
+            throw new InvalidOperationException("Active original-read transaction required.");
+        SqlServerWorkspace.RequirePilotDatabase(conn.ConnectionString);
+        token.ThrowIfCancellationRequested();
+    }
+
+    internal static SqlTotalsArticleOriginal Read(SqlConnection conn, SqlTransaction tx, long contractId,
+        CancellationToken token = default)
+    {
+        RequireReadTransaction(conn, tx, contractId, token);
+        using var cmd = new SqlCommand(OriginalSql, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
+        var result = ReadCurrentResult(reader, contractId, token);
+        if (reader.NextResult()) throw new InvalidDataException("Unexpected totals article result.");
+        token.ThrowIfCancellationRequested();
+        return result;
+    }
+
+    // Consume exactly one identity row. The caller owns the next result set.
+    internal static SqlTotalsArticleOriginal ReadCurrentResult(SqlDataReader reader, long contractId,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
         if (!reader.Read()) throw new SqlWriteDependencyException("Totals document is missing, protected or outside narrow KP scope.");
         token.ThrowIfCancellationRequested();
         var values = new SqlWriteValue[SqlTotalsArticlePolicy.Articles.Length];
@@ -181,7 +202,7 @@ public sealed class SqlTotalsArticleOriginal
         var result = new SqlTotalsArticleOriginal(contractId, SqlInteger.ReadInt64(reader, 1),
             reader.GetGuid(0), SqlWriteValue.From(reader.GetString(2)), values,
             SqlWriteValue.From(SqlFlag.Read(reader, 12)), SqlWriteValue.From(reader.IsDBNull(13) ? null : reader.GetString(13)));
-        if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous totals article original.");
+        if (reader.Read()) throw new InvalidDataException("Ambiguous totals article original.");
         token.ThrowIfCancellationRequested();
         return result;
     }

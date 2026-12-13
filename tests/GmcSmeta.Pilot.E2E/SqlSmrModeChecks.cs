@@ -54,6 +54,25 @@ internal static class SqlSmrModeChecks
             var original = SqlNoteWriteBaseline.ReadOriginal(cs, contract, id);
             Applied(SqlWriteExecutor.Execute(cs, original.CreateIntent(Guid.NewGuid(), peer, input), new SqlNoteWriteAdapter(original)));
         }
+        // First result set is the same exact narrow KP guard as the standalone
+        // article read. A missing target must fail before returning any preview.
+        try
+        {
+            _ = SqlSmrModeOriginal.CaptureAsync(cs, long.MaxValue).GetAwaiter().GetResult();
+            throw new Exception("Missing document returned scoped SMR evidence.");
+        }
+        catch (SqlWriteDependencyException) { }
+        using (var ordinary = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            try
+            {
+                _ = SqlSmrModeOriginal.Capture(conn, ordinary, otherDocument);
+                throw new Exception("SMR preview accepted a non-Snapshot transaction.");
+            }
+            catch (InvalidOperationException) { }
+            ordinary.Rollback();
+        }
+        Pass("smr_mode_batched_capture_requires_existing_narrow_document_and_snapshot");
         var original = Read();
         if (original.ProtocolEpoch != epoch || original.Snapshot.CurrentMode != "sum" || !original.Preview("pos").Allowed ||
             original.Snapshot.StoredSmrAmount != 0m || original.Snapshot.PositionSmrAmount != 0m)
@@ -144,6 +163,12 @@ internal static class SqlSmrModeChecks
             var noOpAck = Applied(Execute(noOp));
             if (noOpAck.Receipt!.Changes.Any(c => !c.Before.Equals(c.After)))
                 throw new Exception("Same-mode signed no-op mutated data.");
+            try
+            {
+                _ = noOp.CreateInverse(session, noOpAck, Guid.NewGuid());
+                throw new Exception("Same-mode no-op created an Undo step.");
+            }
+            catch (InvalidOperationException) { }
         }
         finally { Signed(true, false); }
         Pass("smr_mode_signed_transition_refused_but_true_noop_allowed");

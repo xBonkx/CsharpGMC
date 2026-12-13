@@ -8,3 +8,9 @@
 - 10ee588: four unit theory cases for canonical equality plus cancellation before connect. Existing 16-transition planner tests retained.
 
 Verification: source review and Git only. Checked environment: dotnet/csc/msbuild/sqlcmd unavailable; no build, unit/Pilot/WPF execution or performance measurement. No database access, migration, production writer activation, release or change to active meta.rev. New read/write path is candidate only; legacy reader batching is shared by existing legacy preview/save. Still need actual SQL parity/lock timings, UI integration, scoped system SMR, structural and linked document coverage. No CODE READY/DONE claimed.
+
+## Scoped original batching — 13.12.2026
+
+- Share the exact existing narrow KP original SELECT and single-row result decoder with the SMR evidence reader; scoped capture and transactional recheck now use one provider command with four result sets instead of two commands. The number of SELECT statements and physical locking hints are unchanged. The independent totals article read still rejects unexpected trailing result sets. Legacy mode evidence still uses the original three-result command, with the exact legacy floating WorkSum predicate and canonical ordered decimal proof retained on the scoped path.
+- The scoped reader still requires Pilot identity and active Snapshot/ReadCommitted transaction (public capture remains Snapshot-only), checks cancellation at the identity/evidence boundary and compares duplicated raw header values exactly. No mode, eligibility, scope, receipt, Undo, admission or feed changes.
+- Added owned Pilot scenario for missing document and non-Snapshot preview; strengthened signed no-op test to reject Undo history. Previous stale/receipt/foreign-document scenarios remain unchanged. Source review only: no SDK/SQL runtime, no executed build/Pilot/WPF or latency measurements. No schema, DB or release changes. Parent remains PARTIAL.

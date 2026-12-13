@@ -166,7 +166,23 @@ public static class SqlServerSmrMode
     // or replacing it with SQL SUM is not a harmless network optimization.
     // The scoped route additionally proves the canonical ordered decimal sum.
     internal static ModeEvidence ReadEvidence(SqlConnection conn, SqlTransaction tx, long contractId,
-        string revision, CancellationToken token = default, bool proveCanonical = false)
+        string revision, CancellationToken token = default) =>
+        ReadEvidenceCore(conn, tx, contractId, revision, token, proveCanonical: false).Evidence;
+
+    // One provider command for the exact identity and all three evidence
+    // result sets. Same SQL statements and locks, same transaction, no gap
+    // between a separately dispatched identity read and the evidence read.
+    internal static (SqlTotalsArticleOriginal Identity, ModeEvidence Evidence) ReadScopedEvidence(
+        SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token)
+    {
+        SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, contractId, token);
+        var result = ReadEvidenceCore(conn, tx, contractId, null, token, proveCanonical: true);
+        return (result.Identity ?? throw new InvalidDataException("Missing scoped SMR identity."), result.Evidence);
+    }
+
+    private static (SqlTotalsArticleOriginal? Identity, ModeEvidence Evidence) ReadEvidenceCore(
+        SqlConnection conn, SqlTransaction tx, long contractId, string? revision,
+        CancellationToken token, bool proveCanonical)
     {
         token.ThrowIfCancellationRequested();
         if (!ReferenceEquals(tx.Connection, conn) ||
@@ -176,6 +192,7 @@ public static class SqlServerSmrMode
         var hold = snapshotRead ? "" : " WITH (HOLDLOCK)";
         var update = snapshotRead ? "" : " WITH (UPDLOCK,HOLDLOCK)";
         using var cmd = new SqlCommand(
+            (proveCanonical ? SqlTotalsArticleOriginal.OriginalSql + "\n" : "") +
             "SELECT c.smr_mode,c.locked,c.stage_of,c.smr_amount,c.object_id," +
             "CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts d" + hold +
             " WHERE d.stage_of=@id AND d.stage_sum IS NOT NULL AND ISNULL(d.stage_rest,0)=0) THEN 1 ELSE 0 END," +
@@ -195,6 +212,13 @@ public static class SqlServerSmrMode
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var r = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
+        SqlTotalsArticleOriginal? identity = null;
+        if (proveCanonical)
+        {
+            identity = SqlTotalsArticleOriginal.ReadCurrentResult(r, contractId, token);
+            revision = identity.ProtocolEpoch.ToString("N");
+            Next();
+        }
         if (!r.Read()) throw new ArgumentException("Документ не найден.", nameof(contractId));
         var rawMode = SqlWriteValue.From(r.IsDBNull(0) ? null : r.GetString(0));
         var current = rawMode.Value as string ?? "sum";
@@ -252,9 +276,11 @@ public static class SqlServerSmrMode
         }
         if (r.NextResult()) throw new InvalidDataException("Unexpected SMR evidence result.");
         token.ThrowIfCancellationRequested();
-        var state = new SmrModeSwitchSnapshot(current, revision, locked, stageChild, stageMoney,
+        var state = new SmrModeSwitchSnapshot(current,
+            revision ?? throw new InvalidDataException("Missing SMR evidence revision marker."), locked, stageChild, stageMoney,
             acts, linkedDs, stored, Convert.ToDecimal(FinanceReader.PythonRound(sum)), reprices, formulaRisks);
-        return new(objectId, rawMode, rawStored, state, proveCanonical ? Money.Round2(canonicalWork) : null);
+        return (identity, new ModeEvidence(objectId, rawMode, rawStored, state,
+            proveCanonical ? Money.Round2(canonicalWork) : null));
 
         void Next()
         {

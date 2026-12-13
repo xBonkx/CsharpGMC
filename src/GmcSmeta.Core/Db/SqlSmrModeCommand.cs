@@ -21,9 +21,7 @@ public sealed class SqlSmrModeOriginal
     internal static SqlSmrModeOriginal Read(SqlConnection conn, SqlTransaction tx, long contractId,
         CancellationToken token = default)
     {
-        var identity = SqlTotalsArticleOriginal.Read(conn, tx, contractId, token);
-        var evidence = SqlServerSmrMode.ReadEvidence(conn, tx, contractId,
-            identity.ProtocolEpoch.ToString("N"), token, proveCanonical: true);
+        var (identity, evidence) = SqlServerSmrMode.ReadScopedEvidence(conn, tx, contractId, token);
         if (evidence.ObjectId != identity.ObjectId || !evidence.RawMode.Equals(identity.SmrMode) ||
             !evidence.RawStored.Equals(identity.Value(SqlTotalsArticle.SmrAmount)) ||
             !identity.Locked.Equals(SqlWriteValue.From(evidence.Snapshot.Locked)) ||
