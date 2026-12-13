@@ -63,13 +63,12 @@ public sealed class KsMutationAccessSourceTests
         var source = Source("ActsEditorView.ChargeQueue.cs");
         Assert.Contains("existing?.Target ?? CaptureActCommand()", source);
         Assert.Contains("session.Edits.Add(new(0, value", source);
-        Assert.Contains("SqlServerActs.ReadDetails(target.ConnectionString, target.ActId)", source);
-        Assert.Contains("details.ContractId != target.ContractId", source);
-        Assert.Contains("SqlServerActs.SaveDraft(target.ConnectionString, target.ActId, edit, revision, target.ContractId,", source);
+        Assert.DoesNotContain("SqlServerActs.ReadDetails(target.ConnectionString, target.ActId)", source);
+        Assert.Contains("SqlServerActs.SaveCharge(target.ConnectionString, target.ActId, target.ContractId,", source);
+        Assert.Contains("kind.ToString(), value, revision, baseline", source);
         var queue = Source("ActsEditorView.QuantityQueue.cs");
         Assert.Contains("TakeWhile(next => next.Charge is null)", queue);
         Assert.Contains("SaveQueuedCharge(session.Target, revision, charge, edit.Qty, chargeBaseline)", queue);
-        Assert.Contains("changedCharge: kind.ToString()", source);
         Assert.Contains("RememberActWriteReceipt(chargeSaved)", queue);
         Assert.Contains("ChargeEditorActive()", queue);
     }

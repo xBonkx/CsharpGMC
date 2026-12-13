@@ -16,11 +16,22 @@ internal static class PilotKsEstimateLockCases
             details.PeriodFrom == period.From && details.PeriodTo == period.To, "Create with chosen period in signed estimate");
         var edit = new SqlServerActs.ActDraftEdit("QA-KS", date, period.From, period.To, 0, 0, 0, false);
         PilotRunner.Check(SqlServerActs.SaveDraft(cs, act, edit, p.Revision(), contract).Saved, "Edit KS properties");
+        var beforeCharge = SqlServerActs.ReadDetails(cs, act);
+        PilotRunner.Check(SqlServerActs.SaveCharge(cs, act, contract, "Pnr", 12.5m, p.Revision()).Saved,
+            "Direct PNR in signed estimate");
+        PilotRunner.Check(SqlServerActs.ReadDetails(cs, act) == (beforeCharge with { Pnr = 12.5m }),
+            "Direct PNR changed another header field");
+        PilotRunner.Check(!SqlServerActs.SaveCharge(cs, act, -1, "Pnr", 13m, p.Revision()).Saved,
+            "Wrong contract charge accepted");
+        PilotRunner.Check(!SqlServerActs.SaveCharge(cs, act, contract, "unknown", 13m, p.Revision()).Saved,
+            "Unknown charge accepted");
         var extra = SqlServerActs.AddExtraLine(cs, act, p.SmallSystem, "Extra QA", "шт", 2m, 100m,
             p.Revision(), contract);
         PilotRunner.Check(extra > 0, "Add extra to KS in signed estimate");
         PilotRunner.Check(SqlServerActs.ToggleSigned(cs, act, true, p.Revision(), contract).Saved, "Sign KS");
         PilotRunner.Check(!SqlServerActs.SaveDraft(cs, act, edit, p.Revision(), contract).Saved, "Signed KS stays protected");
+        PilotRunner.Check(!SqlServerActs.SaveCharge(cs, act, contract, "Pnr", 13m, p.Revision()).Saved,
+            "Signed KS charge stays protected");
         PilotRunner.Check(SqlServerActs.ToggleSigned(cs, act, false, p.Revision(), contract).Saved, "Unsign KS");
         var stale = p.Revision();
         PilotRunner.Check(SqlServerActs.SaveDraft(cs, act, edit with { Number = "QA-KS-2" }, stale, contract).Saved,

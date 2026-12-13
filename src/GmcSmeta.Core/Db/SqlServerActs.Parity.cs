@@ -94,10 +94,35 @@ public static partial class SqlServerActs
     /// </summary>
     public static SqlServerDatabase.SaveResult SaveDraft(string connectionString,
         long actId, ActDraftEdit edit, string expectedRevision, long? expectedContractId = null,
-        CellWriteBaseline? documentBaseline = null, SqlServerKsContractScope.Scope? originalGroupScope = null,
-        string? changedCharge = null)
+        CellWriteBaseline? documentBaseline = null, SqlServerKsContractScope.Scope? originalGroupScope = null)
+        => SaveDraftCore(connectionString, actId, NormalizeDraft(edit), expectedRevision, expectedContractId,
+            documentBaseline, originalGroupScope, null, 0m);
+
+    // Direct charge edits use exactly the same legacy transaction, document
+    // guard and audit as draft edits, but never rewrite the other header fields.
+    public static SqlServerDatabase.SaveResult SaveCharge(string connectionString, long actId, long contractId,
+        string charge, decimal amount, string expectedRevision, CellWriteBaseline? documentBaseline = null)
     {
-        edit=NormalizeDraft(edit);
+        if (actId <= 0 || contractId <= 0 || !ActCommandPolicy.ValidCharges(null,0m,amount) ||
+            charge is not ("Smr" or "Transport" or "Pnr"))
+            return SqlServerDatabase.SaveResult.Fail("Недопустимая сумма КС.", expectedRevision);
+        return SaveDraftCore(connectionString, actId, null, expectedRevision, contractId,
+            documentBaseline, null, charge, amount);
+    }
+
+    internal static string ChargeColumn(string charge) => charge switch
+    {
+        "Smr" => "smr_amount",
+        "Transport" => "transport_amount",
+        "Pnr" => "pnr_amount",
+        _ => throw new ArgumentOutOfRangeException(nameof(charge))
+    };
+
+    private static SqlServerDatabase.SaveResult SaveDraftCore(string connectionString, long actId,
+        ActDraftEdit? edit, string expectedRevision, long? expectedContractId,
+        CellWriteBaseline? documentBaseline, SqlServerKsContractScope.Scope? originalGroupScope,
+        string? changedCharge, decimal chargeAmount)
+    {
         RequirePilotWrite(connectionString);
         using var conn=SqlServerDatabase.Open(connectionString);
         using var tx=conn.BeginTransaction(IsolationLevel.Serializable);
@@ -129,16 +154,17 @@ public static partial class SqlServerActs
                 // Only the intended charge comes from the queued input; all
                 // other fields are read under this transaction's lock.
                 edit = NormalizeDraft(new ActDraftEdit(actual.Number, actual.Date, actual.PeriodFrom,
-                    actual.PeriodTo, changedCharge == "Smr" ? edit.Smr : actual.Smr,
-                    changedCharge == "Transport" ? edit.Transport : actual.Transport,
-                    changedCharge == "Pnr" ? edit.Pnr : actual.Pnr, actual.SmrBySystem,
+                    actual.PeriodTo, changedCharge == "Smr" ? chargeAmount : actual.Smr,
+                    changedCharge == "Transport" ? chargeAmount : actual.Transport,
+                    changedCharge == "Pnr" ? chargeAmount : actual.Pnr, actual.SmrBySystem,
                     actual.DsNo, actual.DsDate, actual.DsExtra));
             }
-            else if (edit.GroupTransfer is not null || edit.Number != actual.Number ||
+            else if (edit!.GroupTransfer is not null || edit.Number != actual.Number ||
                 edit.Date.Date != actual.Date.Date)
                 return SqlServerDatabase.SaveResult.Fail("Для изменения номера или даты нужен актуальный список КС-3.", rev);
         }
 
+        if (edit is null) throw new InvalidOperationException("Missing draft or charge command.");
         long contractId;
         bool signed,locked;
         string smrMode;
@@ -203,7 +229,22 @@ public static partial class SqlServerActs
         if(manualSections&&(edit.Smr!=oldSmr||edit.Transport!=oldTransport||edit.SmrBySystem!=oldBySystem))
             return SqlServerDatabase.SaveResult.Fail("Суммы с ручной разбивкой меняются через «СМР и транспорт по разделам».",rev);
 
-        using (var update=new SqlCommand(
+        if (changedCharge is not null)
+        {
+            // A direct charge must not implicitly move a KS-3 group or
+            // normalize another field while saving a scalar.
+            if (groupPlan is not null)
+                return SqlServerDatabase.SaveResult.Fail("Сначала обновите реквизиты КС-3.", rev);
+            using var update = new SqlCommand(
+                "UPDATE dbo.acts SET [" + ChargeColumn(changedCharge) + "]=@next " +
+                "WHERE id=@id AND contract_id=@cid AND signed=0", conn, tx);
+            update.Parameters.Add("@next", SqlDbType.Float).Value = (double)chargeAmount;
+            update.Parameters.Add("@id", SqlDbType.BigInt).Value = actId;
+            update.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
+            if (SqlDmlCount.Execute(update) != 1)
+                return SqlServerDatabase.SaveResult.Fail("Акт изменён или удалён другим сотрудником.", rev);
+        }
+        else using (var update=new SqlCommand(
             "UPDATE dbo.acts SET number=@number,[date]=@date,period_from=@from,period_to=@to," +
             "smr_amount=@smr,transport_amount=@tr,pnr_amount=@pnr,smr_by_system=@bySystem," +
             "ds_no=@dsNo,ds_date=@dsDate,ds_extra=@dsExtra " +

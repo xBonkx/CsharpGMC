@@ -109,25 +109,12 @@ public partial class ActsEditorView
         SetStatus("Сохранение КС-2… " + (session.Edits.Count - session.Confirmed) + " правок");
     }
 
-    // Read the latest charges after all earlier FIFO quantity writes. The
-    // server compares the original document baseline and applies only this
-    // charge under its transaction lock, preserving every other draft field.
+    // Same FIFO and baseline; the server checks the current header under
+    // the write transaction instead of reading it on a second connection.
     private static SqlServerDatabase.SaveResult SaveQueuedCharge(ActCommandTarget target,
-        string revision, ActChargeKind kind, decimal value, CellWriteBaseline? baseline)
-    {
-        var details = SqlServerActs.ReadDetails(target.ConnectionString, target.ActId);
-        if (details.Id != target.ActId || details.ContractId != target.ContractId ||
-            details.Signed || details.ContractLocked ||
-            !ActCommandPolicy.CanEditCharge(kind.ToString(), details.SmrMode,
-                !string.IsNullOrEmpty(details.SectionAmountsJson)))
-            return SqlServerDatabase.SaveResult.Fail("Акт или режим расчёта изменился.", revision);
-        var next = WithCharge(details, kind, value);
-        var edit = new SqlServerActs.ActDraftEdit(next.Number, next.Date, next.PeriodFrom,
-            next.PeriodTo, next.Smr, next.Transport, next.Pnr, next.SmrBySystem,
-            next.DsNo, next.DsDate, next.DsExtra);
-        return SqlServerActs.SaveDraft(target.ConnectionString, target.ActId, edit, revision, target.ContractId,
-            baseline, changedCharge: kind.ToString());
-    }
+        string revision, ActChargeKind kind, decimal value, CellWriteBaseline? baseline) =>
+        SqlServerActs.SaveCharge(target.ConnectionString, target.ActId, target.ContractId,
+            kind.ToString(), value, revision, baseline);
 
     private void CaptureActiveChargeForRecovery(QuantitySession session)
     {

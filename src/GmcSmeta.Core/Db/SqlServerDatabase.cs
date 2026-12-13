@@ -557,34 +557,40 @@ public static partial class SqlServerDatabase
     {
         foreach (var actId in actIds.Distinct())
         {
-            string? mode;
-            using (var modeCmd = new SqlCommand(
-                "SELECT c.smr_mode FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id WHERE a.id=@id",
-                conn, tx))
-            {
-                modeCmd.Parameters.Add("@id", SqlDbType.BigInt).Value = actId;
-                mode = Convert.ToString(modeCmd.ExecuteScalar(), CultureInfo.InvariantCulture);
-            }
-            if (mode != "pos") continue;
-
             double sum = 0;
-            using (var lines = new SqlCommand(
-                "SELECT qty, work_price FROM dbo.act_lines WHERE act_id=@id", conn, tx))
+            // Keep the original line scan and Python per-line/final rounding.
+            // Read the mode and its conditional lines in one provider command;
+            // the binary/length check preserves the exact C# "pos" comparison.
+            using (var read = new SqlCommand("""
+                DECLARE @mode nvarchar(max);
+                SELECT @mode=c.smr_mode FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
+                    WHERE a.id=@id AND a.signed=0;
+                SELECT @mode;
+                IF @mode COLLATE Latin1_General_100_BIN2=N'pos' AND DATALENGTH(@mode)=DATALENGTH(N'pos')
+                    SELECT qty, work_price FROM dbo.act_lines WHERE act_id=@id;
+                """, conn, tx))
             {
-                lines.Parameters.Add("@id", SqlDbType.BigInt).Value = actId;
-                using var r = lines.ExecuteReader();
+                read.Parameters.Add("@id", SqlDbType.BigInt).Value = actId;
+                using var r = read.ExecuteReader();
+                if (!r.Read()) throw new InvalidDataException("Missing act work mode result.");
+                var positional = !r.IsDBNull(0) && r.GetString(0) == "pos";
+                if (r.Read() || r.NextResult() != positional)
+                    throw new InvalidDataException("Unexpected act work mode result.");
+                if (!positional) continue;
                 while (r.Read())
                 {
                     var qty = r.IsDBNull(0) ? 0d : Convert.ToDouble(r.GetValue(0), CultureInfo.InvariantCulture);
                     var work = r.IsDBNull(1) ? 0d : Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture);
                     sum += FinanceReader.PythonRound(qty * work);
                 }
+                if (r.NextResult()) throw new InvalidDataException("Unexpected act work lines result.");
             }
             using var update = new SqlCommand(
-                "UPDATE dbo.acts SET smr_amount=@v WHERE id=@id", conn, tx);
+                "UPDATE dbo.acts SET smr_amount=@v WHERE id=@id AND signed=0", conn, tx);
             update.Parameters.Add("@v", SqlDbType.Float).Value = FinanceReader.PythonRound(sum);
             update.Parameters.Add("@id", SqlDbType.BigInt).Value = actId;
-            update.ExecuteNonQuery();
+            if (SqlDmlCount.Execute(update) != 1)
+                throw new DBConcurrencyException("Акт изменился во время пересчёта СМР.");
         }
     }
 

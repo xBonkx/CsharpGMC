@@ -21,13 +21,7 @@ internal sealed class SqlActChargeOriginal
     private SqlActChargeOriginal(Scope identity,long actId,SqlActChargeField field,SqlWriteValue value)
     { Identity=identity; ActId=actId; Field=field; Value=value; }
 
-    internal static string Column(SqlActChargeField field)=>field switch
-    {
-        SqlActChargeField.Pnr=>"pnr_amount",
-        SqlActChargeField.Transport=>"transport_amount",
-        SqlActChargeField.Smr=>"smr_amount",
-        _=>throw new ArgumentOutOfRangeException(nameof(field))
-    };
+    internal static string Column(SqlActChargeField field)=>SqlServerActs.ChargeColumn(field.ToString());
 
     // Only the sum mode is admitted for a manual SMR write here. Other
     // modes need their own system/position dependency and receipt coverage.

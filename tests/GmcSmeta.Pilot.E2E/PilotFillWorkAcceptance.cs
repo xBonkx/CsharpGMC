@@ -126,6 +126,21 @@ internal static class PilotFillWorkAcceptance
             foreach (var act in new[] { signed, foreign })
                 PilotRunner.Check(PilotRunner.Double(c, "SELECT work_price FROM dbo.act_lines WHERE act_id=@id", ("@id", act)) == 7d,
                     "Signed and foreign act prices preserved");
+            // Even if a caller accidentally supplies a signed act ID, the shared
+            // positional-SMR writer must not change its frozen amount.
+            using (var tx = c.BeginTransaction(IsolationLevel.Serializable))
+            {
+                using var sentinel = new SqlCommand("UPDATE dbo.acts SET smr_amount=123.5 WHERE id=@id AND signed=1", c, tx);
+                sentinel.Parameters.Add("@id", SqlDbType.BigInt).Value = signed;
+                PilotRunner.Check(sentinel.ExecuteNonQuery() == 1, "Signed SMR fixture missing");
+                SqlServerDatabase.SyncActWork(c, tx, new[] { signed, unsigned, signed });
+                using var verify = new SqlCommand("SELECT smr_amount FROM dbo.acts WHERE id=@id", c, tx);
+                verify.Parameters.Add("@id", SqlDbType.BigInt).Value = signed;
+                PilotRunner.Check(Convert.ToDouble(verify.ExecuteScalar()) == 123.5d, "Shared SMR sync changed signed act");
+                verify.Parameters["@id"].Value = unsigned;
+                PilotRunner.Check(Convert.ToDouble(verify.ExecuteScalar()) == 22d, "Shared SMR sync changed rounding or skipped unsigned act");
+                tx.Rollback();
+            }
             // Undo intentionally refuses any document with signed acts. Its positive
             // roundtrip above and below uses an unsigned fixture, preserving this policy.
             PilotRunner.Execute(c, "DELETE dbo.act_lines WHERE act_id IN (@signed,@foreign); DELETE dbo.acts WHERE id IN (@signed,@foreign)",
