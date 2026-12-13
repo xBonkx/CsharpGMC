@@ -46,7 +46,9 @@ internal static class SqlProcurementFieldPolicy
             case SqlProcurementField.DueDate:
                 if (!ProcurementDisplay.TryParseDue(input, inputDay, out var due))
                     throw new ArgumentException("Некорректная дата поставки.", nameof(input));
-                return SqlWriteValue.From(due?.Date);
+                // SQL date has no CLR time zone or Kind. Freeze the day and
+                // normalize it before fingerprinting or comparing actual OUTPUT.
+                return SqlWriteValue.From(due is DateTime date ? DateTime.SpecifyKind(date.Date, DateTimeKind.Unspecified) : null);
             case SqlProcurementField.OrderRef:
             case SqlProcurementField.InvoiceRef:
                 if (input.Length > 128) throw new ArgumentException("Номер не должен превышать 128 символов.", nameof(input));

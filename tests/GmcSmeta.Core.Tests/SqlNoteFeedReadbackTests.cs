@@ -84,6 +84,19 @@ public sealed class SqlNoteFeedReadbackTests
     }
 
     [Fact]
+    public void ProcurementNotificationCannotAdvanceAnUnintegratedPositionProjection()
+    {
+        var gate = new SqlNoteFeedPublicationGate(new(7, [1, 2], SqlPositionFeedFields.All), Cursor());
+        var ticket = gate.TryBegin()!;
+        var page = Page(ticket, [new(SqlWriteEntity.Procurement, 99, "cost_price"), Note(1)]);
+        var plan = SqlNoteFeedReadback.Plan(ticket, page);
+        Assert.Equal(SqlNoteFeedRefreshState.RequiresResync, plan.State);
+        Assert.True(gate.Reject(new(ticket, page, plan.State, [])));
+        Assert.Same(ticket.Cursor, gate.Cursor);
+        Assert.Null(gate.TryBegin());
+    }
+
+    [Fact]
     public async Task CancelledBackgroundReadDoesNotOpenAnyConnection()
     {
         var gate = new SqlNoteFeedPublicationGate(new(7, [1]), Cursor());
