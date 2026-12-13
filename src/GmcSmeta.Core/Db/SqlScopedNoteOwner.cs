@@ -204,7 +204,8 @@ public sealed class SqlScopedNoteOwner
     {
         await _queue.WhenIdleAsync();
         RequireOwner();
-        if (_stopping) throw new InvalidOperationException("Owner is closing.");
+        // An explicitly accepted reconciliation drains even if StopAsync has
+        // since closed admissions; StopAsync retains and awaits this task.
         using var reservation = _order.Reserve();
         var result = await Task.Run(async () =>
         {
