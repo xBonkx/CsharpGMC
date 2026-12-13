@@ -71,6 +71,12 @@ internal static class SqlMixedCellChecks
         var originalCost = Procurement(SqlProcurementField.FactCost).Value;
         var originalInvoice = Procurement(SqlProcurementField.InvoiceRef).Value;
         var group = Initial();
+        SqlWriteFeedCursor cursor;
+        using (var snapshot = conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            cursor = SqlWriteNotificationFeed.CaptureCursor(conn, snapshot);
+            snapshot.Commit();
+        }
         var ack = Applied(Execute(group));
         if (ack.Receipt?.Changes.Count != 5 || Journal(group.Intent.OperationId) != 1 ||
             Note(id).OriginalNote.Value is not "mixed note" ||
@@ -82,6 +88,22 @@ internal static class SqlMixedCellChecks
         if (!duplicate.AlreadyRecorded || Journal(group.Intent.OperationId) != 1)
             throw new Exception("Mixed group replay was not idempotent.");
         Pass("mixed_cell_one_outer_journal_and_duplicate_confirmation");
+
+        using (var snapshot = conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            var feed = SqlWriteNotificationFeed.Read(conn, snapshot, cursor);
+            snapshot.Commit();
+            if (feed.RequiresResync || feed.MoreInWindow || feed.Notifications.Count != 1 ||
+                feed.Notifications[0].OperationId != group.Intent.OperationId ||
+                !feed.Notifications[0].Targets.ToHashSet().SetEquals(ack.Receipt!.Changes
+                    .Where(change => !change.Before.Equals(change.After)).Select(change => change.Target)))
+                throw new Exception("Mixed commit did not publish one exact atomic invalidation.");
+        }
+        var reconciled = SqlWriteExecutor.Reconcile(cs, group.Intent);
+        if (reconciled.State != SqlWriteExecutionState.ConfirmedApplied || !reconciled.AlreadyRecorded ||
+            reconciled.Receipt?.Changes.Count != ack.Receipt!.Changes.Count)
+            throw new Exception("Mixed group reconciliation lost committed evidence.");
+        Pass("mixed_cell_atomic_notification_and_reconciliation_use_outer_operation");
 
         PeerNumber(id, SqlPositionNumericField.Quantity, "8*9");
         var undo = group.CreateInverse(session, ack, Guid.NewGuid());
@@ -113,6 +135,11 @@ internal static class SqlMixedCellChecks
             !Equals(Number(id, SqlPositionNumericField.PurchasePrice).Price.Value, 55d) || Journal(stale.Intent.OperationId) != 0)
             throw new Exception("Mixed late conflict leaked an earlier mutation, audit or journal.");
         Pass("mixed_cell_late_numeric_conflict_rolls_back_earlier_note_and_audit");
+
+        if (SqlWriteExecutor.Reconcile(cs, stale.Intent).State != SqlWriteExecutionState.ConfirmedFenced ||
+            Execute(stale).State != SqlWriteExecutionState.ConfirmedFenced)
+            throw new Exception("Rejected mixed group was replayed after its terminal fence.");
+        Pass("mixed_cell_reconciled_missing_operation_cannot_be_replayed");
 
         // An unchanged constituent remains a guard in the inverse, not its own
         // standalone undo record. A foreign change to it rejects the whole undo.
@@ -189,6 +216,28 @@ internal static class SqlMixedCellChecks
             batchBasis.NumericOriginals.Any(o => !Number(o.PositionId, o.Field).Price.Equals(o.Price)))
             throw new Exception("32-cell mixed paste inverse incomplete.");
         Pass("mixed_cell_32_logical_cells_share_one_atomic_receipt_and_inverse");
+
+        // Use the existing FIFO consumer and the real reservations, not a second
+        // queue. A mixed conflict is conservative until full isolation is proven.
+        var queueGroup = SqlMixedCellWriteCommand.Create(Guid.NewGuid(), session, Guid.NewGuid(),
+            [new(Note(id), "queued mixed")],
+            [new(Number(id, SqlPositionNumericField.PurchasePrice), "88")]);
+        PeerNumber(id, SqlPositionNumericField.PurchasePrice, "99");
+        var laterOriginal = Note(id + 1);
+        var later = laterOriginal.CreateIntent(Guid.NewGuid(), session, "retain queued independent input");
+        var gate = new OrderedWriteGate();
+        using var hold = gate.Reserve();
+        var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(session, epoch,
+            prepared => Task.FromResult(SqlWriteExecutor.ExecutePrepared(cs, prepared))));
+        var first = queue.EnqueueScoped(SqlWriteExecutor.Prepare(queueGroup.Intent, queueGroup), gate.Reserve());
+        var second = queue.EnqueueScoped(SqlWriteExecutor.Prepare(later, new SqlNoteWriteAdapter(laterOriginal)), gate.Reserve());
+        hold.Dispose();
+        var receipts = Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        queue.WhenIdleAsync().GetAwaiter().GetResult();
+        if (receipts.Any(receipt => receipt.Saved) || !queue.Blocked ||
+            !Note(id + 1).OriginalNote.Equals(laterOriginal.OriginalNote))
+            throw new Exception("Mixed queue conflict allowed unproven continuation.");
+        Pass("mixed_cell_existing_fifo_stops_conservatively_after_unproven_conflict");
         return outcomes.ToArray();
     }
 }
