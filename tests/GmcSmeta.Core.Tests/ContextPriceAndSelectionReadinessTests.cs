@@ -73,8 +73,10 @@ public sealed class ContextPriceAndSelectionReadinessTests
     {
         var code = Source("GmcSmeta.App", "EstimateView.Materials.cs");
         Assert.Contains("ContextMenuTarget.SelectCellRow<MaterialsRow>", code);
-        Assert.Contains("MaterialsGrid.Items.Contains(hit)", code);
-        Assert.Contains("SequenceEqual(selection, ReferenceEqualityComparer.Instance)", code);
+        Assert.Contains("ContextMenuTarget.MenuScopeCurrent(MaterialsGrid, selection, hit)", code);
+        var shared = Source("GmcSmeta.App", "ContextMenuTarget.cs");
+        Assert.Contains("GridSelectionScope.IsCurrentRow(grid, hit)", shared);
+        Assert.Contains("GridSelectionScope.MatchesRows(grid, selection)", shared);
         // Сбор идентификаторов вынесен в чистую политику MaterialsEditPolicy.
         var policy = Source("GmcSmeta.Core", "Domain/MaterialsEditPolicy.cs");
         Assert.Contains("if (row.IsSystemHeader && !row.IsGroup)", policy);

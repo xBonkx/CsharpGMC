@@ -31,8 +31,23 @@ public sealed class EstimateContextSelectionSourceTests
         Assert.Contains("canWrite && rootsOnly && selection.All", menu);
         Assert.Contains("var bulkPositions = nSel > 1 && positionsOnly;", menu);
         Assert.Contains("if (!item.IsEnabled || !SelectionCurrent()", menu);
-        Assert.Contains("SequenceEqual(selection, ReferenceEqualityComparer.Instance)", menu);
+        Assert.Contains("ContextMenuTarget.MenuScopeCurrent(EstimateGrid, selection, selected)", menu);
         Assert.Contains("ReferenceEquals(document, _estimate)", menu);
+    }
+
+    [Theory]
+    [InlineData("EstimateView.TemporaryView.cs", "EstimateGrid")]
+    [InlineData("EstimateView.Materials.cs", "MaterialsGrid")]
+    [InlineData("EstimateView.CostSummary.cs", "SummaryGrid")]
+    public void RowMenusSharePlacementAndExactLiveSelection(string file, string grid)
+    {
+        var source = Source(file);
+        Assert.Contains("ContextMenuTarget.OpenRowMenu(" + grid + ", e, menu)", source);
+        Assert.Contains("ContextMenuTarget.MenuScopeCurrent(" + grid + ", selection,", source);
+        var target = Source("ContextMenuTarget.cs");
+        Assert.Contains("grid.IsLoaded && grid.IsVisible && grid.IsEnabled", target);
+        Assert.Contains("GridSelectionScope.MatchesRows(grid, selection)", target);
+        Assert.Contains("IsKeyboardInvocation(e)", target);
     }
 
     [Fact]
@@ -90,7 +105,8 @@ public sealed class EstimateContextSelectionSourceTests
         var guard = Source("EstimateView.CommandSelection.cs");
         Assert.Contains("!row.IsVirtual && !row.IsAreaSummary", guard);
         Assert.Contains("rows.All(current.Contains)", guard);
-        Assert.Contains("SequenceEqual(rows, ReferenceEqualityComparer.Instance)", guard);
+        Assert.Contains("GridSelectionScope.MatchesRows(EstimateGrid, rows)", guard);
+        Assert.Contains("current.SequenceEqual(expected, ReferenceEqualityComparer.Instance)", Source("GridSelectionScope.cs"));
         Assert.Contains("main.IsCurrentEstimatePage(_contractId, _objectId, this)", guard);
         Assert.Contains("revision == _serverRevision && revision == _publishedEstimateRevision", guard);
         var clipboard = Source("EstimateView.Clipboard.cs");

@@ -33,6 +33,16 @@ internal static class GridSelectionScope
         return AllCurrentRows(grid, rows) ? rows.ToArray() : [];
     }
 
+    // A captured command scope is ordered and reference-exact. A rejected
+    // or mixed selection must not masquerade as an intentionally empty scope.
+    internal static bool MatchesRows<T>(DataGrid grid, IReadOnlyList<T> expected) where T : class
+    {
+        if (expected.Count == 0) return !HasSelection(grid);
+        var current = Rows(grid);
+        return current.Length == expected.Count &&
+            current.SequenceEqual(expected, ReferenceEqualityComparer.Instance);
+    }
+
     // Equality is not enough: a value-equal row from a previous projection must
     // never become the target of a command. Keep the bounded small-selection path.
     internal static bool IsCurrentRow(DataGrid grid, object item)

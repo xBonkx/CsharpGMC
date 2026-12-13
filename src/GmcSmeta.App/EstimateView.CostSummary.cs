@@ -1136,7 +1136,7 @@ public partial class EstimateView
     internal void SummaryGrid_ContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
         if (!SummaryWriteReady ||
-            ContextMenuTarget.SelectCellRow<SummaryRow>(SummaryGrid, e) is not { Kind: "pos" or "system" } ||
+            ContextMenuTarget.SelectCellRow<SummaryRow>(SummaryGrid, e) is not { Kind: "pos" or "system" } hit ||
             !SummaryWriteReady)
         {
             e.Handled = true;
@@ -1151,15 +1151,18 @@ public partial class EstimateView
         }
         var contractId = _contractId;
         var revision = _summaryRevision;
-        var menu = new ContextMenu { PlacementTarget = SummaryGrid,
-            Placement = e.CursorLeft < 0 && e.CursorTop < 0 ? PlacementMode.Bottom : PlacementMode.MousePoint };
+        var connection = _sqlConnectionString;
+        var selection = GridSelectionScope.Rows(SummaryGrid).OfType<SummaryRow>().ToArray();
+        bool MenuCurrent() => SummaryWriteReady && _contractId == contractId &&
+            _summaryRevision == revision && connection == _sqlConnectionString &&
+            ContextMenuTarget.MenuScopeCurrent(SummaryGrid, selection, hit);
+        var menu = new ContextMenu();
         // The Python action has no icon.
         var item = new MenuItem { Header = "Наценка на СМР…", IsEnabled = _estimate?.Locked == false };
         item.Click += (_, _) =>
         {
             if (SummarySnapshotReady && _estimate?.Locked == false &&
-                _contractId == contractId && _summaryRevision == revision &&
-                new HashSet<long>(ids).SetEquals(SummarySelectedIds()) && SummaryWriteReady)
+                MenuCurrent() && new HashSet<long>(ids).SetEquals(SummarySelectedIds()))
                 _ = SummaryMarkupAsync(ids, allRows: false);
             else SetStatus("Выбор или данные изменились. Откройте меню снова.", true);
         };
@@ -1167,11 +1170,14 @@ public partial class EstimateView
         if (supplierIds.Length > 0)
         {
             var supplier = new MenuItem { Header = $"Поставщик для выбранных ({supplierIds.Length})…" };
-            supplier.Click += async (_, _) => await SummarySupplierAsync(contractId, revision, supplierIds);
+            supplier.Click += async (_, _) =>
+            {
+                if (MenuCurrent()) await SummarySupplierAsync(contractId, revision, supplierIds);
+                else SetStatus("Выбор или данные изменились. Откройте меню снова.", true);
+            };
             menu.Items.Add(supplier);
         }
-        e.Handled = true;
-        menu.IsOpen = true;
+        ContextMenuTarget.OpenRowMenu(SummaryGrid, e, menu);
     }
 
     private long[] SummarySupplierIds() =>

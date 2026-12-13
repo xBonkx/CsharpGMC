@@ -31,9 +31,7 @@ public partial class EstimateView
     }
 
     private bool CommandSelectionCurrent(IReadOnlyList<EditableEstimateRow> rows, bool allowAreaSummary = false) =>
-        IsRealCommandSelection(rows, allowAreaSummary) && EstimateGrid.SelectedItems.Count == rows.Count &&
-        EstimateGrid.SelectedItems.OfType<EditableEstimateRow>()
-            .SequenceEqual(rows, ReferenceEqualityComparer.Instance);
+        IsRealCommandSelection(rows, allowAreaSummary) && GridSelectionScope.MatchesRows(EstimateGrid, rows);
 
     private bool EstimateWriteStateCurrent() => _deletePreview is null && !_moveReadbackPending &&
         _bulkInsertPreview is null && !_stageReadbackRequired && _draftDeleteHiddenIds.Count == 0 && !_draftDeleteRunning;

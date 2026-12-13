@@ -13,6 +13,23 @@ internal static class ContextMenuTarget
     internal static bool IsKeyboardInvocation(ContextMenuEventArgs e) =>
         e.CursorLeft < 0 && e.CursorTop < 0;
 
+    internal static void OpenRowMenu(DataGrid grid, ContextMenuEventArgs e, ContextMenu menu)
+    {
+        e.Handled = true;
+        if (!grid.IsLoaded || !grid.IsVisible || !grid.IsEnabled || menu.Items.Count == 0) return;
+        menu.PlacementTarget = grid;
+        menu.Placement = IsKeyboardInvocation(e)
+            ? System.Windows.Controls.Primitives.PlacementMode.Bottom
+            : System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+        menu.IsOpen = true;
+    }
+
+    internal static bool MenuScopeCurrent<T>(DataGrid grid, IReadOnlyList<T> selection, T? hit)
+        where T : class =>
+        grid.IsLoaded && grid.IsVisible && grid.IsEnabled &&
+        (hit is null || GridSelectionScope.IsCurrentRow(grid, hit)) &&
+        GridSelectionScope.MatchesRows(grid, selection);
+
     /// <summary>The exact cell targeted by the invocation; no fallback for mouse clicks.</summary>
     internal static DataGridCellInfo TargetCell(DataGrid grid, ContextMenuEventArgs e)
     {
@@ -97,15 +114,17 @@ internal static class ContextMenuTarget
     // it; a different cell becomes the sole target. Keyboard invocation may
     // only use the selected current cell.
     internal static T? SelectCellRow<T>(DataGrid grid, ContextMenuEventArgs e) where T : class
+        => SelectCellRow<T>(grid, e, TargetCell(grid, e));
+
+    // Reuse a target already captured by the caller (e.g. column-specific clear).
+    // Mouse hit testing must not be repeated after an edit or selection change.
+    internal static T? SelectCellRow<T>(DataGrid grid, ContextMenuEventArgs e, DataGridCellInfo cell) where T : class
     {
-        if (!grid.IsEnabled || grid.SelectionUnit != DataGridSelectionUnit.Cell) return null;
+        if (!grid.IsEnabled || grid.SelectionUnit != DataGridSelectionUnit.Cell ||
+            !GridSelectionScope.IsCurrentVisibleCell(grid, cell)) return null;
         if (IsKeyboardInvocation(e))
-        {
-            var current = TargetCell(grid, e);
-            return current.IsValid ? current.Item as T : null;
-        }
-        var cell = TargetCell(grid, e);
-        if (!cell.IsValid || cell.Item is not T item) return null;
+            return KeyboardCell(grid).Equals(cell) ? cell.Item as T : null;
+        if (cell.Item is not T item) return null;
         if (!GridSelectionScope.ContainsCell(grid, cell) && !GridSelectionScope.SelectSingleCell(grid, cell))
             return null;
         return item;

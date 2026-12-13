@@ -1018,7 +1018,7 @@ public partial class EstimateView
         var selection = GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray();
         bool CanExecute() => MaterialsCellReady && !_detached && contractId == _contractId &&
             connection == _sqlConnectionString && revision == _materialsRevision &&
-            GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().SequenceEqual(selection, ReferenceEqualityComparer.Instance) &&
+            ContextMenuTarget.MenuScopeCurrent<MaterialsRow>(MaterialsGrid, selection, null) &&
             MaterialsColorIds().SequenceEqual(ids);
         var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
         FillMaterialsColorItems(menu.Items, CanExecute);
@@ -1032,7 +1032,7 @@ public partial class EstimateView
     private void MaterialsGrid_ContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
         var cell = ContextMenuTarget.TargetCell(MaterialsGrid, e);
-        var hit = ContextMenuTarget.SelectCellRow<MaterialsRow>(MaterialsGrid, e);
+        var hit = ContextMenuTarget.SelectCellRow<MaterialsRow>(MaterialsGrid, e, cell);
         if (!MaterialsSnapshotReady || hit is null)
         {
             e.Handled = true;
@@ -1047,15 +1047,15 @@ public partial class EstimateView
             e.Handled = true;
             return;
         }
-        var menu = new ContextMenu { PlacementTarget = MaterialsGrid,
-            Placement = e.CursorLeft < 0 && e.CursorTop < 0 ? PlacementMode.Bottom : PlacementMode.MousePoint };
+        var menu = new ContextMenu();
         var selectedIds = ids.OrderBy(id => id).ToArray();
         var selection = GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray();
         var contractId = _contractId;
         var revision = _materialsRevision;
+        var connection = _sqlConnectionString;
         bool CanExecute() => MaterialsSnapshotReady && !_detached && contractId == _contractId && revision == _materialsRevision &&
-            MaterialsGrid.Items.Contains(hit) &&
-            GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().SequenceEqual(selection, ReferenceEqualityComparer.Instance) &&
+            connection == _sqlConnectionString &&
+            ContextMenuTarget.MenuScopeCurrent(MaterialsGrid, selection, hit) &&
             MaterialsSelectedIds().OrderBy(id => id).SequenceEqual(selectedIds);
         void Add(string header, RoutedEventHandler handler, string glyph)
         {
@@ -1096,8 +1096,7 @@ public partial class EstimateView
             FillMaterialsColorItems(colors.Items, () => CanExecute() && MaterialsColorIds().SequenceEqual(colorIds));
             menu.Items.Add(colors);
         }
-        e.Handled = true;
-        menu.IsOpen = true;
+        ContextMenuTarget.OpenRowMenu(MaterialsGrid, e, menu);
     }
 
     private static (string Field, string Label)? MaterialsClearField(string? header) => header switch

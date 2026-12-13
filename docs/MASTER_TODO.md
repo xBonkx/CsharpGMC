@@ -1356,3 +1356,5 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 13.12.2026 — GRID-UNIFY-01.03/.04/.06/.07 PARTIAL: общие меню группировки и сортировки КП/Материалов/Сводной, единые guarded choices и команды раскрытия/сброса; общий capture видимых ячеек и точное восстановление CurrentCell Материалов/Сводной. Source-регрессии добавлены/обновлены, не запускались. SQL/FIFO/Undo без изменений; 12 PARTIAL/0 DONE. [Подробности](GRID_UNIFY_TODO_20261213.md).
 
 13.12.2026 — GRID-UNIFY-01.03/.04 PARTIAL: capture проверяет точные live row instances, большой диапазон — один проход текущих строк, пустой capture без сканирования; WPF cases current cell/foreign row/foreign or hidden column подготовлены, не запускались. SQL/FIFO/Undo и статусы прежние. [Подробности](GRID_UNIFY_TODO_20261213.md).
+
+13.12.2026 — GRID-UNIFY-01.03/.07 PARTIAL: общий exact live selection guard КП/Материалов/Сводной, общая публикация ПКМ и placement, один mouse hit для очистки Материалов, Сводная проверяет реальные row references до СМР/поставщика. Source/WPF cases подготовлены, не запускались; SQL/FIFO/Undo и статусы прежние. [Подробности](GRID_UNIFY_TODO_20261213.md).

@@ -30,6 +30,14 @@ internal static class GridSelectionScopeChecks
             foreach (var column in new[] { first, second })
                 grid.SelectedCells.Add(new DataGridCellInfo(row, column));
         Require(GridSelectionScope.HasSelection(grid), "Cell range must not be interpreted as all rows.");
+        Require(GridSelectionScope.MatchesRows(grid, new[] { a, b }),
+            "Captured rectangle must match the two exact rows.");
+        Require(!GridSelectionScope.MatchesRows(grid, new[] { a, new Row("B") }) &&
+            !GridSelectionScope.MatchesRows(grid, Array.Empty<Row>()),
+            "Foreign or empty scope cannot replace a live rectangle.");
+        Require(ContextMenuTarget.MenuScopeCurrent(grid, new[] { a, b }, b) &&
+            !ContextMenuTarget.MenuScopeCurrent(grid, new[] { a, b }, new Row("B")),
+            "Menu must reject an equal hit from another snapshot.");
         Require(GridSelectionScope.Rows(grid).ToHashSet(ReferenceEqualityComparer.Instance).SetEquals(new object[] { a, b }),
             "Rectangle projects to each row exactly once, not every cell.");
         grid.SelectedCells.Add(new DataGridCellInfo(c, second));
@@ -43,6 +51,8 @@ internal static class GridSelectionScopeChecks
         grid.CurrentCell = new DataGridCellInfo(a, first);
         grid.UnselectAllCells();
         Require(!GridSelectionScope.HasSelection(grid), "Current cell alone is not a selection.");
+        Require(GridSelectionScope.MatchesRows(grid, Array.Empty<Row>()),
+            "Explicit empty scope must remain valid without selecting an anchor.");
         Require(GridSelectionScope.RestoreCell(grid, b, first), "Valid cell restore failed.");
         Require(GridSelectionScope.RestoreCell(grid, b, first) && grid.SelectedCells.Count == 1,
             "Repeated restoration must not duplicate a cell.");
@@ -108,6 +118,9 @@ internal static class GridSelectionScopeChecks
             "FullRow command selection must reject equal foreign instances.");
         Require(GridSelectionScope.Rows(grid).SequenceEqual(new object[] { c }, ReferenceEqualityComparer.Instance),
             "Existing FullRow command scopes must remain unchanged.");
+        Require(GridSelectionScope.MatchesRows(grid, new[] { c }) &&
+            !GridSelectionScope.MatchesRows(grid, new[] { new Row("C") }),
+            "FullRow commands must use the exact same instance guard.");
         host.Close();
         Console.WriteLine("Grid selection scope checks passed (no SQL).");
     }

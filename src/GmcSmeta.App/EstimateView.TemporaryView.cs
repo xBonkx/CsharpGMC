@@ -79,11 +79,12 @@ public partial class EstimateView
         }
         var revision = _serverRevision;
         var document = _estimate;
+        var contractId = _contractId;
+        var connection = _sqlConnectionString;
         bool SelectionCurrent() => !_detached && IsLoaded && IsEnabled && ReferenceEquals(document, _estimate) &&
+            _visibleEstimateMode == "estimate" && contractId == _contractId && connection == _sqlConnectionString &&
             ReferenceEquals(primary, EstimateGrid.SelectedItem) &&
-            EstimateGrid.SelectedItems.OfType<EditableEstimateRow>()
-                .SequenceEqual(selection, ReferenceEqualityComparer.Instance) &&
-            (selected is null || EstimateGrid.Items.Contains(selected)) &&
+            ContextMenuTarget.MenuScopeCurrent(EstimateGrid, selection, selected) &&
             selection.All(row => row.IsVirtual || _rows.Contains(row));
         bool CanWrite() => CanAppendImport(revision) && !HasUnsettledCacheWrites;
         var canWrite = CanWrite();
@@ -271,11 +272,7 @@ public partial class EstimateView
         // Python: висячий разделитель в конце меню не рисуется.
         while (menu.Items.Count > 0 && menu.Items[^1] is Separator)
             menu.Items.RemoveAt(menu.Items.Count - 1);
-        menu.PlacementTarget = EstimateGrid;
-        menu.Placement = e.CursorLeft < 0 && e.CursorTop < 0
-            ? PlacementMode.Bottom : PlacementMode.MousePoint;
-        e.Handled = true;
-        menu.IsOpen = true;
+        ContextMenuTarget.OpenRowMenu(EstimateGrid, e, menu);
     }
 
     private void OpenQueuedMoveContextMenu(ContextMenuEventArgs e, EditableEstimateRow? selected)
