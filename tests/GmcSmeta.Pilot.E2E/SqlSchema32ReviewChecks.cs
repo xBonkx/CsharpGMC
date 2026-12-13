@@ -7,6 +7,36 @@ using Microsoft.Data.SqlClient;
 /// All synthetic v31/v32 additions and membership changes roll back.</summary>
 internal static class SqlSchema32ReviewChecks
 {
+    // Separate explicitly approved read-only copy; never use the application's
+    // normal connection string or attempt to provision/restore the database.
+    internal static int RunRestoredCopy(string outputFile)
+    {
+        try
+        {
+            if (Environment.GetEnvironmentVariable("GMC_S1_SCHEMA_REVIEW_APPROVED") != "1")
+                throw new InvalidOperationException("Explicit read-only copy review approval required.");
+            var cs = Environment.GetEnvironmentVariable("GMC_S1_SCHEMA_REVIEW_CS")
+                ?? throw new InvalidOperationException("Dedicated review connection required.");
+            var nonce = Environment.GetEnvironmentVariable("GMC_S1_SCHEMA_REVIEW_NONCE")
+                ?? throw new InvalidOperationException("Dedicated review copy nonce required.");
+            var path = Path.GetFullPath(outputFile);
+            if (File.Exists(path)) throw new InvalidOperationException("Choose a new evidence file.");
+            var report = SqlWriteSchemaReview.CaptureRestoredReviewCopy(cs, nonce);
+            // CreateNew avoids overwriting a previous evidence artifact, including
+            // when another reviewer races this invocation.
+            using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            JsonSerializer.Serialize(stream, new { Scope = "Read-only restored copy metadata; not writer admission", Report = report },
+                new JsonSerializerOptions { WriteIndented = true });
+            Console.WriteLine("Schema review report written. No migration or writer admission.");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("Schema review failed: " + ex.GetType().Name);
+            return 1;
+        }
+    }
+
     internal static string[] Run(string cs, string nonce, int contract, long row, string output)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce);
