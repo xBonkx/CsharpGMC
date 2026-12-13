@@ -76,12 +76,12 @@ public sealed class SqlPositionFeedBootstrap
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         token.ThrowIfCancellationRequested();
         // Capture cursor FIRST, never combine a fresh watermark with a stale display.
-        var cursor = SqlWriteNotificationFeed.CaptureCursor(conn, tx);
+        var cursor = SqlWriteNotificationFeed.CaptureCursor(conn, tx, token);
         token.ThrowIfCancellationRequested();
         if (ids.Length == 0)
             return new(new SqlNoteFeedView(contractId, ids, fields), cursor, [], []);
         var result = SqlPositionFeedProjection.Read(conn, tx, contractId,
-            ids.Select(id => (id, fields)).ToArray());
+            ids.Select(id => (id, fields)).ToArray(), token);
         token.ThrowIfCancellationRequested();
         var noteCount = (fields & SqlPositionFeedFields.Note) != 0 ? ids.Length : 0;
         var numericCount = ids.Length * System.Numerics.BitOperations.PopCount((uint)(fields & SqlPositionFeedFields.Numeric));
