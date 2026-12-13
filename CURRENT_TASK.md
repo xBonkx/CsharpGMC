@@ -1,3 +1,5 @@
+13.12.2026 — S-1.19/.20/.40 PARTIAL: set-based original query, scoped deduplicated note refresh до256 targets, immutable view/pending input, owner ticket и bounded physical worker, guarded background read. 6 xUnit + 2 Pilot scenarios подготовлены, не запускались; WPF/SQL command cancellation/замеры открыты. 21 PARTIAL/33 NOT STARTED/0 DONE. [Подробности](docs/S1_SCOPED_REFRESH_20261213.md).
+
 13.12.2026 — S-1.08/.17/.18/.40 PARTIAL: потоковый bounded fingerprint без полного буфера, chunked exact UTF-16, ограничение input enumeration, allocation-free scope merge, idle feed short-circuit и versioned partial cursor checkpoint. 6 xUnit + расширение Pilot case подготовлены, не запускались; .NET/SQL/WPF недоступны. Runtime writers/DDL не менялись, 20 PARTIAL/34 NOT STARTED/0 DONE. [Доказательства и остаток](docs/S1_RESOURCE_CHECKPOINT_20261213.md).
 
 13.12.2026 — по указанию владельца **S-1** — новое короткое название SQL-CONCUR-01 (отказ от глобальной блокировки через meta.rev и оптимизация SQL). [Единый TODO](docs/SQL_CONCURRENCY_TODO_20261213.md); существующие ID подзадач, статусы и счётчики сохранены. Только документация, код/SQL/релиз не менялись.
