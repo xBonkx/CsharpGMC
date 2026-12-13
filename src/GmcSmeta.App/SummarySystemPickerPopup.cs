@@ -148,8 +148,9 @@ internal sealed class SummarySystemPickerPopup
         _search.TextChanged += (_, _) =>
         {
             hint.Visibility = string.IsNullOrEmpty(_search.Text) ? Visibility.Visible : Visibility.Collapsed;
+            var words = GridSearchQuery.Words(_search.Text);
             foreach (var choice in _choices)
-                choice.Box.Visibility = SummarySystemSelection.MatchesSearch(choice.Label, _search.Text)
+                choice.Box.Visibility = GridSearchQuery.MatchesAll(words, choice.Label)
                     ? Visibility.Visible : Visibility.Collapsed;
         };
         Sync();

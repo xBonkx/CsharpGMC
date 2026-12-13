@@ -1,3 +1,4 @@
+using GmcSmeta.Core.Domain;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Windows;
@@ -12,7 +13,6 @@ public sealed class KsRowVm : INotifyPropertyChanged
 {
     private string _num = "";
     private string _name = "";
-    private string? _searchName;
     private string _unit = "";
     private string _qtyByKp = "";
     private string _before = "";
@@ -46,19 +46,12 @@ public sealed class KsRowVm : INotifyPropertyChanged
         set
         {
             if (_name == value) return;
-            _searchName = null;
             SetField(ref _name, value);
         }
     }
 
-    internal bool MatchesSearch(IReadOnlyList<string> words)
-    {
-        if (words.Count == 0) return true;
-        var name = _searchName ??= _name.ToLowerInvariant();
-        foreach (var word in words)
-            if (!name.Contains(word, StringComparison.Ordinal)) return false;
-        return true;
-    }
+    internal bool MatchesSearch(IReadOnlyList<string> words) =>
+        GridSearchQuery.MatchesAll(words, _name);
     public string Unit { get => _unit; set => SetField(ref _unit, value); }
     public string QtyByKp { get => _qtyByKp; set => SetField(ref _qtyByKp, value); }
     public string Before { get => _before; set => SetField(ref _before, value); }

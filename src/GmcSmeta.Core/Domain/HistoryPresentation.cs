@@ -107,19 +107,13 @@ public static class HistoryPresentation
     /// строке без учёта регистра. Пустой запрос не скрывает ни одной строки.
     /// </summary>
     public static string[] SearchWords(string? query) =>
-        string.IsNullOrWhiteSpace(query) ? Array.Empty<string>() :
-            query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        GridSearchQuery.Words(query);
 
     public static bool MatchesWords(string? query, string? line) =>
         MatchesSearchWords(SearchWords(query), line);
 
-    public static bool MatchesSearchWords(IReadOnlyList<string> words, string? line)
-    {
-        var text = line ?? "";
-        foreach (var word in words)
-            if (!text.Contains(word, StringComparison.OrdinalIgnoreCase)) return false;
-        return true;
-    }
+    public static bool MatchesSearchWords(IReadOnlyList<string> words, string? line) =>
+        GridSearchQuery.MatchesAll(words, line ?? "");
 
     /// <summary>Дата как в Python: dd.MM.yyyy HH:mm, пустая дата — пустая строка.</summary>
     public static string FormatTimestamp(DateTime? timestamp) =>

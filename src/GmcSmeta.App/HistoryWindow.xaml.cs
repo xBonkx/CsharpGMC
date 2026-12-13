@@ -21,19 +21,19 @@ public partial class HistoryWindow : Window
     private static readonly Brush CreateTint = Frozen(0xEC, 0xFD, 0xF3);
 
     private IReadOnlyList<Row> _all = Array.Empty<Row>();
-    private readonly DispatcherTimer _searchTimer = new() { Interval = TimeSpan.FromMilliseconds(150) };
+    private readonly GridSearchDebounce _searchTimer;
     private string _summaryText = "";
     private bool _historyLoaded;
     private CancellationTokenSource? _loadCancellation;
 
     public HistoryWindow(string connectionString, long? contractId = null)
     {
+        _searchTimer = GridSearchDebounce.Create(ApplyFilter, () => _historyLoaded && IsLoaded);
         InitializeComponent();
 
         TitleText.Text = Title;
         SubtitleText.Text = "Загрузка истории…";
         Loaded += async (_, _) => await LoadHistoryAsync(connectionString, contractId);
-        _searchTimer.Tick += (_, _) => { _searchTimer.Stop(); ApplyFilter(); };
         Closed += (_, _) => { _loadCancellation?.Cancel(); _searchTimer.Stop(); };
     }
 
@@ -103,15 +103,12 @@ public partial class HistoryWindow : Window
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (!_historyLoaded) return;
-        _searchTimer.Stop();
-        if (string.IsNullOrWhiteSpace(SearchBox.Text)) ApplyFilter();
-        else _searchTimer.Start();
+        _searchTimer.Schedule(SearchBox.Text);
     }
 
     private void ClearSearch_Click(object sender, RoutedEventArgs e)
     {
-        SearchBox.Clear();
-        SearchBox.Focus();
+        GridSearchDebounce.ClearAndFocus(SearchBox);
     }
 
     private void ApplyFilter()

@@ -14,11 +14,8 @@ public static class SummarySystemSelection
         return result;
     }
 
-    public static bool MatchesSearch(string label, string query)
-    {
-        var words = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        return words.All(word => label.Contains(word, StringComparison.OrdinalIgnoreCase));
-    }
+    public static bool MatchesSearch(string label, string query) =>
+        GridSearchQuery.MatchesAll(GridSearchQuery.Words(query), label);
 
     // Python common._family: ВЕ12 -> ВЕ, В1.4 -> В1, ДП1.2 -> ДП1.
     public static string Family(string label)

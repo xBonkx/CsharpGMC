@@ -6,12 +6,17 @@ public static class GridSearchQuery
     public static string[] Words(string? query) =>
         (query ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
 
-    public static bool MatchesAll(string[] words, string name, string? system = null, string? supplier = null)
+    public static bool MatchesAll(IReadOnlyList<string> words, string name, string? system = null,
+        string? supplier = null, string? orderRef = null, string? invoiceRef = null,
+        string? replacement = null)
     {
         foreach (var word in words)
             if (!name.Contains(word, StringComparison.OrdinalIgnoreCase) &&
                 !(system?.Contains(word, StringComparison.OrdinalIgnoreCase) ?? false) &&
-                !(supplier?.Contains(word, StringComparison.OrdinalIgnoreCase) ?? false))
+                !(supplier?.Contains(word, StringComparison.OrdinalIgnoreCase) ?? false) &&
+                !(orderRef?.Contains(word, StringComparison.OrdinalIgnoreCase) ?? false) &&
+                !(invoiceRef?.Contains(word, StringComparison.OrdinalIgnoreCase) ?? false) &&
+                !(replacement?.Contains(word, StringComparison.OrdinalIgnoreCase) ?? false))
                 return false;
         return true;
     }

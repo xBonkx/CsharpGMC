@@ -19,8 +19,7 @@ public static class ProcurementScopeFilter
     }
 
     public static string[] PrepareSearch(string? search) =>
-        (search ?? "").Split((char[]?)null,
-            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        GridSearchQuery.Words(search);
 
     /// <summary>Use the same prepared words for every row of a single filter pass.</summary>
     public static bool MatchesPrepared(long systemId, long? parentSystemId, string systemName,
@@ -38,16 +37,7 @@ public static class ProcurementScopeFilter
             !string.Equals(supplier ?? "", selectedSupplier, StringComparison.Ordinal))
             return false;
 
-        foreach (var word in words)
-        {
-            if (name.Contains(word, StringComparison.OrdinalIgnoreCase) ||
-                systemName.Contains(word, StringComparison.OrdinalIgnoreCase) ||
-                (supplier ?? "").Contains(word, StringComparison.OrdinalIgnoreCase) ||
-                orderRef.Contains(word, StringComparison.OrdinalIgnoreCase) ||
-                invoiceRef.Contains(word, StringComparison.OrdinalIgnoreCase) ||
-                replacement.Contains(word, StringComparison.OrdinalIgnoreCase)) continue;
-            return false;
-        }
-        return true;
+        return GridSearchQuery.MatchesAll(words, name, systemName, supplier,
+            orderRef, invoiceRef, replacement);
     }
 }

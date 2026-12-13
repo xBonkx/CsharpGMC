@@ -27,8 +27,8 @@ public sealed class HistoryTrashVisualTests
         Assert.Contains("Click=\"ClearSearch_Click\"",xaml);
         Assert.Contains("TextChanged=\"SearchBox_TextChanged\"",xaml);
         var source=AppSource("HistoryWindow.xaml.cs");
-        Assert.Contains("SearchBox.Clear();",source);
-        Assert.Contains("SearchBox.Focus();",source);
+        Assert.Contains("GridSearchDebounce.ClearAndFocus(SearchBox);",source);
+        Assert.Contains("_searchTimer.Schedule(SearchBox.Text);",source);
         Assert.Contains("var words = HistoryPresentation.SearchWords(SearchBox.Text);",source);
         Assert.Contains("HistoryPresentation.MatchesSearchWords(words, row.SearchLine)",source);
         Assert.Contains("SearchBox.SelectAll();",source);

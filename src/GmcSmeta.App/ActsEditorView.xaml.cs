@@ -566,7 +566,7 @@ public partial class ActsEditorView : UserControl
 
     private Predicate<object> BuildActRowFilter()
     {
-        var words = SearchBox.Text.Trim().ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var words = GridSearchQuery.Words(SearchBox.Text);
         var onlyAct = OnlyActToggle.IsChecked == true;
         var rest = OnlyRestToggle.IsChecked == true;
         if (words.Length == 0 && !onlyAct && !rest) return o => o is KsRowVm;

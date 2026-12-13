@@ -14,6 +14,33 @@ public sealed class GridSearchQueryTests
         Assert.Equal(expected, GridSearchQuery.MatchesAll(GridSearchQuery.Words(query),
             "Клапан ДУ", "П1", "Север"));
 
+    [Theory]
+    [InlineData("КЛАПАН\tП1\nсевер заявка счёт замена", true)]
+    [InlineData("замена счёт отсутствует", false)]
+    [InlineData("СЕВЕР", false)]
+    [InlineData(" ", true)]
+    public void SharedSearchRetainsAdditionalProcurementFields(string query, bool expected)
+    {
+        IReadOnlyList<string> words = GridSearchQuery.Words(query);
+        var supplier = query == "СЕВЕР" ? null : "Север";
+        Assert.Equal(expected, GridSearchQuery.MatchesAll(words,
+            "Клапан ДУ", "П1", supplier, "Заявка 7", "Счёт 3", "Замена"));
+        Assert.Equal(expected, ProcurementScopeFilter.MatchesPrepared(1, null, "П1",
+            supplier, Array.Empty<long>(), null, words,
+            "Клапан ДУ", "Заявка 7", "Счёт 3", "Замена"));
+    }
+
+    [Fact]
+    public void SharedSingleFieldSearchKeepsHistoryAndSystemSelectionSemantics()
+    {
+        const string query = "ДУ\tклапан\n";
+        const string label = "Клапан ДУ";
+        Assert.True(HistoryPresentation.MatchesWords(query, label));
+        Assert.True(SummarySystemSelection.MatchesSearch(label, query));
+        Assert.False(HistoryPresentation.MatchesWords(query, null));
+        Assert.True(HistoryPresentation.MatchesWords(" ", null));
+    }
+
     [Fact]
     public void EstimateDoesNotRequireExtraFields()
     {
