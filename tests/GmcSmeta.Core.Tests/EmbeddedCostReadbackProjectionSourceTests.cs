@@ -186,6 +186,8 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         Assert.Contains("input.Mode == \"kp\" && input.Sort == \"kp\" && data.Rows.Count <= 10000", projection);
         Assert.Contains("group.Matches(members, title, collapsed, markKinds, token)", projection);
         Assert.Contains("group.AppendRows(built, ref stripe, token)", projection);
+        Assert.Contains("group!.ReusePositionTemplate(i, memberArray[i])", projection);
+        Assert.Contains("group?.CanReusePositionTemplates(markKinds) == true", projection);
         var cache = Source("SummaryKpGroupProjection.cs");
         Assert.Contains("!ReferenceEquals(_members[i++], member)", cache);
         Assert.Contains("MemberIds = template.MemberIds.ToArray()", cache);

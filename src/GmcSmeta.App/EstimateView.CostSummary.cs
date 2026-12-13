@@ -459,7 +459,7 @@ public partial class EstimateView
             SummaryRowSequence.Same(current, built))
             return;
 
-        var state = _summaryPendingView ?? (grid.ItemsSource is not null ? CaptureSummaryView(grid) : null);
+        var state = _summaryPendingView;
         var source = grid.ItemsSource as ObservableCollection<SummaryRow>;
         var editing = HasGridEdit(grid);
         void ClearBeforeStructure()
@@ -476,20 +476,23 @@ public partial class EstimateView
             // events. Invalidate before patching so a sliced fit cannot mix rows
             // from two different published projections.
             TableColumnMenu.InvalidateSummaryFit(grid);
-            // Probe without moving/inserting/removing live rows. Unchanged structure
-            // still gets the inexpensive in-place presentation update.
-            var structural = SummaryRowSequence.Patch(source, built, allowStructure: false);
-            if (editing && structural) { _summaryDeferredRows = built; return; }
-            if (!structural && _summaryPendingView is null) return;
-            if (structural)
+            // Plan identity matching once. For stable row order the live
+            // selection/viewport stays in place, so no capture is necessary.
+            var patch = SummaryRowSequence.PreparePatch(source, built);
+            if (patch.Structural && !editing) state ??= CaptureSummaryView(grid);
+            patch.ApplyPresentation();
+            if (editing && patch.Structural) { _summaryDeferredRows = built; return; }
+            if (!patch.Structural && _summaryPendingView is null) return;
+            if (patch.Structural)
             {
                 ClearBeforeStructure();
-                SummaryRowSequence.Patch(source, built);
+                patch.ApplyStructure(source);
             }
         }
         else
         {
             if (editing) { _summaryDeferredRows = built; return; }
+            if (grid.ItemsSource is not null) state ??= CaptureSummaryView(grid);
             // Explicit sorting changes the order of many live DataGrid items.
             var firstBind = source is null;
             ClearBeforeStructure();

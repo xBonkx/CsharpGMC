@@ -119,8 +119,11 @@ public sealed class SummaryViewSourceTests
         var end = source.IndexOf("private static void MergeInto(", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var replace = source[start..end];
+        Assert.Contains("var patch = SummaryRowSequence.PreparePatch(source, built);", replace);
+        Assert.Contains("if (patch.Structural && !editing) state ??= CaptureSummaryView(grid);", replace);
+        Assert.Contains("if (editing && patch.Structural) { _summaryDeferredRows = built; return; }", replace);
         var clear = replace.IndexOf("ClearBeforeStructure();", StringComparison.Ordinal);
-        var patch = replace.IndexOf("SummaryRowSequence.Patch(source, built);", StringComparison.Ordinal);
+        var patch = replace.IndexOf("patch.ApplyStructure(source);", StringComparison.Ordinal);
         var dispatch = replace.IndexOf("grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded", StringComparison.Ordinal);
         var restore = replace.IndexOf("RestoreCandidates(grid.Items.OfType<SummaryRow>()", StringComparison.Ordinal);
         var current = replace.IndexOf("grid.CurrentCell = new DataGridCellInfo(restoredCurrent, column);", StringComparison.Ordinal);

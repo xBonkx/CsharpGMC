@@ -35,7 +35,7 @@ internal static class SummaryRowSequence
     // Ordinary cell edits leave the row identities in the same order. Prove
     // uniqueness on both sides before changing any live row. In this case
     // there is no need for two identity maps, a target array or move probes.
-    private static bool TryPatchStableOrder(IReadOnlyList<Row> current, IReadOnlyList<Row> next)
+    private static bool HasStableOrder(IReadOnlyList<Row> current, IReadOnlyList<Row> next)
     {
         if (current.Count != next.Count) return false;
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -44,15 +44,47 @@ internal static class SummaryRowSequence
             var key = Identity(current[i]);
             if (key != Identity(next[i]) || !seen.Add(key)) return false;
         }
-        for (var i = 0; i < next.Count; i++)
-            if (!SameRow(current[i], next[i])) current[i].ApplyPresentation(next[i]);
         return true;
     }
 
-    internal static bool Patch(System.Collections.ObjectModel.ObservableCollection<Row> current,
-        IReadOnlyList<Row> next, bool allowStructure = true)
+    // Prepare once, without touching live rows. The caller can capture the
+    // selection before changing structure, or skip that work on stable edits.
+    internal sealed class PatchPlan
     {
-        if (TryPatchStableOrder(current, next)) return false;
+        private readonly IReadOnlyList<Row> _target, _next;
+        internal bool Structural { get; }
+
+        internal PatchPlan(IReadOnlyList<Row> target, IReadOnlyList<Row> next, bool structural)
+        {
+            _target = target;
+            _next = next;
+            Structural = structural;
+        }
+
+        internal void ApplyPresentation()
+        {
+            for (var i = 0; i < _next.Count; i++)
+                if (!SameRow(_target[i], _next[i])) _target[i].ApplyPresentation(_next[i]);
+        }
+
+        internal void ApplyStructure(System.Collections.ObjectModel.ObservableCollection<Row> current)
+        {
+            if (!Structural) return;
+            for (var i = 0; i < _target.Count; i++)
+            {
+                if (i < current.Count && ReferenceEquals(current[i], _target[i])) continue;
+                var found = -1;
+                for (var j = i + 1; j < current.Count; j++)
+                    if (ReferenceEquals(current[j], _target[i])) { found = j; break; }
+                if (found >= 0) current.Move(found, i); else current.Insert(i, _target[i]);
+            }
+            while (current.Count > _target.Count) current.RemoveAt(current.Count - 1);
+        }
+    }
+
+    internal static PatchPlan PreparePatch(IReadOnlyList<Row> current, IReadOnlyList<Row> next)
+    {
+        if (HasStableOrder(current, next)) return new(current, next, false);
         // Compute identity once per row on the structural fallback (group keys sort and join member IDs).
         // Null means ambiguous, including a third duplicate; never reuse it.
         var matches = GridRestoreIdentity.MatchUniqueRows(current, next, Identity, StringComparer.Ordinal);
@@ -62,19 +94,16 @@ internal static class SummaryRowSequence
         var structural = current.Count != target.Length;
         for (var i = 0; !structural && i < target.Length; i++)
             structural = !ReferenceEquals(current[i], target[i]);
-        for (var i = 0; i < next.Count; i++)
-            if (!SameRow(target[i], next[i])) target[i].ApplyPresentation(next[i]);
-        if (!structural) return false;
-        if (!allowStructure) return true;
-        for (var i = 0; i < target.Length; i++)
-        {
-            if (i < current.Count && ReferenceEquals(current[i], target[i])) continue;
-            var found = -1;
-            for (var j = i + 1; j < current.Count; j++) if (ReferenceEquals(current[j], target[i])) { found = j; break; }
-            if (found >= 0) current.Move(found, i); else current.Insert(i, target[i]);
-        }
-        while (current.Count > target.Length) current.RemoveAt(current.Count - 1);
-        return structural;
+        return new(target, next, structural);
+    }
+
+    internal static bool Patch(System.Collections.ObjectModel.ObservableCollection<Row> current,
+        IReadOnlyList<Row> next, bool allowStructure = true)
+    {
+        var plan = PreparePatch(current, next);
+        plan.ApplyPresentation();
+        if (allowStructure) plan.ApplyStructure(current);
+        return plan.Structural;
     }
 
     internal static Dictionary<string, Row> RestoreCandidates(IEnumerable<Row> rows,

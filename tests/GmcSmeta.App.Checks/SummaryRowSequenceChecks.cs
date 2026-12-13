@@ -55,11 +55,13 @@ internal static class SummaryRowSequenceChecks
         // though the rebuilt projection has different instances with the same keys.
         var live = new System.Collections.ObjectModel.ObservableCollection<Row>(original.Take(3));
         var replacement = new[] { original[1] with { Name = "Обновлено" }, original[0] with { Name = "Позиция" } };
-        Require(SummaryRowSequence.Patch(live, replacement, allowStructure: false),
-            "Structural probe must detect reorder/removal.");
-        Require(live.Count == 3 && ReferenceEquals(live[0], original[0]),
-            "Structural probe must not change live row order or membership.");
-        Require(SummaryRowSequence.Patch(live, replacement), "Structural patch must update row order.");
+        var plan = SummaryRowSequence.PreparePatch(live, replacement);
+        Require(plan.Structural && live[1].Name == "Позиция", "Preparing a patch must not mutate presentation.");
+        plan.ApplyPresentation();
+        Require(live.Count == 3 && ReferenceEquals(live[0], original[0]) && live[1].Name == "Обновлено",
+            "Presentation must not change live row order or membership.");
+        plan.ApplyStructure(live);
+        Require(live.Count == 2 && ReferenceEquals(live[0], original[1]), "One plan must update row order.");
         var liveTargets = SummaryRowSequence.RestoreCandidates(live, wanted, "pos:3");
         Require(liveTargets.Count == 2 && ReferenceEquals(liveTargets["pos:2"], live[0]) &&
             ReferenceEquals(liveTargets["pos:1"], live[1]) &&
@@ -205,6 +207,12 @@ internal static class SummaryRowSequenceChecks
         Require(cached.KpGroups is not null && original.KpGroups is not null &&
             !ReferenceEquals(cached.KpGroups[1], original.KpGroups[1]) &&
             ReferenceEquals(cached.KpGroups[2], original.KpGroups[2]), "Only changed group should rebuild.");
+        Require(cached.KpGroups![1].SharedPositionTemplateCount(original.KpGroups![1]) == 2,
+            "Two unchanged positions in the changed system must retain detached formatting.");
+        var changedMarks = Build(Input(next) with { MarkKinds = new() { "nowcost" }, CachedKpGroups = cached.KpGroups });
+        Require(changedMarks.KpGroups![1].SharedPositionTemplateCount(cached.KpGroups[1]) == 0,
+            "Changed mark choices must invalidate position templates.");
+        Equal(changedMarks, Build(Input(next) with { MarkKinds = new() { "nowcost" } }));
         // Live rows are mutable; cache templates, including their member IDs,
         // must never be exposed to a DataGrid or a subsequent projection.
         var live = cached.Rows.Single(r => r.PositionId == 3);

@@ -42,6 +42,26 @@ internal sealed class SummaryKpGroupProjection
         return i == _members.Length;
     }
 
+    // A changed system header must be recalculated from all its members.
+    // Unchanged position templates, however, depend only on the exact row
+    // and mark choices, not on the other positions or the system total.
+    internal bool CanReusePositionTemplates(HashSet<string> marks) =>
+        !_collapsed && _marks.SetEquals(marks);
+
+    internal Row? ReusePositionTemplate(int index, CostSummaryRow member) =>
+        !_collapsed && (uint)index < (uint)_members.Length &&
+        ReferenceEquals(_members[index], member) ? _templates[index + 1] : null;
+
+    // Diagnostic for structural tests; never exposes mutable templates.
+    internal int SharedPositionTemplateCount(SummaryKpGroupProjection previous)
+    {
+        if (_collapsed || previous._collapsed) return 0;
+        var count = 0;
+        for (var i = 1; i < Math.Min(_templates.Count, previous._templates.Count); i++)
+            if (ReferenceEquals(_templates[i], previous._templates[i])) count++;
+        return count;
+    }
+
     internal void AppendRows(List<Row> rows, ref int stripe, System.Threading.CancellationToken token)
     {
         foreach (var template in _templates)

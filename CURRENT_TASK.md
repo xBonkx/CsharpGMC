@@ -1,3 +1,5 @@
+13.12.2026 — GRID-UNIFY-01.04/.12 PARTIAL: reuse неизменённых position templates внутри изменённой группы Сводной; один pure identity patch plan и skip viewport capture при stable order. WPF/source regression checks расширены, не запускались. SQL/FIFO/Undo без изменений. [Подробности](docs/GRID_UNIFY_TODO_20261213.md).
+
 13.12.2026 — GRID-UNIFY-01.08/.12 PARTIAL: общий ExactDecimalSum, CostSummaryAmounts.Snapshot и bounded delta по точному predecessor для общих сумм Сводной; cancellation/full fallback сохранены, group/filter totals пока прежние. 3 regression cases подготовлены, SDK отсутствует. SQL/FIFO/Undo без изменений. [Подробности](docs/GRID_UNIFY_TODO_20261213.md).
 
 13.12.2026 — GRID-UNIFY-01.08/.12 PARTIAL: общий GridSnapshotBuffer<T> (256 slots/pages) для CostRowPreview и индекса Сводной, copy-on-write touched pages, Freeze и snapshot isolation. Buffer/adapter regression cases подготовлены, не запускались: нет SDK. SQL/FIFO/Undo без изменений. [Подробности](docs/GRID_UNIFY_TODO_20261213.md).

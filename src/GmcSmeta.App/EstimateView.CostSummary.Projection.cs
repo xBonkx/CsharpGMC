@@ -248,7 +248,8 @@ public partial class EstimateView
                 var group = input.CachedKpGroups?.GetValueOrDefault(id);
                 if (group is null || !group.Matches(members, title, collapsed, markKinds, token))
                 {
-                    var records = members.Select(member =>
+                    var memberArray = members.ToArray();
+                    var records = memberArray.Select(member =>
                     {
                         token.ThrowIfCancellationRequested();
                         return ToRec(member);
@@ -259,13 +260,17 @@ public partial class EstimateView
                         SummaryRowFromGroup(id, null, title, records, groupAmounts, collapsed)
                     };
                     if (!collapsed)
-                        foreach (var record in records)
+                    {
+                        var reusePositions = group?.CanReusePositionTemplates(markKinds) == true;
+                        for (var i = 0; i < records.Count; i++)
                         {
                             token.ThrowIfCancellationRequested();
-                            templates.Add(SummaryRowFromRec(record, markKinds, odd: false, indented: true));
+                            var template = reusePositions ? group!.ReusePositionTemplate(i, memberArray[i]) : null;
+                            templates.Add(template ?? SummaryRowFromRec(records[i], markKinds, odd: false, indented: true));
                         }
-                    // Only a new cache entry needs its own ordered member array.
-                    group = new SummaryKpGroupProjection(members.ToArray(), title, collapsed, markKinds, groupAmounts, templates);
+                    }
+                    // Templates remain detached; AppendRows copies each live row and its member IDs.
+                    group = new SummaryKpGroupProjection(memberArray, title, collapsed, markKinds, groupAmounts, templates);
                 }
                 kpGroups[id] = group;
                 // Same system order and exact unrounded group amounts as the
