@@ -33,13 +33,16 @@ internal static class SqlSchema32NumericChecks
         {
             var actual=Read(id,field,document);
             Check(actual.Price.Equals(SqlWriteValue.From(expected)) &&
-                (!SqlPositionNumericPolicy.HasFormula(field) || Equals(actual.FormulaEvidence.Value,formula)),
+                (!SqlPositionNumericPolicy.HasFormula(field) || FormulaEquals(actual,formula)),
                 "Numeric original or formula mismatch: "+field);
         }
+        // Logical evidence is a canonical JSON string token, not raw formula text.
+        bool FormulaEquals(SqlPurchasePriceOriginal original, string? formula) =>
+            Equals(original.FormulaEvidence.Value, formula is null ? null : System.Text.Json.JsonSerializer.Serialize(formula));
         void Refuse(Action action)
         {
             try { action(); }
-            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or SqlWriteDependencyException) { return; }
+            catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException || ex is SqlWriteDependencyException) { return; }
             throw new Exception("Ineligible numeric operation was accepted.");
         }
 
@@ -182,7 +185,7 @@ internal static class SqlSchema32NumericChecks
         var failed=Execute(inverse);
         var afterConflict=SqlPurchasePriceOriginal.CaptureOwnedSchema32(cs,nonce,targets,SqlPositionNumericField.SalePrice);
         Check(failed.State==SqlWriteExecutionState.Rejected && afterConflict[0].Price.Equals(SqlWriteValue.From(34d)) &&
-            afterConflict.Skip(1).All(o=>o.Price.Equals(SqlWriteValue.From(33d)) && Equals(o.FormulaEvidence.Value,"=3*11")),
+            afterConflict.Skip(1).All(o=>o.Price.Equals(SqlWriteValue.From(33d)) && FormulaEquals(o,"=3*11")),
             "Numeric group inverse partially overwrote foreign changes.");
         Pass("s1_schema32_numeric_atomic32_history_and_whole_group_conflict");
 

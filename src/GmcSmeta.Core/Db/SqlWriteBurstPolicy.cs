@@ -99,7 +99,7 @@ internal sealed class SqlWriteBurstPolicy
     // Only the narrow note and numeric candidates have explicit coverage here.
     private static bool HasExactFieldScopes(SqlWritePreparedCommand command)
     {
-        if (command.Adapter is not (SqlNoteWriteAdapter or SqlNoteWriteBatchAdapter or SqlNoteWriteHistoryCommand or SqlPurchasePriceWriteCommand or SqlPurchasePriceKeyCommand or SqlProcurementFieldCommand or SqlTotalsArticleCommand))
+        if (command.Adapter is not (SqlNoteWriteAdapter or SqlNoteWriteBatchAdapter or SqlNoteWriteHistoryCommand or SqlSchema32NoteCommand or SqlPurchasePriceWriteCommand or SqlPurchasePriceKeyCommand or SqlProcurementFieldCommand or SqlTotalsArticleCommand))
             return false;
         foreach (var expectation in command.Intent.Expectations)
         {

@@ -68,6 +68,10 @@ internal static class SqlSchema32NoteWriterChecks
                 state.Parameters.Add("@excluded",SqlDbType.BigInt).Value=row+210;
                 state.ExecuteNonQuery();
             }
+            // PilotSchema declares note NOT NULL. Exercise the explicitly
+            // supported nullable note variant only on this fresh synthetic
+            // fixture; do not claim this is the restored actual schema32.
+            Exec("ALTER TABLE dbo.positions ALTER COLUMN note nvarchar(max) NULL;",tx);
             // Exact text originals for the owned history rehearsal, before guards.
             using (var notes = new SqlCommand("""
                 UPDATE dbo.positions SET note=CASE id

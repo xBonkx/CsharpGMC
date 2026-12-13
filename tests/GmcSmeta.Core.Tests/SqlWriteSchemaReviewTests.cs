@@ -17,10 +17,13 @@ public sealed class SqlWriteSchemaReviewTests
                 ("contracts","annex_number") => (400,false),
                 ("contracts","discount_percent") or ("acts","discount_percent") or
                     ("acts","manual_total_cents") or ("agreements","row_version") => (8,false),
-                ("acts","discount_override") => (1,false),
+                ("acts","discount_override") or ("positions","out_of_kp") => (1,false),
+                ("positions","qty") or ("positions","price") => (8,false),
+                ("positions","purchase_price") or ("positions","work_price") or
+                    ("positions","work_cost") or ("positions","work_sell") => (8,true),
                 _ => (-1,false)
             };
-            return new Column(c.Table,c.Column,c.Type,shape.Item1,0,0,shape.Item2,false,false,null,false);
+            return new Column(c.Table,c.Column,c.Type,shape.Item1,c.Type=="float"?53:0,0,shape.Item2,false,false,null,false);
         }).ToArray();
     }
 
@@ -93,6 +96,16 @@ public sealed class SqlWriteSchemaReviewTests
         Assert.Contains(issues,b => b.Contains("incompatible column: positions.qty"));
         Assert.Contains(issues,b => b.Contains("identity: positions"));
         Assert.Contains(issues,b => b.Contains("positions.extra"));
+    }
+
+    [Fact]
+    public void NumericShapeRequiresEightByteFloatAndPlanningMembershipFlag()
+    {
+        var columns = Columns().Where(c=>c.Name!="out_of_kp").Select(c=>
+            c.Table=="positions" && c.Name=="work_cost" ? c with { Length=4, Precision=24 } : c).ToArray();
+        var issues = Assess(Healthy(),columns,Composite(),Keys(),[]);
+        Assert.Contains(issues,b=>b.Contains("incompatible column: positions.out_of_kp"));
+        Assert.Contains(issues,b=>b.Contains("numeric storage: positions.work_cost"));
     }
 
     [Fact]

@@ -39,6 +39,7 @@ internal static class SqlWriteSchemaReview
         ("systems","id","bigint"), ("systems","contract_id","bigint"),
         ("positions","id","bigint"), ("positions","system_id","bigint"),
         ("positions","parent_id","bigint"), ("positions","stage_src","bigint"),
+        ("positions","out_of_kp","bit"),
         ("positions","note","nvarchar"), ("positions","formulas","nvarchar"),
         ("positions","qty","float"), ("positions","price","float"),
         ("positions","purchase_price","float"), ("positions","work_price","float"),
@@ -246,6 +247,12 @@ internal static class SqlWriteSchemaReview
         foreach (var key in new[] { ("positions","note"), ("positions","formulas") })
             if (byName.TryGetValue(key, out var column) && column.Length != -1)
                 blockers.Add("Unreviewed text capacity: " + key.Item1 + "." + key.Item2);
+        // The logical numeric reader and CAS require SQL float(53), not
+        // four-byte/low-precision values. No coercion of financial originals.
+        foreach (var field in new[] { "qty", "price", "purchase_price", "work_price", "work_cost", "work_sell" })
+            if (byName.TryGetValue(("positions",field), out var numeric) &&
+                (numeric.Length != 8 || numeric.Precision != 53))
+                blockers.Add("Unreviewed numeric storage: positions." + field);
         // Composite membership must remain a trusted enabled FK. Separate
         // single-column foreign keys do not establish same-object ownership.
         var composite = foreignKeys.Where(f => f.Table == "contracts" && f.ReferencedSchema == "dbo" &&
