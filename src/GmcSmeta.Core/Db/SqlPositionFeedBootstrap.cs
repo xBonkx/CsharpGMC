@@ -58,6 +58,41 @@ internal static class SqlFeedSnapshot
             token.ThrowIfCancellationRequested();
             return result;
         }, token);
+
+    // Explicit, separate synthetic schema32 transport. No ordinary database
+    // opener, no restored-copy/production admission. One physical read worker.
+    internal static Task<T> RunOwnedSchema32Async<T>(string connectionString, string nonce,
+        Func<SqlConnection, SqlTransaction, CancellationToken, T> read, CancellationToken token)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, nonce);
+        return Task.Run(() =>
+        {
+            token.ThrowIfCancellationRequested();
+            using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(connectionString, nonce);
+            token.ThrowIfCancellationRequested();
+            using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
+            var result = read(conn, tx, token);
+            token.ThrowIfCancellationRequested();
+            tx.Commit();
+            token.ThrowIfCancellationRequested();
+            return result;
+        }, token);
+    }
+
+    // Only the single reviewed schema32 note kind may be enabled in this
+    // fixture view. Unexpected admission changes invalidate the whole view.
+    internal static bool IsSchema32NoteAdmitted(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    {
+        RequireSnapshot(conn, tx);
+        using var command = new SqlCommand("SELECT CASE WHEN (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate +
+            ") AND EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2 AND enabled=1)" +
+            " AND NOT EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE enabled=1 AND kind<>@kind)" +
+            " THEN 1 ELSE 0 END;", conn, tx) { CommandTimeout = 5 };
+        command.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = SqlSchema32NoteCommand.CommandKind;
+        using var cancellation = SqlReadCancellation.Register(command, token);
+        return Equals(SqlReadCancellation.Scalar(command, token), 1);
+    }
 }
 
 /// <summary>Exact initial note/numeric originals and notification watermark from one
@@ -133,6 +168,33 @@ public sealed class SqlPositionFeedBootstrap
             ct.ThrowIfCancellationRequested();
             return CaptureCore(conn, tx, contractId, ids, SqlPositionFeedFields.Note, ct,
                 requireCompleteGuardCoverage: true);
+        }, token);
+    }
+
+    // The existing bootstrap/view/gate contract is reused; no second cursor or
+    // publication mechanism. All selected rows and the watermark share one Snapshot.
+    internal static Task<SqlPositionFeedBootstrap> CaptureOwnedSchema32NotesAsync(string connectionString,
+        string nonce, long contractId, IEnumerable<long> positions, CancellationToken token = default)
+    {
+        var ids = ValidateLargeSelection(contractId, positions, SqlPositionFeedFields.Note);
+        if (ids.Length == 0) throw new ArgumentException("Select displayed notes.", nameof(positions));
+        return SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
+        {
+            if (!SqlFeedSnapshot.IsSchema32NoteAdmitted(conn, tx, ct))
+                throw new InvalidOperationException("Schema32 note fixture admission changed.");
+            var cursor = SqlWriteNotificationFeed.CaptureCursor(conn, tx, ct, requireCompleteGuardCoverage: true);
+            var notes = new List<SqlNoteWriteBaseline>(ids.Length);
+            var budget = new SqlFeedProjectionBudget();
+            foreach (var batch in SqlFeedSnapshot.Batches(ids, SqlPositionFeedFields.Note))
+            {
+                ct.ThrowIfCancellationRequested();
+                var originals = SqlPlainPositionRead.ReadSchema32Notes(conn, tx,
+                    batch.Select(id => (contractId, id)).ToArray(), ct, budget);
+                if (originals.Count != batch.Count || originals.Any(o => o.ProtocolEpoch != cursor.ProtocolEpoch))
+                    throw new SqlWriteDependencyException("Schema32 note projection or epoch changed.");
+                notes.AddRange(originals);
+            }
+            return new SqlPositionFeedBootstrap(new SqlNoteFeedView(contractId, ids), cursor, notes.AsReadOnly(), []);
         }, token);
     }
 

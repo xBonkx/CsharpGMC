@@ -69,6 +69,18 @@ public sealed class SqlSchema32NoteAdmissionTests
         Assert.Equal(SqlNoteWriteBatchAdapter.MaxPositions + 1, count);
     }
 
+    [Fact]
+    public void Schema32FeedRejectsMixedViewAndNonOwnedTargetsBeforeSql()
+    {
+        const string ordinary = "Server=localhost;Database=GmcSmetaPilot_Synthetic;Integrated Security=True";
+        var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 10, 2, 1);
+        var mixed = new SqlNoteFeedPublicationGate(new(7, [1L], SqlPositionFeedFields.All), cursor).TryBegin()!;
+        Assert.Throws<ArgumentException>(() => SqlNoteFeedReadback.ReadOwnedSchema32Async(ordinary,Nonce,mixed));
+        var note = new SqlNoteFeedPublicationGate(new(7, [1L]), cursor).TryBegin()!;
+        Assert.Throws<InvalidOperationException>(() => SqlNoteFeedReadback.ReadOwnedSchema32Async(ordinary,Nonce,note));
+        Assert.Throws<InvalidOperationException>(() => SqlPositionFeedBootstrap.CaptureOwnedSchema32NotesAsync(ordinary,Nonce,7,[1L]));
+    }
+
     private sealed class WrongAdapter : ISqlWriteAdapter
     {
         public string Kind => SqlSchema32NoteCommand.CommandKind;

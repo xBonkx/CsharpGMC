@@ -48,7 +48,8 @@ internal static class SqlPlainPositionRead
     // Reuse the same result layout, plain ownership predicates and bounded SQL
     // batch. The caller has already checked exact owned fixture provenance.
     internal static IReadOnlyList<SqlNoteWriteBaseline> ReadSchema32Notes(SqlConnection conn, SqlTransaction tx,
-        IReadOnlyList<(long ContractId, long PositionId)> targets, CancellationToken token = default)
+        IReadOnlyList<(long ContractId, long PositionId)> targets, CancellationToken token = default,
+        SqlFeedProjectionBudget? budget = null)
     {
         SqlWriteClientAdmission.RequireScopedPilot(conn);
         if (!ReferenceEquals(tx.Connection, conn) ||
@@ -59,9 +60,14 @@ internal static class SqlPlainPositionRead
             "AND EXISTS(SELECT 1 FROM dbo.meta sv WHERE sv.[key]=N'schema_version' AND sv.[value]=N'28')",
             Schema32NoteEligibility).Replace("{{value}}", "p.note").Replace("{{extra}}", "")
             .Replace("{{lockPredicate}}", "AND c.locked=0");
+        var textBudget = budget ?? new SqlFeedProjectionBudget();
         return ReadCore(conn, tx, targets, template,
-            static (reader, contractId, positionId) => new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true),
-            null, token);
+            (reader, contractId, positionId) =>
+            {
+                textBudget.ChargeIdentity(reader);
+                textBudget.Charge(reader, 6);
+                return new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true);
+            }, null, token);
     }
 
     // Review-only query: never returns writable baseline objects or uses
@@ -227,7 +233,8 @@ internal static class SqlPlainPositionRead
         command.CommandText = template.Replace("{{targets}}", BindTargets(command, targets, masks))
             .Replace("{{maskColumn}}", masks is null ? "" : ",mask");
         token.ThrowIfCancellationRequested();
-        using var reader = command.ExecuteReader();
+        using var cancellation = SqlReadCancellation.Register(command, token);
+        using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(command, token);
         var result = new T[targets.Count];
         for (var index = 0; index < targets.Count; index++)
         {

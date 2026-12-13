@@ -76,6 +76,46 @@ public static class SqlNoteFeedReadback
         return ReadFromPage(connection, transaction, ticket, page, token);
     }
 
+    // Separate owned schema32 entry; reuse the existing feed and publication
+    // ticket. No schema28 projection, numeric adapter or ordinary WPF fallback.
+    internal static Task<SqlNoteFeedRefreshResult> ReadOwnedSchema32Async(string connectionString,
+        string nonce, SqlNoteFeedReadTicket ticket, CancellationToken token = default, int pageSize = 64)
+    {
+        ArgumentNullException.ThrowIfNull(ticket);
+        if (ticket.View.Fields != SqlPositionFeedFields.Note || ticket.View.FinancialRows is not null ||
+            ticket.View.ProcurementPositions is not null || ticket.View.Positions.Count == 0)
+            throw new ArgumentException("Exact schema32 note-only view required.", nameof(ticket));
+        if (pageSize is < 1 or > 256) throw new ArgumentOutOfRangeException(nameof(pageSize));
+        return SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
+        {
+            if (!SqlFeedSnapshot.IsSchema32NoteAdmitted(conn, tx, ct))
+                return new SqlNoteFeedRefreshResult(ticket, new(ticket.Cursor, [], reason: "Schema32NoteAdmissionChanged"),
+                    SqlNoteFeedRefreshState.RequiresResync, [], "Schema32NoteAdmissionChanged");
+            var page = SqlWriteNotificationFeed.Read(conn, tx, ticket.Cursor, pageSize, ct, requireCompleteGuardCoverage: true);
+            // Only notes are currently admitted. Any other notification is
+            // unexpected here, even if a generic view could ignore its field.
+            if (page.Notifications.Any(n => n.Targets.Any(t => t.Entity != SqlWriteEntity.Position || t.Field != "note")))
+                return new SqlNoteFeedRefreshResult(ticket, page, SqlNoteFeedRefreshState.RequiresResync, [], "UnsupportedSchema32Notification");
+            var plan = Plan(ticket, page, ct);
+            if (plan.State != SqlNoteFeedRefreshState.Ready)
+                return new SqlNoteFeedRefreshResult(ticket, page, plan.State, [], plan.Reason);
+            if (plan.Positions.Length == 0)
+                return new SqlNoteFeedRefreshResult(ticket, page, SqlNoteFeedRefreshState.Ready, []);
+            try
+            {
+                var notes = SqlPlainPositionRead.ReadSchema32Notes(conn, tx,
+                    plan.Positions.Select(id => (ticket.View.ContractId, id)).ToArray(), ct);
+                if (notes.Any(o => o.ProtocolEpoch != ticket.Cursor.ProtocolEpoch))
+                    return new SqlNoteFeedRefreshResult(ticket, page, SqlNoteFeedRefreshState.RequiresResync, [], "OriginalEpochChanged");
+                return new SqlNoteFeedRefreshResult(ticket, page, SqlNoteFeedRefreshState.Ready, notes);
+            }
+            catch (SqlWriteDependencyException)
+            {
+                return new SqlNoteFeedRefreshResult(ticket, page, SqlNoteFeedRefreshState.RequiresResync, [], "OriginalScopeChanged");
+            }
+        }, token);
+    }
+
     // Only internal callers with a page read in THIS active Snapshot may
     // reuse the plan/projection path. Never accept externally supplied pages.
     internal static SqlNoteFeedRefreshResult ReadFromPage(SqlConnection connection, SqlTransaction transaction,
