@@ -1,3 +1,5 @@
+13.12.2026 — GRID-UNIFY-01.05 PARTIAL: общий GridSearchRequestSlot Материалов/Сводной, единое ownership/cancellation устаревшего поиска, guards сохранены; три unit cases подготовлены, не запускались. [Подробности](GRID_UNIFY_TODO_20261213.md).
+
 13.12.2026 — GRID-UNIFY-01.05 PARTIAL: один GridSearchDebounce на поле поиска, общий Schedule/active/blocked/clear/focus для КП/Материалов/Сводной. Source и WPF smoke подготовлены, не запускались; SQL/Undo/релиз без изменений. [Подробности](GRID_UNIFY_TODO_20261213.md).
 
 13.12.2026 — Аудит учёта TODO: пересчитаны четыре основных раздела по уникальным строкам, добавлены открытые приоритеты, SPACE-05 синхронизирован с ранее принятой Windows-проверкой 08.12, PERF-068 нормализован OPEN → NOT STARTED без изменения объёма. Новых технических приёмок нет.

@@ -1,0 +1,55 @@
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class GridSearchRequestSlotTests
+{
+    [Fact]
+    public void NewQueryCancelsOldAndOldCompletionCannotClearNew()
+    {
+        var slot = new GridSearchRequestSlot();
+        using var first = slot.Begin();
+        Assert.True(first.IsCurrent);
+        using var latest = slot.Begin();
+        Assert.True(first.Token.IsCancellationRequested);
+        Assert.False(first.IsCurrent);
+        Assert.True(latest.IsCurrent);
+
+        first.Dispose();
+        Assert.True(latest.IsCurrent);
+        Assert.False(latest.Token.IsCancellationRequested);
+    }
+
+    [Fact]
+    public void CancellationInvalidatesBeforeCallbacksAndAllowsRestart()
+    {
+        var slot = new GridSearchRequestSlot();
+        using var first = slot.Begin();
+        bool? currentDuringCancel = null;
+        using var callback = first.Token.Register(() => currentDuringCancel = first.IsCurrent);
+        slot.Cancel();
+        slot.Cancel();
+        Assert.False(currentDuringCancel ?? true);
+        Assert.True(first.Token.IsCancellationRequested);
+        Assert.False(first.IsCurrent);
+
+        using var next = slot.Begin();
+        Assert.True(next.IsCurrent);
+        Assert.False(next.Token.IsCancellationRequested);
+    }
+
+    [Fact]
+    public void CompletedRequestNoLongerOwnsPublicationAndSlotsAreIndependent()
+    {
+        var left = new GridSearchRequestSlot();
+        var right = new GridSearchRequestSlot();
+        using var first = left.Begin();
+        using var other = right.Begin();
+        first.Dispose();
+        Assert.False(first.IsCurrent);
+        left.Cancel();
+        Assert.False(first.Token.IsCancellationRequested);
+        Assert.True(other.IsCurrent);
+        Assert.False(other.Token.IsCancellationRequested);
+    }
+}

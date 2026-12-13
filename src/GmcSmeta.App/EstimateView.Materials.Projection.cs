@@ -130,19 +130,14 @@ public partial class EstimateView
         }
     }
 
-    private CancellationTokenSource? _materialsSearchProjection;
+    private readonly GridSearchRequestSlot _materialsSearchProjection = new();
     private sealed record MaterialsFilterOptions(string Query, bool NoCost, bool NoPrice, long? SystemId);
 
     private MaterialsFilterOptions CaptureMaterialsFilter() => new(MaterialsSearch?.Text ?? "",
         MaterialsNoCostToggle?.IsChecked == true, MaterialsNoPriceToggle?.IsChecked == true,
         (MaterialsSystemFilter?.SelectedItem as MatSystemOption)?.Id);
 
-    private void CancelMaterialsSearchProjection()
-    {
-        var cancellation = _materialsSearchProjection;
-        _materialsSearchProjection = null;
-        cancellation?.Cancel();
-    }
+    private void CancelMaterialsSearchProjection() => _materialsSearchProjection.Cancel();
 
     private async void RequestMaterialsSearchProjection()
     {
@@ -154,16 +149,15 @@ public partial class EstimateView
         var options = CaptureMaterialsFilter();
         var version = _materialsLoadVersion;
         var revision = _materialsRevision;
-        using var cancellation = new CancellationTokenSource();
-        _materialsSearchProjection = cancellation;
-        var token = cancellation.Token;
+        using var request = _materialsSearchProjection.Begin();
+        var token = request.Token;
         try
         {
             var expansion = index.CaptureExpansion();
             using var timing = StartupTrace.MeasureElapsed("embedded_materials_search_projection");
             var result = await Task.Run(() => index.Filter(options.Query, options.NoCost, options.NoPrice,
                 options.SystemId, expanded: expansion, token: token), token);
-            if (token.IsCancellationRequested || !ReferenceEquals(_materialsSearchProjection, cancellation) ||
+            if (!request.IsCurrent ||
                 _detached || _visibleEstimateMode != "materials" || _materialsLoading || _materialsBusy ||
                 version != _materialsLoadVersion || revision != _materialsRevision ||
                 !ReferenceEquals(index, _materialsVisibleRows) || options != CaptureMaterialsFilter() ||
@@ -181,12 +175,8 @@ public partial class EstimateView
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            if (ReferenceEquals(_materialsSearchProjection, cancellation) && !_detached)
+            if (request.IsCurrent && !_detached)
                 SetStatus("Материалы: ошибка поиска — " + ex.Message, true);
-        }
-        finally
-        {
-            if (ReferenceEquals(_materialsSearchProjection, cancellation)) _materialsSearchProjection = null;
         }
     }
 }

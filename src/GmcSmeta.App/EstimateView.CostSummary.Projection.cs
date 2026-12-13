@@ -8,7 +8,7 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    private CancellationTokenSource? _summarySearchProjection;
+    private readonly GridSearchRequestSlot _summarySearchProjection = new();
     internal sealed record SummaryProjectionInput(CostSummaryData Data, CostSummarySearchIndex Index,
         Dictionary<long, string> Labels, HashSet<long>? SystemIds, string Search, string Mode, string Sort,
         bool MissingOnly, CostMissingPrice MissingMask, HashSet<string> MarkKinds,
@@ -122,12 +122,7 @@ public partial class EstimateView
         return true;
     }
 
-    private void CancelSummarySearchProjection()
-    {
-        var cancellation = _summarySearchProjection;
-        _summarySearchProjection = null;
-        cancellation?.Cancel();
-    }
+    private void CancelSummarySearchProjection() => _summarySearchProjection.Cancel();
 
     // Only the captured financial snapshot and detached rows are used off Dispatcher.
     // Other rebuilds (including authoritative write readback) cancel this search.
@@ -139,15 +134,14 @@ public partial class EstimateView
             _costSummaryData is not { } data || SummaryGrid is null || HasGridEdit(SummaryGrid)) return;
         var revision = _summaryRevision;
         var version = _summaryLoadVersion;
-        using var cancellation = new CancellationTokenSource();
-        _summarySearchProjection = cancellation;
-        var token = cancellation.Token;
+        using var request = _summarySearchProjection.Begin();
+        var token = request.Token;
         try
         {
             var input = CaptureSummaryProjection(data);
             using var timing = StartupTrace.MeasureElapsed("embedded_summary_search_projection");
             var result = await Task.Run(() => BuildSummaryProjection(input, token), token);
-            if (token.IsCancellationRequested || !ReferenceEquals(_summarySearchProjection, cancellation) ||
+            if (!request.IsCurrent ||
                 _detached || _visibleEstimateMode != "summary" || _summaryLoading || _summaryBusy ||
                 version != _summaryLoadVersion || revision != _summaryRevision ||
                 !ReferenceEquals(data, _costSummaryData) || !_summarySearchDirty ||
@@ -157,12 +151,8 @@ public partial class EstimateView
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            if (ReferenceEquals(_summarySearchProjection, cancellation) && !_detached)
+            if (request.IsCurrent && !_detached)
                 SetStatus("Сводная: ошибка поиска — " + ex.Message, true);
-        }
-        finally
-        {
-            if (ReferenceEquals(_summarySearchProjection, cancellation)) _summarySearchProjection = null;
         }
     }
 
