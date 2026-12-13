@@ -357,4 +357,87 @@ public sealed class SqlNoteFeedReadbackTests
         Assert.Equal(513, max.Parameters.Count);
     }
 
+    [Fact]
+    public void LargeBootstrapBoundsRowsAndPreservesOrderedBatches()
+    {
+        var ids = Enumerable.Range(1, 2500).Select(i => (long)i).Reverse().ToArray();
+        var captured = SqlPositionFeedBootstrap.ValidateLargeSelection(7, ids, SqlPositionFeedFields.All);
+        Assert.Equal(ids, captured);
+        var batches = SqlFeedSnapshot.Batches(captured, SqlPositionFeedFields.All).ToArray();
+        Assert.Equal(70, batches.Length);
+        Assert.All(batches, batch => Assert.InRange(batch.Count, 1, 36));
+        Assert.Equal(ids, batches.SelectMany(batch => batch).ToArray());
+        Assert.Throws<ArgumentException>(() => SqlPositionFeedBootstrap.ValidateLargeSelection(7,
+            ids.Append(2501L), SqlPositionFeedFields.All));
+        Assert.Throws<ArgumentException>(() => SqlPositionFeedBootstrap.ValidateLargeSelection(7,
+            ids.Take(50).Append(ids[0]), SqlPositionFeedFields.All));
+        Assert.Equal(2500, SqlProcurementFeedBootstrap.ValidateLargeSelection(7, ids,
+            SqlPositionFeedFields.ProcurementAll).Length);
+        Assert.Throws<ArgumentOutOfRangeException>(() => SqlProcurementFeedBootstrap.ValidateLargeSelection(
+            7, ids, SqlPositionFeedFields.Note));
+    }
+
+    [Fact]
+    public void LargeProcurementIdentityMapRejectsDuplicatesAndUnknownRows()
+    {
+        var ids = Enumerable.Range(1, 2500).Select(i => (long)i).ToArray();
+        var map = ids.Select(id => (id + 10_000, id)).ToArray();
+        var view = new SqlNoteFeedView(7, ids, SqlPositionFeedFields.ProcurementAll, map);
+        Assert.Equal(2500, view.ProcurementPositions!.Count);
+        var gate = new SqlNoteFeedPublicationGate(view, Cursor());
+        var ticket = gate.TryBegin()!;
+        var plan = SqlNoteFeedReadback.Plan(ticket, Page(ticket,
+            [new(SqlWriteEntity.Procurement, 12_500, "cost_price")]));
+        Assert.Equal(new[] { (12_500L, SqlPositionFeedFields.FactCost) }, plan.ProcurementTargets);
+        Assert.Throws<ArgumentException>(() => new SqlNoteFeedView(7, ids, SqlPositionFeedFields.FactCost,
+            map.Take(2499).Append(map[0])));
+        Assert.Throws<ArgumentException>(() => new SqlNoteFeedView(7, ids.Append(2501L),
+            SqlPositionFeedFields.FactCost, map.Append((12_501L, 2501L))));
+    }
+
+    [Fact]
+    public void ProjectionTextBudgetIsCumulativeAndRejectsOverflowWithoutMutation()
+    {
+        var budget = new SqlFeedProjectionBudget();
+        for (var i = 0; i < 8; i++) budget.Charge(1_000_000);
+        budget.Charge(388_608);
+        Assert.Equal(16L * 1024 * 1024, budget.Bytes);
+        Assert.Throws<SqlWriteDependencyException>(() => budget.Charge(1));
+        Assert.Equal(16L * 1024 * 1024, budget.Bytes);
+        var fresh = new SqlFeedProjectionBudget();
+        Assert.Throws<SqlWriteDependencyException>(() => fresh.Charge(1_000_001));
+        Assert.Throws<SqlWriteDependencyException>(() => fresh.Charge(-1));
+        Assert.Equal(0L, fresh.Bytes);
+    }
+
+    [Fact]
+    public void UnchangedPendingSnapshotIsReusedButRetiredTicketIsImmutable()
+    {
+        var gate = new SqlNoteFeedPublicationGate(new(7, [1, 2], SqlPositionFeedFields.All), Cursor());
+        gate.SetPending(1, SqlPositionFeedFields.Note, true);
+        var first = gate.TryBegin()!;
+        gate.Release(first);
+        var second = gate.TryBegin()!;
+        Assert.Same(first.Pending, second.Pending);
+        gate.SetPending(2, SqlPositionFeedFields.WorkCost, true);
+        Assert.Null(gate.TryBegin());
+        Assert.DoesNotContain((2L, SqlPositionFeedFields.WorkCost), second.Pending);
+        gate.Release(second);
+        var third = gate.TryBegin()!;
+        Assert.NotSame(second.Pending, third.Pending);
+        Assert.Contains((2L, SqlPositionFeedFields.WorkCost), third.Pending);
+    }
+
+    [Fact]
+    public async Task CancelledLargeBootstrapsNeverOpenSql()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var ids = Enumerable.Range(1, 300).Select(i => (long)i);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => SqlPositionFeedBootstrap.CaptureLargeAsync(
+            "must not connect", 7, ids, SqlPositionFeedFields.All, cts.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => SqlProcurementFeedBootstrap.CaptureLargeAsync(
+            "must not connect", 7, ids, SqlPositionFeedFields.ProcurementAll, cts.Token));
+    }
+
 }
