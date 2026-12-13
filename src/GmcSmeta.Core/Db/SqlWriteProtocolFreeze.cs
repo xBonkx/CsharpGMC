@@ -16,25 +16,30 @@ internal static class SqlWriteProtocolFreeze
     internal sealed record Result(Guid Epoch, int DisabledKinds);
 
     internal static Result FreezeOwnedFixture(string connectionString, string nonce, Guid epoch,
-        int lockTimeoutMs = 15000)
+        int lockTimeoutMs = 15000) =>
+        FreezeCore(connectionString, nonce, epoch, lockTimeoutMs, schema32: false);
+
+    internal static Result FreezeOwnedSchema32Fixture(string connectionString, string nonce, Guid epoch,
+        int lockTimeoutMs = 15000) =>
+        FreezeCore(connectionString, nonce, epoch, lockTimeoutMs, schema32: true);
+
+    private static Result FreezeCore(string connectionString, string nonce, Guid epoch,
+        int lockTimeoutMs, bool schema32)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, nonce);
         if (epoch == Guid.Empty) throw new ArgumentException("Exact protocol epoch required.", nameof(epoch));
         if (lockTimeoutMs is < 0 or > 15000) throw new ArgumentOutOfRangeException(nameof(lockTimeoutMs));
-        using var conn = SqlServerDatabase.Open(connectionString);
+        using var conn = schema32 ? SqlWriteClientAdmission.OpenOwnedFixtureTransport(connectionString, nonce) :
+            SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
         // Verify provenance before acquiring an exclusive lock on any database.
-        using (var identity = new SqlCommand("SELECT CASE WHEN " + SqlWriteClientAdmission.OwnedFixturePredicate +
-            " THEN 1 ELSE 0 END;", conn, tx) { CommandTimeout = 5 })
-        {
-            identity.Parameters.Add("@nonce", SqlDbType.NVarChar, 40).Value = nonce;
-            if (!Equals(identity.ExecuteScalar(), 1))
-                throw new InvalidOperationException("Owned fixture identity mismatch.");
-        }
+        SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
         SqlWriteScopeLocks.Acquire(conn, tx,
             new([new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Exclusive)]), lockTimeoutMs);
         using var command = new SqlCommand("""
             SET NOCOUNT ON;
+            IF NOT EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=@schema)
+                THROW 51006,'Freeze schema mismatch',1;
             IF NOT EXISTS(SELECT 1 FROM dbo.gmc_write_protocol
                 WHERE id=1 AND protocol_version=2 AND epoch=@epoch)
                 THROW 51006,'Freeze epoch mismatch',1;
@@ -49,6 +54,7 @@ internal static class SqlWriteProtocolFreeze
             SELECT @disabled;
             """, conn, tx) { CommandTimeout = 30 };
         command.Parameters.Add("@epoch", SqlDbType.UniqueIdentifier).Value = epoch;
+        command.Parameters.Add("@schema", SqlDbType.NVarChar, 2).Value = schema32 ? "32" : "28";
         int disabled;
         using (var reader = command.ExecuteReader())
         {
