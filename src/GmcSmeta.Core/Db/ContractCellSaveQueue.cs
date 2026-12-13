@@ -109,16 +109,43 @@ public sealed class ContractCellSaveQueue
     // No continuation on a worker thread may release its publication protection.
     internal ProtectedPositionSubmission EnqueueProtectedPosition(SqlWritePreparedCommand command,
         OrderedWriteGate gate, SqlNoteFeedPublicationGate publication)
+        => EnqueueProtected(command, gate, publication, plainPositionOnly: true);
+
+    internal ProtectedPositionSubmission EnqueueProtected(SqlWritePreparedCommand command,
+        OrderedWriteGate gate, SqlNoteFeedPublicationGate publication)
+        => EnqueueProtected(command, gate, publication, plainPositionOnly: false);
+
+    private ProtectedPositionSubmission EnqueueProtected(SqlWritePreparedCommand command,
+        OrderedWriteGate gate, SqlNoteFeedPublicationGate publication, bool plainPositionOnly)
     {
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(gate);
         ArgumentNullException.ThrowIfNull(publication);
         if (_scoped is null || !_scoped.Owns(command.Intent))
-            throw new InvalidOperationException("Position input must belong to this scoped queue context.");
-        var protection = publication.AcquirePositionIntentPending(command.Intent);
-        var reservation = gate.Reserve();
-        var completion = EnqueueScoped(command, reservation);
-        return new ProtectedPositionSubmission(command.Intent, completion, protection);
+            throw new InvalidOperationException("Input must belong to this scoped queue context.");
+        // Restrict the generalized bridge to reviewed narrow domain adapters.
+        // The compatibility position-only entry retains its original contract.
+        if (!plainPositionOnly && command.Adapter is not (SqlNoteWriteAdapter or SqlNoteWriteBatchAdapter or
+            SqlNoteWriteHistoryCommand or SqlPurchasePriceKeyCommand or SqlPurchasePriceWriteCommand or
+            SqlProcurementFieldCommand or SqlTotalsArticleCommand))
+            throw new InvalidOperationException("This domain has no protected projection admission.");
+        var protection = plainPositionOnly ? publication.AcquirePositionIntentPending(command.Intent) :
+            publication.AcquireIntentPending(command.Intent);
+        OrderedWriteGate.Ticket? reservation = null;
+        try
+        {
+            reservation = gate.Reserve();
+            var completion = EnqueueScoped(command, reservation);
+            return new ProtectedPositionSubmission(command.Intent, completion, protection);
+        }
+        catch
+        {
+            // Reserve/pre-admission exceptions must not strand a pending marker.
+            // A transferred ticket remains owned by the queue.
+            if (reservation is not null && !reservation.HasScopedAdmission) reservation.Dispose();
+            if (reservation is null || !reservation.HasScopedAdmission) protection.Dispose();
+            throw;
+        }
     }
 
     internal sealed class ProtectedPositionSubmission
