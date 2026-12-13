@@ -40,7 +40,7 @@ internal static class EstimateGridRowUpdates
         if (grid.ItemsSource is not ObservableCollection<EditableEstimateRow> existing ||
             existing.Count != next.Count || grid.Items.SortDescriptions.Count != 0 ||
             grid.Items.GroupDescriptions?.Count > 0 ||
-            grid.Items is IEditableCollectionView { IsEditingItem: true } ||
+            GridEditInteraction.HasPendingEdit(grid) ||
             grid.SelectedItems.Count > MaxReplacements)
             return false;
 
@@ -77,7 +77,7 @@ internal static class EstimateGridRowUpdates
         if (currentRow is not null && current.Column is not null &&
             (!ReferenceEquals(grid.CurrentCell.Item, currentRow) ||
              !ReferenceEquals(grid.CurrentCell.Column, current.Column)))
-            grid.CurrentCell = new DataGridCellInfo(currentRow, current.Column);
+            GridSelectionScope.RestoreCurrentCell(grid, currentRow, current.Column);
         return true;
     }
 
@@ -88,7 +88,7 @@ internal static class EstimateGridRowUpdates
         if (grid.ItemsSource is not ObservableCollection<EditableEstimateRow> existing ||
             existing.Count <= next.Count || existing.Count - next.Count > MaxReplacements ||
             grid.Items.SortDescriptions.Count != 0 || grid.Items.GroupDescriptions?.Count > 0 ||
-            grid.Items is IEditableCollectionView { IsEditingItem: true }) return false;
+            GridEditInteraction.HasPendingEdit(grid)) return false;
         var remove = new List<int>();
         var replace = new List<(int Index, EditableEstimateRow Row)>();
         var j = 0;
@@ -125,6 +125,14 @@ internal static class EstimateGridRowUpdates
         bool preserveViewport = false, bool selectNeighbor = false, bool reuseSource = false,
         bool preserveAllSelection = false)
     {
+        // A truly unchanged source has no state to restore. Test the exact
+        // live references before allocating identity maps or reading the viewport.
+        var reusable = reuseSource && grid.ItemsSource is EstimateBatchRowCollection &&
+            grid.Items.SortDescriptions.Count == 0 && grid.Items.GroupDescriptions?.Count is not > 0 &&
+            grid.Items.Filter is null && !GridEditInteraction.HasPendingEdit(grid)
+            ? (EstimateBatchRowCollection)grid.ItemsSource : null;
+        if (reusable is not null && GridRowSequence.SameReferences(reusable, next)) return;
+
         var viewport = preserveViewport ? GridViewportOffsets.Capture(grid) : null;
         var primary = grid.SelectedItem as EditableEstimateRow;
         var previousCell = grid.CurrentCell;
@@ -138,15 +146,8 @@ internal static class EstimateGridRowUpdates
         var primaryIndex = selectNeighbor && primary is not null ? grid.Items.IndexOf(primary) : -1;
         var neighbor = oldRows is not null && primaryIndex >= 0 && targets.Primary is null && targets.Selected.Length == 0
             ? NeighborAfterRemoval(oldRows, next, primaryIndex) : null;
-        if (reuseSource && grid.ItemsSource is EstimateBatchRowCollection batch &&
-            grid.Items.SortDescriptions.Count == 0 && grid.Items.GroupDescriptions?.Count is not > 0 &&
-            grid.Items.Filter is null &&
-            grid.Items is not IEditableCollectionView { IsEditingItem: true } &&
-            grid.Items is not IEditableCollectionView { IsAddingNew: true })
-        {
-            if (GridRowSequence.SameReferences(batch, next)) return;
-            batch.ReplaceSnapshot(next);
-        }
+        if (reusable is not null)
+            reusable.ReplaceSnapshot(next);
         else
             grid.ItemsSource = observable ? CreateSource(next) : next;
         RestoreDeleteSelection(grid, targets, neighbor, previousCell.Column);
@@ -173,9 +174,8 @@ internal static class EstimateGridRowUpdates
             grid.SelectedItem = primary;
         foreach (var row in targets.Selected)
             if (!grid.SelectedItems.Contains(row)) grid.SelectedItems.Add(row);
-        if ((targets.Current ?? neighbor) is { } current && column is not null &&
-            grid.Columns.Contains(column) && column.Visibility == Visibility.Visible)
-            grid.CurrentCell = new DataGridCellInfo(current, column);
+        if ((targets.Current ?? neighbor) is { } current)
+            GridSelectionScope.RestoreCurrentCell(grid, current, column);
     }
 
     private static bool SameIdentity(EditableEstimateRow a, EditableEstimateRow b, bool allowSortKeyChange = false) =>

@@ -38,7 +38,7 @@ public sealed class ShipmentFilterVisualSourceTests
         Assert.Contains("if (filter != 2 && DocumentFilter.SelectedItem", code);
         Assert.Contains("if (filter == 1 && !row.InShipment", code);
         Assert.Contains("return ShipmentSearchMatches(row);", code);
-        Assert.Contains("_shipmentRowIndex ??= _rows.Select", code);
+        Assert.Contains("_shipmentRowIndex ??= GridRowSequence.UniqueIndices(_rows, row => row.PositionId)", code);
         Assert.Equal(2, code.Split("_shipmentRowIndex = null;").Length - 1);
         Assert.Contains("if (state.Cells.Length > 0 || restoreCurrent)", code);
         Assert.Contains("SystemGroup => _systemGroup ??=", code);

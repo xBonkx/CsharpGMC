@@ -90,6 +90,8 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("old.SnapshotStructure != row.Structure", incremental);
         Assert.Contains("CanPublishBuyDelta(ids, rows.Select", incremental);
         Assert.Contains("if (!TryReuseBuyPlan(replacements))", incremental);
+        Assert.Contains("_buyRowIndex ??= GridRowSequence.UniqueIndices(_allRows, row => row.PositionId)", incremental);
+        Assert.Contains("if (index is null) return false;", incremental);
         Assert.Contains("_publishedBuyFilter != CurrentBuyFilter()", incremental);
         Assert.Contains("SameBuyPlanInputs(_allRows[x.Index], x.Row", incremental);
         Assert.Contains("visibleIndex.TryGetValue(row.PositionId, out var slot)", incremental);

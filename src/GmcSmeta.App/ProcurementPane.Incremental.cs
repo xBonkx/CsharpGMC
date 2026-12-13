@@ -194,8 +194,8 @@ public partial class ProcurementPane
         using var projectionTiming = StartupTrace.Measure("procurement_delta_prepare");
         // The full readback replaces the list and invalidates this index.
         // Incremental readback only replaces items at existing indices.
-        var index = _buyRowIndex ??= _allRows.Select((row, i) => (row.PositionId, Index: i))
-            .ToDictionary(x => x.PositionId, x => x.Index);
+        var index = _buyRowIndex ??= GridRowSequence.UniqueIndices(_allRows, row => row.PositionId);
+        if (index is null) return false;
         var replacements = new List<(int Index, ProcurementPreviewRow Row)>();
         foreach (var row in rows)
         {

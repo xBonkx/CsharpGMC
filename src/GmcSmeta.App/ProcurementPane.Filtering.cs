@@ -56,8 +56,9 @@ public partial class ProcurementPane
     // Publish only the validated current plan using the original editable rows.
     private void PublishBuyFilterPlan(IReadOnlyList<ProcurementViewEntry> plan, BuyFilterKey filter)
     {
-        var index = _buyRowIndex ??= _allRows.Select((row, i) => (row.PositionId, Index: i))
-            .ToDictionary(x => x.PositionId, x => x.Index);
+        var index = _buyRowIndex ??= GridRowSequence.UniqueIndices(_allRows, row => row.PositionId);
+        if (index is null)
+            throw new InvalidOperationException("Снимок закупок содержит повторяющиеся ID позиций.");
         var display = new List<ProcurementPreviewRow>(plan.Count);
         foreach (var entry in plan)
         {

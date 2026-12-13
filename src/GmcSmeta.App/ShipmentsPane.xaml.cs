@@ -370,8 +370,8 @@ public partial class ShipmentsPane : UserControl
 
         // Full readback/clear invalidates the index. Delta readback only
         // replaces existing positions without changing their indices.
-        var indexById = _shipmentRowIndex ??= _rows.Select((row, index) => (row.PositionId, Index: index))
-            .ToDictionary(pair => pair.PositionId, pair => pair.Index);
+        var indexById = _shipmentRowIndex ??= GridRowSequence.UniqueIndices(_rows, row => row.PositionId);
+        if (indexById is null) return false;
         var byId = changes.Lines.ToDictionary(line => line.PositionId);
         var replacements = new List<(int Index, ShipmentPreviewRow Row)>();
         var expectedLines = current.Lines;
