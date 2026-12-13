@@ -1,3 +1,5 @@
+13.12.2026 — **S-1** (SQL-CONCUR-01): короткое название инициативы по указанию владельца. [Единый TODO](SQL_CONCURRENCY_TODO_20261213.md); ID, статусы и учёт без изменений.
+
 13.12.2026 — SQL-CONCUR-01.17/.18 PARTIAL: real journal CT feed, compact atomic notifications, bounded same-COMMIT pages и Snapshot bootstrap; CT/guard reset останавливает новые writes, durable reconciliation сохранён. 14/14 targeted xUnit,68/68 combined SQL PASS. 34 NOT STARTED/20 PARTIAL/0 DONE. По указанию владельца после push — ПАУЗА; WPF/остальные writers ещё не переключены. [Доказательства и остаток](SQL_CONCURRENCY_FEED_20261213.md).
 
 13.12.2026 — SQL-CONCUR-01.16 PARTIAL: по уточнению владельца текущий исполнитель продолжает архитектуру и код. Общий own-receipt inverse и exact note Undo/Redo через общий writer;7/7 xUnit,59/59 SQL PASS. Atomic32 восстанавливает NULL/whitespace, сохраняет foreign price, same-cell/подпись отвергаются без частичного Undo. UI/FIFO ещё открыты. 36 NOT STARTED/18 PARTIAL/0 DONE. [Доказательства](SQL_CONCURRENCY_UNDO_20261213.md).
