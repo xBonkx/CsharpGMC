@@ -400,30 +400,6 @@ public partial class EstimateView
     private SummaryViewState? _summaryPendingView;
     private long _summaryViewRestoreGeneration;
 
-    private static ScrollViewer? SummaryScroll(DataGrid grid) => GridViewportOffsets.FindScrollViewer(grid);
-
-    private static ScrollContentPresenter? SummaryViewport(ScrollViewer? scroll) =>
-        scroll?.Template?.FindName("PART_ScrollContentPresenter", scroll) as ScrollContentPresenter;
-
-    // Walk only realized visual rows; do not enumerate/generate offscreen containers.
-    private static IEnumerable<DataGridRow> SummaryRealizedRows(DependencyObject root)
-    {
-        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
-        {
-            var child = VisualTreeHelper.GetChild(root, i);
-            if (child is DataGridRow row) yield return row;
-            else if (child is not DataGrid)
-                foreach (var nested in SummaryRealizedRows(child)) yield return nested;
-        }
-    }
-
-    private static double? SummaryRowY(DataGridRow row, ScrollContentPresenter viewport)
-    {
-        if (!row.IsVisible || row.ActualHeight <= 0 || !viewport.IsAncestorOf(row)) return null;
-        var y = row.TranslatePoint(new Point(0, 0), viewport).Y;
-        return double.IsFinite(y) ? y : null;
-    }
-
     private static SummaryViewState CaptureSummaryView(DataGrid grid)
     {
         var selected = GridSelectionScope.CaptureVisibleCells<SummaryRow>(grid)
@@ -432,17 +408,16 @@ public partial class EstimateView
             .Select(cell => (cell.Key!, cell.Column)).ToArray();
         var current = grid.CurrentCell;
         var currentKey = current.Item is SummaryRow row ? SummarySelectionKey(row) : null;
-        var scroll = SummaryScroll(grid);
+        var scroll = GridViewportOffsets.FindScrollViewer(grid);
         SummaryViewportAnchor.Row? currentAnchor = null, topAnchor = null;
         if (grid.IsVisible && scroll is not null &&
             (!scroll.CanContentScroll || VirtualizingPanel.GetScrollUnit(grid) == ScrollUnit.Pixel) &&
-            SummaryViewport(scroll) is { } viewport)
+            GridViewportOffsets.FindViewport(scroll) is { } viewport)
         {
-            foreach (var container in SummaryRealizedRows(viewport))
+            foreach (var container in GridViewportOffsets.RealizedRows(viewport))
             {
                 if (container.Item is not SummaryRow item || SummarySelectionKey(item) is not { } key ||
-                    SummaryRowY(container, viewport) is not double y ||
-                    y + container.ActualHeight <= 0 || y >= viewport.ActualHeight) continue;
+                    GridViewportOffsets.RowY(container, viewport, requireIntersection: true) is not double y) continue;
                 if (topAnchor is null || y < topAnchor.Value.Y)
                     topAnchor = new(key, y);
                 // Like Python view_anchor: prefer the current row when its top is visible.
@@ -539,18 +514,18 @@ public partial class EstimateView
 
                 void Restore(bool realize)
                 {
-                    if (!IsCurrent() || HasGridEdit(grid) || SummaryScroll(grid) is not { } scroll) return;
+                    if (!IsCurrent() || HasGridEdit(grid) || GridViewportOffsets.FindScrollViewer(grid) is not { } scroll) return;
                     scroll.ScrollToHorizontalOffset(state.Horizontal);
                     if (anchor is not { } target ||
                         scroll.CanContentScroll && VirtualizingPanel.GetScrollUnit(grid) != ScrollUnit.Pixel ||
-                        SummaryViewport(scroll) is not { } viewport)
+                        GridViewportOffsets.FindViewport(scroll) is not { } viewport)
                     {
                         scroll.ScrollToVerticalOffset(state.Vertical);
                         return;
                     }
                     var item = byKey[target.Key];
                     if (grid.ItemContainerGenerator.ContainerFromItem(item) is DataGridRow container &&
-                        ReferenceEquals(container.Item, item) && SummaryRowY(container, viewport) is double y)
+                        ReferenceEquals(container.Item, item) && GridViewportOffsets.RowY(container, viewport) is double y)
                     {
                         scroll.ScrollToVerticalOffset(SummaryViewportAnchor.Offset(scroll.VerticalOffset, y,
                             target.Y, scroll.ScrollableHeight));
