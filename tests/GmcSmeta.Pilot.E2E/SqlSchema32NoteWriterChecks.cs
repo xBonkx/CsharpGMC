@@ -426,6 +426,8 @@ internal static class SqlSchema32NoteWriterChecks
             // independent UI owners, not a regular application startup.
             SqlScopedWpfChildCheck.Run(wpf,cs,Guid.ParseExact(nonce,"N"),contract,row+600,row+601,schema32:true);
             Pass("s1_schema32_wpf_note_owner_independent_conflict_pending_readback_and_detach");
+            Pass("s1_schema32_wpf_numeric_same_row_formulas_history_and_planning");
+            Pass("s1_schema32_wpf_numeric_pending_conflict_and_recovery");
         }
 
         // Seal both existing FIFO owners before the server-side freeze. Do

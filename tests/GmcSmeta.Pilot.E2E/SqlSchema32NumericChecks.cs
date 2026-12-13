@@ -71,6 +71,22 @@ internal static class SqlSchema32NumericChecks
             tx.Commit();
         }
 
+        // A displayed logical cell carries no physical map. Advance only
+        // exact own receipt, even when a peer changes a different formula key.
+        var logicalId=row+230;
+        var logical=SqlScopedNumericCell.From(Read(logicalId,SqlPositionNumericField.Quantity));
+        var logicalCommand=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,logical,Guid.NewGuid(),session,"2*3");
+        var logicalAck=Applied(logicalCommand);
+        var next=logicalCommand.AdvanceOwnedLogical(session,logicalAck);
+        Check(Equals(next.Value.Value,6d) && next.InputText=="2*3","Logical ACK did not preserve formula.");
+        Applied(Make(Read(logicalId,SqlPositionNumericField.SalePrice),"7*8",peer));
+        var nextCommand=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,next,Guid.NewGuid(),session,"3*4");
+        var nextAck=Applied(nextCommand);
+        Check(nextCommand.AdvanceOwnedLogical(session,nextAck).InputText=="3*4","Next logical edit lost exact formula.");
+        Value(logicalId,SqlPositionNumericField.SalePrice,56d,"7*8");
+        Refuse<InvalidOperationException>(()=>logicalCommand.AdvanceOwnedLogical(peer,logicalAck));
+        Pass("s1_schema32_logical_numeric_ack_reuses_only_own_key_and_preserves_peer");
+
         // Separate signed plain KP: preserve exactly the existing two planning/
         // purchase exceptions, without admitting linked or unsigned-only fields.
         Applied(Make(Read(signedRow,SqlPositionNumericField.PurchasePrice,signedContract),"123"));
