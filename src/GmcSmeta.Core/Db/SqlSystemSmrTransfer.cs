@@ -1,0 +1,112 @@
+using System.Data;
+using System.Globalization;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+// The existing transfer owns calculated amounts, not manually entered
+// amounts. Keep its aggregate, Python rounding, and no-price exclusion
+// identical across legacy and scoped paths.
+internal static class SqlSystemSmrTransfer
+{
+    internal const int BatchSize = 256;
+    internal sealed record Entry(long Id, decimal Amount, SqlWriteValue Original);
+    internal sealed record Change(long Id, SqlWriteValue Before, SqlWriteValue After);
+
+    private const string ReadSql = """
+        SELECT sy.id, COALESCE(SUM(p.work_sell*COALESCE(p.qty,0)),0), MAX(sy.[order])
+        FROM dbo.systems sy
+        JOIN dbo.positions p ON p.system_id=sy.id AND p.parent_id IS NULL
+          AND ISNULL(p.out_of_kp,0)=0 AND p.work_sell IS NOT NULL
+        WHERE sy.contract_id=@id GROUP BY sy.id ORDER BY MAX(sy.[order]), sy.id;
+        SELECT id,smr_amount FROM dbo.systems WHERE contract_id=@id;
+        """;
+
+    internal static IReadOnlyList<Entry> Read(SqlConnection conn, SqlTransaction tx, long contractId,
+        CancellationToken token = default, int? limit = null)
+    {
+        using var cmd = new SqlCommand(ReadSql, conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
+        var amounts = new List<(long Id, decimal Amount)>();
+        while (reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if (limit.HasValue && amounts.Count == limit.Value)
+                throw new SqlWriteDependencyException("SMR transfer exceeds bounded system scope.");
+            amounts.Add((SqlInteger.ReadInt64(reader, 0), Money.FromDouble(FinanceReader.PythonRound(
+                Convert.ToDouble(reader.GetValue(1), CultureInfo.InvariantCulture), 2))));
+        }
+        if (!reader.NextResult()) throw new InvalidDataException("Missing system SMR originals.");
+        var expected = amounts.Select(a => a.Id).ToHashSet();
+        if (expected.Count != amounts.Count) throw new InvalidDataException("Duplicate SMR system.");
+        var originals = new Dictionary<long, SqlWriteValue>(expected.Count);
+        while (reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            var id = SqlInteger.ReadInt64(reader, 0);
+            if (expected.Contains(id) && !originals.TryAdd(id, ReadValue(reader, 1)))
+                throw new InvalidDataException("Ambiguous system SMR original.");
+        }
+        if (reader.NextResult() || originals.Count != amounts.Count)
+            throw new SqlWriteDependencyException("SMR system membership changed.");
+        return amounts.Select(a => new Entry(a.Id, a.Amount, originals[a.Id])).ToArray();
+    }
+
+    private static SqlWriteValue ReadValue(SqlDataReader reader, int ordinal) =>
+        SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : Convert.ToDouble(reader.GetValue(ordinal), CultureInfo.InvariantCulture));
+
+    internal static bool LegacyUnchanged(Entry entry) =>
+        Money.FromDouble(entry.Original.Value is double value ? value : -1d) == entry.Amount;
+
+    // One bounded set update per chunk, shared by both writers. SQL-native
+    // NULL/float CAS and actual OUTPUT are checked before the caller commits.
+    // The legacy transaction remains responsible for revision/undo/audit.
+    internal static IReadOnlyList<SqlWriteAppliedChange> Apply(SqlConnection conn, SqlTransaction tx,
+        long contractId, IReadOnlyList<Change> changes)
+    {
+        if (changes.Any(c => c.Id <= 0 || !IsAmount(c.Before) || !IsAmount(c.After)) ||
+            changes.Select(c => c.Id).Distinct().Count() != changes.Count)
+            throw new ArgumentException("Distinct exact system amounts required.", nameof(changes));
+        var actual = new List<SqlWriteAppliedChange>(changes.Count);
+        foreach (var chunk in changes.Chunk(BatchSize))
+        {
+            using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
+            cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+            var tuples = new string[chunk.Length];
+            for (var i = 0; i < chunk.Length; i++)
+            {
+                var suffix = i.ToString(CultureInfo.InvariantCulture);
+                var change = chunk[i];
+                cmd.Parameters.Add("@id" + suffix, SqlDbType.BigInt).Value = change.Id;
+                cmd.Parameters.Add("@before" + suffix, SqlDbType.Float).Value = change.Before.Value ?? DBNull.Value;
+                cmd.Parameters.Add("@after" + suffix, SqlDbType.Float).Value = change.After.Value ?? DBNull.Value;
+                tuples[i] = "(@id" + suffix + ",@before" + suffix + ",@after" + suffix + ")";
+            }
+            cmd.CommandText = "SET NOCOUNT ON; DECLARE @actual TABLE(id bigint PRIMARY KEY,before_value float NULL,after_value float NULL);" +
+                "UPDATE sy SET smr_amount=v.after_value OUTPUT inserted.id,deleted.smr_amount,inserted.smr_amount INTO @actual " +
+                "FROM dbo.systems sy JOIN (VALUES " + string.Join(",", tuples) +
+                ") v(id,before_value,after_value) ON sy.id=v.id WHERE sy.contract_id=@contract " +
+                "AND (sy.smr_amount=v.before_value OR (sy.smr_amount IS NULL AND v.before_value IS NULL));" +
+                "SELECT id,before_value,after_value FROM @actual ORDER BY id;";
+            var expected = chunk.ToDictionary(c => c.Id);
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                var id = SqlInteger.ReadInt64(r, 0);
+                var before = ReadValue(r, 1);
+                var after = ReadValue(r, 2);
+                if (!expected.Remove(id, out var change) || !before.Equals(change.Before) || !after.Equals(change.After))
+                    throw new DBConcurrencyException("System SMR output does not match exact transfer.");
+                actual.Add(new(new(SqlWriteEntity.System, id, "smr_amount"), before, after));
+            }
+            if (r.NextResult() || expected.Count != 0)
+                throw new DBConcurrencyException("System changed during SMR transfer.");
+        }
+        return actual;
+    }
+
+    private static bool IsAmount(SqlWriteValue value) => value.Value is null or double;
+}
