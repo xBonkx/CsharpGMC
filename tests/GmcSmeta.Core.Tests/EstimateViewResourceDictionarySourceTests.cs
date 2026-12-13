@@ -34,7 +34,7 @@ public sealed class EstimateViewResourceDictionarySourceTests
         Assert.Equal(W + "ResourceDictionary", dictionary.Name);
         Assert.Equal(new[]
         {
-            "SingleLineName", "Indent", "OnlySystems", "DocumentNameDisplay",
+            "Indent", "OnlySystems",
             "ContractCostSubTab", "DocumentMainTab", "DocumentEstimateTool", "DocumentFlatTool",
             "DocumentTitleEdit", "DocumentPhaseTool", "DocumentSplitLeft", "DocumentSplitRight",
             "Money", "EstimateGridEditor", "EstimateCenteredEditor", "EstimateMoneyEditor",

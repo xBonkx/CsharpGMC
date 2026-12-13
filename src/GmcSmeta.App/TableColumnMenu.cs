@@ -226,6 +226,19 @@ public static class TableColumnMenu
         return item;
     }
 
+    // Both profile adapters apply domain-specific visibility changes, then
+    // refresh the menu from the actual column state (including rejected changes).
+    internal static void ApplyVisibilityChanges(
+        IEnumerable<(MenuItem Item, DataGridColumn Column)> targets,
+        Func<DataGridColumn, bool> allowed, Action<DataGridColumn> apply)
+    {
+        foreach (var (item, column) in targets)
+        {
+            if (allowed(column)) apply(column);
+            item.IsChecked = column.Visibility == Visibility.Visible;
+        }
+    }
+
     internal enum LayoutCommand { ShowAll, ResetVisibility, ResetWidths, ResetOrder }
 
     internal static void AddLayoutCommand(ItemsControl menu, LayoutCommand command,
@@ -583,25 +596,21 @@ public static class TableColumnMenu
             menu.Items.Add(new Separator());
             AddLayoutCommand(menu, LayoutCommand.ShowAll, Current, () =>
             {
-                foreach (var (entry, item) in items.Where(x => !x.Entry.Protected))
-                { entry.Column.Visibility = Visibility.Visible; item.IsChecked = true; }
-                SaveVisibility(items.Where(x => !x.Entry.Protected).Select(x => x.Entry));
+                var editable = items.Where(x => !x.Entry.Protected).ToArray();
+                ApplyVisibilityChanges(editable.Select(x => (x.Item, x.Entry.Column)),
+                    _ => true, column => column.Visibility = Visibility.Visible);
+                SaveVisibility(editable.Select(x => x.Entry));
             });
             AddLayoutCommand(menu, LayoutCommand.ResetVisibility, Current, () =>
             {
                 // Restore only the visibility profile. Do not expose mode columns
                 // or touch widths/order; protected columns stay visible.
-                foreach (var (entry, item) in items.Where(x => !x.Entry.Protected && !GetDefaultHidden(x.Entry.Column)))
-                {
-                    entry.Column.Visibility = Visibility.Visible;
-                    item.IsChecked = true;
-                }
-                foreach (var (entry, item) in items.Where(x => !x.Entry.Protected && GetDefaultHidden(x.Entry.Column)))
-                {
-                    if (!CanHide(entry.Column)) continue;
-                    entry.Column.Visibility = Visibility.Collapsed;
-                    item.IsChecked = false;
-                }
+                ApplyVisibilityChanges(items.Where(x => !x.Entry.Protected && !GetDefaultHidden(x.Entry.Column))
+                    .Select(x => (x.Item, x.Entry.Column)), _ => true,
+                    column => column.Visibility = Visibility.Visible);
+                ApplyVisibilityChanges(items.Where(x => !x.Entry.Protected && GetDefaultHidden(x.Entry.Column))
+                    .Select(x => (x.Item, x.Entry.Column)), CanHide,
+                    column => column.Visibility = Visibility.Collapsed);
                 Save(prefs => { prefs.Hidden.Clear(); prefs.Shown.Clear(); });
                 RequestSummaryFit();
             });

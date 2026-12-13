@@ -1392,25 +1392,18 @@ public partial class EstimateView : UserControl
         menu.Items.Add(new Separator());
         TableColumnMenu.AddLayoutCommand(menu, TableColumnMenu.LayoutCommand.ShowAll, Current, () =>
         {
-            foreach (var (item, column) in items)
-            {
-                if (!Editable(column)) continue;
-                SetVisibility(column, true);
-                item.IsChecked = column.Visibility == Visibility.Visible;
-            }
+            TableColumnMenu.ApplyVisibilityChanges(items, Editable, column => SetVisibility(column, true));
             SaveVisibility();
         });
         TableColumnMenu.AddLayoutCommand(menu, TableColumnMenu.LayoutCommand.ResetVisibility, Current, () =>
         {
-            foreach (var (item, column) in items)
+            TableColumnMenu.ApplyVisibilityChanges(items, Editable, column =>
             {
-                if (!Editable(column)) continue;
-                if (SetInlineStageColumnVisibility(column, true)) { item.IsChecked = true; continue; }
-                if (column == PurchaseColumn) continue; // restore automatic rule below
+                if (SetInlineStageColumnVisibility(column, true)) return;
+                if (column == PurchaseColumn) return; // restore automatic rule below
                 var visible = column != AreaUnitColumn && column != AreaTotalColumn && column != BasisColumn;
                 column.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-                item.IsChecked = visible;
-            }
+            });
             if (includePurchase)
             {
                 _uiSettings.ResetPurchaseVisibility();

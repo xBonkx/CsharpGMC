@@ -156,6 +156,14 @@ internal static class ColumnMenuChecks
             // helper, but delegates its own storage and mode rules.
             var adapterMenu = new ContextMenu();
             TableColumnMenu.AddVisibilityHeading(adapterMenu);
+            var batchColumn = new DataGridTextColumn { Header = "Batch" };
+            var batchItem = new MenuItem { IsCheckable = true, IsChecked = false };
+            TableColumnMenu.ApplyVisibilityChanges(new[] { (batchItem, (DataGridColumn)batchColumn) },
+                _ => false, _ => throw new InvalidOperationException("Rejected batch was applied."));
+            Require(batchItem.IsChecked, "Rejected batch must synchronize actual column state.");
+            TableColumnMenu.ApplyVisibilityChanges(new[] { (batchItem, (DataGridColumn)batchColumn) },
+                _ => true, column => column.Visibility = Visibility.Collapsed);
+            Require(!batchItem.IsChecked, "Accepted batch must reflect actual column state.");
             var adapterColumn = new DataGridTextColumn { Header = "Поле" };
             var allowed = true;
             var applied = 0;

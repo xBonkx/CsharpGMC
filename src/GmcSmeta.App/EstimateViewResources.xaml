@@ -1,21 +1,8 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:local="clr-namespace:GmcSmeta.App">
-        <local:SingleLineNameConverter x:Key="SingleLineName"/>
         <local:LevelIndentConverter x:Key="Indent"/>
         <BooleanToVisibilityConverter x:Key="OnlySystems"/>
-        <Style x:Key="DocumentNameDisplay" TargetType="TextBlock">
-            <Setter Property="Text" Value="{Binding Name}"/>
-            <Setter Property="TextWrapping" Value="Wrap"/>
-            <Setter Property="TextTrimming" Value="None"/>
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding IsEnabled, Source={x:Static local:NameWrapPreference.Current}}" Value="False">
-                    <Setter Property="Text" Value="{Binding Name, Converter={StaticResource SingleLineName}}"/>
-                    <Setter Property="TextWrapping" Value="NoWrap"/>
-                    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
-                </DataTrigger>
-            </Style.Triggers>
-        </Style>
 
         <!-- Python cost_view.py / theme.py: secondary tabs are smaller and use
              the light accent, not the primary blue gradient. -->

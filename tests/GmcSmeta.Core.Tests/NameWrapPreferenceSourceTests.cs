@@ -35,7 +35,13 @@ public sealed class NameWrapPreferenceSourceTests
     {
         var xaml = AppResourceSource.Load(Path.Combine(AppDirectory(), path));
         XNamespace ns = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
-        var trigger = Assert.Single(xaml.Descendants(ns + "DataTrigger").Where(t =>
+        var source = path == "ProcurementPane.xaml" ? xaml :
+            AppResourceSource.Load(Path.Combine(AppDirectory(), "App.xaml"));
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var styleSource = path == "ProcurementPane.xaml" ? source.Root! :
+            Assert.Single(source.Descendants(ns + "Style").Where(s =>
+                (string?)s.Attribute(x + "Key") == "DocumentNameDisplay"));
+        var trigger = Assert.Single(styleSource.Descendants(ns + "DataTrigger").Where(t =>
             (string?)t.Attribute("Binding") == "{Binding IsEnabled, Source={x:Static local:NameWrapPreference.Current}}"));
         Assert.Equal("False", (string?)trigger.Attribute("Value"));
         Assert.Contains(trigger.Elements(ns + "Setter"), s =>
@@ -96,22 +102,46 @@ public sealed class NameWrapPreferenceSourceTests
         var column = Assert.Single(xaml.Descendants(ns + "DataGridTemplateColumn").Where(e =>
             (string?)e.Attribute("SortMemberPath") == "name"));
         Assert.Equal("{Binding Name}", (string?)column.Attribute("ClipboardContentBinding"));
-        var trigger = Assert.Single(column.Descendants(ns + "DataTrigger").Where(e =>
+        var global = AppResourceSource.Load(Path.Combine(AppDirectory(), "App.xaml"));
+        var shared = Assert.Single(global.Descendants(ns + "Style").Where(s =>
+            (string?)s.Attribute(x + "Key") == "DocumentNameDisplay"));
+        var trigger = Assert.Single(shared.Descendants(ns + "DataTrigger").Where(e =>
             (string?)e.Attribute("Binding") == "{Binding IsEnabled, Source={x:Static local:NameWrapPreference.Current}}"));
         Assert.Equal("False", (string?)trigger.Attribute("Value"));
         Assert.Contains(trigger.Elements(ns + "Setter"), s =>
             (string?)s.Attribute("Property") == "Text" &&
-            (string?)s.Attribute("Value") == "{Binding Name, Converter={StaticResource SummarySingleLineName}}");
+            (string?)s.Attribute("Value") == "{Binding Name, Converter={StaticResource SingleLineName}}");
         Assert.Contains(trigger.Elements(ns + "Setter"), s =>
             (string?)s.Attribute("Property") == "TextWrapping" && (string?)s.Attribute("Value") == "NoWrap");
         Assert.Contains(trigger.Elements(ns + "Setter"), s =>
             (string?)s.Attribute("Property") == "TextTrimming" && (string?)s.Attribute("Value") == "CharacterEllipsis");
         var block = Assert.Single(column.Descendants(ns + "TextBlock").Where(e =>
-            e.Descendants(ns + "DataTrigger").Contains(trigger)));
+            e.Descendants(ns + "Style").Any(s =>
+                (string?)s.Attribute("BasedOn") == "{StaticResource DocumentNameDisplay}")));
         Assert.Null(block.Attribute("Text"));
         Assert.Equal("{Binding Name}", (string?)block.Attribute("ToolTip"));
         var handler = File.ReadAllText(Path.Combine(AppDirectory(), "EstimateSummaryPanel.xaml.cs"));
         Assert.Contains("NameWrapPreference.Current.SetEnabled(SummaryNameWrapToggle.IsChecked == true)", handler);
+    }
+
+    [Theory]
+    [InlineData("EstimateMaterialsPanel.xaml")]
+    [InlineData("EstimateSummaryPanel.xaml")]
+    public void CostNameEditorsShareWrapStyle(string path)
+    {
+        var global = AppResourceSource.Load(Path.Combine(AppDirectory(), "App.xaml"));
+        XNamespace ns = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var style = Assert.Single(global.Descendants(ns + "Style").Where(s =>
+            (string?)s.Attribute(x + "Key") == "DocumentNameCostEditor"));
+        Assert.Equal("{StaticResource CompactCostEditor}", (string?)style.Attribute("BasedOn"));
+        Assert.Contains(style.Elements(ns + "Setter"), s =>
+            (string?)s.Attribute("Property") == "TextWrapping" &&
+            (string?)s.Attribute("Value") == "{Binding EditorWrapping, Source={x:Static local:NameWrapPreference.Current}}");
+        var panel = AppResourceSource.Load(Path.Combine(AppDirectory(), path));
+        var editor = Assert.Single(panel.Descendants(ns + "TextBox").Where(e =>
+            (string?)e.Attribute("Style") == "{StaticResource DocumentNameCostEditor}"));
+        Assert.Null(editor.Attribute("TextWrapping"));
     }
 
     [Fact]

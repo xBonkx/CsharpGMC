@@ -154,6 +154,19 @@
             <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
             <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
         </Style>
+        <local:SingleLineNameConverter x:Key="SingleLineName"/>
+        <Style x:Key="DocumentNameDisplay" TargetType="TextBlock">
+            <Setter Property="Text" Value="{Binding Name}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="TextTrimming" Value="None"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsEnabled, Source={x:Static local:NameWrapPreference.Current}}" Value="False">
+                    <Setter Property="Text" Value="{Binding Name, Converter={StaticResource SingleLineName}}"/>
+                    <Setter Property="TextWrapping" Value="NoWrap"/>
+                    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
         <local:WrapAwareNameConverter x:Key="KsWrapAwareName"/>
         <Style x:Key="KsNameDisplay" TargetType="TextBlock" BasedOn="{StaticResource CompactCostText}">
             <Setter Property="TextWrapping" Value="Wrap"/>
@@ -175,6 +188,9 @@
             <Setter Property="Padding" Value="0"/>
             <Setter Property="Margin" Value="0"/>
             <Setter Property="HorizontalAlignment" Value="Stretch"/>
+        </Style>
+        <Style x:Key="DocumentNameCostEditor" TargetType="TextBox" BasedOn="{StaticResource CompactCostEditor}">
+            <Setter Property="TextWrapping" Value="{Binding EditorWrapping, Source={x:Static local:NameWrapPreference.Current}}"/>
         </Style>
         <Style x:Key="CompactCostHeader" TargetType="DataGridColumnHeader" BasedOn="{StaticResource ReportGridHeader}">
             <Setter Property="Padding" Value="4,4"/>

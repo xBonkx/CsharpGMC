@@ -44,7 +44,10 @@ public sealed class EstimateGridGeometrySourceTests
         var subsystem = Assert.Single(row.Descendants(p + "MultiDataTrigger"));
         Assert.Equal("#E8F5FC", Value(subsystem, "Background"));
         Assert.Equal("#246B91", Value(subsystem, "Foreground"));
-        Assert.Equal("Wrap", Value(Style("DocumentNameDisplay"), "TextWrapping"));
+        var global = AppResourceSource.Load(Path.Combine(app, "App.xaml"));
+        var nameStyle = Assert.Single(global.Descendants(p + "Style").Where(e =>
+            (string?)e.Attribute(xaml + "Key") == "DocumentNameDisplay"));
+        Assert.Equal("Wrap", Value(nameStyle, "TextWrapping"));
     }
 
     [Fact]

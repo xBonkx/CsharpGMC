@@ -4,7 +4,6 @@
       xmlns:local="clr-namespace:GmcSmeta.App">
     <Grid.Resources>
         <BooleanToVisibilityConverter x:Key="OnlySystems"/>
-        <local:SingleLineNameConverter x:Key="SummarySingleLineName"/>
     </Grid.Resources>
     <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/>
@@ -385,17 +384,9 @@
                             </Button>
                             <TextBlock ToolTip="{Binding Name}" VerticalAlignment="Center">
                                 <TextBlock.Style>
-                                    <Style TargetType="TextBlock">
+                                    <Style TargetType="TextBlock" BasedOn="{StaticResource DocumentNameDisplay}">
                                         <Setter Property="Margin" Value="0"/>
-                                        <Setter Property="Text" Value="{Binding Name}"/>
-                                        <Setter Property="TextWrapping" Value="Wrap"/>
-                                        <Setter Property="TextTrimming" Value="None"/>
                                         <Style.Triggers>
-                                            <DataTrigger Binding="{Binding IsEnabled, Source={x:Static local:NameWrapPreference.Current}}" Value="False">
-                                                <Setter Property="Text" Value="{Binding Name, Converter={StaticResource SummarySingleLineName}}"/>
-                                                <Setter Property="TextWrapping" Value="NoWrap"/>
-                                                <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
-                                            </DataTrigger>
                                             <DataTrigger Binding="{Binding IsIndented}" Value="True">
                                                 <Setter Property="Margin" Value="14,0,0,0"/>
                                             </DataTrigger>
@@ -412,7 +403,7 @@
                 <DataGridTemplateColumn.CellEditingTemplate>
                     <DataTemplate>
                         <TextBox Text="{Binding Name, Mode=OneWay}" VerticalContentAlignment="Center"
-                                 TextWrapping="{Binding EditorWrapping, Source={x:Static local:NameWrapPreference.Current}}"
+                                 Style="{StaticResource DocumentNameCostEditor}"
                                  ToolTip="Наименование меняется и в смете"/>
                     </DataTemplate>
                 </DataGridTemplateColumn.CellEditingTemplate>

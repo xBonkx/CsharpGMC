@@ -3,20 +3,7 @@
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:local="clr-namespace:GmcSmeta.App">
     <Grid.Resources>
-        <local:SingleLineNameConverter x:Key="SingleLineName"/>
         <BooleanToVisibilityConverter x:Key="MaterialChildrenVisibility"/>
-        <Style x:Key="DocumentNameDisplay" TargetType="TextBlock">
-            <Setter Property="Text" Value="{Binding Name}"/>
-            <Setter Property="TextWrapping" Value="Wrap"/>
-            <Setter Property="TextTrimming" Value="None"/>
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding IsEnabled, Source={x:Static local:NameWrapPreference.Current}}" Value="False">
-                    <Setter Property="Text" Value="{Binding Name, Converter={StaticResource SingleLineName}}"/>
-                    <Setter Property="TextWrapping" Value="NoWrap"/>
-                    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
-                </DataTrigger>
-            </Style.Triggers>
-        </Style>
     </Grid.Resources>
     <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/>
@@ -194,6 +181,7 @@
                 <DataGridTemplateColumn.CellEditingTemplate>
                     <DataTemplate>
                         <TextBox Text="{Binding Name, Mode=OneTime}" VerticalContentAlignment="Center"
+                                 Style="{StaticResource DocumentNameCostEditor}"
                                  ToolTip="Наименование меняется и в смете"/>
                     </DataTemplate>
                 </DataGridTemplateColumn.CellEditingTemplate>

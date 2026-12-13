@@ -97,6 +97,8 @@ public sealed class ColumnMenuCoverageTests
         Assert.Contains("TableColumnMenu.AddVisibilityToggle(menu, column", estimate);
         Assert.Contains("AddVisibilityToggle(menu, entry.Column", common);
         Assert.Contains("StaysOpenOnClick = true", common);
+        Assert.Contains("TableColumnMenu.ApplyVisibilityChanges(items, Editable", estimate);
+        Assert.Contains("ApplyVisibilityChanges(editable.Select", common);
         Assert.Contains("item.IsChecked = column.Visibility == Visibility.Visible;", common);
         Assert.DoesNotContain("new MenuItem", estimate);
         foreach (var command in new[] { "ShowAll", "ResetVisibility", "ResetWidths", "ResetOrder" })
