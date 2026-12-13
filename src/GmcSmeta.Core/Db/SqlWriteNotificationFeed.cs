@@ -51,19 +51,19 @@ public sealed record SqlWriteFeedPage
 /// </summary>
 public static class SqlWriteNotificationFeed
 {
-    public static SqlWriteFeedCursor CaptureCursor(SqlConnection connection, SqlTransaction transaction, CancellationToken token = default)
+    public static SqlWriteFeedCursor CaptureCursor(SqlConnection connection, SqlTransaction transaction, CancellationToken token = default, bool requireCompleteGuardCoverage = false)
     {
-        var metadata = ReadMetadata(connection, transaction, token);
+        var metadata = ReadMetadata(connection, transaction, token, requireCompleteGuardCoverage);
         if (!metadata.Ready) throw new InvalidOperationException("Notification tracking or immutable journal admission is unavailable.");
         return new(metadata.Epoch, metadata.Current, metadata.Begin, metadata.Table);
     }
 
     public static SqlWriteFeedPage Read(SqlConnection connection, SqlTransaction transaction,
-        SqlWriteFeedCursor cursor, int pageSize = 64, CancellationToken token = default)
+        SqlWriteFeedCursor cursor, int pageSize = 64, CancellationToken token = default, bool requireCompleteGuardCoverage = false)
     {
         ArgumentNullException.ThrowIfNull(cursor);
         if (pageSize is < 1 or > 256) throw new ArgumentOutOfRangeException(nameof(pageSize));
-        var metadata = ReadMetadata(connection, transaction, token);
+        var metadata = ReadMetadata(connection, transaction, token, requireCompleteGuardCoverage);
         if (!metadata.Ready) return new(cursor, [], reason: "TrackingOrJournalAdmissionUnavailable");
         if (cursor.ProtocolEpoch != metadata.Epoch) return new(cursor, [], reason: "ProtocolEpochChanged");
         if (cursor.TrackingStartVersion != metadata.Begin || cursor.JournalTableObjectId != metadata.Table)
@@ -133,21 +133,23 @@ public static class SqlWriteNotificationFeed
 
     private sealed record Metadata(Guid Epoch, long Minimum, long Current, bool Ready, long Begin = 0, int Table = 0);
 
-    private static Metadata ReadMetadata(SqlConnection connection, SqlTransaction transaction, CancellationToken token)
+    private static Metadata ReadMetadata(SqlConnection connection, SqlTransaction transaction, CancellationToken token, bool requireCompleteGuardCoverage)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(transaction);
         if (!ReferenceEquals(transaction.Connection, connection) || transaction.IsolationLevel != IsolationLevel.Snapshot)
             throw new InvalidOperationException("Feed reads require the caller's active Snapshot transaction.");
         SqlServerWorkspace.RequirePilotDatabase(connection.ConnectionString);
-        using var command = new SqlCommand($$"""
+        var guardPredicate = requireCompleteGuardCoverage
+            ? " AND " + SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate : "";
+        using var command = new SqlCommand($"""
             SELECT p.epoch,CHANGE_TRACKING_MIN_VALID_VERSION(OBJECT_ID(N'dbo.gmc_write_operations')),
               CHANGE_TRACKING_CURRENT_VERSION(),CASE WHEN EXISTS(
                 SELECT 1 FROM dbo.gmc_write_guard_manifest m JOIN sys.triggers tr ON tr.object_id=m.trigger_object_id
                 WHERE m.table_object_id=OBJECT_ID(N'dbo.gmc_write_operations') AND tr.parent_id=m.table_object_id
                   AND tr.name=N'gmc_v2_guard_'+CONVERT(nvarchar(16),m.table_object_id) AND tr.is_disabled=0
                   AND HASHBYTES('SHA2_256',CONVERT(varbinary(max),OBJECT_DEFINITION(tr.object_id)))=m.definition_hash
-              ) AND {{SqlWriteProtocolSchema.ActiveTrackingPredicate}}
+              ) AND {{SqlWriteProtocolSchema.ActiveTrackingPredicate}}{{guardPredicate}}
                THEN 1 ELSE 0 END,ct.begin_version,ct.object_id
             FROM dbo.gmc_write_protocol p LEFT JOIN sys.change_tracking_tables ct
               ON ct.object_id=OBJECT_ID(N'dbo.gmc_write_operations') WHERE p.id=1 AND p.protocol_version=2;
