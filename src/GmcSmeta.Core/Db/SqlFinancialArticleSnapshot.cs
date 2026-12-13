@@ -5,8 +5,8 @@ using Microsoft.Data.SqlClient;
 namespace GmcSmeta.Core.Db;
 
 /// <summary>Candidate coherent full financial bootstrap for the same narrow
-/// schema28 KP as the article writer. Only article-only windows (plus proven
-/// nonfinancial notes) can patch this snapshot. No WPF admission or writer.</summary>
+/// schema28 KP as the article writer. Optional planning-root deltas preserve
+/// client-side totals. No WPF admission or writer.</summary>
 public sealed class SqlFinancialArticleSnapshot
 {
     public SqlTotalsArticleOriginal Original { get; }
@@ -21,14 +21,14 @@ public sealed class SqlFinancialArticleSnapshot
     { Original = original; View = view; Cursor = cursor; Amounts = amounts; Totals = totals; }
 
     public static Task<SqlFinancialArticleSnapshot> CaptureAsync(string connectionString, int contractId,
-        CancellationToken token = default)
+        CancellationToken token = default, bool includePlanningRows = false)
     {
         if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
-        return SqlFeedSnapshot.RunAsync(connectionString, (conn, tx, ct) => Capture(conn, tx, contractId, ct), token);
+        return SqlFeedSnapshot.RunAsync(connectionString, (conn, tx, ct) => Capture(conn, tx, contractId, ct, includePlanningRows), token);
     }
 
     internal static SqlFinancialArticleSnapshot Capture(SqlConnection conn, SqlTransaction tx, int contractId,
-        CancellationToken token)
+        CancellationToken token, bool includePlanningRows = false)
     {
         var articles = SqlTotalsArticleFeed.Capture(conn, tx, contractId, token: token, requireCompleteGuardCoverage: true);
         // The narrow article original has already validated schema28 in this
@@ -53,7 +53,8 @@ public sealed class SqlFinancialArticleSnapshot
             !totals.Lines.SequenceEqual(verifiedTotals.Lines))
             throw new SqlWriteDependencyException("Article financial baseline differs from canonical full projection.");
         token.ThrowIfCancellationRequested();
-        return new(articles.Original, articles.View, articles.Cursor, amounts, totals);
+        var view = includePlanningRows ? SqlNoteFeedView.ForFinancialRows(contractId, summary.Rows.Select(row => row.Id)) : articles.View;
+        return new(articles.Original, view, articles.Cursor, amounts, totals);
     }
 
     private static IReadOnlyList<T> Freeze<T>(IReadOnlyList<T> source) =>
@@ -83,37 +84,77 @@ public sealed class SqlFinancialArticleSnapshot
         // Prove the whole window BEFORE requesting any current article values.
         // No narrow readback or partial publication if unseen monetary events
         // remain, or a dependent target requires a full financial bootstrap.
-        if (!IsCompleteArticleWindow(Cursor, page, token))
+        if (!TryPlanWindow(Cursor, page, View.FinancialRows, out var rows, token))
             return Resync(page.Reason ?? "FinancialDependenciesChanged");
+        if (rows.Keys.Any(id => ticket.Pending.Contains((id, SqlPositionFeedFields.PurchasePrice)) ||
+            ticket.Pending.Contains((id, SqlPositionFeedFields.WorkCost)) ||
+            ticket.Pending.Contains((id, SqlPositionFeedFields.WorkSell))))
+            return new(new(ticket, page, SqlNoteFeedRefreshState.DeferredPendingInput, [], "PendingFinancialRow"), null);
         var readback = SqlNoteFeedReadback.ReadFromPage(conn, tx, ticket, page, token);
         if (readback.State != SqlNoteFeedRefreshState.Ready)
             return new(readback, null);
-        if (readback.ArticleFields == 0)
-            return new(readback, new(Original, View, readback.Page.Cursor, Amounts, Totals));
+        if (readback.ArticleFields == 0 && rows.Count == 0)
+            return new(readback, new(Original, View, page.Cursor, Amounts, Totals));
 
-        var observed = readback.ArticleOriginal;
-        if (observed is null || !Original.SameIdentity(observed))
-            return Resync("FinancialArticleIdentityChanged");
-        foreach (var article in SqlTotalsArticlePolicy.Articles)
+        var original = Original;
+        var summary = Summary;
+        var totals = Totals;
+        if (readback.ArticleFields != 0)
         {
-            token.ThrowIfCancellationRequested();
-            if ((readback.ArticleFields & SqlTotalsArticleFeed.GroupFor(article)) == 0 &&
-                !Original.Value(article).Equals(observed.Value(article)))
-                return Resync("UnexpectedArticleChange");
+            var observed = readback.ArticleOriginal;
+            if (observed is null || !Original.SameIdentity(observed))
+                return Resync("FinancialArticleIdentityChanged");
+            foreach (var article in SqlTotalsArticlePolicy.Articles)
+            {
+                token.ThrowIfCancellationRequested();
+                if ((readback.ArticleFields & SqlTotalsArticleFeed.GroupFor(article)) == 0 &&
+                    !Original.Value(article).Equals(observed.Value(article)))
+                    return Resync("UnexpectedArticleChange");
+            }
+            original = Original.MergeObserved(readback);
+            if (!TryProject(Summary, Totals, original, out summary, out totals))
+                return Resync("FinancialArticleProjectionChanged");
         }
-        var original = Original.MergeObserved(readback);
-        if (!TryProject(Summary, Totals, original, out var summary, out var totals))
-            return Resync("FinancialArticleProjectionChanged");
+
+        var missingCostDelta = 0;
+        if (rows.Count != 0)
+        {
+            try
+            {
+                var observedRows = SqlServerCostSummary.ReadSelectedCostRows(conn, tx, View.ContractId,
+                    rows.Keys.OrderBy(id => id), token);
+                var patched = SqlServerCostSummary.TryPatchPlanningRows(summary, rows, observedRows,
+                    out missingCostDelta, token);
+                if (patched is null) return Resync("UnexpectedFinancialRowChange");
+                summary = patched;
+            }
+            catch (SqlWriteDependencyException) { return Resync("FinancialRowScopeChanged"); }
+        }
         var amounts = CostSummaryAmounts.TryUpdateSnapshot(Amounts, summary, token) ??
             CostSummaryAmounts.PrepareSnapshot(summary, token);
+        if (rows.Count != 0)
+        {
+            var lines = totals.Lines.ToArray();
+            lines[0] = lines[0] with { Cost = decimal.Round(amounts.Amounts.MaterialCost, 2) };
+            lines[1] = lines[1] with { Cost = decimal.Round(amounts.Amounts.WorkCost, 2) };
+            var noCost = checked(totals.NoCost + missingCostDelta);
+            if (noCost < 0 || noCost > summary.Rows.Count) return Resync("InvalidMissingCostCount");
+            if (noCost != totals.NoCost || !lines.SequenceEqual(totals.Lines))
+                totals = totals with { Lines = Array.AsReadOnly(lines), NoCost = noCost };
+        }
         token.ThrowIfCancellationRequested();
-        return new(readback, new(original, View, readback.Page.Cursor, amounts, totals));
+        return new(readback, new(original, View, page.Cursor, amounts, totals));
     }
 
     internal static bool IsCompleteArticleWindow(SqlWriteFeedCursor cursor, SqlWriteFeedPage page,
+        CancellationToken token = default) => TryPlanWindow(cursor, page, null, out _, token);
+
+    internal static bool TryPlanWindow(SqlWriteFeedCursor cursor, SqlWriteFeedPage page,
+        IReadOnlySet<long>? financialRows, out Dictionary<long, SqlPositionFeedFields> rows,
         CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
+        rows = new();
         if (cursor.IsPartial || page.RequiresResync || page.MoreInWindow || page.Cursor.IsPartial ||
             page.Cursor.ProtocolEpoch != cursor.ProtocolEpoch ||
             page.Cursor.TrackingStartVersion != cursor.TrackingStartVersion ||
@@ -126,11 +167,19 @@ public sealed class SqlFinancialArticleSnapshot
                 notification.CommitVersion > page.Cursor.Version) return false;
             foreach (var target in notification.Targets)
             {
+                token.ThrowIfCancellationRequested();
                 if (target.Entity == SqlWriteEntity.Contract && SqlTotalsArticleFeed.GroupFor(target.Field) != 0) continue;
-                // Neither note column participates in Summary/Totals. All
-                // other position/procurement fields and unknown scopes fail closed.
                 if ((target.Entity is SqlWriteEntity.Position or SqlWriteEntity.Procurement) && target.Field == "note") continue;
-                return false;
+                // Only known roots from this exact bootstrap, never infer that
+                // an unknown ID is unrelated (it may be a component/outside KP).
+                if (target.Entity != SqlWriteEntity.Position || financialRows?.Contains(target.Id) != true)
+                    return false;
+                var field = SqlPositionFeedProjection.GroupFor(target.Field);
+                if (field == 0 || (field & ~SqlNoteFeedView.FinancialRowFields) != 0)
+                    return false;
+                rows.TryGetValue(target.Id, out var existing);
+                rows[target.Id] = existing | field;
+                if (rows.Count > SqlNoteWriteBaseline.MaxRefreshPositions) return false;
             }
         }
         return true;
