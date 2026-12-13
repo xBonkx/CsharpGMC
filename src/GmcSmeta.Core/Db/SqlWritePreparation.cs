@@ -16,7 +16,11 @@ internal static class SqlWritePreparation
         // after adapter disable/epoch change; missing evidence must pass the appropriate guard.
         command.CommandText += "IF @@ROWCOUNT=0 BEGIN ";
         if (admitMissing) SqlWriteProtocolAdmission.AppendEnter(command, intent, requiredKinds, schema32FixtureNonce);
-        else SqlWriteProtocolAdmission.AppendRequireEpoch(command, intent);
+        else
+        {
+            SqlWriteProtocolAdmission.AppendRequireEpoch(command, intent);
+            if (schema32FixtureNonce is not null) SqlWriteProtocolAdmission.AppendRequireFixture32Schema(command);
+        }
         command.CommandText += " END; ";
         command.CommandText += "SELECT 1 AS preparation_completed;";
         using var reader = command.ExecuteReader();
