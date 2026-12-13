@@ -1,0 +1,12 @@
+{
+  "UpdatedUtc": "2026-12-13T00:30:13.542586+00:00",
+  "AllowHostsMutation": false,
+  "AllowDatabaseDeletion": false,
+  "LiveRunnerMode": "retained_fixture_only",
+  "Source": "Direct user instruction: no hosts cleanup, no database deletion; tests and improvements only",
+  "RequiredLiveWorkflowClients": 2,
+  "LiveClientsMode": "independent WPF processes on laptop, separate desktops/profiles, overlapping coordinated scenarios",
+  "AcceptanceRequiresBothClientResults": true,
+  "WorkPriority": "responsive continuous work, input/navigation/return while save runs in background; startup secondary",
+  "Rules": "AGENTS.md"
+}

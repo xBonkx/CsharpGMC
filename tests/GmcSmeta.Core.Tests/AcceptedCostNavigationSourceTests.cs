@@ -1,0 +1,92 @@
+namespace GmcSmeta.Core.Tests;
+
+public sealed class AcceptedCostNavigationSourceTests
+{
+    private static string Source(string file)
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,"src","GmcSmeta.App",file)))root=root.Parent;
+        Assert.NotNull(root);return File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.App",file));
+    }
+    [Fact]
+    public void AcceptedOwnerRemainsBoundToExactViewDocumentConnectionAndUndo()
+    {
+        var editor=Source("EstimateView.AcceptedCostWrite.cs");
+        foreach(var guard in new[]{"_contractId == contract","_sqlConnectionString == connection","EstimateWriteStateCurrent()",
+            "ReferenceEquals(undo, MainWindow.Undo)","_saveClosingHost is MainWindow host","host.OwnsAcceptedCostWrite(this, contract, _objectId)"})
+            Assert.Contains(guard,editor);
+        var host=Source("MainWindow.AcceptedCostWrite.cs");
+        foreach(var guard in new[]{"SqlWritesEnabled && !_startupClosed","_estimateCache.TryGetValue(contract, out var owned)",
+            "ReferenceEquals(owned, page)","o.Id == objectId && !o.Archived","d.Id == contract && d.ObjectId == objectId",
+            "!d.StageRest && !d.IsKpArchived"})Assert.Contains(guard,host);
+        Assert.DoesNotContain("_openDocumentId == contract",host);
+    }
+    [Fact]
+    public void NewAdmissionStillRequiresActivePageAndOwnQueueReadiness()
+    {
+        Assert.Contains("MaterialsWriteContextCurrent => ActiveEstimateWriter()",Source("EstimateView.Materials.cs"));
+        Assert.Contains("_visibleEstimateMode == \"materials\"",Source("EstimateView.Materials.cs"));
+        Assert.Contains("MaterialsRevisionReady && CostTabCanQueue(\"materials\")",Source("EstimateView.Materials.Queue.cs"));
+        var summary=Source("EstimateView.CostSummary.cs");
+        Assert.Contains("SummaryWriteReady => _visibleEstimateMode == \"summary\"",summary);
+        Assert.Contains("SummarySnapshotReady && !_summarySupplierDialogOpen && ActiveEstimateWriter()",summary);
+        Assert.Contains("EstimateWriteStateCurrent() && ActiveEstimateDeleteWriter()",Source("EstimateView.CommandSelection.cs"));
+    }
+    [Fact]
+    public void DrainsKeepRevisionAndSqlReceiptGuardsWhileUsingAcceptedOwner()
+    {
+        foreach(var file in new[]{"EstimateView.CostTabQueue.cs","EstimateView.CostSummary.Queue.cs"})
+        {
+            var code=Source(file);
+            Assert.Contains("AcceptedCostWriteCurrent(contract, connection, undo)",code);
+            Assert.Contains("_serverRevision != revision",code);
+            Assert.Contains("_serverConflict",code);
+            Assert.Contains("if (!result.Saved)",code);
+            Assert.Contains("undo?.RecordChange(contract, before, after);",code);
+            Assert.Contains("ResumeCostViewAfterSave(",code);
+        }
+    }
+    [Fact]
+    public void TabChangesNoLongerDeferMaterialsSummaryAndCloseGuardStaysOnWindow()
+    {
+        var code=Source("EstimateView.xaml.cs");
+        Assert.DoesNotContain("if (_summaryCellWorkerActive && mode != \"summary\")",code);
+        Assert.Contains("if (_costTabSavingMode is \"totals\")",code);
+        var close=Source("EstimateView.QueueSave.cs");
+        Assert.Contains("host.Closing += SaveHost_Closing;",close);
+        Assert.Contains("e.Cancel = true;",close);
+        Assert.Contains("HasCellRecovery && MessageBox.Show(",close);
+        Assert.DoesNotContain("SaveHost_Closing",Source("MainWindow.xaml.cs"));
+    }
+    [Fact]
+    public void ConfirmedCostInputReleasesOnlyTheUnneededRetiredWindowGuard()
+    {
+        var code=Source("EstimateView.AcceptedCostWrite.cs");
+        Assert.Contains("!HasUnsettledCacheWrites && !HasCellRecovery",code);
+        Assert.Contains("!HasActiveEstimateEdit() && !HasActiveCostGridEdit()",code);
+        Assert.Contains("DetachSaveCloseGuard(force: true);",code);
+        foreach(var file in new[]{"EstimateView.CostTabQueue.cs","EstimateView.CostSummary.Queue.cs"})
+        {
+            var drain=Source(file);
+            var cleanup=drain.LastIndexOf("Interlocked.Decrement(ref _pendingWrites)",StringComparison.Ordinal);
+            var success=drain.IndexOf("DetachConfirmedCostCloseGuard();",cleanup,StringComparison.Ordinal);
+            Assert.True(cleanup>=0 && success>cleanup);
+            Assert.Contains("if (failed) RunRequestedRefreshNow();",drain[cleanup..success]);
+        }
+    }
+    [Fact]
+    public void MaterialsFinishesOnlyAnIdleRowWithoutClosingTheNextActiveEditor()
+    {
+        var materials=Source("EstimateView.Materials.cs");
+        var start=materials.IndexOf("private void MaterialsGrid_CellEditEnding",StringComparison.Ordinal);
+        var end=materials.IndexOf("private void MaterialsFilter_Click",start,StringComparison.Ordinal);
+        var handler=materials[start..end];
+        Assert.Contains("DispatcherPriority.Background",handler);
+        Assert.Contains("if (!e.Cancel && sender is DataGrid grid && ReferenceEquals(grid, MaterialsGrid))",handler);
+        Assert.Contains("GridEditInteraction.FinishIdleRowEdit(grid);",handler);
+        Assert.Contains("_ = MaterialsCommitAsync(column, row, ids, text);",handler);
+        var shared=Source("GridEditInteraction.cs");
+        var finish=shared[shared.IndexOf("internal static bool FinishIdleRowEdit",StringComparison.Ordinal)..];
+        Assert.Contains("if (EditingCellContent(grid) is not null) return false;",finish);
+    }
+}

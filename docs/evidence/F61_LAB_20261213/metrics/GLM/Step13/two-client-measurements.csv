@@ -1,0 +1,5 @@
+Run,Tab,Document,Role,TwoClientProcesses,ActualSqlLock,ActualDataGridEdits,SecondInputMs,TabSwitchedImmediately,DocumentLeaveAllowed,PendingViewRetained,BackgroundValuesConfirmed,UndoRestored,SnapshotRestored,ApplicationCloseBlockedWhilePending,ApplicationCloseAllowedAfterConfirmation,DispatcherTicks,DatabaseRetained
+20261212T235302Z-Builds-Probe-GlmStep13c-app-TwoClientMaterials,materials,1,a,True,True,2,8.0808,True,True,True,True,True,True,True,True,155,True
+20261212T235302Z-Builds-Probe-GlmStep13c-app-TwoClientMaterials,materials,2,b,True,True,2,7.7662,True,True,True,True,True,True,True,True,168,True
+20261212T235317Z-Builds-Probe-GlmStep13c-app-TwoClientSummary,summary,1,a,True,True,2,10.0539,True,True,True,True,True,True,True,True,179,True
+20261212T235317Z-Builds-Probe-GlmStep13c-app-TwoClientSummary,summary,2,b,True,True,2,8.4701,True,True,True,True,True,True,True,True,184,True

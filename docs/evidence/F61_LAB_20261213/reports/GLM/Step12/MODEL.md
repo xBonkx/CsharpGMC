@@ -1,0 +1,11 @@
+# Step12 — повторное использование опубликованного baseline для Итогов
+
+13.12.2026. Основа текущий кандидат Step4+6b+8 (GlmStep11). Hosts не менять, базы не удалять, работа только в лаборатории; Git/релиз отдельно.
+
+Конкретный повтор: LoadCostTotalsAsync после CostFinancialSnapshot.ReadTotalsAsync всегда читает весь CellWriteBaseline, хотя родитель только что опубликовал тот же exact SQL baseline. Summary/Materials уже используют CapturePublishedCostBaseline перед выставлением loading. Использовать тот же механизм для Итогов: var publishedBaseline=CapturePublishedCostBaseline(expected,false); в worker publishedBaseline ?? ReadCellWriteBaseline. Нет новой структуры кэша, API или изменений writer/Undo/финансовой проекции.
+
+Условия безопасности: capture на Dispatcher до loading; существующие full published estimate, same contract/revision, no unsettled writes/read/nested/edit, no detached/conflict. В worker прежний guarded Open/observed revision и expected/own cache policy. Финансовое чтение остаётся с собственным двойным fence. После выбора baseline прежний snapshot.Revision==SQL revision и не-null baseline; публикация через token/version/detached/ConfirmCostTabRevision. SQL fallback обязателен при отсутствии опубликованного baseline. Не подставлять свежую ревизию в старый baseline.
+
+Проверки: новый read-only FirstTotals probe сначала Step11. После правки адресные CostTabRevisionPolicy/financial snapshot/totals lifecycle/source guards; затем ABBA–ABBA по4 процесса Step11/12 в Pooling=Enabled, без профилирования. Финансовые DTO/показанные строки одинаковы, canonical/context baseline совпадают, same reference нового baseline подтверждена отдельно, SQL snapshots неизменны, команд Итогов меньше на1. Отдельно проверять stale/edit/unsettled fallback общими policy-тестами и source интеграцией. Runtime тест конкурентной записи не заявлять; финансовые вычисления/COMMIT не менялись.
+
+Неприменимо: новый writer/локальный Undo — их нет. Остаток: реальная отмена/смена вкладки во время именно этого Totals read отдельно от source/policy tests; не приписывать Step11 startup lifecycle проверке Итогов. Полный прогон отложен до релиза. Если правильность не подтверждена, сохранить кандидат отдельно и восстановить source Step11.

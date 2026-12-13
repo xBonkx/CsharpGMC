@@ -1,0 +1,2 @@
+Variant,Block,Run,Step,StartedUtc,QueueMaxMs,OpeningGapMaxMs,EditGapMaxMs,AdmissionMaxMs,DocumentLoadMaxMs,SqlPingMaxMs,DataStatus,LatitudeStatus,Created,Cleaned
+GlmStep4,memsrv14of16,GlmStep4-20261212T070541Z-memsrv14of16,2,2026-12-12T07:05:41.5776369Z,780.5,426.2,111.2,16.6,1006.8,2.4,PASS,NEEDS_ATTENTION,True,True

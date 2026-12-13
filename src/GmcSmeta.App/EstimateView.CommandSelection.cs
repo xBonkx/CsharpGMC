@@ -35,9 +35,10 @@ public partial class EstimateView
         EstimateGrid.SelectedItems.OfType<EditableEstimateRow>()
             .SequenceEqual(rows, ReferenceEqualityComparer.Instance);
 
-    private bool ActiveEstimateWriter() => _deletePreview is null && !_moveReadbackPending &&
-        _bulkInsertPreview is null && !_stageReadbackRequired && _draftDeleteHiddenIds.Count == 0 && !_draftDeleteRunning &&
-        ActiveEstimateDeleteWriter();
+    private bool EstimateWriteStateCurrent() => _deletePreview is null && !_moveReadbackPending &&
+        _bulkInsertPreview is null && !_stageReadbackRequired && _draftDeleteHiddenIds.Count == 0 && !_draftDeleteRunning;
+
+    private bool ActiveEstimateWriter() => EstimateWriteStateCurrent() && ActiveEstimateDeleteWriter();
 
     private bool ActiveEstimateDeleteWriter() => !_detached && IsLoaded && IsEnabled && !_doc.StageRest &&
         Window.GetWindow(this) is MainWindow main &&

@@ -232,7 +232,7 @@ public partial class EstimateView
             if (_visibleEstimateMode != "summary" || SummaryPanel is null) return;
             EnsureSummaryView(SummaryPanel, this);
         }
-        if (_summaryLoading) return;
+        if (_summaryLoading || _summaryCellWorkerActive) return;
         if (!force && (HasGridEdit(SummaryGrid) || _summaryBusy)) return;
         var expected = _serverRevision;
         var publishedBaseline = CapturePublishedCostBaseline(expected, force);
@@ -1149,9 +1149,10 @@ public partial class EstimateView
             var edits = ids.Select(id => (id, text.Trim())).ToArray();
             var saved = await Task.Run(() => field == "purchase_price"
                 ? SqlServerCostSummary.SaveSummaryCells(_sqlConnectionString, _contractId, edits, field, expected,
-                    purchaseBaseline: baseline, afterIsolatedConflict: afterIsolatedConflict, preservePurchaseGrouping: true)
+                    purchaseBaseline: baseline, afterIsolatedConflict: afterIsolatedConflict, preservePurchaseGrouping: true,
+                    currentDocument: _knownDocument, currentDocumentRevision: _knownDocumentRevision)
                 : SqlServerCostSummary.SaveSummaryCells(_sqlConnectionString, _contractId, edits, field, expected,
-                    documentBaseline: baseline));
+                    documentBaseline: baseline, currentDocument: _knownDocument, currentDocumentRevision: _knownDocumentRevision));
             return new CostTabScopedReceipt(saved, $"Записано: {ids.Count} поз.");
     }
 

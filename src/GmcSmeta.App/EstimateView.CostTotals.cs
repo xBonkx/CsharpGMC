@@ -132,6 +132,7 @@ public partial class EstimateView
         if (TotalsView is null && _visibleEstimateMode != "totals") return;
         if (HasGridEdit(TotalsGrid)) return;
         var expected = _serverRevision;
+        var publishedBaseline = CapturePublishedCostBaseline(expected, false);
         var ownRevision = _costTotalsData is not null && _totalsCellBaseline is not null &&
             _totalsCellBaselineRevision == _totalsRevision ? _totalsRevision : "";
         var cachedSummary = SummarySnapshotReady && !HasUnsettledCacheWrites
@@ -156,7 +157,7 @@ public partial class EstimateView
                     return (Snapshot: (CostFinancialSnapshot?)null, Revision: observed, Baseline: (CellWriteBaseline?)null);
                 using var timing = StartupTrace.MeasureElapsed("embedded_totals_sql_and_projection");
                 var snapshot = await CostFinancialSnapshot.ReadTotalsAsync(conn, _contractId, cachedSummary, cachedRevision, token).ConfigureAwait(false);
-                var baseline = SqlServerDatabase.ReadCellWriteBaseline(conn, null, _contractId, token);
+                var baseline = publishedBaseline ?? SqlServerDatabase.ReadCellWriteBaseline(conn, null, _contractId, token);
                 if (baseline is null || snapshot.Revision != await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false))
                     throw new InvalidOperationException("Не подтверждён снимок итогов.");
                 return (Snapshot: (CostFinancialSnapshot?)snapshot, Revision: snapshot.Revision, Baseline: baseline);

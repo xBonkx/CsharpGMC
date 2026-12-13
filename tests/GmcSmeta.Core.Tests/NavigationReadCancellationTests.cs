@@ -32,7 +32,7 @@ public sealed class NavigationReadCancellationTests
     [Theory]
     [InlineData("MainWindow.xaml.cs", "_startupReadCancellation?.Cancel();")]
     [InlineData("MainWindow.xaml.cs", "Workspace.ReadConsistentNavigation(connection, token)")]
-    [InlineData("MainWindow.xaml.cs", "await Task.Run(() => ReadStartupData(token), token)")]
+    [InlineData("MainWindow.StartupRead.cs", "await Task.Run(() => ReadStartupData(token), token)")]
     [InlineData("MainWindow.xaml.cs", "if (_startupClosed || token.IsCancellationRequested)")]
     [InlineData("MainWindow.NavigationTree.cs", "navigation_tree_nodes")]
     [InlineData("MainWindow.NavigationTree.cs", "NavigationReusePolicy.SameBranch(oldGroup, group)")]

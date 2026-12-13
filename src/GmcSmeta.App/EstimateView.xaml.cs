@@ -189,6 +189,10 @@ public partial class EstimateView : UserControl
         Loaded += (_, _) =>
         {
             _detached = false;
+            var pendingCostResume = _pendingCostResumeOnAttach;
+            _pendingCostResumeOnAttach = false;
+            if (pendingCostResume && PendingCostQueueCanResume) return;
+            if (pendingCostResume) _reloadAfterAttach = true; // drain settled before attach: normal authoritative reload
             // Cached pages may be attached before shell selection is published.
             Dispatcher.BeginInvoke(new Action(UpdateAddToolbarVisibility), DispatcherPriority.Loaded);
             ScheduleCellRecoveryReport();
@@ -613,13 +617,12 @@ public partial class EstimateView : UserControl
 
     private void ApplyEstimateMode(string mode)
     {
-        if (_costTabSavingMode is { } savingMode)
+        if (_costTabSavingMode is "totals")
         {
-            _costTabAfterSaveMode = mode == savingMode ? null : mode;
+            _costTabAfterSaveMode = mode == "totals" ? null : mode;
             return;
         }
         FlushCostTabDocumentReadback(mode);
-        if (_summaryCellWorkerActive && mode != "summary") { _summaryAfterSaveMode = mode; return; }
         if (_summaryDocumentReadbackPending && mode == "estimate")
         {
             _summaryDocumentReadbackPending = false;
@@ -1286,6 +1289,16 @@ public partial class EstimateView : UserControl
         _reloadTimer.Stop();
         if (_detached && !HasUnsettledCacheWrites) { _reloadAfterAttach = true; return; }
         _reloadTimer.Start();
+    }
+
+    // A failed batch has already closed admission; the editor keeps rejecting
+    // input until the mandatory readback republishes the document. Such a
+    // refresh must not wait out the ordinary save debounce: run the pending
+    // timer tick now. The tick itself keeps every active read/write/editor guard.
+    private void RunRequestedRefreshNow()
+    {
+        if (_detached || !_reloadTimer.IsEnabled) return;
+        RefreshAfterSave(this, EventArgs.Empty);
     }
 
     private void UpdateAddToolbarVisibility()

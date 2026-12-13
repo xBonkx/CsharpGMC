@@ -117,10 +117,18 @@ public partial class EstimateView
         var undo = MainWindow.Undo;
         var revision = _serverRevision;
         var cellBaseline = _summaryCellBaselineRevision == revision ? _summaryCellBaseline : null;
+        // The document image SQL confirmed for `currentDocumentRevision`. While the writer lock
+        // still returns that revision nothing was committed since it was read, and the writer
+        // compares against it instead of reading the whole document under the lock again.
+        var currentDocument = cellBaseline;
+        var currentDocumentRevision = cellBaseline is null ? null : revision;
         SummaryCellEdit? writing = null;
         var sqlStarted = false;
         var acknowledged = false;
         UndoSnapshot? historyHead = null;
+        // The document before the first write of this drain: only cells changed
+        // since then are ours, and a later readback must find them intact.
+        UndoSnapshot? writtenSince = null;
         string? message = null;
         string? isolatedFailure = null;
         var conflictedRows = new HashSet<long>();
@@ -143,9 +151,8 @@ public partial class EstimateView
             acquired = true;
             while (_summaryCellQueue.Count > 0)
             {
-                if (_serverConflict || _detached || _contractId != contract || _sqlConnectionString != connection ||
-                    _serverRevision != revision || _visibleEstimateMode != "summary" ||
-                    !ActiveEstimateWriter() || !ReferenceEquals(undo, MainWindow.Undo))
+                if (_serverConflict || _serverRevision != revision ||
+                    !AcceptedCostWriteCurrent(contract, connection, undo))
                     throw new InvalidOperationException("Документ изменился до сохранения сводной.");
                 var edit = _summaryCellQueue.Peek();
                 writing = edit; sqlStarted = false; acknowledged = false;
@@ -161,6 +168,8 @@ public partial class EstimateView
                     }
                 }
                 sqlStarted = true;
+                _knownDocument = currentDocument;
+                _knownDocumentRevision = currentDocumentRevision;
                 var scoped = isolatedFailure is null
                     ? await edit.Write(revision, cellBaseline)
                     : await edit.ContinueAfterConflict!(revision, cellBaseline);
@@ -183,6 +192,9 @@ public partial class EstimateView
                 var before = result.CellBefore ?? throw new InvalidOperationException("Нет исходного снимка записи.");
                 var after = result.CellAfter ?? throw new InvalidOperationException("Нет подтверждённого снимка записи.");
                 cellBaseline = result.CellBaseline;
+                writtenSince ??= before;
+                currentDocument = result.CommittedDocumentBaseline;
+                currentDocumentRevision = result.CommittedDocumentBaseline is null ? null : result.Revision;
                 // The transaction's before snapshot, not meta.rev, determines
                 // whether older local Undo steps can be kept.
                 undo?.RecordChange(contract, before, after);
@@ -211,20 +223,28 @@ public partial class EstimateView
                             ? committedBaseline
                             : SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract);
                         if (head != SqlServerDatabase.Revision(conn)) continue;
-                        if (baseline is null || (head != expected && committedBaseline?.MatchesDocument(baseline) != true)) break;
+                        // A colleague's independent cells arrive with our confirmed write;
+                        // anything else still needs the mandatory full readback.
+                        var unchanged = head == expected || committedBaseline?.MatchesDocument(baseline) == true;
+                        if (baseline is null || (!unchanged &&
+                            committedBaseline?.AcceptsIndependentReadback(writtenSince, baseline) != true)) break;
                         if (summaryPreview is not null &&
                             SqlServerCostSummary.TryReuseEqualReadback(summaryPreview, data) is { } equivalent)
                             return (Data: equivalent, Baseline: baseline, Revision: head,
-                                Prepared: (PreparedSummaryProjection?)null);
+                                Prepared: (PreparedSummaryProjection?)null, Independent: !unchanged);
                         return (Data: data, Baseline: baseline, Revision: head,
-                            Prepared: PrepareSummaryProjection(data, options, CancellationToken.None));
+                            Prepared: PrepareSummaryProjection(data, options, CancellationToken.None), Independent: !unchanged);
                     }
                     throw new InvalidOperationException("Запись подтверждена SQL, но не удалось сверить сводную.");
                 });
-                if (_serverConflict || _detached || _contractId != contract || _sqlConnectionString != connection ||
-                    _serverRevision != revision || _visibleEstimateMode != "summary" ||
-                    !ActiveEstimateWriter() || !ReferenceEquals(undo, MainWindow.Undo))
+                if (_serverConflict || _serverRevision != revision ||
+                    !AcceptedCostWriteCurrent(contract, connection, undo))
                     throw new InvalidOperationException("Документ изменился во время сверки сводной.");
+                // The readback already holds the colleague's cells: retain our confirmed
+                // deltas with their expected values; a foreign change is never an Undo step.
+                if (observed.Independent) undo?.ReconcilePublishedDocument(contract, observed.Baseline);
+                currentDocument = observed.Baseline;
+                currentDocumentRevision = observed.Revision;
                 if (_summaryCellQueue.Count == 0)
                 {
                     cellBaseline = observed.Baseline;
@@ -298,6 +318,8 @@ public partial class EstimateView
         }
         finally
         {
+            _knownDocument = null;
+            _knownDocumentRevision = null;
             if (acquired) _writeLock.Release();
             _summaryCellWorkerActive = false;
             Interlocked.Decrement(ref _pendingWrites);
@@ -308,6 +330,12 @@ public partial class EstimateView
             {
                 _summaryAfterSaveMode = null;
                 ApplyEstimateMode(mode);
+            }
+            if (failed) RunRequestedRefreshNow();
+            else
+            {
+                DetachConfirmedCostCloseGuard();
+                ResumeCostViewAfterSave("summary");
             }
         }
     }

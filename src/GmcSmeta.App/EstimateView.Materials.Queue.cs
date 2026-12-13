@@ -78,13 +78,16 @@ public partial class EstimateView
                     connection, contract, ids, null, null, null, null, number, null, null, null, null,
                     revision, clearCostPrice: number is null, documentBaseline: baseline)),
                 "purchase_price" => new CostTabScopedReceipt(SqlServerCostSummary.SaveSummaryCells(
-                    connection, contract, edits, field, revision, purchaseBaseline: baseline)),
+                    connection, contract, edits, field, revision, purchaseBaseline: baseline,
+                    currentDocument: _knownDocument, currentDocumentRevision: _knownDocumentRevision)),
                 _ => new CostTabScopedReceipt(SqlServerCostSummary.SaveSummaryCells(
-                    connection, contract, edits, field, revision, documentBaseline: baseline))
+                    connection, contract, edits, field, revision, documentBaseline: baseline,
+                    currentDocument: _knownDocument, currentDocumentRevision: _knownDocumentRevision))
             }, continueAfterConflict: field == "purchase_price"
                 ? (connection, contract, revision, baseline) => new CostTabScopedReceipt(
                     SqlServerCostSummary.SaveSummaryCells(connection, contract, edits, field, revision,
-                        purchaseBaseline: baseline, afterIsolatedConflict: true))
+                        purchaseBaseline: baseline, afterIsolatedConflict: true,
+                        currentDocument: _knownDocument, currentDocumentRevision: _knownDocumentRevision))
                 : null);
     }
 

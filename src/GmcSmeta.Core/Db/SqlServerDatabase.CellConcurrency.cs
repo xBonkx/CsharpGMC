@@ -57,10 +57,24 @@ public static partial class SqlServerDatabase
             throw new DBConcurrencyException("Не прочитан контекст сохранения."));
     }
 
+    /// <summary>
+    /// The caller's image was read under the revision fence at <paramref name="imageRevision"/>.
+    /// Every writer holds meta.rev until COMMIT and changes it inside that transaction, so while
+    /// the locked revision is still <paramref name="imageRevision"/> nothing was committed since
+    /// that read: the image equals a read under the writer lock. Any doubt returns null.
+    /// </summary>
+    internal static CellWriteBaseline? FreshImage(CellWriteBaseline? image, string? imageRevision,
+        int contractId, string? lockedRevision) =>
+        image is not null && image.Snapshot.IsSqlReadback && image.ContractId == contractId && !string.IsNullOrEmpty(imageRevision) &&
+        string.Equals(imageRevision, lockedRevision, StringComparison.Ordinal) ? image : null;
+
     // For commands that may change several dependent fields, compare the
     // complete original document under the same lock as the actual write.
+    // `current` is the caller's image fenced at `currentRevision`; the caller proves that
+    // revision is still the locked one, so the image equals a read under the lock.
     internal static CellWriteBaseline? RequireDocumentBaseline(SqlConnection conn, SqlTransaction tx,
-        int contractId, string expectedRevision, string currentRevision, CellWriteBaseline? baseline)
+        int contractId, string expectedRevision, string currentRevision, CellWriteBaseline? baseline,
+        CellWriteBaseline? current = null)
     {
         if (baseline is null)
         {
@@ -70,7 +84,8 @@ public static partial class SqlServerDatabase
         }
         if (baseline.ContractId != contractId)
             throw new DBConcurrencyException("Исходный снимок относится к другому документу.");
-        var now = ReadCellWriteBaseline(conn, tx, contractId);
+        var now = current is not null && current.ContractId == contractId
+            ? current : ReadCellWriteBaseline(conn, tx, contractId);
         if (!baseline.MatchesDocument(now))
             throw new DBConcurrencyException("Изменились данные именно этой сметы. Обновите документ.");
         return now;
@@ -140,12 +155,15 @@ public static partial class SqlServerDatabase
 
     internal static SaveResult? CheckCellBaseline(SqlConnection conn, SqlTransaction tx,
         CellWriteBaseline baseline, long positionId, long? contractId, string field, string input,
-        string revision, out CellWriteBaseline? now, bool afterIsolatedConflict = false)
+        string revision, out CellWriteBaseline? now, bool afterIsolatedConflict = false,
+        CellWriteBaseline? current = null)
     {
         now = null;
         if (contractId != baseline.ContractId)
             return SaveResult.Fail("Исходный снимок относится к другому документу.", revision);
-        now = ReadCellWriteBaseline(conn, tx, baseline.ContractId);
+        // The caller proves with the locked revision that its fenced image is still current.
+        now = current is not null && current.ContractId == baseline.ContractId
+            ? current : ReadCellWriteBaseline(conn, tx, baseline.ContractId);
         var isolated = false;
         var problem = now is null ? "Документ удалён." : baseline.Conflict(now, positionId, field, input, out isolated);
         // Check the live scope both for the first conflicting cell and for

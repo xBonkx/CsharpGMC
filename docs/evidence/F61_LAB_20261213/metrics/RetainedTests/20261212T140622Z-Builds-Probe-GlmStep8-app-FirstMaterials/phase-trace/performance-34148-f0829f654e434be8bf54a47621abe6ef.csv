@@ -1,0 +1,3 @@
+Utc,ProcessId,Operation,Phase,MonotonicTicks,Frequency,DurationMs,ThreadAllocatedBytes,ProcessCpuMs,PrivateBytes,WorkingSetBytes,ManagedHeapBytes,Value1,Value2
+2026-12-12T14:06:34.2154385Z,34148,0,undo_snapshot_volume,6365521570748,10000000,0.000,0,515.625,16056320,49352704,3543152,2503,11
+2026-12-12T14:06:34.2217251Z,34148,0,undo_snapshot_read,6365521671799,10000000,99.334,3158840,531.250,15749120,49123328,3543152,0,0

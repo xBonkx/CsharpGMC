@@ -66,6 +66,14 @@ public partial class MainWindow : Window
 
     public MainWindow()
     {
+        _sqlConnectionString = Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION");
+        BeginEarlyStartupRead();
+        try { InitializeStartupShell(); }
+        catch { RetireEarlyStartupRead(); throw; }
+    }
+
+    private void InitializeStartupShell()
+    {
         StartupTrace.Mark("main_initialize_component_begin");
         InitializeComponent();
         StartupTrace.Mark("main_initialize_component_end");
@@ -94,7 +102,6 @@ public partial class MainWindow : Window
         StartupTrace.Mark("main_pto_menu_begin");
         InitializePtoMenu();
         StartupTrace.Mark("main_pto_menu_end");
-        _sqlConnectionString = Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION");
         var intent = WorkspaceStartupPolicy.ParseIntent(Environment.GetCommandLineArgs());
         _pendingOpen = intent.DocumentId;
         _pendingGmcs = intent.LinkPath;
@@ -119,9 +126,9 @@ public partial class MainWindow : Window
         ShowPage(message);
     }
 
-    // No SQL in the constructor; the background reader must not touch WPF objects.
+    // SQL runs only on the background worker, overlapping construction of the shell.
     // The connection is handed to the UI only after all startup reads finish.
-    private (SqlConnection Connection, List<ObjectRow> Objects, List<DocRow> Documents) ReadStartupData(CancellationToken token)
+    private StartupData ReadStartupData(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (_startupClosed) throw new OperationCanceledException();
@@ -142,7 +149,7 @@ public partial class MainWindow : Window
             token.ThrowIfCancellationRequested();
             StartupTrace.Mark("main_navigation_read_end");
             if (_startupClosed) throw new OperationCanceledException();
-            return (connection, objects, documents);
+            return new StartupData(connection, objects, documents);
         });
     }
 
@@ -165,7 +172,7 @@ public partial class MainWindow : Window
                 {
                     using var operationTiming = StartupTrace.BeginOperation();
                     using var loadTiming = StartupTrace.MeasureElapsed("workspace_startup_read");
-                    var loaded = await Task.Run(() => ReadStartupData(token), token);
+                    var loaded = await ReadInitialWorkspaceAsync(token);
                     loadTiming?.Dispose();
                     if (_startupClosed || token.IsCancellationRequested)
                     {
@@ -1371,6 +1378,8 @@ public partial class MainWindow : Window
         {
             if (_estimateCache.TryGetValue(contractId, out cached))
             {
+                if (!showStages && !showActs && focusPosition is null && TryResumePendingCostQueue(doc, cached))
+                    return;
                 // Show cached rows immediately, but block ALL commands, including
                 // exports and nested workspace editors, until revision validation.
                 cached.IsEnabled = false;
@@ -1607,6 +1616,7 @@ public partial class MainWindow : Window
     {
         _startupClosed = true;
         _startupReadCancellation?.Cancel();
+        RetireEarlyStartupRead();
         CancelNavigationRefresh();
         _peopleWorkspace?.CloseView();
         CancelEstimateCacheValidation();

@@ -1,0 +1,9 @@
+# Step9 — холодная сериализация локальных UI-настроек
+
+13.12.2026, Asia/Vladivostok. Основа Step4+Step8. Hosts не менять, базы не удалять, работа только в лаборатории; Git/релиз отдельно.
+
+Профили Step8 отдельно от обычных замеров: `20261212T140455Z` (StartupTrace) и `20261212T140622Z` (StartupTrace + sampled thread time). Во втором на основном потоке EstimateUiSettings.Load/Snapshot занимает около109/104 мс включительно. Это выборочная трасса с overhead, не точное CPU-время. Сам StartupTrace.WriteMetrics виден в стеке примерно179 мс; диагностические результаты нельзя смешивать с обычной скоростью. Создание WPF/BAML и layout остаются крупными участками. AdaptiveGridRowHeight не обходит строки: только bindings; виртуализация включена, фактическое число realized rows ещё не измерено.
+
+Небольшой кандидат: source-generated JsonTypeInfo для EstimateUiSettings вместо холодного reflection-based discovery. Сохранить JSON-формат/имена/nullable/порядок свойств/нормализацию/merge/atomic save и все исключения. Изменить только Deserialize и Snapshot, код merged.ToJsonString оставить. Это локальные UI-предпочтения, не SQL/финансы/Undo. Нового writer или общего кэша нет. Snapshot по-прежнему отдельный JsonObject, не разделяемый между экземплярами.
+
+До оценки скорости: сравнить новый Snapshot с прежним reflection serializer на всех публичных свойствах, roundtrip непустых списков/словарей и nullable; сохранение двух устаревших экземпляров не должно терять чужие preferences; invalid/null/missing JSON и .corrupt backup; нормализация и независимость baseline. Файлы теста только в Results/GLM/Step9, сохранять их. Затем отдельные свежие процессы cold settings load и ABBA first Materials без профилирования. Если эффект не подтверждён, сохранить эксперимент отдельно и оставить канонический Step8. Паузы5+с и связь с RAM пока не доказаны.

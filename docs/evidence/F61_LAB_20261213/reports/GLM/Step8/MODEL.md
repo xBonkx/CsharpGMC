@@ -1,0 +1,11 @@
+# Шаг 8: Материалы из опубликованного SQL-снимка
+
+12.12.2026. Сначала модель. Основа приложения — Step4, без попыток5/6. Работать только в лаборатории. Новое прямое указание: **hosts не менять, базы не удалять**. Старые автоочистители заблокированы; SQL/WPF — только Run-RetainedF61.ps1 и сохраняемый fixture, TLS по IPv4 с HostNameInCertificate, без TrustServerCertificate.
+
+При первом открытии Материалов приложение уже имеет опубликованный CellWriteBaseline, содержащий contract/systems/positions/procurement и suppliers context. Сейчас он переиспользуется только для сравнения, а финансовые DTO ещё раз читаются SQL batch. Можно построить те же DTO из точного SQL-образа, если он ещё текущий.
+
+Границы: CapturePublishedCostBaseline остаётся прежним (нет unsettled writes/edit/nested activity, не force, договор и опубликованная ревизия совпали). В worker после guarded Open/Revision проверяется совпадение snapshot-revision с observed, ContractId и IsSqlReadback. Гибридные Advance/исторические снимки не принимаются. После построения DTO остаётся прежнее повторное чтение SQL revision, cancellation/version/Close guard и обычная публикация. При изменении ревизии или неподдержанной/неполной форме — прежний SQL reader, без догадок и без новой ревизии для старого baseline.
+
+Проекция обязана повторять MaterialsReadBatchSql: порядок систем order/id, позиций system.order/system.id/position.order/id; out_of_kp исключены; LEFT JOIN procurement/supplier; nullable plan/fact; Money.FromDouble; Work/Area classification, transport amount/cost/note и locked. Ничего в baseline не изменять. Нет общего кэша между соединениями/документами: этот pure helper используется только существующей привязанной к соединению view. suppliers context имеет фиксированный проверяемый ordinal; при неоднозначности — fallback.
+
+Проверки до оценки скорости: pure unit финансовых полей/округления/порядка/nullable/поставщика/комплектующих/внеКП/неполной формы/ревизий/отмены; source guards старого fence/fallback; живое сравнение DTO с прежним SQL reader в одном revision fence на сохраняемой базе. Затем одинаковые read-only WPF-сценарии Step4/candidate в этой базе. Новый writer/meta.rev-протокол не вводится, Undo/CAS не меняются. Полный прогон и релиз отдельно. Если правильность не доказана — не оценивать ускорение как принятое.

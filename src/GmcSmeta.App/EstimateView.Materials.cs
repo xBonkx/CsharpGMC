@@ -198,7 +198,8 @@ public partial class EstimateView
                 if (revision != expected || CostTabRevisionPolicy.CanReuse(expected, ownRevision, revision, force))
                     return (data: (CostMaterialsData?)null, revision, baseline: (CellWriteBaseline?)null, Prepared: (MaterialsPreparedProjection?)null);
                 using var timing = StartupTrace.Measure("embedded_materials_sql_and_projection");
-                var data = SqlServerCostSummary.MaterialsData(conn, _contractId, token);
+                var data = SqlServerCostSummary.TryMaterialsFromPublishedBaseline(publishedBaseline,
+                    _contractId, expected, revision, token) ?? SqlServerCostSummary.MaterialsData(conn, _contractId, token);
                 var baseline = publishedBaseline ?? SqlServerDatabase.ReadCellWriteBaseline(conn, null, _contractId, token)
                     ?? throw new InvalidOperationException("Не прочитан исходный снимок материалов.");
                 if (string.IsNullOrWhiteSpace(revision) ||
@@ -858,6 +859,12 @@ public partial class EstimateView
 
     private void MaterialsGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
     {
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
+        {
+            if (!e.Cancel && sender is DataGrid grid && ReferenceEquals(grid, MaterialsGrid))
+                GridEditInteraction.FinishIdleRowEdit(grid);
+            FlushMaterialsCellFilter();
+        }));
         if (e.EditAction != DataGridEditAction.Commit) return;
         if (!MaterialsCellReady) { e.Cancel = true; return; }
         if (e.Row.Item is not MaterialsRow row) return;

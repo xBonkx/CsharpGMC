@@ -182,12 +182,18 @@ public static partial class SqlServerCostSummary
         }
     }
 
-    /// <summary>All selected cost cells commit together, or none do.</summary>
+    /// <summary>All selected cost cells commit together, or none do.
+    /// <paramref name="currentDocument"/> is the full document image the caller read at
+    /// <paramref name="currentDocumentRevision"/> under the revision fence. While the locked
+    /// revision is still that one nothing was committed since that read (every writer holds
+    /// meta.rev until COMMIT and changes it inside the same transaction), so the image equals a
+    /// read under the writer lock and the whole-document read inside the lock is skipped.</summary>
     public static SqlServerDatabase.SaveResult SaveSummaryCells(string connectionString,
         int contractId, IReadOnlyList<(long PositionId, string Input)> edits, string field,
         string expectedRevision, CellWriteBaseline? purchaseBaseline = null,
         CellWriteBaseline? documentBaseline = null, bool afterIsolatedConflict = false,
-        bool preservePurchaseGrouping = false)
+        bool preservePurchaseGrouping = false, CellWriteBaseline? currentDocument = null,
+        string? currentDocumentRevision = null)
     {
         RequirePilotWrite(connectionString);
         if ((afterIsolatedConflict || preservePurchaseGrouping) && (purchaseBaseline is null || field != "purchase_price"))
@@ -235,7 +241,10 @@ public static partial class SqlServerCostSummary
             return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обнови себестоимость.", revision);
         if (!SummaryDocumentWritable(conn, tx, contractId, field))
             return SqlServerDatabase.SaveResult.Fail("Документ подписан, архивирован, является остатком или недоступен.", revision);
-        CellWriteBaseline? before = null;
+        CellWriteBaseline? before = null, fenced = null;
+        // The caller's image replaces the locked read only where a read was made before.
+        if (purchaseBaseline is not null || documentBaseline is not null)
+            fenced = SqlServerDatabase.FreshImage(currentDocument, currentDocumentRevision, contractId, revision);
         // A single selling-price cell has the same dependency rules as SaveCell.
         // Keep the original queued snapshot; a colleague's purchase price must
         // neither reject this cell nor become its new expected value.
@@ -245,18 +254,19 @@ public static partial class SqlServerCostSummary
             if (priceBaseline is not null)
             {
                 var conflict = SqlServerDatabase.CheckCellBaseline(conn, tx, priceBaseline,
-                    edits[0].PositionId, contractId, field, edits[0].Input, revision, out before);
+                    edits[0].PositionId, contractId, field, edits[0].Input, revision, out before, current: fenced);
                 if (conflict is not null) return conflict;
             }
             else
             {
-                try { before = SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId, expectedRevision, revision, documentBaseline); }
+                try { before = SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId, expectedRevision, revision, documentBaseline, current: fenced); }
                 catch (DBConcurrencyException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, revision); }
             }
         }
         if (purchaseBaseline is not null)
         {
-            before = SqlServerDatabase.ReadCellWriteBaseline(conn, tx, contractId);
+            // Without a fenced image the document is read under the writer lock, as before.
+            before ??= fenced ?? SqlServerDatabase.ReadCellWriteBaseline(conn, tx, contractId);
             if (before is null) return SqlServerDatabase.SaveResult.Fail("Документ удалён.", revision);
             var conflict = purchaseBaseline.PurchaseConflict(before, edits, out var isolated,
                 preserveGrouping: preservePurchaseGrouping);

@@ -91,12 +91,20 @@ public partial class EstimateView
         var sqlStarted = false;
         var acknowledged = false;
         UndoSnapshot? historyHead = null;
+        // The document before the first write of this drain: only cells changed
+        // since then are ours, and a later readback must find them intact.
+        UndoSnapshot? writtenSince = null;
         var cellBaseline = mode switch
         {
             "materials" when _materialsCellBaselineRevision == revision => _materialsCellBaseline,
             "totals" when _totalsCellBaselineRevision == revision => _totalsCellBaseline,
             _ => null
         };
+        // The document image SQL confirmed for `currentDocumentRevision`. While the writer lock
+        // still returns that revision nothing was committed since it was read, and the writer
+        // compares against it instead of reading the whole document under the lock again.
+        var currentDocument = cellBaseline;
+        var currentDocumentRevision = cellBaseline is null ? null : revision;
         var mergedSinceReadback = false;
         CellWriteBaseline? committedBaseline = null;
         string? isolatedFailure = null;
@@ -119,8 +127,9 @@ public partial class EstimateView
         void CheckContext()
         {
             if (_serverConflict || _contractId != contract || _sqlConnectionString != connection ||
-                _serverRevision != revision || _visibleEstimateMode != mode || !ActiveEstimateWriter() ||
-                !ReferenceEquals(undo, MainWindow.Undo))
+                _serverRevision != revision ||
+                mode == "totals" && (_visibleEstimateMode != mode || !ActiveEstimateWriter()) ||
+                !AcceptedCostWriteCurrent(contract, connection, undo))
                 throw new InvalidOperationException("Документ изменился во время сохранения.");
         }
 
@@ -155,6 +164,8 @@ public partial class EstimateView
                     // The original baseline is compared inside the very same SQL
                     // transaction that writes every selected cell. No fresh-rev retry.
                     sqlStarted = true;
+                    _knownDocument = currentDocument;
+                    _knownDocumentRevision = currentDocumentRevision;
                     var scoped = await Task.Run(() => compare(connection, contract, revision, baseline));
                     var result = scoped.Result;
                     if (!result.Saved)
@@ -173,6 +184,8 @@ public partial class EstimateView
                     after = result.CellAfter ?? throw new InvalidOperationException("Нет подтверждённого снимка документа.");
                     cellBaseline = result.CellBaseline;
                     committedBaseline = result.CommittedDocumentBaseline;
+                    currentDocument = result.CommittedDocumentBaseline;
+                    currentDocumentRevision = result.CommittedDocumentBaseline is null ? null : result.Revision;
                     mergedReceipt = result.MergedConcurrentChanges;
                     mergedSinceReadback |= mergedReceipt;
                 }
@@ -192,6 +205,8 @@ public partial class EstimateView
                     // A legacy writer does not return a comparison baseline.
                     cellBaseline = null;
                     committedBaseline = null;
+                    currentDocument = null;
+                    currentDocumentRevision = null;
                 }
                 if (string.IsNullOrWhiteSpace(receipt.Revision))
                     throw new InvalidOperationException("SQL Server не подтвердил запись.");
@@ -205,6 +220,7 @@ public partial class EstimateView
                 after ??= await Task.Run(() => SqlServerUndo.ReadConsistent(connection, contract, revision))
                     ?? throw new InvalidOperationException("Запись принята, но состояние для отмены не подтверждено.");
                 CheckContext();
+                writtenSince ??= before;
                 // RecordChange compares the actual before snapshot to the
                 // previous local head. A foreign global revision alone is safe.
                 undo?.RecordChange(contract, before, after);
@@ -235,22 +251,29 @@ public partial class EstimateView
                             ? receiptBaseline
                             : SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract);
                         if (head != SqlServerDatabase.Revision(conn)) continue;
-                        if (freshBaseline is null || (head != revisionBeforeReadback && receiptBaseline?.MatchesDocument(freshBaseline) != true))
-                            break;
+                        // A colleague's independent cells arrive with our confirmed write;
+                        // anything else still needs the mandatory full readback.
+                        var unchanged = head == revisionBeforeReadback || receiptBaseline?.MatchesDocument(freshBaseline) == true;
+                        if (freshBaseline is null || (!unchanged &&
+                            receiptBaseline?.AcceptsIndependentReadback(writtenSince, freshBaseline) != true)) break;
                         // The SQL read and all revision/baseline fences have
                         // already succeeded. An exact display match needs no
                         // second formatting, grouping or index construction.
                         if (materialsPreview is not null && snapshot is CostMaterialsData materialReadback &&
                             MaterialsProjection.TryReuseEqualReadback(materialsPreview, materialReadback) is { } equivalent)
                             return (Data: (T)(object)equivalent, Baseline: freshBaseline, Revision: head,
-                                Prepared: (MaterialsPreparedProjection?)null);
+                                Prepared: (MaterialsPreparedProjection?)null, Independent: !unchanged);
                         return (Data: snapshot, Baseline: freshBaseline, Revision: head,
                             Prepared: materialsOptions is not null && snapshot is CostMaterialsData materials
-                                ? PrepareMaterialsProjection(materials, materialsOptions, CancellationToken.None) : null);
+                                ? PrepareMaterialsProjection(materials, materialsOptions, CancellationToken.None) : null,
+                            Independent: !unchanged);
                     }
                     throw new InvalidOperationException("Запись подтверждена SQL, но не удалось сверить документ.");
                 });
                 CheckContext();
+                // The readback already holds the colleague's cells: retain our confirmed
+                // deltas with their expected values; a foreign change is never an Undo step.
+                if (observed.Independent) undo?.ReconcilePublishedDocument(contract, observed.Baseline);
                 // Do not bless changed values for edits entered while the read was
                 // in flight. Only an empty queue can accept a new original baseline.
                 if (queue.Count == 0)
@@ -273,6 +296,8 @@ public partial class EstimateView
                 _serverRevision = revision = observed.Revision;
                 setRevision(revision);
                 committedBaseline = observed.Baseline;
+                currentDocument = observed.Baseline;
+                currentDocumentRevision = observed.Revision;
                 confirmed = observed.Data;
                 if (mode == "materials")
                     _materialsPreparedProjection = queue.Count == 0 ? observed.Prepared : null;
@@ -326,6 +351,8 @@ public partial class EstimateView
         }
         finally
         {
+            _knownDocument = null;
+            _knownDocumentRevision = null;
             if (acquired) _writeLock.Release();
             _costTabSavingMode = null;
             Interlocked.Decrement(ref _pendingWrites);
@@ -336,6 +363,12 @@ public partial class EstimateView
             {
                 _costTabAfterSaveMode = null;
                 ApplyEstimateMode(nextMode);
+            }
+            if (failed) RunRequestedRefreshNow();
+            else
+            {
+                if (mode == "materials") DetachConfirmedCostCloseGuard();
+                ResumeCostViewAfterSave(mode);
             }
         }
     }
@@ -360,6 +393,12 @@ public partial class EstimateView
         result.Saved ? result.Revision : throw new CostTabWriteRejected(result.Error ?? "Запись отклонена.");
 
     private bool _costTabDocumentReadbackPending;
+
+    // Set by the cost-tab drains for the writer they are about to run: the document image SQL
+    // confirmed for `_knownDocumentRevision`. The writer uses it only while the locked revision
+    // is still that one (see SqlServerCostSummary.SaveSummaryCells); otherwise it reads as before.
+    private CellWriteBaseline? _knownDocument;
+    private string? _knownDocumentRevision;
 
     private void FlushCostTabDocumentReadback(string mode)
     {

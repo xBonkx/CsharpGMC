@@ -41,4 +41,48 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.Contains("allowUnchanged = false;", entry);
         Assert.Contains("_reloadTimer.Stop();", entry);
     }
+
+    [Fact]
+    public void RequestedRefreshNowRunsTheTimerTickAndLeavesDetachedPagesOnTheTimer()
+    {
+        var editor = ReadEditor();
+        var start = editor.IndexOf("private void RunRequestedRefreshNow()", StringComparison.Ordinal);
+        var end = editor.IndexOf("private void UpdateAddToolbarVisibility()", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var body = editor[start..end];
+        var detached = body.IndexOf("if (_detached || !_reloadTimer.IsEnabled) return;", StringComparison.Ordinal);
+        var tick = body.IndexOf("RefreshAfterSave(this, EventArgs.Empty);", StringComparison.Ordinal);
+        Assert.True(detached >= 0 && tick > detached);
+        // The tick is the only path: no second reload entry and no changed debounce.
+        Assert.DoesNotContain("ReloadDocumentAsync", body);
+        Assert.DoesNotContain("_reloadTimer.Interval", editor);
+    }
+
+    [Theory]
+    [InlineData("EstimateView.CostSummary.Queue.cs", "ApplyEstimateMode(mode);")]
+    [InlineData("EstimateView.CostTabQueue.cs", "ApplyEstimateMode(nextMode);")]
+    public void FailedCostTabBatchStartsItsMandatoryRefreshBeforeTheSaveDebounce(string file, string applyMode)
+    {
+        var source = ReadApp(file);
+        var refresh = source.IndexOf("if (failed) RequestRefresh();", StringComparison.Ordinal);
+        Assert.True(refresh >= 0);
+        var tail = source[refresh..];
+        var deferredTab = tail.IndexOf(applyMode, StringComparison.Ordinal);
+        var now = tail.IndexOf("if (failed) RunRequestedRefreshNow();", StringComparison.Ordinal);
+        // The refresh is still requested first; the deferred tab switch keeps its
+        // place, and only then is the pending tick run instead of waiting 650 ms.
+        Assert.True(deferredTab > 0 && now > deferredTab);
+        Assert.Equal(-1, tail.IndexOf("if (failed) RunRequestedRefreshNow();", now + 1, StringComparison.Ordinal));
+    }
+
+    private static string ReadApp(string file)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null &&
+            !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "App.xaml")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file))
+            .Replace("\r\n", "\n");
+    }
 }

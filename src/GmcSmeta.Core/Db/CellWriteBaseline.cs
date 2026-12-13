@@ -62,6 +62,46 @@ public sealed class CellWriteBaseline
         now is not null && ContractId == now.ContractId &&
         Context == now.Context && SameFullSnapshot(Snapshot, now.Snapshot);
 
+    /// <summary>
+    /// Evidence for publishing a newer revision-fenced read after a confirmed local
+    /// write: this is the transaction's committed image, <paramref name="writtenSince"/>
+    /// the document before the first write of the same queue drain and <paramref name="now"/>
+    /// the fenced read. A colleague's change is accepted only inside independent scalar
+    /// cells (the scope rule of Conflict) and never on a cell this drain has written.
+    /// </summary>
+    public bool AcceptsIndependentReadback(UndoSnapshot? writtenSince, CellWriteBaseline? now)
+    {
+        if (writtenSince is null || now is null || writtenSince.ContractId != ContractId ||
+            ContractId != now.ContractId || Context != now.Context ||
+            !SameDependencies(Snapshot, now.Snapshot)) return false;
+        var committed = Snapshot.Rows("positions");
+        var fresh = now.Snapshot.Rows("positions");
+        // A renamed/reclassified item is not independent of any cell of its row.
+        for (var i = 0; i < committed.Count; i++)
+            if (!SameCell(committed[i], fresh[i], "name") || !SameCell(committed[i], fresh[i], "unit") ||
+                !Equals(committed[i].GetValueOrDefault("catalog_item_id"), fresh[i].GetValueOrDefault("catalog_item_id")))
+                return false;
+        // Only the cells this drain wrote must be intact; a colleague's own change
+        // merged into an image before ours only makes the check stricter.
+        foreach (var table in writtenSince.TableNames)
+        {
+            if (!Snapshot.TableNames.Contains(table)) return false;
+            var original = writtenSince.Rows(table);
+            var mine = Snapshot.Rows(table);
+            var theirs = now.Snapshot.Rows(table);
+            if (original.Count != mine.Count || mine.Count != theirs.Count) return false;
+            for (var i = 0; i < mine.Count; i++)
+            {
+                if (!original[i].TryGetValue("id", out var first) ||
+                    !SameDependencyValue(first, mine[i].GetValueOrDefault("id"))) return false;
+                foreach (var pair in mine[i])
+                    if (!SameDependencyValue(original[i].GetValueOrDefault(pair.Key), pair.Value) &&
+                        !SameDependencyValue(pair.Value, theirs[i].GetValueOrDefault(pair.Key))) return false;
+            }
+        }
+        return true;
+    }
+
     // Persistent evidence for quantity-only Excel Undo. Version the encoding;
     // a projection/schema change must fail closed rather than reinterpret
     // an older fingerprint. NUL separates JSON/integer text (JSON escapes NUL).

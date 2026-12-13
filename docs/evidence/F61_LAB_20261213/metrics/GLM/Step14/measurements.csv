@@ -1,0 +1,9 @@
+Run,Mode,Tab,Role,Document,Edits,MedianInputMs,P95InputMs,MaxInputMs,InputsOver100Ms,MaxInputPulseGapMs,PendingReturnMs,InputsAfterOwnReceiptObserved,PendingReturnEnabled,DataRestored
+20261213T001605Z-Builds-Probe-GlmStep14-app-TwoClientBurstMaterials,held_sql,materials,a,1,30,15.355599999999999,34.204,55.4966,0,84.2919,142.9306,0,True,True
+20261213T001605Z-Builds-Probe-GlmStep14-app-TwoClientBurstMaterials,held_sql,materials,b,2,30,15.899999999999999,33.5955,56.587,0,82.6323,156.3343,0,True,True
+20261213T001724Z-Builds-Probe-GlmStep14-app-TwoClientBurstSummary,held_sql,summary,a,1,30,15.05635,37.8541,46.0659,0,137.6138,182.3995,0,True,True
+20261213T001724Z-Builds-Probe-GlmStep14-app-TwoClientBurstSummary,held_sql,summary,b,2,30,16.94555,33.2608,45.3198,0,161.5277,181.9555,0,True,True
+20261213T002139Z-Builds-Probe-GlmStep14-app-TwoClientBurstMaterials,live_drain,materials,a,1,30,11.2355,19.9115,44.6572,0,64.6965,88.2636,11,True,True
+20261213T002139Z-Builds-Probe-GlmStep14-app-TwoClientBurstMaterials,live_drain,materials,b,2,30,11.706,28.8652,39.9685,0,57.011,123.8789,7,True,True
+20261213T002220Z-Builds-Probe-GlmStep14-app-TwoClientBurstSummary,live_drain,summary,a,1,30,16.738750000000003,37.2155,45.3152,0,133.3542,223.9454,10,True,True
+20261213T002220Z-Builds-Probe-GlmStep14-app-TwoClientBurstSummary,live_drain,summary,b,2,30,18.11785,26.7794,45.7324,0,130.8908,199.841,12,True,True
