@@ -54,8 +54,10 @@ public sealed class EstimateNestedVisibilityTests
         Assert.Contains("if (!CanChangeEstimateView()) return;", view);
         Assert.Contains("AddViewCommand(menu, \"Развернуть всё\", \"Indent\", ExpandAllRows)", view);
         Assert.Contains("Как группировать", view);
-        Assert.Contains("Как сортировать", view);
-        Assert.Contains("Сортировка — один раз, как в Excel", view);
+        Assert.Contains("GridSortMenu.Show(button, sorts", view);
+        var sortMenu = Read("GridSortMenu.cs");
+        Assert.Contains("Как сортировать", sortMenu);
+        Assert.Contains("Сортировка — один раз, как в Excel", sortMenu);
         // Persistent row colors now share this file; local view commands still never write SQL.
         var colorStart = view.IndexOf("private static long[] EstimateColorIds", StringComparison.Ordinal);
         Assert.True(colorStart > 0);

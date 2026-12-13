@@ -501,9 +501,7 @@ public partial class EstimateView
     private void SortMenu_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button) return;
-        var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
-        menu.Items.Add(new MenuItem { Header = "Как сортировать", IsEnabled = false });
-        foreach (var (key, label) in new[]
+        var sorts = new (string Key, string Title)[]
         {
             (EstimateViewProjection.DocumentOrder, "Исходный порядок (как в КП)"),
             (EstimateViewProjection.ByNumber, "По номеру позиции (по возрастанию)"),
@@ -512,21 +510,21 @@ public partial class EstimateView
             (EstimateViewProjection.ByPrice, "По цене — дорогие сверху"),
             (EstimateViewProjection.ByQuantity, "По количеству — больше сверху"),
             (EstimateViewProjection.ByColor, "По цвету")
-        })
+        };
+        // Include the actual header-selected direction when it is not one of
+        // the default toolbar choices; do not falsely check the opposite sort.
+        var current = _temporarySort;
+        if (current != EstimateViewProjection.DocumentOrder && !sorts.Any(option => option.Key == current))
         {
-            var sortKey = key;
-            AddViewOption(menu, label, _temporarySort == sortKey, () => SetTemporarySort(sortKey));
+            var field = EstimateViewProjection.SortField(current);
+            var label = sorts.FirstOrDefault(option => option.Key == field).Title ?? "По выбранной колонке";
+            var direction = EstimateViewProjection.IsDescending(current) ? "по убыванию" : "по возрастанию";
+            sorts = sorts.Append((current, $"Текущая сортировка: {label.Split('—')[0].Trim()} ({direction})")).ToArray();
         }
-        menu.Items.Add(new Separator());
-        var reset = new MenuItem { Header = "Сбросить сортировку" };
-        reset.Click += (_, _) => SetTemporarySort(EstimateViewProjection.DocumentOrder);
-        menu.Items.Add(reset);
-        menu.Items.Add(new MenuItem
-        {
-            Header = "Сортировка — один раз, как в Excel: поправленная строка остаётся на месте. Пересортировать — выбрать сортировку снова",
-            IsEnabled = false
-        });
-        menu.IsOpen = true;
+        var contract = _contractId;
+        GridSortMenu.Show(button, sorts, current, EstimateViewProjection.DocumentOrder,
+            () => !_detached && _contractId == contract && _visibleEstimateMode == "estimate",
+            SetTemporarySort, frozenOrder: true);
     }
 
     private static void AddViewOption(ContextMenu parent, string text, bool selected, Action apply)

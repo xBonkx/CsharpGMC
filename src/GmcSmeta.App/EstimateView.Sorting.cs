@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.Windows.Controls;
-using System.Windows.Data;
 using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
@@ -13,20 +12,20 @@ public partial class EstimateView
         // sort the formatted text in a money/quantity cell.
         e.Handled = true;
         var field = e.Column.SortMemberPath;
-        if (string.IsNullOrEmpty(field) || field == EstimateViewProjection.DocumentOrder ||
+        if (sender is not DataGrid grid || !ReferenceEquals(grid, EstimateGrid) ||
+            !grid.IsEnabled || !grid.Columns.Contains(e.Column) ||
+            e.Column.Visibility != System.Windows.Visibility.Visible ||
+            string.IsNullOrEmpty(field) || field == EstimateViewProjection.DocumentOrder ||
             !EstimateViewProjection.IsValidSort(field)) return;
         SetTemporarySort(EstimateViewProjection.NextSort(_temporarySort, field));
     }
 
     private void SetTemporarySort(string sort)
     {
-        // Do not discard an active edit by rebuilding ItemsSource.
-        if (CollectionViewSource.GetDefaultView(EstimateGrid.ItemsSource)
-            is IEditableCollectionView { IsEditingItem: true })
-        {
-            SetStatus("Завершите редактирование ячейки перед сортировкой.", true);
-            return;
-        }
+        // Use the same view-change guard as grouping; do not replace a draft
+        // bulk insertion or an active cell editor while sorting.
+        if (_visibleEstimateMode != "estimate" || !EstimateViewProjection.IsValidSort(sort) ||
+            !CanChangeEstimateView()) return;
         _temporarySort = sort;
         _frozenTemporaryOrder.Clear();
         _frozenGroupedOrder.Clear();

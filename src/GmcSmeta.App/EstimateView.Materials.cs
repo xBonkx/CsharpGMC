@@ -1006,9 +1006,6 @@ public partial class EstimateView
     private void MaterialsSorting_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button) return;
-        var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
-        var header = new MenuItem { Header = "Как сортировать", IsEnabled = false };
-        menu.Items.Add(header);
         var sorts = new (string Key, string Title)[]
         {
             ("kp", "Как в КП"),
@@ -1019,24 +1016,10 @@ public partial class EstimateView
             ("markup", "По наценке"),
             ("color", "По цвету — цветные сверху"),
         };
-        foreach (var (key, title) in sorts)
-        {
-            var item = new MenuItem
-            {
-                Header = title,
-                IsCheckable = true,
-                IsChecked = _materialsSort == key,
-            };
-            item.Click += (_, _) => MaterialsSetView(_materialsMode, key);
-            menu.Items.Add(item);
-        }
-        var hint = new MenuItem
-        {
-            Header = "Сортировка — один раз, как в Excel: поправленная строка остаётся на месте. Пересортировать — выбрать сортировку снова",
-            IsEnabled = false,
-        };
-        menu.Items.Add(hint);
-        menu.IsOpen = true;
+        var contract = _contractId;
+        GridSortMenu.Show(button, sorts, _materialsSort, "kp",
+            () => !_detached && _contractId == contract && _visibleEstimateMode == "materials",
+            key => MaterialsSetView(_materialsMode, key), frozenOrder: true);
     }
 
     private void MaterialsColor_Click(object sender, RoutedEventArgs e)

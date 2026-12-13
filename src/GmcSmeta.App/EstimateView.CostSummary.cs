@@ -806,8 +806,6 @@ public partial class EstimateView
     internal void SummarySort_Click(object sender, RoutedEventArgs e)
     {
         if (!SummaryViewChangeAllowed() || sender is not Button button) return;
-        var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
-        menu.Items.Add(new MenuItem { Header = "Как сортировать", IsEnabled = false });
         var sorts = new (string Key, string Title)[]
         {
             ("kp", "Как в КП"),
@@ -817,18 +815,15 @@ public partial class EstimateView
             ("margin", "По марже — больше сверху"),
             ("pct", "По марже, % — меньше сверху"),
         };
-        foreach (var (key, title) in sorts)
-        {
-            var item = new MenuItem { Header = title, IsCheckable = true, IsChecked = _summarySort == key };
-            item.Click += (_, _) =>
+        var contract = _contractId;
+        GridSortMenu.Show(button, sorts, _summarySort, "kp",
+            () => !_detached && _contractId == contract && _visibleEstimateMode == "summary",
+            key =>
             {
                 if (!SummaryViewChangeAllowed()) return;
                 _summarySort = key;
                 SummaryRebuild(forceRebind: true);
-            };
-            menu.Items.Add(item);
-        }
-        menu.IsOpen = true;
+            });
     }
 
     internal void SummaryResetView_Click(object sender, RoutedEventArgs e)
