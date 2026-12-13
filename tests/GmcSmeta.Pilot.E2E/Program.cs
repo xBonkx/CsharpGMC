@@ -24,8 +24,11 @@ internal static class Program
             if (args.Length != 2) { Console.Error.WriteLine("Expected a new review evidence file."); return 1; }
             return SqlSchema32ReviewChecks.RunRestoredCopy(args[1]);
         }
-        if (args.Length == 1 && args[0] == "--sql-concurrency-schema32-review")
+        if (args.Length > 0 && args[0] == "--sql-concurrency-schema32-review")
+        {
+            if (args.Length != 1) { Console.Error.WriteLine("Schema32 synthetic review takes no extra arguments."); return 1; }
             return SqlConcurrencyBaselineChecks.Run(schemaReview: true);
+        }
         if (args.Length == 1 && args[0] == "--sql-concurrency-protocol-probe")
             return SqlConcurrencyBaselineChecks.Run(protocolProbe: true);
         if (args.Length > 0 && args[0].StartsWith("--f61-home", StringComparison.Ordinal))
