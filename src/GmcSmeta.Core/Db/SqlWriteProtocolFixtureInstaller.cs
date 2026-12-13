@@ -11,17 +11,24 @@ namespace GmcSmeta.Core.Db;
 /// </summary>
 internal static class SqlWriteProtocolFixtureInstaller
 {
-    internal static Guid InstallOwnedFixture(string connectionString, string nonce)
+    internal static Guid InstallOwnedFixture(string connectionString, string nonce) =>
+        InstallCore(connectionString, nonce, schema32: false);
+
+    internal static Guid InstallOwnedSchema32Fixture(string connectionString, string nonce) =>
+        InstallCore(connectionString, nonce, schema32: true);
+
+    private static Guid InstallCore(string connectionString, string nonce, bool schema32)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, nonce);
-        using var conn = SqlServerDatabase.Open(connectionString);
+        using var conn = schema32 ? SqlWriteClientAdmission.OpenOwnedFixtureTransport(connectionString, nonce) :
+            SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
         SqlWriteScopeLocks.Acquire(conn, tx,
             new([new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Exclusive)]), 0);
         using (var preflight = new SqlCommand("""
             SELECT CASE WHEN
             """ + " " + SqlWriteClientAdmission.OwnedFixturePredicate + " " + """
-              AND EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'28')
+              AND EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=@schema)
               AND EXISTS(SELECT 1 FROM sys.databases WHERE database_id=DB_ID() AND snapshot_isolation_state=1)
               AND EXISTS(SELECT 1 FROM sys.change_tracking_tables
                   WHERE object_id=OBJECT_ID(N'dbo.gmc_write_operations',N'U'))
@@ -35,8 +42,20 @@ internal static class SqlWriteProtocolFixtureInstaller
             """, conn, tx) { CommandTimeout = 5 })
         {
             preflight.Parameters.Add("@nonce", SqlDbType.NVarChar, 40).Value = nonce;
+            preflight.Parameters.Add("@schema", SqlDbType.NVarChar, 2).Value = schema32 ? "32" : "28";
             if (!Equals(preflight.ExecuteScalar(), 1))
                 throw new InvalidOperationException("Fixture is not in the exact pre-install state; no repair or retry.");
+        }
+
+        if (schema32)
+        {
+            var review = SqlWriteSchemaReview.Capture(conn, tx, nonce);
+            // The tracked journal already exists in this installation phase.
+            // These are the only expected non-admission messages; the synthetic
+            // report is not enough to authorize any real schema32 copy.
+            if (review.Blockers.Any(b => b != "Existing protocol footprint requires separate admission review." &&
+                b != "Schema report is not writer admission; full dependency/permission and two-client proof required."))
+                throw new InvalidOperationException("Schema32 fixture review has unresolved structural blockers.");
         }
 
         // Capture finite table membership before creating any DDL. SQL names
@@ -55,10 +74,14 @@ internal static class SqlWriteProtocolFixtureInstaller
             INSERT dbo.gmc_write_protocol SELECT 1,2,@epoch,object_id,begin_version
                 FROM sys.change_tracking_tables WHERE object_id=OBJECT_ID(N'dbo.gmc_write_operations');
             IF @@ROWCOUNT<>1 THROW 51006,'Missing exact journal generation',1;
-            INSERT dbo.gmc_write_adapters VALUES(N'note_probe',2,0),(N'purchase_probe',2,0);
+            IF @schema32=1
+                INSERT dbo.gmc_write_adapters VALUES(N'fixture32_position_note',2,0);
+            ELSE
+                INSERT dbo.gmc_write_adapters VALUES(N'note_probe',2,0),(N'purchase_probe',2,0);
             """, conn, tx))
         {
             marker.Parameters.Add("@epoch", SqlDbType.UniqueIdentifier).Value = epoch;
+            marker.Parameters.Add("@schema32", SqlDbType.Bit).Value = schema32;
             marker.ExecuteNonQuery();
         }
         foreach (var table in tables)
