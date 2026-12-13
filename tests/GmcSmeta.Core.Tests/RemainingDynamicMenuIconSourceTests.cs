@@ -17,6 +17,9 @@ public sealed class RemainingDynamicMenuIconSourceTests
     // kp_editor.py:270, common.py:763–784, 940–974, cost_view.py:1341–1368,
     // cost_summary_view.py:250–273,459–472, people_dialog.py:545–555, ship_view.py:242–243.
     [Theory]
+    [InlineData("GridSortMenu.cs", "AddCommand(\"Вернуть как в КП\", \"X\", reset)")]
+    [InlineData("GridSortMenu.cs", "AddCommand(\"Свернуть все вложенные строки (м², комплектующие)\", \"Outdent\", collapse)")]
+    [InlineData("GridSortMenu.cs", "AddCommand(\"Развернуть всё\", \"Indent\", expand)")]
     [InlineData("AttachmentWindow.cs", "ContextMenuIcons.Create(\"Открыть файл\", \"Open\", _grid.SelectedItems.Count == 1)")]
     [InlineData("AttachmentWindow.cs", "RoleAction(\"Отметить как подписанный PDF\", \"Check\"")]
     [InlineData("AttachmentWindow.cs", "RoleAction(\"Сделать основным PDF\", \"File\"")]
@@ -34,12 +37,6 @@ public sealed class RemainingDynamicMenuIconSourceTests
     [InlineData("EstimateView.Materials.cs", "ContextMenuIcons.Create(\"Очистить \" + clear.Label, \"X\"")]
     [InlineData("EstimateView.Materials.cs", "ContextMenuIcons.Create(\"Цвет строки\", \"Edit\")")]
     [InlineData("EstimateView.Materials.cs", "ContextMenuIcons.Create(\"Без цвета\", \"X\")")]
-    [InlineData("EstimateView.Materials.cs", "ContextMenuIcons.Create(\"Вернуть как в КП\", \"X\")")]
-    [InlineData("EstimateView.Materials.cs", "ContextMenuIcons.Create(\"Свернуть все вложенные строки (м², комплектующие)\", \"Outdent\")")]
-    [InlineData("EstimateView.Materials.cs", "ContextMenuIcons.Create(\"Развернуть всё\", \"Indent\")")]
-    [InlineData("EstimateView.TemporaryView.cs", "AddViewCommand(menu, \"Вернуть как в КП\", \"X\", ResetView)")]
-    [InlineData("EstimateView.TemporaryView.cs", "AddViewCommand(menu, \"Свернуть все вложенные строки (м², комплектующие)\", \"Outdent\", CollapseNestedRows)")]
-    [InlineData("EstimateView.TemporaryView.cs", "AddViewCommand(menu, \"Развернуть всё\", \"Indent\", ExpandAllRows)")]
     [InlineData("PeopleWindow.xaml.cs", "Add(\"Не работает у нас (скрыть из новых списков)\", \"X\"")]
     [InlineData("PeopleWindow.xaml.cs", "Add(\"Снова работает\", \"Check\"")]
     [InlineData("PeopleWindow.xaml.cs", "Add(\"Удалить из базы…\", \"Trash\", () => DeleteEntries(person, entries, revision), danger: true)")]

@@ -326,8 +326,6 @@ public partial class EstimateView
     private void GroupMenu_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button) return;
-        var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
-        menu.Items.Add(new MenuItem { Header = "Как группировать", IsEnabled = false });
         void SetGrouping(string mode)
         {
             if (!CanChangeEstimateView()) return;
@@ -339,25 +337,17 @@ public partial class EstimateView
             _frozenGroupedOrder.Clear();
             ApplyFilter();
         }
-        AddViewOption(menu, "По системам — как в КП",
-            _temporaryGroupMode == "kp" && !_flatTemporaryView,
-            () => SetGrouping("kp"));
-        AddViewOption(menu, "Одинаковые позиции вместе — редактировать сразу все",
-            _temporaryGroupMode == EstimateGroups.Same,
-            () => SetGrouping(EstimateGroups.Same));
-        AddViewOption(menu, "По типу изделия — воздуховоды, клапаны, решётки…",
-            _temporaryGroupMode == EstimateGroups.Type,
-            () => SetGrouping(EstimateGroups.Type));
-        AddViewOption(menu, "Одним списком, без систем",
-            _flatTemporaryView, () => SetGrouping("list"));
-        menu.Items.Add(new Separator());
-        AddViewCommand(menu, "Вернуть как в КП", "X", ResetView);
-        menu.Items.Add(new Separator());
-        menu.Items.Add(new MenuItem { Header = "Свёрнутые строки", IsEnabled = false });
-        AddViewCommand(menu, "Свернуть все вложенные строки (м², комплектующие)", "Outdent", CollapseNestedRows);
-        AddViewCommand(menu, "Развернуть всё", "Indent", ExpandAllRows);
-        NameWrapPreference.AddMenuItem(menu);
-        menu.IsOpen = true;
+        var modes = new (string Key, string Title)[]
+        {
+            ("kp", "По системам — как в КП"),
+            (EstimateGroups.Same, "Одинаковые позиции вместе — редактировать сразу все"),
+            (EstimateGroups.Type, "По типу изделия — воздуховоды, клапаны, решётки…"),
+            ("list", "Одним списком, без систем"),
+        };
+        var contract = _contractId;
+        GridSortMenu.ShowGrouping(button, modes, _flatTemporaryView ? "list" : _temporaryGroupMode,
+            () => !_detached && _contractId == contract && _visibleEstimateMode == "estimate",
+            SetGrouping, ResetView, CollapseNestedRows, ExpandAllRows);
     }
 
     private bool CanChangeEstimateView()
@@ -373,12 +363,7 @@ public partial class EstimateView
         return false;
     }
 
-    private static void AddViewCommand(ContextMenu menu, string title, string glyph, Action apply)
-    {
-        var item = ContextMenuIcons.Create(title, glyph);
-        item.Click += (_, _) => apply();
-        menu.Items.Add(item);
-    }
+    
 
     private void CollapseNestedRows()
     {
@@ -529,12 +514,7 @@ public partial class EstimateView
             SetTemporarySort, frozenOrder: true);
     }
 
-    private static void AddViewOption(ContextMenu parent, string text, bool selected, Action apply)
-    {
-        var item = new MenuItem { Header = text, IsCheckable = true, IsChecked = selected };
-        item.Click += (_, _) => apply();
-        parent.Items.Add(item);
-    }
+    
 
     private void NoPriceFilter_Click(object sender, RoutedEventArgs e)
     {

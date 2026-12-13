@@ -651,8 +651,7 @@ public partial class EstimateView
         _materialsVisibleRows.UpdateDisplayedExpansion(MaterialsSearch.Text, _materialsSearchDisclosure.SearchCollapsed);
         // A search/filter changes membership, not the identity of surviving
         // rows. Restore only those exact references; never select a deleted row.
-        var selected = grid.SelectedCells.Where(cell => cell.IsValid &&
-            cell.Item is MaterialsRow && cell.Column.Visibility == Visibility.Visible).ToArray();
+        var selected = GridSelectionScope.CaptureVisibleCells<MaterialsRow>(grid);
         var current = grid.CurrentCell;
         var viewport = GridViewportOffsets.Capture(grid);
         // A first bind has neither selected nor current material rows.
@@ -662,9 +661,8 @@ public partial class EstimateView
         foreach (var cell in selected)
             if (cell.Item is MaterialsRow row && visible?.Contains(row) == true)
                 GridSelectionScope.RestoreCell(grid, row, cell.Column);
-        if (current.Item is MaterialsRow item && visible?.Contains(item) == true &&
-            current.Column is { Visibility: Visibility.Visible } column && grid.Columns.Contains(column))
-            grid.CurrentCell = new DataGridCellInfo(item, column);
+        if (current.Item is MaterialsRow item && visible?.Contains(item) == true)
+            GridSelectionScope.RestoreCurrentCell(grid, item, current.Column);
         viewport?.Restore(grid);
     }
 
@@ -970,13 +968,6 @@ public partial class EstimateView
     private void MaterialsGrouping_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button) return;
-        var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
-        void Header(string text)
-        {
-            var item = new MenuItem { Header = text, IsEnabled = false };
-            menu.Items.Add(item);
-        }
-        Header("Как группировать");
         var modes = new (string Key, string Title)[]
         {
             ("kp", "Как в КП (по системам)"),
@@ -984,31 +975,13 @@ public partial class EstimateView
             ("sup", "По поставщику"),
             ("sup_same", "По поставщику, одинаковые вместе — для заявки"),
         };
-        foreach (var (key, title) in modes)
-        {
-            var item = new MenuItem
-            {
-                Header = title,
-                IsCheckable = true,
-                IsChecked = _materialsMode == key,
-            };
-            item.Click += (_, _) => MaterialsSetView(key, _materialsSort);
-            menu.Items.Add(item);
-        }
-        menu.Items.Add(new Separator());
-        var reset = ContextMenuIcons.Create("Вернуть как в КП", "X");
-        reset.Click += (_, _) => MaterialsSetView("kp", "kp");
-        menu.Items.Add(reset);
-        menu.Items.Add(new Separator());
-        Header("Свёрнутые строки");
-        var collapse = ContextMenuIcons.Create("Свернуть все вложенные строки (м², комплектующие)", "Outdent");
-        collapse.Click += (_, _) => MaterialsSetNestedExpanded(false);
-        menu.Items.Add(collapse);
-        var expand = ContextMenuIcons.Create("Развернуть всё", "Indent");
-        expand.Click += (_, _) => MaterialsSetNestedExpanded(true);
-        menu.Items.Add(expand);
-        NameWrapPreference.AddMenuItem(menu);
-        menu.IsOpen = true;
+        var contract = _contractId;
+        GridSortMenu.ShowGrouping(button, modes, _materialsMode,
+            () => !_detached && _contractId == contract && _visibleEstimateMode == "materials",
+            key => MaterialsSetView(key, _materialsSort),
+            () => MaterialsSetView("kp", "kp"),
+            () => MaterialsSetNestedExpanded(false),
+            () => MaterialsSetNestedExpanded(true));
     }
 
     private void MaterialsSorting_Click(object sender, RoutedEventArgs e)

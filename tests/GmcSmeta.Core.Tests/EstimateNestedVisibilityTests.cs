@@ -52,8 +52,9 @@ public sealed class EstimateNestedVisibilityTests
         Assert.Contains("_ordinaryComponentsCollapsed = true;", view);
         Assert.Contains("_ordinaryComponentsCollapsed = false;", view);
         Assert.Contains("if (!CanChangeEstimateView()) return;", view);
-        Assert.Contains("AddViewCommand(menu, \"Развернуть всё\", \"Indent\", ExpandAllRows)", view);
-        Assert.Contains("Как группировать", view);
+        Assert.Contains("SetGrouping, ResetView, CollapseNestedRows, ExpandAllRows", view);
+        Assert.Contains("Как группировать", Read("GridSortMenu.cs"));
+        Assert.Contains("AddCommand(\"Развернуть всё\", \"Indent\", expand)", Read("GridSortMenu.cs"));
         Assert.Contains("GridSortMenu.Show(button, sorts", view);
         var sortMenu = Read("GridSortMenu.cs");
         Assert.Contains("Как сортировать", sortMenu);

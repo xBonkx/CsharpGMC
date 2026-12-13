@@ -421,8 +421,7 @@ public partial class EstimateView
 
     private static SummaryViewState CaptureSummaryView(DataGrid grid)
     {
-        var selected = grid.SelectedCells
-            .Where(cell => cell.IsValid && cell.Item is SummaryRow && cell.Column.Visibility == Visibility.Visible)
+        var selected = GridSelectionScope.CaptureVisibleCells<SummaryRow>(grid)
             .Select(cell => (Key: SummarySelectionKey((SummaryRow)cell.Item), cell.Column))
             .Where(cell => cell.Key is not null)
             .Select(cell => (cell.Key!, cell.Column)).ToArray();
@@ -522,10 +521,8 @@ public partial class EstimateView
                     state.Cells.Select(cell => cell.Key).ToHashSet(StringComparer.Ordinal), state.CurrentKey,
                     state.CurrentAnchor?.Key, state.TopAnchor?.Key);
 
-                if (state.CurrentKey is { } currentKey && byKey.TryGetValue(currentKey, out var restoredCurrent) &&
-                    state.Column is { Visibility: Visibility.Visible } column && grid.Columns.Contains(column) &&
-                    grid.Items.Contains(restoredCurrent))
-                    grid.CurrentCell = new DataGridCellInfo(restoredCurrent, column);
+                if (state.CurrentKey is { } currentKey && byKey.TryGetValue(currentKey, out var restoredCurrent))
+                    GridSelectionScope.RestoreCurrentCell(grid, restoredCurrent, state.Column);
 
                 if (!IsCurrent() || HasGridEdit(grid)) return;
                 foreach (var (key, selectedColumn) in state.Cells)
@@ -758,26 +755,21 @@ public partial class EstimateView
     internal void SummaryGroup_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button) return;
-        var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
-        menu.Items.Add(new MenuItem { Header = "Как группировать", IsEnabled = false });
         var modes = new (string Key, string Title)[]
         {
             ("kp", "Как в КП (по системам)"),
             ("same", "Одинаковые вместе"),
             ("sup", "По поставщику"),
         };
-        foreach (var (key, title) in modes)
-        {
-            var item = new MenuItem { Header = title, IsCheckable = true, IsChecked = _summaryMode == key };
-            item.Click += (_, _) =>
+        var contract = _contractId;
+        GridSortMenu.ShowGrouping(button, modes, _summaryMode,
+            () => !_detached && _contractId == contract && _visibleEstimateMode == "summary",
+            key =>
             {
                 if (_summaryMode == key || !SummaryViewChangeAllowed()) return;
                 _summaryMode = key;
                 SummaryRebuild(forceRebind: true);
-            };
-            menu.Items.Add(item);
-        }
-        menu.IsOpen = true;
+            });
     }
 
     private bool SummaryViewChangeAllowed()

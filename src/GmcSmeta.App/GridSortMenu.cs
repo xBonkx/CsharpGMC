@@ -17,12 +17,7 @@ internal static class GridSortMenu
         {
             if (CanInvoke(owner, isCurrent)) apply(key);
         }
-        foreach (var (key, title) in choices)
-        {
-            var item = new MenuItem { Header = title, IsCheckable = true, IsChecked = current == key };
-            item.Click += (_, _) => Select(key);
-            menu.Items.Add(item);
-        }
+        AddChoices(menu, choices, current, Select);
         menu.Items.Add(new Separator());
         var reset = new MenuItem { Header = "Сбросить сортировку" };
         reset.Click += (_, _) => Select(resetKey);
@@ -36,6 +31,55 @@ internal static class GridSortMenu
                 IsEnabled = false
             });
         menu.IsOpen = true;
+    }
+
+    internal static void ShowGrouping(Button owner, IReadOnlyList<(string Key, string Title)> choices,
+        string current, Func<bool> isCurrent, Action<string> apply,
+        Action? reset = null, Action? collapse = null, Action? expand = null)
+    {
+        if (!CanInvoke(owner, isCurrent)) return;
+        var menu = new ContextMenu { PlacementTarget = owner, Placement = PlacementMode.Bottom };
+        menu.Items.Add(new MenuItem { Header = "Как группировать", IsEnabled = false });
+        AddChoices(menu, choices, current, key =>
+        {
+            if (CanInvoke(owner, isCurrent)) apply(key);
+        });
+        void AddCommand(string title, string glyph, Action action)
+        {
+            var item = ContextMenuIcons.Create(title, glyph);
+            item.Click += (_, _) =>
+            {
+                if (CanInvoke(owner, isCurrent)) action();
+            };
+            menu.Items.Add(item);
+        }
+        if (reset is not null)
+        {
+            menu.Items.Add(new Separator());
+            AddCommand("Вернуть как в КП", "X", reset);
+        }
+        if (collapse is not null || expand is not null)
+        {
+            menu.Items.Add(new Separator());
+            menu.Items.Add(new MenuItem { Header = "Свёрнутые строки", IsEnabled = false });
+            if (collapse is not null)
+                AddCommand("Свернуть все вложенные строки (м², комплектующие)", "Outdent", collapse);
+            if (expand is not null)
+                AddCommand("Развернуть всё", "Indent", expand);
+            NameWrapPreference.AddMenuItem(menu);
+        }
+        menu.IsOpen = true;
+    }
+
+    private static void AddChoices(ContextMenu menu, IReadOnlyList<(string Key, string Title)> choices,
+        string current, Action<string> select)
+    {
+        foreach (var (key, title) in choices)
+        {
+            var item = new MenuItem { Header = title, IsCheckable = true, IsChecked = current == key };
+            item.Click += (_, _) => select(key);
+            menu.Items.Add(item);
+        }
     }
 
     private static bool CanInvoke(Button owner, Func<bool> isCurrent) =>

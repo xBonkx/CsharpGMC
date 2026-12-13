@@ -83,11 +83,24 @@ internal static class GridSelectionScope
         return rows.FirstOrDefault(row => ReferenceEquals(row, grid.CurrentCell.Item)) ?? rows.FirstOrDefault();
     }
 
+    internal static DataGridCellInfo[] CaptureVisibleCells<T>(DataGrid grid) where T : class
+    {
+        var columns = grid.Columns.Where(c => c.Visibility == Visibility.Visible).ToHashSet();
+        return grid.SelectedCells.Where(cell => cell.IsValid && cell.Item is T &&
+            columns.Contains(cell.Column)).ToArray();
+    }
+
     internal static (long Id, DataGridColumn Column)[] CaptureCells<T>(DataGrid grid, Func<T, long> identity)
         where T : class =>
-        grid.SelectedCells.Where(cell => cell.IsValid && cell.Item is T &&
-            cell.Column.Visibility == Visibility.Visible)
-            .Select(cell => (identity((T)cell.Item), cell.Column)).ToArray();
+        CaptureVisibleCells<T>(grid).Select(cell => (identity((T)cell.Item), cell.Column)).ToArray();
+
+    internal static bool RestoreCurrentCell(DataGrid grid, object item, DataGridColumn? column)
+    {
+        if (column is null || !grid.Columns.Contains(column) || column.Visibility != Visibility.Visible ||
+            !IsCurrentRow(grid, item)) return false;
+        grid.CurrentCell = new DataGridCellInfo(item, column);
+        return true;
+    }
 
     // Match only unique identities in the new visible view. Preserve each
     // selected column, not just row IDs; never restore a hidden column.

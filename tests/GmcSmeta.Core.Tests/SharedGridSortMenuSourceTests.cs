@@ -28,6 +28,35 @@ public sealed class SharedGridSortMenuSourceTests
         Assert.Contains("if (frozenOrder)", menu);
     }
 
+    [Theory]
+    [InlineData("EstimateView.TemporaryView.cs", "estimate")]
+    [InlineData("EstimateView.Materials.cs", "materials")]
+    [InlineData("EstimateView.CostSummary.cs", "summary")]
+    public void GroupingUsesSameChoicesAndGuardsAsSorting(string file, string mode)
+    {
+        var source = Read(file);
+        Assert.Contains("GridSortMenu.ShowGrouping(button, modes", source);
+        Assert.Contains("_contractId == contract && _visibleEstimateMode == \"" + mode + "\"", source);
+        Assert.DoesNotContain("Как группировать", source);
+        var menu = Read("GridSortMenu.cs");
+        Assert.Contains("AddChoices(menu, choices, current, Select)", menu);
+        Assert.Contains("AddChoices(menu, choices, current, key =>", menu);
+        Assert.Contains("if (CanInvoke(owner, isCurrent)) action();", menu);
+        Assert.Contains("NameWrapPreference.AddMenuItem(menu)", menu);
+    }
+
+    [Fact]
+    public void CostTabsShareVisibleCellCaptureAndCurrentCellRestore()
+    {
+        Assert.Contains("GridSelectionScope.CaptureVisibleCells<MaterialsRow>(grid)", Read("EstimateView.Materials.cs"));
+        Assert.Contains("GridSelectionScope.CaptureVisibleCells<SummaryRow>(grid)", Read("EstimateView.CostSummary.cs"));
+        foreach (var file in new[] { "EstimateView.Materials.cs", "EstimateView.CostSummary.cs" })
+            Assert.Contains("GridSelectionScope.RestoreCurrentCell(grid,", Read(file));
+        var scope = Read("GridSelectionScope.cs");
+        Assert.Contains("columns.Contains(cell.Column)", scope);
+        Assert.Contains("!IsCurrentRow(grid, item)", scope);
+    }
+
     [Fact]
     public void EstimateHeaderSortKeepsHierarchyAndGuardsDraftView()
     {

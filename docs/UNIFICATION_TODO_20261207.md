@@ -1,3 +1,5 @@
+13.12.2026 — GRID-UNIFY-01.03/.04/.06/.07 PARTIAL: общие меню группировки и сортировки КП/Материалов/Сводной, единые guarded choices и команды раскрытия/сброса; общий capture видимых ячеек и точное восстановление CurrentCell Материалов/Сводной. Source-регрессии добавлены/обновлены, не запускались. SQL/FIFO/Undo без изменений; 12 PARTIAL/0 DONE. [Подробности](GRID_UNIFY_TODO_20261213.md).
+
 13.12.2026 — GRID-UNIFY-01.06 PARTIAL (7 PARTIAL/5 NOT STARTED, 0 DONE): общее меню сортировки/сброс, guard активной вкладки и заголовка КП; сохранены доменные группировки, frozen keys и SQL. Source cases подготовлены, не запускались. [Подробности](GRID_UNIFY_TODO_20261213.md).
 
 13.12.2026 — GRID-UNIFY-01.04 PARTIAL (6 PARTIAL/6 NOT STARTED, 0 DONE): общий поиск уникальных целей восстановления КП/Сводной/GridSelectionScope; общий ScrollViewer/offsets КП/Материалов/Сводной, доменные anchors сохранены. 3 unit и WPF smoke подготовлены, не запускались. [Подробности](GRID_UNIFY_TODO_20261213.md).
