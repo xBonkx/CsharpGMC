@@ -38,21 +38,25 @@ public static class SqlWriteClientAdmission
 
     // Existing legacy admission has explicitly approved Cutover exceptions.
     // These must NEVER be inherited by experimental S-1 writers/readers.
-    internal static void RequireScopedPilot(string connectionString)
+    internal static void RequireScopedPilot(string connectionString) =>
+        RequireScopedPilot(new SqlConnectionStringBuilder(connectionString));
+
+    private static void RequireScopedPilot(SqlConnectionStringBuilder builder)
     {
-        var builder = new SqlConnectionStringBuilder(connectionString);
         if (builder.InitialCatalog.StartsWith("GmcSmetaPilot_Cutover", StringComparison.OrdinalIgnoreCase) ||
             !string.IsNullOrEmpty(builder.AttachDBFilename))
             throw new InvalidOperationException("S-1 is not admitted on Cutover or attached databases.");
-        SqlServerWorkspace.RequirePilotDatabase(connectionString);
+        if (!SqlSchemaCompatibility.IsWritablePilot(builder.InitialCatalog, builder.DataSource))
+            throw new InvalidOperationException("S-1 requires a separate writable Pilot database.");
     }
     // Caller-owned connections can be switched with ChangeDatabase. Do not
     // authorize an active transaction from its original connection string alone.
     internal static void RequireScopedPilot(SqlConnection connection)
     {
         ArgumentNullException.ThrowIfNull(connection);
-        RequireScopedPilot(connection.ConnectionString);
-        var configured = new SqlConnectionStringBuilder(connection.ConnectionString).InitialCatalog;
+        var builder = new SqlConnectionStringBuilder(connection.ConnectionString);
+        RequireScopedPilot(builder);
+        var configured = builder.InitialCatalog;
         if (connection.State != ConnectionState.Open ||
             !string.Equals(configured, connection.Database, StringComparison.OrdinalIgnoreCase) ||
             connection.Database.StartsWith("GmcSmetaPilot_Cutover", StringComparison.OrdinalIgnoreCase))
@@ -61,8 +65,8 @@ public static class SqlWriteClientAdmission
 
     internal static void RequireOwnedFixtureTarget(string connectionString, string nonce)
     {
-        RequireScopedPilot(connectionString);
         var builder = new SqlConnectionStringBuilder(connectionString);
+        RequireScopedPilot(builder);
         if (!Guid.TryParseExact(nonce, "N", out _) ||
             !System.Text.RegularExpressions.Regex.IsMatch(builder.DataSource,
                 @"\A\(localdb\)\\GmcSqlConcur_[0-9a-f]{8}\z", System.Text.RegularExpressions.RegexOptions.IgnoreCase) ||
