@@ -122,6 +122,23 @@ public sealed class CostSummaryAmountsTests
     }
 
     [Fact]
+    public void SequentialOwnedPreviewsReuseOnlyUnchangedMoney()
+    {
+        var rows = SqlServerCostSummary.FinalizeRows(Enumerable.Range(1, 2501)
+            .Select(i => Raw("Позиция") with { Id = i }));
+        var data = new CostSummaryData([(1L, "П1", false)], rows, [], [], 123m);
+        var first = SqlServerCostSummary.PreviewCell(data, [1L], "m_uprice", "155");
+        var amounts = first.Amounts;
+        var next = SqlServerCostSummary.PreviewCell(first, [2501L], "supplier", "Новый");
+        Assert.Same(amounts, CostSummaryAmounts.TryReuseUnchanged(first, amounts, next));
+        Assert.Equal(next.Amounts, amounts);
+        Assert.Null(CostSummaryAmounts.TryReuseUnchanged(data, data.Amounts, next));
+        var changed = SqlServerCostSummary.PreviewCell(next, [2501L], "m_uprice", "160");
+        Assert.Null(CostSummaryAmounts.TryReuseUnchanged(next, amounts, changed));
+        Assert.Null(CostSummaryAmounts.TryReuseUnchanged(next, amounts, changed with { Rows = changed.Rows.ToArray() }));
+    }
+
+    [Fact]
     public void ReportedInstallationRowKeepsBothColumns()
     {
         var raw = Raw("Монтаж вентиляционной системы", 3.75m) with

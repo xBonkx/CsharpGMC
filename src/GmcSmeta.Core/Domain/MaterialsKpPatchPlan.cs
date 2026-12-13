@@ -28,7 +28,7 @@ public sealed record MaterialsKpPatchPlan(IReadOnlyDictionary<long, CostMaterial
                 NextPositions = next.Positions,
                 FinancialChanges = changes,
             };
-        for (var i = 0; i < previous.Positions.Count; i++)
+        foreach (var i in CostRowPreview.ChangedIndicesOrAll(previous.Positions, next.Positions))
         {
             var old = previous.Positions[i];
             var row = next.Positions[i];

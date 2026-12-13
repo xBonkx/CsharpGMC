@@ -36,6 +36,38 @@ public sealed class CostRowPreviewTests
     }
 
     [Fact]
+    public void DirectOwnedSuccessorProvesOnlyItsChangedSlots()
+    {
+        var original = Enumerable.Range(1, 5000).Select(i => new Row(i, i)).ToArray();
+        var first = CostRowPreview.MapSelected(original, new HashSet<long> { 1 }, r => r.Id, r => r with { Value = 0 });
+        var next = CostRowPreview.MapSelected(first, new HashSet<long> { 4000, 7 }, r => r.Id, r => r with { Value = -1 });
+        Assert.Equal(new[] { 6, 3999 }, CostRowPreview.ChangedIndicesOrAll(first, next));
+        Assert.Equal(5000, CostRowPreview.ChangedIndicesOrAll(original, first).Count());
+        Assert.Equal(5000, CostRowPreview.ChangedIndicesOrAll(original, next).Count());
+        Assert.Equal(5000, CostRowPreview.ChangedIndicesOrAll(first.ToArray(), next).Count());
+        Assert.Empty(CostRowPreview.ChangedIndicesOrAll(next, next));
+        Assert.Equal(7, first[6].Value);
+        Assert.Equal(-1, next[6].Value);
+        Assert.False(next is IList<Row>);
+        original[6] = new Row(7, 999);
+        Assert.Equal(7, first[6].Value);
+    }
+
+    [Fact]
+    public void LargeOrSkippedPreviewUsesFullProofAndDuplicatesKeepAllChangedSlots()
+    {
+        var source = Enumerable.Range(1, 500).Select(i => new Row(i % 250, i)).ToArray();
+        var first = CostRowPreview.MapSelected(source, new HashSet<long> { 1 }, r => r.Id, r => r with { Value = -1 });
+        var next = CostRowPreview.MapSelected(first, new HashSet<long> { 2 }, r => r.Id, r => r with { Value = -2 });
+        Assert.Equal(new[] { 1, 251 }, CostRowPreview.ChangedIndicesOrAll(first, next));
+        var third = CostRowPreview.MapSelected(next, new HashSet<long> { 3 }, r => r.Id, r => r with { Value = -3 });
+        Assert.Equal(500, CostRowPreview.ChangedIndicesOrAll(first, third).Count());
+        var bulk = CostRowPreview.MapSelected(third, Enumerable.Range(1, 100).Select(i => (long)i).ToHashSet(),
+            r => r.Id, r => r with { Value = 0 });
+        Assert.Equal(500, CostRowPreview.ChangedIndicesOrAll(third, bulk).Count());
+    }
+
+    [Fact]
     public void FailedTransformNeverMutatesOriginal()
     {
         var rows = new[] { new Row(1, 2), new Row(2, 3) };

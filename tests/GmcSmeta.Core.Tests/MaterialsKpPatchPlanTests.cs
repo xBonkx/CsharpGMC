@@ -25,6 +25,24 @@ public sealed class MaterialsKpPatchPlanTests
     }
 
     [Fact]
+    public void OwnedSparsePreviewStillChecksStructureAndMatchesFullPlan()
+    {
+        var data = Data();
+        var first = MaterialsProjection.PreviewRows(data, new HashSet<long> { 1 }, p => p with { Plan = 20m });
+        var next = MaterialsProjection.PreviewRows(first, new HashSet<long> { 2501 }, p => p with { Price = 125m });
+        var sparse = Assert.IsType<MaterialsKpPatchPlan>(MaterialsKpPatchPlan.TryCreate(first, next));
+        var full = Assert.IsType<MaterialsKpPatchPlan>(MaterialsKpPatchPlan.TryCreate(first, next with { Positions = next.Positions.ToArray() }));
+        Assert.Equal(full.Changed.ToArray(), sparse.Changed.ToArray());
+        Assert.True(sparse.FinancialSystems.SetEquals(full.FinancialSystems));
+        var skipped = Assert.IsType<MaterialsKpPatchPlan>(MaterialsKpPatchPlan.TryCreate(data, next));
+        Assert.Equal(2, skipped.Changed.Count);
+        var structural = MaterialsProjection.PreviewRows(next, new HashSet<long> { 1 }, p => p with { ParentId = 2L });
+        Assert.Null(MaterialsKpPatchPlan.TryCreate(next, structural));
+        var grouping = MaterialsProjection.PreviewRows(next, new HashSet<long> { 1 }, p => p with { Supplier = "Другой" });
+        Assert.Null(MaterialsKpPatchPlan.TryCreate(next, grouping, orderedMode: "sup"));
+    }
+
+    [Fact]
     public void NotesAndPlanBehindInvoiceDoNotRecalculateTotals()
     {
         var data = Data();

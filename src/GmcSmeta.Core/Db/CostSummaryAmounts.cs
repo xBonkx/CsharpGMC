@@ -28,7 +28,7 @@ public sealed record CostSummaryAmounts(decimal MaterialCost, decimal MaterialSe
                 (next.DocumentTotals?.Smr ?? next.SmrContract) ||
             previous.Rows.Count != next.Rows.Count) return null;
         if (ReferenceEquals(previous.Rows, next.Rows)) return amounts;
-        for (var i = 0; i < next.Rows.Count; i++)
+        foreach (var i in CostRowPreview.ChangedIndicesOrAll(previous.Rows, next.Rows))
         {
             token.ThrowIfCancellationRequested();
             var before = previous.Rows[i];
