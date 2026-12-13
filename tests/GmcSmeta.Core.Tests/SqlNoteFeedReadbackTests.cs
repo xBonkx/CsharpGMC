@@ -513,4 +513,48 @@ public sealed class SqlNoteFeedReadbackTests
         Assert.Throws<ArgumentOutOfRangeException>(() => SqlTotalsArticlePolicy.Column((SqlTotalsArticle)99));
     }
 
+    [Fact]
+    public void ClientArticleProjectionUsesExplicitOptInAndDisjointPendingMasks()
+    {
+        var gate = new SqlNoteFeedPublicationGate(SqlNoteFeedView.ForTotalsArticles(7,
+            SqlPositionFeedFields.ContractTotalsArticles), Cursor());
+        gate.SetPending(7, SqlPositionFeedFields.SmrAmount, true);
+        var ticket = gate.TryBegin()!;
+        SqlWriteTarget C(long id, string field) => new(SqlWriteEntity.Contract, id, field);
+        var ready = SqlNoteFeedReadback.Plan(ticket, Page(ticket,
+            [C(7, "transport_amount"), C(7, "transport_cost"), C(8, "pnr_amount")],
+            [C(7, "pnr_amount"), Note(7)]));
+        Assert.Equal(SqlNoteFeedRefreshState.Ready, ready.State);
+        Assert.Equal(SqlPositionFeedFields.TransportAmount | SqlPositionFeedFields.TransportCost | SqlPositionFeedFields.PnrAmount,
+            ready.ArticleFields);
+        Assert.Equal(SqlNoteFeedRefreshState.DeferredPendingInput,
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [C(7, "smr_amount")])).State);
+        Assert.Equal(SqlNoteFeedRefreshState.RequiresResync,
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [C(7, "smr_mode")])).State);
+        var old = new SqlNoteFeedPublicationGate(SqlNoteFeedView.ForTotalsArticles(7), Cursor()).TryBegin()!;
+        Assert.Equal(SqlNoteFeedRefreshState.RequiresResync,
+            SqlNoteFeedReadback.Plan(old, Page(old, [C(7, "transport_amount")])).State);
+    }
+
+    [Fact]
+    public void SharedDirectArticleValidationPreservesLegacyNullAndModeRules()
+    {
+        foreach (var article in SqlTotalsArticlePolicy.Articles)
+        {
+            Assert.True(SqlTotalsArticlePolicy.TryFind(SqlTotalsArticlePolicy.Column(article), out var parsed));
+            Assert.Equal(article, parsed);
+            Assert.Equal(article == SqlTotalsArticle.SmrPercent ? (object)0d : null,
+                SqlTotalsArticlePolicy.Prepare(article, null).Value);
+            Assert.Equal(0d, SqlTotalsArticlePolicy.Prepare(article, 0m).Value);
+            Assert.Throws<ArgumentOutOfRangeException>(() => SqlTotalsArticlePolicy.Prepare(article, -1m));
+        }
+        Assert.False(SqlTotalsArticlePolicy.TryFind("smr_mode", out _));
+        Assert.Equal("sum", SqlTotalsArticlePolicy.RequiredMode(SqlTotalsArticle.SmrAmount));
+        Assert.Equal("percent", SqlTotalsArticlePolicy.RequiredMode(SqlTotalsArticle.SmrPercent));
+        Assert.Null(SqlTotalsArticlePolicy.RequiredMode(SqlTotalsArticle.PnrAmount));
+        Assert.False(SqlTotalsArticlePolicy.IsClient(SqlTotalsArticle.PnrCost));
+        Assert.True(SqlTotalsArticlePolicy.IsClient(SqlTotalsArticle.PnrAmount));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SqlTotalsArticlePolicy.Prepare(SqlTotalsArticle.SmrPercent, 1_000_000_000_001m));
+    }
+
 }
