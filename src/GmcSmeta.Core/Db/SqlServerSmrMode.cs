@@ -7,13 +7,8 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-/// <summary>
-/// Режим СМР редактора сметы (kp_editor._save_smr_mode): «сумма» и «по поз.»
-/// (против «процент»/«по системам» и m²-сворачивания — они не перенесены).
-/// Переход в «по поз.» переносит цены работ из сводной (copy_summary_work_prices);
-/// переход в «сумму» сохраняет текущие работы как введённую сумму (c.smr()).
-/// Стадии с «Суммой по договору» блокируют смену (money_from_stages).
-/// </summary>
+/// <summary>Legacy SAFE metadata-only SMR switch and shared mode evidence.
+/// No price/formula conversion; the common planner refuses unproved changes.</summary>
 public static class SqlServerSmrMode
 {
 
@@ -216,6 +211,8 @@ public static class SqlServerSmrMode
         var reprices = 0;
         var formulaRisks = 0;
         decimal canonicalWork = 0m;
+        var budget = proveCanonical ? new SqlFeedProjectionBudget() : null;
+        var rootCount = 0;
         while (r.Read())
         {
             token.ThrowIfCancellationRequested();
@@ -224,13 +221,17 @@ public static class SqlServerSmrMode
                 reprices++;
             if (proveCanonical)
             {
+                if (++rootCount > SqlFeedSnapshot.MaxLargeRows)
+                    throw new SqlWriteDependencyException("SMR switch exceeds bounded root evidence.");
+                budget!.Charge(r, 2);
                 var qty = r.IsDBNull(3) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(3), CultureInfo.InvariantCulture));
                 canonicalWork += qty * Money.FromDouble(price);
             }
-            if (r.IsDBNull(2) || string.IsNullOrWhiteSpace(r.GetString(2))) continue;
+            var formulas = r.IsDBNull(2) ? null : r.GetString(2);
+            if (string.IsNullOrWhiteSpace(formulas)) continue;
             try
             {
-                var node = JsonNode.Parse(r.GetString(2));
+                var node = JsonNode.Parse(formulas);
                 if (node is not JsonObject objectNode)
                     throw new FormatException("Формулы строки не являются JSON-объектом.");
                 if (objectNode.ContainsKey("work_price")) formulaRisks++;
