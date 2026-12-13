@@ -76,11 +76,13 @@ public static class SqlServerCostTotals
 
     internal static CostTotalsData BuildTotals(SqlConnection conn, int contractId,
         CostSummaryData summary, ContractTotals? totals, TagRules rules, CancellationToken token,
-        SqlTransaction? transaction = null)
+        SqlTransaction? transaction = null, CostSummaryAmounts.Snapshot? prepared = null)
     {
         token.ThrowIfCancellationRequested();
+        if (prepared is not null && !ReferenceEquals(prepared.Data, summary))
+            throw new ArgumentException("Prepared amounts belong to another summary.", nameof(prepared));
         using var timing = StartupTrace.Measure("cost_totals_projection_and_metadata");
-        var amounts = summary.Amounts;
+        var amounts = prepared?.Amounts ?? summary.Amounts;
         var matCost = amounts.MaterialCost;
         var smrCost = amounts.WorkCost;
         var noCost = 0;
