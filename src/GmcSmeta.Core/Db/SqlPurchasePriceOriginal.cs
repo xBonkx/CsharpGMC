@@ -16,7 +16,11 @@ public sealed class SqlPurchasePriceOriginal
     public Guid ProtocolEpoch => Identity.ProtocolEpoch;
     public SqlPositionNumericField Field { get; }
     public SqlWriteValue Price { get; } // historical name; scalar for Field
+    public SqlWriteValue NumericValue => Price;
+    /// <summary>Raw evidence for SQL CAS; never replace the whole UI formula map from a field refresh.</summary>
     public SqlWriteValue Formulas { get; }
+    /// <summary>Logical value of just this field's formula, not a document snapshot.</summary>
+    public SqlWriteValue FormulaEvidence => SqlFormulaKeyEvidence.Read(Formulas, SqlPositionNumericPolicy.Column(Field));
 
     internal SqlPurchasePriceOriginal(SqlNoteWriteBaseline identity, SqlWriteValue price, SqlWriteValue formulas,
         SqlPositionNumericField field)
