@@ -19,6 +19,8 @@ internal static class Program
             return new PilotRunner().Run(retainedS1: true);
         if (args.Length == 1 && args[0] == "--sql-concurrency-baseline")
             return SqlConcurrencyBaselineChecks.Run();
+        if (args.Length == 1 && args[0] == "--sql-concurrency-schema32-review")
+            return SqlConcurrencyBaselineChecks.Run(schemaReview: true);
         if (args.Length == 1 && args[0] == "--sql-concurrency-protocol-probe")
             return SqlConcurrencyBaselineChecks.Run(protocolProbe: true);
         if (args.Length > 0 && args[0].StartsWith("--f61-home", StringComparison.Ordinal))
