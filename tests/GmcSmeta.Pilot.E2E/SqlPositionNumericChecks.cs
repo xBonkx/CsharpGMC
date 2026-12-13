@@ -223,6 +223,7 @@ internal static class SqlPositionNumericChecks
         RequireValue(id, SqlPositionNumericField.SalePrice, 36, "=12*3");
         RequireValue(id + 1, SqlPositionNumericField.WorkPrice, 52, "=13*4");
         Pass("numeric_concurrent_connections_preserve_both_same_row_keys_and_progress_other_row");
+        outcomes.AddRange(SqlSummaryPlanningChecks.Run(cs, epoch, session, document, row));
         return outcomes.ToArray();
     }
 }
