@@ -118,6 +118,20 @@ public sealed class MaterialsTileTotalsTests
     }
 
     [Fact]
+    public void TransportOnlyPatchReusesBothFinancialSnapshots()
+    {
+        var data = Snapshot(Enumerable.Range(1, 2500).Select(i => Row(i, 2m, 100m, 15m)).ToArray());
+        var next = data with { TransportAmount = 100m, TransportCost = 25m };
+        var grouped = MaterialsTileTotals.CountBySystem(data.Positions);
+        var ordered = MaterialsTileTotals.CountSnapshot(data.Positions);
+        var plan = Assert.IsType<MaterialsKpPatchPlan>(MaterialsKpPatchPlan.TryCreate(data, next));
+        Assert.Empty(plan.Changed);
+        Assert.Empty(plan.FinancialSystems);
+        Assert.Same(grouped, MaterialsTileTotals.TryApplyExactDelta(grouped, plan));
+        Assert.Same(ordered, MaterialsTileTotals.TryApplyExactTotalDelta(ordered, plan));
+    }
+
+    [Fact]
     public void TextOnlyPatchAdvancesSourceWithoutRecalculatingMoney()
     {
         var data = Snapshot(new[] { Row(1, 1m, 100m, 10m) });

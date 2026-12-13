@@ -119,7 +119,8 @@ public static class MaterialsTileTotals
         if (plan.PreviousPositions is null || plan.NextPositions is null ||
             !ReferenceEquals(previous.Source, plan.PreviousPositions)) return null;
         if (plan.FinancialChanges.Count == 0)
-            return previous with { Source = plan.NextPositions };
+            return ReferenceEquals(previous.Source, plan.NextPositions) ? previous :
+                previous with { Source = plan.NextPositions };
         if (!previous.ExactDeltaSafe) return null;
 
         var total = Accumulator.FromValues(previous.Total);

@@ -19,6 +19,15 @@ public sealed record MaterialsKpPatchPlan(IReadOnlyDictionary<long, CostMaterial
         var changed = new Dictionary<long, CostMaterialsPosition>();
         var financial = new HashSet<long>();
         var changes = new List<(CostMaterialsPosition Before, CostMaterialsPosition After)>();
+        // Transport-only edits share the exact immutable positions snapshot.
+        // No row scan or financial delta is required in that case.
+        if (ReferenceEquals(previous.Positions, next.Positions))
+            return new(changed, financial)
+            {
+                PreviousPositions = previous.Positions,
+                NextPositions = next.Positions,
+                FinancialChanges = changes,
+            };
         for (var i = 0; i < previous.Positions.Count; i++)
         {
             var old = previous.Positions[i];

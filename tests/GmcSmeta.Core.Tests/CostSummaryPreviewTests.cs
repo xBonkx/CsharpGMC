@@ -61,6 +61,23 @@ public sealed class CostSummaryPreviewTests
         Assert.Equal(23m, data.Rows[2500].MCost);
     }
 
+    [Fact]
+    public void SharedPreviewPreservesDuplicateOrderAndSmrMarkupRules()
+    {
+        var data = Data();
+        var original = data.Rows[0];
+        data = data with { Rows = new[] { original, original with { Id = 2 }, original with { Qty = 3m } } };
+        var next = SqlServerCostSummary.PreviewCell(data, [1L], "m_uprice", "25");
+        Assert.Equal(50m, next.Rows[0].MSell);
+        Assert.Same(data.Rows[1], next.Rows[1]);
+        Assert.Equal(75m, next.Rows[2].MSell);
+        var markup = SqlServerCostSummary.PreviewSmrMarkup(data, new HashSet<long> { 1 }, 50m);
+        Assert.Equal(3m, markup.Rows[0].UWsell);
+        Assert.Same(data.Rows[1], markup.Rows[1]);
+        Assert.Equal(9m, markup.Rows[2].WSell);
+        Assert.Same(data, SqlServerCostSummary.PreviewSmrMarkup(data, new HashSet<long>(), 50m));
+    }
+
     [Fact] public void SeveralPendingEditsOverlayInOrder()
     { var a=SqlServerCostSummary.PreviewCell(Data(),new long[]{1},"m_ucost","15"); var b=SqlServerCostSummary.PreviewCell(a,new long[]{1},"m_uprice","50"); var c=SqlServerCostSummary.PreviewCell(b,new long[]{1},"w_usell","9"); Assert.Equal(33,c.Rows[0].MCost); Assert.Equal(100,c.Rows[0].MSell); Assert.Equal(18,c.Rows[0].WSell); }
 }

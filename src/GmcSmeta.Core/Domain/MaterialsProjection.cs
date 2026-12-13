@@ -45,17 +45,8 @@ public static class MaterialsProjection
     public static CostMaterialsData PreviewRows(CostMaterialsData data, IReadOnlySet<long> ids,
         Func<CostMaterialsPosition, CostMaterialsPosition> project)
     {
-        CostMaterialsPosition[]? next = null;
-        for (var i = 0; i < data.Positions.Count; i++)
-        {
-            var old = data.Positions[i];
-            if (!ids.Contains(old.Id)) continue;
-            var updated = project(old);
-            if (updated == old) continue;
-            next ??= data.Positions.ToArray();
-            next[i] = updated;
-        }
-        return next is null ? data : data with { Positions = next };
+        var next = CostRowPreview.MapSelected(data.Positions, ids, static row => row.Id, project);
+        return ReferenceEquals(next, data.Positions) ? data : data with { Positions = next };
     }
 
     /// <summary>Optimistic transport display only. Preserve the existing

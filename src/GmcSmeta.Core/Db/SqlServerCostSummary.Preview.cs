@@ -30,9 +30,9 @@ public static partial class SqlServerCostSummary
 
     public static CostSummaryData PreviewSmrMarkup(CostSummaryData data, IReadOnlySet<long> ids, decimal percent)
     {
-        return MapSummaryPreview(data, row =>
+        return MapSummaryPreview(data, ids, row =>
         {
-            if (!ids.Contains(row.Id) || row.UWcost is null or 0m) return row;
+            if (row.UWcost is null or 0m) return row;
             var price = SqlServerCostOperations.PriceFromMarkup(row.UWcost.Value, percent);
             if (price < 0m || price > NumberText.MaxNumber)
                 throw new ArgumentOutOfRangeException(nameof(percent), "Цена СМР вне допустимого диапазона.");
@@ -63,9 +63,8 @@ public static partial class SqlServerCostSummary
             return data with { Extra = extra };
         }
         var chosen = ids.ToHashSet();
-        return MapSummaryPreview(data, previous =>
+        return MapSummaryPreview(data, chosen, previous =>
         {
-            if (!chosen.Contains(previous.Id)) return previous;
             var raw = previous with { MCost = previous.ComponentCost };
             raw = column switch
             {
@@ -86,19 +85,9 @@ public static partial class SqlServerCostSummary
     // Only changed records are replaced. An unchanged projection keeps its
     // exact identity, so the UI can avoid rebuilding it while SQL still saves.
     private static CostSummaryData MapSummaryPreview(CostSummaryData data,
-        Func<CostSummaryRow, CostSummaryRow> transform)
+        IReadOnlySet<long> ids, Func<CostSummaryRow, CostSummaryRow> transform)
     {
-        CostSummaryRow[]? next = null;
-        for (var i = 0; i < data.Rows.Count; i++)
-        {
-            var old = data.Rows[i];
-            var updated = transform(old);
-            if (updated != old)
-            {
-                next ??= data.Rows.ToArray();
-                next[i] = updated;
-            }
-        }
-        return next is null ? data : data with { Rows = next };
+        var next = CostRowPreview.MapSelected(data.Rows, ids, static row => row.Id, transform);
+        return ReferenceEquals(next, data.Rows) ? data : data with { Rows = next };
     }
 }
