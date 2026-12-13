@@ -149,6 +149,18 @@ internal static class SqlNoteBatchChecks
         setPhase?.Invoke(null);
         RequireValues(singleOriginals.ToDictionary(o => o.PositionId, o => "individual series " + o.PositionId));
         Pass("note_batch_comparison_32_individual_writes_same_targets_confirmed");
+
+        var allNoopOriginals = SqlNoteWriteBaseline.ReadOriginals(cs, targets);
+        var allNoopAdapter = new SqlNoteWriteBatchAdapter(allNoopOriginals);
+        var noopInputs = allNoopOriginals.ToDictionary(o => o.PositionId, o => "individual series " + o.PositionId);
+        var noopLogCount = Logs();
+        var allNoopIntent = allNoopAdapter.CreateIntent(Guid.NewGuid(), session, noopInputs);
+        var allNoop = SqlWriteExecutor.Execute(cs, allNoopIntent, allNoopAdapter);
+        if (allNoop.State != SqlWriteExecutionState.ConfirmedApplied || allNoop.Receipt?.Changes.Count != 32 ||
+            allNoop.Receipt.Changes.Any(c => !c.Before.Equals(c.After)) || Logs() != noopLogCount)
+            throw new Exception("Set-based all-noop group produced mutation/audit or omitted actual receipt.");
+        RequireValues(noopInputs);
+        Pass("note_batch_set_based_all_noop_group_keeps_all_exact_receipts_without_audit");
         return outcomes.ToArray();
 
         long Logs()

@@ -4,56 +4,103 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-/// <summary>One bounded DML/audit batch; exact actual values are returned for every target, including no-ops.</summary>
+/// <summary>One bounded set-based DML/audit batch; exact actual values for every target, including no-ops.</summary>
 internal static class SqlNoteWriteSql
 {
+    private const string ExactBefore = """
+        ((p.note COLLATE Latin1_General_100_BIN2=r.before_value COLLATE Latin1_General_100_BIN2
+          AND DATALENGTH(p.note)=DATALENGTH(r.before_value))
+         OR (p.note IS NULL AND r.before_value IS NULL))
+        """;
+
     internal static SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction,
         SqlWriteIntent intent, IReadOnlyList<SqlNoteWriteBaseline> originals)
     {
+        if (originals.Count is < 1 or > SqlNoteWriteBatchAdapter.MaxPositions || originals.Count != intent.Changes.Count)
+            throw new ArgumentException("Exact bounded note group required.");
         using var command = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
-        var sql = new StringBuilder("SET NOCOUNT ON; DECLARE @actual TABLE(id bigint PRIMARY KEY,before_value nvarchar(max),after_value nvarchar(max));\n");
-        command.Parameters.Add("@ts", SqlDbType.DateTime2).Value = DateTime.Now;
-        command.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
+        var sql = new StringBuilder("""
+            SET NOCOUNT ON;
+            DECLARE @requested TABLE(id bigint PRIMARY KEY,before_value nvarchar(max),after_value nvarchar(max),
+              changed bit NOT NULL,contract_id bigint,object_id bigint,details nvarchar(max));
+            DECLARE @actual TABLE(id bigint PRIMARY KEY,before_value nvarchar(max),after_value nvarchar(max));
+            INSERT @requested(id,before_value,after_value,changed,contract_id,object_id,details) VALUES
+            """);
+        var changedCount = 0;
         for (var index = 0; index < originals.Count; index++)
         {
             var original = originals[index];
             var change = intent.Changes[index];
+            if (change.Target.Id != original.PositionId || change.Target.Entity != SqlWriteEntity.Position || change.Target.Field != "note")
+                throw new InvalidOperationException("Note group target order mismatch.");
             var suffix = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var id = "@id" + suffix;
             var before = "@before" + suffix;
             var after = "@after" + suffix;
-            var predicate = "id=" + id + " AND ((note COLLATE Latin1_General_100_BIN2=" + before +
-                " COLLATE Latin1_General_100_BIN2 AND DATALENGTH(note)=DATALENGTH(" + before +
-                ")) OR (note IS NULL AND " + before + " IS NULL))";
-            var unchanged = change.Expected.Equals(change.Desired);
-            sql.Append(unchanged ? "INSERT @actual SELECT id,note,note FROM dbo.positions WHERE " :
-                "UPDATE dbo.positions SET note=" + after + " OUTPUT inserted.id,deleted.note,inserted.note INTO @actual WHERE ")
-                .Append(predicate).Append("; IF @@ROWCOUNT<>1 THROW 51007,'Guarded note target changed',1;\n");
+            var changed = !change.Expected.Equals(change.Desired);
+            if (index != 0) sql.Append(',');
+            sql.Append('(').Append(id).Append(',').Append(before).Append(',').Append(after)
+                .Append(changed ? ",1," : ",0,");
             command.Parameters.Add(id, SqlDbType.BigInt).Value = original.PositionId;
             command.Parameters.Add(before, SqlDbType.NVarChar, -1).Value = change.Expected.Value ?? DBNull.Value;
             command.Parameters.Add(after, SqlDbType.NVarChar, -1).Value = change.Desired.Value ?? DBNull.Value;
-            if (unchanged) continue;
-            // Text is prepared from the immutable exact expected/desired values, then the receipt
-            // verifies actual equality before the executor may record or COMMIT this entire group.
-            sql.Append("INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id) VALUES(@ts,@user,N'position',")
-                .Append(id).Append(",N'update',@details").Append(suffix).Append(",@contract").Append(suffix)
-                .Append(",@object").Append(suffix).Append(");\n");
-            command.Parameters.Add("@contract" + suffix, SqlDbType.BigInt).Value = original.ContractId;
-            command.Parameters.Add("@object" + suffix, SqlDbType.BigInt).Value = original.ObjectId;
-            command.Parameters.Add("@details" + suffix, SqlDbType.NVarChar, -1).Value =
-                $"{original.ContractName} / {original.SystemName} / {original.Name.Value}: note: «{change.Expected.Value ?? ""}» → «{change.Desired.Value ?? ""}»";
+            if (changed)
+            {
+                changedCount++;
+                sql.Append("@contract").Append(suffix).Append(",@object").Append(suffix)
+                    .Append(",@details").Append(suffix).Append(')');
+                command.Parameters.Add("@contract" + suffix, SqlDbType.BigInt).Value = original.ContractId;
+                command.Parameters.Add("@object" + suffix, SqlDbType.BigInt).Value = original.ObjectId;
+                command.Parameters.Add("@details" + suffix, SqlDbType.NVarChar, -1).Value =
+                    $"{original.ContractName} / {original.SystemName} / {original.Name.Value}: note: «{change.Expected.Value ?? ""}» → «{change.Desired.Value ?? ""}»";
+            }
+            else sql.Append("NULL,NULL,NULL)");
         }
-        sql.Append("SELECT id,before_value,after_value FROM @actual ORDER BY id;");
+        sql.AppendLine(";");
+        // Skip empty business DML entirely: a statement with zero affected rows can still fire a trigger.
+        if (changedCount > 0)
+        {
+            sql.Append("""
+                UPDATE p SET note=r.after_value
+                OUTPUT inserted.id,deleted.note,inserted.note INTO @actual
+                FROM dbo.positions p JOIN @requested r ON r.id=p.id WHERE r.changed=1 AND
+                """).Append(' ').Append(ExactBefore).AppendLine(";");
+            sql.AppendLine("IF @@ROWCOUNT<>@changed_count THROW 51007,'Guarded note target changed',1;");
+            command.Parameters.Add("@changed_count", SqlDbType.Int).Value = changedCount;
+        }
+        if (changedCount < originals.Count)
+        {
+            sql.Append("""
+                INSERT @actual SELECT p.id,p.note,p.note FROM dbo.positions p
+                JOIN @requested r ON r.id=p.id WHERE r.changed=0 AND
+                """).Append(' ').Append(ExactBefore).AppendLine(";");
+        }
+        // Both actual sets must be complete before any business audit is inserted.
+        sql.AppendLine("IF (SELECT COUNT(*) FROM @actual)<>@expected_count THROW 51007,'Guarded note target changed',1;");
+        command.Parameters.Add("@expected_count", SqlDbType.Int).Value = originals.Count;
+        if (changedCount > 0)
+        {
+            command.Parameters.Add("@ts", SqlDbType.DateTime2).Value = DateTime.Now;
+            command.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
+            sql.AppendLine("""
+                INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
+                SELECT @ts,@user,N'position',r.id,N'update',r.details,r.contract_id,r.object_id
+                FROM @requested r WHERE r.changed=1 ORDER BY r.id OFFSET 0 ROWS;
+                IF @@ROWCOUNT<>@changed_count THROW 51007,'Guarded note audit incomplete',1;
+                """);
+        }
+        sql.AppendLine("SELECT id,before_value,after_value FROM @actual ORDER BY id;");
         command.CommandText = sql.ToString();
         using var reader = command.ExecuteReader();
-        var actual = new List<SqlWriteAppliedChange>(originals.Count);
-        while (reader.Read())
+        return new SqlWriteReceipt(intent, Actual());
+
+        IEnumerable<SqlWriteAppliedChange> Actual()
         {
-            actual.Add(new(new(SqlWriteEntity.Position, reader.GetInt64(0), "note"),
-                SqlWriteValue.From(reader.IsDBNull(1) ? null : reader.GetValue(1)),
-                SqlWriteValue.From(reader.IsDBNull(2) ? null : reader.GetValue(2))));
+            while (reader.Read())
+                yield return new(new(SqlWriteEntity.Position, reader.GetInt64(0), "note"),
+                    SqlWriteValue.From(reader.IsDBNull(1) ? null : reader.GetValue(1)),
+                    SqlWriteValue.From(reader.IsDBNull(2) ? null : reader.GetValue(2)));
+            if (reader.NextResult()) throw new InvalidDataException("Unexpected guarded note mutation result.");
         }
-        if (reader.NextResult()) throw new InvalidDataException("Unexpected guarded note mutation result.");
-        return new(intent, actual);
     }
 }
