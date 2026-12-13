@@ -171,12 +171,6 @@ public static class SqlServerCostTotals
         }
     }
 
-    private static readonly string[] NumericFields =
-    {
-        "pnr_cost", "transport_cost", "consumables_cost", "other_cost", "reserve_cost",
-        "pnr_amount", "transport_amount", "smr_amount", "smr_percent",
-    };
-
     /// <summary>
     /// Записать статью «Итогов» (cost_totals_view._changed → services.update_contract):
     /// подписанная смета блокирует суммы клиенту; smr_amount вводится как ИТОГ СМР —
@@ -203,20 +197,10 @@ public static class SqlServerCostTotals
         return receipt;
     }
 
-    private static string? ValidateTotalsField(string field, ref decimal? value)
-    {
-        if (!NumericFields.Contains(field))
-            return "Эта статья не редактируется.";
-        if (value < 0m)
-            return "Отрицательные расходы или суммы недопустимы.";
-        if (field == "smr_percent")
-        {
-            value ??= 0m;
-            if (value > NumberText.MaxNumber)
-                return "Слишком большой процент СМР.";
-        }
-        return null;
-    }
+    private static string? ValidateTotalsField(string field, ref decimal? value) =>
+        SqlTotalsArticlePolicy.TryFind(field, out var article)
+            ? SqlTotalsArticlePolicy.Validate(article, ref value)
+            : "Эта статья не редактируется.";
 
     // The caller owns the transaction and revision; used by local Undo as well.
     internal static SqlServerDatabase.SaveResult SaveTotalsFieldCore(SqlConnection conn, SqlTransaction tx,
