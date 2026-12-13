@@ -27,14 +27,31 @@ internal static class SqlWriteProtocolAdmission
         command.ExecuteNonQuery();
     }
 
-    internal static void AppendEnter(SqlCommand command, SqlWriteIntent intent, IReadOnlyList<string>? requiredKinds = null)
+    internal static void AppendEnter(SqlCommand command, SqlWriteIntent intent, IReadOnlyList<string>? requiredKinds = null,
+        string? schema32FixtureNonce = null)
     {
         AppendRequireEpoch(command, intent);
         // Current reviewed domain candidates target the owned schema28
         // fixture only. Schema31/32 compatibility of the ordinary client
         // is not permission to execute a new S-1 operation.
-        command.CommandText += "IF NOT EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'28') " +
-            "THROW 51006,'Scoped business schema is not admitted',1; ";
+        if (schema32FixtureNonce is null)
+        {
+            if (intent.Kind == SqlSchema32NoteCommand.CommandKind)
+                throw new InvalidOperationException("Schema32 fixture adapter requires owned admission.");
+            command.CommandText += "IF NOT EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'28') " +
+                "THROW 51006,'Scoped business schema is not admitted',1; ";
+        }
+        else
+        {
+            if (intent.Kind != SqlSchema32NoteCommand.CommandKind || requiredKinds is not null ||
+                !Guid.TryParseExact(schema32FixtureNonce, "N", out _))
+                throw new InvalidOperationException("Only the exact fixture32 note kind may enter this route.");
+            // The executor already checked actual fixture provenance before
+            // journal lookup. Check the reviewed schema and manifest here, too.
+            command.CommandText += "IF NOT EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'32') " +
+                "OR NOT EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'agr10_schema_manifest' AND [value]=N'AGR10-expand-1') " +
+                "THROW 51006,'Schema32 fixture manifest is not admitted',1; ";
+        }
         // A compound adapter cannot silently re-enable a disabled constituent.
         // This is executed only for missing journal evidence, in the same admission batch.
         if (requiredKinds is not null)
