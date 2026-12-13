@@ -15,12 +15,20 @@ public static class ClipboardTsv
         {
             foreach (var row in ReadRows(text, strict: true, maxCells: 10000))
             {
-                if (rows.Count > 0 && row.Count != rows[0].Count) return false;
+                if (rows.Count > 0 && row.Count != rows[0].Count)
+                {
+                    rows = new();
+                    return false;
+                }
                 rows.Add(row);
             }
             return rows.Count > 0 && rows[0].Count > 0;
         }
-        catch (FormatException) { return false; }
+        catch (FormatException)
+        {
+            rows = new();
+            return false;
+        }
     }
 
     // KP structural import permits ragged rows, optional columns and the

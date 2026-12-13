@@ -51,6 +51,24 @@ public sealed class ClipboardTsvTests
         Assert.Equal("", Assert.Single(Assert.Single(emptyCell)));
     }
 
+    [Theory]
+    [InlineData("a\tb\r\nc")]
+    [InlineData("a\tb\r\n\"unterminated")]
+    [InlineData("a\tb\r\n\"closed\"garbage\tc")]
+    public void RejectedSuffixDoesNotExposeAValidPrefix(string input)
+    {
+        Assert.False(ClipboardTsv.TryParse(input, out var rows));
+        Assert.Empty(rows);
+    }
+
+    [Fact]
+    public void RejectedCellBudgetDoesNotExposeEarlierRows()
+    {
+        var row = string.Join("\t", Enumerable.Repeat("x", 5_000));
+        Assert.False(ClipboardTsv.TryParse(row + "\n" + row + "\n" + row, out var rows));
+        Assert.Empty(rows);
+    }
+
     [Fact]
     public void CapsCellsAndInputLength()
     {

@@ -333,3 +333,8 @@
 
 ## 13.12 — сравнение общих страниц снимка (.11/.12, BUG-F61)
 - GridSnapshotBuffer.SameValues skips identical immutable pages and compares actual values on changed pages only; same-size/order/columns/canonical scalar semantics remain. CellWriteBaseline.SameFullSnapshot skips shared table containers, uses shared page comparer. SameDependencies skips shared SQL rows/tables but still validates nonempty/malformed position formulas; independent readback skips unchanged original/committed row values only after existing ID check. Historical shapes unchanged. Structural tests prepared (2501 rows, 197 comparisons on final page, mismatch/cancellation/canonical parity); not run. No SQL/writer/Undo changes, 12 PARTIAL/0 DONE.
+
+## 13.12 — отказ всего диапазона при ошибке Excel TSV (.02)
+
+- `ClipboardTsv.TryParse` возвращает пустой результат при любой ошибке диапазона, включая ошибку после корректных строк. Совместимый потоковый разбор структурного импорта КП не менялся. Предпросмотр закупок по-прежнему проверяет весь диапазон до применения; новые writers не подключены.
+- Изолированные адресные xUnit: четыре новых случая воспроизвели непустой результат до исправления; после 21/21 PASS (`ClipboardTsvTests`, `ClipboardRangePlanTests`). Windows, SQL и релиз не запускались. Статус PARTIAL.
