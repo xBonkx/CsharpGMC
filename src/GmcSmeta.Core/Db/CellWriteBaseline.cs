@@ -443,14 +443,11 @@ public sealed class CellWriteBaseline
             return null;
         if (!ReceiptRowMatches(old, row, field)) return null;
 
-        // Snapshot rows are read-only by convention, as for the original
-        // receipt pairs. Copy lists and the changed row, not every dictionary.
-        var tables = Snapshot.TableNames.ToDictionary(key => key, key => Snapshot.Rows(key).ToList());
-        var positions = tables["positions"];
-        var index = positions.FindIndex(p => ReferenceEquals(p, old));
-        if (index < 0) return null;
-        positions[index] = new Dictionary<string, object?>(row);
-        return new CellWriteBaseline(new UndoSnapshot(ContractId, tables, Snapshot.IsSqlReadback), Context);
+        var positions = Snapshot.Rows("positions");
+        for (var index = 0; index < positions.Count; index++)
+            if (ReferenceEquals(positions[index], old))
+                return new CellWriteBaseline(Snapshot.ReplacePositionRows([(index, row)]), Context);
+        return null;
     }
 
     private static bool ReceiptRowMatches(Dictionary<string, object?> old,
@@ -483,18 +480,18 @@ public sealed class CellWriteBaseline
             var id = Convert.ToInt64(rawId, CultureInfo.InvariantCulture);
             if (!ids.Contains(id) || !replacements.TryAdd(id, row)) return null;
         }
-        var tables = Snapshot.TableNames.ToDictionary(key => key, key => Snapshot.Rows(key).ToList());
-        var positions = tables["positions"];
+        var positions = Snapshot.Rows("positions");
+        var changed = new List<(int Index, Dictionary<string, object?> Row)>(ids.Count);
         for (var i = 0; i < positions.Count; i++)
         {
             var old = positions[i];
             var id = Convert.ToInt64(old["id"], CultureInfo.InvariantCulture);
             if (!replacements.Remove(id, out var row)) continue;
             if (!ReceiptRowMatches(old, row, "purchase_price")) return null;
-            positions[i] = new Dictionary<string, object?>(row);
+            changed.Add((i, row));
         }
         return replacements.Count == 0
-            ? new CellWriteBaseline(new UndoSnapshot(ContractId, tables, Snapshot.IsSqlReadback), Context) : null;
+            ? new CellWriteBaseline(Snapshot.ReplacePositionRows(changed), Context) : null;
     }
 
     private static bool SameUntouchedReceiptFormulas(object? before, object? after, string field)

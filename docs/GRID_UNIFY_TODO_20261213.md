@@ -321,3 +321,6 @@
 
 ## 13.12 — устранение повторного SQL-чтения Материалов после подтверждения (.11/.12, BUG-F61)
 - Shared CostTabRevisionPolicy допускает audited pure projection только из actual committed SQL receipt при той же наблюдаемой ревизии; Materials использует уже существующий TryMaterialsFromPublishedBaseline. Обе SQL revision fences обязательны, при torn read/чужой ревизии/неподдержанной форме/не-SQL image работает прежний SQL reader. Итоги/Сводная без нового projection. На успешном same-revision пути структурно исключён один MaterialsReadBatchSql (3 result sets), не подтверждённое измерение latency. Unit/source regressions prepared, not run; SQL writers, FIFO/CAS/Undo unchanged; 12 PARTIAL/0 DONE.
+
+## 13.12 — постраничные SQL-снимки квитанций (.11/.12, BUG-F61)
+- UndoSnapshot SQL-owned positions 2500..100000 use existing GridSnapshotBuffer (256 refs/page); SQL table containers read-only, narrow receipt single/batch validates same actual SQL rows then copies only touched position pages, reuses all other tables/rows. Legacy/public images keep previous list semantics; canonical JSON contract preserved, no writer/guard/Undo depth change. 2501-row structural regression checks 9/10 shared pages for one edit, 8/10 for two separate pages, original row isolation and canonical parity. Build/xUnit/WPF not run; 12 PARTIAL/0 DONE.

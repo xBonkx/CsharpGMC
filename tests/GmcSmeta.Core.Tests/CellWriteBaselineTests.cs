@@ -393,6 +393,45 @@ public sealed class CellWriteBaselineTests
     }
 
     [Fact]
+    public void SqlReceiptSharesUntouchedPositionPagesAndTablesWithoutChangingCanonicalImage()
+    {
+        var seed = Baseline();
+        var tables = seed.Snapshot.TableNames.ToDictionary(k => k, k => seed.Snapshot.Rows(k).ToList());
+        var template = tables["positions"][0];
+        tables["positions"] = Enumerable.Range(1, 2501).Select(i =>
+            new Dictionary<string, object?>(template) { ["id"] = (long)i, ["purchase_price"] = 50d }).ToList();
+        var before = new CellWriteBaseline(new UndoSnapshot(1, tables, sqlReadback: true), seed.Context);
+        var initial = Assert.IsType<GmcSmeta.Core.Domain.GridSnapshotBuffer<Dictionary<string, object?>>>(before.Snapshot.Rows("positions"));
+        Assert.Equal(new UndoSnapshot(1, tables).Canonical, before.Snapshot.Canonical);
+        var actual = new Dictionary<string, object?>(initial[0]) { ["purchase_price"] = 60d };
+        var next = before.ProjectReceipt(1, "purchase_price", actual);
+        Assert.NotNull(next);
+        var one = Assert.IsType<GmcSmeta.Core.Domain.GridSnapshotBuffer<Dictionary<string, object?>>>(next.Snapshot.Rows("positions"));
+        Assert.Equal(9, initial.SharedPageCount(one));
+        Assert.Same(before.Snapshot.Rows("contract"), next.Snapshot.Rows("contract"));
+        Assert.Same(initial[2499], one[2499]);
+        Assert.Equal(50d, initial[0]["purchase_price"]);
+        Assert.Equal(60d, one[0]["purchase_price"]);
+        actual["purchase_price"] = 999d;
+        Assert.Equal(60d, one[0]["purchase_price"]);
+        var first = new Dictionary<string, object?>(one[0]) { ["purchase_price"] = 70d };
+        var last = new Dictionary<string, object?>(one[2500]) { ["purchase_price"] = 80d };
+        var batch = next.ProjectPurchaseReceipt(new HashSet<long> { 1, 2501 }, [last, first]);
+        Assert.NotNull(batch);
+        var two = Assert.IsType<GmcSmeta.Core.Domain.GridSnapshotBuffer<Dictionary<string, object?>>>(batch.Snapshot.Rows("positions"));
+        Assert.Equal(8, one.SharedPageCount(two));
+        Assert.Equal(60d, one[0]["purchase_price"]);
+        Assert.Equal(50d, one[2500]["purchase_price"]);
+        Assert.Equal(70d, two[0]["purchase_price"]);
+        Assert.Equal(80d, two[2500]["purchase_price"]);
+        var expected = tables.ToDictionary(kv => kv.Key, kv => kv.Value.ToList());
+        expected["positions"][0] = first;
+        expected["positions"][2500] = last;
+        Assert.Equal(new UndoSnapshot(1, expected).Canonical, batch.Snapshot.Canonical);
+        Assert.True(batch.Snapshot.IsSqlReadback);
+    }
+
+    [Fact]
     public void SingleRowReceiptRejectsUnexpectedShapeOrDependentWriter()
     {
         var before = Baseline();
