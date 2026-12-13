@@ -47,7 +47,8 @@ public static class SqlWriteExecutor
         if ((intent.Kind is SqlMixedCellWriteCommand.CommandKind or SqlMixedCellWriteCommand.HistoryKind) &&
             adapter is not SqlMixedCellWriteCommand)
             throw new ArgumentException("Mixed-cell kinds require the exact composite adapter.", nameof(adapter));
-        if ((intent.Kind is SqlTotalsArticleCommand.CommandKind or SqlTotalsArticleCommand.HistoryKind) &&
+        if ((intent.Kind is SqlTotalsArticleCommand.CommandKind or SqlTotalsArticleCommand.HistoryKind or
+            SqlTotalsArticleCommand.ClientKind or SqlTotalsArticleCommand.ClientHistoryKind) &&
             adapter is not SqlTotalsArticleCommand)
             throw new ArgumentException("Totals article kinds require the exact article adapter.", nameof(adapter));
         var domain = adapter.PrepareScope(intent);
