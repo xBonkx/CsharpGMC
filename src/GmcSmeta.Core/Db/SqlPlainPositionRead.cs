@@ -18,6 +18,13 @@ internal static class SqlPlainPositionRead
         CROSS JOIN dbo.gmc_write_protocol pm
         WHERE c.id=requested.contract_id AND pm.id=1 AND pm.protocol_version=2
           AND EXISTS(SELECT 1 FROM dbo.meta sv WHERE sv.[key]=N'schema_version' AND sv.[value]=N'28')
+        """ + " " + PlainEligibility + " " + """
+        ORDER BY requested.ordinal;
+        """;
+
+    // One ownership/eligibility predicate for the current original reader
+    // and the read-only schema32 candidate review. No schema32 writer enabled.
+    private const string PlainEligibility = """
           AND c.kind=N'kp' AND c.stage_of IS NULL AND c.base_contract_id IS NULL
           AND c.company_id IS NULL AND c.form IN (N'',N'kp')
           {{lockPredicate}} AND ISNULL(c.stage_rest,0)=0 AND o.archived=0
@@ -29,9 +36,50 @@ internal static class SqlPlainPositionRead
           AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)
           AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
           AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)
-        ORDER BY requested.ordinal;
         """;
 
+
+    // Review-only query: never returns writable baseline objects or uses
+    // a synthetic protocol epoch. Schema32 introduces agreement ownership.
+    // Keep linked/mapped contracts outside the first narrow note candidate.
+    internal static IReadOnlyList<long> ReviewSchema32NoteTargets(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyList<(long ContractId, long PositionId)> targets, CancellationToken token = default)
+    {
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
+        if (!ReferenceEquals(tx.Connection, conn) || targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
+            targets.Any(t => t.ContractId <= 0 || t.PositionId <= 0) ||
+            targets.Select(t => t.PositionId).Distinct().Count() != targets.Count)
+            throw new ArgumentException("Exact bounded review target set required.", nameof(targets));
+        token.ThrowIfCancellationRequested();
+        using var command = new SqlCommand { Connection = conn, Transaction = tx, CommandTimeout = 30 };
+        command.CommandText = """
+            SELECT requested.ordinal,p.id FROM (VALUES {{targets}}) requested(contract_id,position_id,ordinal)
+            JOIN dbo.positions p ON p.id=requested.position_id JOIN dbo.systems sy ON sy.id=p.system_id
+            JOIN dbo.contracts c ON c.id=sy.contract_id JOIN dbo.objects o ON o.id=c.object_id
+            WHERE c.id=requested.contract_id
+              AND EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'32')
+              AND EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'agr10_schema_manifest' AND [value]=N'AGR10-expand-1')
+              AND c.agreement_id IS NULL AND DATALENGTH(c.annex_number)=0
+              AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml WHERE ml.document_id=c.id)
+            """ + " " + PlainEligibility.Replace("{{lockPredicate}}", "AND c.locked=0") + " ORDER BY requested.ordinal;";
+        command.CommandText = command.CommandText.Replace("{{targets}}", BindTargets(command, targets, null));
+        using var cancel = SqlReadCancellation.Register(command, token);
+        using var reader = command.ExecuteReader();
+        var eligible = new List<long>();
+        var previous = -1;
+        while (reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            var ordinal = reader.GetInt32(0);
+            var id = SqlInteger.ReadInt64(reader, 1);
+            if (ordinal <= previous || ordinal >= targets.Count || id != targets[ordinal].PositionId)
+                throw new InvalidDataException("Ambiguous review target result.");
+            previous = ordinal;
+            eligible.Add(id);
+        }
+        if (reader.NextResult()) throw new InvalidDataException("Unexpected review result.");
+        return eligible.AsReadOnly();
+    }
 
     internal static IReadOnlyList<T> Read<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId)> targets, SqlPlainPositionField field,
