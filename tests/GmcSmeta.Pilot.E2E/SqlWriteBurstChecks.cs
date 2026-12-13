@@ -76,6 +76,40 @@ internal static class SqlWriteBurstChecks
         if (gapPolicy.BeforeNext(independent, afterGap) != SqlWriteBurstDecision.StopForReconciliation)
             throw new Exception("Non-cell reservation gap allowed unsafe continuation.");
         Pass("scoped_burst_never_crosses_noncell_fifo_reservation_after_conflict");
+
+        // Exercise the real existing queue, not just its policy in isolation.
+        var fresh = SqlNoteWriteBaseline.ReadOriginals(cs, originals.Select(o => (o.ContractId, o.PositionId)));
+        var failedGroup = Group(fresh[0], fresh[1]);
+        var skippedGroup = Group(fresh[1], fresh[2]);
+        var skippedSingle = Single(fresh[2]);
+        var successful = Single(fresh[3]);
+        var foreignAgain = fresh[0].CreateIntent(Guid.NewGuid(), Guid.NewGuid(), "foreign before queue");
+        if (SqlWriteExecutor.Execute(cs, foreignAgain, new SqlNoteWriteAdapter(fresh[0])).State != SqlWriteExecutionState.ConfirmedApplied)
+            throw new Exception("Queue conflict setup failed.");
+        var queueGate = new OrderedWriteGate();
+        using var hold = queueGate.Reserve();
+        var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(session, epoch,
+            command => Task.FromResult(SqlWriteExecutor.ExecutePrepared(cs, command))));
+        var pending = new[] { failedGroup, skippedGroup, skippedSingle, successful }
+            .Select(command => queue.EnqueueScoped(command, queueGate.Reserve())).ToArray();
+        if (queue.PendingCount != 4) throw new Exception("Queue did not keep all reserved inputs.");
+        hold.Dispose();
+        var receipts = Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        queue.WhenIdleAsync().GetAwaiter().GetResult();
+        if (receipts[0].Saved || !receipts[0].IsolatedConflict || receipts[0].ScopedResult?.Conflict is not { Isolated: true } ||
+            receipts[1].Saved || receipts[1].ScopedResult is not null || !ReferenceEquals(receipts[1].ScopedIntent, skippedGroup.Intent) ||
+            receipts[2].Saved || receipts[2].ScopedResult is not null || !ReferenceEquals(receipts[2].ScopedIntent, skippedSingle.Intent) ||
+            !receipts[3].Saved || receipts[3].ScopedResult?.State != SqlWriteExecutionState.ConfirmedApplied ||
+            !queue.Blocked || queue.PendingCount != 0)
+            throw new Exception("Actual FIFO did not preserve failed inputs or confirm independent operation.");
+        var afterQueue = SqlNoteWriteBaseline.ReadOriginals(cs, fresh.Select(o => (o.ContractId, o.PositionId)));
+        if (!afterQueue[0].OriginalNote.Equals(SqlWriteValue.From("foreign before queue")) ||
+            !afterQueue[1].OriginalNote.Equals(fresh[1].OriginalNote) ||
+            !afterQueue[2].OriginalNote.Equals(fresh[2].OriginalNote) ||
+            !afterQueue[3].OriginalNote.Equals(successful.Intent.Changes[0].Desired))
+            throw new Exception("Actual FIFO lost an original or overwrote foreign input.");
+        queue.ResumeAfterReadback();
+        Pass("existing_fifo_scoped_mode_preserves_rejected_and_skipped_intents_and_confirms_independent_sql");
         return outcomes.ToArray();
     }
 }
