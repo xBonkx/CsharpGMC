@@ -364,7 +364,7 @@ public sealed class SqlWriteScopedQueueTests
         Assert.Null(publication.TryBegin());
         publication.Release(stale);
         var current = publication.TryBegin()!;
-        Assert.Contains((1L, SqlPositionFeedFields.Note), current.Pending);
+        Assert.Contains(current.Pending, pending => pending == (1L, SqlPositionFeedFields.Note));
         hold.Dispose();
         // Keep this test on the gate's owner thread; the actual queue uses a worker.
         var receipt = submission.Completion.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
@@ -373,7 +373,7 @@ public sealed class SqlWriteScopedQueueTests
         Assert.Same(intent, receipt.ScopedIntent);
         publication.Release(current);
         current = publication.TryBegin()!;
-        Assert.Contains((1L, SqlPositionFeedFields.Note), current.Pending);
+        Assert.Contains(current.Pending, pending => pending == (1L, SqlPositionFeedFields.Note));
         publication.Release(current);
         if (!unknown)
         {
@@ -385,7 +385,7 @@ public sealed class SqlWriteScopedQueueTests
         {
             // No journal reconciliation in this pure test: keep protection and input.
             Assert.True(queue.Blocked);
-            Assert.Contains((1L, SqlPositionFeedFields.Note), publication.TryBegin()!.Pending);
+            Assert.Contains(publication.TryBegin()!.Pending, pending => pending == (1L, SqlPositionFeedFields.Note));
             publication.Close();
         }
     }

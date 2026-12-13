@@ -144,7 +144,7 @@ public sealed class SqlNoteFeedReadbackTests
     [Fact]
     public void ProcurementProjectionRequiresExactIdentityMapAndRejectsMixedPlainView()
     {
-        Assert.Throws<ArgumentException>(() => new SqlNoteFeedView(7, [1], SqlPositionFeedFields.ProcurementAll));
+        Assert.Throws<ArgumentOutOfRangeException>("fields", () => new SqlNoteFeedView(7, [1], SqlPositionFeedFields.ProcurementAll));
         Assert.Throws<ArgumentException>(() => new SqlNoteFeedView(7, [1], SqlPositionFeedFields.ProcurementAll, [(91L, 2L)]));
         Assert.Throws<ArgumentException>(() => new SqlNoteFeedView(7, [1, 2], SqlPositionFeedFields.ProcurementAll, [(91L, 1L)]));
         Assert.Throws<ArgumentException>(() => new SqlNoteFeedView(7, [1, 2], SqlPositionFeedFields.ProcurementAll, [(91L, 1L), (91L, 2L)]));
@@ -596,7 +596,7 @@ public sealed class SqlNoteFeedReadbackTests
         ticket = gate.TryBegin()!;
         Assert.Equal(SqlNoteFeedRefreshState.DeferredPendingInput, SqlNoteFeedReadback.Plan(ticket, Page(ticket, [Note(1)])).State);
         Assert.Equal(SqlNoteFeedRefreshState.Ready, SqlNoteFeedReadback.Plan(ticket,
-            Page(ticket, [new(SqlWriteEntity.Position, 1, "qty")])).State);
+            Page(ticket, [new SqlWriteTarget(SqlWriteEntity.Position, 1, "qty")])).State);
     }
 
     [Fact]
@@ -609,13 +609,13 @@ public sealed class SqlNoteFeedReadbackTests
         using var second = gate.AcquireFinancialRowPending(7);
         first.Dispose();
         var ticket = gate.TryBegin()!;
-        Assert.Contains((7L, SqlPositionFeedFields.PnrCost), ticket.Pending);
-        Assert.Contains((7L, SqlPositionFeedFields.Quantity), ticket.Pending);
+        Assert.Contains(ticket.Pending, pending => pending == (7L, SqlPositionFeedFields.PnrCost));
+        Assert.Contains(ticket.Pending, pending => pending == (7L, SqlPositionFeedFields.Quantity));
         second.Dispose();
         gate.Release(ticket);
         ticket = gate.TryBegin()!;
-        Assert.Contains((7L, SqlPositionFeedFields.PnrCost), ticket.Pending);
-        Assert.DoesNotContain((7L, SqlPositionFeedFields.Quantity), ticket.Pending);
+        Assert.Contains(ticket.Pending, pending => pending == (7L, SqlPositionFeedFields.PnrCost));
+        Assert.DoesNotContain(ticket.Pending, pending => pending == (7L, SqlPositionFeedFields.Quantity));
         gate.Close();
         Assert.Throws<InvalidOperationException>(() => gate.AcquireFinancialRowPending(7));
         Assert.Throws<InvalidOperationException>(() => gate.AcquirePending(7, SqlPositionFeedFields.PnrCost));
@@ -682,8 +682,8 @@ public sealed class SqlNoteFeedReadbackTests
             (1, "purchase_price"), (1, "formula_purchase_price"), (2, "note")));
         var ticket = gate.TryBegin()!;
         Assert.Equal(2, ticket.Pending.Count);
-        Assert.Contains((1L, SqlPositionFeedFields.PurchasePrice), ticket.Pending);
-        Assert.Contains((2L, SqlPositionFeedFields.Note), ticket.Pending);
+        Assert.Contains(ticket.Pending, pending => pending == (1L, SqlPositionFeedFields.PurchasePrice));
+        Assert.Contains(ticket.Pending, pending => pending == (2L, SqlPositionFeedFields.Note));
         Assert.Equal(SqlNoteFeedRefreshState.Ready, SqlNoteFeedReadback.Plan(ticket, Page(ticket, [Note(1)])).State);
         Assert.Equal(SqlNoteFeedRefreshState.DeferredPendingInput,
             SqlNoteFeedReadback.Plan(ticket, Page(ticket, [Note(2)])).State);

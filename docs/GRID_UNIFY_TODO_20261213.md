@@ -358,3 +358,8 @@ dotnet run --project tests/GmcSmeta.App.Checks/GmcSmeta.App.Checks.csproj -c Rel
 ```
 
 Режим использует существующие `GridEditingChecks`, `GridSelectionScopeChecks` и `SummaryFilterChecks` без записи визуальных доказательств, не запускает полный `--offline-check` или обычный SQL runner. В Linux отдельно скомпилированы сам новый маршрут и класс запуска с заглушками окон: 6/6 маршрут, остановка при ошибке и закрытие приложения. Фактический WPF-прогон не выполнен. Это синтетические проверки, не приёмка физического Ctrl+F на всех вкладках, точки возврата во время SQL-сохранения или сетевой задержки. Перед записью результата сохранить SHA и вывод команды; статусы PARTIAL.
+
+## 13.12 — сборка реального WPF-проекта и адресные тесты
+
+- На исходниках `a8b57ca7` сборка `GmcSmeta.App.Checks` с зависимостями Core/App в Release на Linux .NET SDK 10.0.100 прошла: 100 предупреждений, 0 ошибок. После сбоя параллельного MSBuild использован последовательный `dotnet build tests/GmcSmeta.App.Checks/GmcSmeta.App.Checks.csproj -c Release -p:EnableWindowsTargeting=true -p:BuildInParallel=false -m:1 --no-restore` после восстановления пакетов. Окна не запускались.
+- Адресная сборка Core.Tests выявила 10 ошибок в тестах S‑1 (неоднозначный xUnit для FrozenSet и неявный `new` внутри `params`); исправлены только тесты. Подтверждённое исключение `ArgumentOutOfRangeException` проверяется точно по параметру `fields`; проверки идентичности и отказа сохранены. 125/125 адресных xUnit PASS: поиск, вставка, публикация, память снимков, S‑1 readback/queue. Полный suite, рабочая БД, WPF и релиз не запускались. Статусы неизменны.
