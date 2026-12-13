@@ -24,13 +24,13 @@ public sealed class SqlProcurementFeedBootstrap
         => CaptureCore(conn, tx, contractId, ValidateSelection(contractId, positions, fields), fields, default);
 
     private static SqlProcurementFeedBootstrap CaptureCore(SqlConnection conn, SqlTransaction tx,
-        long contractId, long[] ids, SqlPositionFeedFields fields, CancellationToken token)
+        long contractId, long[] ids, SqlPositionFeedFields fields, CancellationToken token, bool schema32Fixture = false)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         token.ThrowIfCancellationRequested();
         // Capture cursor BEFORE reading the displayed originals, in the same
         // transaction; never combine a freshly polled cursor with an old view.
-        var cursor = SqlWriteNotificationFeed.CaptureCursor(conn, tx, token);
+        var cursor = SqlWriteNotificationFeed.CaptureCursor(conn, tx, token, requireCompleteGuardCoverage: schema32Fixture);
         token.ThrowIfCancellationRequested();
         var originals = new List<SqlProcurementFieldOriginal>();
         var budget = new SqlFeedProjectionBudget();
@@ -38,7 +38,7 @@ public sealed class SqlProcurementFeedBootstrap
         foreach (var batch in SqlFeedSnapshot.Batches(ids, fields))
         {
             token.ThrowIfCancellationRequested();
-            var result = SqlProcurementFeedProjection.Capture(conn, tx, contractId, batch, fields, token, budget);
+            var result = SqlProcurementFeedProjection.Capture(conn, tx, contractId, batch, fields, token, budget, schema32Fixture);
             if (result.Count != batch.Count * groupCount ||
                 result.Any(o => o.ProtocolEpoch != cursor.ProtocolEpoch))
                 throw new SqlWriteDependencyException("Procurement bootstrap projection or epoch changed.");
@@ -49,6 +49,19 @@ public sealed class SqlProcurementFeedBootstrap
         if (map.Length != ids.Length)
             throw new SqlWriteDependencyException("Procurement bootstrap identity changed.");
         return new(new SqlNoteFeedView(contractId, ids, fields, map), cursor, originals.AsReadOnly());
+    }
+
+    internal static Task<SqlProcurementFeedBootstrap> CaptureOwnedSchema32Async(string cs, string nonce,
+        long contractId, IEnumerable<long> positions, SqlPositionFeedFields fields, CancellationToken token = default)
+    {
+        var ids = ValidateLargeSelection(contractId, positions, fields);
+        if (ids.Length == 0) throw new ArgumentException("Select displayed procurement rows.", nameof(positions));
+        return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+        {
+            if (!SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, fields, ct))
+                throw new InvalidOperationException("Schema32 procurement fixture admission changed.");
+            return CaptureCore(conn, tx, contractId, ids, fields, ct, schema32Fixture: true);
+        }, token);
     }
 
     /// <summary>Explicit bounded multi-batch projection; one Snapshot, cursor and

@@ -178,7 +178,7 @@ internal static class SqlPlainPositionRead
 
     internal static IReadOnlyList<T> ReadProcurementProjection<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId, SqlPositionFeedFields Fields)> targets,
-        Func<SqlDataReader, long, long, T> project, CancellationToken token = default)
+        Func<SqlDataReader, long, long, T> project, CancellationToken token = default, bool schema32Fixture = false)
     {
         token.ThrowIfCancellationRequested();
         if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
@@ -201,6 +201,7 @@ internal static class SqlPlainPositionRead
                 ,CASE WHEN (requested.mask & 8192)<>0 THEN (SELECT s.name FROM dbo.suppliers s WHERE s.id=pr.supplier_id) END
                 """)
             .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
+        if (schema32Fixture) template = WithSchema32Eligibility(template);
         return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),
             template, project, targets.Select(t => (int)t.Fields).ToArray(), token);
     }

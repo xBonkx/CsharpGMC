@@ -77,52 +77,41 @@ public static class SqlNoteFeedReadback
     }
 
     // Separate owned schema32 entry; reuse the existing feed and publication
-    // ticket. No procurement/aggregate projection or ordinary WPF fallback.
+    // ticket. Only narrow position, procurement and direct article views;
+    // no computed financial/aggregate projection or ordinary WPF fallback.
     internal static Task<SqlNoteFeedRefreshResult> ReadOwnedSchema32Async(string connectionString,
         string nonce, SqlNoteFeedReadTicket ticket, CancellationToken token = default, int pageSize = 64)
     {
         ArgumentNullException.ThrowIfNull(ticket);
-        if (ticket.View.Fields == 0 || (ticket.View.Fields & ~SqlPositionFeedFields.All) != 0 ||
-            ticket.View.FinancialRows is not null || ticket.View.ProcurementPositions is not null || ticket.View.Positions.Count == 0)
-            throw new ArgumentException("Exact schema32 plain position view required.", nameof(ticket));
+        if (ticket.View.FinancialRows is not null || ticket.View.Positions.Count == 0)
+            throw new ArgumentException("Exact narrow schema32 view required.", nameof(ticket));
         if (pageSize is < 1 or > 256) throw new ArgumentOutOfRangeException(nameof(pageSize));
         return SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
         {
-            if (!SqlFeedSnapshot.IsSchema32PositionAdmitted(conn, tx, ticket.View.Fields, ct))
-                return new SqlNoteFeedRefreshResult(ticket, new(ticket.Cursor, [], reason: "Schema32PositionAdmissionChanged"),
-                    SqlNoteFeedRefreshState.RequiresResync, [], "Schema32PositionAdmissionChanged");
+            if (!SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, ticket.View.Fields, ct))
+                return new SqlNoteFeedRefreshResult(ticket, new(ticket.Cursor, [], reason: "Schema32ProjectionAdmissionChanged"),
+                    SqlNoteFeedRefreshState.RequiresResync, [], "Schema32ProjectionAdmissionChanged");
             var page = SqlWriteNotificationFeed.Read(conn, tx, ticket.Cursor, pageSize, ct, requireCompleteGuardCoverage: true);
-            // Only direct logical position targets are admitted. A raw map
-            // or any unsupported entity is not an authoritative notification.
-            if (page.Notifications.Any(n => n.Targets.Any(t => t.Entity != SqlWriteEntity.Position ||
-                t.Field == "formulas" || SqlPositionFeedProjection.GroupFor(t.Field) == 0)))
+            // Exact supported logical targets only. Structural events and raw
+            // formula-map notifications are never silently consumed.
+            if (page.Notifications.Any(n => n.Targets.Any(t => !IsSupportedSchema32Target(t))))
                 return new SqlNoteFeedRefreshResult(ticket, page, SqlNoteFeedRefreshState.RequiresResync, [], "UnsupportedSchema32Notification");
-            var plan = Plan(ticket, page, ct);
-            if (plan.State != SqlNoteFeedRefreshState.Ready)
-                return new SqlNoteFeedRefreshResult(ticket, page, plan.State, [], plan.Reason);
-            if (plan.Targets.Length == 0)
-                return new SqlNoteFeedRefreshResult(ticket, page, SqlNoteFeedRefreshState.Ready, []);
-            try
-            {
-                var projection = SqlPositionFeedProjection.Read(conn, tx, ticket.View.ContractId,
-                    plan.Targets, ct, schema32Fixture: true);
-                if (projection.Notes.Any(o => o.ProtocolEpoch != ticket.Cursor.ProtocolEpoch) ||
-                    projection.Numbers.Any(o => o.ProtocolEpoch != ticket.Cursor.ProtocolEpoch))
-                    return new SqlNoteFeedRefreshResult(ticket, page, SqlNoteFeedRefreshState.RequiresResync, [], "OriginalEpochChanged");
-                return new SqlNoteFeedRefreshResult(ticket, page, SqlNoteFeedRefreshState.Ready,
-                    projection.Notes, numericOriginals: projection.Numbers);
-            }
-            catch (SqlWriteDependencyException)
-            {
-                return new SqlNoteFeedRefreshResult(ticket, page, SqlNoteFeedRefreshState.RequiresResync, [], "OriginalScopeChanged");
-            }
+            return ReadFromPage(conn, tx, ticket, page, ct, schema32Fixture: true);
         }, token);
     }
+
+    private static bool IsSupportedSchema32Target(SqlWriteTarget target) => target.Entity switch
+    {
+        SqlWriteEntity.Position => target.Field != "formulas" && SqlPositionFeedProjection.GroupFor(target.Field) != 0,
+        SqlWriteEntity.Procurement => SqlProcurementFeedProjection.GroupFor(target.Field) != 0,
+        SqlWriteEntity.Contract => SqlTotalsArticleFeed.GroupFor(target.Field) != 0,
+        _ => false
+    };
 
     // Only internal callers with a page read in THIS active Snapshot may
     // reuse the plan/projection path. Never accept externally supplied pages.
     internal static SqlNoteFeedRefreshResult ReadFromPage(SqlConnection connection, SqlTransaction transaction,
-        SqlNoteFeedReadTicket ticket, SqlWriteFeedPage page, CancellationToken token)
+        SqlNoteFeedReadTicket ticket, SqlWriteFeedPage page, CancellationToken token, bool schema32Fixture = false)
     {
         SqlFeedSnapshot.RequireSnapshot(connection, transaction);
         token.ThrowIfCancellationRequested();
@@ -135,20 +124,20 @@ public static class SqlNoteFeedReadback
         {
             if (plan.ArticleFields != 0)
             {
-                var articles = SqlTotalsArticleOriginal.Capture(connection, transaction, ticket.View.ContractId, token);
+                var articles = SqlTotalsArticleOriginal.Read(connection, transaction, ticket.View.ContractId, token, schema32Fixture);
                 if (articles.ProtocolEpoch != ticket.Cursor.ProtocolEpoch)
                     return new(ticket, page, SqlNoteFeedRefreshState.RequiresResync, [], "OriginalEpochChanged");
                 return new(ticket, page, SqlNoteFeedRefreshState.Ready, [], articleOriginal: articles, articleFields: plan.ArticleFields);
             }
             if (plan.ProcurementTargets.Length != 0)
             {
-                var procurement = SqlProcurementFeedProjection.Read(connection, transaction, ticket.View, plan.ProcurementTargets, token);
+                var procurement = SqlProcurementFeedProjection.Read(connection, transaction, ticket.View, plan.ProcurementTargets, token, schema32Fixture);
                 token.ThrowIfCancellationRequested();
                 if (procurement.Any(o => o.ProtocolEpoch != ticket.Cursor.ProtocolEpoch))
                     return new(ticket, page, SqlNoteFeedRefreshState.RequiresResync, [], "OriginalEpochChanged");
                 return new(ticket, page, SqlNoteFeedRefreshState.Ready, [], procurementOriginals: procurement);
             }
-            var projection = SqlPositionFeedProjection.Read(connection, transaction, ticket.View.ContractId, plan.Targets, token);
+            var projection = SqlPositionFeedProjection.Read(connection, transaction, ticket.View.ContractId, plan.Targets, token, schema32Fixture: schema32Fixture);
             token.ThrowIfCancellationRequested();
             if (projection.Notes.Any(o => o.ProtocolEpoch != ticket.Cursor.ProtocolEpoch) ||
                 projection.Numbers.Any(o => o.ProtocolEpoch != ticket.Cursor.ProtocolEpoch))

@@ -35,27 +35,30 @@ internal static class SqlProcurementFeedProjection
     };
 
     internal static IReadOnlyList<SqlProcurementFieldOriginal> Read(SqlConnection conn, SqlTransaction tx,
-        SqlNoteFeedView view, IReadOnlyList<(long Id, SqlPositionFeedFields Fields)> targets, CancellationToken token = default)
+        SqlNoteFeedView view, IReadOnlyList<(long Id, SqlPositionFeedFields Fields)> targets, CancellationToken token = default,
+        bool schema32Fixture = false)
     {
         var map = view.ProcurementPositions ?? throw new InvalidOperationException("No captured procurement map.");
         var reverse = targets.ToDictionary(t => map[t.Id], t => t.Id);
-        return ReadCore(conn, tx, view.ContractId, targets.Select(t => (map[t.Id], t.Fields)).ToArray(), reverse, token);
+        return ReadCore(conn, tx, view.ContractId, targets.Select(t => (map[t.Id], t.Fields)).ToArray(), reverse, token, schema32Fixture: schema32Fixture);
     }
 
     internal static IReadOnlyList<SqlProcurementFieldOriginal> Capture(SqlConnection conn, SqlTransaction tx,
-        long contractId, IReadOnlyList<long> positionIds, SqlPositionFeedFields fields, CancellationToken token = default, SqlFeedProjectionBudget? budget = null) =>
-        ReadCore(conn, tx, contractId, positionIds.Select(id => (id, fields)).ToArray(), null, token, budget);
+        long contractId, IReadOnlyList<long> positionIds, SqlPositionFeedFields fields, CancellationToken token = default, SqlFeedProjectionBudget? budget = null,
+        bool schema32Fixture = false) =>
+        ReadCore(conn, tx, contractId, positionIds.Select(id => (id, fields)).ToArray(), null, token, budget, schema32Fixture);
 
     private static IReadOnlyList<SqlProcurementFieldOriginal> ReadCore(SqlConnection conn, SqlTransaction tx,
         long contractId, IReadOnlyList<(long PositionId, SqlPositionFeedFields Fields)> targets,
-        IReadOnlyDictionary<long, long>? expectedIds, CancellationToken token, SqlFeedProjectionBudget? budget = null)
+        IReadOnlyDictionary<long, long>? expectedIds, CancellationToken token, SqlFeedProjectionBudget? budget = null,
+        bool schema32Fixture = false)
     {
         token.ThrowIfCancellationRequested();
         if (targets.Count == 0) return [];
         var originals = new List<SqlProcurementFieldOriginal>();
         var textBudget = budget ?? new SqlFeedProjectionBudget();
         _ = SqlPlainPositionRead.ReadProcurementProjection(conn, tx,
-            targets.Select(t => (contractId, t.PositionId, t.Fields)).ToArray(), Project, token);
+            targets.Select(t => (contractId, t.PositionId, t.Fields)).ToArray(), Project, token, schema32Fixture);
         return originals.AsReadOnly();
 
         bool Project(SqlDataReader reader, long contract, long position)
@@ -72,7 +75,7 @@ internal static class SqlProcurementFeedProjection
             textBudget.Charge(reader, 18);
             textBudget.Charge(reader, 19);
             textBudget.Charge(reader, 21);
-            var identity = new SqlNoteWriteBaseline(reader, contract, position);
+            var identity = new SqlNoteWriteBaseline(reader, contract, position, schema32Fixture);
             SqlWriteValue? stage = null, source = null;
             SqlWriteValue Value(int ordinal) => ordinal switch
             {

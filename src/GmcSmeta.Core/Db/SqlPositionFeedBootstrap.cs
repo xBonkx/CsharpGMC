@@ -82,21 +82,28 @@ internal static class SqlFeedSnapshot
 
     // Require each projected field's reviewed kind. Unknown enabled kinds
     // invalidate this narrow fixture view, even on an empty feed page.
-    internal static bool IsSchema32PositionAdmitted(SqlConnection conn, SqlTransaction tx,
+    internal static bool IsSchema32ProjectionAdmitted(SqlConnection conn, SqlTransaction tx,
         SqlPositionFeedFields fields, CancellationToken token)
     {
         RequireSnapshot(conn, tx);
-        if (fields == 0 || (fields & ~SqlPositionFeedFields.All) != 0)
+        if (fields == 0 || (fields & ~(SqlPositionFeedFields.All | SqlPositionFeedFields.ProcurementAll |
+            SqlPositionFeedFields.ContractTotalsArticles)) != 0)
             throw new ArgumentOutOfRangeException(nameof(fields));
         using var command = new SqlCommand("SELECT CASE WHEN (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate +
             ") AND (@needNote=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@note AND protocol_version=2 AND enabled=1))" +
             " AND (@needNumeric=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@numeric AND protocol_version=2 AND enabled=1))" +
-            " AND NOT EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE enabled=1 AND (kind NOT IN (@note,@numeric) OR protocol_version<>2))" +
+            " AND (@needProcurement=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@procurement AND protocol_version=2 AND enabled=1))" +
+            " AND (@needArticles=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@articles AND protocol_version=2 AND enabled=1))" +
+            " AND NOT EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE enabled=1 AND (kind NOT IN (@note,@numeric,@procurement,@articles) OR protocol_version<>2))" +
             " THEN 1 ELSE 0 END;", conn, tx) { CommandTimeout = 5 };
         command.Parameters.Add("@note", SqlDbType.NVarChar, 64).Value = SqlSchema32NoteCommand.CommandKind;
         command.Parameters.Add("@numeric", SqlDbType.NVarChar, 64).Value = SqlPurchasePriceKeyCommand.FixtureKind;
         command.Parameters.Add("@needNote", SqlDbType.Bit).Value = (fields & SqlPositionFeedFields.Note) != 0;
         command.Parameters.Add("@needNumeric", SqlDbType.Bit).Value = (fields & SqlPositionFeedFields.Numeric) != 0;
+        command.Parameters.Add("@procurement", SqlDbType.NVarChar, 64).Value = SqlProcurementFieldCommand.FixtureKind;
+        command.Parameters.Add("@articles", SqlDbType.NVarChar, 64).Value = SqlTotalsArticleCommand.FixtureKind;
+        command.Parameters.Add("@needProcurement", SqlDbType.Bit).Value = (fields & SqlPositionFeedFields.ProcurementAll) != 0;
+        command.Parameters.Add("@needArticles", SqlDbType.Bit).Value = (fields & SqlPositionFeedFields.ContractTotalsArticles) != 0;
         using var cancellation = SqlReadCancellation.Register(command, token);
         return Equals(SqlReadCancellation.Scalar(command, token), 1);
     }
@@ -191,7 +198,7 @@ public sealed class SqlPositionFeedBootstrap
         if (ids.Length == 0) throw new ArgumentException("Select displayed positions.", nameof(positions));
         return SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
         {
-            if (!SqlFeedSnapshot.IsSchema32PositionAdmitted(conn, tx, fields, ct))
+            if (!SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, fields, ct))
                 throw new InvalidOperationException("Schema32 position fixture admission changed.");
             return CaptureCore(conn, tx, contractId, ids, fields, ct,
                 requireCompleteGuardCoverage: true, schema32Fixture: true);

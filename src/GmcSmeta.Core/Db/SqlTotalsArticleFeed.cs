@@ -54,6 +54,22 @@ public sealed class SqlTotalsArticleFeed
         SqlPositionFeedFields fields = SqlPositionFeedFields.TotalsArticles, CancellationToken token = default) =>
         SqlFeedSnapshot.RunAsync(connectionString, (conn, tx, ct) => Capture(conn, tx, contractId, fields, ct), token);
 
+    internal static Task<SqlTotalsArticleFeed> CaptureOwnedSchema32Async(string cs, string nonce,
+        long contractId, SqlPositionFeedFields fields = SqlPositionFeedFields.TotalsArticles, CancellationToken token = default)
+    {
+        var view = SqlNoteFeedView.ForTotalsArticles(contractId, fields);
+        return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+        {
+            if (!SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, fields, ct))
+                throw new InvalidOperationException("Schema32 article fixture admission changed.");
+            var cursor = SqlWriteNotificationFeed.CaptureCursor(conn, tx, ct, requireCompleteGuardCoverage: true);
+            var original = SqlTotalsArticleOriginal.Read(conn, tx, contractId, ct, schema32Fixture: true);
+            if (original.ProtocolEpoch != cursor.ProtocolEpoch)
+                throw new SqlWriteDependencyException("Schema32 article epoch changed.");
+            return new SqlTotalsArticleFeed(original, view, cursor);
+        }, token);
+    }
+
     // Known narrow scalar events cannot alter these independent internal cost
     // articles. Everything structural/unknown still forces resynchronization.
     internal static SqlNoteFeedPlan Plan(SqlNoteFeedReadTicket ticket, SqlWriteFeedPage page, CancellationToken token)
