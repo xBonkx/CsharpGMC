@@ -94,7 +94,7 @@ internal static class SqlFeedSnapshot
             " AND (@needNumeric=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@numeric AND protocol_version=2 AND enabled=1))" +
             " AND (@needProcurement=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@procurement AND protocol_version=2 AND enabled=1))" +
             " AND (@needArticles=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@articles AND protocol_version=2 AND enabled=1))" +
-            " AND NOT EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE enabled=1 AND (kind NOT IN (@note,@numeric,@procurement,@articles) OR protocol_version<>2))" +
+            " AND NOT EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE enabled=1 AND (kind NOT IN (@note,@numeric,@procurement,@articles,@mode,@transfer,@rename) OR protocol_version<>2))" +
             " THEN 1 ELSE 0 END;", conn, tx) { CommandTimeout = 5 };
         command.Parameters.Add("@note", SqlDbType.NVarChar, 64).Value = SqlSchema32NoteCommand.CommandKind;
         command.Parameters.Add("@numeric", SqlDbType.NVarChar, 64).Value = SqlPurchasePriceKeyCommand.FixtureKind;
@@ -104,6 +104,11 @@ internal static class SqlFeedSnapshot
         command.Parameters.Add("@articles", SqlDbType.NVarChar, 64).Value = SqlTotalsArticleCommand.FixtureKind;
         command.Parameters.Add("@needProcurement", SqlDbType.Bit).Value = (fields & SqlPositionFeedFields.ProcurementAll) != 0;
         command.Parameters.Add("@needArticles", SqlDbType.Bit).Value = (fields & SqlPositionFeedFields.ContractTotalsArticles) != 0;
+        // These reviewed structural writers can be enabled without blocking
+        // narrow reads. Their actual notifications still force rebootstrap.
+        command.Parameters.Add("@mode", SqlDbType.NVarChar, 64).Value = SqlSmrModeCommand.FixtureKind;
+        command.Parameters.Add("@transfer", SqlDbType.NVarChar, 64).Value = SqlSystemSmrTransferCommand.FixtureKind;
+        command.Parameters.Add("@rename", SqlDbType.NVarChar, 64).Value = SqlSectionRenameCommand.FixtureKind;
         using var cancellation = SqlReadCancellation.Register(command, token);
         return Equals(SqlReadCancellation.Scalar(command, token), 1);
     }

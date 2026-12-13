@@ -55,6 +55,15 @@ public static class SqlWriteExecutor
         if (intent.Kind == SqlTotalsArticleCommand.FixtureKind &&
             adapter is not SqlTotalsArticleCommand { FixtureNonce: not null })
             throw new ArgumentException("Schema32 article kind requires its exact owned adapter.", nameof(adapter));
+        if (intent.Kind == SqlSmrModeCommand.FixtureKind &&
+            adapter is not SqlSmrModeCommand { FixtureNonce: not null })
+            throw new ArgumentException("Schema32 SMR mode kind requires its exact owned adapter.", nameof(adapter));
+        if (intent.Kind == SqlSystemSmrTransferCommand.FixtureKind &&
+            adapter is not SqlSystemSmrTransferCommand { FixtureNonce: not null })
+            throw new ArgumentException("Schema32 SMR transfer kind requires its exact owned adapter.", nameof(adapter));
+        if (intent.Kind == SqlSectionRenameCommand.FixtureKind &&
+            adapter is not SqlSectionRenameCommand { FixtureNonce: not null })
+            throw new ArgumentException("Schema32 section rename kind requires its exact owned adapter.", nameof(adapter));
         if ((intent.Kind is SqlMixedCellWriteCommand.CommandKind or SqlMixedCellWriteCommand.HistoryKind) &&
             adapter is not SqlMixedCellWriteCommand)
             throw new ArgumentException("Mixed-cell kinds require the exact composite adapter.", nameof(adapter));
@@ -98,7 +107,10 @@ public static class SqlWriteExecutor
             schema32FixtureNonce: (adapter as SqlSchema32NoteCommand)?.Nonce ??
                 (adapter as SqlPurchasePriceKeyCommand)?.FixtureNonce ??
                 (adapter as SqlProcurementFieldCommand)?.FixtureNonce ??
-                (adapter as SqlTotalsArticleCommand)?.FixtureNonce);
+                (adapter as SqlTotalsArticleCommand)?.FixtureNonce ??
+                (adapter as SqlSmrModeCommand)?.FixtureNonce ??
+                (adapter as SqlSystemSmrTransferCommand)?.FixtureNonce ??
+                (adapter as SqlSectionRenameCommand)?.FixtureNonce);
     }
 
     public static SqlWriteExecutionResult Reconcile(string connectionString, SqlWriteIntent intent) =>

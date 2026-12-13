@@ -19,13 +19,15 @@ public sealed class SqlSectionRenameOriginal
     { Identity = identity; SystemId = systemId; ParentId = parentId; Order = order; Name = name; }
 
     internal static SqlSectionRenameOriginal Read(SqlConnection conn, SqlTransaction tx, long contractId,
-        long systemId, CancellationToken token = default)
+        long systemId, CancellationToken token = default, bool schema32Fixture = false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, contractId, token);
         if (systemId <= 0) throw new ArgumentOutOfRangeException(nameof(systemId));
         // Reuse the already audited KP eligibility query. Keep only the exact
         // identity and one structural row; do not capture position/Undo tables.
-        using var cmd = new SqlCommand(SqlTotalsArticleOriginal.OriginalSql + "\n" + """
+        var identitySql = schema32Fixture ? SqlPlainPositionRead.WithSchema32Eligibility(SqlTotalsArticleOriginal.OriginalSql)
+            : SqlTotalsArticleOriginal.OriginalSql;
+        using var cmd = new SqlCommand(identitySql + "\n" + """
             SELECT sy.parent_id,sy.[order],sy.name FROM dbo.systems sy
             WHERE sy.id=@system AND sy.contract_id=@id AND sy.stage_sys_src IS NULL
               AND (sy.parent_id IS NULL OR EXISTS(
@@ -44,7 +46,7 @@ public sealed class SqlSectionRenameOriginal
         cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = systemId;
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
-        var identity = SqlTotalsArticleOriginal.ReadCurrentResult(reader, contractId, token);
+        var identity = SqlTotalsArticleOriginal.ReadCurrentResult(reader, contractId, token, schema32Fixture);
         if (!identity.Locked.Equals(SqlWriteValue.From(false)))
             throw new SqlWriteDependencyException("Signed estimate cannot rename a section.");
         if (!reader.NextResult() || !reader.Read() || reader.IsDBNull(2))
@@ -68,6 +70,11 @@ public sealed class SqlSectionRenameOriginal
     public static Task<SqlSectionRenameOriginal> CaptureAsync(string connectionString, long contractId,
         long systemId, CancellationToken token = default) =>
         SqlFeedSnapshot.RunAsync(connectionString, (conn, tx, ct) => Capture(conn, tx, contractId, systemId, ct), token);
+
+    internal static Task<SqlSectionRenameOriginal> CaptureOwnedSchema32Async(string cs, string nonce, long contractId,
+        long systemId, CancellationToken token = default) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce,
+            (conn, tx, ct) => Read(conn, tx, contractId, systemId, ct, schema32Fixture: true), token);
 
     internal IEnumerable<SqlWriteExpectation> Dependencies()
     {
@@ -94,13 +101,16 @@ public sealed class SqlSectionRenameCommand : ISqlWriteAdapter
 {
     public const string CommandKind = "section_rename";
     public const string HistoryKind = "section_rename_history";
+    internal const string FixtureKind = "fixture32_section_rename";
+    internal string? FixtureNonce { get; }
     private readonly SqlSectionRenameOriginal original;
     private readonly SqlWriteScopePlan scope;
     public SqlWriteIntent Intent { get; }
     public string Kind => Intent.Kind;
 
-    private SqlSectionRenameCommand(SqlSectionRenameOriginal original, SqlWriteIntent intent)
+    private SqlSectionRenameCommand(SqlSectionRenameOriginal original, SqlWriteIntent intent, string? fixtureNonce = null)
     {
+        FixtureNonce = fixtureNonce;
         this.original = original;
         Intent = intent;
         scope = new(original.Identity.IdentityScopes().Select(s =>
@@ -113,20 +123,34 @@ public sealed class SqlSectionRenameCommand : ISqlWriteAdapter
             .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
     }
 
-    public static SqlSectionRenameCommand Create(SqlSectionRenameOriginal original, Guid operationId, Guid session, string name)
+    public static SqlSectionRenameCommand Create(SqlSectionRenameOriginal original, Guid operationId, Guid session, string name) =>
+        CreateCore(original, operationId, session, name, null);
+
+    internal static SqlSectionRenameCommand CreateOwnedSchema32(string nonce, SqlSectionRenameOriginal original,
+        Guid operationId, Guid session, string name)
+    {
+        if (!Guid.TryParseExact(nonce, "N", out _))
+            throw new InvalidOperationException("Exact owned fixture nonce required.");
+        return CreateCore(original, operationId, session, name, nonce);
+    }
+
+    private static SqlSectionRenameCommand CreateCore(SqlSectionRenameOriginal original, Guid operationId,
+        Guid session, string name, string? fixtureNonce)
     {
         ArgumentNullException.ThrowIfNull(original);
+        if (original.Identity.Schema32Fixture != (fixtureNonce is not null))
+            throw new ArgumentException("Section original belongs to a different schema route.", nameof(original));
         var next = (name ?? "").Trim();
         if (next.Length is < 1 or > 255) throw new ArgumentException("Название раздела должно содержать 1–255 символов.", nameof(name));
-        return new(original, new(operationId, session, CommandKind,
+        return new(original, new(operationId, session, fixtureNonce is null ? CommandKind : FixtureKind,
             [new(new(SqlWriteEntity.System, original.SystemId, "name"), SqlWriteValue.From(original.Name),
-                SqlWriteValue.From(next))], original.Dependencies(), protocolEpoch: original.ProtocolEpoch));
+                SqlWriteValue.From(next))], original.Dependencies(), protocolEpoch: original.ProtocolEpoch), fixtureNonce);
     }
 
     public SqlSectionRenameCommand CreateInverse(Guid ownerSession, SqlWriteExecutionResult result, Guid operationId)
     {
-        var inverse = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result).CreateInverse(operationId, HistoryKind);
-        return new(original.WithName((string)Intent.Changes[0].Desired.Value!), inverse);
+        var inverse = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result).CreateInverse(operationId, FixtureNonce is null ? HistoryKind : FixtureKind);
+        return new(original.WithName((string)Intent.Changes[0].Desired.Value!), inverse, FixtureNonce);
     }
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -142,7 +166,8 @@ public sealed class SqlSectionRenameCommand : ISqlWriteAdapter
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireIntent(intent);
-        var current = SqlSectionRenameOriginal.Read(conn, tx, original.ContractId, original.SystemId);
+        var current = SqlSectionRenameOriginal.Read(conn, tx, original.ContractId, original.SystemId,
+            schema32Fixture: FixtureNonce is not null);
         if (!original.SameScope(current))
             throw new SqlWriteDependencyException("Section structure or document changed.");
         var change = intent.Changes.Single();
