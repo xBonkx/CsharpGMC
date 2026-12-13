@@ -94,6 +94,20 @@ public static class SqlWriteClientAdmission
         token.ThrowIfCancellationRequested();
     }
 
+    // The ordinary opener intentionally refuses schema32 on synthetic catalogs.
+    // This is a separate internal transport for the exact owned fixture only;
+    // every caller must verify nonce provenance inside its transaction.
+    internal static SqlConnection OpenOwnedFixtureTransport(string connectionString, string nonce)
+    {
+        RequireOwnedFixtureTarget(connectionString, nonce);
+        var conn = new SqlConnection(new SqlConnectionStringBuilder(connectionString)
+        {
+            ConnectTimeout = 5, Pooling = false, ApplicationName = "GMC S1 owned fixture"
+        }.ConnectionString);
+        try { conn.Open(); RequireScopedPilot(conn); return conn; }
+        catch { conn.Dispose(); throw; }
+    }
+
     internal const string OwnedFixturePredicate = """
         CONVERT(int,SERVERPROPERTY('IsLocalDB'))=1
         AND (SELECT COUNT(*) FROM dbo.__pilot_provenance WHERE token=@nonce
