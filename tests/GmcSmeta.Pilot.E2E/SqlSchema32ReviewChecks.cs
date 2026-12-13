@@ -44,7 +44,7 @@ internal static class SqlSchema32ReviewChecks
                 INSERT dbo.meta([key],[value]) VALUES(N'agr10_schema_manifest',N'AGR10-expand-1');
                 UPDATE dbo.meta SET [value]=N'32' WHERE [key]=N'schema_version';
                 """);
-            shape = SqlWriteSchemaReview.Capture(conn, tx);
+            shape = SqlWriteSchemaReview.Capture(conn, tx, nonce);
             if (shape.Environment.Schema != "32" || shape.Environment.AgreementManifest != "AGR10-expand-1" ||
                 shape.Blockers.Any(b => b.StartsWith("Missing or incompatible column:", StringComparison.Ordinal) ||
                     b.StartsWith("Unreviewed length/nullability:", StringComparison.Ordinal) ||
@@ -58,7 +58,7 @@ internal static class SqlSchema32ReviewChecks
             var targets = new[] { ((long)contract, row), ((long)contract, row + 1), ((long)contract + 100000, row + 2) };
             void Expect(params long[] expected)
             {
-                var actual = SqlPlainPositionRead.ReviewSchema32NoteTargets(conn, tx, targets);
+                var actual = SqlPlainPositionRead.ReviewSchema32NoteTargets(conn, tx, nonce, targets);
                 if (!actual.SequenceEqual(expected))
                     throw new InvalidOperationException("Schema32 note target classification mismatch.");
             }
