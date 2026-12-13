@@ -13,6 +13,12 @@ internal sealed class S1ScopedNoteEditor : StackPanel
     private readonly long _id;
     private SqlScopedNoteOwner.EditTicket? _edit;
     private readonly SqlPositionNumericField? _field;
+    private readonly SqlProcurementField? _procurementField;
+    private sealed record SupplierOption(SqlSupplierChoice? Choice)
+    {
+        public override string ToString() => Choice?.Name ?? "(без поставщика)";
+    }
+    private readonly ComboBox? _supplierBox;
     private string _shownText;
     private bool _saving;
     private bool _retained;
@@ -33,15 +39,29 @@ internal sealed class S1ScopedNoteEditor : StackPanel
     internal S1ScopedNoteEditor(SqlScopedNoteOwner owner, SqlScopedNumericCell original)
         : this(owner, original.PositionId, original.Field, original.InputText) { }
 
-    private S1ScopedNoteEditor(SqlScopedNoteOwner owner, long id, SqlPositionNumericField? field, string text)
+    internal S1ScopedNoteEditor(SqlScopedNoteOwner owner, SqlProcurementFieldOriginal original,
+        IReadOnlyList<SqlSupplierChoice>? supplierChoices = null)
+        : this(owner, original.PositionId, null, original.InputText, original.Field, supplierChoices) { }
+
+    private S1ScopedNoteEditor(SqlScopedNoteOwner owner, long id, SqlPositionNumericField? field, string text,
+        SqlProcurementField? procurementField = null, IReadOnlyList<SqlSupplierChoice>? supplierChoices = null)
     {
         _owner = owner;
         _field = field;
+        _procurementField = procurementField;
         _shownText = text;
         _id = id;
         Input.Text = text;
-        Children.Add(new TextBlock { Text = $"{Caption(field)} позиции {_id}" });
+        Children.Add(new TextBlock { Text = $"{(procurementField is { } pf ? Caption(pf) : Caption(field))} позиции {_id}" });
         Children.Add(Input);
+        if (procurementField == SqlProcurementField.Supplier)
+        {
+            _supplierBox = new ComboBox { IsEditable = false, IsEnabled = false };
+            _supplierBox.Items.Add(new SupplierOption(null));
+            foreach (var choice in supplierChoices ?? [])
+                _supplierBox.Items.Add(new SupplierOption(choice));
+            Children.Add(_supplierBox);
+        }
         var buttons = new StackPanel { Orientation = Orientation.Horizontal };
         buttons.Children.Add(EditButton);
         buttons.Children.Add(SaveButton);
@@ -53,6 +73,7 @@ internal sealed class S1ScopedNoteEditor : StackPanel
         SaveButton.Click += async (_, _) => await CommitAsync();
         CancelButton.Click += (_, _) => Cancel();
         HistoryButton.Click += async (_, _) => await HistoryAsync();
+        if (_supplierBox is not null) _supplierBox.SelectionChanged += (_, _) => UpdateControls();
         UpdateControls();
     }
 
@@ -70,16 +91,45 @@ internal sealed class S1ScopedNoteEditor : StackPanel
         _ => throw new ArgumentOutOfRangeException(nameof(field))
     };
 
-    private bool CanEdit() => _field is { } field ? _owner.CanEditNumeric(_id, field) : _owner.CanEdit(_id);
+    private static string Caption(SqlProcurementField field) => field switch
+    {
+        SqlProcurementField.FactCost => "Фактическая цена",
+        SqlProcurementField.Note => "Примечание закупки",
+        SqlProcurementField.OrderRef => "Номер заказа",
+        SqlProcurementField.InvoiceRef => "Номер счёта",
+        SqlProcurementField.DueDate => "Дата поставки",
+        SqlProcurementField.Stage => "Этап закупки",
+        SqlProcurementField.Supplier => "Поставщик",
+        _ => throw new ArgumentOutOfRangeException(nameof(field))
+    };
+
+    internal void SelectSupplier(long? supplierId)
+    {
+        if (_supplierBox is null || _edit is null) throw new InvalidOperationException("Active supplier editor required.");
+        _supplierBox.SelectedItem = _supplierBox.Items.Cast<SupplierOption>().Single(o => o.Choice?.Id == supplierId);
+    }
+
+    private bool CanEdit() => _procurementField is { } procurement ? _owner.CanEditProcurement(_id, procurement) :
+        _field is { } field ? _owner.CanEditNumeric(_id, field) : _owner.CanEdit(_id);
 
     private void Begin()
     {
         if (_edit is not null || _saving || _retained || !CanEdit()) return;
         try
         {
-            _edit = _field is { } field ? _owner.BeginNumericEdit(_id, field) : _owner.BeginEdit(_id);
-            Input.IsReadOnly = false;
-            Input.Focus();
+            _edit = _procurementField is { } procurement ? _owner.BeginProcurementEdit(_id, procurement) :
+                _field is { } field ? _owner.BeginNumericEdit(_id, field) : _owner.BeginEdit(_id);
+            if (_supplierBox is not null)
+            {
+                var oldId = (long?)_edit.Procurement!.Value.Value;
+                _supplierBox.SelectedItem = _supplierBox.Items.Cast<SupplierOption>().SingleOrDefault(o => o.Choice?.Id == oldId);
+                _supplierBox.Focus();
+            }
+            else
+            {
+                Input.IsReadOnly = false;
+                Input.Focus();
+            }
             _status.Text = "Ввод не подтверждён SQL.";
         }
         catch (Exception ex) { _status.Text = ex.Message; }
@@ -105,9 +155,14 @@ internal sealed class S1ScopedNoteEditor : StackPanel
         UpdateControls();
         try
         {
-            LastSave = _field is null
-                ? _owner.SaveAsync(_edit, Input.Text, PublishConfirmed)
-                : _owner.SaveNumericAsync(_edit, Input.Text, PublishConfirmed);
+            LastSave = _procurementField == SqlProcurementField.Supplier
+                ? _owner.AssignSupplierAsync(_edit, (_supplierBox!.SelectedItem as SupplierOption ??
+                    throw new InvalidOperationException("Выберите существующего поставщика.")).Choice, PublishConfirmed)
+                : _procurementField is not null
+                    ? _owner.SaveProcurementAsync(_edit, Input.Text, DateTime.Today, PublishConfirmed)
+                    : _field is null
+                        ? _owner.SaveAsync(_edit, Input.Text, PublishConfirmed)
+                        : _owner.SaveNumericAsync(_edit, Input.Text, PublishConfirmed);
             _edit = null; // owner transferred the protection to its FIFO
             var result = await LastSave;
             _retained = !result.Published;
@@ -141,9 +196,11 @@ internal sealed class S1ScopedNoteEditor : StackPanel
         UpdateControls();
         try
         {
-            LastSave = _field is null
-                ? _owner.ApplyInverseAsync(_history, PublishConfirmed)
-                : _owner.ApplyNumericInverseAsync(_history, PublishConfirmed);
+            LastSave = _procurementField is not null
+                ? _owner.ApplyProcurementInverseAsync(_history, PublishConfirmed)
+                : _field is null
+                    ? _owner.ApplyInverseAsync(_history, PublishConfirmed)
+                    : _owner.ApplyNumericInverseAsync(_history, PublishConfirmed);
             var result = await LastSave;
             _retained = !result.Published;
             _history = result.Published && result.HasExactInverse ? result : null;
@@ -158,13 +215,20 @@ internal sealed class S1ScopedNoteEditor : StackPanel
 
     private void PublishConfirmed(SqlNoteWriteBaseline original)
     {
-        if (original.PositionId != _id || _field is not null) throw new InvalidOperationException("Wrong note receipt.");
+        if (original.PositionId != _id || _field is not null || _procurementField is not null) throw new InvalidOperationException("Wrong note receipt.");
         PublishText(Text(original));
     }
 
     private void PublishConfirmed(SqlScopedNumericCell original)
     {
         if (original.PositionId != _id || original.Field != _field) throw new InvalidOperationException("Wrong numeric receipt.");
+        PublishText(original.InputText);
+    }
+
+    private void PublishConfirmed(SqlProcurementFieldOriginal original)
+    {
+        if (original.PositionId != _id || original.Field != _procurementField)
+            throw new InvalidOperationException("Wrong procurement receipt.");
         PublishText(original.InputText);
     }
 
@@ -190,11 +254,20 @@ internal sealed class S1ScopedNoteEditor : StackPanel
         UpdateControls();
     }
 
+    internal void PublishObserved(SqlProcurementFieldOriginal original)
+    {
+        if (_edit is not null || _saving || _retained)
+            throw new InvalidOperationException("Readback must not replace protected input.");
+        PublishConfirmed(original);
+        UpdateControls();
+    }
+
     internal void UpdateControls()
     {
-        Input.IsReadOnly = _edit is null || _saving || _retained;
+        Input.IsReadOnly = _supplierBox is not null || _edit is null || _saving || _retained;
+        if (_supplierBox is not null) _supplierBox.IsEnabled = _edit is not null && !_saving && !_retained;
         EditButton.IsEnabled = _edit is null && !_saving && !_retained && CanEdit();
-        SaveButton.IsEnabled = _edit is not null && !_saving;
+        SaveButton.IsEnabled = _edit is not null && !_saving && (_supplierBox is null || _supplierBox.SelectedItem is SupplierOption);
         CancelButton.IsEnabled = _edit is not null && !_saving;
         HistoryButton.Content = _redo ? "Повторить правку" : "Отменить правку";
         HistoryButton.IsEnabled = _edit is null && !_saving && !_retained &&
