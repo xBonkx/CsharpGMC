@@ -1,0 +1,132 @@
+using System.Collections.Frozen;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>
+/// Exact note-only projection membership captured with a completed Snapshot bootstrap.
+/// Reuse for polls; replace the entire view on any structural or visibility change.
+/// Not a generic document or aggregate notification scope.
+/// </summary>
+public sealed class SqlNoteFeedView
+{
+    public long ContractId { get; }
+    internal FrozenSet<long> Positions { get; }
+
+    public SqlNoteFeedView(long contractId, IEnumerable<long> positions)
+    {
+        if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
+        ArgumentNullException.ThrowIfNull(positions);
+        ContractId = contractId;
+        Positions = positions.ToFrozenSet();
+        if (Positions.Any(id => id <= 0)) throw new ArgumentException("Existing position identities required.", nameof(positions));
+    }
+}
+
+/// <summary>Immutable ownership token for one background read; never a write or an ACK.</summary>
+public sealed class SqlNoteFeedReadTicket
+{
+    public SqlNoteFeedView View { get; }
+    public SqlWriteFeedCursor Cursor { get; }
+    internal FrozenSet<long> Pending { get; }
+
+    internal SqlNoteFeedReadTicket(SqlNoteFeedView view, SqlWriteFeedCursor cursor, FrozenSet<long> pending)
+    { View = view; Cursor = cursor; Pending = pending; }
+}
+
+/// <summary>
+/// Single UI-owner publication gate. No SQL, worker, timer or competing write queue.
+/// The owner must retire on editor/input, view or confirmed local-baseline changes,
+/// and use a new gate on database/contract/visibility changes. Worker only receives tickets.
+/// </summary>
+public sealed class SqlNoteFeedPublicationGate
+{
+    private readonly int _ownerThread = Environment.CurrentManagedThreadId;
+    private readonly SqlNoteFeedView _view;
+    private SqlWriteFeedCursor _cursor;
+    private SqlNoteFeedReadTicket? _active;
+    private readonly HashSet<long> _pending = [];
+    private bool _requiresResync;
+    private bool _closed;
+    public SqlWriteFeedCursor Cursor { get { RequireOwner(); return _cursor; } }
+
+    public SqlNoteFeedPublicationGate(SqlNoteFeedView view, SqlWriteFeedCursor bootstrap)
+    {
+        ArgumentNullException.ThrowIfNull(view);
+        ArgumentNullException.ThrowIfNull(bootstrap);
+        _view = view;
+        _cursor = bootstrap;
+    }
+
+    public SqlNoteFeedReadTicket? TryBegin()
+    {
+        RequireOwner();
+        if (_closed || _requiresResync || _active is not null) return null;
+        return _active = new(_view, _cursor, _pending.ToFrozenSet());
+    }
+
+    public void SetPending(long positionId, bool pending)
+    {
+        RequireOwner();
+        if (!_view.Positions.Contains(positionId)) throw new ArgumentOutOfRangeException(nameof(positionId));
+        if (pending ? _pending.Add(positionId) : _pending.Remove(positionId)) Retire();
+    }
+
+    // Call before local input/baseline changes even if the pending set itself does not change.
+    public void Retire()
+    {
+        RequireOwner();
+        _active = null;
+    }
+
+    // View/connection disposal is terminal for this instance.
+    public void Close()
+    {
+        RequireOwner();
+        _closed = true;
+        Retire();
+    }
+
+    public bool CanPublish(SqlNoteFeedRefreshResult result)
+    {
+        RequireOwner();
+        ArgumentNullException.ThrowIfNull(result);
+        return result.State == SqlNoteFeedRefreshState.Ready &&
+            ReferenceEquals(_active, result.Ticket) && !_closed && !_requiresResync;
+    }
+
+    /// <summary>
+    /// Call only after all readback rows were successfully published by the current owner.
+    /// The caller must fence each UI mutation against CanPublish and preserve pending input;
+    /// do not call this if publication failed or reentrant UI events retired the ticket.
+    /// </summary>
+    public bool ConfirmPublished(SqlNoteFeedRefreshResult result)
+    {
+        if (!CanPublish(result)) return false;
+        _cursor = result.Page.Cursor;
+        _active = null;
+        return true;
+    }
+
+    // A failed/stale worker cannot release another ticket or advance the watermark.
+    public void Release(SqlNoteFeedReadTicket ticket)
+    {
+        RequireOwner();
+        if (ReferenceEquals(_active, ticket)) _active = null;
+    }
+
+    public bool Reject(SqlNoteFeedRefreshResult result)
+    {
+        RequireOwner();
+        ArgumentNullException.ThrowIfNull(result);
+        if (!ReferenceEquals(_active, result.Ticket) || result.State == SqlNoteFeedRefreshState.Ready) return false;
+        if (result.State == SqlNoteFeedRefreshState.RequiresResync) _requiresResync = true;
+        _active = null;
+        return true;
+    }
+
+    private void RequireOwner()
+    {
+        if (Environment.CurrentManagedThreadId != _ownerThread)
+            throw new InvalidOperationException("Note feed publication must run on its owning thread.");
+    }
+}
