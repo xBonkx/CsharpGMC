@@ -27,9 +27,23 @@ internal static class SqlWriteProtocolAdmission
         command.ExecuteNonQuery();
     }
 
-    internal static void AppendEnter(SqlCommand command, SqlWriteIntent intent)
+    internal static void AppendEnter(SqlCommand command, SqlWriteIntent intent, IReadOnlyList<string>? requiredKinds = null)
     {
         AppendRequireEpoch(command, intent);
+        // A compound adapter cannot silently re-enable a disabled constituent.
+        // This is executed only for missing journal evidence, in the same admission batch.
+        if (requiredKinds is not null)
+        {
+            if (requiredKinds.Count is < 2 or > SqlMixedCellWriteCommand.MaxCells)
+                throw new ArgumentException("Exact bounded constituent kinds required.", nameof(requiredKinds));
+            for (var i = 0; i < requiredKinds.Count; i++)
+            {
+                var parameter = "@requiredKind" + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                command.Parameters.Add(parameter, SqlDbType.NVarChar, 64).Value = SqlWriteTarget.Identifier(requiredKinds[i]);
+                command.CommandText += "IF NOT EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=" +
+                    parameter + " AND protocol_version=2 AND enabled=1) THROW 51006,'Constituent write adapter is not admitted',1; ";
+            }
+        }
         command.CommandText += """
             IF NOT EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2 AND enabled=1)
               THROW 51006,'Write adapter is not admitted',1;
