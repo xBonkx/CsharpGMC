@@ -112,24 +112,18 @@ public partial class RateTransferDialog : Window
     private void FillSources()
     {
         var keep = (SourceCombo.SelectedItem as ComboItem)?.Id;
-        var words = SourceSearch.Text.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var words = GridSearchQuery.Words(SourceSearch.Text);
         SourceCombo.Items.Clear();
         SourceCombo.Items.Add(new ComboItem(null, "Выберите КП-источник"));
         foreach (var (id, objId, title) in _docs)
         {
-            if ((AllObjects.IsChecked == true || objId == _targetObject) && MatchesWords(words, title))
+            if ((AllObjects.IsChecked == true || objId == _targetObject) && GridSearchQuery.MatchesAll(words, title))
                 SourceCombo.Items.Add(new ComboItem(id, title));
         }
         var index = SourceCombo.Items.OfType<ComboItem>().ToList()
             .FindIndex(x => x.Id is not null && x.Id == keep);
         SourceCombo.SelectedIndex = index > 0 ? index : 0;
         Invalidate();
-    }
-
-    private static bool MatchesWords(string[] words, string title)
-    {
-        var lower = title.ToLowerInvariant();
-        return words.All(w => lower.Contains(w, StringComparison.Ordinal));
     }
 
     private void Invalidate()
@@ -319,7 +313,7 @@ public partial class RateTransferDialog : Window
 
         void Fill()
         {
-            var words = search.Text.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            var words = GridSearchQuery.Words(search.Text);
             choice.Items.Clear();
             choice.Items.Add(new ComboItem(null, "Выберите строку"));
             foreach (var item in candidates)
@@ -327,7 +321,7 @@ public partial class RateTransferDialog : Window
                 var number = item.Num.Length > 0 ? $"№ {item.Num} · " : "";
                 var title = $"{item.SystemLabel} · {number}{item.Name} · {item.Qty:0.###} {item.Unit}";
                 if (item.Basis.Length > 0) title += $" · {item.Basis}";
-                if (MatchesWords(words, title))
+                if (GridSearchQuery.MatchesAll(words, title))
                     choice.Items.Add(new ComboItem(item.Id, title));
             }
             ok.IsEnabled = (choice.SelectedItem as ComboItem)?.Id is not null;

@@ -276,3 +276,6 @@
 ## 13.12 — общий lifecycle global search и справочника (.05/.11)
 - 13.12.2026 — GRID-UNIFY-01.05/.11 PARTIAL: GlobalSearchWindow, CatalogPickerWindow, CatalogWindow используют общий GridSearchDebounce и GridSearchRequestSlot для search/page/price history, вместо собственных timers/CTS/generation read lifecycle. Сохранены 150/220 мс coalescing чтения, global semaphore gate, SQL revision check, 200+1 pagination, выбранные позиции/количества, stale result/error fences. CatalogWindow _request оставлен для modal/write generation; mutation не отменяется как read. Source tests updated, not run; SQL writers/FIFO/Undo unchanged, 12 PARTIAL/0 DONE.
 - Приёмка: быстрый набор, close/late result, page/history selection race, сохраняемые отметки, rename/delete modal target and revision, unknown commit reconciliation.
+
+## 13.12 — общий matcher обзора КС и выбора расценок (.05)
+- 13.12.2026 — GRID-UNIFY-01.05 PARTIAL: KsOverviewSearchIndex и оба списка RateTransferDialog используют GridSearchQuery, удалены отдельные lowercase/word loops, любые whitespace delimiters. Сохранены подписи/группы/суммы обзора и точные ID/ручные mappings переноса расценок. Source and 5000-row regressions prepared, not run; SQL/FIFO/Undo unchanged; 12 PARTIAL/0 DONE.

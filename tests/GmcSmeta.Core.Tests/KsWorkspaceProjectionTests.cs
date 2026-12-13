@@ -227,8 +227,10 @@ public sealed class KsWorkspaceProjectionTests
     [InlineData("", true)]
     [InlineData("КС-3 ДС", false)]
     [InlineData("дс 2026", null)]
+    [InlineData("дс\t2026\n", null)]
+    [InlineData(" \t\n ", null)]
     [InlineData("не найдено", null)]
-    public void PreparedOverviewSearchMatchesLegacyFilterOnLargeList(string search, bool? signed)
+    public void PreparedOverviewSearchMatchesCommonWordFilterOnLargeList(string search, bool? signed)
     {
         var acts = Enumerable.Range(1, 5000).Select(i => Sample[i % 3] with
         {
@@ -239,7 +241,7 @@ public sealed class KsWorkspaceProjectionTests
         }).ToArray();
         var groups = KsWorkspaceProjection.Build(acts);
         var index = new KsOverviewSearchIndex(groups);
-        var words = search.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var words = search.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         var expected = groups.Select(g => (g.Key, Acts: g.Acts.Where(a =>
             (signed is null || a.Signed == signed) &&
             words.All(w => ($"{g.Title} {a.Number} {a.Date:dd.MM.yyyy} {a.SourceName}")

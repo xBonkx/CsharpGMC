@@ -20,7 +20,7 @@ public sealed class KsOverviewSearchIndex
 
     public IReadOnlyList<Group> Filter(string? search, bool? signed)
     {
-        var words = (search ?? "").Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var words = GridSearchQuery.Words(search);
         if (words.Length == 0 && signed is null) return _source;
         var result = new List<Group>();
         foreach (var entry in _entries)
@@ -35,14 +35,8 @@ public sealed class KsOverviewSearchIndex
             for (var i = 0; i < group.Acts.Count; i++)
             {
                 var act = group.Acts[i];
-                var match = signed is null || act.Signed == signed;
-                if (match)
-                    foreach (var word in words)
-                        if (!entry.Text[i].Contains(word, StringComparison.OrdinalIgnoreCase))
-                        {
-                            match = false;
-                            break;
-                        }
+                var match = (signed is null || act.Signed == signed) &&
+                    GridSearchQuery.MatchesAll(words, entry.Text[i]);
                 if (!match)
                 {
                     if (matches is null && count > 0)

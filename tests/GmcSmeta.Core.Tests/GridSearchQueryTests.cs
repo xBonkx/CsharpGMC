@@ -42,6 +42,17 @@ public sealed class GridSearchQueryTests
     }
 
     [Fact]
+    public void RateTransferAndOverviewUseSharedMatcher()
+    {
+        var rate = AppResourceSource.ReadSource("RateTransferDialog.xaml.cs");
+        Assert.Contains("GridSearchQuery.Words(SourceSearch.Text)", rate);
+        Assert.Contains("GridSearchQuery.Words(search.Text)", rate);
+        Assert.Equal(2, rate.Split("GridSearchQuery.MatchesAll(words, title)").Length - 1);
+        Assert.DoesNotContain("private static bool MatchesWords", rate);
+        Assert.True(GridSearchQuery.MatchesAll(GridSearchQuery.Words("пв\tклапан\n"), "Клапан · ПВ"));
+    }
+
+    [Fact]
     public void EstimateDoesNotRequireExtraFields()
     {
         Assert.True(GridSearchQuery.MatchesAll(GridSearchQuery.Words("ду клапан"), "Клапан ДУ"));
