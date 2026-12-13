@@ -512,6 +512,12 @@ internal static class Program
                 finally { toggleApp.Shutdown(); }
                 return 0;
             }
+            if (args.Length == 1 && args[0] == "--grid-unification-check")
+            {
+                GridUnificationChecks.Run();
+                Console.WriteLine("Grid unification WPF checks passed (no SQL).");
+                return 0;
+            }
             if (args.Length == 1 && args[0] == "--offline-check")
             {
                 var offline = CreateApplication();
