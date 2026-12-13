@@ -388,7 +388,16 @@ internal static class Program
                 finally { shipmentDesignApp.Shutdown(); }
                 return 0;
             }
-            if (args.Length == 2 && args[0] == "--director-acts-live-check")
+            if (args.Length == 2 && args[0] == "--estimate-live-check")
+        {
+            // PERF-009/040: the cached estimate and its search against a disposable pilot database.
+            var estimateLiveApp = CreateApplication();
+            VisualRenderingPolicy.Install();
+            try { EstimateLiveChecks.Run(args[1]); }
+            finally { estimateLiveApp.Shutdown(); }
+            return 0;
+        }
+        if (args.Length == 2 && args[0] == "--director-acts-live-check")
         {
             // PERF-034/020: the director summary and the acts editor against a disposable pilot database.
             var directorActsApp = CreateApplication();
