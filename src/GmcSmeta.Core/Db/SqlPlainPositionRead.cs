@@ -39,6 +39,33 @@ internal static class SqlPlainPositionRead
         """;
 
 
+    private const string Schema32NoteEligibility = """
+        AND EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'32')
+        AND EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'agr10_schema_manifest' AND [value]=N'AGR10-expand-1')
+        AND c.agreement_id IS NULL AND DATALENGTH(c.annex_number)=0
+        AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml WHERE ml.document_id=c.id)
+        """;
+
+    // Only the separately admitted synthetic schema32 note adapter calls this.
+    // Reuse the same result layout, plain ownership predicates and bounded SQL
+    // batch. The caller has already checked exact owned fixture provenance.
+    internal static IReadOnlyList<SqlNoteWriteBaseline> ReadSchema32Notes(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyList<(long ContractId, long PositionId)> targets, CancellationToken token = default)
+    {
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
+        if (!ReferenceEquals(tx.Connection, conn) ||
+            tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted) ||
+            targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions)
+            throw new InvalidOperationException("Active bounded schema32 fixture read required.");
+        var template = CandidateSql.Replace(
+            "AND EXISTS(SELECT 1 FROM dbo.meta sv WHERE sv.[key]=N'schema_version' AND sv.[value]=N'28')",
+            Schema32NoteEligibility).Replace("{{value}}", "p.note").Replace("{{extra}}", "")
+            .Replace("{{lockPredicate}}", "AND c.locked=0");
+        return ReadCore(conn, tx, targets, template,
+            static (reader, contractId, positionId) => new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true),
+            null, token);
+    }
+
     // Review-only query: never returns writable baseline objects or uses
     // a synthetic protocol epoch. Schema32 introduces agreement ownership.
     // Keep linked/mapped contracts outside the first narrow note candidate.
@@ -57,11 +84,7 @@ internal static class SqlPlainPositionRead
             JOIN dbo.positions p ON p.id=requested.position_id JOIN dbo.systems sy ON sy.id=p.system_id
             JOIN dbo.contracts c ON c.id=sy.contract_id JOIN dbo.objects o ON o.id=c.object_id
             WHERE c.id=requested.contract_id
-              AND EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'32')
-              AND EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'agr10_schema_manifest' AND [value]=N'AGR10-expand-1')
-              AND c.agreement_id IS NULL AND DATALENGTH(c.annex_number)=0
-              AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml WHERE ml.document_id=c.id)
-            """ + " " + PlainEligibility.Replace("{{lockPredicate}}", "AND c.locked=0") + " ORDER BY requested.ordinal;";
+            """ + " " + Schema32NoteEligibility + " " + PlainEligibility.Replace("{{lockPredicate}}", "AND c.locked=0") + " ORDER BY requested.ordinal;";
         command.CommandText = command.CommandText.Replace("{{targets}}", BindTargets(command, targets, null));
         using var cancel = SqlReadCancellation.Register(command, token);
         using var reader = command.ExecuteReader();
@@ -254,6 +277,7 @@ internal static class SqlPlainPositionRead
     }
 
     internal static bool SameIdentity(SqlNoteWriteBaseline before, SqlNoteWriteBaseline now) =>
+        now.Schema32Fixture == before.Schema32Fixture &&
         now.ProtocolEpoch == before.ProtocolEpoch && now.SystemId == before.SystemId && now.ObjectId == before.ObjectId &&
         now.ContractId == before.ContractId && now.PositionId == before.PositionId &&
         now.Name.Equals(before.Name) && now.Unit.Equals(before.Unit) &&
