@@ -57,10 +57,25 @@ public sealed class SqlProcurementFieldOriginal
         return ReadCurrent(conn, tx, SqlNoteWriteBaseline.BoundedTargets(targets), field);
     }
 
+    internal static IReadOnlyList<SqlProcurementFieldOriginal> CaptureOwnedSchema32(string cs, string nonce,
+        IEnumerable<(long ContractId, long PositionId)> targets, SqlProcurementField field)
+    {
+        ArgumentNullException.ThrowIfNull(targets);
+        _ = SqlProcurementFieldPolicy.Column(field);
+        var ids = SqlNoteWriteBaseline.BoundedTargets(targets);
+        using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
+        using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
+        SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
+        var originals = ReadCurrent(conn, tx, ids, field, schema32Fixture: true);
+        tx.Commit();
+        return originals;
+    }
+
     internal static IReadOnlyList<SqlProcurementFieldOriginal> ReadCurrent(SqlConnection conn, SqlTransaction tx,
-        IReadOnlyList<(long ContractId, long PositionId)> targets, SqlProcurementField field)
+        IReadOnlyList<(long ContractId, long PositionId)> targets, SqlProcurementField field, bool schema32Fixture = false)
     {
         long bytes = 0;
+        var budget = schema32Fixture ? new SqlFeedProjectionBudget() : null;
         return SqlPlainPositionRead.ReadProcurement<SqlProcurementFieldOriginal>(conn, tx, targets, field, (reader, contract, position) =>
         {
             if (SqlProcurementFieldPolicy.Storage(field).Type == SqlDbType.NVarChar && !reader.IsDBNull(12))
@@ -70,11 +85,18 @@ public sealed class SqlProcurementFieldOriginal
                     throw new SqlWriteDependencyException("Procurement original text budget exceeded.");
                 bytes += length * 2;
             }
-            return new(new SqlNoteWriteBaseline(reader, contract, position), SqlInteger.ReadInt64(reader, 11),
+            if (budget is not null)
+            {
+                budget.ChargeIdentity(reader);
+                if (SqlProcurementFieldPolicy.Storage(field).Type == SqlDbType.NVarChar) budget.Charge(reader, 12);
+                if (SqlProcurementFieldPolicy.HasCompanion(field)) budget.Charge(reader, 13);
+                if (field == SqlProcurementField.Supplier) budget.Charge(reader, 14);
+            }
+            return new(new SqlNoteWriteBaseline(reader, contract, position, schema32Fixture), SqlInteger.ReadInt64(reader, 11),
                 field, SqlWriteValue.From(reader.IsDBNull(12) ? null : reader.GetValue(12)),
                 SqlProcurementFieldPolicy.HasCompanion(field) ? SqlWriteValue.From(reader.GetString(13)) : null,
                 field == SqlProcurementField.Supplier && !reader.IsDBNull(14) ? reader.GetString(14) : null);
-        });
+        }, schema32Fixture);
     }
 
     internal SqlWriteTarget Target(string column) => new(SqlWriteEntity.Procurement, ProcurementId, column);

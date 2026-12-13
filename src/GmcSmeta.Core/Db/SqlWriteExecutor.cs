@@ -49,6 +49,9 @@ public static class SqlWriteExecutor
         if (intent.Kind == SqlPurchasePriceKeyCommand.FixtureKind &&
             adapter is not SqlPurchasePriceKeyCommand { FixtureNonce: not null })
             throw new ArgumentException("Schema32 numeric kind requires its exact owned adapter.", nameof(adapter));
+        if (intent.Kind == SqlProcurementFieldCommand.FixtureKind &&
+            adapter is not SqlProcurementFieldCommand { FixtureNonce: not null })
+            throw new ArgumentException("Schema32 procurement kind requires its exact owned adapter.", nameof(adapter));
         if ((intent.Kind is SqlMixedCellWriteCommand.CommandKind or SqlMixedCellWriteCommand.HistoryKind) &&
             adapter is not SqlMixedCellWriteCommand)
             throw new ArgumentException("Mixed-cell kinds require the exact composite adapter.", nameof(adapter));
@@ -90,7 +93,8 @@ public static class SqlWriteExecutor
             return (SqlWriteJournalResult.Recorded(receipt), false);
         }, reconciling: false, requiredKinds: (adapter as SqlMixedCellWriteCommand)?.RequiredKinds,
             schema32FixtureNonce: (adapter as SqlSchema32NoteCommand)?.Nonce ??
-                (adapter as SqlPurchasePriceKeyCommand)?.FixtureNonce);
+                (adapter as SqlPurchasePriceKeyCommand)?.FixtureNonce ??
+                (adapter as SqlProcurementFieldCommand)?.FixtureNonce);
     }
 
     public static SqlWriteExecutionResult Reconcile(string connectionString, SqlWriteIntent intent) =>

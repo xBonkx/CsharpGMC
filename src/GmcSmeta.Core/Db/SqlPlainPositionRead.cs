@@ -152,7 +152,7 @@ internal static class SqlPlainPositionRead
     // are read; duplicate or missing procurement rows fail the ordinal check.
     internal static IReadOnlyList<T> ReadProcurement<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId)> targets, SqlProcurementField field,
-        Func<SqlDataReader, long, long, T> project)
+        Func<SqlDataReader, long, long, T> project, bool schema32Fixture = false)
     {
         if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions)
             throw new ArgumentOutOfRangeException(nameof(targets));
@@ -167,6 +167,7 @@ internal static class SqlPlainPositionRead
                 (SqlProcurementFieldPolicy.CompanionColumn(field) is string companion ? "pr.[" + companion + "]" : "CAST(NULL AS nvarchar(16))") +
                 (field == SqlProcurementField.Supplier ? ",(SELECT s.name FROM dbo.suppliers s WHERE s.id=pr.supplier_id)" : ""))
             .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
+        if (schema32Fixture) template = WithSchema32Eligibility(template);
         return ReadCore(conn, tx, targets, template, project, null);
     }
 
