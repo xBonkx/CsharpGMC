@@ -151,8 +151,11 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     }
 
     public SqlPurchasePriceKeyCommand CreateInverse(Guid ownerSession, SqlWriteExecutionResult result, Guid operationId)
+        => CreateInverse(ownerSession, result, operationId, allowUnchanged: false);
+
+    internal SqlPurchasePriceKeyCommand CreateInverse(Guid ownerSession, SqlWriteExecutionResult result, Guid operationId, bool allowUnchanged)
     {
-        var step = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result);
+        var step = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result, allowUnchanged);
         var advanced = new Basis[originals.Length];
         // The inverse needs only our exact confirmed logical values, not the
         // latest whole map. Never synthesize a raw-map UI baseline from the ACK.
