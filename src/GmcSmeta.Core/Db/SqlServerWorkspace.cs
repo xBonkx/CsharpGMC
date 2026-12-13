@@ -430,24 +430,70 @@ public static partial class SqlServerWorkspace
     {
         var made = new Dictionary<long, long>();
         var systems = LoadSystemCopies(conn, tx, sourceId);
-        foreach (var sy in systems)
+        // Keep legacy source order and parent resolution (only earlier sections can
+        // supply a parent), but send bounded statement-preserving batches.
+        foreach (var chunk in systems.Chunk(SqlPositionCopy.BatchSize))
         {
-            var parent = sy.ParentId is long parentId && made.TryGetValue(parentId, out var mapped)
-                ? mapped : (long?)null;
-            using var insert = new SqlCommand(
-                @"INSERT dbo.systems (contract_id,parent_id,name,[order],smr_amount,heading,source_num)
-                  OUTPUT INSERTED.id
-                  VALUES (@contract,@parent,@name,@order,@smrAmount,@heading,@sourceNum)", conn, tx);
+            using var insert = new SqlCommand { Connection = conn, Transaction = tx };
             insert.Parameters.Add("@contract", SqlDbType.BigInt).Value = targetId;
-            insert.Parameters.Add("@parent", SqlDbType.BigInt).Value = parent is null ? DBNull.Value : parent.Value;
-            insert.Parameters.Add("@order", SqlDbType.BigInt).Value = sy.Order;
-            insert.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = sy.Name;
-            insert.Parameters.Add("@smrAmount", SqlDbType.Float).Value =
-                sy.SmrAmount is double amount ? amount : DBNull.Value;
-            insert.Parameters.Add("@heading", SqlDbType.NVarChar, 255).Value = sy.Heading;
-            insert.Parameters.Add("@sourceNum", SqlDbType.NVarChar, 32).Value = sy.SourceNum;
-            var newSystem = SqlInteger.RequireInt64(insert.ExecuteScalar());
-            made[sy.Id] = newSystem;
+            var sql = new System.Text.StringBuilder(
+                "SET NOCOUNT ON; DECLARE @made TABLE(src bigint PRIMARY KEY,dst bigint NOT NULL UNIQUE);");
+            var expected = new HashSet<long>();
+            for (var index = 0; index < chunk.Length; index++)
+            {
+                var sy = chunk[index];
+                if (made.ContainsKey(sy.Id) || !expected.Add(sy.Id))
+                    throw new DBConcurrencyException("Повтор исходного раздела при копировании.");
+                var suffix = index.ToString(CultureInfo.InvariantCulture);
+                var source = "@src" + suffix;
+                var parent = "NULL";
+                insert.Parameters.Add(source, SqlDbType.BigInt).Value = sy.Id;
+                if (sy.ParentId is long parentId && parentId != sy.Id)
+                {
+                    if (made.TryGetValue(parentId, out var mapped))
+                    {
+                        parent = "@parent" + suffix;
+                        insert.Parameters.Add(parent, SqlDbType.BigInt).Value = mapped;
+                    }
+                    else if (expected.Contains(parentId))
+                    {
+                        var oldParent = "@oldParent" + suffix;
+                        insert.Parameters.Add(oldParent, SqlDbType.BigInt).Value = parentId;
+                        sql.Append("IF NOT EXISTS(SELECT 1 FROM @made WHERE src=").Append(oldParent)
+                            .Append(") THROW 51007,'Missing exact copied section parent',1;");
+                        parent = "(SELECT dst FROM @made WHERE src=" + oldParent + ")";
+                    }
+                }
+                var name = "@name" + suffix;
+                var order = "@order" + suffix;
+                var amount = "@smrAmount" + suffix;
+                var heading = "@heading" + suffix;
+                var sourceNum = "@sourceNum" + suffix;
+                insert.Parameters.Add(name, SqlDbType.NVarChar, 255).Value = sy.Name;
+                insert.Parameters.Add(order, SqlDbType.BigInt).Value = sy.Order;
+                insert.Parameters.Add(amount, SqlDbType.Float).Value =
+                    sy.SmrAmount is double value ? value : DBNull.Value;
+                insert.Parameters.Add(heading, SqlDbType.NVarChar, 255).Value = sy.Heading;
+                insert.Parameters.Add(sourceNum, SqlDbType.NVarChar, 32).Value = sy.SourceNum;
+                sql.Append($"""
+                    INSERT dbo.systems (contract_id,parent_id,name,[order],smr_amount,heading,source_num)
+                    OUTPUT {source},inserted.id INTO @made(src,dst)
+                    VALUES (@contract,{parent},{name},{order},{amount},{heading},{sourceNum});
+                    IF @@ROWCOUNT<>1 THROW 51007,'Section copy insert count changed',1;
+                    """);
+            }
+            sql.Append("SELECT src,dst FROM @made;");
+            insert.CommandText = sql.ToString();
+            using var result = insert.ExecuteReader();
+            while (result.Read())
+            {
+                var source = SqlInteger.ReadInt64(result, 0);
+                var target = SqlInteger.ReadInt64(result, 1);
+                if (!expected.Remove(source) || target <= 0 || !made.TryAdd(source, target))
+                    throw new DBConcurrencyException("Неоднозначный результат копирования раздела.");
+            }
+            if (result.NextResult() || expected.Count != 0)
+                throw new DBConcurrencyException("Не все исходные разделы скопированы.");
         }
         // Every source system is mapped before one contract-wide position projection.
         // Bounded inserts may span systems while m² metadata sees the complete map.
