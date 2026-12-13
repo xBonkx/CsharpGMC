@@ -51,6 +51,9 @@ public static class SqlWriteExecutor
             SqlTotalsArticleCommand.ClientKind or SqlTotalsArticleCommand.ClientHistoryKind) &&
             adapter is not SqlTotalsArticleCommand)
             throw new ArgumentException("Totals article kinds require the exact article adapter.", nameof(adapter));
+        if ((intent.Kind is SqlSmrModeCommand.CommandKind or SqlSmrModeCommand.HistoryKind) &&
+            adapter is not SqlSmrModeCommand)
+            throw new ArgumentException("Safe SMR mode kinds require the exact mode adapter.", nameof(adapter));
         var domain = adapter.PrepareScope(intent);
         if (domain.Requests.Any(r => r.Key == SqlWriteScopeKey.ForProtocol() ||
             r.Key.Resource.StartsWith("GMC.SqlWrite.v2/00Operation/", StringComparison.Ordinal)))
