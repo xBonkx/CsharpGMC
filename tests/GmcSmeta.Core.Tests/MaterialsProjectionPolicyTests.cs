@@ -79,6 +79,18 @@ public sealed class MaterialsProjectionPolicyTests
     }
 
     [Fact]
+    public void RepeatedLargeDocumentPreviewsKeepEveryMatchingPosition()
+    {
+        var data = new CostMaterialsData([], Enumerable.Range(1, 5000).Select(i => P(i % 2500)).ToArray(), 0m, null, false);
+        var first = MaterialsProjection.PreviewRows(data, new HashSet<long> { 1 }, p => p with { Plan = 55m });
+        var second = MaterialsProjection.PreviewRows(first, new HashSet<long> { 2499 }, p => p with { Fact = 0m });
+        Assert.Equal(2, second.Positions.Count(p => p.Id == 2499 && p.Fact == 0m));
+        Assert.Equal(2, second.Positions.Count(p => p.Id == 1 && p.Plan == 55m));
+        Assert.Same(first, MaterialsProjection.PreviewRows(first, new HashSet<long> { 9999 }, p => throw new Exception()));
+        Assert.Same(first.Positions[100], second.Positions[100]);
+    }
+
+    [Fact]
     public void TransportPreviewKeepsIdentityOnlyForExactNoOp()
     {
         var data = new CostMaterialsData([], [P(1)], 20m, null, false)

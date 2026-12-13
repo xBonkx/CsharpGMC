@@ -68,6 +68,63 @@ public sealed class CostRowPreviewTests
     }
 
     [Fact]
+    public void IndexedSmallEditsVisitOnlySelectedSlotsInOrder()
+    {
+        var source = Enumerable.Range(1, 5000).Select(i => new Row(i % 2500, i)).ToArray();
+        var visits = 0;
+        Func<Row, long> identity = r => { visits++; return r.Id; };
+        var first = CostRowPreview.MapSelectedById(source, new HashSet<long> { 2 }, identity, r => r with { Value = 0 });
+        visits = 0;
+        var projected = new List<int>();
+        var next = CostRowPreview.MapSelectedById(first, new HashSet<long> { 2499, 3 }, identity, r =>
+        {
+            projected.Add(r.Value);
+            return r with { Value = -1 };
+        });
+        Assert.Equal(new[] { 3, 2499, 2503, 4999 }, projected);
+        Assert.Equal(8, visits); // one ID check before and after each changed row
+        Assert.Equal(new[] { 2, 2498, 2502, 4998 }, CostRowPreview.ChangedIndicesOrAll(first, next));
+        visits = 0;
+        Assert.Same(next, CostRowPreview.MapSelectedById(next, new HashSet<long> { 99999 }, identity, r => throw new Exception()));
+        Assert.Equal(0, visits);
+    }
+
+    [Fact]
+    public void ChangedIdentityAndDifferentSelectorNeverReuseStaleIndex()
+    {
+        var source = Enumerable.Range(1, 2500).Select(i => new Row(i, i)).ToArray();
+        Func<Row, long> identity = r => r.Id;
+        var first = CostRowPreview.MapSelectedById(source, new HashSet<long> { 1 }, identity, r => r with { Value = 0 });
+        var moved = CostRowPreview.MapSelectedById(first, new HashSet<long> { 2500 }, identity, r => r with { Id = 1 });
+        var both = CostRowPreview.MapSelectedById(moved, new HashSet<long> { 1 }, identity, r => r with { Value = -2 });
+        Assert.Equal(-2, both[0].Value);
+        Assert.Equal(-2, both[^1].Value);
+        var another = CostRowPreview.MapSelectedById(first, new HashSet<long> { 0 }, r => r.Value, r => r with { Value = 99 });
+        Assert.Equal(99, another[0].Value);
+        Assert.Equal(0, first[0].Value);
+    }
+
+    private sealed class ModuloComparer : IEqualityComparer<long>
+    {
+        public bool Equals(long x, long y) => x % 1000 == y % 1000;
+        public int GetHashCode(long value) => (value % 1000).GetHashCode();
+    }
+
+    [Fact]
+    public void CustomEqualityAndBulkSelectionRetainFullScanSemantics()
+    {
+        var source = Enumerable.Range(1, 3000).Select(i => new Row(i, i)).ToArray();
+        Func<Row, long> identity = r => r.Id;
+        var first = CostRowPreview.MapSelectedById(source, new HashSet<long> { 1 }, identity, r => r with { Value = 0 });
+        var ids = new HashSet<long>(new[] { 2L }, new ModuloComparer());
+        var next = CostRowPreview.MapSelectedById(first, ids, identity, r => r with { Value = -1 });
+        Assert.Equal(new[] { 1, 1001, 2001 }, CostRowPreview.ChangedIndicesOrAll(first, next));
+        var bulk = Enumerable.Range(1, 200).Select(i => (long)i).ToHashSet();
+        Assert.Equal(CostRowPreview.MapSelected(next, bulk, identity, r => r with { Value = 99 }).ToArray(),
+            CostRowPreview.MapSelectedById(next, bulk, identity, r => r with { Value = 99 }).ToArray());
+    }
+
+    [Fact]
     public void FailedTransformNeverMutatesOriginal()
     {
         var rows = new[] { new Row(1, 2), new Row(2, 3) };

@@ -78,6 +78,26 @@ public sealed class CostSummaryPreviewTests
         Assert.Same(data, SqlServerCostSummary.PreviewSmrMarkup(data, new HashSet<long>(), 50m));
     }
 
+    [Fact]
+    public void RepeatedLargeSummaryEditsUseLatestValuesAndAllMatchingIds()
+    {
+        var data = Data();
+        data = data with { Rows = Enumerable.Range(1, 5000)
+            .Select(i => data.Rows[0] with { Id = i % 2500 }).ToArray() };
+        var first = SqlServerCostSummary.PreviewCell(data, [2499L], "m_ucost", "15");
+        var second = SqlServerCostSummary.PreviewCell(first, [2499L], "m_uprice", "25");
+        var third = SqlServerCostSummary.PreviewSmrMarkup(second, new HashSet<long> { 2499 }, 50m);
+        var edited = third.Rows.Where(r => r.Id == 2499).ToArray();
+        Assert.Equal(2, edited.Length);
+        Assert.All(edited, row =>
+        {
+            Assert.Equal(33m, row.MCost);
+            Assert.Equal(50m, row.MSell);
+            Assert.Equal(6m, row.WSell);
+        });
+        Assert.Same(second.Rows[0], third.Rows[0]);
+    }
+
     [Fact] public void SeveralPendingEditsOverlayInOrder()
     { var a=SqlServerCostSummary.PreviewCell(Data(),new long[]{1},"m_ucost","15"); var b=SqlServerCostSummary.PreviewCell(a,new long[]{1},"m_uprice","50"); var c=SqlServerCostSummary.PreviewCell(b,new long[]{1},"w_usell","9"); Assert.Equal(33,c.Rows[0].MCost); Assert.Equal(100,c.Rows[0].MSell); Assert.Equal(18,c.Rows[0].WSell); }
 }

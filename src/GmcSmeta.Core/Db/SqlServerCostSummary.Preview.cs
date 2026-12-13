@@ -84,10 +84,12 @@ public static partial class SqlServerCostSummary
 
     // Only changed records are replaced. An unchanged projection keeps its
     // exact identity, so the UI can avoid rebuilding it while SQL still saves.
+    private static readonly Func<CostSummaryRow, long> PreviewRowId = static row => row.Id;
+
     private static CostSummaryData MapSummaryPreview(CostSummaryData data,
         IReadOnlySet<long> ids, Func<CostSummaryRow, CostSummaryRow> transform)
     {
-        var next = CostRowPreview.MapSelected(data.Rows, ids, static row => row.Id, transform);
+        var next = CostRowPreview.MapSelectedById(data.Rows, ids, PreviewRowId, transform);
         return ReferenceEquals(next, data.Rows) ? data : data with { Rows = next };
     }
 }

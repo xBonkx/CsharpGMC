@@ -11,16 +11,67 @@ public static class CostRowPreview
     // preceding owned snapshot can prove that other slots are unchanged.
     // Unknown inputs (including external arrays/lists) always use a full scan.
     private const int SparseLimit = 128;
+    private const int MinIndexedRows = 2500, MaxIndexedRows = 100_000;
+
+    // Immutable once published in OwnedRows. Common case: one int per ID;
+    // only actual duplicate IDs allocate additional lists. No row references.
+    private sealed class IdIndex<T> where T : class
+    {
+        private readonly Func<T, long> _identity;
+        private readonly Dictionary<long, int> _first;
+        private Dictionary<long, List<int>>? _duplicates;
+
+        internal IdIndex(Func<T, long> identity, int count)
+        {
+            _identity = identity;
+            _first = new(count);
+        }
+
+        internal bool Matches(Func<T, long> identity) => ReferenceEquals(_identity, identity);
+
+        internal void Add(long id, int index)
+        {
+            if (_first.TryAdd(id, index)) return;
+            _duplicates ??= new();
+            if (!_duplicates.TryGetValue(id, out var extra))
+                _duplicates.Add(id, extra = new());
+            extra.Add(index);
+        }
+
+        internal IReadOnlyList<int>? Select(IReadOnlySet<long> ids)
+        {
+            // Only default equality is proved by this index. Custom sets
+            // and large selections keep their original Contains semantics.
+            if (ids is not HashSet<long> set || !ReferenceEquals(set.Comparer, EqualityComparer<long>.Default)
+                || ids.Count > SparseLimit) return null;
+            var result = new List<int>(ids.Count);
+            foreach (var id in ids)
+            {
+                if (!_first.TryGetValue(id, out var first)) continue;
+                result.Add(first);
+                if (_duplicates?.TryGetValue(id, out var extra) == true)
+                {
+                    if (extra.Count > SparseLimit - result.Count) return null;
+                    result.AddRange(extra);
+                }
+                if (result.Count > SparseLimit) return null;
+            }
+            result.Sort(); // preserve original order even for duplicate IDs
+            return result;
+        }
+    }
 
     private sealed class OwnedRows<T> : IReadOnlyList<T> where T : class
     {
         private readonly T[] _rows;
         private readonly WeakReference<OwnedRows<T>>? _previous;
         private readonly IReadOnlyList<int>? _changed;
+        internal IdIndex<T>? Index { get; }
 
-        internal OwnedRows(T[] rows, OwnedRows<T>? previous, List<int>? changed)
+        internal OwnedRows(T[] rows, OwnedRows<T>? previous, List<int>? changed, IdIndex<T>? index)
         {
             _rows = rows;
+            Index = index;
             if (previous is not null && changed is not null)
             {
                 _previous = new(previous);
@@ -39,28 +90,62 @@ public static class CostRowPreview
     }
 
     public static IReadOnlyList<T> MapSelected<T>(IReadOnlyList<T> rows, IReadOnlySet<long> ids,
-        Func<T, long> identity, Func<T, T> project) where T : class
+        Func<T, long> identity, Func<T, T> project) where T : class =>
+        MapSelectedCore(rows, ids, identity, project, indexStableIds: false);
+
+    // Only domain adapters with a stable, pure ID selector opt in. The same
+    // delegate instance must be used for every edit to share the index.
+    internal static IReadOnlyList<T> MapSelectedById<T>(IReadOnlyList<T> rows, IReadOnlySet<long> ids,
+        Func<T, long> identity, Func<T, T> project) where T : class =>
+        MapSelectedCore(rows, ids, identity, project, indexStableIds: true);
+
+    private static IReadOnlyList<T> MapSelectedCore<T>(IReadOnlyList<T> rows, IReadOnlySet<long> ids,
+        Func<T, long> identity, Func<T, T> project, bool indexStableIds) where T : class
     {
         if (ids.Count == 0 || rows.Count == 0) return rows;
         T[]? next = null;
         var owned = rows as OwnedRows<T>;
         List<int>? changed = owned is null ? null : new();
+        var index = indexStableIds && owned?.Index is { } cached && cached.Matches(identity) ? cached : null;
+        var selected = index?.Select(ids);
+        var buildIndex = indexStableIds && index is null && ids.Count <= SparseLimit &&
+            rows.Count >= MinIndexedRows && rows.Count <= MaxIndexedRows;
+        IdIndex<T>? builder = null;
         var comparer = EqualityComparer<T>.Default;
-        for (var i = 0; i < rows.Count; i++)
+        foreach (var i in (IEnumerable<int>?)selected ?? Enumerable.Range(0, rows.Count))
         {
             var old = rows[i];
-            if (!ids.Contains(identity(old))) continue;
-            var updated = project(old);
-            if (comparer.Equals(old, updated)) continue;
-            next ??= owned?.Copy() ?? rows.ToArray();
-            next[i] = updated;
-            if (changed is not null)
+            var oldId = identity(old);
+            var updated = old;
+            if (ids.Contains(oldId))
             {
-                if (changed.Count < SparseLimit) changed.Add(i);
-                else changed = null;
+                var projected = project(old);
+                if (!comparer.Equals(old, projected))
+                {
+                    next ??= owned?.Copy() ?? rows.ToArray();
+                    next[i] = updated = projected;
+                    if (changed is not null)
+                    {
+                        if (changed.Count < SparseLimit) changed.Add(i);
+                        else changed = null;
+                    }
+
+                    // A transform changing ID invalidates a reused index;
+                    // never let it redirect a later edit to an old slot.
+                    if (index is not null && identity(updated) != oldId) index = null;
+                    if (buildIndex && builder is null)
+                    {
+                        builder = new(identity, rows.Count);
+                        // No allocation on no-op. The first changed row is
+                        // the point at which the original scan builds a map.
+                        for (var j = 0; j < i; j++) builder.Add(identity(next[j]), j);
+                    }
+                }
             }
+            if (builder is not null)
+                builder.Add(ReferenceEquals(old, updated) ? oldId : identity(updated), i);
         }
-        return next is null ? rows : new OwnedRows<T>(next, owned, changed);
+        return next is null ? rows : new OwnedRows<T>(next, owned, changed, builder ?? index);
     }
 
     /// <summary>Candidate changed slots in original order. Only a direct

@@ -42,10 +42,12 @@ public static class MaterialsProjection
 
     /// <summary>Optimistic display only; SQL still validates and executes the
     /// accepted edit even if the display values are already equal.</summary>
+    private static readonly Func<CostMaterialsPosition, long> PreviewRowId = static row => row.Id;
+
     public static CostMaterialsData PreviewRows(CostMaterialsData data, IReadOnlySet<long> ids,
         Func<CostMaterialsPosition, CostMaterialsPosition> project)
     {
-        var next = CostRowPreview.MapSelected(data.Positions, ids, static row => row.Id, project);
+        var next = CostRowPreview.MapSelectedById(data.Positions, ids, PreviewRowId, project);
         return ReferenceEquals(next, data.Positions) ? data : data with { Positions = next };
     }
 
