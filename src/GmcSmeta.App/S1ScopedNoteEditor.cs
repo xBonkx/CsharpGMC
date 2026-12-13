@@ -21,6 +21,7 @@ internal sealed class S1ScopedNoteEditor : StackPanel
     internal Button SaveButton { get; } = new() { Content = "Сохранить" };
     internal Button CancelButton { get; } = new() { Content = "Отмена ввода" };
     internal Task<SqlScopedNoteOwner.SaveOutcome>? LastSave { get; private set; }
+    internal bool IsSaving => _saving;
 
     internal S1ScopedNoteEditor(SqlScopedNoteOwner owner, SqlNoteWriteBaseline original)
     {
@@ -72,6 +73,7 @@ internal sealed class S1ScopedNoteEditor : StackPanel
     {
         if (_edit is null || _saving) return;
         _saving = true;
+        LastSave = null;
         _status.Text = "Сохранение…";
         UpdateControls();
         try
