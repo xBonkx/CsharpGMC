@@ -147,6 +147,86 @@ internal static class SqlProcurementSupplierChecks
             large.Originals.Any(o => o.ProtocolEpoch != large.Cursor.ProtocolEpoch))
             throw new Exception("Large procurement entry point lost identity or field groups.");
         Pass("procurement_large_bootstrap_entry_point_preserves_exact_map_and_fields");
+
+        var financial = SqlFinancialArticleSnapshot.CaptureAsync(cs, document, includePlanningRows: true).GetAwaiter().GetResult();
+        var financialGate = new SqlNoteFeedPublicationGate(financial.View, financial.Cursor);
+        if (financial.View.FinancialProcurements?.GetValueOrDefault(procurementId) != a)
+            throw new Exception("Financial bootstrap lost actual procurement identity.");
+        void CompareFinancial()
+        {
+            var full = SqlServerCostTotals.SummaryAndTotals(conn, document);
+            if (!financial.Summary.Rows.SequenceEqual(full.Summary.Rows) ||
+                !financial.Summary.Extra.SequenceEqual(full.Summary.Extra) ||
+                financial.Amounts.Amounts != full.Summary.Amounts ||
+                !financial.Totals.Lines.SequenceEqual(full.Totals.Lines) ||
+                (financial.Totals with { Lines = full.Totals.Lines }) != full.Totals)
+                throw new Exception("Procurement financial delta differs from full read.");
+        }
+        SqlFinancialArticleRefresh RefreshFinancial()
+        {
+            var ticket = financialGate.TryBegin() ?? throw new Exception("Missing financial ticket.");
+            return financial.ReadNextAsync(cs, ticket).GetAwaiter().GetResult();
+        }
+        void PublishFinancial(SqlFinancialArticleRefresh refresh)
+        {
+            if (refresh.Next is not { } next || !financialGate.CanPublish(refresh.Readback))
+                throw new Exception("Financial refresh rejected: " + refresh.Readback.Reason);
+            financial = next;
+            if (!financialGate.ConfirmPublished(refresh.Readback))
+                throw new Exception("Financial cursor not confirmed.");
+            CompareFinancial();
+        }
+
+        CompareFinancial();
+        var originalFinancial = financial;
+        financialGate.SetFinancialRowPending(b, true);
+        Applied(Execute(Create(a, SqlProcurementField.FactCost, "0", peer)));
+        Applied(Execute(Assign([a], shop)));
+        Applied(Execute(Create(b, SqlProcurementField.InvoiceRef, "financially independent", peer)));
+        PublishFinancial(RefreshFinancial());
+        var fact = financial.Summary.Rows.Single(r => r.Id == a);
+        if (!fact.Fact || fact.FactPrice != 0m || fact.UCost != 0m || fact.Supplier != shopName ||
+            !ReferenceEquals(originalFinancial.Summary.DocumentTotals, financial.Summary.DocumentTotals) ||
+            !ReferenceEquals(originalFinancial.Summary.Rows.Single(r => r.Id == b),
+                financial.Summary.Rows.Single(r => r.Id == b)))
+            throw new Exception("Financial actual zero, supplier or independent row was lost.");
+        Pass("financial_procurement_zero_and_supplier_delta_preserve_client_totals_and_other_pending_row");
+
+        Applied(Execute(Create(b, SqlProcurementField.FactCost, "95", peer)));
+        var blockedFinancial = RefreshFinancial();
+        if (blockedFinancial.Next is not null ||
+            blockedFinancial.Readback.State != SqlNoteFeedRefreshState.DeferredPendingInput ||
+            !financialGate.Reject(blockedFinancial.Readback) ||
+            !ReferenceEquals(financialGate.Cursor, financial.Cursor))
+            throw new Exception("Financial procurement refresh overwrote pending row.");
+        financialGate.SetFinancialRowPending(b, false);
+        Applied(Execute(Create(a, SqlProcurementField.FactCost, "", peer)));
+        PublishFinancial(RefreshFinancial());
+        fact = financial.Summary.Rows.Single(r => r.Id == a);
+        if (fact.Fact || fact.FactPrice is not null || fact.UCost != fact.Plan)
+            throw new Exception("Cleared actual price did not restore planned cost.");
+        Pass("financial_procurement_pending_overlap_and_null_fact_restore_plan");
+
+        var unchanged = financial;
+        Applied(Execute(Create(a, SqlProcurementField.InvoiceRef, "invoice only financial", peer)));
+        Applied(Execute(Create(a, SqlProcurementField.Note, "note only financial", peer)));
+        PublishFinancial(RefreshFinancial());
+        if (!ReferenceEquals(unchanged.Amounts, financial.Amounts) ||
+            !ReferenceEquals(unchanged.Totals, financial.Totals))
+            throw new Exception("Nonfinancial procurement edit recomputed financial totals.");
+        Pass("financial_procurement_known_nonfinancial_events_reuse_exact_calculations");
+
+        var directoryChange = new SqlWriteIntent(Guid.NewGuid(), peer, "supplier_fixture",
+            [new(new(SqlWriteEntity.Supplier, shop, "name"), SqlWriteValue.From(shopName),
+                SqlWriteValue.From(shopName + " renamed"))], protocolEpoch: epoch);
+        Applied(SqlWriteExecutor.Execute(cs, directoryChange, new DirectoryFixture()));
+        var resync = RefreshFinancial();
+        if (resync.Next is not null || resync.Readback.State != SqlNoteFeedRefreshState.RequiresResync ||
+            !financialGate.Reject(resync.Readback) || !ReferenceEquals(financialGate.Cursor, financial.Cursor))
+            throw new Exception("Supplier directory change bypassed financial dependency check.");
+        financialGate.Close();
+        Pass("financial_procurement_directory_rename_requires_full_refresh");
+
         return outcomes.ToArray();
     }
 
