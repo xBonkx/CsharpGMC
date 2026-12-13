@@ -12,6 +12,7 @@ public sealed class SqlNoteWriteBaseline
 {
     internal const int MaxRefreshPositions = 256;
     public Guid ProtocolEpoch { get; }
+    internal bool Schema32Fixture { get; }
     public long ContractId { get; }
     public long PositionId { get; }
     public long SystemId { get; }
@@ -24,8 +25,9 @@ public sealed class SqlNoteWriteBaseline
     internal string ContractName { get; }
     internal string SystemName { get; }
 
-    internal SqlNoteWriteBaseline(SqlDataReader reader, long contractId, long positionId)
+    internal SqlNoteWriteBaseline(SqlDataReader reader, long contractId, long positionId, bool schema32Fixture = false)
     {
+        Schema32Fixture = schema32Fixture;
         ProtocolEpoch = reader.GetGuid(0);
         ContractId = contractId;
         PositionId = positionId;
@@ -42,6 +44,7 @@ public sealed class SqlNoteWriteBaseline
 
     private SqlNoteWriteBaseline(SqlNoteWriteBaseline original, SqlWriteValue after)
     {
+        Schema32Fixture = original.Schema32Fixture;
         ProtocolEpoch = original.ProtocolEpoch; ContractId = original.ContractId; PositionId = original.PositionId;
         SystemId = original.SystemId; ObjectId = original.ObjectId; Name = original.Name; Unit = original.Unit;
         CatalogId = original.CatalogId; Form = original.Form; ContractName = original.ContractName; SystemName = original.SystemName; OriginalNote = after;
@@ -97,6 +100,7 @@ public sealed class SqlNoteWriteBaseline
 
     public SqlWriteIntent CreateIntent(Guid operationId, Guid clientSessionId, string input, Guid? atomicGroupId = null)
     {
+        if (Schema32Fixture) throw new InvalidOperationException("Schema32 fixture notes require their dedicated adapter.");
         var desired = DesiredFromInput(input);
         return new(operationId, clientSessionId, SqlNoteWriteAdapter.CommandKind,
             [new(new(SqlWriteEntity.Position, PositionId, "note"), OriginalNote, desired)], Dependencies(), atomicGroupId, ProtocolEpoch);
@@ -141,6 +145,12 @@ public sealed class SqlNoteWriteBaseline
         yield return Expected(SqlWriteEntity.Contract, ContractId, "kind", "kp");
         yield return new(new(SqlWriteEntity.Contract, ContractId, "form"), Form);
         yield return Expected(SqlWriteEntity.Contract, ContractId, "company_id", null);
+        if (Schema32Fixture)
+        {
+            yield return Expected(SqlWriteEntity.Contract, ContractId, "agreement_id", null);
+            yield return Expected(SqlWriteEntity.Contract, ContractId, "annex_number", "");
+            yield return Expected(SqlWriteEntity.Contract, ContractId, "agreement_mapping_present", false);
+        }
         if (requireUnsigned) yield return Expected(SqlWriteEntity.Contract, ContractId, "locked", false);
         yield return Expected(SqlWriteEntity.Contract, ContractId, "stage_rest", false);
         yield return Expected(SqlWriteEntity.Contract, ContractId, "stage_of", null);
