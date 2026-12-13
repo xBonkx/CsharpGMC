@@ -264,11 +264,15 @@ public sealed class SqlNoteFeedPublicationGate
         var financialMask = SqlNoteFeedView.FinancialProjectionFields |
             (_view.FinancialClientAmounts ? SqlNoteFeedView.FinancialClientFields : 0);
 
+        var protectedRows = 0;
         void Add(long id, SqlPositionFeedFields fields)
         {
-            masks[id] = masks.GetValueOrDefault(id) | fields;
-            if (masks.Count > SqlNoteWriteBatchAdapter.MaxPositions + (financial ? 1 : 0))
+            var prior = masks.GetValueOrDefault(id);
+            if ((fields & ~SqlPositionFeedFields.ContractTotalsArticles) != 0 &&
+                (prior & ~SqlPositionFeedFields.ContractTotalsArticles) == 0 &&
+                ++protectedRows > SqlNoteWriteBatchAdapter.MaxPositions)
                 throw new InvalidOperationException("Pending group exceeds the admitted batch size.");
+            masks[id] = prior | fields;
         }
 
         bool TryProtect(SqlWriteTarget target, bool written)
