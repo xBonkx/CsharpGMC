@@ -1,0 +1,190 @@
+using System.Collections.Concurrent;
+using System.Data;
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+/// <summary>Retained synthetic baseline. No DROP, external SQL fallback or production migration.</summary>
+internal static class SqlConcurrencyBaselineChecks
+{
+    private sealed record Sample(string Scenario, int Client, int Iteration, string Phase,
+        double Ms, long AllocatedBytes);
+
+    internal static int Run()
+    {
+        var nonce = Guid.NewGuid().ToString("N");
+        var database = "GmcSmetaPilot_SqlConcur_" + nonce[..12];
+        var output = Path.GetFullPath(Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_OUT")
+            ?? Path.Combine("artifacts", "sql-concurrency", "baseline-" + nonce[..12]));
+        Directory.CreateDirectory(output);
+        var samples = new ConcurrentBag<Sample>();
+        var status = "FAIL";
+        var failure = "";
+        var created = false;
+        var rowsPerDocument = 2500;
+        var phase = "setup";
+        var commandPhase = new AsyncLocal<string?>();
+        using var trace = new F61NetworkSqlTrace(database, () => commandPhase.Value ?? phase);
+        try
+        {
+            var admin = new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_ADMIN") ?? "");
+            if (!Regex.IsMatch(admin.DataSource, @"\A\(localdb\)\\GmcSqlConcur_[0-9a-f]{8}\z", RegexOptions.IgnoreCase)
+                || !admin.IntegratedSecurity || !string.Equals(admin.InitialCatalog, "master", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Dedicated owned SQL-CONCUR LocalDB instance required.");
+            admin.ConnectTimeout = 5;
+            admin.ApplicationName = "SQL-CONCUR isolated baseline";
+            using var master = new SqlConnection(admin.ConnectionString);
+            master.Open();
+            using (var identity = new SqlCommand("SELECT CONVERT(int,SERVERPROPERTY('IsLocalDB')), " +
+                       "(SELECT COUNT(*) FROM sys.databases WHERE database_id>4)", master))
+            using (var reader = identity.ExecuteReader())
+                if (!reader.Read() || reader.GetInt32(0) != 1 || reader.GetInt32(1) != 0)
+                    throw new InvalidOperationException("Expected a fresh LocalDB instance without user databases.");
+            using (var create = new SqlCommand($"CREATE DATABASE [{database}]", master)) create.ExecuteNonQuery();
+            created = true;
+            var cs = new SqlConnectionStringBuilder(admin.ConnectionString) { InitialCatalog = database }.ConnectionString;
+            using var seed = new SqlConnection(cs);
+            seed.Open();
+            void Execute(string sql)
+            {
+                using var cmd = new SqlCommand(sql, seed) { CommandTimeout = 30 };
+                cmd.ExecuteNonQuery();
+            }
+            Execute(PilotSchema.Ddl);
+            using (var provenance = new SqlCommand("INSERT dbo.__pilot_provenance(token,database_name,server_name) " +
+                       "VALUES(@token,DB_NAME(),@@SERVERNAME)", seed))
+            {
+                provenance.Parameters.Add("@token", SqlDbType.NVarChar, 40).Value = nonce;
+                provenance.ExecuteNonQuery();
+            }
+            string Rev() => SqlServerDatabase.Revision(seed);
+            var obj = SqlServerWorkspace.CreateObject(cs, new ObjectProperties("Synthetic SQL-CONCUR baseline"), Rev());
+            var docs = new int[2];
+            var rows = new long[2];
+            for (var i = 0; i < 2; i++)
+            {
+                docs[i] = checked((int)SqlServerWorkspace.CreateEmptyContract(cs, obj,
+                    new("kp", "Baseline " + i, "13.12.2026", "Baseline " + i, null, null), Rev()));
+                var system = SqlServerDatabase.AddSection(cs, docs[i], "Synthetic rows", false, null, Rev()).SystemId!.Value;
+                using var insert = new SqlCommand(";WITH n AS(SELECT TOP(@count) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) i " +
+                    "FROM sys.all_objects a CROSS JOIN sys.all_objects b) INSERT dbo.positions(system_id,name,qty,price,[order]) " +
+                    "SELECT @system,N'Row '+CONVERT(nvarchar(16),i),2,17.5,i FROM n", seed);
+                insert.Parameters.Add("@count", SqlDbType.Int).Value = rowsPerDocument;
+                insert.Parameters.Add("@system", SqlDbType.BigInt).Value = system;
+                insert.ExecuteNonQuery();
+                using var first = new SqlCommand("SELECT MIN(id) FROM dbo.positions WHERE system_id=@system", seed);
+                first.Parameters.Add("@system", SqlDbType.BigInt).Value = system;
+                rows[i] = Convert.ToInt64(first.ExecuteScalar(), CultureInfo.InvariantCulture);
+            }
+
+            (CellWriteBaseline Baseline, string Revision) Baseline(int doc)
+            {
+                using var conn = SqlServerDatabase.Open(cs);
+                using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+                using var guard = new SqlCommand("SELECT [value] FROM dbo.meta WITH(UPDLOCK,HOLDLOCK) WHERE [key]=N'rev'", conn, tx);
+                var revision = Convert.ToString(guard.ExecuteScalar(), CultureInfo.InvariantCulture)!;
+                var before = SqlServerDatabase.ReadCellWriteBaseline(conn, tx, doc)
+                    ?? throw new InvalidOperationException("Missing baseline document.");
+                tx.Commit();
+                return (before, revision);
+            }
+            T Measure<T>(string scenario, int client, int iteration, string kind, Func<T> action)
+            {
+                var start = Stopwatch.GetTimestamp();
+                var bytes = GC.GetAllocatedBytesForCurrentThread();
+                var previous = commandPhase.Value;
+                commandPhase.Value = $"{scenario}/{client}/{iteration}/{kind}";
+                try { return action(); }
+                finally
+                {
+                    commandPhase.Value = previous;
+                    if (iteration >= 0) samples.Add(new(scenario, client, iteration, kind,
+                        Stopwatch.GetElapsedTime(start).TotalMilliseconds, GC.GetAllocatedBytesForCurrentThread() - bytes));
+                }
+            }
+            void Verify(long row, string field, string input)
+            {
+                // Only internally selected field names are used.
+                using var cmd = new SqlCommand($"SELECT [{field}] FROM dbo.positions WHERE id=@id", seed);
+                cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = row;
+                var actual = cmd.ExecuteScalar();
+                if (field == "note" ? !Equals(actual, input) :
+                    Convert.ToDecimal(actual, CultureInfo.InvariantCulture) != decimal.Parse(input, CultureInfo.InvariantCulture))
+                    throw new InvalidOperationException("Authoritative value mismatch.");
+            }
+            var scenarios = new[] { "single", "different_documents", "same_document_different_rows", "same_row_independent_fields" };
+            foreach (var scenario in scenarios)
+            {
+                phase = scenario;
+                var clients = scenario == "single" ? 1 : 2;
+                using var barrier = new Barrier(clients);
+                var tasks = Enumerable.Range(0, clients).Select(client => Task.Run(() =>
+                {
+                    var doc = scenario == "different_documents" ? docs[client] : docs[0];
+                    var row = scenario == "different_documents" ? rows[client] :
+                        rows[0] + (scenario == "same_row_independent_fields" ? 0 : client);
+                    var field = scenario == "same_row_independent_fields" && client == 1 ? "purchase_price" : "note";
+                    for (var iteration = -1; iteration < 6; iteration++)
+                    {
+                        var input = field == "note" ? $"{scenario}:{client}:{iteration}" : (100 + iteration).ToString(CultureInfo.InvariantCulture);
+                        var before = Measure(scenario, client, iteration, "baseline", () => Baseline(doc));
+                        if (!barrier.SignalAndWait(TimeSpan.FromSeconds(30))) throw new TimeoutException("Baseline barrier.");
+                        var result = Measure(scenario, client, iteration, "save", () => SqlServerDatabase.SaveCell(
+                            cs, row, field, input, before.Revision, doc, before.Baseline));
+                        if (!result.Saved) throw new InvalidOperationException("Independent write rejected: " + result.Error);
+                        if (!barrier.SignalAndWait(TimeSpan.FromSeconds(30))) throw new TimeoutException("Receipt barrier.");
+                    }
+                })).ToArray();
+                Task.WaitAll(tasks);
+                for (var client = 0; client < clients; client++)
+                {
+                    var row = scenario == "different_documents" ? rows[client] :
+                        rows[0] + (scenario == "same_row_independent_fields" ? 0 : client);
+                    var field = scenario == "same_row_independent_fields" && client == 1 ? "purchase_price" : "note";
+                    Verify(row, field, field == "note" ? $"{scenario}:{client}:5" : "105");
+                }
+                Console.WriteLine("PASS " + scenario);
+            }
+            phase = "same_cell_conflict";
+            var stale = Baseline(docs[0]);
+            var firstWrite = SqlServerDatabase.SaveCell(cs, rows[0], "note", "same-cell-first", stale.Revision, docs[0], stale.Baseline);
+            var secondWrite = SqlServerDatabase.SaveCell(cs, rows[0], "note", "same-cell-second", stale.Revision, docs[0], stale.Baseline);
+            if (!firstWrite.Saved || secondWrite.Saved) throw new InvalidOperationException("Same cell conflict not protected.");
+            Verify(rows[0], "note", "same-cell-first");
+            Console.WriteLine("PASS same_cell_conflict");
+            status = "PASS";
+        }
+        catch (Exception ex)
+        {
+            // Report the type, not a connection string or exception payload.
+            failure = ex is AggregateException aggregate ? string.Join(",", aggregate.Flatten().InnerExceptions.Select(e => e.GetType().Name)) : ex.GetType().Name;
+            Console.Error.WriteLine("FAIL " + failure + "; database retained; inspect baseline evidence.");
+        }
+        finally
+        {
+            var sorted = samples.OrderBy(s => s.Scenario, StringComparer.Ordinal).ThenBy(s => s.Client)
+                .ThenBy(s => s.Iteration).ThenBy(s => s.Phase, StringComparer.Ordinal).ToArray();
+            var metrics = sorted.GroupBy(s => (s.Scenario, s.Phase)).Select(g =>
+            {
+                var times = g.Select(s => s.Ms).Order().ToArray();
+                double Percentile(double p) => times[(int)Math.Ceiling(p * times.Length) - 1];
+                return new { g.Key.Scenario, g.Key.Phase, Samples = times.Length, P50Ms = Percentile(.5), P95Ms = Percentile(.95), MaxMs = times[^1], AllocatedBytes = g.Sum(s => s.AllocatedBytes) };
+            }).ToArray();
+            var report = new
+            {
+                Status = status, FailureType = failure, Database = database, Nonce = nonce,
+                DatabaseCreated = created, DatabaseRetained = created, DatabaseDeleted = false, HostsTouched = false,
+                RowsPerDocument = rowsPerDocument, SourceSha = Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_SHA") ?? "unspecified",
+                Scope = "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",
+                Metrics = metrics, Samples = sorted, ProviderSamples = trace.Samples.ToArray()
+            };
+            File.WriteAllText(Path.Combine(output, "baseline.json"), JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
+            Console.WriteLine("Evidence: " + output);
+        }
+        return status == "PASS" ? 0 : 1;
+    }
+}

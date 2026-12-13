@@ -15,6 +15,7 @@
     <Using Include="System.Net.Http" Condition="'$(F61Portable)' == 'true'" />
     <ProjectReference Include="../../src/GmcSmeta.Core/GmcSmeta.Core.csproj" />
     <Compile Include="../../tools/RemoteSqlBench/SqlDiagnosticQueries.cs" Link="SqlDiagnosticQueries.cs" />
+    <Compile Include="../GmcSmeta.App.Checks/F61NetworkSqlTrace.cs" Link="F61NetworkSqlTrace.cs" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../Shared/F61NetworkTarget.cs" Link="F61NetworkTarget.cs" />

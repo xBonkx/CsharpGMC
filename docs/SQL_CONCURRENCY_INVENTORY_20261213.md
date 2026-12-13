@@ -71,3 +71,14 @@
 - Доказательство отключения отложенных модулей: [WorkspaceModules](../src/GmcSmeta.App/WorkspaceModules.cs) возвращает false для ПТО/паспортов/металла; все отдельные входы Core/CLI требуют дальнейшей сверки. Не включать эти модули ради охвата.
 
 Изменены только инструмент анализа и документация; продуктовый writer, схема, рабочие данные и релиз не менялись. SQL/WPF и измерения скорости приложения не проводились; полный прогон отложен до отдельно разрешённого релиза. Ускорение этим блоком не заявляется.
+
+## Продолжение .02/.04 — 13.12.2026
+
+Отдельно просмотрены SaveSpecialCell, RefreshAreaParent, TouchedUnsignedActs/SyncActWork, RefreshLinkedPrices, RefreshMoney, RefreshSystemMoney и MaterialsOf. Уточнения текущего scope:
+
+- area_manual/basis: RequireDocumentBaseline и DocumentWriteReceipt; positions.area_manual либо basis, signed/archive/stage_rest, form/tag rules и summary-row eligibility. area_manual дополнительно запускает area parent.
+- Area parent читает parent_id/extra_json/qty и всех children name/unit/qty/area_manual; проверяет signed acts, fixed shipments, recorded issues, assigned stages. Меняет summary positions.qty и change_log. Это реальная общая зависимость соседних строк, не повод блокировать весь договор.
+- work_price: unsigned act_lines и acts.smr_amount при режиме pos; сумма считается по всем строкам затронутого акта с прежним PythonRound. TouchedUnsignedActs ограничивает список актов договором; общий акт требует согласованного пересчёта.
+- price: RefreshLinkedPrices обновляет positions.price в допустимых этапах и unsigned act_lines.price, затем RefreshMoney пересчитывает contracts.smr_amount/transport_amount/pnr_amount по material share. В systems-режиме дополнительно меняется systems.smr_amount; materials читаются по корневым in-KP позициям и tag round_rows. Следовательно, независимость цены определяется также производными этапами и денежными итогами.
+
+Это завершает перечисленный первый просмотр helpers, но не закрывает полную матрицу .02: нужны точные области поддерживаемых structural/permission writers и входы всех семейств. .04 теперь имеет [фактический локальный SQL baseline](SQL_CONCURRENCY_BASELINE_20261213.md); первоначальное утверждение выше об отсутствии SQL относится только к первому инвентаризационному блоку. WPF и ускорение по-прежнему не заявляются.

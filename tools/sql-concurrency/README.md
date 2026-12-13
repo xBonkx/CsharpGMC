@@ -25,3 +25,7 @@ dotnet run --no-build --project tools/sql-concurrency/SqlWriteInventory -- . art
 - Exit 0 означает завершённый синтаксический проход, а не проверенную безопасность SQL, полноту writers или приёмку совместной работы.
 
 19 адресных self-checks проверяют рискованные случаи инвентаризации, включая пропуск комментариев, точные границы методов, local function, overload, dynamic/raw/interpolated SQL, отсутствие транзакции, ошибки parse и скрытую #if-ветвь. Они не заменяют SQL/WPF-проверки продукта.
+
+## Локальный SQL baseline
+
+`tools/sql-concurrency/Invoke-Baseline.ps1` собирает Pilot harness и создаёт новый собственный LocalDB/синтетический Pilot fixture с двумя документами по 2500 строк. Выполняет только `--sql-concurrency-baseline`, не полный E2E-набор. Нужен установленный SqlLocalDB.exe. Wrapper не подключается к пользовательскому экземпляру, не меняет hosts и ничего не удаляет; завершившийся экземпляр останавливается, данные сохраняются. Результаты — в artifacts/sql-concurrency/baseline-*/baseline.json и instance.json. Не запускать многократно без причины: каждый прогон сохраняет отдельную тестовую БД. [Область доказательства и результат](../../docs/SQL_CONCURRENCY_BASELINE_20261213.md).
