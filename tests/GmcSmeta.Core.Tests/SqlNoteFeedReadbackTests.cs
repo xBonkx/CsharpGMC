@@ -661,4 +661,48 @@ public sealed class SqlNoteFeedReadbackTests
         Assert.Null(gate.TryBegin());
     }
 
+    private static SqlWriteIntent PositionIntent(SqlWriteFeedCursor cursor, long contract,
+        params (long Id, string Field)[] fields)
+    {
+        var dependencies = fields.Select(f => f.Id).Distinct().Select(id =>
+            new SqlWriteExpectation(new(SqlWriteEntity.Position, id, "system_id"), SqlWriteValue.From(11L)))
+            .Append(new(new(SqlWriteEntity.System, 11, "contract_id"), SqlWriteValue.From(contract)));
+        return new(Guid.NewGuid(), Guid.NewGuid(), "test_position",
+            fields.Select(f => new SqlWriteChange(new(SqlWriteEntity.Position, f.Id, f.Field),
+                SqlWriteValue.From("old"), SqlWriteValue.From("new"))),
+            dependencies, protocolEpoch: cursor.ProtocolEpoch);
+    }
+
+    [Fact]
+    public void IntentProtectionDerivesExactFieldMasksAndCoalescesFormulaAndPrice()
+    {
+        var cursor = Cursor();
+        var gate = new SqlNoteFeedPublicationGate(new(7, [1, 2], SqlPositionFeedFields.All), cursor);
+        using var protection = gate.AcquirePositionIntentPending(PositionIntent(cursor, 7,
+            (1, "purchase_price"), (1, "formula_purchase_price"), (2, "note")));
+        var ticket = gate.TryBegin()!;
+        Assert.Equal(2, ticket.Pending.Count);
+        Assert.Contains((1L, SqlPositionFeedFields.PurchasePrice), ticket.Pending);
+        Assert.Contains((2L, SqlPositionFeedFields.Note), ticket.Pending);
+        Assert.Equal(SqlNoteFeedRefreshState.Ready, SqlNoteFeedReadback.Plan(ticket, Page(ticket, [Note(1)])).State);
+        Assert.Equal(SqlNoteFeedRefreshState.DeferredPendingInput,
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [Note(2)])).State);
+        protection.Dispose();
+        gate.Release(ticket);
+        Assert.Empty(gate.TryBegin()!.Pending);
+    }
+
+    [Fact]
+    public void IntentProtectionRefusesForeignOrUnsupportedGroupWithoutPartialLease()
+    {
+        var cursor = Cursor();
+        var gate = new SqlNoteFeedPublicationGate(new(7, [1, 2], SqlPositionFeedFields.Note), cursor);
+        Assert.Throws<InvalidOperationException>(() => gate.AcquirePositionIntentPending(PositionIntent(cursor, 8, (1, "note"))));
+        Assert.Throws<InvalidOperationException>(() => gate.AcquirePositionIntentPending(PositionIntent(Cursor(), 7, (1, "note"))));
+        Assert.Throws<InvalidOperationException>(() => gate.AcquirePositionIntentPending(PositionIntent(cursor, 7, (1, "note"), (3, "note"))));
+        Assert.Throws<InvalidOperationException>(() => gate.AcquirePositionIntentPending(PositionIntent(cursor, 7, (1, "note"), (2, "qty"))));
+        Assert.Throws<InvalidOperationException>(() => gate.AcquirePositionIntentPending(PositionIntent(cursor, 7, (1, "unit"))));
+        Assert.Empty(gate.TryBegin()!.Pending);
+    }
+
 }
