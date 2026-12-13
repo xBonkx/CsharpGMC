@@ -158,7 +158,21 @@ public sealed class SqlNoteFeedReadbackTests
         Assert.Equal(SqlNoteFeedRefreshState.DeferredPendingInput,
             SqlNoteFeedReadback.Plan(ticket, Page(ticket, [Target(1, "formulas")])).State);
         var raw = SqlNoteFeedReadback.Plan(ticket, Page(ticket, [Target(2, "formulas")]));
-        Assert.Equal(new[] { (2L, SqlPositionFeedFields.Numeric) }, raw.Targets);
+        Assert.Equal(new[] { (2L, SqlPositionFeedFields.FormulaNumeric) }, raw.Targets);
+    }
+
+    [Fact]
+    public void SummaryScalarsDoNotOverlapRawFormulaNotifications()
+    {
+        var gate = new SqlNoteFeedPublicationGate(new(7, [1], SqlPositionFeedFields.All), Cursor());
+        gate.SetPending(1, SqlPositionFeedFields.WorkCost, true);
+        var ticket = gate.TryBegin()!;
+        SqlWriteTarget Target(string field) => new(SqlWriteEntity.Position, 1, field);
+        var raw = SqlNoteFeedReadback.Plan(ticket, Page(ticket, [Target("formulas"), Target("work_sell")]));
+        Assert.Equal(SqlNoteFeedRefreshState.Ready, raw.State);
+        Assert.Equal(new[] { (1L, SqlPositionFeedFields.FormulaNumeric | SqlPositionFeedFields.WorkSell) }, raw.Targets);
+        Assert.Equal(SqlNoteFeedRefreshState.DeferredPendingInput,
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [Target("work_cost")])).State);
     }
 
     [Fact]

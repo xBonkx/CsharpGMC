@@ -11,7 +11,9 @@ internal static class SqlPositionFeedProjection
         (SqlPositionFeedFields.PurchasePrice, SqlPositionNumericField.PurchasePrice, 11),
         (SqlPositionFeedFields.Quantity, SqlPositionNumericField.Quantity, 12),
         (SqlPositionFeedFields.SalePrice, SqlPositionNumericField.SalePrice, 13),
-        (SqlPositionFeedFields.WorkPrice, SqlPositionNumericField.WorkPrice, 14)
+        (SqlPositionFeedFields.WorkPrice, SqlPositionNumericField.WorkPrice, 14),
+        (SqlPositionFeedFields.WorkCost, SqlPositionNumericField.WorkCost, 17),
+        (SqlPositionFeedFields.WorkSell, SqlPositionNumericField.WorkSell, 18)
     ];
 
     internal static IReadOnlyList<SqlPositionFeedFields> FieldGroups { get; } =
@@ -25,7 +27,9 @@ internal static class SqlPositionFeedProjection
         "price" or "formula_price" => SqlPositionFeedFields.SalePrice,
         "work_price" or "formula_work_price" => SqlPositionFeedFields.WorkPrice,
         // A raw-map notification cannot prove which keys changed.
-        "formulas" => SqlPositionFeedFields.Numeric,
+        "work_cost" => SqlPositionFeedFields.WorkCost,
+        "work_sell" => SqlPositionFeedFields.WorkSell,
+        "formulas" => SqlPositionFeedFields.FormulaNumeric,
         _ => 0
     };
 
@@ -53,7 +57,8 @@ internal static class SqlPositionFeedProjection
             var map = SqlWriteValue.From(reader.IsDBNull(15) ? null : reader.GetString(15));
             foreach (var (group, field, ordinal) in NumericFields)
                 if ((fields & group) != 0)
-                    numbers.Add(new(identity, SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetDouble(ordinal)), map, field));
+                    numbers.Add(new(identity, SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetDouble(ordinal)),
+                        SqlPositionNumericPolicy.HasFormula(field) ? map : SqlWriteValue.From(null), field));
             return true;
         }
 

@@ -123,7 +123,8 @@ internal sealed class SqlWriteBurstPolicy
     // structural and all other scopes remain conservative. SQL lock plans are
     // never relaxed; this distinction applies only after a confirmed rollback.
     private static bool IsSerializationOnly(SqlWritePreparedCommand command, SqlWriteScopeRequest request) =>
-        command.Adapter is SqlPurchasePriceKeyCommand &&
+        command.Adapter is SqlPurchasePriceKeyCommand numeric &&
+        SqlPositionNumericPolicy.HasFormula(numeric.Field) &&
         request.Key.Resource.StartsWith("GMC.SqlWrite.v2/Position/", StringComparison.Ordinal) &&
         request.Key.Resource.EndsWith("/Field/formulas", StringComparison.Ordinal);
 

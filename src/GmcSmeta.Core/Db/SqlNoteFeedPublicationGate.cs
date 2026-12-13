@@ -6,7 +6,9 @@ namespace GmcSmeta.Core.Db;
 public enum SqlPositionFeedFields
 {
     Note = 1, PurchasePrice = 2, Quantity = 4, SalePrice = 8, WorkPrice = 16,
-    Numeric = PurchasePrice | Quantity | SalePrice | WorkPrice,
+    WorkCost = 32, WorkSell = 64,
+    FormulaNumeric = PurchasePrice | Quantity | SalePrice | WorkPrice,
+    Numeric = FormulaNumeric | WorkCost | WorkSell,
     All = Note | Numeric
 }
 

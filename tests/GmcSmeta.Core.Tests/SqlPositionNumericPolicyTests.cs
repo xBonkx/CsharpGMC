@@ -25,6 +25,23 @@ public sealed class SqlPositionNumericPolicyTests
         Assert.Throws<ArgumentException>(() => SqlPositionNumericPolicy.Prepare(field, prepared.Value, prepared.Formula, "-1"));
     }
 
+    [Theory]
+    [InlineData(SqlPositionNumericField.WorkCost, "work_cost", false)]
+    [InlineData(SqlPositionNumericField.WorkSell, "work_sell", true)]
+    public void SummaryPlanningFieldsUseLegacyScalarRules(SqlPositionNumericField field, string column, bool unsigned)
+    {
+        Assert.Equal(column, SqlPositionNumericPolicy.Column(field));
+        Assert.False(SqlPositionNumericPolicy.HasFormula(field));
+        Assert.Equal(unsigned, SqlPositionNumericPolicy.RequiresUnsigned(field));
+        Assert.Equal("position_" + column + "_scalar", SqlPositionNumericPolicy.Kind(field));
+        Assert.Throws<ArgumentException>(() => SqlPositionNumericPolicy.FormulaTarget(field));
+        var input = SqlPositionNumericPolicy.Prepare(field, SqlWriteValue.From(1d), SqlWriteValue.From(null), "-2*3");
+        Assert.Equal(-6d, input.Value.Value);
+        Assert.Null(input.Formula.Value);
+        Assert.Null(SqlPositionNumericPolicy.Prepare(field, input.Value, input.Formula, "").Value.Value);
+        Assert.Throws<ArgumentException>(() => SqlPositionNumericPolicy.Prepare(field, input.Value, input.Formula, "1/0"));
+    }
+
     [Fact]
     public void UnknownEnumDoesNotBecomeSqlIdentifier()
     {

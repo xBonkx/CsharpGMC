@@ -79,8 +79,11 @@ internal static class SqlPlainPositionRead
                 ,CASE WHEN (requested.mask & 8)<>0 THEN p.price END
                 ,CASE WHEN (requested.mask & 16)<>0 THEN p.work_price END
                 ,CASE WHEN (requested.mask & 30)<>0 THEN p.formulas END,requested.mask
+                ,CASE WHEN (requested.mask & 32)<>0 THEN p.work_cost END
+                ,CASE WHEN (requested.mask & 64)<>0 THEN p.work_sell END
                 """)
-            .Replace("{{lockPredicate}}", "AND ((requested.mask & 29)=0 OR c.locked=0)");
+            .Replace("{{lockPredicate}}", "AND ((requested.mask & 93)=0 OR c.locked=0) " +
+                "AND ((requested.mask & 96)=0 OR ISNULL(p.out_of_kp,0)=0)");
         return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),
             template, project, targets.Select(t => (int)t.Fields).ToArray());
     }
