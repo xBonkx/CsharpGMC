@@ -36,4 +36,31 @@ public sealed class CostSummaryDeltaTests
         Assert.ThrowsAny<OperationCanceledException>(() =>
             SqlServerCostSummary.ReadChangedCostRow(conn, 1, summary, 1, "supplier", "r", cancellation.Token));
     }
+    [Fact]
+    public void FinancialSelectionIsBoundedDistinctAndPreservesRequestedOrder()
+    {
+        var ids = Enumerable.Range(1, 256).Reverse().Select(i => (long)i).ToArray();
+        Assert.Equal(ids, SqlServerCostSummary.ValidateCostRowSelection(1, ids));
+        Assert.Throws<ArgumentException>(() => SqlServerCostSummary.ValidateCostRowSelection(1, []));
+        Assert.Throws<ArgumentException>(() => SqlServerCostSummary.ValidateCostRowSelection(1, [1, 1]));
+        Assert.Throws<ArgumentException>(() => SqlServerCostSummary.ValidateCostRowSelection(1, [0]));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SqlServerCostSummary.ValidateCostRowSelection(0, [1]));
+        var visited = 0;
+        IEnumerable<long> Infinite()
+        {
+            while (true) yield return ++visited;
+        }
+        Assert.Throws<ArgumentException>(() => SqlServerCostSummary.ValidateCostRowSelection(1, Infinite()));
+        Assert.Equal(257, visited);
+    }
+
+    [Fact]
+    public async Task CancelledSelectedFinancialReadNeverOpensSql()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => SqlServerCostSummary.ReadSelectedCostRowsAsync(
+            "must not connect", 1, [1L], cts.Token));
+    }
+
 }
