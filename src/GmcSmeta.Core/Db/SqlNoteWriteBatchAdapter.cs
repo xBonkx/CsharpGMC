@@ -11,6 +11,9 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     private readonly SqlNoteWriteBaseline[] originals;
     public string Kind { get; }
     private readonly bool exactHistory;
+    // The adapter and intent are immutable. Reuse only a successfully checked exact
+    // instance; a weak reference cannot extend the lifetime of a queued request.
+    private WeakReference<SqlWriteIntent>? verifiedIntent;
 
     public SqlNoteWriteBatchAdapter(IEnumerable<SqlNoteWriteBaseline> originals) : this(originals, CommandKind) { }
 
@@ -64,6 +67,8 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     private void RequireIntent(SqlWriteIntent intent)
     {
         ArgumentNullException.ThrowIfNull(intent);
+        if (Volatile.Read(ref verifiedIntent) is { } known &&
+            known.TryGetTarget(out var checkedIntent) && ReferenceEquals(checkedIntent, intent)) return;
         if (intent.Changes.Count != originals.Length || intent.Changes.Any(c =>
             c.Target.Entity != SqlWriteEntity.Position || c.Target.Field != "note" || c.Desired.Value is not (null or string)))
             throw new ArgumentException("Exact note group required.", nameof(intent));
@@ -76,6 +81,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
                 intent.Changes.ToDictionary(c => c.Target.Id, c => (string?)c.Desired.Value ?? ""), intent.AtomicGroupId);
         if (canonical.RequestFingerprint != intent.RequestFingerprint)
             throw new ArgumentException("Submitted group does not match these displayed originals.", nameof(intent));
+        Volatile.Write(ref verifiedIntent, new WeakReference<SqlWriteIntent>(intent));
     }
 
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
@@ -112,13 +118,19 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
                 !now.CatalogId.Equals(before.CatalogId) || !now.Form.Equals(before.Form))
                 throw new SqlWriteDependencyException("Note identity, ownership or protocol changed after the displayed original.");
         }
-        var conflicts = Enumerable.Range(0, originals.Length)
-            .Where(i => !current[i].OriginalNote.Equals(originals[i].OriginalNote)).ToArray();
-        if (conflicts.Length > 0)
+        var firstConflict = -1;
+        var conflictCount = 0;
+        for (var index = 0; index < originals.Length; index++)
         {
-            var index = conflicts[0];
+            if (current[index].OriginalNote.Equals(originals[index].OriginalNote)) continue;
+            if (firstConflict < 0) firstConflict = index;
+            conflictCount++;
+        }
+        if (firstConflict >= 0)
+        {
+            var index = firstConflict;
             throw new SqlWriteConflictException(new(intent.Changes[index].Target, originals[index].OriginalNote,
-                current[index].OriginalNote, intent.Changes[index].Desired, Isolated: conflicts.Length == 1));
+                current[index].OriginalNote, intent.Changes[index].Desired, Isolated: conflictCount == 1));
         }
     }
 

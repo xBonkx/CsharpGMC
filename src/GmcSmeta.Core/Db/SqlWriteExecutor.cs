@@ -33,7 +33,12 @@ public sealed record SqlWriteExecutionResult
 /// </summary>
 public static class SqlWriteExecutor
 {
-    public static SqlWriteExecutionResult Execute(string connectionString, SqlWriteIntent intent, ISqlWriteAdapter adapter)
+    public static SqlWriteExecutionResult Execute(string connectionString, SqlWriteIntent intent, ISqlWriteAdapter adapter) =>
+        ExecutePrepared(connectionString, Prepare(intent, adapter));
+
+    // The existing FIFO owner can prepare once, inspect exact domain scopes, and dispatch
+    // the same immutable intent. This is not a second queue or a permission grant.
+    internal static SqlWritePreparedCommand Prepare(SqlWriteIntent intent, ISqlWriteAdapter adapter)
     {
         ArgumentNullException.ThrowIfNull(intent);
         ArgumentNullException.ThrowIfNull(adapter);
@@ -46,7 +51,15 @@ public static class SqlWriteExecutor
         var plan = new SqlWriteScopePlan(domain.Requests.Concat([
             new(SqlWriteScopeKey.ForOperation(intent.OperationId), SqlWriteLockMode.Exclusive),
             new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Shared)]));
-        return Run(connectionString, intent, plan, (conn, tx, prior) =>
+        return new(intent, adapter, domain, plan);
+    }
+
+    internal static SqlWriteExecutionResult ExecutePrepared(string connectionString, SqlWritePreparedCommand prepared)
+    {
+        ArgumentNullException.ThrowIfNull(prepared);
+        var intent = prepared.Intent;
+        var adapter = prepared.Adapter;
+        return Run(connectionString, intent, prepared.ExecutionScope, (conn, tx, prior) =>
         {
             if (prior.State != SqlWriteJournalState.NotRecorded)
                 return (prior, prior.State == SqlWriteJournalState.Recorded);
@@ -70,7 +83,8 @@ public static class SqlWriteExecutor
                 return (found, found.State == SqlWriteJournalState.Recorded);
             // An old epoch plus missing history can mean expired evidence; never invent non-commit.
             SqlWriteProtocolAdmission.RequireEpoch(conn, tx, intent);
-            return (SqlWriteReceiptStore.FenceIfUnrecorded(conn, tx, intent), false);
+            // Preparation already observed absence under this transaction's exclusive operation lock.
+            return (SqlWriteReceiptStore.FenceKnownMissing(conn, tx, intent), false);
         }, reconciling: true);
     }
 

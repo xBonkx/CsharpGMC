@@ -95,6 +95,14 @@ public static class SqlWriteReceiptStore
     {
         var found = Lookup(connection, transaction, intent);
         if (found.State != SqlWriteJournalState.NotRecorded) return found;
+        return FenceKnownMissing(connection, transaction, intent);
+    }
+
+    // Only after absence was read under this same transaction's exclusive operation lock.
+    // The insert still checks the lock and the primary key; an existing row cannot be overwritten.
+    internal static SqlWriteJournalResult FenceKnownMissing(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
+    {
+        Validate(connection, transaction, intent);
         using var command = Command(connection, transaction, intent);
         command.CommandText = RequireOperationLock + "INSERT dbo.gmc_write_operations " +
             "(operation_id,client_session_id,request_hash,receipt_version,outcome,receipt) VALUES(@operation,@session,@hash,@version,2,NULL)";
