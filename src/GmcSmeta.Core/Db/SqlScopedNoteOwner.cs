@@ -23,6 +23,7 @@ public sealed class SqlScopedNoteOwner
     private readonly CellEditRecoveryLedger _recovery = new();
     private Task<SqlNoteFeedRefreshState?>? _read;
     private CancellationTokenSource? _readCancellation;
+    private Task<SqlWriteExecutionResult>? _reconciliation;
     private bool _stopping;
     private bool _requiresBootstrap;
 
@@ -185,13 +186,22 @@ public sealed class SqlScopedNoteOwner
     /// <summary>Resolve only the exact unknown operation after the accepted FIFO
     /// prefix drains. Never execute/replay its adapter. A new bootstrap is still
     /// required; this method deliberately does not clear raw input or protection.</summary>
-    public async Task<SqlWriteExecutionResult> ReconcileUnknownAsync(Guid operationId)
+    public Task<SqlWriteExecutionResult> ReconcileUnknownAsync(Guid operationId)
     {
         RequireOwner();
+        if (_reconciliation is { IsCompleted: false })
+            throw new InvalidOperationException("Reconciliation is already in progress.");
         var pending = _writes.Values.SingleOrDefault(w => w.Submission.Intent.OperationId == operationId &&
             w.Outcome is { UnknownCommit: true });
         if (pending is null || _stopping) throw new InvalidOperationException("Unknown operation not retained by this owner.");
         if (_editors.Count != 0) throw new InvalidOperationException("Resolve the active editor first.");
+        _requiresBootstrap = true;
+        _publication.Retire();
+        return _reconciliation = ReconcileAsync(pending);
+    }
+
+    private async Task<SqlWriteExecutionResult> ReconcileAsync(PendingWrite pending)
+    {
         await _queue.WhenIdleAsync();
         RequireOwner();
         if (_stopping) throw new InvalidOperationException("Owner is closing.");
@@ -280,9 +290,11 @@ public sealed class SqlScopedNoteOwner
         _publication.Close();
         _readCancellation?.Cancel();
         var read = _read;
+        var reconciliation = _reconciliation;
         var writes = _writes.Values.Select(w => w.Task).OfType<Task<SaveOutcome>>().ToArray();
         await _queue.SealScopedAndDrainAsync();
         await Task.WhenAll(writes);
+        if (reconciliation is not null) await reconciliation;
         if (read is not null) await read;
         RequireOwner();
     }
