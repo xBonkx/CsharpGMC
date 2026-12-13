@@ -25,21 +25,27 @@ internal static class SqlWriteNotificationCodec
 
     internal static byte[] Encode(SqlWriteReceipt receipt, Guid? epoch)
     {
-        var targets = receipt.Changes.Where(c => !c.Before.Equals(c.After)).Select(c => c.Target).ToArray();
-        using var buffer = new MemoryStream();
+        var size = 88; // v1 header, including the protocol epoch
+        var count = 0;
+        foreach (var change in receipt.Changes)
+        {
+            if (change.Before.Equals(change.After)) continue;
+            size = SqlWriteBinaryCodec.AddPayloadSize(size, SqlWriteBinaryCodec.TargetSize(change.Target));
+            count++;
+        }
+        var payload = new byte[size];
+        using var buffer = new MemoryStream(payload, writable: true);
         using var writer = new BinaryWriter(buffer);
         writer.Write(Version);
         writer.Write(receipt.OperationId.ToByteArray());
         writer.Write(receipt.ClientSessionId.ToByteArray());
         writer.Write((epoch ?? Guid.Empty).ToByteArray());
         writer.Write(Convert.FromHexString(receipt.RequestFingerprint));
-        writer.Write(targets.Length);
-        foreach (var target in targets)
-        {
-            SqlWriteBinaryCodec.Target(writer, target);
-            if (buffer.Length > SqlWriteBinaryCodec.MaxPayloadBytes) throw new InvalidOperationException("Notification budget exceeded.");
-        }
-        return buffer.ToArray();
+        writer.Write(count);
+        foreach (var change in receipt.Changes)
+            if (!change.Before.Equals(change.After)) SqlWriteBinaryCodec.Target(writer, change.Target);
+        if (buffer.Position != payload.Length) throw new InvalidOperationException("Notification encoding size mismatch.");
+        return payload;
     }
 
     internal static SqlWriteNotification Decode(byte[] payload, Guid operation, Guid session, Guid epoch, string fingerprint, long commitVersion)
