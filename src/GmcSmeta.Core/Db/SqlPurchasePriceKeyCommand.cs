@@ -104,6 +104,8 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         Guid operation, Guid session, string input)
     {
         ArgumentNullException.ThrowIfNull(original);
+        if (!Guid.TryParseExact(nonce, "N", out _))
+            throw new InvalidOperationException("Exact owned fixture nonce required.");
         return CreateCore([original], operation, session,
             new Dictionary<long, string> { [original.PositionId] = input }, null, fixtureNonce: nonce);
     }
@@ -114,6 +116,8 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     {
         ArgumentNullException.ThrowIfNull(originals);
         if (atomicGroupId == Guid.Empty) throw new ArgumentException("Explicit group identity required.", nameof(atomicGroupId));
+        if (!Guid.TryParseExact(nonce, "N", out _))
+            throw new InvalidOperationException("Exact owned fixture nonce required.");
         return CreateCore(originals.Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).ToArray(),
             operation, session, inputs, atomicGroupId, fixtureNonce: nonce);
     }

@@ -35,13 +35,14 @@ internal static class SqlPositionFeedProjection
 
     internal sealed record Result(IReadOnlyList<SqlNoteWriteBaseline> Notes, IReadOnlyList<SqlPurchasePriceOriginal> Numbers);
     internal static Result Read(SqlConnection conn, SqlTransaction tx, long contractId,
-        IReadOnlyList<(long Id, SqlPositionFeedFields Fields)> targets, CancellationToken token = default, SqlFeedProjectionBudget? budget = null)
+        IReadOnlyList<(long Id, SqlPositionFeedFields Fields)> targets, CancellationToken token = default, SqlFeedProjectionBudget? budget = null,
+        bool schema32Fixture = false)
     {
         var notes = new List<SqlNoteWriteBaseline>();
         var numbers = new List<SqlPurchasePriceOriginal>();
         var textBudget = budget ?? new SqlFeedProjectionBudget();
         _ = SqlPlainPositionRead.ReadProjection(conn, tx,
-            targets.Select(t => (contractId, t.Id, t.Fields)).ToArray(), Project, token);
+            targets.Select(t => (contractId, t.Id, t.Fields)).ToArray(), Project, token, schema32Fixture);
         return new(notes.AsReadOnly(), numbers.AsReadOnly());
 
         bool Project(SqlDataReader reader, long contract, long position)
@@ -50,7 +51,7 @@ internal static class SqlPositionFeedProjection
             textBudget.ChargeIdentity(reader);
             textBudget.Charge(reader, 6);
             textBudget.Charge(reader, 15);
-            var identity = new SqlNoteWriteBaseline(reader, contract, position);
+            var identity = new SqlNoteWriteBaseline(reader, contract, position, schema32Fixture);
             if ((fields & SqlPositionFeedFields.Note) != 0) notes.Add(identity);
             if ((fields & SqlPositionFeedFields.Numeric) == 0) return true;
             // Do not keep a potentially large note in the numeric command/history.

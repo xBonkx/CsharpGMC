@@ -80,16 +80,23 @@ internal static class SqlFeedSnapshot
         }, token);
     }
 
-    // Only the single reviewed schema32 note kind may be enabled in this
-    // fixture view. Unexpected admission changes invalidate the whole view.
-    internal static bool IsSchema32NoteAdmitted(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    // Require each projected field's reviewed kind. Unknown enabled kinds
+    // invalidate this narrow fixture view, even on an empty feed page.
+    internal static bool IsSchema32PositionAdmitted(SqlConnection conn, SqlTransaction tx,
+        SqlPositionFeedFields fields, CancellationToken token)
     {
         RequireSnapshot(conn, tx);
+        if (fields == 0 || (fields & ~SqlPositionFeedFields.All) != 0)
+            throw new ArgumentOutOfRangeException(nameof(fields));
         using var command = new SqlCommand("SELECT CASE WHEN (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate +
-            ") AND EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2 AND enabled=1)" +
-            " AND NOT EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE enabled=1 AND kind<>@kind)" +
+            ") AND (@needNote=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@note AND protocol_version=2 AND enabled=1))" +
+            " AND (@needNumeric=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@numeric AND protocol_version=2 AND enabled=1))" +
+            " AND NOT EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE enabled=1 AND (kind NOT IN (@note,@numeric) OR protocol_version<>2))" +
             " THEN 1 ELSE 0 END;", conn, tx) { CommandTimeout = 5 };
-        command.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = SqlSchema32NoteCommand.CommandKind;
+        command.Parameters.Add("@note", SqlDbType.NVarChar, 64).Value = SqlSchema32NoteCommand.CommandKind;
+        command.Parameters.Add("@numeric", SqlDbType.NVarChar, 64).Value = SqlPurchasePriceKeyCommand.FixtureKind;
+        command.Parameters.Add("@needNote", SqlDbType.Bit).Value = (fields & SqlPositionFeedFields.Note) != 0;
+        command.Parameters.Add("@needNumeric", SqlDbType.Bit).Value = (fields & SqlPositionFeedFields.Numeric) != 0;
         using var cancellation = SqlReadCancellation.Register(command, token);
         return Equals(SqlReadCancellation.Scalar(command, token), 1);
     }
@@ -118,7 +125,7 @@ public sealed class SqlPositionFeedBootstrap
 
     private static SqlPositionFeedBootstrap CaptureCore(SqlConnection conn, SqlTransaction tx,
         long contractId, long[] ids, SqlPositionFeedFields fields, CancellationToken token,
-        bool requireCompleteGuardCoverage = false)
+        bool requireCompleteGuardCoverage = false, bool schema32Fixture = false)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         token.ThrowIfCancellationRequested();
@@ -135,7 +142,7 @@ public sealed class SqlPositionFeedBootstrap
         {
             token.ThrowIfCancellationRequested();
             var result = SqlPositionFeedProjection.Read(conn, tx, contractId,
-                batch.Select(id => (id, fields)).ToArray(), token, budget);
+                batch.Select(id => (id, fields)).ToArray(), token, budget, schema32Fixture);
             var noteCount = (fields & SqlPositionFeedFields.Note) != 0 ? batch.Count : 0;
             if (result.Notes.Count != noteCount || result.Numbers.Count != batch.Count * numericGroups ||
                 result.Notes.Any(o => o.ProtocolEpoch != cursor.ProtocolEpoch) ||
@@ -171,30 +178,23 @@ public sealed class SqlPositionFeedBootstrap
         }, token);
     }
 
-    // The existing bootstrap/view/gate contract is reused; no second cursor or
-    // publication mechanism. All selected rows and the watermark share one Snapshot.
+    // Both owned fixture views reuse the same projection, text budget and
+    // cursor capture as the ordinary reader; no separate notification loop.
     internal static Task<SqlPositionFeedBootstrap> CaptureOwnedSchema32NotesAsync(string connectionString,
-        string nonce, long contractId, IEnumerable<long> positions, CancellationToken token = default)
+        string nonce, long contractId, IEnumerable<long> positions, CancellationToken token = default) =>
+        CaptureOwnedSchema32Async(connectionString, nonce, contractId, positions, SqlPositionFeedFields.Note, token);
+
+    internal static Task<SqlPositionFeedBootstrap> CaptureOwnedSchema32Async(string connectionString,
+        string nonce, long contractId, IEnumerable<long> positions, SqlPositionFeedFields fields, CancellationToken token = default)
     {
-        var ids = ValidateLargeSelection(contractId, positions, SqlPositionFeedFields.Note);
-        if (ids.Length == 0) throw new ArgumentException("Select displayed notes.", nameof(positions));
+        var ids = ValidateLargeSelection(contractId, positions, fields);
+        if (ids.Length == 0) throw new ArgumentException("Select displayed positions.", nameof(positions));
         return SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
         {
-            if (!SqlFeedSnapshot.IsSchema32NoteAdmitted(conn, tx, ct))
-                throw new InvalidOperationException("Schema32 note fixture admission changed.");
-            var cursor = SqlWriteNotificationFeed.CaptureCursor(conn, tx, ct, requireCompleteGuardCoverage: true);
-            var notes = new List<SqlNoteWriteBaseline>(ids.Length);
-            var budget = new SqlFeedProjectionBudget();
-            foreach (var batch in SqlFeedSnapshot.Batches(ids, SqlPositionFeedFields.Note))
-            {
-                ct.ThrowIfCancellationRequested();
-                var originals = SqlPlainPositionRead.ReadSchema32Notes(conn, tx,
-                    batch.Select(id => (contractId, id)).ToArray(), ct, budget);
-                if (originals.Count != batch.Count || originals.Any(o => o.ProtocolEpoch != cursor.ProtocolEpoch))
-                    throw new SqlWriteDependencyException("Schema32 note projection or epoch changed.");
-                notes.AddRange(originals);
-            }
-            return new SqlPositionFeedBootstrap(new SqlNoteFeedView(contractId, ids), cursor, notes.AsReadOnly(), []);
+            if (!SqlFeedSnapshot.IsSchema32PositionAdmitted(conn, tx, fields, ct))
+                throw new InvalidOperationException("Schema32 position fixture admission changed.");
+            return CaptureCore(conn, tx, contractId, ids, fields, ct,
+                requireCompleteGuardCoverage: true, schema32Fixture: true);
         }, token);
     }
 

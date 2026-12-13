@@ -208,7 +208,7 @@ internal static class SqlPlainPositionRead
     // have changed. The raw JSON column is fetched at most once per requested row.
     internal static IReadOnlyList<T> ReadProjection<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId, SqlPositionFeedFields Fields)> targets,
-        Func<SqlDataReader, long, long, T> project, CancellationToken token = default)
+        Func<SqlDataReader, long, long, T> project, CancellationToken token = default, bool schema32Fixture = false)
     {
         token.ThrowIfCancellationRequested();
         if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
@@ -229,6 +229,7 @@ internal static class SqlPlainPositionRead
                 """)
             .Replace("{{lockPredicate}}", "AND ((requested.mask & 93)=0 OR c.locked=0) " +
                 "AND ((requested.mask & 96)=0 OR ISNULL(p.out_of_kp,0)=0)");
+        if (schema32Fixture) template = WithSchema32Eligibility(template);
         return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),
             template, project, targets.Select(t => (int)t.Fields).ToArray(), token);
     }

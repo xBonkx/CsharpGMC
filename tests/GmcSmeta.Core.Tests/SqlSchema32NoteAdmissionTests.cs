@@ -70,20 +70,40 @@ public sealed class SqlSchema32NoteAdmissionTests
     }
 
     [Fact]
-    public void Schema32FeedRejectsMixedViewAndNonOwnedTargetsBeforeSql()
+    public void Schema32FeedRejectsNonOwnedTargetsAndUnsupportedViewsBeforeSql()
     {
         const string ordinary = "Server=localhost;Database=GmcSmetaPilot_Synthetic;Integrated Security=True";
         var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 10, 2, 1);
         var mixed = new SqlNoteFeedPublicationGate(new(7, [1L], SqlPositionFeedFields.All), cursor).TryBegin()!;
-        Assert.Throws<ArgumentException>(() => SqlNoteFeedReadback.ReadOwnedSchema32Async(ordinary,Nonce,mixed));
+        Assert.Throws<InvalidOperationException>(() => SqlNoteFeedReadback.ReadOwnedSchema32Async(ordinary,Nonce,mixed));
+        var totals = new SqlNoteFeedPublicationGate(SqlNoteFeedView.ForTotalsArticles(7), cursor).TryBegin()!;
+        Assert.Throws<ArgumentException>(() => SqlNoteFeedReadback.ReadOwnedSchema32Async(ordinary,Nonce,totals));
         var note = new SqlNoteFeedPublicationGate(new(7, [1L]), cursor).TryBegin()!;
         Assert.Throws<InvalidOperationException>(() => SqlNoteFeedReadback.ReadOwnedSchema32Async(ordinary,Nonce,note));
         Assert.Throws<InvalidOperationException>(() => SqlPositionFeedBootstrap.CaptureOwnedSchema32NotesAsync(ordinary,Nonce,7,[1L]));
     }
 
-    private sealed class WrongAdapter : ISqlWriteAdapter
+    [Fact]
+    public void Schema32NumericAdmissionAndReconciliationStayOnOwnedRoute()
     {
-        public string Kind => SqlSchema32NoteCommand.CommandKind;
+        var intent = Intent(SqlPurchasePriceKeyCommand.FixtureKind);
+        using var ordinary = new SqlCommand();
+        Assert.Throws<InvalidOperationException>(() => SqlWriteProtocolAdmission.AppendEnter(ordinary,intent));
+        Assert.DoesNotContain("sp_set_session_context", ordinary.CommandText);
+        using var owned = new SqlCommand();
+        SqlWriteProtocolAdmission.AppendEnter(owned,intent,schema32FixtureNonce:Nonce);
+        Assert.Contains("AGR10-expand-1",owned.CommandText);
+        Assert.DoesNotContain("[value]=N'28'",owned.CommandText);
+        const string cs = "Server=localhost;Database=GmcSmetaPilot_Synthetic;Integrated Security=True";
+        Assert.Throws<InvalidOperationException>(() => SqlWriteExecutor.Reconcile(cs,intent));
+        Assert.Throws<InvalidOperationException>(() => SqlWriteExecutor.ReconcileOwnedSchema32(cs,Nonce,intent));
+        Assert.Throws<InvalidOperationException>(() => SqlPurchasePriceOriginal.CaptureOwnedSchema32(cs,Nonce,[(7L,1L)],SqlPositionNumericField.Quantity));
+        Assert.Throws<ArgumentException>(() => SqlWriteExecutor.Prepare(intent,new WrongAdapter(SqlPurchasePriceKeyCommand.FixtureKind)));
+    }
+
+    private sealed class WrongAdapter(string kind = SqlSchema32NoteCommand.CommandKind) : ISqlWriteAdapter
+    {
+        public string Kind => kind;
         public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) => throw new Exception("Must refuse before preparing scope.");
         public void Validate(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent) => throw new NotSupportedException();
         public SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent) => throw new NotSupportedException();

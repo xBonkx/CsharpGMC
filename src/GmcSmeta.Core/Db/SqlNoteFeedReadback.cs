@@ -77,37 +77,40 @@ public static class SqlNoteFeedReadback
     }
 
     // Separate owned schema32 entry; reuse the existing feed and publication
-    // ticket. No schema28 projection, numeric adapter or ordinary WPF fallback.
+    // ticket. No procurement/aggregate projection or ordinary WPF fallback.
     internal static Task<SqlNoteFeedRefreshResult> ReadOwnedSchema32Async(string connectionString,
         string nonce, SqlNoteFeedReadTicket ticket, CancellationToken token = default, int pageSize = 64)
     {
         ArgumentNullException.ThrowIfNull(ticket);
-        if (ticket.View.Fields != SqlPositionFeedFields.Note || ticket.View.FinancialRows is not null ||
-            ticket.View.ProcurementPositions is not null || ticket.View.Positions.Count == 0)
-            throw new ArgumentException("Exact schema32 note-only view required.", nameof(ticket));
+        if (ticket.View.Fields == 0 || (ticket.View.Fields & ~SqlPositionFeedFields.All) != 0 ||
+            ticket.View.FinancialRows is not null || ticket.View.ProcurementPositions is not null || ticket.View.Positions.Count == 0)
+            throw new ArgumentException("Exact schema32 plain position view required.", nameof(ticket));
         if (pageSize is < 1 or > 256) throw new ArgumentOutOfRangeException(nameof(pageSize));
         return SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
         {
-            if (!SqlFeedSnapshot.IsSchema32NoteAdmitted(conn, tx, ct))
-                return new SqlNoteFeedRefreshResult(ticket, new(ticket.Cursor, [], reason: "Schema32NoteAdmissionChanged"),
-                    SqlNoteFeedRefreshState.RequiresResync, [], "Schema32NoteAdmissionChanged");
+            if (!SqlFeedSnapshot.IsSchema32PositionAdmitted(conn, tx, ticket.View.Fields, ct))
+                return new SqlNoteFeedRefreshResult(ticket, new(ticket.Cursor, [], reason: "Schema32PositionAdmissionChanged"),
+                    SqlNoteFeedRefreshState.RequiresResync, [], "Schema32PositionAdmissionChanged");
             var page = SqlWriteNotificationFeed.Read(conn, tx, ticket.Cursor, pageSize, ct, requireCompleteGuardCoverage: true);
-            // Only notes are currently admitted. Any other notification is
-            // unexpected here, even if a generic view could ignore its field.
-            if (page.Notifications.Any(n => n.Targets.Any(t => t.Entity != SqlWriteEntity.Position || t.Field != "note")))
+            // Only direct logical position targets are admitted. A raw map
+            // or any unsupported entity is not an authoritative notification.
+            if (page.Notifications.Any(n => n.Targets.Any(t => t.Entity != SqlWriteEntity.Position ||
+                t.Field == "formulas" || SqlPositionFeedProjection.GroupFor(t.Field) == 0)))
                 return new SqlNoteFeedRefreshResult(ticket, page, SqlNoteFeedRefreshState.RequiresResync, [], "UnsupportedSchema32Notification");
             var plan = Plan(ticket, page, ct);
             if (plan.State != SqlNoteFeedRefreshState.Ready)
                 return new SqlNoteFeedRefreshResult(ticket, page, plan.State, [], plan.Reason);
-            if (plan.Positions.Length == 0)
+            if (plan.Targets.Length == 0)
                 return new SqlNoteFeedRefreshResult(ticket, page, SqlNoteFeedRefreshState.Ready, []);
             try
             {
-                var notes = SqlPlainPositionRead.ReadSchema32Notes(conn, tx,
-                    plan.Positions.Select(id => (ticket.View.ContractId, id)).ToArray(), ct);
-                if (notes.Any(o => o.ProtocolEpoch != ticket.Cursor.ProtocolEpoch))
+                var projection = SqlPositionFeedProjection.Read(conn, tx, ticket.View.ContractId,
+                    plan.Targets, ct, schema32Fixture: true);
+                if (projection.Notes.Any(o => o.ProtocolEpoch != ticket.Cursor.ProtocolEpoch) ||
+                    projection.Numbers.Any(o => o.ProtocolEpoch != ticket.Cursor.ProtocolEpoch))
                     return new SqlNoteFeedRefreshResult(ticket, page, SqlNoteFeedRefreshState.RequiresResync, [], "OriginalEpochChanged");
-                return new SqlNoteFeedRefreshResult(ticket, page, SqlNoteFeedRefreshState.Ready, notes);
+                return new SqlNoteFeedRefreshResult(ticket, page, SqlNoteFeedRefreshState.Ready,
+                    projection.Notes, numericOriginals: projection.Numbers);
             }
             catch (SqlWriteDependencyException)
             {
