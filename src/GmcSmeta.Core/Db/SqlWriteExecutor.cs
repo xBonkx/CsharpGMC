@@ -21,9 +21,10 @@ public sealed record SqlWriteExecutionResult
     public bool AlreadyRecorded { get; }
     public string? ErrorType { get; }
     public int? SqlErrorNumber { get; }
+    public SqlWriteConflict? Conflict { get; }
     internal SqlWriteExecutionResult(SqlWriteExecutionState state, SqlWriteReceipt? receipt = null,
-        bool alreadyRecorded = false, string? errorType = null, int? sqlErrorNumber = null)
-    { State = state; Receipt = receipt; AlreadyRecorded = alreadyRecorded; ErrorType = errorType; SqlErrorNumber = sqlErrorNumber; }
+        bool alreadyRecorded = false, string? errorType = null, int? sqlErrorNumber = null, SqlWriteConflict? conflict = null)
+    { State = state; Receipt = receipt; AlreadyRecorded = alreadyRecorded; ErrorType = errorType; SqlErrorNumber = sqlErrorNumber; Conflict = conflict; }
 }
 
 /// <summary>
@@ -104,8 +105,9 @@ public static class SqlWriteExecutor
             if (!commitStarted && tx is not null)
                 try { tx.Rollback(); rollbackConfirmed = true; }
                 catch { rollbackConfirmed = false; }
-            return new(reconciling || commitStarted || !rollbackConfirmed ? SqlWriteExecutionState.Unconfirmed : SqlWriteExecutionState.Rejected,
-                errorType: ex.GetType().Name, sqlErrorNumber: ex is SqlException sql ? sql.Number : null);
+            var state = reconciling || commitStarted || !rollbackConfirmed ? SqlWriteExecutionState.Unconfirmed : SqlWriteExecutionState.Rejected;
+            return new(state, errorType: ex.GetType().Name, sqlErrorNumber: ex is SqlException sql ? sql.Number : null,
+                conflict: state == SqlWriteExecutionState.Rejected && ex is SqlWriteConflictException conflict ? conflict.Conflict : null);
         }
         finally
         {

@@ -1,0 +1,15 @@
+# SQL-CONCUR-01 — первый реальный adapter примечания
+
+13.12.2026 · PARTIAL. [План](SQL_CONCURRENCY_TODO_20261213.md). Это backend-образец общего executor; WPF writers пока не переключены.
+
+SqlNoteWriteBaseline.ReadOriginal читает точечный согласованный Snapshot при загрузке/начале редактирования. Перед сохранением original не перечитывается: intent сохраняет показанные пользователю note, identity, принадлежность, форму и epoch. Adapter проверяет их под совместимыми shared parent/dependency scopes и Exclusive note field; meta.rev и полный снимок документа не нужны. AdvanceConfirmed переносит только собственный результат из подтверждённой квитанции, сохраняя остальные originals. Отклонённая/неопределённая операция original не обновляет; публикация по поколению UI ещё предстоит.
+
+Поддержан узкий явно проверенный случай: schema28, обычный КП без company, форма пустая либо kp, верхняя нелинкованная строка без актов, отгрузок, закупок и зависимых документов. Schema31/32 и сложные связи отвергаются до мутации; старого обходного writer нет. Подпись, архив объекта/КП и вновь появившиеся связи проверяются в mutation transaction. Проверка отсутствия KP archive не ставит HOLDLOCK на общий диапазон meta: согласование обеспечивают scoped state/membership guards.
+
+Одна ячейка возвращает immutable original/current/entered, только после доказанного rollback. Isolated conflict объявляется лишь после полной проверки поддержанных зависимостей. Неизвестный включённый business trigger теперь останавливает admission: UPDATE OUTPUT не может считаться фактическим after, если сторонний AFTER trigger меняет значение. Session context остаётся compatibility fence, не границей авторизации.
+
+43/43 combined SQL checks PASS: прежние 31, rejection неизвестного trigger и 11 реальных note cases — frozen original/trim/receipt, независимая чужая цена, same-cell conflict, невозможность advance после отказа, rename, подпись, два вида архива, no-op без ложного change_log, новая structural dependency и удерживаемый первый writer с завершившимся peer другой строки. Shared scopes включают точные поля dependencies; name/unit/catalog/form нельзя молча заменить во время команды.
+
+Артефакты: `artifacts/sql-concurrency/baseline-20261213T072429Z`, LocalDB `GmcSqlConcur_c9409c6d`, БД `GmcSmetaPilot_SqlConcur_4c1682181374`; base `8a51daec` + данный блок. Экземпляр остановлен, fixture сохранена, hosts не менялись. Неудачный промежуточный прогон 071729 выявил штатную пустую form: исправлено сохранением её точного исходного значения, финальный прогон PASS. Полный suite не запускался.
+
+Не приняты: UI/FIFO publication, собственный Undo с точным восстановлением null/whitespace, реальные схемы31/32, пакетные записи, количественное сокращение SQL/latency и остальные writers. Прохождение двух SQL workers одного процесса не заменяет две WPF-сессии/сетевую проверку. Следующий блок — общий SQL batching и измерение количества команд; существующий UI умеет cached document baseline, поэтому сравнение только с uncached старым путём недостаточно.

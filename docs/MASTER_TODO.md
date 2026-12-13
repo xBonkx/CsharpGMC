@@ -1,3 +1,5 @@
+13.12.2026 — SQL-CONCUR-01.10/.11/.19/.23 PARTIAL: первый реальный position_note adapter, frozen original, precise dependencies/actual receipt и structured conflict; чужая цена сохранена, peer другой строки завершает COMMIT до освобождения scopes. 43/43 combined SQL PASS. Ограничение schema28/plain unlinked КП; WPF и остальные поля не переключены. 41 NOT STARTED/13 PARTIAL/0 DONE. [Доказательства](SQL_CONCURRENCY_NOTE_20261213.md).
+
 13.12.2026 — SQL-CONCUR-01.21 PARTIAL: общий executor/Reconcile и candidate epoch/adapter/SQL guards. 35/35 targeted xUnit, 31/31 SQL probe PASS; независимый peer завершает запись до отпускания scopes первой, legacy SaveCell отвергнут. Это ещё не реальные WPF/domain adapters всей программы. 45 NOT STARTED/9 PARTIAL/0 DONE. [Допуск и границы доказательства](SQL_CONCURRENCY_ADMISSION_20261213.md).
 
 13.12.2026 — SQL-CONCUR-01.13/.15 PARTIAL: shared binary codec, session/request identity, exact actual receipt, transactional journal/terminal fence; 29/29 targeted xUnit и 20/20 combined SQL probes PASS. Потеря ACK имитирована, физический сетевой COMMIT/UI FIFO не приняты. Продуктовые writers ещё не переключены. 46 NOT STARTED/8 PARTIAL/0 DONE. [Доказательства и остаток](SQL_CONCURRENCY_RECEIPTS_20261213.md).
@@ -678,7 +680,7 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 ## Самостоятельная инициатива P0 — независимое сохранение и скорость SQL
 
-**SQL-CONCUR-01 · IN PROGRESS.** [Отдельный TODO: 54 конечные подзадачи](SQL_CONCURRENCY_TODO_20261213.md). Независимые поля и строки одной сметы должны сохраняться без общей блокировки программы/сметы; полный охват действующих writers, Undo, уведомлений, пакетирования и приёмки. Не дочерняя задача Ф61. Собственный учёт: 45 NOT STARTED, 9 PARTIAL, 0 DONE; не включать в четыре канонические таблицы основных замечаний и не суммировать с Ф61. Существующие критерии Ф61 не отменены.
+**SQL-CONCUR-01 · IN PROGRESS.** [Отдельный TODO: 54 конечные подзадачи](SQL_CONCURRENCY_TODO_20261213.md). Независимые поля и строки одной сметы должны сохраняться без общей блокировки программы/сметы; полный охват действующих writers, Undo, уведомлений, пакетирования и приёмки. Не дочерняя задача Ф61. Собственный учёт: 41 NOT STARTED, 13 PARTIAL, 0 DONE; не включать в четыре канонические таблицы основных замечаний и не суммировать с Ф61. Существующие критерии Ф61 не отменены.
 
 ## Приоритет владельца P0 — совместное редактирование
 

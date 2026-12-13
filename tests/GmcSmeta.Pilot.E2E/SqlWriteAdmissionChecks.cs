@@ -104,6 +104,21 @@ internal static class SqlWriteAdmissionChecks
                 throw new InvalidOperationException("Same-cell winner was overwritten.");
         }
         Pass("executor_same_cell_cas_rejects_one_without_lost_update");
+        using (var extra = new SqlCommand("CREATE TRIGGER dbo.unadmitted_note_probe ON dbo.positions AFTER UPDATE AS SET NOCOUNT ON", conn))
+            extra.ExecuteNonQuery();
+        try
+        {
+            var unexpectedTrigger = SqlWriteExecutor.Execute(cs, Intent((string)ReadScalar(row, "note").Value!, "unreviewed trigger"), adapter);
+            if (unexpectedTrigger.State != SqlWriteExecutionState.Rejected || unexpectedTrigger.SqlErrorNumber != 51006)
+                throw new InvalidOperationException("Unknown business trigger admitted without side-effect review.");
+        }
+        finally
+        {
+            using var drop = new SqlCommand("DROP TRIGGER dbo.unadmitted_note_probe", conn);
+            drop.ExecuteNonQuery();
+        }
+        Pass("unreviewed_business_trigger_rejected_before_receipt_can_misstate_actual_after");
+        results.AddRange(SqlNoteAdapterChecks.Run(cs, epoch, session, document, row));
         return results.ToArray();
 
         SqlWriteValue ReadScalar(long target, string field)
@@ -180,7 +195,7 @@ internal static class SqlWriteAdmissionChecks
         return epoch;
     }
 
-    private sealed class HeldProbeAdapter(ISqlWriteAdapter inner, ManualResetEventSlim entered, ManualResetEventSlim release) : ISqlWriteAdapter
+    internal sealed class HeldProbeAdapter(ISqlWriteAdapter inner, ManualResetEventSlim entered, ManualResetEventSlim release) : ISqlWriteAdapter
     {
         public string Kind => inner.Kind;
         public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) => inner.PrepareScope(intent);

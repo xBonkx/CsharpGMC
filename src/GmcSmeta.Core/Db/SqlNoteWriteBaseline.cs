@@ -1,0 +1,151 @@
+using System.Data;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>
+/// Original displayed SQL state for the first supported note scope: schema-28 plain unlinked leaf in an unsigned full KP.
+/// Read during load/edit-start and publish its OriginalNote. Never refresh this baseline to save stale input.
+/// Wider linked/stage/structural cases remain unsupported rather than falling back to a revision-only write.
+/// </summary>
+public sealed class SqlNoteWriteBaseline
+{
+    public Guid ProtocolEpoch { get; }
+    public long ContractId { get; }
+    public long PositionId { get; }
+    public long SystemId { get; }
+    public long ObjectId { get; }
+    public SqlWriteValue OriginalNote { get; }
+    internal SqlWriteValue Name { get; }
+    internal SqlWriteValue Unit { get; }
+    internal SqlWriteValue CatalogId { get; }
+    internal SqlWriteValue Form { get; }
+    internal string ContractName { get; }
+    internal string SystemName { get; }
+
+    // No meta HOLDLOCK/range lock: v2 state/membership scopes protect absence/eligibility.
+    // Unconverted business writers are rejected by the admitted database's DML guards.
+    private const string CandidateSql = """
+        SELECT pm.epoch,p.system_id,c.object_id,p.name,p.unit,p.catalog_item_id,p.note,c.name,sy.name,c.form
+        FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+        JOIN dbo.contracts c ON c.id=sy.contract_id JOIN dbo.objects o ON o.id=c.object_id
+        CROSS JOIN dbo.gmc_write_protocol pm
+        WHERE p.id=@position AND c.id=@contract AND pm.id=1 AND pm.protocol_version=2
+          AND EXISTS(SELECT 1 FROM dbo.meta sv WHERE sv.[key]=N'schema_version' AND sv.[value]=N'28')
+          AND c.kind=N'kp' AND c.stage_of IS NULL AND c.base_contract_id IS NULL
+          AND c.company_id IS NULL AND c.form IN (N'',N'kp')
+          AND c.locked=0 AND ISNULL(c.stage_rest,0)=0 AND o.archived=0
+          AND p.parent_id IS NULL AND p.stage_src IS NULL
+          AND NOT EXISTS(SELECT 1 FROM dbo.meta km WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)
+          AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)
+          AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id)
+          AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)
+          AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)
+          AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
+          AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)
+        """;
+
+    private SqlNoteWriteBaseline(SqlDataReader reader, long contractId, long positionId)
+    {
+        ProtocolEpoch = reader.GetGuid(0);
+        ContractId = contractId;
+        PositionId = positionId;
+        SystemId = SqlInteger.ReadInt64(reader, 1);
+        ObjectId = SqlInteger.ReadInt64(reader, 2);
+        Name = Value(reader, 3);
+        Unit = Value(reader, 4);
+        CatalogId = SqlWriteValue.From(reader.IsDBNull(5) ? null : SqlInteger.ReadInt64(reader, 5));
+        OriginalNote = Value(reader, 6);
+        ContractName = reader.IsDBNull(7) ? "" : reader.GetString(7);
+        SystemName = reader.IsDBNull(8) ? "" : reader.GetString(8);
+        Form = Value(reader, 9);
+    }
+
+    private SqlNoteWriteBaseline(SqlNoteWriteBaseline original, SqlWriteValue after)
+    {
+        ProtocolEpoch = original.ProtocolEpoch; ContractId = original.ContractId; PositionId = original.PositionId;
+        SystemId = original.SystemId; ObjectId = original.ObjectId; Name = original.Name; Unit = original.Unit;
+        CatalogId = original.CatalogId; Form = original.Form; ContractName = original.ContractName; SystemName = original.SystemName; OriginalNote = after;
+    }
+
+    public static SqlNoteWriteBaseline ReadOriginal(string connectionString, long contractId, long positionId)
+    {
+        if (contractId <= 0 || positionId <= 0) throw new ArgumentOutOfRangeException(nameof(positionId));
+        SqlServerWorkspace.RequirePilotDatabase(connectionString);
+        using var conn = SqlServerDatabase.Open(connectionString);
+        using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
+        var baseline = ReadCurrent(conn, tx, contractId, positionId);
+        tx.Commit();
+        return baseline;
+    }
+
+    internal static SqlNoteWriteBaseline ReadCurrent(SqlConnection conn, SqlTransaction tx, long contractId, long positionId)
+    {
+        using var command = new SqlCommand(CandidateSql, conn, tx);
+        command.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
+        command.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+        using var reader = command.ExecuteReader();
+        if (!reader.Read()) throw new SqlWriteDependencyException("Note target is missing, protected, linked or outside the supported original scope.");
+        return new SqlNoteWriteBaseline(reader, contractId, positionId);
+    }
+
+    public SqlWriteIntent CreateIntent(Guid operationId, Guid clientSessionId, string input, Guid? atomicGroupId = null)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        var trimmed = input.Trim();
+        // Preserve the existing no-op semantics of an empty edit over a SQL NULL note.
+        var desired = OriginalNote.Value is null && trimmed.Length == 0 ? OriginalNote : SqlWriteValue.From(trimmed);
+        return new(operationId, clientSessionId, SqlNoteWriteAdapter.CommandKind,
+            [new(new(SqlWriteEntity.Position, PositionId, "note"), OriginalNote, desired)], Dependencies(), atomicGroupId, ProtocolEpoch);
+    }
+
+    /// <summary>
+    /// Advances only this client's confirmed note. Does not refresh originals from foreign fields or assert
+    /// that SQL is still at the receipt; caller must fence UI publication by its original/generation.
+    /// </summary>
+    public SqlNoteWriteBaseline AdvanceConfirmed(SqlWriteIntent intent, SqlWriteExecutionResult result)
+    {
+        RequireIntent(intent);
+        if (result.State != SqlWriteExecutionState.ConfirmedApplied || result.Receipt is not { } receipt ||
+            receipt.OperationId != intent.OperationId || receipt.ClientSessionId != intent.ClientSessionId ||
+            receipt.RequestFingerprint != intent.RequestFingerprint || receipt.Changes.Count != 1 ||
+            receipt.Changes[0].Target != intent.Changes[0].Target || !receipt.Changes[0].Before.Equals(OriginalNote))
+            throw new InvalidOperationException("Only the exact confirmed own note receipt can advance this original.");
+        return receipt.Changes[0].After.Equals(OriginalNote) ? this : new(this, receipt.Changes[0].After);
+    }
+
+    internal IEnumerable<SqlWriteExpectation> Dependencies()
+    {
+        SqlWriteExpectation Expected(SqlWriteEntity entity, long id, string field, object? value) => new(new(entity, id, field), SqlWriteValue.From(value));
+        yield return Expected(SqlWriteEntity.Position, PositionId, "system_id", SystemId);
+        yield return new(new(SqlWriteEntity.Position, PositionId, "name"), Name);
+        yield return new(new(SqlWriteEntity.Position, PositionId, "unit"), Unit);
+        yield return new(new(SqlWriteEntity.Position, PositionId, "catalog_item_id"), CatalogId);
+        yield return Expected(SqlWriteEntity.Position, PositionId, "parent_id", null);
+        yield return Expected(SqlWriteEntity.Position, PositionId, "stage_src", null);
+        yield return Expected(SqlWriteEntity.System, SystemId, "contract_id", ContractId);
+        yield return Expected(SqlWriteEntity.Contract, ContractId, "object_id", ObjectId);
+        yield return Expected(SqlWriteEntity.Contract, ContractId, "kind", "kp");
+        yield return new(new(SqlWriteEntity.Contract, ContractId, "form"), Form);
+        yield return Expected(SqlWriteEntity.Contract, ContractId, "company_id", null);
+        yield return Expected(SqlWriteEntity.Contract, ContractId, "locked", false);
+        yield return Expected(SqlWriteEntity.Contract, ContractId, "stage_rest", false);
+        yield return Expected(SqlWriteEntity.Contract, ContractId, "stage_of", null);
+        yield return Expected(SqlWriteEntity.Contract, ContractId, "base_contract_id", null);
+        yield return Expected(SqlWriteEntity.Contract, ContractId, "kp_archived", false);
+        yield return Expected(SqlWriteEntity.Object, ObjectId, "archived", false);
+    }
+
+    internal void RequireIntent(SqlWriteIntent intent)
+    {
+        if (intent.Changes.Count != 1 || intent.Changes[0].Desired.Value is not (null or string))
+            throw new ArgumentException("Exact note intent required.", nameof(intent));
+        var canonical = CreateIntent(intent.OperationId, intent.ClientSessionId,
+            (string?)intent.Changes[0].Desired.Value ?? "", intent.AtomicGroupId);
+        if (intent.RequestFingerprint != canonical.RequestFingerprint)
+            throw new ArgumentException("The submitted intent does not belong to this original note baseline.", nameof(intent));
+    }
+
+    private static SqlWriteValue Value(SqlDataReader reader, int ordinal) =>
+        SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetValue(ordinal));
+}
