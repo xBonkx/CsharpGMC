@@ -39,9 +39,10 @@ public sealed class SqlFinancialArticleSnapshot
             throw new SqlWriteDependencyException("Financial document totals missing.");
         // The freshly built lists are local to this bootstrap. Wrap instead of
         // copying all rows again, and do not expose mutable predecessors.
+        var view = includePlanningRows ? SqlNoteFeedView.ForFinancialRows(contractId, summary.Rows.Select(row => row.Id)) : articles.View;
         summary = summary with
         {
-            Rows = Freeze(summary.Rows), Systems = Freeze(summary.Systems),
+            Rows = includePlanningRows ? SqlServerCostSummary.OwnFinancialRows(summary.Rows, token) : Freeze(summary.Rows), Systems = Freeze(summary.Systems),
             Extra = Freeze(summary.Extra), Notes = Freeze(summary.Notes),
             SystemParents = new ReadOnlyDictionary<long, long>(summary.SystemParents.ToDictionary(p => p.Key, p => p.Value))
         };
@@ -53,7 +54,6 @@ public sealed class SqlFinancialArticleSnapshot
             !totals.Lines.SequenceEqual(verifiedTotals.Lines))
             throw new SqlWriteDependencyException("Article financial baseline differs from canonical full projection.");
         token.ThrowIfCancellationRequested();
-        var view = includePlanningRows ? SqlNoteFeedView.ForFinancialRows(contractId, summary.Rows.Select(row => row.Id)) : articles.View;
         return new(articles.Original, view, articles.Cursor, amounts, totals);
     }
 
