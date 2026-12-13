@@ -17,28 +17,23 @@ public sealed class SqlProcurementFeedBootstrap
     { View = view; Cursor = cursor; Originals = originals; }
 
     internal static long[] ValidateSelection(long contractId, IEnumerable<long> positions, SqlPositionFeedFields fields)
-    {
-        ArgumentNullException.ThrowIfNull(positions);
-        if (contractId <= 0 || fields == 0 || (fields & ~SqlPositionFeedFields.ProcurementAll) != 0)
-            throw new ArgumentOutOfRangeException(nameof(fields));
-        var fieldCount = System.Numerics.BitOperations.PopCount((uint)fields);
-        var maxRows = SqlNoteWriteBaseline.MaxRefreshPositions / (int)fieldCount;
-        var ids = positions.Take(maxRows + 1).ToArray();
-        if (ids.Length > maxRows || ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Length)
-            throw new ArgumentException("Exact bounded procurement projection required.", nameof(positions));
-        return ids;
-    }
+        => SqlFeedSnapshot.ValidateSelection(contractId, positions, fields, SqlPositionFeedFields.ProcurementAll);
 
     public static SqlProcurementFeedBootstrap Capture(SqlConnection conn, SqlTransaction tx,
         long contractId, IEnumerable<long> positions, SqlPositionFeedFields fields)
+        => CaptureCore(conn, tx, contractId, ValidateSelection(contractId, positions, fields), fields, default);
+
+    private static SqlProcurementFeedBootstrap CaptureCore(SqlConnection conn, SqlTransaction tx,
+        long contractId, long[] ids, SqlPositionFeedFields fields, CancellationToken token)
     {
-        var ids = ValidateSelection(contractId, positions, fields);
-        if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot)
-            throw new InvalidOperationException("Procurement bootstrap requires active Snapshot.");
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        token.ThrowIfCancellationRequested();
         // Capture cursor BEFORE reading the displayed originals, in the same
         // transaction; never combine a freshly polled cursor with an old view.
         var cursor = SqlWriteNotificationFeed.CaptureCursor(conn, tx);
+        token.ThrowIfCancellationRequested();
         var originals = SqlProcurementFeedProjection.Capture(conn, tx, contractId, ids, fields);
+        token.ThrowIfCancellationRequested();
         var map = originals.Select(o => (o.ProcurementId, o.PositionId)).Distinct().ToArray();
         if (map.Length != ids.Length || originals.Any(o => o.ProtocolEpoch != cursor.ProtocolEpoch))
             throw new SqlWriteDependencyException("Procurement bootstrap identity or epoch changed.");
@@ -49,17 +44,7 @@ public sealed class SqlProcurementFeedBootstrap
         long contractId, IEnumerable<long> positions, SqlPositionFeedFields fields, CancellationToken token = default)
     {
         var ids = ValidateSelection(contractId, positions, fields);
-        return Task.Run(async () =>
-        {
-            token.ThrowIfCancellationRequested();
-            SqlServerWorkspace.RequirePilotDatabase(connectionString);
-            using var conn = await SqlServerDatabase.OpenAsync(connectionString, token).ConfigureAwait(false);
-            using var tx = (SqlTransaction)await conn.BeginTransactionAsync(IsolationLevel.Snapshot, token).ConfigureAwait(false);
-            var result = Capture(conn, tx, contractId, ids, fields);
-            token.ThrowIfCancellationRequested();
-            await tx.CommitAsync(CancellationToken.None).ConfigureAwait(false);
-            token.ThrowIfCancellationRequested();
-            return result;
-        }, token);
+        return SqlFeedSnapshot.RunAsync(connectionString,
+            (conn, tx, ct) => CaptureCore(conn, tx, contractId, ids, fields, ct), token);
     }
 }
