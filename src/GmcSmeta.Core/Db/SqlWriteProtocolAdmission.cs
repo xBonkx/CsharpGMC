@@ -79,17 +79,8 @@ internal static class SqlWriteProtocolAdmission
         " AND extra.is_ms_shipped=0 AND extra.is_disabled=0 AND NOT EXISTS " +
         "(SELECT 1 FROM dbo.gmc_write_guard_manifest m WHERE m.table_object_id=t.object_id AND m.trigger_object_id=extra.object_id))";
 
-    internal static bool HasCompleteGuardCoverage(SqlConnection conn, SqlTransaction tx, CancellationToken token)
-    {
-        SqlFeedSnapshot.RequireSnapshot(conn, tx);
-        token.ThrowIfCancellationRequested();
-        using var command = new SqlCommand("SELECT CASE WHEN " + GuardCoverageFailure +
-            " OR " + ExtraTriggerExists + " THEN 0 ELSE 1 END;", conn, tx);
-        using var cancellation = SqlReadCancellation.Register(command, token);
-        var result = command.ExecuteScalar();
-        token.ThrowIfCancellationRequested();
-        return result is 1;
-    }
+    internal const string CompleteGuardCoveragePredicate =
+        "NOT " + GuardCoverageFailure + " AND NOT " + ExtraTriggerExists;
 
     internal static void Clear(SqlConnection conn)
     {
