@@ -146,6 +146,7 @@ internal static class SqlWriteAdmissionChecks
         results.AddRange(SqlNoteBatchChecks.Run(cs, epoch, session, document, row, setPhase));
         results.AddRange(SqlWriteBurstChecks.Run(cs, epoch, session, document, row));
         results.AddRange(SqlNoteHistoryChecks.Run(cs, epoch, session, document, row));
+        results.AddRange(SqlPurchasePriceChecks.Run(cs, epoch, session, document, row, setPhase));
         results.AddRange(SqlWriteFeedChecks.Run(cs, epoch, session, document, row));
         return results.ToArray();
 

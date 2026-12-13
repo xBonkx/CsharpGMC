@@ -1,0 +1,67 @@
+using System.Text.Json.Nodes;
+using GmcSmeta.Core.Db;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class SqlScopedPurchasePriceTests
+{
+    private static (SqlWriteValue Price, SqlWriteValue Formulas) Prepare(object? price, string? map, string input) =>
+        SqlServerDatabase.PrepareScopedPurchasePrice(SqlWriteValue.From(price), SqlWriteValue.From(map), input);
+
+    [Theory]
+    [InlineData("12*1,15", 13.8d, "=12*1,15")]
+    [InlineData("1 234,5", 1234.5d, null)]
+    [InlineData("=4+5", 9d, "=4+5")]
+    public void UsesLegacyParsingAndPreservesUnrelatedFormulaEntries(string input, double price, string? formula)
+    {
+        var result = Prepare(2d, """{"qty":"=1+2","purchase_price":"=1+1","unknown":{"key":[1,2]}}""", input);
+        Assert.Equal(price, Assert.IsType<double>(result.Price.Value));
+        var json = JsonNode.Parse(Assert.IsType<string>(result.Formulas.Value))!.AsObject();
+        Assert.Equal("=1+2", json["qty"]!.GetValue<string>());
+        Assert.True(JsonNode.DeepEquals(json["unknown"], JsonNode.Parse("""{"key":[1,2]}""")));
+        if (formula is null) Assert.False(json.ContainsKey("purchase_price"));
+        else Assert.Equal(formula, json["purchase_price"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void ClearKeepsSqlNullAndRemovesOnlyPurchaseFormula()
+    {
+        var result = Prepare(25d, """{"qty":"=2*3","purchase_price":"=5*5"}""", " ");
+        Assert.Null(result.Price.Value);
+        Assert.Equal("""{"qty":"=2*3"}""", result.Formulas.Value);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  {}  ")]
+    public void ExactNoopRetainsOriginalSqlFormulaRepresentation(string? map)
+    {
+        var result = Prepare(null, map, "");
+        Assert.Null(result.Price.Value);
+        Assert.Equal(map, result.Formulas.Value);
+    }
+
+    [Fact]
+    public void FormulaOnlyEditIsNotANoop()
+    {
+        var result = Prepare(15d, """{"purchase_price":"=10+5"}""", "=3*5");
+        Assert.Equal(15d, result.Price.Value);
+        Assert.Equal("""{"purchase_price":"=3*5"}""", result.Formulas.Value);
+    }
+
+    [Theory]
+    [InlineData("-1")]
+    [InlineData("1/0")]
+    [InlineData("hello")]
+    [InlineData("1000000000001")]
+    public void InvalidInputRejectedBeforeAnySql(string input) =>
+        Assert.Throws<ArgumentException>(() => Prepare(5d, "{}", input));
+
+    [Theory]
+    [InlineData("{broken")]
+    [InlineData("[]")]
+    [InlineData("null")]
+    public void MalformedFormulaMapFailsClosed(string map) =>
+        Assert.Throws<ArgumentException>(() => Prepare(5d, map, "12"));
+}
