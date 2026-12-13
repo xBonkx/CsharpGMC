@@ -10,6 +10,21 @@ internal static class GridSelectionScopeChecks
         var a = new Row("A");
         var b = new Row("B");
         var c = new Row("C");
+        IEnumerable<object> PrefixOnly()
+        {
+            yield return a;
+            yield return b;
+            throw new InvalidOperationException("Found references must stop the scan.");
+        }
+        Require(GridRowSequence.MissingReferences(PrefixOnly(), new object[] { b, a }) is null,
+            "Reference matching must stop after the requested subset is found.");
+        var equalForeign = new Row("B");
+        var missing = GridRowSequence.MissingReferences(new object[] { a, b, c },
+            new object[] { a, equalForeign });
+        Require(missing is { Count: 1 } && missing.Contains(equalForeign) && !missing.Contains(b),
+            "Only the exact missing instance may remain in the subset.");
+        Require(GridRowSequence.MissingReferences(PrefixOnly(), Array.Empty<object>()) is null,
+            "An empty subset must not enumerate the live source.");
         var grid = new DataGrid
         {
             AutoGenerateColumns = false, CanUserAddRows = false, CanUserDeleteRows = false,

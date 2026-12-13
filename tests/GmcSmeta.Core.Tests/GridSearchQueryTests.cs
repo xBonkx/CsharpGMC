@@ -53,6 +53,15 @@ public sealed class GridSearchQueryTests
     }
 
     [Fact]
+    public void PreparedReadOnlyWordListHasSameMatchingRules()
+    {
+        IReadOnlyList<string> words = Array.AsReadOnly(new[] { "П1", "клапан", "СЕВЕР" });
+        Assert.True(GridSearchQuery.MatchesAll(words, "Клапан ДУ", "П1", "Север"));
+        Assert.False(GridSearchQuery.MatchesAll(words, "Клапан ДУ", "П1"));
+        Assert.True(GridSearchQuery.MatchesAll(Array.Empty<string>(), ""));
+    }
+
+    [Fact]
     public void EstimateDoesNotRequireExtraFields()
     {
         Assert.True(GridSearchQuery.MatchesAll(GridSearchQuery.Words("ду клапан"), "Клапан ДУ"));

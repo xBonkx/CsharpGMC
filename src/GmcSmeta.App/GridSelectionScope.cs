@@ -62,9 +62,12 @@ internal static class GridSelectionScope
     private static bool AllCurrentRows(DataGrid grid, IReadOnlyCollection<object> rows)
     {
         if (rows.Count <= 32) return rows.All(row => IsCurrentRow(grid, row));
-        var current = grid.Items.Cast<object>().ToHashSet(ReferenceEqualityComparer.Instance);
-        return rows.All(current.Contains);
+        return GridRowSequence.MissingReferences(grid.Items.Cast<object>(), rows) is null;
     }
+
+    private static HashSet<object>? MissingCurrentRows(DataGrid grid, IReadOnlyCollection<object> rows) =>
+        rows.Count <= 32 && rows.All(row => IsCurrentRow(grid, row)) ? null :
+            GridRowSequence.MissingReferences(grid.Items.Cast<object>(), rows);
 
     internal static bool ContainsCell(DataGrid grid, DataGridCellInfo cell) =>
         IsCurrentVisibleCell(grid, cell) && grid.SelectedCells.Contains(cell);
@@ -106,9 +109,8 @@ internal static class GridSelectionScope
         // because its semantic key is equal. Check each distinct row once;
         // for large rectangles scan the current rows once, not once per cell.
         var wanted = candidates.Select(cell => cell.Item).ToHashSet(ReferenceEqualityComparer.Instance);
-        if (AllCurrentRows(grid, wanted)) return candidates;
-        var current = grid.Items.Cast<object>().ToHashSet(ReferenceEqualityComparer.Instance);
-        return candidates.Where(cell => current.Contains(cell.Item)).ToArray();
+        var missing = MissingCurrentRows(grid, wanted);
+        return missing is null ? candidates : candidates.Where(cell => !missing.Contains(cell.Item)).ToArray();
     }
 
     internal static (long Id, DataGridColumn Column)[] CaptureCells<T>(DataGrid grid, Func<T, long> identity)
@@ -171,9 +173,8 @@ internal static class GridSelectionScope
         var rows = selection.Distinct(ReferenceEqualityComparer.Instance).ToArray();
         if (rows.Length == 0 || !GridEditInteraction.TryCommitEditor(grid)) return false;
         using var fence = new CellRestoreFence(grid);
-        var current = grid.Items.Cast<object>().ToHashSet(ReferenceEqualityComparer.Instance);
         var columns = grid.Columns.Where(c => c.Visibility == Visibility.Visible).ToArray();
-        if (columns.Length == 0 || rows.Any(row => !current.Contains(row))) return false;
+        if (columns.Length == 0 || MissingCurrentRows(grid, rows) is not null) return false;
         return ReplaceCells(grid, rows.SelectMany(row => columns.Select(column => new DataGridCellInfo(row, column))),
             fence, targetsValidated: true);
     }
@@ -226,11 +227,8 @@ internal static class GridSelectionScope
         {
             // Validate distinct row instances once, not once per cell.
             var wanted = desired.Select(cell => cell.Item).ToHashSet(ReferenceEqualityComparer.Instance);
-            if (!AllCurrentRows(grid, wanted))
-            {
-                var current = grid.Items.Cast<object>().ToHashSet(ReferenceEqualityComparer.Instance);
-                desired.RemoveWhere(cell => !current.Contains(cell.Item));
-            }
+            if (MissingCurrentRows(grid, wanted) is { } missing)
+                desired.RemoveWhere(cell => missing.Contains(cell.Item));
         }
         if (!fence.IsCurrent) return false;
         var before = grid.SelectedCells.ToHashSet(CellReferenceComparer.Instance);

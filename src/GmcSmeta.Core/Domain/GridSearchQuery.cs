@@ -10,7 +10,11 @@ public static class GridSearchQuery
         string? supplier = null, string? orderRef = null, string? invoiceRef = null,
         string? replacement = null)
     {
-        foreach (var word in words)
+        // Prepared queries are normally arrays. Indexing the read-only list
+        // avoids allocating/boxing an interface enumerator for every row.
+        for (var i = 0; i < words.Count; i++)
+        {
+            var word = words[i];
             if (!name.Contains(word, StringComparison.OrdinalIgnoreCase) &&
                 !(system?.Contains(word, StringComparison.OrdinalIgnoreCase) ?? false) &&
                 !(supplier?.Contains(word, StringComparison.OrdinalIgnoreCase) ?? false) &&
@@ -18,6 +22,7 @@ public static class GridSearchQuery
                 !(invoiceRef?.Contains(word, StringComparison.OrdinalIgnoreCase) ?? false) &&
                 !(replacement?.Contains(word, StringComparison.OrdinalIgnoreCase) ?? false))
                 return false;
+        }
         return true;
     }
 }

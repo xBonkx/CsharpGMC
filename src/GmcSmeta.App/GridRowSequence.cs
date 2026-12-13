@@ -22,6 +22,18 @@ internal static class GridRowSequence
         return index;
     }
 
+    // Track only requested references, not a second hash set of every row
+    // in the projection. Stop as soon as every requested row was found.
+    internal static HashSet<object>? MissingReferences(IEnumerable<object> current,
+        IReadOnlyCollection<object> wanted)
+    {
+        if (wanted.Count == 0) return null;
+        var missing = new HashSet<object>(wanted, ReferenceEqualityComparer.Instance);
+        foreach (var row in current)
+            if (missing.Remove(row) && missing.Count == 0) return null;
+        return missing;
+    }
+
     // A cached ID is not a permission by itself. Verify the actual live slot
     // and reference, and fail closed for absent/ambiguous/stale indices.
     internal static bool ContainsIndexedReference<T, TKey>(IReadOnlyList<T> rows,
