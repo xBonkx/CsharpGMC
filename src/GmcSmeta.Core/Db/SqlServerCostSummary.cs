@@ -566,57 +566,16 @@ public static partial class SqlServerCostSummary
         if (stageOf is null && fromStages)
             return NoChange("СМР сметы заблокирован или рассчитывается по этапам");
 
-        // Python: сумма розницы СМР по всем верхним позициям системы,
-        // включая строки вне текущего фильтра, с округлением суммы системы.
-        var amounts = new List<(long SystemId, decimal Amount)>();
-        using (var read = new SqlCommand(
-            "SELECT sy.id, COALESCE(SUM(p.work_sell*COALESCE(p.qty,0)),0), MAX(sy.[order]) " +
-            "FROM dbo.systems sy " +
-            "JOIN dbo.positions p ON p.system_id=sy.id AND p.parent_id IS NULL " +
-            "AND ISNULL(p.out_of_kp,0)=0 AND p.work_sell IS NOT NULL " +
-            "WHERE sy.contract_id=@id GROUP BY sy.id ORDER BY MAX(sy.[order]), sy.id", conn, tx))
-        {
-            read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-            using var r = read.ExecuteReader();
-            while (r.Read())
-                amounts.Add((
-                    SqlInteger.ReadInt64(r, 0),
-                    Money.FromDouble(FinanceReader.PythonRound(
-                        Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture), 2))));
-        }
+        var amounts = SqlSystemSmrTransfer.Read(conn, tx, contractId);
         if (amounts.Count == 0)
             return NoChange("В «Сводной» нет рассчитанных цен СМР для переноса");
 
-        // Python: повторный перенос совпадающих сумм — понятное сообщение, без новой записи.
-        if (smrMode == "systems")
-        {
-            var same = true;
-            using (var check = new SqlCommand(
-                "SELECT id, COALESCE(smr_amount,-1) FROM dbo.systems WHERE contract_id=@id", conn, tx))
-            {
-                check.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-                using var r = check.ExecuteReader();
-                var current = new Dictionary<long, decimal>();
-                while (r.Read())
-                    current[SqlInteger.ReadInt64(r, 0)] =
-                        Money.FromDouble(Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture));
-                foreach (var (systemId, amount) in amounts)
-                    if (!current.TryGetValue(systemId, out var value) || value != amount) same = false;
-            }
-            if (same)
-                return NoChange("Суммы СМР в смете уже совпадают со «Сводной»");
-        }
+        // Preserve the legacy no-op comparison (including its NULL sentinel).
+        if (smrMode == "systems" && amounts.All(SqlSystemSmrTransfer.LegacyUnchanged))
+            return NoChange("Суммы СМР в смете уже совпадают со «Сводной»");
 
-        foreach (var (systemId, amount) in amounts)
-        {
-            using var update = new SqlCommand(
-                "UPDATE dbo.systems SET smr_amount=@v WHERE id=@id AND contract_id=@contract", conn, tx);
-            update.Parameters.Add("@v", SqlDbType.Float).Value = (double)amount;
-            update.Parameters.Add("@id", SqlDbType.BigInt).Value = systemId;
-            update.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            if (update.ExecuteNonQuery() != 1)
-                throw new DBConcurrencyException("Система изменилась при переносе СМР.");
-        }
+        _ = SqlSystemSmrTransfer.Apply(conn, tx, contractId, amounts.Select(a =>
+            new SqlSystemSmrTransfer.Change(a.Id, a.Original, SqlWriteValue.From((double)a.Amount))).ToArray());
         using (var mode = new SqlCommand(
             "UPDATE dbo.contracts SET smr_mode=N'systems' WHERE id=@id", conn, tx))
         {
