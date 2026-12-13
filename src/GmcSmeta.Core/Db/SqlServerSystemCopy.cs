@@ -117,20 +117,7 @@ public static class SqlServerSystemCopy
         }
         var order = SystemCopySource.InsertCopyOrder(existing, same ? sourceSystemId : null,
             newId, newChildren, subsection);
-        using (var update = new SqlCommand(
-            "UPDATE dbo.systems SET [order]=@order WHERE id=@id AND contract_id=@contract", conn, tx))
-        {
-            update.Parameters.Add("@contract", SqlDbType.BigInt).Value = targetContractId;
-            var orderParam = update.Parameters.Add("@order", SqlDbType.Int);
-            var idParam = update.Parameters.Add("@id", SqlDbType.BigInt);
-            for (var i = 0; i < order.Count; i++)
-            {
-                orderParam.Value = i;
-                idParam.Value = order[i];
-                if (update.ExecuteNonQuery() != 1)
-                    throw new DBConcurrencyException("Раздел изменился при пересортировке.");
-            }
-        }
+        SqlServerDatabase.WriteContractSectionOrder(conn, tx, targetContractId, order);
 
         using (var log = new SqlCommand(
             "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id) " +
@@ -243,28 +230,59 @@ public static class SqlServerSystemCopy
             throw new InvalidOperationException("Нарушена структура комплектующих исходной системы.");
         var made = new Dictionary<long, long>();
         // Copy only estimate rows, not purchase-only extras or their children.
-        // Preserve specification source_row, formulas and all Python copy fields.
-        foreach (var row in rows.Where(r => r.ParentId is null && !r.Outside)
-            .Concat(rows.Where(r => r.ParentId is long parent && !r.Outside && !roots[parent].Outside)))
+        // Roots must be acknowledged before binding their new IDs as parents.
+        // Keep individual INSERT statements (no MERGE/identity-order inference),
+        // but dispatch up to 128 together in one provider command.
+        foreach (var chunk in rows.Where(r => r.ParentId is null && !r.Outside).Chunk(128))
+            CopyPositionBatch(conn, tx, srcSystemId, dstSystemId, chunk, made);
+        foreach (var chunk in rows.Where(r => r.ParentId is long parent && !r.Outside && !roots[parent].Outside).Chunk(128))
+            CopyPositionBatch(conn, tx, srcSystemId, dstSystemId, chunk, made);
+    }
+
+    private static void CopyPositionBatch(SqlConnection conn, SqlTransaction tx, long srcSystemId,
+        long dstSystemId, IReadOnlyList<(long Id, long? ParentId, bool Outside)> rows,
+        Dictionary<long, long> made)
+    {
+        if (rows.Count is < 1 or > 128) throw new ArgumentOutOfRangeException(nameof(rows));
+        using var insert = new SqlCommand { Connection = conn, Transaction = tx };
+        insert.Parameters.Add("@dst", SqlDbType.BigInt).Value = dstSystemId;
+        insert.Parameters.Add("@source", SqlDbType.BigInt).Value = srcSystemId;
+        var sql = new System.Text.StringBuilder(
+            "SET NOCOUNT ON; DECLARE @made TABLE(src bigint PRIMARY KEY, dst bigint NOT NULL UNIQUE);");
+        var expected = new HashSet<long>();
+        for (var index = 0; index < rows.Count; index++)
         {
-            using var insert = new SqlCommand(
-                @"INSERT dbo.positions (system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price,
+            var row = rows[index];
+            if (!expected.Add(row.Id)) throw new InvalidOperationException("Duplicate source position.");
+            var suffix = index.ToString(CultureInfo.InvariantCulture);
+            var src = "@src" + suffix;
+            var parent = "@parent" + suffix;
+            insert.Parameters.Add(src, SqlDbType.BigInt).Value = row.Id;
+            insert.Parameters.Add(parent, SqlDbType.BigInt).Value =
+                row.ParentId is long parentId ? (object)made[parentId] : DBNull.Value;
+            sql.Append($@"
+                INSERT dbo.positions (system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price,
                    purchase_price,note,extra_json,source_row,[order],out_of_kp,formulas,area_manual,
                    work_price,cost_note,cost_color,work_sell,work_cost)
-                  OUTPUT INSERTED.id
-                  SELECT @dst,@mappedParent,
+                  OUTPUT {src},INSERTED.id INTO @made(src,dst)
+                  SELECT @dst,{parent},
                          p.catalog_item_id,p.num,p.basis,p.name,p.unit,p.qty,p.price,p.purchase_price,
                          p.note,p.extra_json,p.source_row,p.[order],0,p.formulas,p.area_manual,
                          p.work_price,p.cost_note,p.cost_color,p.work_sell,p.work_cost
-                  FROM dbo.positions p WHERE p.id=@src AND p.system_id=@source", conn, tx);
-            insert.Parameters.Add("@dst", SqlDbType.BigInt).Value = dstSystemId;
-            insert.Parameters.Add("@src", SqlDbType.BigInt).Value = row.Id;
-            insert.Parameters.Add("@source", SqlDbType.BigInt).Value = srcSystemId;
-            insert.Parameters.Add("@mappedParent", SqlDbType.BigInt).Value =
-                row.ParentId is long parentId ? (object)made[parentId] : DBNull.Value;
-            var inserted = insert.ExecuteScalar();
-            if (inserted is null or DBNull) throw new DBConcurrencyException("Исходная позиция исчезла.");
-            made[row.Id] = Convert.ToInt64(inserted, CultureInfo.InvariantCulture);
+                  FROM dbo.positions p WHERE p.id={src} AND p.system_id=@source;
+                  IF @@ROWCOUNT<>1 THROW 51007,'Source position changed during copy',1;");
         }
+        sql.Append("SELECT src,dst FROM @made;");
+        insert.CommandText = sql.ToString();
+        using var reader = insert.ExecuteReader();
+        while (reader.Read())
+        {
+            var src = SqlInteger.ReadInt64(reader, 0);
+            var dst = SqlInteger.ReadInt64(reader, 1);
+            if (!expected.Remove(src) || dst <= 0 || !made.TryAdd(src, dst))
+                throw new DBConcurrencyException("Неоднозначный результат копирования позиции.");
+        }
+        if (reader.NextResult() || expected.Count != 0)
+            throw new DBConcurrencyException("Не все исходные позиции скопированы.");
     }
 }

@@ -268,6 +268,28 @@ internal static class ConcurrentCellChecks
                     "F61 refused copies leave target unchanged");
             }
 
+            // Exercise the new bounded copy across root and component batches.
+            {
+                var bulkDoc = Create("S1 bulk copy");
+                var bulkSystem = SqlServerDatabase.AddSection(cs, bulkDoc, "Source", false, null, Rev()).SystemId!.Value;
+                Execute($";WITH n AS(SELECT TOP(129) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) i FROM sys.all_objects a CROSS JOIN sys.all_objects b) INSERT dbo.positions(system_id,name,qty,price,[order]) SELECT {bulkSystem},N'S1 root '+CONVERT(nvarchar(16),i),2,17.5,2*i FROM n");
+                Execute($"INSERT dbo.positions(system_id,parent_id,name,qty,[order]) SELECT {bulkSystem},id,N'child '+name,3,[order]+1 FROM dbo.positions WHERE system_id={bulkSystem} AND parent_id IS NULL");
+                Execute($"INSERT dbo.positions(system_id,name,out_of_kp,[order]) VALUES({bulkSystem},N'S1 purchase only',1,9999)");
+                var extra = Scalar($"SELECT id FROM dbo.positions WHERE system_id={bulkSystem} AND out_of_kp=1");
+                Execute($"INSERT dbo.positions(system_id,parent_id,name,[order]) VALUES({bulkSystem},{extra},N'S1 excluded child',10000)");
+                var beforeCopy = Baseline(bulkDoc);
+                var result = SqlServerSystemCopy.CopySystemTo(cs, bulkDoc, bulkSystem, bulkDoc, "Copy", Rev(), beforeCopy);
+                Require(result.Save.Saved && result.SystemId.HasValue && result.Save.CellAfter is not null,
+                    "S1 multi-batch copy returns confirmed document receipt");
+                var destinationSystem = result.SystemId!.Value;
+                Require(Scalar($"SELECT COUNT(*) FROM dbo.positions WHERE system_id={destinationSystem}") == 258,
+                    "S1 roots and components copied across batch boundaries");
+                Require(Scalar($"SELECT COUNT(*) FROM dbo.positions ch JOIN dbo.positions root ON root.id=ch.parent_id WHERE ch.system_id={destinationSystem} AND root.system_id={destinationSystem} AND ch.name=N'child '+root.name AND root.parent_id IS NULL AND root.qty=2 AND root.price=17.5 AND ch.qty=3") == 129,
+                    "S1 exact source-to-new-parent mapping and values");
+                Require(Scalar($"SELECT COUNT(*) FROM dbo.positions WHERE system_id={destinationSystem} AND (out_of_kp=1 OR name=N'S1 excluded child')") == 0,
+                    "S1 purchase-only root and child excluded");
+            }
+
             // First insertion and section deletion compare their own original document.
             var structuralDoc = Create("F61 structural receipts");
             var firstInsertBase = Baseline(structuralDoc); var firstInsertRev = Rev();

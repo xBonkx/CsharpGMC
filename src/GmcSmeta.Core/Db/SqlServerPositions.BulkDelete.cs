@@ -142,42 +142,37 @@ public static partial class SqlServerDatabase
             if (check.ExecuteScalar() is not null)
                 return SaveResult.Fail("Удаление всей группы отменено: есть закреплённая ведомость выдачи.", revision);
 
-        foreach (var table in new[] { "procurement", "movements", "shipment_lines" })
+        // All dependency checks above have succeeded. Keep the same delete
+        // order and affected-row proof, in one command instead of seven.
+        using (var delete = new SqlCommand("""
+            SET NOCOUNT ON;
+            DECLARE @expected bigint=(SELECT COUNT_BIG(*) FROM #delete_positions);
+            DELETE t FROM dbo.procurement t JOIN #delete_positions d ON d.id=t.position_id;
+            DELETE t FROM dbo.movements t JOIN #delete_positions d ON d.id=t.position_id;
+            DELETE t FROM dbo.shipment_lines t JOIN #delete_positions d ON d.id=t.position_id;
+            DELETE p FROM dbo.positions p JOIN #delete_positions d ON d.id=p.id WHERE p.parent_id IS NOT NULL;
+            DECLARE @deleted bigint=@@ROWCOUNT;
+            DELETE p FROM dbo.positions p JOIN #delete_positions d ON d.id=p.id WHERE p.parent_id IS NULL;
+            SET @deleted=@deleted+@@ROWCOUNT;
+            IF @deleted<>@expected SELECT CAST(0 AS int);
+            ELSE BEGIN
+                WITH ord AS (SELECT p.id,ROW_NUMBER() OVER
+                    (PARTITION BY p.system_id ORDER BY p.[order],p.id)-1 AS n
+                    FROM dbo.positions p JOIN (SELECT DISTINCT system_id FROM #delete_positions) s
+                    ON s.system_id=p.system_id)
+                UPDATE p SET [order]=CONVERT(INT,ord.n)
+                    FROM dbo.positions p JOIN ord ON ord.id=p.id WHERE p.[order]<>ord.n;
+                SELECT CAST(1 AS int);
+            END;
+            """, conn, tx))
         {
-            using var delete = new SqlCommand(
-                $"DELETE t FROM dbo.[{table}] t JOIN #delete_positions d ON d.id=t.position_id",
-                conn, tx);
-            delete.ExecuteNonQuery();
+            if (SqlInteger.RequireInt32(delete.ExecuteScalar()) != 1)
+                throw new DBConcurrencyException("Состав строк изменился при удалении.");
         }
 
-        long doomedCount;
-        using (var count = new SqlCommand("SELECT COUNT_BIG(*) FROM #delete_positions", conn, tx))
-            doomedCount = SqlInteger.RequireInt64(count.ExecuteScalar());
-
-        using var deleteChildren = new SqlCommand(
-            "DELETE p FROM dbo.positions p JOIN #delete_positions d ON d.id=p.id " +
-            "WHERE p.parent_id IS NOT NULL", conn, tx);
-        var childrenDeleted = deleteChildren.ExecuteNonQuery();
-        using var deleteRoots = new SqlCommand(
-            "DELETE p FROM dbo.positions p JOIN #delete_positions d ON d.id=p.id " +
-            "WHERE p.parent_id IS NULL", conn, tx);
-        var rootsDeleted = deleteRoots.ExecuteNonQuery();
-        if (childrenDeleted + rootsDeleted != doomedCount)
-            throw new DBConcurrencyException("Состав строк изменился при удалении.");
-
-        // One renumbering pass for every affected section, rather than one query per row.
-        using (var renumber = new SqlCommand(
-            "WITH ord AS (SELECT p.id,ROW_NUMBER() OVER " +
-            "(PARTITION BY p.system_id ORDER BY p.[order],p.id)-1 AS n " +
-            "FROM dbo.positions p JOIN (SELECT DISTINCT system_id FROM #delete_positions) s " +
-            "ON s.system_id=p.system_id) " +
-            "UPDATE p SET [order]=CONVERT(INT,ord.n) " +
-            "FROM dbo.positions p JOIN ord ON ord.id=p.id WHERE p.[order]<>ord.n", conn, tx))
-            renumber.ExecuteNonQuery();
-
-        foreach (var row in requested)
-            LogPositionChange(conn, tx, row.Id, contractId, contract.Value.ObjectId, "delete",
-                $"{contract.Value.DocumentName} / {row.Name[..Math.Min(80, row.Name.Length)]} (пакетное удаление)");
+        LogPositionChanges(conn, tx, contractId, contract.Value.ObjectId, "delete",
+            requested.Select(row => (row.Id,
+                $"{contract.Value.DocumentName} / {row.Name[..Math.Min(80, row.Name.Length)]} (пакетное удаление)")));
         var updatedRevision = BumpPositionRevision(conn, tx);
         var receipt = DocumentWriteReceipt(conn, tx, documentBaseline?.ContractId ?? 0,
             expectedRevision, revision, updatedRevision, before);

@@ -20,8 +20,12 @@ public sealed class SystemCopyTransactionSourceTests
         Assert.Contains("target.stage_of IS NULL", code);
         Assert.Contains("!roots[parent].Outside", code);
         Assert.Contains("p.note,p.extra_json,p.source_row,p.[order],0", code);
-        Assert.Contains("OUTPUT INSERTED.id\n                  SELECT", code);
-        Assert.Contains("WHERE p.id=@src AND p.system_id=@source", code);
+        Assert.Contains("OUTPUT {src},INSERTED.id INTO @made(src,dst)", code);
+        Assert.Contains("WHERE p.id={src} AND p.system_id=@source", code);
+        Assert.Contains("expected.Remove(src)", code);
+        Assert.Contains("!made.TryAdd(src, dst)", code);
+        Assert.Contains(".Chunk(128)", code);
+        Assert.Contains("SqlServerDatabase.WriteContractSectionOrder", code);
         Assert.Contains("SystemCopySource.InsertCopyOrder", code);
         Assert.Contains("sourceBaseline is null && targetBaseline is null", code);
         Assert.Contains("(!same && targetBaseline is null)", code);

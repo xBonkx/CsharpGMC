@@ -114,19 +114,37 @@ public static partial class SqlServerDatabase
     }
 
     private static void LogPositionChange(SqlConnection conn, SqlTransaction tx, long id,
-        long contractId, long objectId, string action, string details)
+        long contractId, long objectId, string action, string details) =>
+        LogPositionChanges(conn, tx, contractId, objectId, action, new[] { (id, details) });
+
+    // Shared typed, bounded audit writer. One row per explicitly selected
+    // target; the caller retains its existing atomic transaction and receipt.
+    private static void LogPositionChanges(SqlConnection conn, SqlTransaction tx,
+        long contractId, long objectId, string action, IEnumerable<(long Id, string Details)> rows)
     {
-        using var log = new SqlCommand(
-            "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id) " +
-            "VALUES (@time,@user,N'position',@id,@action,@details,@contract,@object)", conn, tx);
-        log.Parameters.Add("@time", SqlDbType.DateTime2).Value = DateTime.Now;
-        log.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
-        log.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-        log.Parameters.Add("@action", SqlDbType.NVarChar, 32).Value = action;
-        log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = details;
-        log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-        log.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
-        log.ExecuteNonQuery();
+        foreach (var chunk in rows.Chunk(250))
+        {
+            using var log = new SqlCommand { Connection = conn, Transaction = tx };
+            log.Parameters.Add("@time", SqlDbType.DateTime2).Value = DateTime.Now;
+            log.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
+            log.Parameters.Add("@action", SqlDbType.NVarChar, 32).Value = action;
+            log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+            log.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
+            var values = new string[chunk.Length];
+            for (var i = 0; i < chunk.Length; i++)
+            {
+                var suffix = i.ToString(CultureInfo.InvariantCulture);
+                var id = "@id" + suffix;
+                var details = "@details" + suffix;
+                log.Parameters.Add(id, SqlDbType.BigInt).Value = chunk[i].Id;
+                log.Parameters.Add(details, SqlDbType.NVarChar, -1).Value = chunk[i].Details;
+                values[i] = "(@time,@user,N'position'," + id + ",@action," + details + ",@contract,@object)";
+            }
+            log.CommandText = "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id) VALUES " +
+                string.Join(",", values);
+            if (log.ExecuteNonQuery() != chunk.Length)
+                throw new DBConcurrencyException("Не все изменения позиций записаны в журнал.");
+        }
     }
 
     internal static string BumpPositionRevision(SqlConnection conn, SqlTransaction tx)

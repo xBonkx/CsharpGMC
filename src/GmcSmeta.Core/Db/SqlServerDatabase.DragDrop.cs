@@ -115,10 +115,10 @@ public static partial class SqlServerDatabase
                 throw new DBConcurrencyException("Не все позиции были перенумерованы; перенос отменён.");
         }
 
-        foreach (var id in plan.MovedRoots)
-            LogPositionChange(conn, tx, id, contractId, contract.ObjectId, "move",
-                $"Drag-and-drop: позиция → раздел {targetSystemId}, " +
-                (afterPositionId is long after ? $"после позиции {after}" : "в начало"));
+        var details = $"Drag-and-drop: позиция → раздел {targetSystemId}, " +
+            (afterPositionId is long after ? $"после позиции {after}" : "в начало");
+        LogPositionChanges(conn, tx, contractId, contract.ObjectId, "move",
+            plan.MovedRoots.Select(id => (id, details)));
         var next = BumpPositionRevision(conn, tx);
         var receipt = DocumentWriteReceipt(conn, tx, checked((int)contractId), expectedRevision, revision, next, before);
         tx.Commit();

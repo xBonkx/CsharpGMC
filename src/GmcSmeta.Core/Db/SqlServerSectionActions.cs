@@ -43,20 +43,24 @@ public static partial class SqlServerDatabase
     }
 
     private static void RenumberContractSections(SqlConnection conn, SqlTransaction tx, long contractId,
-        IReadOnlyList<SectionEntry> sections)
+        IReadOnlyList<SectionEntry> sections) =>
+        WriteContractSectionOrder(conn, tx, contractId, sections.Select(section => section.Id).ToArray());
+
+    internal static void WriteContractSectionOrder(SqlConnection conn, SqlTransaction tx, long contractId,
+        IReadOnlyList<long> sectionIds)
     {
         using (var create = new SqlCommand("CREATE TABLE #new_section_order (id BIGINT PRIMARY KEY, ord INT NOT NULL)", conn, tx))
             create.ExecuteNonQuery();
-        for (var offset = 0; offset < sections.Count; offset += 250)
+        for (var offset = 0; offset < sectionIds.Count; offset += 250)
         {
-            var chunk = sections.Skip(offset).Take(250).ToList();
+            var chunk = sectionIds.Skip(offset).Take(250).ToList();
             using var insert = new SqlCommand { Connection = conn, Transaction = tx };
             var values = new List<string>();
             for (var i = 0; i < chunk.Count; i++)
             {
                 var key = i.ToString(CultureInfo.InvariantCulture);
                 values.Add($"(@id{key},@ord{key})");
-                insert.Parameters.Add($"@id{key}", SqlDbType.BigInt).Value = chunk[i].Id;
+                insert.Parameters.Add($"@id{key}", SqlDbType.BigInt).Value = chunk[i];
                 insert.Parameters.Add($"@ord{key}", SqlDbType.Int).Value = offset + i;
             }
             insert.CommandText = "INSERT INTO #new_section_order(id,ord) VALUES " + string.Join(",", values);
@@ -66,7 +70,7 @@ public static partial class SqlServerDatabase
             "UPDATE sy SET [order]=s.ord FROM dbo.systems sy " +
             "JOIN #new_section_order s ON s.id=sy.id WHERE sy.contract_id=@contract", conn, tx);
         update.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-        if (update.ExecuteNonQuery() != sections.Count)
+        if (update.ExecuteNonQuery() != sectionIds.Count)
             throw new DBConcurrencyException("Порядок разделов изменился во время сохранения.");
     }
 

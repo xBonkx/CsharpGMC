@@ -704,6 +704,32 @@ internal static class PilotCases
                 FROM dbo.positions WHERE system_id=@system
             ) q WHERE q.[order]<>q.expected
             """, ("@system", system)) == 0, "Remaining order was not compacted");
+
+        var many = new List<long>();
+        using (var cmd = new SqlCommand(
+            "SELECT TOP(257) id FROM dbo.positions WHERE system_id=@system AND id<>@source ORDER BY [order],id", conn))
+        {
+            cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = system;
+            cmd.Parameters.Add("@source", SqlDbType.BigInt).Value = source;
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read()) many.Add(SqlInteger.ReadInt64(reader, 0));
+        }
+        PilotRunner.Check(many.Count == 257, "Multi-chunk delete selection");
+        var auditBefore = PilotRunner.Long(conn,
+            "SELECT COUNT_BIG(*) FROM dbo.change_log WHERE contract_id=@id AND entity=N'position' AND action=N'delete'", ("@id", full));
+        var beforeReject = p.Revision();
+        var blocked = SqlServerDatabase.DeletePositions(cs, full, many.Append(source).ToArray(), beforeReject);
+        PilotRunner.Check(!blocked.Saved && Count() == 2498 && p.Revision() == beforeReject,
+            "Linked stage row rejects complete large selection");
+        var manyDeleted = SqlServerDatabase.DeletePositions(cs, full, many, beforeReject);
+        PilotRunner.Check(manyDeleted.Saved && Count() == 2241 && p.Revision() == manyDeleted.Revision,
+            "Multi-chunk selection deleted");
+        PilotRunner.Check(PilotRunner.Long(conn,
+            "SELECT COUNT_BIG(*) FROM dbo.change_log WHERE contract_id=@id AND entity=N'position' AND action=N'delete'", ("@id", full)) == auditBefore + 257,
+            "Exactly one audit per explicit selection across chunks");
+        PilotRunner.Check(PilotRunner.Long(conn,
+            "SELECT COUNT_BIG(*) FROM dbo.positions WHERE id=@source", ("@source", source)) == 1,
+            "Linked stage anchor survives bulk delete");
     }
 
     private static void WorkPrices(PilotRunner p) => PilotBatchWriteEvidence.Run(p);
