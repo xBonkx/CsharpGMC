@@ -1,3 +1,5 @@
+13.12.2026 — S-1.08/.17/.18/.40 PARTIAL: потоковый bounded fingerprint без полного буфера, chunked exact UTF-16, ограничение input enumeration, allocation-free scope merge, idle feed short-circuit и versioned partial cursor checkpoint. 6 xUnit + расширение Pilot case подготовлены, не запускались; .NET/SQL/WPF недоступны. Runtime writers/DDL не менялись, 20 PARTIAL/34 NOT STARTED/0 DONE. [Доказательства и остаток](S1_RESOURCE_CHECKPOINT_20261213.md).
+
 13.12.2026 — **S-1** (SQL-CONCUR-01): короткое название инициативы по указанию владельца. [Единый TODO](SQL_CONCURRENCY_TODO_20261213.md); ID, статусы и учёт без изменений.
 
 13.12.2026 — SQL-CONCUR-01.17/.18 PARTIAL: real journal CT feed, compact atomic notifications, bounded same-COMMIT pages и Snapshot bootstrap; CT/guard reset останавливает новые writes, durable reconciliation сохранён. 14/14 targeted xUnit,68/68 combined SQL PASS. 34 NOT STARTED/20 PARTIAL/0 DONE. По указанию владельца после push — ПАУЗА; WPF/остальные writers ещё не переключены. [Доказательства и остаток](SQL_CONCURRENCY_FEED_20261213.md).
