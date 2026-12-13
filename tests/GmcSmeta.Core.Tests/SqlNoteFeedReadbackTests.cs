@@ -799,4 +799,37 @@ public sealed class SqlNoteFeedReadbackTests
         Assert.Equal(new[] { (7L, SqlPositionFeedFields.PnrCost) }, gate.TryBegin()!.Pending);
     }
 
+    [Fact]
+    public void OwnedNoteBootstrapRejectsUnrelatedServerCatalogNonceAndAuthenticationBeforeSql()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        const string server = @"(localdb)\GmcSqlConcur_1234abcd";
+        const string catalog = "GmcSmetaPilot_SqlConcur_abcdef012345";
+        string Cs(string dataSource, string database, bool integrated = true) =>
+            new Microsoft.Data.SqlClient.SqlConnectionStringBuilder
+            {
+                DataSource = dataSource, InitialCatalog = database, IntegratedSecurity = integrated
+            }.ConnectionString;
+        Assert.Throws<InvalidOperationException>(() => SqlPositionFeedBootstrap.CaptureOwnedNotesAsync(
+            Cs("localhost", catalog), nonce, 7, [1], default));
+        Assert.Throws<InvalidOperationException>(() => SqlPositionFeedBootstrap.CaptureOwnedNotesAsync(
+            Cs(server, "GmcSmetaPilot_other"), nonce, 7, [1], default));
+        Assert.Throws<InvalidOperationException>(() => SqlPositionFeedBootstrap.CaptureOwnedNotesAsync(
+            Cs(server, catalog), "invalid", 7, [1], default));
+        Assert.Throws<InvalidOperationException>(() => SqlPositionFeedBootstrap.CaptureOwnedNotesAsync(
+            Cs(server, catalog, false), nonce, 7, [1], default));
+        Assert.Throws<ArgumentException>(() => SqlPositionFeedBootstrap.CaptureOwnedNotesAsync(
+            Cs(server, catalog), nonce, 7, [], default));
+    }
+
+    [Fact]
+    public async Task CancelledOwnedNoteBootstrapNeverOpensSql()
+    {
+        var cs = @"Data Source=(localdb)\GmcSqlConcur_1234abcd;Initial Catalog=GmcSmetaPilot_SqlConcur_abcdef012345;Integrated Security=True";
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => SqlPositionFeedBootstrap.CaptureOwnedNotesAsync(
+            cs, "abcdef0123456789abcdef0123456789", 7, [1], cts.Token));
+    }
+
 }
