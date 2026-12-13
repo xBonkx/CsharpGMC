@@ -110,6 +110,62 @@ internal static class SqlWriteFeedChecks
         if (Poll(bootstrap).Notifications.Count != 1) throw new Exception("Bootstrap gap lost a committed edit.");
         Pass("journal_feed_bootstrap_cursor_and_displayed_originals_share_one_snapshot_without_gap");
 
+        // A note-only projection reads just its changed rows, not the whole estimate.
+        // Capture the initial cursor and exact visible originals in the same Snapshot.
+        SqlWriteFeedCursor viewCursor;
+        using (var snapshot = conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            viewCursor = SqlWriteNotificationFeed.CaptureCursor(conn, snapshot);
+            var viewOriginals = SqlNoteWriteBaseline.ReadOriginals(conn, snapshot,
+                [((long)document, row + 161), ((long)document, row + 160)]);
+            if (viewOriginals[0].PositionId != row + 161 || viewOriginals[1].PositionId != row + 160)
+                throw new Exception("Set-based original read lost requested order.");
+            snapshot.Commit();
+        }
+        var gate = new SqlNoteFeedPublicationGate(new(document, [row + 160, row + 161]), viewCursor);
+        SqlNoteFeedRefreshResult Refresh(SqlNoteFeedReadTicket ticket)
+        {
+            using var snapshot = conn.BeginTransaction(IsolationLevel.Snapshot);
+            var result = SqlNoteFeedReadback.Read(conn, snapshot, ticket);
+            snapshot.Commit();
+            return result;
+        }
+
+        Save(row + 160, "scoped note first");
+        Save(row + 160, "scoped note latest");
+        Save(row + 150, "outside note projection");
+        var firstTicket = gate.TryBegin() ?? throw new Exception("Missing refresh ticket.");
+        var refresh = Refresh(firstTicket);
+        if (refresh.State != SqlNoteFeedRefreshState.Ready || !gate.CanPublish(refresh) ||
+            refresh.Originals.Count != 1 || refresh.Originals[0].PositionId != row + 160 ||
+            !refresh.Originals[0].OriginalNote.Equals(SqlWriteValue.From("scoped note latest")))
+            throw new Exception("Scoped refresh read an unrelated row or missed the latest value.");
+        // The fixture's in-memory publication is complete; no actual WPF editor is exercised here.
+        if (!gate.ConfirmPublished(refresh) || gate.ConfirmPublished(refresh))
+            throw new Exception("Refresh watermark was not accepted exactly once.");
+        Pass("journal_feed_scoped_readback_deduplicates_visible_notes_and_preserves_input_order");
+
+        gate.SetPending(row + 161, true);
+        Save(row + 161, "foreign note during pending edit");
+        Save(row + 160, "independent note during pending edit");
+        var heldCursor = gate.Cursor;
+        var deferred = Refresh(gate.TryBegin() ?? throw new Exception("Missing deferred refresh ticket."));
+        if (deferred.State != SqlNoteFeedRefreshState.DeferredPendingInput || deferred.Originals.Count != 0 ||
+            !gate.Reject(deferred) || !ReferenceEquals(gate.Cursor, heldCursor))
+            throw new Exception("Pending note overlap advanced the cursor or published readback.");
+        gate.SetPending(row + 161, false);
+        var retired = Refresh(gate.TryBegin() ?? throw new Exception("Missing retry ticket."));
+        gate.Retire();
+        if (gate.ConfirmPublished(retired) || !ReferenceEquals(gate.Cursor, heldCursor))
+            throw new Exception("Retired editor generation advanced the cursor.");
+        var retry = Refresh(gate.TryBegin() ?? throw new Exception("Missing current retry ticket."));
+        if (retry.State != SqlNoteFeedRefreshState.Ready || retry.Originals.Count != 2 ||
+            !retry.Originals.Select(o => o.PositionId).SequenceEqual(new[] { row + 160, row + 161 }) ||
+            !gate.ConfirmPublished(retry))
+            throw new Exception("Deferred notes were lost on retry.");
+        gate.Close();
+        Pass("journal_feed_scoped_readback_defers_pending_input_and_replays_after_generation_change");
+
         if (!Poll(new(Guid.NewGuid(), cursor.Version, cursor.TrackingStartVersion, cursor.JournalTableObjectId)).RequiresResync ||
             !Poll(new(epoch, long.MaxValue, cursor.TrackingStartVersion, cursor.JournalTableObjectId)).RequiresResync || !Poll(new(epoch, 0, cursor.TrackingStartVersion, cursor.JournalTableObjectId)).RequiresResync)
             throw new Exception("Wrong epoch, future or expired cursor returned plausible empty success.");
