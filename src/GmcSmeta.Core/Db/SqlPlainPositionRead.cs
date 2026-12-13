@@ -174,9 +174,9 @@ internal static class SqlPlainPositionRead
         return Array.AsReadOnly(result);
     }
 
-    // Same-size projection batches use stable SQL text regardless of the changed
-    // field masks. Reuse the contract parameter only when every row shares it.
-    // 256 rows still use at most 768 parameters, below SQL Server's limit.
+    // Same-size batches with the same uniform/mixed shape reuse SQL text.
+    // Bootstrap normally shares both contract and field mask; mixed refreshes
+    // retain individual masks. At most 768 parameters, below SQL Server's limit.
     internal static string BindTargets(SqlCommand command,
         IReadOnlyList<(long ContractId, long PositionId)> targets, int[]? masks)
     {
@@ -186,17 +186,20 @@ internal static class SqlPlainPositionRead
         var sharedContract = targets.All(t => t.ContractId == targets[0].ContractId);
         if (sharedContract)
             command.Parameters.Add("@contract", SqlDbType.BigInt).Value = targets[0].ContractId;
+        var sharedMask = masks is not null && masks.All(mask => mask == masks[0]);
+        if (sharedMask)
+            command.Parameters.Add("@mask", SqlDbType.Int).Value = masks![0];
         var values = new string[targets.Count];
         for (var index = 0; index < targets.Count; index++)
         {
             var suffix = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var contract = sharedContract ? "@contract" : "@contract" + suffix;
             values[index] = "(" + contract + ",@position" + suffix + "," + suffix +
-                (masks is null ? "" : ",@mask" + suffix) + ")";
+                (masks is null ? "" : sharedMask ? ",@mask" : ",@mask" + suffix) + ")";
             command.Parameters.Add("@position" + suffix, SqlDbType.BigInt).Value = targets[index].PositionId;
             if (!sharedContract)
                 command.Parameters.Add(contract, SqlDbType.BigInt).Value = targets[index].ContractId;
-            if (masks is not null)
+            if (masks is not null && !sharedMask)
                 command.Parameters.Add("@mask" + suffix, SqlDbType.Int).Value = masks[index];
         }
         return string.Join(",", values);
