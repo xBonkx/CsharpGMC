@@ -106,4 +106,25 @@ public sealed class CostSummaryDeltaTests
         Assert.Equal(0, unchanged);
     }
 
+    [Fact]
+    public void ActualZeroAndClearedFactRetainPlanAndOnlyExpectedFinancialEffects()
+    {
+        var row = Row();
+        var zero = row with { FactPrice = 0m, Fact = true, UCost = 0m, MCost = row.ComponentCost, NoCost = false };
+        var fields = new Dictionary<long, SqlPositionFeedFields> { [row.Id] = SqlPositionFeedFields.FactCost };
+        var data = new CostSummaryData([], [row], [], [], 0m);
+        var next = Assert.IsType<CostSummaryData>(SqlServerCostSummary.TryPatchPlanningRows(data, fields, [zero], out var missing));
+        Assert.Equal(0, missing);
+        Assert.Equal(row.Plan, next.Rows[0].Plan);
+        Assert.Equal(0m, next.Rows[0].FactPrice);
+        Assert.True(next.Rows[0].Fact);
+        var cleared = Assert.IsType<CostSummaryData>(SqlServerCostSummary.TryPatchPlanningRows(next, fields, [row], out _));
+        Assert.Equal(row, cleared.Rows[0]);
+        Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(data, fields, [zero with { Plan = 999m }], out _));
+        Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(data, fields, [zero with { Supplier = "B" }], out _));
+        Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(data, fields, [zero with { ComponentCost = 99m }], out _));
+        fields[row.Id] |= SqlPositionFeedFields.Supplier;
+        Assert.NotNull(SqlServerCostSummary.TryPatchPlanningRows(data, fields, [zero with { Supplier = "B" }], out _));
+    }
+
 }
