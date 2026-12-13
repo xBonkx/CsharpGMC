@@ -15,19 +15,12 @@ public static partial class SqlServerCostSummary
 
     public static bool CanPatchCostRow(CostSummaryRow previous, CostSummaryRow observed, string field)
     {
-        var normalized = field switch
-        {
-            "supplier" => observed with { Supplier = previous.Supplier },
-            "purchase_price" => observed with { Plan = previous.Plan, UCost = previous.UCost,
-                MCost = previous.MCost, NoCost = previous.NoCost },
-            "work_cost" => observed with { UWcost = previous.UWcost, WCost = previous.WCost,
-                NowCost = previous.NowCost },
-            "work_sell" => observed with { UWsell = previous.UWsell, WSell = previous.WSell,
-                NowSell = previous.NowSell },
-            _ => null
-        };
-        return normalized == previous;
+        if (field == "supplier") return observed with { Supplier = previous.Supplier } == previous;
+        return SupportsCostRowDelta(field) && CanPatchPlanningRow(previous, observed, SqlPositionFeedProjection.GroupFor(field));
     }
+
+    internal static IReadOnlyList<CostSummaryRow> OwnFinancialRows(IReadOnlyList<CostSummaryRow> rows,
+        CancellationToken token) => CostRowPreview.OwnIndexedSnapshot(rows, PreviewRowId, token);
 
     // Only the three independent planning columns are allowed in the
     // complete financial view. Normalize their display effects together,
