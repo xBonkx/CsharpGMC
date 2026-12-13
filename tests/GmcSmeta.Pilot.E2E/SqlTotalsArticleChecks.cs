@@ -164,7 +164,9 @@ internal static class SqlTotalsArticleChecks
         gate.Close();
         Pass("totals_articles_feed_merges_only_changed_fields_and_defers_pending_overlap");
 
-        var queueBasis = Read();
+        var queueBootstrap = SqlTotalsArticleFeed.CaptureAsync(cs, document).GetAwaiter().GetResult();
+        var queuePublication = new SqlNoteFeedPublicationGate(queueBootstrap.View, queueBootstrap.Cursor);
+        var queueBasis = queueBootstrap.Original;
         var failed = Create(queueBasis, SqlTotalsArticle.PnrCost, 21m);
         var independent = Create(queueBasis, SqlTotalsArticle.OtherCost, 22m);
         var overlapping = Create(queueBasis, SqlTotalsArticle.PnrCost, 23m);
@@ -173,10 +175,14 @@ internal static class SqlTotalsArticleChecks
         using var hold = fifo.Reserve();
         var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(session, epoch,
             prepared => Task.FromResult(SqlWriteExecutor.ExecutePrepared(cs, prepared))));
-        var tasks = new[] { failed, independent, overlapping }.Select(command =>
-            queue.EnqueueScoped(SqlWriteExecutor.Prepare(command.Intent, command), fifo.Reserve())).ToArray();
+        var submissions = new[] { failed, independent, overlapping }.Select(command =>
+            queue.EnqueueProtected(SqlWriteExecutor.Prepare(command.Intent, command), fifo, queuePublication)).ToArray();
+        var queueTicket = queuePublication.TryBegin()!;
+        if (queueTicket.Pending.Count != 2)
+            throw new Exception("Protected article FIFO did not coalesce pending fields.");
+        queuePublication.Release(queueTicket);
         hold.Dispose();
-        var receipts = Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var receipts = Task.WhenAll(submissions.Select(s => s.Completion)).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
         queue.WhenIdleAsync().GetAwaiter().GetResult();
         if (receipts[0].Saved || !receipts[0].IsolatedConflict || !receipts[1].Saved || receipts[2].Saved ||
             !ReferenceEquals(receipts[2].ScopedIntent, overlapping.Intent) || !queue.Blocked)
@@ -184,6 +190,16 @@ internal static class SqlTotalsArticleChecks
         Expect(SqlTotalsArticle.PnrCost, 24d);
         Expect(SqlTotalsArticle.OtherCost, 22d);
         Pass("totals_articles_fifo_continues_independent_article_after_isolated_conflict");
+        submissions[1].ReleaseAfterOwnerResolution(); // confirmed independent article published by test owner
+        queueTicket = queuePublication.TryBegin()!;
+        if (!queueTicket.Pending.SetEquals(new[] { ((long)document, SqlPositionFeedFields.PnrCost) }))
+            throw new Exception("Article acknowledgement released unrelated pending input.");
+        var queueRead = SqlNoteFeedReadback.ReadAsync(cs, queueTicket, default).GetAwaiter().GetResult();
+        if (queueRead.State != SqlNoteFeedRefreshState.DeferredPendingInput ||
+            !queuePublication.Reject(queueRead) || !ReferenceEquals(queuePublication.Cursor, queueBootstrap.Cursor))
+            throw new Exception("Protected article FIFO advanced the cursor despite unresolved overlap.");
+        queuePublication.Close();
+        Pass("totals_articles_protected_fifo_retains_conflicted_and_unsent_input");
 
         // A complete financial view needs stronger evidence than the article-only
         // editor: one coherent bootstrap and no skipped monetary dependencies.
