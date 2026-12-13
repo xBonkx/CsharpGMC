@@ -54,12 +54,37 @@ internal static class SqlPositionCopy
             var children = group.Where(row => row.Parent is long parent && !row.Outside && !roots[parent].Outside).ToArray();
             if (!wholeContract) return selected.Concat(children);
             var byParent = children.ToLookup(row => row.Parent!.Value);
-            return selected.SelectMany(root => new[] { root }.Concat(byParent[root.Id]));
+            return Interleave(selected, byParent);
         }
-        var ordered = rows.GroupBy(row => row.System).SelectMany(Order);
+        // The SQL projection is already ordered by system and row. Walk contiguous
+        // groups without materializing another contract-wide GroupBy lookup.
+        IEnumerable<Source> Range(int start, int end)
+        {
+            for (var index = start; index < end; index++) yield return rows[index];
+        }
+        IEnumerable<Source> Ordered()
+        {
+            for (var start = 0; start < rows.Count;)
+            {
+                var end = start + 1;
+                while (end < rows.Count && rows[end].System == rows[start].System) end++;
+                foreach (var row in Order(Range(start, end))) yield return row;
+                start = end;
+            }
+        }
+        var ordered = Ordered();
         var made = new Dictionary<long, long>();
         foreach (var chunk in ordered.Chunk(BatchSize))
             InsertBatch(connection, transaction, systems, chunk, made, remapExtra);
+    }
+
+    private static IEnumerable<Source> Interleave(IEnumerable<Source> roots, ILookup<long, Source> children)
+    {
+        foreach (var root in roots)
+        {
+            yield return root;
+            foreach (var child in children[root.Id]) yield return child;
+        }
     }
 
     private static void InsertBatch(SqlConnection connection, SqlTransaction transaction, IReadOnlyDictionary<long, long> systems,
@@ -69,6 +94,7 @@ internal static class SqlPositionCopy
         var sql = new StringBuilder("SET NOCOUNT ON; DECLARE @made TABLE(src bigint PRIMARY KEY,dst bigint NOT NULL UNIQUE);");
         var expected = new HashSet<long>();
         var earlier = new HashSet<long>();
+        var systemParameters = new Dictionary<long, (string Source, string Target)>();
         for (var index = 0; index < rows.Count; index++)
         {
             var row = rows[index];
@@ -76,10 +102,16 @@ internal static class SqlPositionCopy
             var suffix = index.ToString(CultureInfo.InvariantCulture);
             var source = "@id" + suffix;
             var oldParent = "@oldParent" + suffix;
-            var sourceSystem = "@sourceSystem" + suffix;
-            var targetSystem = "@targetSystem" + suffix;
-            command.Parameters.Add(sourceSystem, SqlDbType.BigInt).Value = row.System;
-            command.Parameters.Add(targetSystem, SqlDbType.BigInt).Value = systems[row.System];
+            // A pair is immutable within this batch and may be reused by all
+            // rows of that source system. Cross-system batches still bind exact IDs.
+            if (!systemParameters.TryGetValue(row.System, out var bound))
+            {
+                bound = ("@sourceSystem" + suffix, "@targetSystem" + suffix);
+                command.Parameters.Add(bound.Source, SqlDbType.BigInt).Value = row.System;
+                command.Parameters.Add(bound.Target, SqlDbType.BigInt).Value = systems[row.System];
+                systemParameters.Add(row.System, bound);
+            }
+            var (sourceSystem, targetSystem) = bound;
             command.Parameters.Add(source, SqlDbType.BigInt).Value = row.Id;
             command.Parameters.Add(oldParent, SqlDbType.BigInt).Value = row.Parent is long original ? original : DBNull.Value;
             var parent = "NULL";
