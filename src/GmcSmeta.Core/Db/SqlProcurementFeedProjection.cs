@@ -43,17 +43,17 @@ internal static class SqlProcurementFeedProjection
     }
 
     internal static IReadOnlyList<SqlProcurementFieldOriginal> Capture(SqlConnection conn, SqlTransaction tx,
-        long contractId, IReadOnlyList<long> positionIds, SqlPositionFeedFields fields, CancellationToken token = default) =>
-        ReadCore(conn, tx, contractId, positionIds.Select(id => (id, fields)).ToArray(), null, token);
+        long contractId, IReadOnlyList<long> positionIds, SqlPositionFeedFields fields, CancellationToken token = default, SqlFeedProjectionBudget? budget = null) =>
+        ReadCore(conn, tx, contractId, positionIds.Select(id => (id, fields)).ToArray(), null, token, budget);
 
     private static IReadOnlyList<SqlProcurementFieldOriginal> ReadCore(SqlConnection conn, SqlTransaction tx,
         long contractId, IReadOnlyList<(long PositionId, SqlPositionFeedFields Fields)> targets,
-        IReadOnlyDictionary<long, long>? expectedIds, CancellationToken token)
+        IReadOnlyDictionary<long, long>? expectedIds, CancellationToken token, SqlFeedProjectionBudget? budget = null)
     {
         token.ThrowIfCancellationRequested();
         if (targets.Count == 0) return [];
         var originals = new List<SqlProcurementFieldOriginal>();
-        long bytes = 0;
+        var textBudget = budget ?? new SqlFeedProjectionBudget();
         _ = SqlPlainPositionRead.ReadProcurementProjection(conn, tx,
             targets.Select(t => (contractId, t.PositionId, t.Fields)).ToArray(), Project, token);
         return originals.AsReadOnly();
@@ -64,13 +64,14 @@ internal static class SqlProcurementFeedProjection
             if (expectedIds is not null && id != expectedIds[position])
                 throw new SqlWriteDependencyException("Displayed procurement identity changed.");
             var fields = (SqlPositionFeedFields)reader.GetInt32(12);
-            if (!reader.IsDBNull(14))
-            {
-                var length = reader.GetChars(14, 0, null, 0, 0);
-                if (length > SqlWriteBinaryCodec.MaxTextLength || length * 2 > SqlWriteBinaryCodec.MaxPayloadBytes - bytes)
-                    throw new SqlWriteDependencyException("Procurement note budget exceeded.");
-                bytes += length * 2;
-            }
+            textBudget.ChargeIdentity(reader);
+            // Charge each SQL string once; stage/source may serve two groups.
+            textBudget.Charge(reader, 14);
+            textBudget.Charge(reader, 15);
+            textBudget.Charge(reader, 16);
+            textBudget.Charge(reader, 18);
+            textBudget.Charge(reader, 19);
+            textBudget.Charge(reader, 21);
             var identity = new SqlNoteWriteBaseline(reader, contract, position);
             SqlWriteValue Value(int ordinal) => SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetValue(ordinal));
             foreach (var (group, field, ordinal, companion) in Fields)
