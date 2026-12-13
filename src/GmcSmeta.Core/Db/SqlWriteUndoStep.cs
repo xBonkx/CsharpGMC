@@ -20,17 +20,23 @@ public sealed class SqlWriteUndoStep
         // owner identity. Retain only the non-written originals from the intent.
         // Both collections have the same canonical target order. Walk them
         // once; no hash set proportional to the entire written group.
-        var retained = new List<SqlWriteExpectation>(source.Expectations.Count - receipt.Changes.Count);
+        var retained = new SqlWriteExpectation[source.Expectations.Count - receipt.Changes.Count];
         var index = 0;
+        var kept = 0;
         foreach (var original in source.Expectations)
         {
             if (index < receipt.Changes.Count && original.Target == receipt.Changes[index].Target)
                 index++;
-            else retained.Add(original);
+            else
+            {
+                if (kept == retained.Length)
+                    throw new InvalidOperationException("Receipt targets missing from original evidence.");
+                retained[kept++] = original;
+            }
         }
-        if (index != receipt.Changes.Count)
+        if (index != receipt.Changes.Count || kept != retained.Length)
             throw new InvalidOperationException("Receipt targets missing from original evidence.");
-        dependencies = retained.ToArray();
+        dependencies = retained;
     }
 
     public static SqlWriteUndoStep FromConfirmed(Guid ownerSession, SqlWriteIntent source, SqlWriteExecutionResult result)
