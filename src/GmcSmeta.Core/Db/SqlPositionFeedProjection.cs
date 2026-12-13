@@ -35,13 +35,13 @@ internal static class SqlPositionFeedProjection
 
     internal sealed record Result(IReadOnlyList<SqlNoteWriteBaseline> Notes, IReadOnlyList<SqlPurchasePriceOriginal> Numbers);
     internal static Result Read(SqlConnection conn, SqlTransaction tx, long contractId,
-        IReadOnlyList<(long Id, SqlPositionFeedFields Fields)> targets)
+        IReadOnlyList<(long Id, SqlPositionFeedFields Fields)> targets, CancellationToken token = default)
     {
         var notes = new List<SqlNoteWriteBaseline>();
         var numbers = new List<SqlPurchasePriceOriginal>();
         long bytes = 0;
         _ = SqlPlainPositionRead.ReadProjection(conn, tx,
-            targets.Select(t => (contractId, t.Id, t.Fields)).ToArray(), Project);
+            targets.Select(t => (contractId, t.Id, t.Fields)).ToArray(), Project, token);
         return new(notes.AsReadOnly(), numbers.AsReadOnly());
 
         bool Project(SqlDataReader reader, long contract, long position)
