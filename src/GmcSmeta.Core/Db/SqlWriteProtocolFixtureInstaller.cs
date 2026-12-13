@@ -23,6 +23,7 @@ internal static class SqlWriteProtocolFixtureInstaller
         using var conn = schema32 ? SqlWriteClientAdmission.OpenOwnedFixtureTransport(connectionString, nonce) :
             SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+        SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
         SqlWriteScopeLocks.Acquire(conn, tx,
             new([new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Exclusive)]), 0);
         using (var preflight = new SqlCommand("""
