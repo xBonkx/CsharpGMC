@@ -69,6 +69,8 @@ public static class SqlNoteFeedReadback
     {
         ArgumentNullException.ThrowIfNull(ticket);
         token.ThrowIfCancellationRequested();
+        if (ticket.View.FinancialRows is not null)
+            throw new InvalidOperationException("Financial row tickets require the complete financial snapshot reader.");
         // Feed validates Snapshot, connection and Pilot scope, including on an empty page.
         var page = SqlWriteNotificationFeed.Read(connection, transaction, ticket.Cursor, pageSize, token, requireCompleteGuardCoverage);
         return ReadFromPage(connection, transaction, ticket, page, token);
