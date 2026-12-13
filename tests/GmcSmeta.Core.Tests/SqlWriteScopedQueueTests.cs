@@ -164,6 +164,11 @@ public sealed class SqlWriteScopedQueueTests
         { attempts++; return Task.FromResult(Confirm(c)); }));
         var foreign = Command(Guid.NewGuid(), epoch, 1);
         Assert.Same(foreign.Intent, (await queue.EnqueueScoped(foreign, gate.Reserve())).ScopedIntent);
+        Assert.True(queue.Blocked);
+        var later = Command(session, epoch, 3);
+        Assert.Same(later.Intent, (await queue.EnqueueScoped(later, gate.Reserve())).ScopedIntent);
+        Assert.Equal(0, attempts);
+        queue.ResumeAfterReadback();
         using var discarded = gate.Reserve();
         discarded.Dispose();
         var command = Command(session, epoch, 2);
@@ -175,4 +180,102 @@ public sealed class SqlWriteScopedQueueTests
         Assert.Equal(0, attempts);
         await Assert.ThrowsAsync<InvalidOperationException>(() => queue.Enqueue(new ContractCellSaveQueue.Edit(2, "note", "legacy"), gate.Reserve()));
     }
+
+    [Fact]
+    public async Task DuplicateReservationCannotReleaseInFlightWriteOrAdmitLaterInput()
+    {
+        var session = Guid.NewGuid();
+        var epoch = Guid.NewGuid();
+        var gate = new OrderedWriteGate();
+        var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(session, epoch, async c =>
+        {
+            entered.TrySetResult(true);
+            await finish.Task.ConfigureAwait(false);
+            return Confirm(c);
+        }));
+        var first = Command(session, epoch, 1);
+        var reservation = gate.Reserve();
+        var pending = queue.EnqueueScoped(first, reservation);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var duplicate = Command(session, epoch, 2);
+            var rejected = await queue.EnqueueScoped(duplicate, reservation);
+            Assert.False(rejected.Saved);
+            Assert.Same(duplicate.Intent, rejected.ScopedIntent);
+            Assert.True(queue.Blocked);
+            using var next = gate.Reserve();
+            var waiting = next.WaitAsync();
+            Assert.False(waiting.IsCompleted);
+            finish.TrySetResult(true);
+            Assert.True((await pending.WaitAsync(TimeSpan.FromSeconds(5))).Saved);
+            await waiting.WaitAsync(TimeSpan.FromSeconds(5));
+            await queue.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(queue.Blocked);
+        }
+        finally { finish.TrySetResult(true); }
+    }
+
+    [Fact]
+    public async Task DifferentGateAndReversedReservationsAreRefusedWithoutLosingInput()
+    {
+        var session = Guid.NewGuid();
+        var epoch = Guid.NewGuid();
+        var gate = new OrderedWriteGate();
+        var other = new OrderedWriteGate();
+        var dispatched = new List<Guid>();
+        var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(session, epoch, c =>
+        {
+            dispatched.Add(c.Intent.OperationId);
+            return Task.FromResult(Confirm(c));
+        }));
+        using var hold = gate.Reserve();
+        var earlier = gate.Reserve();
+        var accepted = Command(session, epoch, 2);
+        var pending = queue.EnqueueScoped(accepted, gate.Reserve());
+        var reversed = Command(session, epoch, 1);
+        var reversedResult = await queue.EnqueueScoped(reversed, earlier);
+        Assert.False(reversedResult.Saved);
+        Assert.Same(reversed.Intent, reversedResult.ScopedIntent);
+        Assert.True(queue.Blocked);
+        hold.Dispose();
+        Assert.True((await pending.WaitAsync(TimeSpan.FromSeconds(5))).Saved);
+        await queue.WhenIdleAsync();
+        queue.ResumeAfterReadback();
+        var foreign = Command(session, epoch, 3);
+        var foreignResult = await queue.EnqueueScoped(foreign, other.Reserve());
+        Assert.False(foreignResult.Saved);
+        Assert.Same(foreign.Intent, foreignResult.ScopedIntent);
+        Assert.True(queue.Blocked);
+        Assert.Equal(new[] { accepted.Intent.OperationId }, dispatched);
+    }
+
+    [Fact]
+    public async Task ClaimedReservationIsRefusedWithoutReleasingItsOriginalOwner()
+    {
+        var session = Guid.NewGuid();
+        var epoch = Guid.NewGuid();
+        var gate = new OrderedWriteGate();
+        using var original = gate.Reserve();
+        await original.WaitAsync();
+        var attempts = 0;
+        var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(session, epoch, c =>
+        {
+            attempts++;
+            return Task.FromResult(Confirm(c));
+        }));
+        var command = Command(session, epoch, 1);
+        var rejected = await queue.EnqueueScoped(command, original);
+        Assert.False(rejected.Saved);
+        Assert.Same(command.Intent, rejected.ScopedIntent);
+        using var successor = gate.Reserve();
+        var waiting = successor.WaitAsync();
+        Assert.False(waiting.IsCompleted);
+        original.Dispose();
+        await waiting.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(0, attempts);
+    }
+
 }
