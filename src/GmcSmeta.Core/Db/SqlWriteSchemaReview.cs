@@ -1,0 +1,194 @@
+using System.Data;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>Read-only schema evidence for the S-1 migration review.
+/// This report is never write admission. No business rows, DDL, or schema
+/// markers are changed. Only the exact nonce-owned synthetic LocalDB is accepted.
+/// </summary>
+internal static class SqlWriteSchemaReview
+{
+    internal sealed record Header(string ProductVersion, int Compatibility, int SnapshotState,
+        bool Tracking, bool MetadataVisible, string Schema, string AgreementManifest, bool ProtocolFootprint);
+    internal sealed record Column(string Table, string Name, string Type, int Length, int Precision,
+        int Scale, bool Nullable, bool Identity, bool Computed, string? Collation, bool HasDefault);
+    internal sealed record ForeignKey(string Table, string Name, string Column, string ReferencedSchema,
+        string ReferencedTable, string ReferencedColumn, int Ordinal, string DeleteAction,
+        string UpdateAction, bool Disabled, bool Untrusted);
+    internal sealed record IndexColumn(string Table, string Index, string Column, int Ordinal,
+        bool Primary, bool Unique, bool Disabled, bool Filtered, bool Included);
+    internal sealed record Trigger(string Table, string Name, bool Disabled, bool InsteadOf, bool VisibleDefinition);
+    internal sealed record Report(Header Environment, IReadOnlyList<Column> Columns,
+        IReadOnlyList<ForeignKey> ForeignKeys, IReadOnlyList<IndexColumn> Indexes,
+        IReadOnlyList<Trigger> Triggers, IReadOnlyList<string> Blockers);
+
+    internal const int MaximumMetadataRows = 16384;
+    // Keep an explicit review surface; the report also inventories every visible
+    // dbo table, so new dependencies cannot be silently ignored in review.
+    internal static readonly (string Table, string Column, string Type)[] Required32 =
+    [
+        ("meta","key","nvarchar"), ("meta","value","nvarchar"),
+        ("objects","id","bigint"), ("objects","archived","bit"),
+        ("contracts","id","bigint"), ("contracts","object_id","bigint"),
+        ("contracts","agreement_id","bigint"), ("contracts","annex_number","nvarchar"),
+        ("contracts","discount_percent","float"), ("contracts","company_id","bigint"),
+        ("contracts","base_contract_id","bigint"), ("contracts","stage_of","bigint"),
+        ("contracts","locked","bit"), ("contracts","stage_rest","bit"),
+        ("systems","id","bigint"), ("systems","contract_id","bigint"),
+        ("positions","id","bigint"), ("positions","system_id","bigint"),
+        ("positions","parent_id","bigint"), ("positions","stage_src","bigint"),
+        ("positions","note","nvarchar"), ("positions","formulas","nvarchar"),
+        ("positions","qty","float"), ("positions","price","float"),
+        ("positions","purchase_price","float"), ("positions","work_price","float"),
+        ("positions","work_cost","float"), ("positions","work_sell","float"),
+        ("acts","discount_percent","float"), ("acts","section_amounts_json","nvarchar"),
+        ("acts","discount_override","bit"), ("acts","manual_total_cents","bigint"),
+        ("agreements","id","bigint"), ("agreements","object_id","bigint"),
+        ("agreements","company_id","bigint"), ("agreements","archived","bit"),
+        ("agreements","row_version","timestamp"), ("agreement_files","agreement_id","bigint"),
+        ("agreement_migration_links","document_id","bigint"),
+        ("agreement_migration_links","agreement_id","bigint"),
+        ("act_lines","position_id","bigint"), ("shipment_lines","position_id","bigint"),
+        ("movements","position_id","bigint"), ("procurement","position_id","bigint")
+    ];
+
+    internal static Report CaptureOwned(string connectionString, string nonce, CancellationToken token = default)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, nonce);
+        token.ThrowIfCancellationRequested();
+        // Deliberately do not use ordinary Open: unsupported schema markers
+        // are exactly what this diagnostic must be able to describe.
+        using var conn = new SqlConnection(new SqlConnectionStringBuilder(connectionString)
+        { ConnectTimeout = 5, ApplicationName = "GMC S1 schema review" }.ConnectionString);
+        conn.Open();
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
+        using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+        using (var identity = new SqlCommand("SELECT CASE WHEN " + SqlWriteClientAdmission.OwnedFixturePredicate +
+            " THEN 1 ELSE 0 END;", conn, tx) { CommandTimeout = 5 })
+        {
+            identity.Parameters.Add("@nonce", SqlDbType.NVarChar, 40).Value = nonce;
+            using var cancel = SqlReadCancellation.Register(identity, token);
+            if (!Equals(identity.ExecuteScalar(), 1))
+                throw new InvalidOperationException("Owned schema review fixture mismatch.");
+        }
+        var result = Capture(conn, tx, token);
+        tx.Commit();
+        return result;
+    }
+
+    // Only the owned entry or the already-owned fixture runner may call this.
+    // ReadCommitted metadata report is diagnostic, not a coherent cutover
+    // certificate. Quiesce DDL independently before comparing two reports.
+    internal static Report Capture(SqlConnection conn, SqlTransaction tx, CancellationToken token = default)
+    {
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
+        if (!ReferenceEquals(tx.Connection, conn)) throw new InvalidOperationException("Active review transaction required.");
+        token.ThrowIfCancellationRequested();
+        using var command = new SqlCommand("""
+            SELECT CONVERT(nvarchar(128),SERVERPROPERTY('ProductVersion')),CONVERT(int,d.compatibility_level),
+                CONVERT(int,d.snapshot_isolation_state),
+                CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM sys.change_tracking_databases ct WHERE ct.database_id=d.database_id) THEN 1 ELSE 0 END),
+                CONVERT(bit,ISNULL(HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','VIEW DEFINITION'),0)),
+                ISNULL((SELECT CONVERT(nvarchar(32),[value]) FROM dbo.meta WHERE [key]=N'schema_version'),N''),
+                ISNULL((SELECT CONVERT(nvarchar(64),[value]) FROM dbo.meta WHERE [key]=N'agr10_schema_manifest'),N'')
+            FROM sys.databases d WHERE d.database_id=DB_ID();
+            """ + " " + SqlWriteClientAdmission.ProtocolFootprintSql + " " + """
+            SELECT TOP(16385) t.name,c.name,TYPE_NAME(c.system_type_id),CONVERT(int,c.max_length),
+                CONVERT(int,c.precision),CONVERT(int,c.scale),c.is_nullable,c.is_identity,c.is_computed,
+                c.collation_name,CONVERT(bit,CASE WHEN c.default_object_id=0 THEN 0 ELSE 1 END)
+            FROM sys.tables t JOIN sys.columns c ON c.object_id=t.object_id
+            WHERE t.is_ms_shipped=0 AND SCHEMA_NAME(t.schema_id)=N'dbo' ORDER BY t.name,c.column_id;
+            SELECT TOP(16385) t.name,f.name,c.name,SCHEMA_NAME(rt.schema_id),rt.name,rc.name,
+                fc.constraint_column_id,f.delete_referential_action_desc,f.update_referential_action_desc,
+                f.is_disabled,f.is_not_trusted
+            FROM sys.foreign_keys f JOIN sys.foreign_key_columns fc ON fc.constraint_object_id=f.object_id
+            JOIN sys.tables t ON t.object_id=f.parent_object_id JOIN sys.columns c ON c.object_id=t.object_id AND c.column_id=fc.parent_column_id
+            JOIN sys.tables rt ON rt.object_id=f.referenced_object_id JOIN sys.columns rc ON rc.object_id=rt.object_id AND rc.column_id=fc.referenced_column_id
+            WHERE SCHEMA_NAME(t.schema_id)=N'dbo' ORDER BY t.name,f.name,fc.constraint_column_id;
+            SELECT TOP(16385) t.name,i.name,c.name,CONVERT(int,ic.key_ordinal),i.is_primary_key,i.is_unique,
+                i.is_disabled,i.has_filter,ic.is_included_column
+            FROM sys.tables t JOIN sys.indexes i ON i.object_id=t.object_id
+            JOIN sys.index_columns ic ON ic.object_id=i.object_id AND ic.index_id=i.index_id
+            JOIN sys.columns c ON c.object_id=t.object_id AND c.column_id=ic.column_id
+            WHERE t.is_ms_shipped=0 AND SCHEMA_NAME(t.schema_id)=N'dbo' AND i.name IS NOT NULL
+            ORDER BY t.name,i.name,ic.index_column_id;
+            SELECT TOP(16385) t.name,tr.name,tr.is_disabled,tr.is_instead_of_trigger,
+                CONVERT(bit,CASE WHEN OBJECT_DEFINITION(tr.object_id) IS NULL THEN 0 ELSE 1 END)
+            FROM sys.triggers tr JOIN sys.tables t ON t.object_id=tr.parent_id
+            WHERE tr.is_ms_shipped=0 AND SCHEMA_NAME(t.schema_id)=N'dbo' ORDER BY t.name,tr.name;
+            """, conn, tx) { CommandTimeout = 30 };
+        using var cancel = SqlReadCancellation.Register(command, token);
+        using var reader = command.ExecuteReader();
+        if (!reader.Read()) throw new InvalidDataException("Missing SQL schema review header.");
+        var version = reader.GetString(0); var compatibility = reader.GetInt32(1);
+        var snapshot = reader.GetInt32(2); var tracking = reader.GetBoolean(3);
+        var visible = reader.GetBoolean(4); var schema = reader.GetString(5); var manifest = reader.GetString(6);
+        if (reader.Read() || !reader.NextResult() || !reader.Read())
+            throw new InvalidDataException("Missing protocol footprint review.");
+        var footprint = reader.GetInt32(0) != 0;
+        if (reader.Read()) throw new InvalidDataException("Ambiguous protocol footprint.");
+        var header = new Header(version, compatibility, snapshot, tracking, visible, schema, manifest, footprint);
+        List<T> Read<T>(Func<SqlDataReader,T> project)
+        {
+            if (!reader.NextResult()) throw new InvalidDataException("Missing schema metadata set.");
+            var rows = new List<T>();
+            while (reader.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                if (rows.Count == MaximumMetadataRows) throw new InvalidDataException("Schema review metadata budget exceeded.");
+                rows.Add(project(reader));
+            }
+            return rows;
+        }
+        var columns = Read(r => new Column(r.GetString(0),r.GetString(1),r.GetString(2),r.GetInt32(3),
+            r.GetInt32(4),r.GetInt32(5),r.GetBoolean(6),r.GetBoolean(7),r.GetBoolean(8),
+            r.IsDBNull(9) ? null : r.GetString(9),r.GetBoolean(10)));
+        var foreignKeys = Read(r => new ForeignKey(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),
+            r.GetString(4),r.GetString(5),r.GetInt32(6),r.GetString(7),r.GetString(8),r.GetBoolean(9),r.GetBoolean(10)));
+        var indexes = Read(r => new IndexColumn(r.GetString(0),r.GetString(1),r.GetString(2),r.GetInt32(3),
+            r.GetBoolean(4),r.GetBoolean(5),r.GetBoolean(6),r.GetBoolean(7),r.GetBoolean(8)));
+        var triggers = Read(r => new Trigger(r.GetString(0),r.GetString(1),r.GetBoolean(2),r.GetBoolean(3),r.GetBoolean(4)));
+        if (reader.NextResult()) throw new InvalidDataException("Unexpected schema metadata set.");
+        token.ThrowIfCancellationRequested();
+        return new(header, columns.AsReadOnly(), foreignKeys.AsReadOnly(), indexes.AsReadOnly(),
+            triggers.AsReadOnly(), Assess(header, columns, foreignKeys, indexes, triggers));
+    }
+
+    internal static IReadOnlyList<string> Assess(Header header, IReadOnlyList<Column> columns,
+        IReadOnlyList<ForeignKey> foreignKeys, IReadOnlyList<IndexColumn> indexes, IReadOnlyList<Trigger> triggers)
+    {
+        var blockers = new List<string>();
+        if (!Version.TryParse(header.ProductVersion, out var version) || version.Major < 13)
+            blockers.Add("SQL Server 2016 or later required for SESSION_CONTEXT and protocol guard SQL.");
+        if (header.Compatibility < 130) blockers.Add("Compatibility level below reviewed 130 minimum.");
+        if (!header.MetadataVisible) blockers.Add("Full database metadata visibility not established.");
+        if (header.SnapshotState != 1) blockers.Add("Snapshot isolation not enabled.");
+        if (!header.Tracking) blockers.Add("Database change tracking not enabled.");
+        if (header.ProtocolFootprint) blockers.Add("Existing protocol footprint requires separate admission review.");
+        if (header.Schema != "32" || header.AgreementManifest != "AGR10-expand-1")
+            blockers.Add("Exact schema32 and AGR10 manifest required for schema32 review.");
+        var byName = columns.ToDictionary(c => (c.Table,c.Name));
+        foreach (var required in Required32)
+            if (!byName.TryGetValue((required.Table,required.Column), out var column) || column.Type != required.Type || column.Computed)
+                blockers.Add("Missing or incompatible column: " + required.Table + "." + required.Column);
+        // Composite membership must remain a trusted enabled FK. Separate
+        // single-column foreign keys do not establish same-object ownership.
+        var composite = foreignKeys.Where(f => f.Table == "contracts" && f.ReferencedSchema == "dbo" &&
+            f.ReferencedTable == "agreements" && !f.Disabled && !f.Untrusted &&
+            f.DeleteAction == "NO_ACTION" && f.UpdateAction == "NO_ACTION").GroupBy(f => f.Name);
+        if (!composite.Any(g => g.Count() == 2 &&
+            g.Any(f => f.Ordinal == 1 && f.Column == "agreement_id" && f.ReferencedColumn == "id") &&
+            g.Any(f => f.Ordinal == 2 && f.Column == "object_id" && f.ReferencedColumn == "object_id")))
+            blockers.Add("Missing trusted composite contract/agreement object FK.");
+        foreach (var table in new[] { "objects", "contracts", "systems", "positions", "agreements" })
+            if (!indexes.Where(i => i.Table == table && i.Primary && !i.Disabled && !i.Included)
+                .Select(i => (i.Column,i.Ordinal)).SequenceEqual(new[] { ("id",1) }))
+                blockers.Add("Unreviewed primary identity: " + table);
+        foreach (var trigger in triggers.Where(t => !t.Disabled))
+            blockers.Add("Enabled trigger requires individual review: " + trigger.Table + "." + trigger.Name);
+        // Deliberate fixed non-admission result even if the shape looks right.
+        blockers.Add("Schema report is not writer admission; full dependency/permission and two-client proof required.");
+        return blockers.AsReadOnly();
+    }
+}
