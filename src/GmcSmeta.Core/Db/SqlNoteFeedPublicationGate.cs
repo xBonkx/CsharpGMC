@@ -30,7 +30,12 @@ public sealed class SqlNoteFeedView
     internal bool IsTotalsArticles => (Fields & SqlPositionFeedFields.TotalsArticles) != 0;
 
     public static SqlNoteFeedView ForTotalsArticles(long contractId,
-        SqlPositionFeedFields fields = SqlPositionFeedFields.TotalsArticles) => new(contractId, [contractId], fields);
+        SqlPositionFeedFields fields = SqlPositionFeedFields.TotalsArticles)
+    {
+        if (fields == 0 || (fields & ~SqlPositionFeedFields.TotalsArticles) != 0)
+            throw new ArgumentOutOfRangeException(nameof(fields));
+        return new(contractId, [contractId], fields);
+    }
     internal FrozenDictionary<long, long>? ProcurementPositions { get; } // procurement ID -> position ID
 
     public SqlNoteFeedView(long contractId, IEnumerable<long> positions,
