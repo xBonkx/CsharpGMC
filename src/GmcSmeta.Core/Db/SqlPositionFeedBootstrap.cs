@@ -38,7 +38,7 @@ internal static class SqlFeedSnapshot
         ArgumentNullException.ThrowIfNull(tx);
         if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot)
             throw new InvalidOperationException("Feed requires active Snapshot.");
-        SqlServerWorkspace.RequirePilotDatabase(conn.ConnectionString);
+        SqlWriteClientAdmission.RequireScopedPilot(conn.ConnectionString);
     }
 
     // Only read-only operations may use this worker. Cancellation is cooperative
@@ -48,7 +48,7 @@ internal static class SqlFeedSnapshot
         => Task.Run(async () =>
         {
             token.ThrowIfCancellationRequested();
-            SqlServerWorkspace.RequirePilotDatabase(connectionString);
+            SqlWriteClientAdmission.RequireScopedPilot(connectionString);
             using var conn = await SqlServerDatabase.OpenAsync(connectionString, token).ConfigureAwait(false);
             using var tx = (SqlTransaction)await conn.BeginTransactionAsync(IsolationLevel.Snapshot, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
@@ -118,7 +118,7 @@ public sealed class SqlPositionFeedBootstrap
     internal static Task<SqlPositionFeedBootstrap> CaptureOwnedNotesAsync(string connectionString,
         string nonce, long contractId, IEnumerable<long> positions, CancellationToken token)
     {
-        SqlServerWorkspace.RequirePilotDatabase(connectionString);
+        SqlWriteClientAdmission.RequireScopedPilot(connectionString);
         var builder = new SqlConnectionStringBuilder(connectionString);
         if (!Guid.TryParseExact(nonce, "N", out _) ||
             !System.Text.RegularExpressions.Regex.IsMatch(builder.DataSource,
