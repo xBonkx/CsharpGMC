@@ -12,18 +12,21 @@ public static partial class SqlServerCostSummary
     private const string SummarySystemsSql =
         "SELECT id,name,parent_id FROM dbo.systems WHERE contract_id=@id ORDER BY [order],id";
 
-    private const string SummaryPositionsSelectSql =
+    private const string SummaryPositionColumns =
         "SELECT p.id, p.system_id, p.name, p.unit, p.qty, p.price, p.purchase_price, " +
         "p.work_cost, p.work_sell, p.out_of_kp, p.parent_id, " +
         "pr.cost_price, sup.name, " +
-        "c.smr_mode, p.cost_color, p.cost_note, pr.id " +
-        "FROM dbo.positions p " +
+        "c.smr_mode, p.cost_color, p.cost_note";
+    private const string SummaryPositionFromSql =
+        " FROM dbo.positions p " +
         "JOIN dbo.systems sy ON sy.id=p.system_id " +
         "JOIN dbo.contracts c ON c.id=sy.contract_id " +
         "LEFT JOIN dbo.procurement pr ON pr.position_id=p.id " +
         "LEFT JOIN dbo.suppliers sup ON sup.id=pr.supplier_id " +
         "WHERE sy.contract_id=@id AND p.parent_id IS NULL " +
         "AND ISNULL(p.out_of_kp,0)=0";
+    private const string SummaryPositionsSelectSql = SummaryPositionColumns + SummaryPositionFromSql;
+    private const string FinancialPositionsSelectSql = SummaryPositionColumns + ", pr.id" + SummaryPositionFromSql;
     private const string SummaryPositionsOrderSql = " ORDER BY sy.[order], sy.id, p.[order], p.id";
     private const string SummaryPositionsSql = SummaryPositionsSelectSql + SummaryPositionsOrderSql;
 
@@ -46,6 +49,10 @@ public static partial class SqlServerCostSummary
 
     private const string CostSummaryReadBatchSql =
         SummarySystemsSql + ";" + SummaryPositionsSql + ";" +
+        SummaryComponentsSql + ";" + SummaryExpensesSql + ";" + SummaryTransportSql + ";";
+
+    private const string FinancialSummaryReadBatchSql =
+        SummarySystemsSql + ";" + FinancialPositionsSelectSql + SummaryPositionsOrderSql + ";" +
         SummaryComponentsSql + ";" + SummaryExpensesSql + ";" + SummaryTransportSql + ";";
 
     private static CostSummaryRow MapSummaryPosition(SqlDataReader r)
@@ -89,7 +96,7 @@ public static partial class SqlServerCostSummary
     {
         token.ThrowIfCancellationRequested();
         using var readTiming = StartupTrace.Measure("cost_summary_sql_and_mapping");
-        using var command = new SqlCommand(CostSummaryReadBatchSql, conn);
+        using var command = new SqlCommand(financialProcurements is null ? CostSummaryReadBatchSql : FinancialSummaryReadBatchSql, conn);
         if (transaction is not null) command.Transaction = transaction;
         command.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         using var cancellation = SqlReadCancellation.Register(command, token);
