@@ -15,6 +15,8 @@ internal static class S1ScopedNoteOwnerChecks
             throw new InvalidOperationException("Explicit owned WPF fixture opt-in required.");
         string Env(string key) => Environment.GetEnvironmentVariable("GMC_S1_WPF_" + key)
             ?? throw new InvalidOperationException("Missing owned fixture argument.");
+        var schema = Environment.GetEnvironmentVariable("GMC_S1_WPF_SCHEMA") ?? "28";
+        if (schema is not ("28" or "32")) throw new InvalidOperationException("Unknown owned WPF schema route.");
         var cs = Env("CS");
         var nonce = Env("NONCE");
         var document = long.Parse(Env("DOCUMENT"), System.Globalization.CultureInfo.InvariantCulture);
@@ -50,8 +52,11 @@ internal static class S1ScopedNoteOwnerChecks
         }
 
         // Two independent owner sessions with coherent initial projections.
-        var left = Await(SqlScopedNoteOwner.OpenOwnedAsync(cs, nonce, document, ids, new()), "left bootstrap");
-        var right = Await(SqlScopedNoteOwner.OpenOwnedAsync(cs, nonce, document, ids, new()), "right bootstrap");
+        Task<SqlScopedNoteOwner> Open() => schema == "32"
+            ? SqlScopedNoteOwner.OpenOwnedSchema32Async(cs, nonce, document, ids, new())
+            : SqlScopedNoteOwner.OpenOwnedAsync(cs, nonce, document, ids, new());
+        var left = Await(Open(), "left bootstrap");
+        var right = Await(Open(), "right bootstrap");
         var leftEditors = left.DisplayedOriginals().ToDictionary(o => o.PositionId, o => new S1ScopedNoteEditor(left, o));
         var rightEditors = right.DisplayedOriginals().ToDictionary(o => o.PositionId, o => new S1ScopedNoteEditor(right, o));
         var panel = new StackPanel();
@@ -71,7 +76,7 @@ internal static class S1ScopedNoteOwnerChecks
             Click(b.SaveButton);
             var first = Receipt(a, "left own receipt");
             var second = Receipt(b, "right independent receipt");
-            Check(first.Published && second.Published && first.Inverse is not null && second.Inverse is not null,
+            Check(first.Published && second.Published && first.HasExactInverse && second.HasExactInverse,
                 "Independent WPF notes failed or exact local inverse missing.");
             Check(a.Input.Text == "left " + suffix && b.Input.Text == "right " + suffix, "Own ACK publication mismatch.");
 
@@ -109,14 +114,20 @@ internal static class S1ScopedNoteOwnerChecks
                 recovery.Input.Input == "  retained raw " + suffix + "  " &&
                 recovery.Intent.OperationId == conflict.Intent.OperationId &&
                 a.Input.Text == recovery.Input.Input, "Conflict lost original text or exact identity.");
-            var actual = Await(Task.Run(() => SqlNoteWriteBaseline.ReadOriginal(cs, document, ids[0])), "verify peer SQL value");
-            Check(Equals(actual.OriginalNote.Value, "peer wins " + suffix), "Conflicted note overwrote peer SQL value.");
+            // A fresh admitted owner verifies authoritative SQL on either
+            // route, with no ordinary schema28 read fallback on schema32.
+            var verification = Await(Open(), "verify peer SQL value");
+            Check(Equals(verification.DisplayedOriginals().Single(o=>o.PositionId==ids[0]).OriginalNote.Value,
+                "peer wins " + suffix), "Conflicted note overwrote peer SQL value.");
+            Wait(verification.StopAsync(), "verification drain");
 
             Wait(left.StopAsync(), "left drain");
             Wait(right.StopAsync(), "right drain");
             Check(left.HasUnresolvedInput && left.Recovery().Single().Input.Input == recovery.Input.Input &&
                 !left.CanEdit(ids[0]) && !right.CanEdit(ids[1]), "Detach discarded recovery or reopened closed owner.");
-            Console.WriteLine("PASS s1_wpf_note_owner_independent_conflict_pending_readback_and_detach");
+            Console.WriteLine(schema == "32"
+                ? "PASS s1_schema32_wpf_note_owner_independent_conflict_pending_readback_and_detach"
+                : "PASS s1_wpf_note_owner_independent_conflict_pending_readback_and_detach");
         }
         finally { host.Close(); }
     }

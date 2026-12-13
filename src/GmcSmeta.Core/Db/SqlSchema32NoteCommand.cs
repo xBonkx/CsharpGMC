@@ -88,6 +88,9 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
         return new(Nonce, adapter, step.CreateInverse(operation, CommandKind));
     }
 
+    internal IReadOnlyList<SqlNoteWriteBaseline> AdvanceConfirmed(SqlWriteExecutionResult result) =>
+        _implementation.AdvanceConfirmed(Intent, result);
+
     private void RequireExact(SqlWriteIntent intent)
     {
         if (intent.RequestFingerprint != Intent.RequestFingerprint)

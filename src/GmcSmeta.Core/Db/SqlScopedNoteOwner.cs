@@ -13,6 +13,7 @@ public sealed class SqlScopedNoteOwner
 {
     private readonly int _ownerThread = Environment.CurrentManagedThreadId;
     private readonly string _connectionString;
+    private readonly string? _schema32Nonce;
     private readonly Guid _session = Guid.NewGuid();
     private readonly OrderedWriteGate _order;
     private readonly ContractCellSaveQueue _queue;
@@ -27,9 +28,13 @@ public sealed class SqlScopedNoteOwner
     private bool _stopping;
     private bool _requiresBootstrap;
 
-    private SqlScopedNoteOwner(string cs, OrderedWriteGate order, SqlPositionFeedBootstrap bootstrap)
+    private SqlScopedNoteOwner(string cs, OrderedWriteGate order, SqlPositionFeedBootstrap bootstrap,
+        string? schema32Nonce)
     {
         _connectionString = cs;
+        _schema32Nonce = schema32Nonce;
+        if (bootstrap.Notes.Any(o => o.Schema32Fixture != (schema32Nonce is not null)))
+            throw new InvalidOperationException("Note owner bootstrap schema route mismatch.");
         _order = order;
         _originals = bootstrap.Notes.ToDictionary(o => o.PositionId);
         _publication = new(bootstrap.View, bootstrap.Cursor);
@@ -39,18 +44,29 @@ public sealed class SqlScopedNoteOwner
 
     /// <summary>Call on the UI dispatcher, with a live synchronization context.
     /// No legacy writer or full estimate snapshot is opened by this owner.</summary>
-    public static async Task<SqlScopedNoteOwner> OpenOwnedAsync(string connectionString, string nonce,
-        long contractId, IEnumerable<long> rows, OrderedWriteGate order, CancellationToken token = default)
+    public static Task<SqlScopedNoteOwner> OpenOwnedAsync(string connectionString, string nonce,
+        long contractId, IEnumerable<long> rows, OrderedWriteGate order, CancellationToken token = default) =>
+        OpenCoreAsync(connectionString, nonce, contractId, rows, order, schema32: false, token);
+
+    /// <summary>Explicit synthetic schema32 owner, never ordinary application startup.</summary>
+    public static Task<SqlScopedNoteOwner> OpenOwnedSchema32Async(string connectionString, string nonce,
+        long contractId, IEnumerable<long> rows, OrderedWriteGate order, CancellationToken token = default) =>
+        OpenCoreAsync(connectionString, nonce, contractId, rows, order, schema32: true, token);
+
+    private static async Task<SqlScopedNoteOwner> OpenCoreAsync(string connectionString, string nonce,
+        long contractId, IEnumerable<long> rows, OrderedWriteGate order, bool schema32, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(order);
         if (SynchronizationContext.Current is null)
             throw new InvalidOperationException("A UI synchronization context is required.");
         var thread = Environment.CurrentManagedThreadId;
-        var bootstrap = await SqlPositionFeedBootstrap.CaptureOwnedNotesAsync(connectionString, nonce, contractId, rows, token);
+        var bootstrap = schema32
+            ? await SqlPositionFeedBootstrap.CaptureOwnedSchema32NotesAsync(connectionString, nonce, contractId, rows, token)
+            : await SqlPositionFeedBootstrap.CaptureOwnedNotesAsync(connectionString, nonce, contractId, rows, token);
         if (Environment.CurrentManagedThreadId != thread)
             throw new InvalidOperationException("Bootstrap must return to the owning UI thread.");
         token.ThrowIfCancellationRequested();
-        return new(connectionString, order, bootstrap);
+        return new(connectionString, order, bootstrap, schema32 ? nonce : null);
     }
 
     public sealed class EditTicket
@@ -62,13 +78,18 @@ public sealed class SqlScopedNoteOwner
     }
 
     public sealed record SaveOutcome(bool Published, bool UnknownCommit, string? Error,
-        SqlWriteIntent Intent, SqlWriteExecutionResult? Result, SqlNoteWriteHistoryCommand? Inverse);
+        SqlWriteIntent Intent, SqlWriteExecutionResult? Result, SqlNoteWriteHistoryCommand? Inverse)
+    {
+        internal SqlSchema32NoteCommand? Schema32Inverse { get; init; }
+        public bool HasExactInverse => Inverse is not null || Schema32Inverse is not null;
+    }
 
     public sealed record RecoveryItem(CellEditRecoveryLedger.Attempt Input, SqlWriteIntent Intent, SaveOutcome Outcome);
 
     private sealed class PendingWrite(EditTicket edit, CellEditRecoveryLedger.Attempt input,
-        ContractCellSaveQueue.ProtectedPositionSubmission submission)
+        ContractCellSaveQueue.ProtectedPositionSubmission submission, SqlSchema32NoteCommand? schema32Command)
     {
+        internal SqlSchema32NoteCommand? Schema32Command { get; } = schema32Command;
         internal EditTicket Edit { get; } = edit;
         internal CellEditRecoveryLedger.Attempt Input { get; } = input;
         internal ContractCellSaveQueue.ProtectedPositionSubmission Submission { get; } = submission;
@@ -119,11 +140,13 @@ public sealed class SqlScopedNoteOwner
         // Preparation failures leave the original editor protection in place.
         // Capture at edit-start, never reread SQL to rebase the submitted text.
         var original = edit.Original;
-        var intent = original.CreateIntent(Guid.NewGuid(), _session, rawInput);
-        var command = SqlWriteExecutor.Prepare(intent, new SqlNoteWriteAdapter(original));
+        var schema32Command = _schema32Nonce is null ? null :
+            SqlSchema32NoteCommand.Create(_schema32Nonce, original, Guid.NewGuid(), _session, rawInput);
+        var intent = schema32Command?.Intent ?? original.CreateIntent(Guid.NewGuid(), _session, rawInput);
+        var command = SqlWriteExecutor.Prepare(intent, (ISqlWriteAdapter?)schema32Command ?? new SqlNoteWriteAdapter(original));
         var input = _recovery.Begin([original.PositionId], "note", rawInput, "");
         var submission = _queue.EnqueueProtectedPosition(command, _order, _publication);
-        var pending = new PendingWrite(edit, input, submission);
+        var pending = new PendingWrite(edit, input, submission, schema32Command);
         _writes.Add(original.PositionId, pending);
         _editors.Remove(original.PositionId);
         edit.Protection.Dispose(); // queued protection was acquired first
@@ -147,10 +170,18 @@ public sealed class SqlScopedNoteOwner
             // No second SQL read and no publication after detach/close.
             if (_stopping || _requiresBootstrap || !ReferenceEquals(_originals[id], original))
                 throw new InvalidOperationException("Confirmed receipt requires a new owner bootstrap.");
-            var next = original.AdvanceConfirmed(intent, result);
+            var next = pending.Schema32Command is { } fixture
+                ? fixture.AdvanceConfirmed(result).Single()
+                : original.AdvanceConfirmed(intent, result);
             SqlNoteWriteHistoryCommand? inverse = null;
+            SqlSchema32NoteCommand? fixtureInverse = null;
             if (result.Receipt!.Changes.Any(c => !c.Before.Equals(c.After)))
-                inverse = SqlNoteWriteHistoryCommand.CreateInverse(_session, [original], intent, result, Guid.NewGuid());
+            {
+                if (pending.Schema32Command is { } schema32)
+                    fixtureInverse = schema32.CreateInverse(_session, result, Guid.NewGuid());
+                else
+                    inverse = SqlNoteWriteHistoryCommand.CreateInverse(_session, [original], intent, result, Guid.NewGuid());
+            }
             _publication.Retire();
             publish(next);
             if (_stopping || _requiresBootstrap)
@@ -158,7 +189,7 @@ public sealed class SqlScopedNoteOwner
             _originals[id] = next;
             pending.Submission.ReleaseAfterOwnerResolution();
             _writes.Remove(id);
-            return new(true, false, null, intent, result, inverse);
+            return new(true, false, null, intent, result, inverse) { Schema32Inverse = fixtureInverse };
         }
         catch (Exception ex)
         {
@@ -210,7 +241,9 @@ public sealed class SqlScopedNoteOwner
         var result = await Task.Run(async () =>
         {
             await reservation.WaitAsync().ConfigureAwait(false);
-            return SqlWriteExecutor.Reconcile(_connectionString, pending.Submission.Intent);
+            return _schema32Nonce is null
+                ? SqlWriteExecutor.Reconcile(_connectionString, pending.Submission.Intent)
+                : SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString, _schema32Nonce, pending.Submission.Intent);
         });
         RequireOwner();
         _requiresBootstrap = true;
@@ -241,8 +274,10 @@ public sealed class SqlScopedNoteOwner
     {
         try
         {
-            var result = await SqlFeedSnapshot.RunAsync(_connectionString, (conn, tx, ct) =>
-                SqlNoteFeedReadback.Read(conn, tx, ticket, token: ct, requireCompleteGuardCoverage: true), cancellation.Token);
+            var result = _schema32Nonce is null
+                ? await SqlFeedSnapshot.RunAsync(_connectionString, (conn, tx, ct) =>
+                    SqlNoteFeedReadback.Read(conn, tx, ticket, token: ct, requireCompleteGuardCoverage: true), cancellation.Token)
+                : await SqlNoteFeedReadback.ReadOwnedSchema32Async(_connectionString, _schema32Nonce, ticket, cancellation.Token);
             RequireOwner();
             if (_stopping || cancellation.IsCancellationRequested) return null;
             if (result.State != SqlNoteFeedRefreshState.Ready)
@@ -256,7 +291,8 @@ public sealed class SqlScopedNoteOwner
             {
                 foreach (var note in result.Originals)
                     if (!_originals.ContainsKey(note.PositionId) || note.ContractId != ticket.View.ContractId ||
-                        note.ProtocolEpoch != ticket.Cursor.ProtocolEpoch)
+                        note.ProtocolEpoch != ticket.Cursor.ProtocolEpoch ||
+                        note.Schema32Fixture != (_schema32Nonce is not null))
                         throw new InvalidOperationException("Readback outside displayed note projection.");
                 if (result.Originals.Count != 0) publish(result.Originals);
                 if (!_publication.ConfirmPublished(result))

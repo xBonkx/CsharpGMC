@@ -6,7 +6,7 @@ using Microsoft.Data.SqlClient;
 /// child opens only the admitted synthetic fixture; no legacy application.</summary>
 internal static class SqlScopedWpfChildCheck
 {
-    internal static void Run(string executable, string cs, Guid nonce, int contract, long first, long second)
+    internal static void Run(string executable, string cs, Guid nonce, int contract, long first, long second, bool schema32 = false)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("WPF check requires Windows.");
         var exe = Path.GetFullPath(executable);
@@ -27,6 +27,7 @@ internal static class SqlScopedWpfChildCheck
         };
         start.ArgumentList.Add("--s1-note-owner-check");
         start.Environment["GMC_S1_WPF_OWNED"] = "1";
+        start.Environment["GMC_S1_WPF_SCHEMA"] = schema32 ? "32" : "28";
         start.Environment["GMC_S1_WPF_CS"] = cs;
         start.Environment["GMC_S1_WPF_NONCE"] = nonce.ToString("N");
         start.Environment["GMC_S1_WPF_DOCUMENT"] = contract.ToString(CultureInfo.InvariantCulture);
