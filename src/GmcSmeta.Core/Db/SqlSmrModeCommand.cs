@@ -143,31 +143,56 @@ public sealed class SqlSmrModeCommand : ISqlWriteAdapter
         var plan = current.Preview(mode);
         if (!plan.Allowed) throw new SqlWriteDependencyException(plan.RefusalReason ?? "Unsafe SMR mode switch.");
         if (plan.IsNoOp) return new(intent, [new(change.Target, change.Expected, change.Expected)]);
-        using var cmd = new SqlCommand("""
+        var actual = ApplyModeAndAudit(conn, tx, original.Identity, change,
+            "SAFE metadata-only SMR: " + plan.CurrentMode + " → " + plan.TargetMode +
+            "; work_price/work_sell/formulas/smr_amount untouched; op=" + intent.OperationId.ToString("N"));
+        return new(intent, [actual]);
+    }
+
+    // Shared scalar DML only: caller has already checked its own distinct
+    // financial policy and owns the transaction. An unchanged mode can still
+    // accompany a real system transfer; audit it without rewriting the mode.
+    internal static SqlWriteAppliedChange ApplyModeAndAudit(SqlConnection conn, SqlTransaction tx,
+        SqlTotalsArticleOriginal identity, SqlWriteChange change, string details)
+    {
+        if (change.Target != new SqlWriteTarget(SqlWriteEntity.Contract, identity.ContractId, "smr_mode") ||
+            change.Expected.Value is not string old || old is not ("sum" or "pos" or "percent" or "systems") ||
+            change.Desired.Value is not string mode || mode is not ("sum" or "pos" or "percent" or "systems"))
+            throw new ArgumentException("Exact known SMR mode required.", nameof(change));
+        var modeChanged = !change.Expected.Equals(change.Desired);
+        const string update = """
             SET NOCOUNT ON;
             DECLARE @actual TABLE(before_mode nvarchar(8),after_mode nvarchar(8));
             UPDATE dbo.contracts SET smr_mode=@mode
                 OUTPUT deleted.smr_mode,inserted.smr_mode INTO @actual
-                WHERE id=@id AND object_id=@object AND smr_mode=@old AND locked=0;
+                WHERE id=@id AND object_id=@object AND locked=0 AND smr_mode=@old;
             IF @@ROWCOUNT<>1 THROW 51007,'SMR mode changed',1;
+            """;
+        const string audit = """
             INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
                 VALUES(@ts,@user,N'contract',@id,N'update',@details,@id,@object);
             IF @@ROWCOUNT<>1 THROW 51007,'SMR audit incomplete',1;
-            SELECT before_mode,after_mode FROM @actual;
-            """, conn, tx);
-        cmd.Parameters.Add("@mode", SqlDbType.NVarChar, 8).Value = mode;
-        cmd.Parameters.Add("@old", SqlDbType.NVarChar, 8).Value = change.Expected.Value!;
-        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = original.ContractId;
-        cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = original.Identity.ObjectId;
+            """;
+        using var cmd = new SqlCommand(modeChanged ? update + audit + "SELECT before_mode,after_mode FROM @actual;" : audit, conn, tx);
+        if (modeChanged)
+        {
+            cmd.Parameters.Add("@mode", SqlDbType.NVarChar, 8).Value = mode;
+            cmd.Parameters.Add("@old", SqlDbType.NVarChar, 8).Value = old;
+        }
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = identity.ContractId;
+        cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = identity.ObjectId;
         cmd.Parameters.Add("@ts", SqlDbType.DateTime2).Value = DateTime.Now;
         cmd.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
-        cmd.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value =
-            "SAFE metadata-only SMR: " + plan.CurrentMode + " → " + plan.TargetMode +
-            "; work_price/work_sell/formulas/smr_amount untouched; op=" + intent.OperationId.ToString("N");
+        cmd.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = details;
+        if (!modeChanged)
+        {
+            cmd.ExecuteNonQuery();
+            return new(change.Target, change.Expected, change.Expected);
+        }
         using var r = cmd.ExecuteReader();
         if (!r.Read()) throw new InvalidDataException("Missing SMR receipt.");
         var actual = new SqlWriteAppliedChange(change.Target, SqlWriteValue.From(r.GetString(0)), SqlWriteValue.From(r.GetString(1)));
         if (r.Read() || r.NextResult()) throw new InvalidDataException("Ambiguous SMR receipt.");
-        return new(intent, [actual]);
+        return actual;
     }
 }
