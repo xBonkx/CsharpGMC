@@ -1,7 +1,7 @@
 namespace GmcSmeta.Core.Domain;
 
-/// <summary>Reusable word filter for one shipment view. Preserves the original
-/// literal-space splitting and ordinal-ignore-case matching across two fields.</summary>
+/// <summary>Cache the prepared common search terms for the shipment view.
+/// Keep current row values live; the shared matcher owns word semantics.</summary>
 public sealed class ShipmentSearchQuery
 {
     private string _text = "";
@@ -12,15 +12,9 @@ public sealed class ShipmentSearchQuery
         query ??= "";
         if (!string.Equals(_text, query, StringComparison.Ordinal))
         {
-            _words = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            _words = GridSearchQuery.Words(query);
             _text = query;
         }
-        // No token contains a literal space, so no token can straddle the
-        // single space formerly inserted between the two search fields.
-        foreach (var word in _words)
-            if (!name.Contains(word, StringComparison.OrdinalIgnoreCase) &&
-                !systemLabel.Contains(word, StringComparison.OrdinalIgnoreCase))
-                return false;
-        return true;
+        return GridSearchQuery.MatchesAll(_words, name, systemLabel);
     }
 }

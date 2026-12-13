@@ -48,8 +48,8 @@ public sealed class ShipmentToolbarVisualSourceTests
             Assert.Equal(handler, (string?)Named(name).Attribute("Click"));
         }
         var code = File.ReadAllText(Path.Combine(app, "ShipmentsPane.xaml.cs"));
-        Assert.Contains("RowSearch.Clear();", code);
-        Assert.Contains("RowSearch.Focus();", code);
+        Assert.Contains("GridSearchDebounce.ClearAndFocus(RowSearch);", code);
+        Assert.Contains("GridSearchDebounce.ClearAndFocus(RowSearch);", code);
         Assert.Contains("var filter = EffectiveShipmentFilter;", code);
     }
 }

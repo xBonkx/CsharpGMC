@@ -265,3 +265,6 @@
 ## 13.12 — общий lifecycle поиска закупок (.05/.11)
 - 13.12.2026 — GRID-UNIFY-01.05/.11 PARTIAL: закупки используют GridSearchRequestSlot и GridSearchDebounce вместо собственного CTS/generation/pending и Task.Delay(170) на каждый символ. Новая строка сразу отменяет устаревший worker, очистка немедленна при свободном редакторе, прежние 170 мс только для набора. Dirty сохраняется при hide/busy, CancelBuyFilter останавливает таймер, ошибки fenced по owner/attachment/reload/revision/rows/query. SQL writers/mandatory readback/FIFO/Undo unchanged. Source checks updated; Windows/SQL/build/test not run; 12 PARTIAL/0 DONE.
 - Приёмка: быстрый набор, отмена worker, очистка, hide/show, ввод при редактировании, reload и отказ устаревшей ошибки. Замеры не выполнены.
+
+## 13.12 — общие слова поиска выдачи (.05)
+- 13.12.2026 — GRID-UNIFY-01.05 PARTIAL: выдача использует GridSearchQuery для общего разбиения по whitespace и case-insensitive all-word matching между именем/системой; сохранён query cache, current row values, fixed shipment/filter permissions. ClearAndFocus общий. Намеренно оставлен немедленный DataView filter: действия выдачи читают актуальный RowVisible, перевод в deferred/worker потребует единого published filter scope и WPF-приёмки. Prepared 25000-row and whitespace regressions, not run; SQL/FIFO/Undo unchanged, 12 PARTIAL/0 DONE.

@@ -5,13 +5,13 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ShipmentSearchQueryTests
 {
     [Fact]
-    public void ReusedQueryMatchesOriginalAcrossLargeInputAndQueryChanges()
+    public void ReusedQueryMatchesSharedWhitespaceSemanticsAcrossLargeInputAndQueryChanges()
     {
         var search = new ShipmentSearchQuery();
         foreach (var text in new string?[] { null, "", "  ", "ПВ-1 труба", "МЕДЬ", "труба\tмедь",
-            "труба  медь", "система 100", "нет", "ПВ-1 труба", "" })
+            "труба  медь", "система 100", "нет", "ПВ-1 труба", "ПВ-1\nТРУБА", "\t\n", "" })
         {
-            var words = (text ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var words = (text ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
             for (int i = 0; i < 25000; i++)
             {
                 var name = i % 3 == 0 ? "Труба\tмедь" : i % 2 == 0 ? "Труба медь" : "Клапан";
@@ -31,5 +31,8 @@ public sealed class ShipmentSearchQueryTests
         Assert.True(search.Matches("клапан", "Клапан", "ПВ"));
         Assert.False(search.Matches("труба", "Клапан", "ПВ"));
         Assert.True(search.Matches("", "", ""));
+        Assert.True(search.Matches("пв\tтруба\n", "Труба", "ПВ"));
+        Assert.False(search.Matches("пв\tклапан", "Труба", "ПВ"));
+        Assert.True(search.Matches("  \t\n ", "", ""));
     }
 }

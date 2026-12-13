@@ -618,8 +618,7 @@ public partial class ShipmentsPane : UserControl
 
     private void ClearShipmentSearch_Click(object sender, RoutedEventArgs e)
     {
-        RowSearch.Clear();
-        RowSearch.Focus();
+        GridSearchDebounce.ClearAndFocus(RowSearch);
     }
 
     private void RefreshRowFilter()
