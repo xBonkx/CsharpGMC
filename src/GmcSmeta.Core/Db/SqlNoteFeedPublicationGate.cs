@@ -115,9 +115,10 @@ public sealed class SqlNoteFeedView
         }
         else
         {
-            Positions = positions.ToFrozenSet();
-            if (Positions.Any(id => id <= 0))
-                throw new ArgumentException("Existing position identities required.", nameof(positions));
+            // Use the same exact membership budget as a large bootstrap;
+            // do not silently deduplicate or enumerate an unbounded input.
+            var ids = SqlFeedSnapshot.ValidateSelection(contractId, positions, fields, SqlPositionFeedFields.All, large: true);
+            Positions = ids.ToFrozenSet();
         }
         if (((fields & SqlPositionFeedFields.ProcurementAll) != 0) != (ProcurementPositions is not null))
             throw new ArgumentException("Procurement field projection requires an explicit displayed identity map.");
@@ -175,7 +176,9 @@ public sealed class SqlNoteFeedPublicationGate
         RequireOwner();
         if (_closed || _requiresResync || _active is not null) return null;
         _retired = false;
-        return _active = new(_view, _cursor, _pendingSnapshot ??= _pending.Concat(_pendingLeases.Keys).ToFrozenSet());
+        return _active = new(_view, _cursor, _pendingSnapshot ??= _pendingLeases.Count == 0
+            ? _pending.ToFrozenSet()
+            : _pending.Concat(_pendingLeases.Keys).ToFrozenSet());
     }
 
     /// <summary>Protect a whole financial row while its editor/input is pending.
