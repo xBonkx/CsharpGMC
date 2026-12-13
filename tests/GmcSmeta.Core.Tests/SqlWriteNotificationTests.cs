@@ -1,0 +1,59 @@
+using GmcSmeta.Core.Db;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class SqlWriteNotificationTests
+{
+    private static (SqlWriteIntent Intent, SqlWriteReceipt Receipt) Sample(bool noop = false)
+    {
+        var source = new SqlWriteIntent(Guid.NewGuid(), Guid.NewGuid(), "note",
+            [new(new(SqlWriteEntity.Position, 1, "note"), SqlWriteValue.From(new string('x', 100_000)), SqlWriteValue.From("new")),
+             new(new(SqlWriteEntity.Position, 2, "note"), SqlWriteValue.From("same"), SqlWriteValue.From(noop ? "changed" : "same"))],
+            protocolEpoch: Guid.NewGuid());
+        return (source, new(source, source.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
+    }
+
+    [Fact]
+    public void NotificationKeepsIdentityAndOnlyChangedAddressesWithoutReceiptValues()
+    {
+        var (intent, receipt) = Sample();
+        var payload = SqlWriteNotificationCodec.Encode(receipt, intent.ProtocolEpoch);
+        Assert.True(payload.Length < 256);
+        var notification = SqlWriteNotificationCodec.Decode(payload, intent.OperationId, intent.ClientSessionId,
+            intent.ProtocolEpoch!.Value, intent.RequestFingerprint, 42);
+        Assert.Equal(42, notification.CommitVersion);
+        Assert.Equal(intent.OperationId, notification.OperationId);
+        Assert.Equal(intent.Changes[0].Target, Assert.Single(notification.Targets));
+    }
+
+    [Fact]
+    public void IdentityEpochTruncationUnknownVersionAndTrailingDataFailClosed()
+    {
+        var (intent, receipt) = Sample(true);
+        var payload = SqlWriteNotificationCodec.Encode(receipt, intent.ProtocolEpoch);
+        SqlWriteNotification Decode(byte[] bytes, Guid? epoch = null, Guid? owner = null) =>
+            SqlWriteNotificationCodec.Decode(bytes, intent.OperationId, owner ?? intent.ClientSessionId,
+                epoch ?? intent.ProtocolEpoch!.Value, intent.RequestFingerprint, 42);
+        Assert.Throws<InvalidDataException>(() => Decode(payload, Guid.NewGuid()));
+        Assert.Throws<InvalidDataException>(() => Decode(payload, owner: Guid.NewGuid()));
+        Assert.Throws<EndOfStreamException>(() => Decode(payload[..^1]));
+        Assert.Throws<InvalidDataException>(() => Decode([.. payload, 0]));
+        var badVersion = payload.ToArray(); badVersion[0] = 100;
+        Assert.Throws<InvalidDataException>(() => Decode(badVersion));
+    }
+
+    [Fact]
+    public void NoopHasNoInvalidationTargetsAndCursorRequiresProtocolAndTrackingIdentity()
+    {
+        var intent = new SqlWriteIntent(Guid.NewGuid(), Guid.NewGuid(), "note",
+            [new(new(SqlWriteEntity.Position, 1, "note"), SqlWriteValue.From(null), SqlWriteValue.From(null))], protocolEpoch: Guid.NewGuid());
+        var actual = new SqlWriteReceipt(intent, [new(intent.Changes[0].Target, SqlWriteValue.From(null), SqlWriteValue.From(null))]);
+        var payload = SqlWriteNotificationCodec.Encode(actual, intent.ProtocolEpoch);
+        Assert.Empty(SqlWriteNotificationCodec.Decode(payload, intent.OperationId, intent.ClientSessionId,
+            intent.ProtocolEpoch!.Value, intent.RequestFingerprint, 1).Targets);
+        Assert.Throws<ArgumentException>(() => new SqlWriteFeedCursor(Guid.Empty, 0, 0, 1));
+        Assert.Throws<ArgumentException>(() => new SqlWriteFeedCursor(Guid.NewGuid(), -1, 0, 1));
+        Assert.Throws<ArgumentException>(() => new SqlWriteFeedCursor(Guid.NewGuid(), 0, -1, 1));
+        Assert.Throws<ArgumentException>(() => new SqlWriteFeedCursor(Guid.NewGuid(), 0, 0, 0));
+    }
+}

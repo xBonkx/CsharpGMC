@@ -1,3 +1,5 @@
+13.12.2026 — SQL-CONCUR-01.17/.18 PARTIAL: real journal CT feed, compact atomic notifications, bounded same-COMMIT pages и Snapshot bootstrap; CT/guard reset останавливает новые writes, durable reconciliation сохранён. 14/14 targeted xUnit,68/68 combined SQL PASS. 34 NOT STARTED/20 PARTIAL/0 DONE. По указанию владельца после push — ПАУЗА; WPF/остальные writers ещё не переключены. [Доказательства и остаток](SQL_CONCURRENCY_FEED_20261213.md).
+
 13.12.2026 — SQL-CONCUR-01.16 PARTIAL: по уточнению владельца текущий исполнитель продолжает архитектуру и код. Общий own-receipt inverse и exact note Undo/Redo через общий writer;7/7 xUnit,59/59 SQL PASS. Atomic32 восстанавливает NULL/whitespace, сохраняет foreign price, same-cell/подпись отвергаются без частичного Undo. UI/FIFO ещё открыты. 36 NOT STARTED/18 PARTIAL/0 DONE. [Доказательства](SQL_CONCURRENCY_UNDO_20261213.md).
 
 13.12.2026 — SQL-CONCUR-01: по уточнению владельца дальнейшее проектирование архитектуры/Undo/FIFO приостановлено для передачи ревизии GPT6.2. Проверенная база b36f9098; непроверенный Undo prototype сохранён только в локальных artifacts, исходники восстановлены к проверенному коммиту. Счётчики37 NOT STARTED/17 PARTIAL/0 DONE. [Точка передачи и открытые решения](SQL_CONCURRENCY_ARCHITECTURE_HANDOFF_20261213.md).
@@ -688,7 +690,7 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 ## Самостоятельная инициатива P0 — независимое сохранение и скорость SQL
 
-**SQL-CONCUR-01 · IN PROGRESS.** [Отдельный TODO: 54 конечные подзадачи](SQL_CONCURRENCY_TODO_20261213.md). Независимые поля и строки одной сметы должны сохраняться без общей блокировки программы/сметы; полный охват действующих writers, Undo, уведомлений, пакетирования и приёмки. Не дочерняя задача Ф61. Собственный учёт: 36 NOT STARTED, 18 PARTIAL, 0 DONE; не включать в четыре канонические таблицы основных замечаний и не суммировать с Ф61. Существующие критерии Ф61 не отменены.
+**SQL-CONCUR-01 · IN PROGRESS.** [Отдельный TODO: 54 конечные подзадачи](SQL_CONCURRENCY_TODO_20261213.md). Независимые поля и строки одной сметы должны сохраняться без общей блокировки программы/сметы; полный охват действующих writers, Undo, уведомлений, пакетирования и приёмки. Не дочерняя задача Ф61. Собственный учёт: 34 NOT STARTED, 20 PARTIAL, 0 DONE; не включать в четыре канонические таблицы основных замечаний и не суммировать с Ф61. Существующие критерии Ф61 не отменены.
 
 ## Приоритет владельца P0 — совместное редактирование
 

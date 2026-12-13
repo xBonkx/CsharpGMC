@@ -145,6 +145,7 @@ internal static class SqlWriteAdmissionChecks
         results.AddRange(SqlNoteAdapterChecks.Run(cs, epoch, session, document, row, setPhase));
         results.AddRange(SqlNoteBatchChecks.Run(cs, epoch, session, document, row, setPhase));
         results.AddRange(SqlNoteHistoryChecks.Run(cs, epoch, session, document, row));
+        results.AddRange(SqlWriteFeedChecks.Run(cs, epoch, session, document, row));
         return results.ToArray();
 
         SqlWriteValue ReadScalar(long target, string field)
@@ -198,19 +199,19 @@ internal static class SqlWriteAdmissionChecks
         using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
         SqlWriteScopeLocks.Acquire(conn, tx, new([new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Exclusive)]), 0);
         using (var ddl = new SqlCommand(SqlWriteProtocolSchema.MetadataDdl, conn, tx)) ddl.ExecuteNonQuery();
-        using (var marker = new SqlCommand("INSERT dbo.gmc_write_protocol VALUES(1,2,@epoch); " +
+        using (var marker = new SqlCommand("INSERT dbo.gmc_write_protocol SELECT 1,2,@epoch,object_id,begin_version FROM sys.change_tracking_tables WHERE object_id=OBJECT_ID(N'dbo.gmc_write_operations'); " +
                    "INSERT dbo.gmc_write_adapters VALUES(N'note_probe',2,1),(N'purchase_probe',2,1)", conn, tx))
         {
             marker.Parameters.Add("@epoch", SqlDbType.UniqueIdentifier).Value = epoch;
             marker.ExecuteNonQuery();
         }
         var tables = new List<(int Id, string Name)>();
-        using (var query = new SqlCommand("SELECT t.object_id,t.name FROM sys.tables t WHERE " + SqlWriteProtocolSchema.BusinessTablePredicate, conn, tx))
+        using (var query = new SqlCommand("SELECT t.object_id,t.name FROM sys.tables t WHERE " + SqlWriteProtocolSchema.ProtectedTablePredicate, conn, tx))
         using (var reader = query.ExecuteReader())
             while (reader.Read()) tables.Add((reader.GetInt32(0), reader.GetString(1)));
         foreach (var table in tables)
         {
-            using (var trigger = new SqlCommand(SqlWriteProtocolSchema.GuardDdl(table.Name, table.Id), conn, tx)) trigger.ExecuteNonQuery();
+            using (var trigger = new SqlCommand(table.Name == "gmc_write_operations" ? SqlWriteProtocolSchema.JournalGuardDdl(table.Id) : SqlWriteProtocolSchema.GuardDdl(table.Name, table.Id), conn, tx)) trigger.ExecuteNonQuery();
             using var manifest = new SqlCommand("INSERT dbo.gmc_write_guard_manifest " +
                 "SELECT @table,OBJECT_ID(@trigger),HASHBYTES('SHA2_256',CONVERT(varbinary(max),OBJECT_DEFINITION(OBJECT_ID(@trigger))))", conn, tx);
             manifest.Parameters.Add("@table", SqlDbType.Int).Value = table.Id;

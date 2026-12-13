@@ -9,12 +9,8 @@ internal static class SqlWriteJournalChecks
     {
         using var conn = new SqlConnection(cs);
         conn.Open();
-        using (var ddl = new SqlCommand("CREATE TABLE dbo.gmc_write_operations(" +
-                   "operation_id uniqueidentifier NOT NULL PRIMARY KEY,client_session_id uniqueidentifier NOT NULL," +
-                   "request_hash binary(32) NOT NULL,receipt_version int NOT NULL,outcome tinyint NOT NULL,receipt varbinary(max) NULL," +
-                   "created_at datetime2 NOT NULL DEFAULT SYSUTCDATETIME()," +
-                   "CHECK ((outcome=1 AND receipt IS NOT NULL) OR (outcome=2 AND receipt IS NULL)))", conn))
-            ddl.ExecuteNonQuery();
+        using (var ddl = new SqlCommand(SqlWriteProtocolSchema.JournalDdl, conn)) ddl.ExecuteNonQuery();
+        using (var track = new SqlCommand("ALTER TABLE dbo.gmc_write_operations ENABLE CHANGE_TRACKING", conn)) track.ExecuteNonQuery();
         SqlWriteIntent Intent(string before, string after, Guid? id = null, Guid? owner = null) =>
             new(id ?? Guid.NewGuid(), owner ?? session, "note", [new(new(SqlWriteEntity.Position, row, "note"),
                 SqlWriteValue.From(before), SqlWriteValue.From(after))]);

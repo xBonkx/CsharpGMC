@@ -1,0 +1,149 @@
+using System.Data;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>Version is a completed commit watermark. Partial pages retain a fixed upper commit watermark.</summary>
+public sealed class SqlWriteFeedCursor
+{
+    public Guid ProtocolEpoch { get; }
+    public long Version { get; }
+    public long TrackingStartVersion { get; }
+    public int JournalTableObjectId { get; }
+    public bool IsPartial => WindowUpper is not null;
+    internal long? WindowUpper { get; }
+    internal long AfterVersion { get; }
+    internal Guid? AfterOperation { get; }
+
+    public SqlWriteFeedCursor(Guid protocolEpoch, long version, long trackingStartVersion, int journalTableObjectId)
+        : this(protocolEpoch, version, trackingStartVersion, journalTableObjectId, null, version, null) { }
+    internal SqlWriteFeedCursor(Guid epoch, long version, long trackingStartVersion, int tableObjectId, long? upper, long after, Guid? operation)
+    {
+        if (epoch == Guid.Empty || version < 0 || trackingStartVersion < 0 || tableObjectId <= 0) throw new ArgumentException("A protocol epoch and nonnegative commit version are required.");
+        ProtocolEpoch = epoch; Version = version; TrackingStartVersion = trackingStartVersion; JournalTableObjectId = tableObjectId;
+        WindowUpper = upper; AfterVersion = after; AfterOperation = operation;
+    }
+}
+
+public sealed record SqlWriteFeedPage
+{
+    public SqlWriteFeedCursor Cursor { get; }
+    public IReadOnlyList<SqlWriteNotification> Notifications { get; }
+    public bool MoreInWindow { get; }
+    public bool RequiresResync { get; }
+    public string? Reason { get; }
+    internal SqlWriteFeedPage(SqlWriteFeedCursor cursor, IEnumerable<SqlWriteNotification> notifications,
+        bool more = false, string? reason = null)
+    { Cursor = cursor; Notifications = Array.AsReadOnly(notifications.ToArray()); MoreInWindow = more; RequiresResync = reason is not null; Reason = reason; }
+}
+
+/// <summary>
+/// Read-only, bounded change feed over immutable journal inserts. Never updates a global revision or opens a writer.
+/// Capture the initial cursor FIRST, then read the displayed data in that same caller-owned Snapshot transaction.
+/// Publish a returned cursor only with its successfully published data; do not let polling overwrite pending input.
+/// </summary>
+public static class SqlWriteNotificationFeed
+{
+    public static SqlWriteFeedCursor CaptureCursor(SqlConnection connection, SqlTransaction transaction)
+    {
+        var metadata = ReadMetadata(connection, transaction);
+        if (!metadata.Ready) throw new InvalidOperationException("Notification tracking or immutable journal admission is unavailable.");
+        return new(metadata.Epoch, metadata.Current, metadata.Begin, metadata.Table);
+    }
+
+    public static SqlWriteFeedPage Read(SqlConnection connection, SqlTransaction transaction,
+        SqlWriteFeedCursor cursor, int pageSize = 64)
+    {
+        ArgumentNullException.ThrowIfNull(cursor);
+        if (pageSize is < 1 or > 256) throw new ArgumentOutOfRangeException(nameof(pageSize));
+        var metadata = ReadMetadata(connection, transaction);
+        if (!metadata.Ready) return new(cursor, [], reason: "TrackingOrJournalAdmissionUnavailable");
+        if (cursor.ProtocolEpoch != metadata.Epoch) return new(cursor, [], reason: "ProtocolEpochChanged");
+        if (cursor.TrackingStartVersion != metadata.Begin || cursor.JournalTableObjectId != metadata.Table)
+            return new(cursor, [], reason: "TrackingGenerationChanged");
+        if (cursor.Version < metadata.Minimum) return new(cursor, [], reason: "CursorExpired");
+        if (cursor.Version > metadata.Current || cursor.WindowUpper > metadata.Current)
+            return new(cursor, [], reason: "CursorFromFuture");
+        var upper = cursor.WindowUpper ?? metadata.Current;
+        using var command = new SqlCommand("""
+            SELECT TOP(@take) c.SYS_CHANGE_VERSION,c.operation_id,c.SYS_CHANGE_OPERATION,
+              j.client_session_id,j.request_hash,j.outcome,DATALENGTH(j.notification),j.notification
+            FROM CHANGETABLE(CHANGES dbo.gmc_write_operations,@base) c
+            LEFT JOIN dbo.gmc_write_operations j ON j.operation_id=c.operation_id
+            WHERE c.SYS_CHANGE_VERSION<=@upper AND
+              (c.SYS_CHANGE_VERSION>@after OR (c.SYS_CHANGE_VERSION=@after AND c.operation_id>@operation))
+            ORDER BY c.SYS_CHANGE_VERSION,c.operation_id;
+            """, connection, transaction);
+        command.Parameters.Add("@take", SqlDbType.Int).Value = pageSize + 1;
+        command.Parameters.Add("@base", SqlDbType.BigInt).Value = cursor.Version;
+        command.Parameters.Add("@upper", SqlDbType.BigInt).Value = upper;
+        command.Parameters.Add("@after", SqlDbType.BigInt).Value = cursor.AfterVersion;
+        command.Parameters.Add("@operation", SqlDbType.UniqueIdentifier).Value = (object?)cursor.AfterOperation ?? DBNull.Value;
+        using var reader = command.ExecuteReader(CommandBehavior.SequentialAccess);
+        var events = new List<SqlWriteNotification>();
+        var processed = 0;
+        long bytes = 0, afterVersion = cursor.AfterVersion;
+        Guid? afterOperation = cursor.AfterOperation;
+        var more = false;
+        while (reader.Read())
+        {
+            if (processed == pageSize) { more = true; break; }
+            var version = reader.GetInt64(0);
+            var operation = reader.GetGuid(1);
+            if (reader.GetString(2) != "I" || reader.IsDBNull(3)) return new(cursor, [], reason: "JournalHistoryChanged");
+            var session = reader.GetGuid(3);
+            var fingerprint = Convert.ToHexString((byte[])reader.GetValue(4));
+            var outcome = reader.GetByte(5);
+            if (outcome == 1)
+            {
+                if (reader.IsDBNull(6)) return new(cursor, [], reason: "MissingNotificationPayload");
+                var length = reader.GetInt64(6);
+                if (length is < 1 or > SqlWriteBinaryCodec.MaxPayloadBytes) return new(cursor, [], reason: "InvalidNotificationBudget");
+                if (bytes + length > SqlWriteBinaryCodec.MaxPayloadBytes) { more = true; break; }
+                var payload = new byte[checked((int)length)];
+                if (reader.GetBytes(7, 0, payload, 0, payload.Length) != length) throw new EndOfStreamException("Truncated SQL notification.");
+                var notification = SqlWriteNotificationCodec.Decode(payload, operation, session, metadata.Epoch, fingerprint, version);
+                if (notification.Targets.Count > 0) events.Add(notification);
+                bytes += length;
+            }
+            else if (outcome != 2 || !reader.IsDBNull(6) || !reader.IsDBNull(7))
+                return new(cursor, [], reason: "InvalidTerminalEvidence");
+            processed++;
+            afterVersion = version;
+            afterOperation = operation;
+        }
+        // Never advance to a partially consumed commit version: SQL may commit many journal rows together.
+        var next = more ? new SqlWriteFeedCursor(metadata.Epoch, cursor.Version, metadata.Begin, metadata.Table, upper, afterVersion, afterOperation)
+            : new SqlWriteFeedCursor(metadata.Epoch, upper, metadata.Begin, metadata.Table);
+        return new(next, events, more);
+    }
+
+    private sealed record Metadata(Guid Epoch, long Minimum, long Current, bool Ready, long Begin = 0, int Table = 0);
+
+    private static Metadata ReadMetadata(SqlConnection connection, SqlTransaction transaction)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(transaction);
+        if (!ReferenceEquals(transaction.Connection, connection) || transaction.IsolationLevel != IsolationLevel.Snapshot)
+            throw new InvalidOperationException("Feed reads require the caller's active Snapshot transaction.");
+        SqlServerWorkspace.RequirePilotDatabase(connection.ConnectionString);
+        using var command = new SqlCommand($$"""
+            SELECT p.epoch,CHANGE_TRACKING_MIN_VALID_VERSION(OBJECT_ID(N'dbo.gmc_write_operations')),
+              CHANGE_TRACKING_CURRENT_VERSION(),CASE WHEN EXISTS(
+                SELECT 1 FROM dbo.gmc_write_guard_manifest m JOIN sys.triggers tr ON tr.object_id=m.trigger_object_id
+                WHERE m.table_object_id=OBJECT_ID(N'dbo.gmc_write_operations') AND tr.parent_id=m.table_object_id
+                  AND tr.name=N'gmc_v2_guard_'+CONVERT(nvarchar(16),m.table_object_id) AND tr.is_disabled=0
+                  AND HASHBYTES('SHA2_256',CONVERT(varbinary(max),OBJECT_DEFINITION(tr.object_id)))=m.definition_hash
+              ) AND {{SqlWriteProtocolSchema.ActiveTrackingPredicate}}
+               THEN 1 ELSE 0 END,ct.begin_version,ct.object_id
+            FROM dbo.gmc_write_protocol p LEFT JOIN sys.change_tracking_tables ct
+              ON ct.object_id=OBJECT_ID(N'dbo.gmc_write_operations') WHERE p.id=1 AND p.protocol_version=2;
+            """, connection, transaction);
+        using var reader = command.ExecuteReader();
+        if (!reader.Read()) return new(Guid.Empty, 0, 0, false);
+        var epoch = reader.GetGuid(0);
+        var ready = epoch != Guid.Empty && !reader.IsDBNull(1) && !reader.IsDBNull(2) && reader.GetInt32(3) == 1 && !reader.IsDBNull(4) && !reader.IsDBNull(5);
+        return new(epoch, ready ? reader.GetInt64(1) : 0, ready ? reader.GetInt64(2) : 0, ready,
+            ready ? reader.GetInt64(4) : 0, ready ? reader.GetInt32(5) : 0);
+    }
+}

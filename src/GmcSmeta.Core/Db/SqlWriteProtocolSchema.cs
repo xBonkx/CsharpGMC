@@ -12,12 +12,35 @@ public static class SqlWriteProtocolSchema
 
     public const string MetadataDdl = """
         CREATE TABLE dbo.gmc_write_protocol(
-          id int NOT NULL PRIMARY KEY CHECK(id=1), protocol_version int NOT NULL, epoch uniqueidentifier NOT NULL);
+          id int NOT NULL PRIMARY KEY CHECK(id=1), protocol_version int NOT NULL, epoch uniqueidentifier NOT NULL,
+          journal_table_object_id int NOT NULL,journal_tracking_begin_version bigint NOT NULL);
         CREATE TABLE dbo.gmc_write_guard_manifest(
           table_object_id int NOT NULL PRIMARY KEY, trigger_object_id int NOT NULL, definition_hash binary(32) NOT NULL);
         CREATE TABLE dbo.gmc_write_adapters(
           kind nvarchar(64) NOT NULL PRIMARY KEY, protocol_version int NOT NULL, enabled bit NOT NULL);
         """;
+
+    public const string ActiveTrackingPredicate = "EXISTS(SELECT 1 FROM dbo.gmc_write_protocol tracking_p " +
+        "JOIN sys.change_tracking_tables tracking_ct ON tracking_ct.object_id=tracking_p.journal_table_object_id " +
+        "AND tracking_ct.begin_version=tracking_p.journal_tracking_begin_version " +
+        "WHERE tracking_p.id=1 AND tracking_p.journal_table_object_id=OBJECT_ID(N'dbo.gmc_write_operations'))";
+
+    public const string ProtectedTablePredicate = "(" + BusinessTablePredicate +
+        " OR (t.is_ms_shipped=0 AND SCHEMA_NAME(t.schema_id)=N'dbo' AND t.name=N'gmc_write_operations'))";
+
+    public const string JournalDdl = """
+        CREATE TABLE dbo.gmc_write_operations(
+          operation_id uniqueidentifier NOT NULL PRIMARY KEY,client_session_id uniqueidentifier NOT NULL,
+          request_hash binary(32) NOT NULL,receipt_version int NOT NULL,outcome tinyint NOT NULL,
+          receipt varbinary(max) NULL,notification varbinary(max) NULL,
+          created_at datetime2 NOT NULL DEFAULT SYSUTCDATETIME(),
+          CHECK ((outcome=1 AND receipt IS NOT NULL AND notification IS NOT NULL) OR
+                 (outcome=2 AND receipt IS NULL AND notification IS NULL)));
+        """;
+
+    public static string JournalGuardDdl(int tableObjectId) =>
+        "CREATE TRIGGER dbo.[" + TriggerName(tableObjectId) + "] ON dbo.gmc_write_operations AFTER UPDATE,DELETE AS " +
+        "BEGIN SET NOCOUNT ON; THROW 51008,'Operation evidence is immutable within its epoch',1; END;";
 
     public static string TriggerName(int tableObjectId)
     {

@@ -30,15 +30,16 @@ internal static class SqlWriteProtocolAdmission
             IF NOT EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2 AND enabled=1)
               THROW 51006,'Write adapter is not admitted',1;
             """ +
+            "IF NOT " + SqlWriteProtocolSchema.ActiveTrackingPredicate + " THROW 51006,'Journal tracking admission changed',1; " +
             "IF EXISTS(SELECT 1 FROM sys.tables t LEFT JOIN dbo.gmc_write_guard_manifest m ON m.table_object_id=t.object_id " +
             "LEFT JOIN sys.triggers tr ON tr.object_id=m.trigger_object_id AND tr.parent_id=t.object_id " +
             "AND tr.name=N'gmc_v2_guard_'+CONVERT(nvarchar(16),t.object_id) " +
-            "WHERE " + SqlWriteProtocolSchema.BusinessTablePredicate +
+            "WHERE " + SqlWriteProtocolSchema.ProtectedTablePredicate +
             " AND (tr.object_id IS NULL OR tr.is_disabled=1 OR " +
             "ISNULL(HASHBYTES('SHA2_256',CONVERT(varbinary(max),OBJECT_DEFINITION(tr.object_id))),0x)<>m.definition_hash)) " +
             "THROW 51006,'Write guard coverage changed',1; " +
             "IF EXISTS(SELECT 1 FROM sys.triggers extra JOIN sys.tables t ON t.object_id=extra.parent_id " +
-            "WHERE " + SqlWriteProtocolSchema.BusinessTablePredicate +
+            "WHERE " + SqlWriteProtocolSchema.ProtectedTablePredicate +
             " AND extra.is_ms_shipped=0 AND extra.is_disabled=0 AND NOT EXISTS " +
             "(SELECT 1 FROM dbo.gmc_write_guard_manifest m WHERE m.table_object_id=t.object_id AND m.trigger_object_id=extra.object_id)) " +
             "THROW 51006,'Unadmitted business trigger',1; " +

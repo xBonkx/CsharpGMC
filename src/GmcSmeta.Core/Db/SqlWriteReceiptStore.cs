@@ -77,11 +77,12 @@ public static class SqlWriteReceiptStore
         var payload = SqlWriteReceiptCodec.Encode(receipt);
         using var command = Command(connection, transaction, intent);
         command.CommandText = RequireOperationLock + "INSERT dbo.gmc_write_operations " +
-            "(operation_id,client_session_id,request_hash,receipt_version,outcome,receipt) VALUES(@operation,@session,@hash,@version,1,@receipt)";
+            "(operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,notification) VALUES(@operation,@session,@hash,@version,1,@receipt,@notification)";
         command.Parameters.Add("@session", SqlDbType.UniqueIdentifier).Value = intent.ClientSessionId;
         command.Parameters.Add("@hash", SqlDbType.Binary, 32).Value = Convert.FromHexString(intent.RequestFingerprint);
         command.Parameters.Add("@version", SqlDbType.Int).Value = SqlWriteReceiptCodec.Version;
         command.Parameters.Add("@receipt", SqlDbType.VarBinary, -1).Value = payload;
+        command.Parameters.Add("@notification", SqlDbType.VarBinary, -1).Value = SqlWriteNotificationCodec.Encode(receipt, intent.ProtocolEpoch);
         command.ExecuteNonQuery();
     }
 

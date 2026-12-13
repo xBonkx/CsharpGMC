@@ -76,17 +76,37 @@ public sealed class SqlNoteWriteBaseline
         IEnumerable<(long ContractId, long PositionId)> targets)
     {
         ArgumentNullException.ThrowIfNull(targets);
-        var requested = targets.Take(SqlNoteWriteBatchAdapter.MaxPositions + 1).ToArray();
-        if (requested.Length is < 1 or > SqlNoteWriteBatchAdapter.MaxPositions ||
-            requested.Any(t => t.ContractId <= 0 || t.PositionId <= 0) ||
-            requested.Select(t => t.PositionId).Distinct().Count() != requested.Length)
-            throw new ArgumentException("One to 32 distinct existing note positions required.", nameof(targets));
+        var requested = BoundedTargets(targets);
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
         var baselines = ReadCurrentMany(conn, tx, requested);
         tx.Commit();
         return baselines;
+    }
+
+    /// <summary>For a caller-owned feed bootstrap: capture its cursor first, then read the shown originals here.</summary>
+    public static IReadOnlyList<SqlNoteWriteBaseline> ReadOriginals(SqlConnection connection, SqlTransaction transaction,
+        IEnumerable<(long ContractId, long PositionId)> targets)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(transaction);
+        ArgumentNullException.ThrowIfNull(targets);
+        if (!ReferenceEquals(transaction.Connection, connection) || transaction.IsolationLevel != IsolationLevel.Snapshot)
+            throw new InvalidOperationException("Displayed note originals require the caller's active Snapshot transaction.");
+        SqlServerWorkspace.RequirePilotDatabase(connection.ConnectionString);
+        var requested = BoundedTargets(targets);
+        return ReadCurrentMany(connection, transaction, requested);
+    }
+
+    private static (long ContractId, long PositionId)[] BoundedTargets(IEnumerable<(long ContractId, long PositionId)> targets)
+    {
+        var requested = targets.Take(SqlNoteWriteBatchAdapter.MaxPositions + 1).ToArray();
+        if (requested.Length is < 1 or > SqlNoteWriteBatchAdapter.MaxPositions ||
+            requested.Any(t => t.ContractId <= 0 || t.PositionId <= 0) ||
+            requested.Select(t => t.PositionId).Distinct().Count() != requested.Length)
+            throw new ArgumentException("One to 32 distinct existing note positions required.", nameof(targets));
+        return requested;
     }
 
     internal static IReadOnlyList<SqlNoteWriteBaseline> ReadCurrentMany(SqlConnection conn, SqlTransaction tx,

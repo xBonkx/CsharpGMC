@@ -1,0 +1,190 @@
+using System.Data;
+using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
+
+internal static class SqlWriteFeedChecks
+{
+    internal static string[] Run(string cs, Guid epoch, Guid session, int document, long row)
+    {
+        using var conn = new SqlConnection(cs);
+        conn.Open();
+        var outcomes = new List<string>();
+        void Pass(string name) { outcomes.Add(name); Console.WriteLine("PASS " + name); }
+        SqlWriteFeedCursor Capture()
+        {
+            using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
+            var value = SqlWriteNotificationFeed.CaptureCursor(conn, tx); tx.Commit(); return value;
+        }
+        SqlWriteFeedPage Poll(SqlWriteFeedCursor cursor, int size = 64)
+        {
+            using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
+            var value = SqlWriteNotificationFeed.Read(conn, tx, cursor, size); tx.Commit(); return value;
+        }
+        SqlWriteIntent Save(long target, string value)
+        {
+            var original = SqlNoteWriteBaseline.ReadOriginal(cs, document, target);
+            var intent = original.CreateIntent(Guid.NewGuid(), session, value);
+            if (SqlWriteExecutor.Execute(cs, intent, new SqlNoteWriteAdapter(original)).State != SqlWriteExecutionState.ConfirmedApplied)
+                throw new Exception("Feed setup note failed.");
+            return intent;
+        }
+        var initial = Capture();
+        var slowOriginal = SqlNoteWriteBaseline.ReadOriginal(cs, document, row + 130);
+        var slowIntent = slowOriginal.CreateIntent(Guid.NewGuid(), session, "late feed commit");
+        SqlWriteFeedCursor afterFast;
+        using (var entered = new ManualResetEventSlim())
+        using (var release = new ManualResetEventSlim())
+        {
+            var slow = Task.Run(() => SqlWriteExecutor.Execute(cs, slowIntent,
+                new SqlWriteAdmissionChecks.HeldProbeAdapter(new SqlNoteWriteAdapter(slowOriginal), entered, release)));
+            try
+            {
+                if (!entered.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Feed slow operation did not start.");
+                var fast = Save(row + 131, "fast feed commit");
+                var first = Poll(initial);
+                if (first.RequiresResync || first.MoreInWindow || first.Notifications.Count != 1 || first.Notifications[0].OperationId != fast.OperationId)
+                    throw new Exception("Feed included uncommitted operation or lost committed peer.");
+                afterFast = first.Cursor;
+            }
+            finally { release.Set(); if (!slow.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Feed slow operation did not finish."); }
+            if (slow.Result.State != SqlWriteExecutionState.ConfirmedApplied) throw new Exception("Feed slow writer failed.");
+        }
+        var late = Poll(afterFast);
+        if (late.RequiresResync || late.Notifications.Count != 1 || late.Notifications[0].OperationId != slowIntent.OperationId ||
+            late.Notifications[0].Targets.Single() != slowIntent.Changes[0].Target)
+            throw new Exception("Real journal feed skipped late COMMIT.");
+        Pass("journal_feed_reports_real_late_commit_without_global_revision_or_insert_order_cursor");
+        var stable = Poll(late.Cursor);
+        if (stable.RequiresResync || stable.Notifications.Count != 0 || stable.Cursor.Version != late.Cursor.Version)
+            throw new Exception("Unchanged feed cursor did not remain stable.");
+        Pass("journal_feed_repeat_empty_poll_stays_at_confirmed_commit_watermark");
+
+        var beforeFailed = Capture();
+        var failureOriginal = SqlNoteWriteBaseline.ReadOriginal(cs, document, row + 132);
+        var failed = new SqlWriteIntent(Guid.NewGuid(), session, "note_probe",
+            [new(new(SqlWriteEntity.Position, row + 132, "note"), failureOriginal.OriginalNote, SqlWriteValue.From("rolled back feed"))], protocolEpoch: epoch);
+        if (SqlWriteExecutor.Execute(cs, failed, new SqlWriteAdmissionChecks.NoteProbeAdapter(document) { FailAfterUpdate = true }).State != SqlWriteExecutionState.Rejected ||
+            SqlWriteExecutor.Reconcile(cs, failed).State != SqlWriteExecutionState.ConfirmedFenced)
+            throw new Exception("Feed rollback/fence setup failed.");
+        var noDataEvent = Poll(beforeFailed, 1);
+        if (noDataEvent.RequiresResync || noDataEvent.Notifications.Count != 0 || noDataEvent.MoreInWindow)
+            throw new Exception("Rollback or terminal fence published a data invalidation.");
+        Pass("journal_feed_rollback_and_terminal_fence_do_not_publish_data_changes");
+
+        var pageStart = Capture();
+        var together = RecordTogether();
+        var page1 = Poll(pageStart, 1);
+        var repeat = Poll(pageStart, 1);
+        if (page1.RequiresResync || !page1.MoreInWindow || page1.Cursor.Version != pageStart.Version ||
+            !page1.Cursor.IsPartial || page1.Notifications.Count != 1 || repeat.Notifications.Single().OperationId != page1.Notifications[0].OperationId)
+            throw new Exception("Partial commit page advanced a completed watermark or replay changed identity.");
+        var later = Save(row + 150, "after frozen feed window");
+        var seen = new List<SqlWriteNotification>(page1.Notifications);
+        var cursor = page1.Cursor;
+        for (var index = 0; index < 3 && cursor.IsPartial; index++)
+        {
+            var page = Poll(cursor, 1);
+            if (page.RequiresResync) throw new Exception("Valid partial commit page requested resync.");
+            seen.AddRange(page.Notifications); cursor = page.Cursor;
+        }
+        if (cursor.IsPartial || seen.Count != 3 || seen.Select(e => e.CommitVersion).Distinct().Count() != 1 ||
+            !seen.Select(e => e.OperationId).ToHashSet().SetEquals(together))
+            throw new Exception("Same-commit pagination skipped/duplicated evidence or leaked a newer window.");
+        var nextWindow = Poll(cursor);
+        if (nextWindow.RequiresResync || nextWindow.Notifications.Single().OperationId != later.OperationId)
+            throw new Exception("New commit after frozen page window was lost.");
+        Pass("journal_feed_pages_same_commit_by_operation_and_keeps_later_window_without_loss");
+
+        var displayedOriginal = SqlNoteWriteBaseline.ReadOriginal(cs, document, row + 160);
+        SqlWriteFeedCursor bootstrap;
+        using (var snapshot = conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            bootstrap = SqlWriteNotificationFeed.CaptureCursor(conn, snapshot);
+            Save(row + 160, "after bootstrap cursor");
+            var shown = SqlNoteWriteBaseline.ReadOriginals(conn, snapshot, [((long)document, row + 160)]).Single();
+            if (!shown.OriginalNote.Equals(displayedOriginal.OriginalNote)) throw new Exception("Bootstrap originals escaped their cursor Snapshot.");
+            snapshot.Commit();
+        }
+        if (Poll(bootstrap).Notifications.Count != 1) throw new Exception("Bootstrap gap lost a committed edit.");
+        Pass("journal_feed_bootstrap_cursor_and_displayed_originals_share_one_snapshot_without_gap");
+
+        if (!Poll(new(Guid.NewGuid(), cursor.Version, cursor.TrackingStartVersion, cursor.JournalTableObjectId)).RequiresResync ||
+            !Poll(new(epoch, long.MaxValue, cursor.TrackingStartVersion, cursor.JournalTableObjectId)).RequiresResync || !Poll(new(epoch, 0, cursor.TrackingStartVersion, cursor.JournalTableObjectId)).RequiresResync)
+            throw new Exception("Wrong epoch, future or expired cursor returned plausible empty success.");
+        using (var wrongTx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            try { SqlWriteNotificationFeed.Read(conn, wrongTx, cursor); throw new Exception("Non-Snapshot feed accepted."); }
+            catch (InvalidOperationException) { }
+            wrongTx.Rollback();
+        }
+        Pass("journal_feed_rejects_expired_future_epoch_and_wrong_isolation_instead_of_silent_gap");
+
+        foreach (var mutation in new[] { "UPDATE dbo.gmc_write_operations SET created_at=created_at WHERE operation_id=@id", "DELETE dbo.gmc_write_operations WHERE operation_id=@id" })
+        {
+            try
+            {
+                using var change = new SqlCommand(mutation, conn); change.Parameters.AddWithValue("@id", slowIntent.OperationId);
+                change.ExecuteNonQuery(); throw new Exception("Immutable journal was changed.");
+            }
+            catch (SqlException ex) when (ex.Number == 51008) { }
+        }
+        Pass("journal_feed_immutable_evidence_guard_rejects_update_and_delete");
+        string guard;
+        using (var query = new SqlCommand("SELECT N'gmc_v2_guard_'+CONVERT(nvarchar(16),OBJECT_ID(N'dbo.gmc_write_operations'))", conn)) guard = (string)query.ExecuteScalar()!;
+        using (var disable = new SqlCommand("DISABLE TRIGGER dbo.[" + guard + "] ON dbo.gmc_write_operations", conn)) disable.ExecuteNonQuery();
+        try
+        {
+            if (!Poll(bootstrap).RequiresResync) throw new Exception("Feed ignored missing immutable evidence guard.");
+        }
+        finally { using var enable = new SqlCommand("ENABLE TRIGGER dbo.[" + guard + "] ON dbo.gmc_write_operations", conn); enable.ExecuteNonQuery(); }
+        Pass("journal_feed_unavailable_journal_guard_requires_reinitialization");
+        var beforeReset = Capture();
+        using (var disableTracking = new SqlCommand("ALTER TABLE dbo.gmc_write_operations DISABLE CHANGE_TRACKING", conn)) disableTracking.ExecuteNonQuery();
+        try
+        {
+            if (!Poll(beforeReset).RequiresResync) throw new Exception("Disabled Change Tracking silently returned empty success.");
+        }
+        finally { using var enableTracking = new SqlCommand("ALTER TABLE dbo.gmc_write_operations ENABLE CHANGE_TRACKING", conn); enableTracking.ExecuteNonQuery(); }
+        if (!Poll(beforeReset).RequiresResync) throw new Exception("Tracking generation reset accepted an old feed cursor.");
+        var resetOriginal = SqlNoteWriteBaseline.ReadOriginal(cs, document, row + 161);
+        var resetIntent = resetOriginal.CreateIntent(Guid.NewGuid(), session, "must wait for tracking readmission");
+        var resetAttempt = SqlWriteExecutor.Execute(cs, resetIntent, new SqlNoteWriteAdapter(resetOriginal));
+        if (resetAttempt.State != SqlWriteExecutionState.Rejected || resetAttempt.SqlErrorNumber != 51006)
+            throw new Exception("Writer continued after tracking generation reset without protocol readmission.");
+        if (SqlWriteExecutor.Reconcile(cs, slowIntent).State != SqlWriteExecutionState.ConfirmedApplied)
+            throw new Exception("Tracking reset incorrectly erased durable operation evidence.");
+        Pass("journal_feed_tracking_reset_requires_new_snapshot_and_cursor");
+        return outcomes.ToArray();
+
+
+        Guid[] RecordTogether()
+        {
+            // Fixture-only low-level transaction, proving pagination when multiple journal rows share one COMMIT.
+            // These are actual conditional SQL mutations/receipts, not invented notification rows.
+            var originals = SqlNoteWriteBaseline.ReadOriginals(cs, Enumerable.Range(140, 3).Select(i => ((long)document, row + i)));
+            var intents = originals.Select(o => new SqlWriteIntent(Guid.NewGuid(), session, "note_probe",
+                [new(new(SqlWriteEntity.Position, o.PositionId, "note"), o.OriginalNote, SqlWriteValue.From("same commit " + o.PositionId))], protocolEpoch: epoch)).ToArray();
+            using var writer = new SqlConnection(cs); writer.Open();
+            using var tx = writer.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteScopeLocks.Acquire(writer, tx, new(intents.SelectMany(i => new SqlWriteScopeRequest[] {
+                new(SqlWriteScopeKey.ForOperation(i.OperationId), SqlWriteLockMode.Exclusive),
+                new(new(SqlWriteEntity.Position, i.Changes[0].Target.Id, SqlWriteScopeRole.Field, "note"), SqlWriteLockMode.Exclusive) })));
+            foreach (var intent in intents)
+            {
+                if (SqlWriteReceiptStore.Lookup(writer, tx, intent).State != SqlWriteJournalState.NotRecorded) throw new Exception("Fresh fixture operation exists.");
+                using var context = new SqlCommand("EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Protocol',@value=2; " +
+                    "EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Operation',@value=@op; " +
+                    "EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Session',@value=@session; " +
+                    "EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Epoch',@value=@epoch", writer, tx);
+                context.Parameters.AddWithValue("@op", intent.OperationId); context.Parameters.AddWithValue("@session", session); context.Parameters.AddWithValue("@epoch", epoch);
+                context.ExecuteNonQuery();
+                var actual = new SqlWriteAdmissionChecks.NoteProbeAdapter(document).Apply(writer, tx, intent);
+                SqlWriteReceiptStore.Record(writer, tx, intent, actual);
+            }
+            tx.Commit();
+            // This fixture connection is not pooled back with stale compatibility context.
+            SqlConnection.ClearPool(writer);
+            return intents.Select(i => i.OperationId).ToArray();
+        }
+    }
+}

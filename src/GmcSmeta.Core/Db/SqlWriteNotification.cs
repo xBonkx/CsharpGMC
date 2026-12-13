@@ -1,0 +1,66 @@
+using System.Collections.ObjectModel;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>Committed invalidation addresses, not an instruction to replace a live editor or pending input.</summary>
+public sealed class SqlWriteNotification
+{
+    public Guid OperationId { get; }
+    public Guid ClientSessionId { get; }
+    public Guid ProtocolEpoch { get; }
+    public string RequestFingerprint { get; }
+    public long CommitVersion { get; }
+    public ReadOnlyCollection<SqlWriteTarget> Targets { get; }
+
+    internal SqlWriteNotification(Guid operation, Guid session, Guid epoch, string fingerprint, long version, SqlWriteTarget[] targets)
+    {
+        OperationId = operation; ClientSessionId = session; ProtocolEpoch = epoch;
+        RequestFingerprint = fingerprint; CommitVersion = version; Targets = Array.AsReadOnly(targets);
+    }
+}
+
+internal static class SqlWriteNotificationCodec
+{
+    private const int Version = 1;
+
+    internal static byte[] Encode(SqlWriteReceipt receipt, Guid? epoch)
+    {
+        var targets = receipt.Changes.Where(c => !c.Before.Equals(c.After)).Select(c => c.Target).ToArray();
+        using var buffer = new MemoryStream();
+        using var writer = new BinaryWriter(buffer);
+        writer.Write(Version);
+        writer.Write(receipt.OperationId.ToByteArray());
+        writer.Write(receipt.ClientSessionId.ToByteArray());
+        writer.Write((epoch ?? Guid.Empty).ToByteArray());
+        writer.Write(Convert.FromHexString(receipt.RequestFingerprint));
+        writer.Write(targets.Length);
+        foreach (var target in targets)
+        {
+            SqlWriteBinaryCodec.Target(writer, target);
+            if (buffer.Length > SqlWriteBinaryCodec.MaxPayloadBytes) throw new InvalidOperationException("Notification budget exceeded.");
+        }
+        return buffer.ToArray();
+    }
+
+    internal static SqlWriteNotification Decode(byte[] payload, Guid operation, Guid session, Guid epoch, string fingerprint, long commitVersion)
+    {
+        if (payload.Length > SqlWriteBinaryCodec.MaxPayloadBytes) throw new InvalidDataException("Notification budget exceeded.");
+        using var buffer = new MemoryStream(payload, writable: false);
+        using var reader = new BinaryReader(buffer);
+        if (reader.ReadInt32() != Version || new Guid(SqlWriteBinaryCodec.Bytes(reader, 16)) != operation ||
+            new Guid(SqlWriteBinaryCodec.Bytes(reader, 16)) != session || new Guid(SqlWriteBinaryCodec.Bytes(reader, 16)) != epoch ||
+            Convert.ToHexString(SqlWriteBinaryCodec.Bytes(reader, 32)) != fingerprint)
+            throw new InvalidDataException("Notification identity, epoch or version mismatch.");
+        var count = reader.ReadInt32();
+        if (count is < 0 or > SqlWriteBinaryCodec.MaxItems) throw new InvalidDataException("Notification target count invalid.");
+        var targets = new SqlWriteTarget[count];
+        var distinct = new HashSet<SqlWriteTarget>();
+        for (var index = 0; index < count; index++)
+        {
+            targets[index] = SqlWriteBinaryCodec.Target(reader);
+            if (!distinct.Add(targets[index])) throw new InvalidDataException("Duplicate notification target.");
+        }
+        if (buffer.Position != buffer.Length) throw new InvalidDataException("Unexpected notification trailing bytes.");
+        return new(operation, session, epoch, fingerprint, commitVersion, targets);
+    }
+}
