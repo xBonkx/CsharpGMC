@@ -388,7 +388,16 @@ internal static class Program
                 finally { shipmentDesignApp.Shutdown(); }
                 return 0;
             }
-            if (args.Length == 2 && args[0] == "--estimate-live-check")
+            if (args.Length == 2 && args[0] == "--estimate-write-live-check")
+        {
+            // PERF-015/016: the first edit, Undo/Redo, bursts and a close during a write on a disposable pilot database.
+            var estimateWriteApp = CreateApplication();
+            VisualRenderingPolicy.Install();
+            try { EstimateWriteLiveChecks.Run(args[1]); }
+            finally { estimateWriteApp.Shutdown(); }
+            return 0;
+        }
+        if (args.Length == 2 && args[0] == "--estimate-live-check")
         {
             // PERF-009/040: the cached estimate and its search against a disposable pilot database.
             var estimateLiveApp = CreateApplication();
