@@ -119,8 +119,7 @@ public static partial class SqlServerStages
         if (audit.Count != 0)
             SqlServerDatabase.LogPositionChanges(conn, tx, fullId, objectId, "edit", audit);
 
-        foreach (var index in touchedStages)
-            RefreshMoney(conn, tx, fullId, stages[index].Id);
+        RefreshMoneyForStages(conn, tx, fullId, touchedStages.Select(index => stages[index].Id));
 
         // The computed rest, its components and monetary totals are refreshed
         // only ONCE, in the SAME transaction as all allocations.

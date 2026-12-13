@@ -29,4 +29,17 @@ public sealed class StageSystemMoneyPolicyTests
         Assert.Equal(50m,Calculate(sources,destinations,new Row[]{
             new(1,2m,.335m,false),new(2,1m,.335m,false)})[2]);
     }
+    [Fact]
+    public void StreamedSystemTotalsMatchRowPolicyAcrossLargeGroups()
+    {
+        var sources = new Source[] { new(1, 120m), new(2, 55m) };
+        var destinations = new Destination[] { new(3, 1), new(4, 2), new(5, null) };
+        var rows = Enumerable.Range(0, 10000).Select(i =>
+            new Row(i % 4 + 1, 1m, .335m, i % 3 == 0)).ToArray();
+        var material = rows.GroupBy(r => r.SystemId).ToDictionary(g => g.Key,
+            g => g.Sum(r => StageMoneyAllocation.MaterialLine(r.Quantity, r.Price, r.RoundRows)));
+        Assert.Equal(Calculate(sources, destinations, rows).OrderBy(x => x.Key),
+            CalculateFromMaterials(sources, destinations, material).OrderBy(x => x.Key));
+    }
+
 }

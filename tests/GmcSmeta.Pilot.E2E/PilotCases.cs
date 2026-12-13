@@ -523,6 +523,50 @@ internal static class PilotCases
             "Rest field synchronization replaced identities");
         PilotRunner.Check(SqlServerStages.SyncRest(cs, full, p.Revision()) == 0, "Rest unchanged field batch should be a no-op");
 
+        // A separate owned document avoids touching the 257-row rest fixture.
+        var childFull = SqlServerWorkspace.CreateEmptyContract(cs, p.ObjectId,
+            new SqlServerWorkspace.NewContractData("kp", "QA-STAGE-CHILDREN", "", "QA stage children", null, null), p.Revision());
+        var childSystem = SqlServerDatabase.AddSection(cs, childFull, "QA components", false, null, p.Revision()).SystemId!.Value;
+        var parent = SqlServerDatabase.AddPosition(cs, childFull, childSystem, null, null, p.Revision()).PositionId!.Value;
+        PilotRunner.Check(SqlServerDatabase.SaveCell(cs, parent, "qty", "4", p.Revision()).Saved, "Stage child source qty");
+        PilotRunner.Check(SqlServerDatabase.SaveCell(cs, parent, "price", "100", p.Revision()).Saved, "Stage child source price");
+        PilotRunner.Execute(conn, """
+            ;WITH n AS(SELECT TOP(129) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) i
+                FROM sys.all_objects a CROSS JOIN sys.all_objects b)
+            INSERT dbo.positions(system_id,parent_id,name,qty,price,formulas,[order])
+            SELECT @system,@parent,N'QA component',3,0,N'{"qty":"=1+2","price":"=0"}',i FROM n;
+            UPDATE dbo.contracts SET smr_mode=N'sum',smr_amount=200,transport_amount=40,pnr_amount=20 WHERE id=@full;
+            """, ("@system", childSystem), ("@parent", parent), ("@full", childFull));
+        var childStage = SqlServerStages.CreateStage(cs, childFull, p.Revision());
+        PilotRunner.Check(SqlServerStages.SetStageQty(cs, childStage, parent, 1m, p.Revision()).Saved, "Initial stage components");
+        var stageParent = PilotRunner.Long(conn, """
+            SELECT p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+            WHERE sy.contract_id=@stage AND p.stage_src=@source AND p.parent_id IS NULL
+            """, ("@stage", childStage), ("@source", parent));
+        List<long> ComponentIds()
+        {
+            using var cmd = new SqlCommand("SELECT id FROM dbo.positions WHERE parent_id=@id ORDER BY id", conn);
+            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = stageParent;
+            using var reader = cmd.ExecuteReader();
+            var ids = new List<long>();
+            while (reader.Read()) ids.Add(SqlInteger.ReadInt64(reader, 0));
+            return ids;
+        }
+        var componentIds = ComponentIds();
+        PilotRunner.Check(componentIds.Count == 129, "Initial component cardinality");
+        PilotRunner.Check(SqlServerStages.SetStageQty(cs, childStage, parent, 2m, p.Revision()).Saved, "Stage child batch update");
+        PilotRunner.Check(componentIds.SequenceEqual(ComponentIds()) && PilotRunner.Long(conn, """
+            SELECT COUNT_BIG(*) FROM dbo.positions WHERE parent_id=@id AND qty=1.5
+                AND JSON_VALUE(formulas,'$.qty') IS NULL AND JSON_VALUE(formulas,'$.price')=N'=0'
+            """, ("@id", stageParent)) == 129, "Stage component identity, scaling or formula mismatch");
+        PilotRunner.Check(PilotRunner.Long(conn, """
+            SELECT COUNT_BIG(*) FROM dbo.contracts WHERE id=@id AND smr_amount=100 AND transport_amount=20 AND pnr_amount=10
+            """, ("@id", childStage)) == 1, "Stage material share and money mismatch");
+        PilotRunner.Check(PilotRunner.Long(conn, """
+            SELECT COUNT_BIG(*) FROM dbo.positions WHERE parent_id=@id AND qty=3 AND JSON_VALUE(formulas,'$.qty')=N'=1+2'
+            """, ("@id", parent)) == 129, "Stage component update modified source");
+
+
     }
 
     private static void StageLinkedPrices(PilotRunner p)

@@ -191,21 +191,8 @@ public static partial class SqlServerStages
         if (actual.Count != amounts.Count || actual.Any(id => !amounts.ContainsKey(id)))
             throw new InvalidOperationException("Состав систем этапа изменился. Обновите окно.");
 
-        using (var update = new SqlCommand(
-            "UPDATE dbo.systems SET smr_amount=@amount WHERE id=@id AND contract_id=@stage",
-            conn, tx))
-        {
-            update.Parameters.Add("@amount", SqlDbType.Float);
-            update.Parameters.Add("@id", SqlDbType.BigInt);
-            update.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
-            foreach (var entry in amounts)
-            {
-                update.Parameters["@amount"].Value = (double)Money.Round2(entry.Value);
-                update.Parameters["@id"].Value = entry.Key;
-                if (update.ExecuteNonQuery() != 1)
-                    throw new InvalidOperationException("Система больше не принадлежит этапу.");
-            }
-        }
+        WriteStageSystemAmounts(conn, tx, stageId,
+            amounts.Select(entry => new KeyValuePair<long, decimal>(entry.Key, Money.Round2(entry.Value))));
         var total = Money.Round2(amounts.Values.Sum(x => Money.Round2(x)));
         using (var update = new SqlCommand(
             "UPDATE dbo.contracts SET smr_mode=N'systems',smr_amount=@total WHERE id=@id",

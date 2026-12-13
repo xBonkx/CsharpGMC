@@ -347,7 +347,11 @@ public static partial class SqlServerStages
         using var read = new SqlCommand(
             "SELECT formulas FROM dbo.positions WHERE id=@id", conn, tx);
         read.Parameters.Add("@id", SqlDbType.BigInt).Value = positionId;
-        var raw = Convert.ToString(read.ExecuteScalar(), CultureInfo.InvariantCulture);
+        return StageQtyFormulas(Convert.ToString(read.ExecuteScalar(), CultureInfo.InvariantCulture), formula);
+    }
+
+    private static string StageQtyFormulas(string? raw, string? formula)
+    {
         System.Text.Json.Nodes.JsonObject? node;
         try
         {
@@ -394,21 +398,6 @@ public static partial class SqlServerStages
         using var cmd = new SqlCommand("SELECT stage_src FROM dbo.positions WHERE id=@id", conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = stageRowId;
         return SqlInteger.RequireInt64(cmd.ExecuteScalar() ?? 0L);
-    }
-
-    /// <summary>Масштабирование комплектующей: qty ребёнка × (новое кол-во / старое кол-во родителя).</summary>
-    private static double ScaledChild(SqlConnection conn, SqlTransaction tx, long childSrcId,
-        long srcPositionId, decimal srcQty, decimal newQty)
-    {
-        double childQty;
-        using (var read = new SqlCommand(
-            "SELECT qty FROM dbo.positions WHERE id=@id", conn, tx))
-        {
-            read.Parameters.Add("@id", SqlDbType.BigInt).Value = childSrcId;
-            var value = read.ExecuteScalar();
-            childQty = value is null or DBNull ? 0d : Convert.ToDouble(value, CultureInfo.InvariantCulture);
-        }
-        return StageAllocationCommandPolicy.ScaleChild(childQty, srcQty, newQty);
     }
 
     /// <summary>Раздел этапа по источнику: создаются недостающие с привязкой stage_sys_src.</summary>
@@ -495,47 +484,65 @@ public static partial class SqlServerStages
         long stageId, long sourceParentId, long stageParentId, long stageSystemId,
         decimal sourceQty, decimal assignedQty)
     {
-        var sourceChildren = new List<long>();
-        using (var read = new SqlCommand(
-            "SELECT id FROM dbo.positions WHERE parent_id=@parent AND out_of_kp=0 " +
-            "ORDER BY [order],id", conn, tx))
+        var sourceChildren = new List<(long Id, double Qty)>();
+        var existing = new Dictionary<long, (long Id, string? Formulas)>();
+        using (var read = new SqlCommand("""
+            SELECT id,qty FROM dbo.positions WHERE parent_id=@source AND out_of_kp=0 ORDER BY [order],id;
+            SELECT id,stage_src,formulas FROM dbo.positions WHERE parent_id=@parent AND stage_src IS NOT NULL;
+            """, conn, tx))
         {
-            read.Parameters.Add("@parent", SqlDbType.BigInt).Value = sourceParentId;
-            using var r = read.ExecuteReader();
-            while (r.Read()) sourceChildren.Add(SqlInteger.ReadInt64(r, 0));
-        }
-
-        var existing = new Dictionary<long, long>();
-        using (var read = new SqlCommand(
-            "SELECT id,stage_src FROM dbo.positions WHERE parent_id=@parent AND stage_src IS NOT NULL",
-            conn, tx))
-        {
+            read.Parameters.Add("@source", SqlDbType.BigInt).Value = sourceParentId;
             read.Parameters.Add("@parent", SqlDbType.BigInt).Value = stageParentId;
-            using var r = read.ExecuteReader();
-            while (r.Read())
-                existing[SqlInteger.ReadInt64(r, 1)] =
-                    SqlInteger.ReadInt64(r, 0);
+            using var reader = read.ExecuteReader();
+            while (reader.Read())
+                sourceChildren.Add((SqlInteger.ReadInt64(reader, 0), reader.IsDBNull(1) ? 0d :
+                    Convert.ToDouble(reader.GetValue(1), CultureInfo.InvariantCulture)));
+            if (!reader.NextResult()) throw new InvalidDataException("Нет состава комплектующих этапа.");
+            while (reader.Read())
+                if (!existing.TryAdd(SqlInteger.ReadInt64(reader, 1),
+                    (SqlInteger.ReadInt64(reader, 0), reader.IsDBNull(2) ? null : reader.GetString(2))))
+                    throw new InvalidOperationException("Повторяющееся комплектующее этапа.");
         }
-
-        foreach (var childSrc in sourceChildren)
+        var changes = new List<(long Id, long Source, double Qty, string Formulas)>(128);
+        foreach (var child in sourceChildren)
         {
-            var value = ScaledChild(conn, tx, childSrc, sourceParentId, sourceQty, assignedQty);
-            if (existing.TryGetValue(childSrc, out var childStage))
+            var value = StageAllocationCommandPolicy.ScaleChild(child.Qty, sourceQty, assignedQty);
+            if (existing.TryGetValue(child.Id, out var current))
             {
-                using var update = new SqlCommand(
-                    "UPDATE dbo.positions SET qty=@qty, formulas=@formulas WHERE id=@id", conn, tx);
-                update.Parameters.Add("@qty", SqlDbType.Float).Value = value;
-                update.Parameters.Add("@formulas", SqlDbType.NVarChar, -1).Value =
-                    RemoveQtyFormula(conn, tx, childStage);
-                update.Parameters.Add("@id", SqlDbType.BigInt).Value = childStage;
-                update.ExecuteNonQuery();
+                changes.Add((current.Id, child.Id, value, StageQtyFormulas(current.Formulas, null)));
+                if (changes.Count == 128)
+                {
+                    WriteStageChildQuantities(conn, tx, stageParentId, changes);
+                    changes.Clear();
+                }
             }
             else
-            {
-                CopyStageRow(conn, tx, stageId, stageSystemId, childSrc,
+                CopyStageRow(conn, tx, stageId, stageSystemId, child.Id,
                     Convert.ToDecimal(value, CultureInfo.InvariantCulture), stageParentId);
-            }
         }
+        if (changes.Count != 0) WriteStageChildQuantities(conn, tx, stageParentId, changes);
+    }
+
+    private static void WriteStageChildQuantities(SqlConnection conn, SqlTransaction tx, long parent,
+        IReadOnlyList<(long Id, long Source, double Qty, string Formulas)> changes)
+    {
+        using var update = new SqlCommand { Connection = conn, Transaction = tx };
+        update.Parameters.Add("@parent", SqlDbType.BigInt).Value = parent;
+        var values = new string[changes.Count];
+        for (var index = 0; index < changes.Count; index++)
+        {
+            var change = changes[index];
+            values[index] = $"(@id{index},@src{index},@qty{index},@f{index})";
+            update.Parameters.Add($"@id{index}", SqlDbType.BigInt).Value = change.Id;
+            update.Parameters.Add($"@src{index}", SqlDbType.BigInt).Value = change.Source;
+            update.Parameters.Add($"@qty{index}", SqlDbType.Float).Value = change.Qty;
+            update.Parameters.Add($"@f{index}", SqlDbType.NVarChar, -1).Value = change.Formulas;
+        }
+        update.CommandText = "SET NOCOUNT ON; UPDATE p SET qty=v.qty,formulas=v.formulas FROM dbo.positions p " +
+            "JOIN (VALUES " + string.Join(",", values) + ") v(id,src,qty,formulas) ON v.id=p.id " +
+            "WHERE p.parent_id=@parent AND p.stage_src=v.src; SELECT @@ROWCOUNT;";
+        if (SqlInteger.RequireInt32(update.ExecuteScalar()) != changes.Count)
+            throw new DBConcurrencyException("Состав комплектующих этапа изменился.");
     }
 
     private static void DropStageRow(SqlConnection conn, SqlTransaction tx, long rowId)

@@ -37,15 +37,16 @@ public sealed class StageMoneyAllocationTests
     public void StageMaterialReadUsesOneCommandAndPreservesBothScopedProjections()
     {
         var source = Source("SqlServerStages.MoneyRefresh.cs");
-        var method = source[source.IndexOf("private static decimal MaterialsOf", StringComparison.Ordinal)..];
-        Assert.Equal(1, method.Split("new SqlCommand(", StringSplitOptions.None).Length - 1);
-        Assert.Contains("WHERE c.id=@id;", method);
-        Assert.Contains("WHERE sy.contract_id=@id AND p.parent_id IS NULL AND p.out_of_kp=0", method);
-        Assert.Contains("command.Parameters.Add(\"@id\", SqlDbType.BigInt).Value = contractId", method);
-        Assert.Contains("conn, tx", method);
+        var method = source[source.IndexOf("private static Dictionary<long, decimal> MaterialsOfMany", StringComparison.Ordinal)..];
+        Assert.Equal(1, method.Split("new SqlCommand", StringSplitOptions.None).Length - 1);
+        Assert.Contains("WHERE c.id IN (", method);
+        Assert.Contains("AND p.parent_id IS NULL AND p.out_of_kp=0", method);
+        Assert.Contains("AddStageMoneyIds(command, ids)", method);
+        Assert.Contains("Transaction = tx", method);
         Assert.Contains("if (!reader.NextResult())", method);
-        Assert.Contains("StageMoneyAllocation.MaterialLine(qty, price, roundRows)", method);
-        Assert.Contains("return Money.Round2(materials)", method);
+        Assert.Contains("StageMoneyAllocation.MaterialLine(qty, price, rules.GetValueOrDefault(id))", method);
+        Assert.Contains("result[id] = Money.Round2(result[id])", method);
+        Assert.Contains("MaterialsOfMany(conn, tx, eligible.Prepend(fullId))", source);
     }
 
     [Fact]

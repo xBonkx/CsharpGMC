@@ -11,9 +11,17 @@ public static class StageSystemMoneyPolicy
     public static IReadOnlyDictionary<long,decimal> Calculate(IReadOnlyList<Source> sources,
         IReadOnlyList<Destination> destinations,IEnumerable<Row> rows)
     {
+        var material = new Dictionary<long,decimal>();
+        foreach (var row in rows)
+            material[row.SystemId] = material.GetValueOrDefault(row.SystemId) +
+                StageMoneyAllocation.MaterialLine(row.Quantity,row.Price,row.RoundRows);
+        return CalculateFromMaterials(sources,destinations,material);
+    }
+
+    internal static IReadOnlyDictionary<long,decimal> CalculateFromMaterials(IReadOnlyList<Source> sources,
+        IReadOnlyList<Destination> destinations,IReadOnlyDictionary<long,decimal> material)
+    {
         var sourceById=sources.ToDictionary(s=>s.Id);
-        var material=rows.GroupBy(r=>r.SystemId).ToDictionary(g=>g.Key,
-            g=>g.Sum(r=>r.RoundRows?Money.Round2(r.Quantity*r.Price):r.Quantity*r.Price));
         var amounts=new Dictionary<long,decimal>();
         foreach(var dest in destinations)
         {

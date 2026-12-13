@@ -54,8 +54,7 @@ public static partial class SqlServerStages
         var stages = new List<long>();
         using (var reader = sync.ExecuteReader())
             while (reader.Read()) stages.Add(Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture));
-        foreach (var stageId in stages)
-            RefreshMoney(conn, tx, fullId, stageId);
+        RefreshMoneyForStages(conn, tx, fullId, stages);
     }
 
     // Called only after RefreshMoney has checked signed targets and computed rest.
@@ -81,7 +80,7 @@ public static partial class SqlServerStages
                 if(Id(reader,1)==fullId)sources.Add(new(Id(reader,0),D(reader,3)));
                 else destinations.Add(new(Id(reader,0),reader.IsDBNull(2)?null:Id(reader,2)));
         }
-        var rows=new List<StageSystemMoneyPolicy.Row>();
+        var material=new Dictionary<long,decimal>();
         using(var cmd=new SqlCommand("""
             SELECT sy.id,p.qty,p.price,t.rules
             FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
@@ -93,19 +92,39 @@ public static partial class SqlServerStages
             cmd.Parameters.Add("@full",SqlDbType.BigInt).Value=fullId;
             cmd.Parameters.Add("@stage",SqlDbType.BigInt).Value=stageId;
             using var reader=cmd.ExecuteReader();
-            while(reader.Read()) rows.Add(new(Id(reader,0),D(reader,1),D(reader,2),
-                KsFinancialPolicy.HasRule(reader.IsDBNull(3)?null:reader.GetString(3),"round_rows")));
+            while(reader.Read())
+            {
+                var system = Id(reader,0);
+                var line = StageMoneyAllocation.MaterialLine(D(reader,1),D(reader,2),
+                    KsFinancialPolicy.HasRule(reader.IsDBNull(3)?null:reader.GetString(3),"round_rows"));
+                material[system] = material.GetValueOrDefault(system) + line;
+            }
         }
-        var amounts=StageSystemMoneyPolicy.Calculate(sources,destinations,rows);
-        using var update=new SqlCommand("UPDATE dbo.systems SET smr_amount=@amount WHERE id=@id AND contract_id=@stage",conn,tx);
-        update.Parameters.Add("@stage",SqlDbType.BigInt).Value=stageId;
-        update.Parameters.Add("@id",SqlDbType.BigInt);
-        update.Parameters.Add("@amount",SqlDbType.Float);
-        foreach(var (id,amount) in amounts)
+        var amounts=StageSystemMoneyPolicy.CalculateFromMaterials(sources,destinations,material);
+        WriteStageSystemAmounts(conn, tx, stageId, amounts);
+    }
+
+    // Shared for proportional refresh and explicit stage system amounts.
+    // The callers retain their different rounding and permission policies.
+    private static void WriteStageSystemAmounts(SqlConnection conn, SqlTransaction tx, long stageId,
+        IEnumerable<KeyValuePair<long, decimal>> amounts)
+    {
+        foreach (var chunk in amounts.Chunk(500))
         {
-            update.Parameters["@id"].Value=id;
-            update.Parameters["@amount"].Value=(double)amount;
-            if(update.ExecuteNonQuery()!=1)throw new DBConcurrencyException("Раздел этапа изменился.");
+            using var update = new SqlCommand { Connection = conn, Transaction = tx };
+            update.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
+            var values = new string[chunk.Length];
+            for (var index = 0; index < chunk.Length; index++)
+            {
+                values[index] = $"(@id{index},@amount{index})";
+                update.Parameters.Add($"@id{index}", SqlDbType.BigInt).Value = chunk[index].Key;
+                update.Parameters.Add($"@amount{index}", SqlDbType.Float).Value = (double)chunk[index].Value;
+            }
+            update.CommandText = "SET NOCOUNT ON; UPDATE sy SET smr_amount=v.amount FROM dbo.systems sy " +
+                "JOIN (VALUES " + string.Join(",", values) + ") v(id,amount) ON v.id=sy.id " +
+                "WHERE sy.contract_id=@stage; SELECT @@ROWCOUNT;";
+            if (SqlInteger.RequireInt32(update.ExecuteScalar()) != chunk.Length)
+                throw new DBConcurrencyException("Раздел этапа изменился.");
         }
     }
 }

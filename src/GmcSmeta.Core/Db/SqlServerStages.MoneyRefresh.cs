@@ -10,21 +10,12 @@ public static partial class SqlServerStages
     /// <summary>Деньги полного КП при разбивке по подписанным этапам (stages.sync_parent_money).</summary>
     private static void SyncParentMoney(SqlConnection conn, SqlTransaction tx, long fullId)
     {
-        bool fromStages;
-        using (var check = new SqlCommand(
-            "SELECT TOP(1) 1 FROM dbo.contracts WHERE stage_of=@id AND stage_sum IS NOT NULL " +
-            "AND ISNULL(stage_rest,0)=0", conn, tx))
-        {
-            check.Parameters.Add("@id", SqlDbType.BigInt).Value = fullId;
-            fromStages = check.ExecuteScalar() is not null;
-        }
-        if (!fromStages) return;
-
         var childStages = new List<(long Id, string Mode, decimal Percent,
             decimal StoredSmr, decimal Transport)>();
         using (var stageQuery = new SqlCommand(
             "SELECT id,smr_mode,smr_percent,smr_amount,transport_amount " +
-            "FROM dbo.contracts WHERE stage_of=@id ORDER BY id", conn, tx))
+            "FROM dbo.contracts WHERE stage_of=@id AND EXISTS (SELECT 1 FROM dbo.contracts signed " +
+            "WHERE signed.stage_of=@id AND signed.stage_sum IS NOT NULL AND ISNULL(signed.stage_rest,0)=0) ORDER BY id", conn, tx))
         {
             stageQuery.Parameters.Add("@id", SqlDbType.BigInt).Value = fullId;
             using var reader = stageQuery.ExecuteReader();
@@ -37,13 +28,15 @@ public static partial class SqlServerStages
                     D(2), D(3), D(4)));
         }
 
+        if (childStages.Count == 0) return;
+        var percentMaterials = MaterialsOfMany(conn, tx, childStages.Where(s => s.Mode == "percent").Select(s => s.Id));
         decimal smr = 0m, transport = 0m;
         foreach (var stage in childStages)
         {
             decimal contribution = stage.StoredSmr;
             if (stage.Mode == "percent")
             {
-                contribution = StageMoneyAllocation.ParentPercent(MaterialsOf(conn, tx, stage.Id), stage.Percent);
+                contribution = StageMoneyAllocation.ParentPercent(percentMaterials[stage.Id], stage.Percent);
             }
             else if (stage.Mode == "systems" || stage.Mode == "pos")
             {
@@ -72,114 +65,130 @@ public static partial class SqlServerStages
 
     /// <summary>СМР/транспорт/ПНР этапа пропорционально материалам (stages.refresh_money);
     /// «по поз.» и «процент» считают сами; этап с «Суммой по договору» сохраняет свои суммы.</summary>
-    private static void RefreshMoney(SqlConnection conn, SqlTransaction tx, long fullId, long stageId)
-    {
-        bool signed, isComputedRest;
-        decimal? stageSum;
-        string fullMode = "sum";
-        using (var read = new SqlCommand(
-            "SELECT stage_sum, locked, stage_rest FROM dbo.contracts WHERE id=@stage", conn, tx))
-        {
-            read.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
-            using var r = read.ExecuteReader();
-            if (!r.Read()) return;
-            stageSum = r.IsDBNull(0) ? null : Money.FromDouble(Convert.ToDouble(r.GetValue(0), CultureInfo.InvariantCulture));
-            signed = !r.IsDBNull(1) && Convert.ToBoolean(r.GetValue(1), CultureInfo.InvariantCulture);
-            isComputedRest = !r.IsDBNull(2) &&
-                Convert.ToBoolean(r.GetValue(2), CultureInfo.InvariantCulture);
-        }
-        // A computed «Остаток» is locked for users but MUST still have its
-        // material-based transport/SMR recalculated by our internal writer.
-        if (stageSum is not null || (signed && !isComputedRest)) return;
-        using (var read = new SqlCommand("SELECT smr_mode FROM dbo.contracts WHERE id=@id", conn, tx))
-        {
-            read.Parameters.Add("@id", SqlDbType.BigInt).Value = fullId;
-            fullMode = Convert.ToString(read.ExecuteScalar(), CultureInfo.InvariantCulture) ?? "sum";
-        }
-        using (var stages = new SqlCommand(
-            "SELECT TOP(1) 1 FROM dbo.contracts WHERE stage_of=@id AND stage_sum IS NOT NULL " +
-            "AND ISNULL(stage_rest,0)=0", conn, tx))
-        {
-            stages.Parameters.Add("@id", SqlDbType.BigInt).Value = fullId;
-            if (stages.ExecuteScalar() is not null) return;
-        }
-        // The «percent» and «pos» SMR modes calculate their own SMR,
-        // but transport and PNR still follow their share of materials.
-        // The corresponding SQL update below leaves smr_amount alone.
+    private static void RefreshMoney(SqlConnection conn, SqlTransaction tx, long fullId, long stageId) =>
+        RefreshMoneyForStages(conn, tx, fullId, [stageId]);
 
-        // Доли по материалам — из проверенного Totals (Contract.material_sum эталона).
-        decimal fullMaterials, stageMaterials, fullSmr, fullTransport, fullPnr;
-        using (var totals = new SqlCommand(
-            "SELECT smr_amount, transport_amount, pnr_amount FROM dbo.contracts WHERE id=@id", conn, tx))
+    // The full KP values/materials are invariant during this refresh: only
+    // stage contract money and linked system amounts are written. No cache
+    // survives the caller's transaction or any subsequent quantity change.
+    private static void RefreshMoneyForStages(SqlConnection conn, SqlTransaction tx, long fullId,
+        IEnumerable<long> stageIds)
+    {
+        foreach (var ids in stageIds.Distinct().Chunk(250))
         {
-            totals.Parameters.Add("@id", SqlDbType.BigInt).Value = fullId;
-            using var r = totals.ExecuteReader();
-            if (!r.Read()) return;
-            fullSmr = r.IsDBNull(0) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(0), CultureInfo.InvariantCulture));
-            fullTransport = r.IsDBNull(1) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture));
-            fullPnr = r.IsDBNull(2) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(2), CultureInfo.InvariantCulture));
-        }
-        fullMaterials = MaterialsOf(conn, tx, fullId);
-        stageMaterials = MaterialsOf(conn, tx, stageId);
-        var share = StageMoneyAllocation.Share(fullMaterials, stageMaterials);
-        if (fullMode == "systems") RefreshSystemMoney(conn, tx, fullId, stageId);
-        var updateSmr = fullMode == "sum";
-        using (var update = new SqlCommand(
-            "UPDATE dbo.contracts SET " +
-            (updateSmr ? "smr_amount=@smr, " : "") +
-            "transport_amount=@tr, pnr_amount=@pnr WHERE id=@id2", conn, tx))
-        {
-            if (updateSmr)
-                update.Parameters.Add("@smr", SqlDbType.Float).Value =
-                    (double)StageMoneyAllocation.Proportional(fullSmr, share);
-            update.Parameters.Add("@tr", SqlDbType.Float).Value = (double)StageMoneyAllocation.Proportional(fullTransport, share);
-            update.Parameters.Add("@pnr", SqlDbType.Float).Value = (double)StageMoneyAllocation.Proportional(fullPnr, share);
-            update.Parameters.Add("@id2", SqlDbType.BigInt).Value = stageId;
-            update.ExecuteNonQuery();
+            var eligible = new List<long>();
+            string fullMode = "";
+            decimal fullSmr = 0m, fullTransport = 0m, fullPnr = 0m;
+            using (var read = new SqlCommand { Connection = conn, Transaction = tx })
+            {
+                read.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+                var names = AddStageMoneyIds(read, ids);
+                read.CommandText = """
+                    SELECT f.smr_mode,f.smr_amount,f.transport_amount,f.pnr_amount,s.id
+                    FROM dbo.contracts f CROSS JOIN dbo.contracts s
+                    WHERE f.id=@full AND s.stage_sum IS NULL
+                      AND (ISNULL(s.locked,0)=0 OR ISNULL(s.stage_rest,0)=1)
+                      AND NOT EXISTS (SELECT 1 FROM dbo.contracts signed WHERE signed.stage_of=@full
+                          AND signed.stage_sum IS NOT NULL AND ISNULL(signed.stage_rest,0)=0)
+                      AND s.id IN (
+                    """ + names + ") ORDER BY s.id";
+                using var reader = read.ExecuteReader();
+                while (reader.Read())
+                {
+                    fullMode = reader.IsDBNull(0) ? "" : reader.GetString(0);
+                    fullSmr = Amount(reader, 1);
+                    fullTransport = Amount(reader, 2);
+                    fullPnr = Amount(reader, 3);
+                    eligible.Add(SqlInteger.ReadInt64(reader, 4));
+                }
+            }
+            if (eligible.Count == 0) continue;
+            var materials = MaterialsOfMany(conn, tx, eligible.Prepend(fullId));
+            var fullMaterials = materials[fullId];
+            var updateSmr = fullMode == "sum";
+            foreach (var stageId in eligible)
+            {
+                var share = StageMoneyAllocation.Share(fullMaterials, materials[stageId]);
+                if (fullMode == "systems") RefreshSystemMoney(conn, tx, fullId, stageId);
+                using var update = new SqlCommand(
+                    "UPDATE dbo.contracts SET " + (updateSmr ? "smr_amount=@smr, " : "") +
+                    "transport_amount=@tr, pnr_amount=@pnr WHERE id=@id2", conn, tx);
+                if (updateSmr)
+                    update.Parameters.Add("@smr", SqlDbType.Float).Value =
+                        (double)StageMoneyAllocation.Proportional(fullSmr, share);
+                update.Parameters.Add("@tr", SqlDbType.Float).Value =
+                    (double)StageMoneyAllocation.Proportional(fullTransport, share);
+                update.Parameters.Add("@pnr", SqlDbType.Float).Value =
+                    (double)StageMoneyAllocation.Proportional(fullPnr, share);
+                update.Parameters.Add("@id2", SqlDbType.BigInt).Value = stageId;
+                if (update.ExecuteNonQuery() != 1)
+                    throw new DBConcurrencyException("Этап больше не существует.");
+            }
         }
     }
 
-    private static decimal MaterialsOf(SqlConnection conn, SqlTransaction tx, long contractId)
+    private static string AddStageMoneyIds(SqlCommand command, long[] ids)
     {
-        // Totals.ReadOne reads with a separate DbCommand and cannot be used
-        // while conn has an active SQL Server transaction. Compute the same
-        // material rows (and form-specific round_rows rule) within this tx.
-        // Preserve the two original projections and their order in one round trip.
-        using var command = new SqlCommand(
-            "SELECT t.rules FROM dbo.contracts c LEFT JOIN dbo.tags t ON t.[key]=c.form " +
-            "WHERE c.id=@id;" +
-            "SELECT p.qty,p.price FROM dbo.positions p " +
-            "JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "WHERE sy.contract_id=@id AND p.parent_id IS NULL AND p.out_of_kp=0", conn, tx);
-        command.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-        using var reader = command.ExecuteReader();
-        var roundRows = false;
-        var json = reader.Read() && !reader.IsDBNull(0)
-            ? Convert.ToString(reader.GetValue(0), CultureInfo.InvariantCulture) : null;
-        if (!string.IsNullOrWhiteSpace(json))
+        var names = new string[ids.Length];
+        for (var index = 0; index < ids.Length; index++)
         {
-            try
-            {
-                using var parsed = System.Text.Json.JsonDocument.Parse(json);
-                roundRows = parsed.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object &&
-                    parsed.RootElement.TryGetProperty("round_rows", out var option) &&
-                    option.ValueKind == System.Text.Json.JsonValueKind.True;
-            }
-            catch (System.Text.Json.JsonException) { /* same as TagRules.Load */ }
+            names[index] = "@doc" + index.ToString(CultureInfo.InvariantCulture);
+            command.Parameters.Add(names[index], SqlDbType.BigInt).Value = ids[index];
         }
-        if (!reader.NextResult())
-            throw new InvalidOperationException("Не получены материалы этапа.");
+        return string.Join(",", names);
+    }
 
-        decimal materials = 0m;
-        while (reader.Read())
+    private static decimal MaterialsOf(SqlConnection conn, SqlTransaction tx, long contractId) =>
+        MaterialsOfMany(conn, tx, [contractId])[contractId];
+
+    private static Dictionary<long, decimal> MaterialsOfMany(SqlConnection conn, SqlTransaction tx,
+        IEnumerable<long> contractIds)
+    {
+        var result = new Dictionary<long, decimal>();
+        foreach (var ids in contractIds.Distinct().Chunk(251))
         {
-            var qty = reader.IsDBNull(0) ? 0m :
-                Money.FromDouble(Convert.ToDouble(reader.GetValue(0), CultureInfo.InvariantCulture));
-            var price = reader.IsDBNull(1) ? 0m :
-                Money.FromDouble(Convert.ToDouble(reader.GetValue(1), CultureInfo.InvariantCulture));
-            materials += StageMoneyAllocation.MaterialLine(qty, price, roundRows);
+            using var command = new SqlCommand { Connection = conn, Transaction = tx };
+            var names = AddStageMoneyIds(command, ids);
+            command.CommandText =
+                "SELECT c.id,t.rules FROM dbo.contracts c LEFT JOIN dbo.tags t ON t.[key]=c.form " +
+                "WHERE c.id IN (" + names + ");" +
+                "SELECT sy.contract_id,p.qty,p.price FROM dbo.positions p " +
+                "JOIN dbo.systems sy ON sy.id=p.system_id " +
+                "WHERE sy.contract_id IN (" + names + ") AND p.parent_id IS NULL AND p.out_of_kp=0";
+            using var reader = command.ExecuteReader();
+            var rules = new Dictionary<long, bool>();
+            foreach (var id in ids) result.Add(id, 0m);
+            while (reader.Read())
+            {
+                var id = SqlInteger.ReadInt64(reader, 0);
+                if (rules.ContainsKey(id)) continue; // same first rule row as the scalar reader
+                var json = reader.IsDBNull(1) ? null : Convert.ToString(reader.GetValue(1), CultureInfo.InvariantCulture);
+                var roundRows = false;
+                if (!string.IsNullOrWhiteSpace(json))
+                {
+                    try
+                    {
+                        using var parsed = System.Text.Json.JsonDocument.Parse(json);
+                        roundRows = parsed.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                            parsed.RootElement.TryGetProperty("round_rows", out var option) &&
+                            option.ValueKind == System.Text.Json.JsonValueKind.True;
+                    }
+                    catch (System.Text.Json.JsonException) { /* same as TagRules.Load */ }
+                }
+                rules.Add(id, roundRows);
+            }
+            if (!reader.NextResult())
+                throw new InvalidOperationException("Не получены материалы этапа.");
+            while (reader.Read())
+            {
+                var id = SqlInteger.ReadInt64(reader, 0);
+                var qty = Amount(reader, 1);
+                var price = Amount(reader, 2);
+                result[id] += StageMoneyAllocation.MaterialLine(qty, price, rules.GetValueOrDefault(id));
+            }
+            foreach (var id in ids) result[id] = Money.Round2(result[id]);
         }
-        return Money.Round2(materials);
+        return result;
     }
 
 }
