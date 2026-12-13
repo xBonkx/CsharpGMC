@@ -105,13 +105,13 @@ internal sealed class SqlWriteBurstPolicy
         {
             var target = expectation.Target;
             var key = new SqlWriteScopeKey(target.Entity, target.Id, SqlWriteScopeRole.Field, target.Field);
-            if (!command.DomainScope.Requests.Any(r => r.Key == key)) return false;
+            if (!command.DomainScope.TryGetMode(key, out _)) return false;
         }
         foreach (var change in command.Intent.Changes)
         {
             var target = change.Target;
             var key = new SqlWriteScopeKey(target.Entity, target.Id, SqlWriteScopeRole.Field, target.Field);
-            if (!command.DomainScope.Requests.Any(r => r.Key == key && r.Mode == SqlWriteLockMode.Exclusive))
+            if (!command.DomainScope.TryGetMode(key, out var mode) || mode != SqlWriteLockMode.Exclusive)
                 return false;
         }
         return true;
