@@ -57,6 +57,25 @@ public sealed class GridSnapshotBufferTests
     }
 
     [Fact]
+    public void ExactComparisonVisitsOnlyChangedPagesAndStillChecksCancellation()
+    {
+        var before = GridSnapshotBuffer<int>.CopyFrom(Enumerable.Range(0, 2501).ToArray());
+        var editor = before.Edit();
+        editor[2500] = 2500; // a private copy with identical values on last page
+        var equal = editor.Freeze();
+        var comparisons = 0;
+        Assert.True(before.SameValues(equal, (a, b) => { comparisons++; return a == b; }));
+        Assert.Equal(197, comparisons);
+        var changed = equal.Edit();
+        changed[2500] = -1;
+        Assert.False(before.SameValues(changed.Freeze(), (a, b) => a == b));
+        Assert.False(before.SameValues(GridSnapshotBuffer<int>.CopyFrom(new[] { 1 }), (a, b) => a == b));
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        Assert.Throws<OperationCanceledException>(() => before.SameValues(before, (a, b) => a == b, cancel.Token));
+    }
+
+    [Fact]
     public void AbandonedEditorNeverChangesSourceAndSeparateEditorsCannotInterfere()
     {
         var snapshot = GridSnapshotBuffer<int>.CopyFrom(Enumerable.Range(0, 5000).ToArray());

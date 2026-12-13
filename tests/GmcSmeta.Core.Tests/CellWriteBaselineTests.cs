@@ -429,6 +429,8 @@ public sealed class CellWriteBaselineTests
         expected["positions"][2500] = last;
         Assert.Equal(new UndoSnapshot(1, expected).Canonical, batch.Snapshot.Canonical);
         Assert.True(batch.Snapshot.IsSqlReadback);
+        Assert.True(CellWriteBaseline.SameFullSnapshot(batch.Snapshot, new UndoSnapshot(1, expected, sqlReadback: true)));
+        Assert.False(CellWriteBaseline.SameFullSnapshot(before.Snapshot, batch.Snapshot));
     }
 
     [Fact]

@@ -60,3 +60,7 @@ Source anchors (все на audited SHA): src/GmcSmeta.App/EstimateView.QueueSav
 ## 6. Next immediate code pass
 
 Implement B first with exact source tests and isolated parity; C split before reuse then after receipt; D next with readback parity. A instrumentation and baseline before claiming benefit. E/F design uses actual retained graph evidence. G/J only after safety and tail proof. This audit is docs-only, no claim of performance gain, no acceptance status change.
+
+## 7. Последующие кодовые блоки (13.12)
+- D частично: Materials readback reuses committed SQL projection with same head/tail; removes one 3-result-set batch on proven unchanged revision (8f3899a). Summary still SQL.
+- E частично: shared SQL position pages/unchanged tables (ccc734d); lazy canonical and strict history compare, Totals revision fence 4→2 (92a59f6); hybrid queue snapshot storage and ordered-ID lookup (32618a2); shared page/table exact comparison in this commit. Hybrid provenance remains false. These are structural estimates, not measured RAM/timing. Build, xUnit, SQL/WPF not run; 30 Undo steps retained. B/C and compact Undo F remain open.

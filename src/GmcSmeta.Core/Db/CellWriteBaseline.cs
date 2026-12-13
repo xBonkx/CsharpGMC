@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Db;
 
@@ -94,6 +95,8 @@ public sealed class CellWriteBaseline
             {
                 if (!original[i].TryGetValue("id", out var first) ||
                     !SameDependencyValue(first, mine[i].GetValueOrDefault("id"))) return false;
+                if (writtenSince.IsSqlReadback && Snapshot.IsSqlReadback && ReferenceEquals(original[i], mine[i]))
+                    continue; // no changed field in this immutable transaction row
                 foreach (var pair in mine[i])
                     if (!SameDependencyValue(original[i].GetValueOrDefault(pair.Key), pair.Value) &&
                         !SameDependencyValue(pair.Value, theirs[i].GetValueOrDefault(pair.Key))) return false;
@@ -133,15 +136,26 @@ public sealed class CellWriteBaseline
         {
             var left = before.Rows(table);
             var right = now.Rows(table);
+            if (ReferenceEquals(left, right)) continue;
             if (left.Count != right.Count) return false;
-            for (var i = 0; i < left.Count; i++)
+            if (left is GridSnapshotBuffer<Dictionary<string, object?>> leftPaged &&
+                right is GridSnapshotBuffer<Dictionary<string, object?>> rightPaged)
             {
-                if (ReferenceEquals(left[i], right[i])) continue;
-                if (!left[i].Keys.SequenceEqual(right[i].Keys, StringComparer.Ordinal)) return false;
-                foreach (var pair in left[i])
-                    if (!SameDependencyValue(pair.Value, right[i][pair.Key])) return false;
+                if (!leftPaged.SameValues(rightPaged, SameCanonicalRow)) return false;
+                continue;
             }
+            for (var i = 0; i < left.Count; i++)
+                if (!SameCanonicalRow(left[i], right[i])) return false;
         }
+        return true;
+    }
+
+    private static bool SameCanonicalRow(Dictionary<string, object?> left, Dictionary<string, object?> right)
+    {
+        if (ReferenceEquals(left, right)) return true;
+        if (!left.Keys.SequenceEqual(right.Keys, StringComparer.Ordinal)) return false;
+        foreach (var pair in left)
+            if (!SameDependencyValue(pair.Value, right[pair.Key])) return false;
         return true;
     }
 
@@ -202,10 +216,19 @@ public sealed class CellWriteBaseline
             var right = now.Rows(key);
             if (left.Count != right.Count) return false;
             bool position = key == "positions";
+            var sqlImages = before.IsSqlReadback && now.IsSqlReadback;
+            if (sqlImages && !position && ReferenceEquals(left, right)) continue;
             for (var i = 0; i < left.Count; i++)
             {
                 var old = left[i];
                 var actual = right[i];
+                if (sqlImages && ReferenceEquals(old, actual))
+                {
+                    // Shared SQL rows are unchanged, but malformed formulas
+                    // must still be rejected even on a reference-equal row.
+                    if (position && !SameOtherFormulas(old, actual)) return false;
+                    continue;
+                }
                 int count = 0;
                 foreach (var pair in old)
                 {

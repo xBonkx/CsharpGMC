@@ -77,6 +77,37 @@ internal sealed class GridSnapshotBuffer<T> : IReadOnlyList<T>
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
+    // Exact equality of immutable page contents. The comparer must be
+    // reflexive for shared storage; only changed pages need row comparisons.
+    internal bool SameValues(GridSnapshotBuffer<T> other, Func<T, T, bool> equal,
+        CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (Count != other.Count) return false;
+        if (ReferenceEquals(this, other)) return true;
+        if (_pageLength != other._pageLength)
+        {
+            for (var i = 0; i < Count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!equal(this[i], other[i])) return false;
+            }
+            return true;
+        }
+        for (var p = 0; p < _pages.Length; p++)
+        {
+            token.ThrowIfCancellationRequested();
+            var left = _pages[p]; var right = other._pages[p];
+            if (ReferenceEquals(left, right)) continue;
+            for (var i = 0; i < left.Length; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!equal(left[i], right[i])) return false;
+            }
+        }
+        return true;
+    }
+
     internal Editor Edit() => new(this);
 
     // Structural regression check: compare page identity, not elapsed time
