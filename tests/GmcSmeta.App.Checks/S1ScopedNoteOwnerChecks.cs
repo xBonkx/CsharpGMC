@@ -206,7 +206,126 @@ internal static class S1ScopedNoteOwnerChecks
             Console.WriteLine(schema == "32"
                 ? "PASS s1_schema32_wpf_note_owner_independent_conflict_pending_readback_and_detach"
                 : "PASS s1_wpf_note_owner_independent_conflict_pending_readback_and_detach");
-            if (schema == "32") CheckFinancial();
+            if (schema == "32")
+            {
+                CheckFinancial();
+                CheckProcurement();
+            }
+
+            void CheckProcurement()
+            {
+                var procurementIds=Env("PROC_ROWS").Split(',').Select(s=>long.Parse(s,System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+                var supplierId=long.Parse(Env("SUPPLIER"),System.Globalization.CultureInfo.InvariantCulture);
+                Check(procurementIds.Length==2 && procurementIds.Distinct().Count()==2,"Exact procurement rows required.");
+                Task<SqlScopedNoteOwner> OpenProcurement()=>SqlScopedNoteOwner.OpenOwnedSchema32ProcurementAsync(
+                    cs,nonce,document,procurementIds,SqlPositionFeedFields.ProcurementAll,new());
+                var buyer=Await(OpenProcurement(),"procurement bootstrap");
+                var colleague=Await(OpenProcurement(),"procurement peer bootstrap");
+                var choice=Await(SqlSupplierChoice.CaptureOwnedSchema32Async(cs,nonce,supplierId),"owned supplier selection");
+                var cells=buyer.DisplayedProcurementCells().ToDictionary(o=>(o.PositionId,o.Field),o=>new S1ScopedNoteEditor(buyer,o,[choice]));
+                foreach(var editor in cells.Values) panel.Children.Add(editor);
+                Check(cells.Count==14 && buyer.DisplayedOriginals().Count==0 && buyer.DisplayedNumericCells().Count==0,
+                    "Procurement projection was confused with position fields.");
+                var id=procurementIds[0];
+                var order=cells[(id,SqlProcurementField.OrderRef)];
+                var stage=cells[(id,SqlProcurementField.Stage)];
+                var supplier=cells[(id,SqlProcurementField.Supplier)];
+                var note=cells[(id,SqlProcurementField.Note)];
+                var priorOrder=order.Input.Text;
+                var priorStage=stage.Input.Text;
+                var priorSupplier=supplier.Input.Text;
+                void Publish(IReadOnlyList<SqlProcurementFieldOriginal> originals)
+                {
+                    foreach(var original in originals) cells[(original.PositionId,original.Field)].PublishObserved(original);
+                }
+                Task<SqlNoteFeedRefreshState?> Poll()=>buyer.RefreshProcurementAsync(Publish);
+                void Update() { foreach(var editor in cells.Values) editor.UpdateControls(); }
+                void Peer(long position,SqlProcurementField field,string input)
+                {
+                    var edit=colleague.BeginProcurementEdit(position,field);
+                    Check(Await(colleague.SaveProcurementAsync(edit,input,new DateTime(2026,12,14),_=>{}),"peer procurement save").Published,
+                        "Peer procurement edit failed.");
+                }
+                Click(order.EditButton);
+                order.Input.Text="S1-ORDER-UI";
+                Check(!buyer.CanEditProcurement(id,SqlProcurementField.Stage) &&
+                    buyer.CanEditProcurement(id,SqlProcurementField.Note),"Overlapping companions not protected or unrelated note blocked.");
+                Peer(id,SqlProcurementField.Note,"foreign procurement note");
+                Click(order.SaveButton);
+                var ownOrder=Receipt(order,"order + stage");
+                Check(ownOrder.Published && ownOrder.HasExactInverse &&
+                    !buyer.CanEditProcurement(id,SqlProcurementField.Stage),"Stage was not held stale after order ACK.");
+                Check(Await(Poll(),"procurement order companion readback")==SqlNoteFeedRefreshState.Ready &&
+                    stage.Input.Text=="ordered" && note.Input.Text=="foreign procurement note" &&
+                    buyer.CanApplyInverse(ownOrder),"Companion readback lost exact own history or peer note.");
+                Update();
+                Click(order.HistoryButton);
+                Check(Receipt(order,"procurement order undo").Published,"Order inverse failed.");
+                Check(Await(Poll(),"procurement undo companion")==SqlNoteFeedRefreshState.Ready &&
+                    stage.Input.Text==priorStage && order.Input.Text==priorOrder && note.Input.Text=="foreign procurement note",
+                    "Order inverse lost stage or independent note.");
+                Update();
+
+                Click(supplier.EditButton);
+                supplier.SelectSupplier(choice.Id);
+                Click(supplier.SaveButton);
+                var supplierAck=Receipt(supplier,"supplier + source");
+                Check(supplierAck.Published && supplierAck.HasExactInverse && supplier.Input.Text==choice.Name &&
+                    buyer.DisplayedProcurementCells().Single(o=>o.PositionId==id && o.Field==SqlProcurementField.Supplier).Companion?.Value as string=="shop",
+                    "Exact supplier/source ACK mismatch.");
+                Check(Await(Poll(),"supplier companion readback")==SqlNoteFeedRefreshState.Ready,"Supplier readback refused.");
+                Update();
+                Click(supplier.HistoryButton);
+                Check(Receipt(supplier,"supplier inverse").Published &&
+                    Await(Poll(),"supplier inverse readback")==SqlNoteFeedRefreshState.Ready &&
+                    supplier.Input.Text==priorSupplier,"Supplier inverse lost exact original.");
+                Update();
+                Console.WriteLine("PASS s1_schema32_wpf_procurement_independent_inputs_companions_and_supplier_history");
+
+                // A homogeneous group is admitted only once by the same
+                // owner. Its callback is one indivisible publication.
+                var oldInvoices=buyer.DisplayedProcurementCells().Where(o=>o.Field==SqlProcurementField.InvoiceRef)
+                    .ToDictionary(o=>o.PositionId,o=>o.InputText);
+                var edits=buyer.BeginProcurementGroupEdit(procurementIds,SqlProcurementField.InvoiceRef);
+                var published=0;
+                void PublishGroup(IReadOnlyList<SqlProcurementFieldOriginal> originals)
+                {
+                    Check(originals.Count==2,"Group published a partial result.");
+                    published++;
+                    Publish(originals);
+                }
+                var group=Await(buyer.SaveProcurementGroupAsync(edits,"S1-GROUP-UI",new DateTime(2026,12,14),PublishGroup),"group save");
+                Check(group.Published && group.HasExactInverse && published==1 && buyer.CanApplyInverse(group),
+                    "One confirmed group history required.");
+                var undone=Await(buyer.ApplyProcurementGroupInverseAsync(group,PublishGroup),"group undo");
+                Check(undone.Published && published==2 && !buyer.CanApplyInverse(group) &&
+                    procurementIds.All(row=>cells[(row,SqlProcurementField.InvoiceRef)].Input.Text==oldInvoices[row]),
+                    "Atomic group inverse did not restore all originals.");
+                var redo=Await(buyer.ApplyProcurementGroupInverseAsync(undone,PublishGroup),"group redo");
+                Check(redo.Published && published==3 && procurementIds.All(row=>cells[(row,SqlProcurementField.InvoiceRef)].Input.Text=="S1-GROUP-UI"),
+                    "Atomic group redo failed.");
+
+                Check(Await(colleague.RefreshProcurementAsync(_=>{}),"peer group catch-up")==SqlNoteFeedRefreshState.Ready,
+                    "Peer did not obtain group originals.");
+                edits=buyer.BeginProcurementGroupEdit(procurementIds,SqlProcurementField.InvoiceRef);
+                Peer(procurementIds[1],SqlProcurementField.InvoiceRef,"peer invoice");
+                Check(Await(Poll(),"group pending refresh")==SqlNoteFeedRefreshState.DeferredPendingInput,
+                    "Pending group input not protected.");
+                var failed=Await(buyer.SaveProcurementGroupAsync(edits,"  retained group  ",new DateTime(2026,12,14),PublishGroup),"group conflict");
+                var recovery=buyer.Recovery().Single();
+                Check(!failed.Published && !failed.UnknownCommit && published==3 &&
+                    recovery.Input.Input=="  retained group  " && recovery.Input.PositionIds.OrderBy(x=>x).SequenceEqual(procurementIds.OrderBy(x=>x)) &&
+                    recovery.Intent.OperationId==failed.Intent.OperationId,"Group conflict lost raw input or published a partial group.");
+                var verifier=Await(OpenProcurement(),"verify group rollback");
+                var invoices=verifier.DisplayedProcurementCells().Where(o=>o.Field==SqlProcurementField.InvoiceRef).ToDictionary(o=>o.PositionId,o=>o.InputText);
+                Check(invoices[procurementIds[0]]=="S1-GROUP-UI" && invoices[procurementIds[1]]=="peer invoice",
+                    "Group conflict overwrote peer or partially wrote first row.");
+                Wait(verifier.StopAsync(),"procurement verification drain");
+                Wait(buyer.StopAsync(),"procurement owner drain");
+                Wait(colleague.StopAsync(),"procurement peer drain");
+                Check(buyer.Recovery().Single().Input.Input=="  retained group  ","Detach lost group recovery.");
+                Console.WriteLine("PASS s1_schema32_wpf_procurement_atomic_group_history_and_conflict_recovery");
+            }
 
             void CheckFinancial()
             {

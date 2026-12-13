@@ -424,12 +424,16 @@ internal static class SqlSchema32NoteWriterChecks
         {
             // Different untouched rows; one explicit child process with two
             // independent UI owners, not a regular application startup.
-            SqlScopedWpfChildCheck.Run(wpf,cs,Guid.ParseExact(nonce,"N"),contract,row+600,row+601,schema32:true);
+            var supplierId = Convert.ToInt64(Scalar("SELECT id FROM dbo.suppliers WHERE name=N'Цех S1 fixture'"));
+            SqlScopedWpfChildCheck.Run(wpf,cs,Guid.ParseExact(nonce,"N"),contract,row+600,row+601,schema32:true,
+                procurementRows:[row+430,row+431],supplierId:supplierId);
             Pass("s1_schema32_wpf_note_owner_independent_conflict_pending_readback_and_detach");
             Pass("s1_schema32_wpf_numeric_same_row_formulas_history_and_planning");
             Pass("s1_schema32_wpf_numeric_pending_conflict_and_recovery");
             Pass("s1_schema32_wpf_financial_owner_coherent_amounts_and_selected_cells");
             Pass("s1_schema32_wpf_financial_formula_only_pending_and_amount_reuse");
+            Pass("s1_schema32_wpf_procurement_independent_inputs_companions_and_supplier_history");
+            Pass("s1_schema32_wpf_procurement_atomic_group_history_and_conflict_recovery");
         }
 
         // Seal both existing FIFO owners before the server-side freeze. Do

@@ -6,7 +6,8 @@ using Microsoft.Data.SqlClient;
 /// child opens only the admitted synthetic fixture; no legacy application.</summary>
 internal static class SqlScopedWpfChildCheck
 {
-    internal static void Run(string executable, string cs, Guid nonce, int contract, long first, long second, bool schema32 = false)
+    internal static void Run(string executable, string cs, Guid nonce, int contract, long first, long second, bool schema32 = false,
+        long[]? procurementRows = null, long? supplierId = null)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("WPF check requires Windows.");
         var exe = Path.GetFullPath(executable);
@@ -32,6 +33,19 @@ internal static class SqlScopedWpfChildCheck
         start.Environment["GMC_S1_WPF_NONCE"] = nonce.ToString("N");
         start.Environment["GMC_S1_WPF_DOCUMENT"] = contract.ToString(CultureInfo.InvariantCulture);
         start.Environment["GMC_S1_WPF_ROWS"] = first.ToString(CultureInfo.InvariantCulture) + "," + second.ToString(CultureInfo.InvariantCulture);
+        if (schema32)
+        {
+            if (procurementRows is not { Length: 2 } || procurementRows.Any(id => id <= 0) ||
+                procurementRows.Distinct().Count() != 2 || supplierId is not > 0)
+                throw new InvalidOperationException("Explicit owned procurement and supplier fixture identities required.");
+            start.Environment["GMC_S1_WPF_PROC_ROWS"] = string.Join(",",procurementRows.Select(id=>id.ToString(CultureInfo.InvariantCulture)));
+            start.Environment["GMC_S1_WPF_SUPPLIER"] = supplierId.Value.ToString(CultureInfo.InvariantCulture);
+        }
+        else
+        {
+            start.Environment.Remove("GMC_S1_WPF_PROC_ROWS");
+            start.Environment.Remove("GMC_S1_WPF_SUPPLIER");
+        }
         start.Environment["GMC_SMETA_NO_UPDATE"] = "1";
         using var child = Process.Start(start) ?? throw new InvalidOperationException("WPF child did not start.");
         if (!child.WaitForExit(180_000))
