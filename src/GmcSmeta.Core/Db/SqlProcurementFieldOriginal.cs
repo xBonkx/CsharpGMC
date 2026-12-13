@@ -17,6 +17,23 @@ public sealed class SqlProcurementFieldOriginal
     public SqlWriteValue? Companion { get; }
     public SqlWriteValue? Stage => Field == SqlProcurementField.OrderRef ? Companion : null;
     public string? SupplierName { get; }
+    public string InputText => FormatInput(Field, Value, SupplierName);
+
+    internal static string FormatInput(SqlProcurementField field, SqlWriteValue value, string? supplierName = null) =>
+        field == SqlProcurementField.Supplier ? supplierName ?? "" : value.Value switch
+        {
+            null => "",
+            double number => number.ToString("R", System.Globalization.CultureInfo.InvariantCulture),
+            DateTime day => day.ToString("dd.MM.yyyy", System.Globalization.CultureInfo.InvariantCulture),
+            string text => text,
+            _ => throw new InvalidDataException("Unexpected procurement input evidence.")
+        };
+
+    internal bool SameEvidence(SqlProcurementFieldOriginal other) =>
+        Field == other.Field && ProcurementId == other.ProcurementId &&
+        SqlPlainPositionRead.SameIdentity(Identity, other.Identity) &&
+        Value.Equals(other.Value) && Equals(Companion, other.Companion) &&
+        string.Equals(SupplierName, other.SupplierName, StringComparison.Ordinal);
 
     internal SqlProcurementFieldOriginal(SqlNoteWriteBaseline identity, long procurementId,
         SqlProcurementField field, SqlWriteValue value, SqlWriteValue? companion, string? supplierName = null)

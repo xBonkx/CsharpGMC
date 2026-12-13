@@ -172,14 +172,24 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     internal SqlProcurementFieldCommand CreateInverse(Guid ownerSession, SqlWriteExecutionResult result, Guid operationId, bool allowUnchanged)
     {
         var step = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result, allowUnchanged);
+        var advanced = AdvanceConfirmed(ownerSession, result);
+        return new(advanced, step.CreateInverse(operationId,
+            FixtureNonce is not null ? FixtureKind : SqlProcurementFieldPolicy.Kind(Field, history: true)), supplierChoices, FixtureNonce);
+    }
+
+    // One exact receipt advancement for display, history and grouped inputs.
+    // No fresh SQL read, even for an unchanged companion or NULL value.
+    internal SqlProcurementFieldOriginal[] AdvanceConfirmed(Guid ownerSession, SqlWriteExecutionResult result)
+    {
+        var receipt = SqlWriteReceipt.RequireConfirmed(ownerSession, Intent, result);
         var advanced = new SqlProcurementFieldOriginal[originals.Length];
         var hasStage = SqlProcurementFieldPolicy.HasCompanion(Field);
         var first = SqlProcurementFieldPolicy.CompanionFirst(Field);
         for (var i = 0; i < advanced.Length; i++)
         {
             var (value, stage) = Changes(Intent, originals[i], i);
-            var actual = result.Receipt!.Changes[i * (hasStage ? 2 : 1) + (first ? 1 : 0)];
-            var actualStage = hasStage ? result.Receipt.Changes[i * 2 + (first ? 0 : 1)] : null;
+            var actual = receipt.Changes[i * (hasStage ? 2 : 1) + (first ? 1 : 0)];
+            var actualStage = hasStage ? receipt.Changes[i * 2 + (first ? 0 : 1)] : null;
             if (actual.Target != value.Target || !actual.Before.Equals(value.Expected) || !actual.After.Equals(value.Desired) ||
                 stage is not null && (actualStage!.Target != stage.Target ||
                     !actualStage.Before.Equals(stage.Expected) || !actualStage.After.Equals(stage.Desired)))
@@ -187,9 +197,11 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             advanced[i] = originals[i].WithConfirmed(actual.After, actualStage?.After,
                 Field == SqlProcurementField.Supplier && actual.After.Value is long id ? supplierChoices.Single(c => c.Id == id).Name : null);
         }
-        return new(advanced, step.CreateInverse(operationId,
-            FixtureNonce is not null ? FixtureKind : SqlProcurementFieldPolicy.Kind(Field, history: true)), supplierChoices, FixtureNonce);
+        return advanced;
     }
+
+    internal long SinglePositionId => originals.Length == 1 ? originals[0].PositionId :
+        throw new InvalidOperationException("Single procurement original required.");
 
     private void RequireIntent(SqlWriteIntent intent)
     {
