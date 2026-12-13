@@ -557,4 +557,70 @@ public sealed class SqlNoteFeedReadbackTests
         Assert.Throws<ArgumentOutOfRangeException>(() => SqlTotalsArticlePolicy.Prepare(SqlTotalsArticle.SmrPercent, 1_000_000_000_001m));
     }
 
+    [Fact]
+    public void PendingLeasesKeepNewerInputProtectedWhenOlderWriteCompletes()
+    {
+        var gate = new SqlNoteFeedPublicationGate(new(7, [1, 2], SqlPositionFeedFields.All), Cursor());
+        using var older = gate.AcquirePending(1, SqlPositionFeedFields.Note);
+        var stale = gate.TryBegin()!;
+        using var newer = gate.AcquirePending(1, SqlPositionFeedFields.Note);
+        Assert.False(gate.CanPublish(new(stale, Page(stale, [Note(2)]), SqlNoteFeedRefreshState.Ready, [])));
+        Assert.Null(gate.TryBegin());
+        gate.Release(stale);
+        older.Dispose();
+        older.Dispose();
+        var ticket = gate.TryBegin()!;
+        Assert.Equal(SqlNoteFeedRefreshState.DeferredPendingInput,
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [Note(1)])).State);
+        Assert.Equal(SqlNoteFeedRefreshState.Ready,
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [Note(2)])).State);
+        newer.Dispose();
+        Assert.False(gate.ConfirmPublished(new(ticket, Page(ticket, [Note(2)]), SqlNoteFeedRefreshState.Ready, [])));
+        gate.Release(ticket);
+        var next = gate.TryBegin()!;
+        Assert.Equal(SqlNoteFeedRefreshState.Ready, SqlNoteFeedReadback.Plan(next, Page(next, [Note(1)])).State);
+    }
+
+    [Fact]
+    public void PendingLeaseAndLegacyMarkerCannotClearEachOther()
+    {
+        var gate = new SqlNoteFeedPublicationGate(new(7, [1], SqlPositionFeedFields.All), Cursor());
+        gate.SetPending(1, SqlPositionFeedFields.Note, true);
+        using var lease = gate.AcquirePending(1, SqlPositionFeedFields.Note | SqlPositionFeedFields.Quantity);
+        gate.SetPending(1, SqlPositionFeedFields.Note, false);
+        var ticket = gate.TryBegin()!;
+        Assert.Equal(SqlNoteFeedRefreshState.DeferredPendingInput, SqlNoteFeedReadback.Plan(ticket, Page(ticket, [Note(1)])).State);
+        gate.Release(ticket);
+        gate.SetPending(1, SqlPositionFeedFields.Note, true);
+        lease.Dispose();
+        ticket = gate.TryBegin()!;
+        Assert.Equal(SqlNoteFeedRefreshState.DeferredPendingInput, SqlNoteFeedReadback.Plan(ticket, Page(ticket, [Note(1)])).State);
+        Assert.Equal(SqlNoteFeedRefreshState.Ready, SqlNoteFeedReadback.Plan(ticket,
+            Page(ticket, [new(SqlWriteEntity.Position, 1, "qty")])).State);
+    }
+
+    [Fact]
+    public void FinancialPendingLeasesAreIndependentOfArticleWithSameNumericId()
+    {
+        var view = SqlNoteFeedView.ForFinancialRows(7, [7, 9], includeClientAmounts: true);
+        var gate = new SqlNoteFeedPublicationGate(view, Cursor());
+        using var article = gate.AcquirePending(7, SqlPositionFeedFields.PnrCost);
+        using var first = gate.AcquireFinancialRowPending(7);
+        using var second = gate.AcquireFinancialRowPending(7);
+        first.Dispose();
+        var ticket = gate.TryBegin()!;
+        Assert.Contains((7L, SqlPositionFeedFields.PnrCost), ticket.Pending);
+        Assert.Contains((7L, SqlPositionFeedFields.Quantity), ticket.Pending);
+        second.Dispose();
+        gate.Release(ticket);
+        ticket = gate.TryBegin()!;
+        Assert.Contains((7L, SqlPositionFeedFields.PnrCost), ticket.Pending);
+        Assert.DoesNotContain((7L, SqlPositionFeedFields.Quantity), ticket.Pending);
+        gate.Close();
+        Assert.Throws<InvalidOperationException>(() => gate.AcquireFinancialRowPending(7));
+        Assert.Throws<InvalidOperationException>(() => gate.AcquirePending(7, SqlPositionFeedFields.PnrCost));
+        article.Dispose();
+        Assert.Null(gate.TryBegin());
+    }
+
 }
