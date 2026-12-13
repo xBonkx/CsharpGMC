@@ -32,7 +32,7 @@ public static class SqlServerSmrMode
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx)
             ?? throw new InvalidOperationException("Отсутствует meta.rev.");
-        var snapshot = ReadSnapshot(conn, tx, contractId, rev);
+        var snapshot = ReadEvidence(conn, tx, contractId, rev).Snapshot;
         var plan = SmrModeSwitchPlanning.Build(snapshot, targetMode);
         tx.Commit();
         return plan;
@@ -56,7 +56,8 @@ public static class SqlServerSmrMode
 
         // No trust in a preview taken before another client's edits: repeat
         // every predicate under the SAME transaction used for the UPDATE.
-        var snapshot = ReadSnapshot(conn, tx, contractId, rev);
+        var evidence = ReadEvidence(conn, tx, contractId, rev);
+        var snapshot = evidence.Snapshot;
         var plan = SmrModeSwitchPlanning.Build(snapshot, mode);
         if (!plan.Allowed)
             return SqlServerDatabase.SaveResult.Fail(plan.RefusalReason ?? "Смена режима запрещена.", rev);
@@ -69,15 +70,7 @@ public static class SqlServerSmrMode
         // SAFE is deliberately narrower than Python's destructive conversion.
         // Persist only the mode; smr_amount, work_price, work_sell, all formulas,
         // purchase prices, transport, PNR and act_lines stay byte-for-byte intact.
-        long objectId;
-        using (var read = new SqlCommand(
-            "SELECT object_id FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE id=@id", conn, tx))
-        {
-            read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-            var value = read.ExecuteScalar();
-            if (value is null or DBNull) throw new DBConcurrencyException("Документ исчез.");
-            objectId = Convert.ToInt64(value, CultureInfo.InvariantCulture);
-        }
+        var objectId = evidence.ObjectId;
         using (var update = new SqlCommand(
             "UPDATE dbo.contracts SET smr_mode=@mode WHERE id=@id AND smr_mode=@old", conn, tx))
         {
@@ -170,92 +163,103 @@ public static class SqlServerSmrMode
             throw new InvalidOperationException("Фактическая SQL-база не совпала с тестовой базой подключения.");
     }
 
-    private static SmrModeSwitchSnapshot ReadSnapshot(
-        SqlConnection conn, SqlTransaction tx, long contractId, string revision)
+    internal sealed record ModeEvidence(long ObjectId, SqlWriteValue RawMode, SqlWriteValue RawStored,
+        SmrModeSwitchSnapshot Snapshot, decimal? CanonicalPositionSmr);
+
+    // One command, three result sets. Retain the old separate floating-point
+    // WorkSum SELECT and its exact NULL predicate; changing accumulation order
+    // or replacing it with SQL SUM is not a harmless network optimization.
+    // The scoped route additionally proves the canonical ordered decimal sum.
+    internal static ModeEvidence ReadEvidence(SqlConnection conn, SqlTransaction tx, long contractId,
+        string revision, CancellationToken token = default, bool proveCanonical = false)
     {
-        string current;
-        bool locked, stageChild;
-        decimal stored;
-        using (var read = new SqlCommand(
-            "SELECT c.smr_mode,c.locked,c.stage_of,c.smr_amount FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK) " +
-            "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id WHERE c.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0",
-            conn, tx))
-        {
-            read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-            using var r = read.ExecuteReader();
-            if (!r.Read()) throw new ArgumentException("Документ не найден.", nameof(contractId));
-            current = r.IsDBNull(0) ? "sum" : r.GetString(0);
-            locked = !r.IsDBNull(1) && Convert.ToBoolean(r.GetValue(1), CultureInfo.InvariantCulture);
-            stageChild = !r.IsDBNull(2);
-            stored = r.IsDBNull(3) ? 0m : Convert.ToDecimal(r.GetValue(3), CultureInfo.InvariantCulture);
-        }
-
-        bool Exists(string sql)
-        {
-            using var command = new SqlCommand(sql, conn, tx);
-            command.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-            return command.ExecuteScalar() is not null;
-        }
-        var stageMoney = Exists("SELECT TOP(1) 1 FROM dbo.contracts WITH (HOLDLOCK) " +
-            "WHERE stage_of=@id AND stage_sum IS NOT NULL AND ISNULL(stage_rest,0)=0");
-        var acts = Exists("SELECT TOP(1) 1 FROM dbo.acts a WITH (HOLDLOCK) " +
-            "WHERE a.contract_id=@id AND (a.signed=1 OR EXISTS " +
-            "(SELECT 1 FROM dbo.act_lines al WITH (HOLDLOCK) WHERE al.act_id=a.id))");
-        var linkedDs = Exists("SELECT TOP(1) 1 FROM dbo.contracts WITH (HOLDLOCK) " +
-            "WHERE (id=@id AND base_contract_id IS NOT NULL) OR base_contract_id=@id");
-
+        token.ThrowIfCancellationRequested();
+        if (!ReferenceEquals(tx.Connection, conn) ||
+            tx.IsolationLevel is not (IsolationLevel.Serializable or IsolationLevel.Snapshot or IsolationLevel.ReadCommitted))
+            throw new InvalidOperationException("Active SMR evidence transaction required.");
+        var snapshotRead = tx.IsolationLevel == IsolationLevel.Snapshot;
+        var hold = snapshotRead ? "" : " WITH (HOLDLOCK)";
+        var update = snapshotRead ? "" : " WITH (UPDLOCK,HOLDLOCK)";
+        using var cmd = new SqlCommand(
+            "SELECT c.smr_mode,c.locked,c.stage_of,c.smr_amount,c.object_id," +
+            "CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts d" + hold +
+            " WHERE d.stage_of=@id AND d.stage_sum IS NOT NULL AND ISNULL(d.stage_rest,0)=0) THEN 1 ELSE 0 END," +
+            "CASE WHEN EXISTS(SELECT 1 FROM dbo.acts a" + hold +
+            " WHERE a.contract_id=@id AND (a.signed=1 OR EXISTS(SELECT 1 FROM dbo.act_lines al" + hold +
+            " WHERE al.act_id=a.id))) THEN 1 ELSE 0 END," +
+            "CASE WHEN c.base_contract_id IS NOT NULL OR EXISTS(SELECT 1 FROM dbo.contracts d" + hold +
+            " WHERE d.base_contract_id=@id) THEN 1 ELSE 0 END " +
+            "FROM dbo.contracts c" + update + " JOIN dbo.objects o" + hold +
+            " ON o.id=c.object_id WHERE c.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0;" +
+            "SELECT p.work_price,p.work_sell,p.formulas" + (proveCanonical ? ",p.qty" : "") +
+            " FROM dbo.positions p" + hold + " JOIN dbo.systems sy ON sy.id=p.system_id " +
+            "WHERE sy.contract_id=@id AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0" +
+            (proveCanonical ? " ORDER BY p.system_id,p.[order],p.id;" : ";") +
+            "SELECT p.qty,p.work_price FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
+            "WHERE sy.contract_id=@id AND p.parent_id IS NULL AND p.out_of_kp=0;", conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var r = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
+        if (!r.Read()) throw new ArgumentException("Документ не найден.", nameof(contractId));
+        var rawMode = SqlWriteValue.From(r.IsDBNull(0) ? null : r.GetString(0));
+        var current = rawMode.Value as string ?? "sum";
+        var locked = !r.IsDBNull(1) && SqlFlag.Read(r, 1);
+        var stageChild = !r.IsDBNull(2);
+        var rawStored = SqlWriteValue.From(r.IsDBNull(3) ? null : Convert.ToDouble(r.GetValue(3), CultureInfo.InvariantCulture));
+        var stored = rawStored.Value is double storedDouble ? Convert.ToDecimal(storedDouble) : 0m;
+        var objectId = SqlInteger.ReadInt64(r, 4);
+        var stageMoney = SqlFlag.Read(r, 5);
+        var acts = SqlFlag.Read(r, 6);
+        var linkedDs = SqlFlag.Read(r, 7);
+        if (r.Read()) throw new InvalidDataException("Ambiguous SMR document.");
+        Next();
         var reprices = 0;
         var formulaRisks = 0;
-        using (var rows = new SqlCommand(
-            "SELECT p.work_price,p.work_sell,p.formulas FROM dbo.positions p WITH (HOLDLOCK) " +
-            "JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "WHERE sy.contract_id=@id AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0",
-            conn, tx))
-        {
-            rows.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-            using var r = rows.ExecuteReader();
-            while (r.Read())
-            {
-                var price = r.IsDBNull(0) ? 0d :
-                    Convert.ToDouble(r.GetValue(0), CultureInfo.InvariantCulture);
-                if (!r.IsDBNull(1) &&
-                    price != Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture))
-                    reprices++;
-                if (r.IsDBNull(2) || string.IsNullOrWhiteSpace(r.GetString(2))) continue;
-                try
-                {
-                    var node = JsonNode.Parse(r.GetString(2));
-                    if (node is not JsonObject objectNode)
-                        throw new FormatException("Формулы строки не являются JSON-объектом.");
-                    if (objectNode.ContainsKey("work_price")) formulaRisks++;
-                }
-                catch (JsonException ex)
-                {
-                    throw new FormatException("Нельзя проверить формулы СМР перед сменой режима.", ex);
-                }
-            }
-        }
-        var positionSmr = Convert.ToDecimal(WorkSum(conn, tx, contractId));
-        return new SmrModeSwitchSnapshot(current, revision, locked, stageChild, stageMoney,
-            acts, linkedDs, stored, positionSmr, reprices, formulaRisks);
-    }
-
-    /// <summary>СМР «по поз.»: Σ qty × цена работы верхних строк без «вне КП» (System.work_sum → Contract.smr).</summary>
-    private static double WorkSum(SqlConnection conn, SqlTransaction tx, long contractId)
-    {
-        double sum = 0;
-        using var cmd = new SqlCommand(
-            "SELECT p.qty, p.work_price FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "WHERE sy.contract_id=@id AND p.parent_id IS NULL AND p.out_of_kp=0", conn, tx);
-        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-        using var r = cmd.ExecuteReader();
+        decimal canonicalWork = 0m;
         while (r.Read())
         {
+            token.ThrowIfCancellationRequested();
+            var price = r.IsDBNull(0) ? 0d : Convert.ToDouble(r.GetValue(0), CultureInfo.InvariantCulture);
+            if (!r.IsDBNull(1) && price != Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture))
+                reprices++;
+            if (proveCanonical)
+            {
+                var qty = r.IsDBNull(3) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(3), CultureInfo.InvariantCulture));
+                canonicalWork += qty * Money.FromDouble(price);
+            }
+            if (r.IsDBNull(2) || string.IsNullOrWhiteSpace(r.GetString(2))) continue;
+            try
+            {
+                var node = JsonNode.Parse(r.GetString(2));
+                if (node is not JsonObject objectNode)
+                    throw new FormatException("Формулы строки не являются JSON-объектом.");
+                if (objectNode.ContainsKey("work_price")) formulaRisks++;
+            }
+            catch (JsonException ex)
+            {
+                throw new FormatException("Нельзя проверить формулы СМР перед сменой режима.", ex);
+            }
+        }
+        Next();
+        double sum = 0;
+        while (r.Read())
+        {
+            token.ThrowIfCancellationRequested();
             var qty = r.IsDBNull(0) ? 0d : Convert.ToDouble(r.GetValue(0), CultureInfo.InvariantCulture);
             var work = r.IsDBNull(1) ? 0d : Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture);
             sum += qty * work;
         }
-        return FinanceReader.PythonRound(sum);
+        if (r.NextResult()) throw new InvalidDataException("Unexpected SMR evidence result.");
+        token.ThrowIfCancellationRequested();
+        var state = new SmrModeSwitchSnapshot(current, revision, locked, stageChild, stageMoney,
+            acts, linkedDs, stored, Convert.ToDecimal(FinanceReader.PythonRound(sum)), reprices, formulaRisks);
+        return new(objectId, rawMode, rawStored, state, proveCanonical ? Money.Round2(canonicalWork) : null);
+
+        void Next()
+        {
+            token.ThrowIfCancellationRequested();
+            if (!r.NextResult()) throw new InvalidDataException("Incomplete SMR evidence.");
+        }
     }
 
     private static void Log(SqlConnection conn, SqlTransaction tx, long contractId,
