@@ -86,4 +86,47 @@ public sealed class SqlFinancialArticleSnapshotTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             SqlFinancialArticleSnapshot.CaptureAsync("must not connect", 7, cts.Token));
     }
+    [Fact]
+    public void OptInFinancialWindowDeduplicatesPlanningGroupsAndRejectsUnknownRoot()
+    {
+        var cursor = Cursor();
+        var roots = new HashSet<long> { 7, 9 };
+        Assert.True(SqlFinancialArticleSnapshot.TryPlanWindow(cursor, Page(cursor,
+            new(SqlWriteEntity.Position, 7, "purchase_price"),
+            new(SqlWriteEntity.Position, 7, "formula_purchase_price"),
+            new(SqlWriteEntity.Position, 7, "work_cost"),
+            new(SqlWriteEntity.Position, 9, "work_sell"),
+            new(SqlWriteEntity.Contract, 7, "pnr_cost")), roots, out var rows));
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost, rows[7]);
+        Assert.Equal(SqlPositionFeedFields.WorkSell, rows[9]);
+        Assert.False(SqlFinancialArticleSnapshot.TryPlanWindow(cursor,
+            Page(cursor, new SqlWriteTarget(SqlWriteEntity.Position, 8, "purchase_price")), roots, out _));
+        Assert.False(SqlFinancialArticleSnapshot.TryPlanWindow(cursor,
+            Page(cursor, new SqlWriteTarget(SqlWriteEntity.Position, 7, "formulas")), roots, out _));
+        var large = Enumerable.Range(1, 257).Select(i => (long)i).ToHashSet();
+        Assert.False(SqlFinancialArticleSnapshot.TryPlanWindow(cursor, Page(cursor, large
+            .Select(id => new SqlWriteTarget(SqlWriteEntity.Position, id, "work_cost")).ToArray()), large, out _));
+    }
+
+    [Fact]
+    public void FinancialRowPendingUsesExistingOwnerFenceWithoutContractIdCollision()
+    {
+        var view = SqlNoteFeedView.ForFinancialRows(7, [7, 9]);
+        var gate = new SqlNoteFeedPublicationGate(view, Cursor());
+        gate.SetFinancialRowPending(7, true);
+        var ticket = gate.TryBegin()!;
+        Assert.Contains((7L, SqlPositionFeedFields.PurchasePrice), ticket.Pending);
+        Assert.DoesNotContain((7L, SqlPositionFeedFields.PnrCost), ticket.Pending);
+        gate.SetPending(7, SqlPositionFeedFields.PnrCost, true);
+        Assert.Null(gate.TryBegin());
+        Assert.False(gate.CanPublish(new(ticket, Page(ticket.Cursor), SqlNoteFeedRefreshState.Ready, [])));
+        gate.Release(ticket);
+        gate.SetFinancialRowPending(7, false);
+        var next = gate.TryBegin()!;
+        Assert.Contains((7L, SqlPositionFeedFields.PnrCost), next.Pending);
+        Assert.DoesNotContain((7L, SqlPositionFeedFields.PurchasePrice), next.Pending);
+        Assert.Throws<ArgumentOutOfRangeException>(() => gate.SetFinancialRowPending(8, true));
+    }
+
 }
