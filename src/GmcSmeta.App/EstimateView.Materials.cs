@@ -131,7 +131,7 @@ public partial class EstimateView
         !_saveAwaitingReadback && _saveError is null;
 
     private bool MaterialsRevisionReady => !_materialsLoading && !_materialsBusy && !_materialsSearchDirty &&
-        _materialsViewProjection is null &&
+        !_materialsViewProjection.IsPending &&
         MaterialsWriteContextCurrent && !string.IsNullOrWhiteSpace(_materialsRevision) &&
         _materialsRevision == _serverRevision && !_serverConflict;
 
@@ -141,7 +141,7 @@ public partial class EstimateView
     private bool CanContinueMaterialsWrite(string revision) =>
         MaterialsEditPolicy.CanContinueWrite(revision, _materialsRevision, _serverRevision,
             !MaterialsWriteContextCurrent || _materialsLoading || _materialsSearchDirty || _serverConflict ||
-            _materialsViewProjection is not null,
+            _materialsViewProjection.IsPending,
             System.Threading.Volatile.Read(ref _pendingWrites));
 
     private void RecordMaterialsWriteReceipt(string expected, string receipt)
@@ -929,7 +929,7 @@ public partial class EstimateView
         _materialsSearchDebounce ??= GridSearchDebounce.Create(
             RequestMaterialsSearchProjection,
             () => !_detached && _visibleEstimateMode == "materials",
-            () => _materialsLoading || _materialsBusy || _materialsViewProjection is not null || HasGridEdit(MaterialsGrid));
+            () => _materialsLoading || _materialsBusy || _materialsViewProjection.IsPending || HasGridEdit(MaterialsGrid));
         _materialsSearchDebounce.Schedule(MaterialsSearch.Text);
     }
 
@@ -1409,7 +1409,7 @@ public partial class EstimateView
     {
         if (sender is not Button button) return;
         if (_costTabSavingMode == "materials" || _materialsProjection.IsPending ||
-            _materialsViewProjection is not null ||
+            _materialsViewProjection.IsPending ||
             MaterialsGrid?.ItemsSource is not ObservableCollection<MaterialsRow>)
         {
             SetStatus("Дождитесь сохранения материалов перед выгрузкой.", false);

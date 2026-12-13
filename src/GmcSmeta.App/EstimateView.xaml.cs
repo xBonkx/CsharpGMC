@@ -37,12 +37,12 @@ public partial class EstimateView : UserControl
     // editors can own independent operations and uncommitted input.
     internal bool NestedCacheAsyncInProgress => _summaryBusy || _costTabSavingMode is not null || _materialsBusy ||
         _summaryLoading || _totalsLoading || _materialsLoading || _inlineStagesLoading ||
-        _materialsViewProjection is not null ||
+        _materialsViewProjection.IsPending ||
         _contractProcurementPane?.HasCacheActivity == true ||
         _contractShipmentsPane?.HasCacheActivity == true || ContractActsControl?.HasCacheActivity == true;
     internal bool HasNestedCacheActivity => _summaryBusy || _costTabSavingMode is not null || _materialsBusy ||
         _summaryLoading || _totalsLoading || _materialsLoading || _inlineStagesLoading ||
-        _materialsViewProjection is not null ||
+        _materialsViewProjection.IsPending ||
         _contractProcurementPane?.HasCacheActivity == true ||
         _contractShipmentsPane?.HasCacheActivity == true ||
         ContractActsControl?.HasCacheActivity == true ||

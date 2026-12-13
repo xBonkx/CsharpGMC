@@ -155,6 +155,8 @@ public partial class EstimateView
             _costSummaryData is not { } data || SummaryGrid is null || HasGridEdit(SummaryGrid)) return;
         var revision = _summaryRevision;
         var version = _summaryLoadVersion;
+        var contract = _contractId;
+        var connection = _sqlConnectionString;
         using var request = _summarySearchProjection.Begin();
         var token = request.Token;
         try
@@ -167,9 +169,9 @@ public partial class EstimateView
             using var timing = StartupTrace.MeasureElapsed("embedded_summary_search_projection");
             var prepared = await Task.Run(() => PrepareSummaryProjection(data, options, token,
                 previous, previousAmounts, previousGroups), token);
-            if (!request.IsCurrent ||
+            if (!CostReadCurrent(request, version, _summaryLoadVersion, contract, connection) ||
                 _detached || _visibleEstimateMode != "summary" || _summaryLoading || _summaryBusy ||
-                version != _summaryLoadVersion || revision != _summaryRevision ||
+                revision != _summaryRevision ||
                 !ReferenceEquals(data, _costSummaryData) || !_summarySearchDirty ||
                 !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options) || HasGridEdit(SummaryGrid)) return;
             PublishSummaryIndices(new(data, prepared.Input.Index, prepared.Input.Labels, prepared.Missing));
@@ -178,7 +180,9 @@ public partial class EstimateView
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            if (request.IsCurrent && !_detached)
+            if (CostReadCurrent(request, version, _summaryLoadVersion, contract, connection) &&
+                !_detached && _visibleEstimateMode == "summary" && revision == _summaryRevision &&
+                ReferenceEquals(data, _costSummaryData))
                 SetStatus("Сводная: ошибка поиска — " + ex.Message, true);
         }
     }

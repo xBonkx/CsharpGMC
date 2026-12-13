@@ -5,6 +5,28 @@ namespace GmcSmeta.Core.Tests;
 public sealed class GridSearchRequestSlotTests
 {
     [Fact]
+    public void PendingStateTracksOnlyTheCurrentOwnerBeforeAndAfterCancel()
+    {
+        var slot = new GridSearchRequestSlot();
+        Assert.False(slot.IsPending);
+        using var first = slot.Begin();
+        Assert.True(slot.IsPending);
+        bool? pendingDuringCancel = null;
+        using var callback = first.Token.Register(() => pendingDuringCancel = slot.IsPending);
+        using var next = slot.Begin();
+        Assert.False(pendingDuringCancel ?? true);
+        Assert.True(slot.IsPending);
+        first.Dispose();
+        Assert.True(slot.IsPending);
+        next.Dispose();
+        Assert.False(slot.IsPending);
+        using var third = slot.Begin();
+        slot.Cancel();
+        Assert.False(slot.IsPending);
+        Assert.True(third.Token.IsCancellationRequested);
+    }
+
+    [Fact]
     public void NewQueryCancelsOldAndOldCompletionCannotClearNew()
     {
         var slot = new GridSearchRequestSlot();

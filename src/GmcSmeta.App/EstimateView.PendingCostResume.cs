@@ -13,7 +13,7 @@ public partial class EstimateView
         !HasActiveEstimateEdit() && !HasActiveCostGridEdit() && !_materialsBusy && !_summaryBusy &&
         !string.IsNullOrWhiteSpace(_serverRevision) &&
         (_visibleEstimateMode == "materials" && _costTabSavingMode == "materials" &&
-            !_materialsLoading && !_materialsSearchDirty && _materialsViewProjection is null &&
+            !_materialsLoading && !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
             _materialsData is not null && _materialsCellBaseline is not null && _materialsRevision == _serverRevision ||
          _visibleEstimateMode == "summary" && _summaryCellWorkerActive && !_summaryLoading && !_summarySearchDirty &&
             _costSummaryData is not null && _summaryCellBaseline is not null && _summaryRevision == _serverRevision);

@@ -46,14 +46,12 @@ public partial class EstimateView
             InitialVisibility: PrepareVisibility(built));
     }
 
-    private CancellationTokenSource? _materialsViewProjection;
+    private readonly GridSearchRequestSlot _materialsViewProjection = new();
 
     private void CancelMaterialsViewProjection()
     {
-        var cancellation = _materialsViewProjection;
-        _materialsViewProjection = null;
-        if (cancellation is null) return;
-        cancellation.Cancel();
+        if (!_materialsViewProjection.IsPending) return;
+        _materialsViewProjection.Cancel();
         if (!_detached) UpdateUndoButtons();
     }
 
@@ -71,20 +69,21 @@ public partial class EstimateView
         var orderVersion = _materialsOrderVersion;
         var revision = _materialsRevision;
         var serverRevision = _serverRevision;
-        var options = new MaterialsProjectionOptions(_contractId, mode, sort,
+        var contract = _contractId;
+        var connection = _sqlConnectionString;
+        var options = new MaterialsProjectionOptions(contract, mode, sort,
             orderVersion + 1, new MaterialsOrder());
-        using var cancellation = new CancellationTokenSource();
-        _materialsViewProjection = cancellation;
-        var token = cancellation.Token;
+        using var request = _materialsViewProjection.Begin();
+        var token = request.Token;
         try
         {
             UpdateUndoButtons();
             SetStatus("Материалы: подготовка вида…", false);
             using var timing = StartupTrace.MeasureElapsed("embedded_materials_view_projection");
             var prepared = await Task.Run(() => PrepareMaterialsProjection(data, options, token), token);
-            if (token.IsCancellationRequested || !ReferenceEquals(_materialsViewProjection, cancellation) ||
+            if (!CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
                 _detached || _visibleEstimateMode != "materials" ||
-                version != _materialsLoadVersion || orderVersion != _materialsOrderVersion ||
+                orderVersion != _materialsOrderVersion ||
                 revision != _materialsRevision || serverRevision != _serverRevision ||
                 options.Contract != _contractId || !ReferenceEquals(data, _materialsData) ||
                 _materialsLoading || _materialsBusy || _refreshing || _serverConflict ||
@@ -103,7 +102,10 @@ public partial class EstimateView
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            if (ReferenceEquals(_materialsViewProjection, cancellation) && !_detached)
+            if (CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) &&
+                !_detached && _visibleEstimateMode == "materials" &&
+                revision == _materialsRevision && serverRevision == _serverRevision &&
+                orderVersion == _materialsOrderVersion && ReferenceEquals(data, _materialsData))
             {
                 _materialsPreparedProjection = null;
                 SetStatus("Материалы: ошибка подготовки вида — " + ex.Message, true);
@@ -111,9 +113,9 @@ public partial class EstimateView
         }
         finally
         {
-            if (ReferenceEquals(_materialsViewProjection, cancellation))
+            if (request.IsCurrent)
             {
-                _materialsViewProjection = null;
+                request.Dispose();
                 if (!_detached)
                 {
                     if (_materialsSearchDirty) _materialsSearchDebounce?.Start();
@@ -141,11 +143,13 @@ public partial class EstimateView
         _materialsSearchDebounce?.Stop();
         CancelMaterialsSearchProjection();
         if (_detached || _visibleEstimateMode != "materials" || _materialsLoading || _materialsBusy ||
-            _materialsViewProjection is not null || MaterialsGrid is null || HasGridEdit(MaterialsGrid)) return;
+            _materialsViewProjection.IsPending || MaterialsGrid is null || HasGridEdit(MaterialsGrid)) return;
         var index = _materialsVisibleRows;
         var options = CaptureMaterialsFilter();
         var version = _materialsLoadVersion;
         var revision = _materialsRevision;
+        var contract = _contractId;
+        var connection = _sqlConnectionString;
         using var request = _materialsSearchProjection.Begin();
         var token = request.Token;
         try
@@ -154,9 +158,9 @@ public partial class EstimateView
             using var timing = StartupTrace.MeasureElapsed("embedded_materials_search_projection");
             var result = await Task.Run(() => index.Filter(options.Query, options.NoCost, options.NoPrice,
                 options.SystemId, expanded: expansion, token: token), token);
-            if (!request.IsCurrent ||
+            if (!CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
                 _detached || _visibleEstimateMode != "materials" || _materialsLoading || _materialsBusy ||
-                version != _materialsLoadVersion || revision != _materialsRevision ||
+                revision != _materialsRevision ||
                 !ReferenceEquals(index, _materialsVisibleRows) || options != CaptureMaterialsFilter() ||
                 !_materialsSearchDirty || HasGridEdit(MaterialsGrid)) return;
             if (!index.TryRememberFilter(options.Query, options.NoCost, options.NoPrice,
@@ -172,7 +176,9 @@ public partial class EstimateView
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            if (request.IsCurrent && !_detached)
+            if (CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) &&
+                !_detached && _visibleEstimateMode == "materials" && revision == _materialsRevision &&
+                ReferenceEquals(index, _materialsVisibleRows) && options == CaptureMaterialsFilter())
                 SetStatus("Материалы: ошибка поиска — " + ex.Message, true);
         }
     }

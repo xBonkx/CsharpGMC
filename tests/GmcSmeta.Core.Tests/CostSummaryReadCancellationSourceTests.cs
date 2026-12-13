@@ -67,10 +67,10 @@ public sealed class CostSummaryReadCancellationSourceTests
     [InlineData("EstimateView.CostSummary.Projection.cs", "previous, previousAmounts, previousGroups), token)")]
     [InlineData("EstimateView.CostSummary.Projection.cs", "!SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)")]
     [InlineData("EstimateView.Materials.Projection.cs", "MaterialsTileTotals.CountBySystem(data.Positions, token)")]
-    [InlineData("EstimateView.CostSummary.Projection.cs", "version != _summaryLoadVersion || revision != _summaryRevision")]
+    [InlineData("EstimateView.CostSummary.Projection.cs", "!CostReadCurrent(request, version, _summaryLoadVersion, contract, connection)")]
     [InlineData("EstimateView.CostSummary.Projection.cs", "!ReferenceEquals(data, _costSummaryData)")]
     [InlineData("EstimateView.Materials.Projection.cs", "await Task.Run(() => index.Filter")]
-    [InlineData("EstimateView.Materials.Projection.cs", "version != _materialsLoadVersion || revision != _materialsRevision")]
+    [InlineData("EstimateView.Materials.Projection.cs", "!CostReadCurrent(request, version, _materialsLoadVersion, contract, connection)")]
     [InlineData("EstimateView.Materials.Projection.cs", "!ReferenceEquals(index, _materialsVisibleRows)")]
     public void EmbeddedInteractiveSearchUsesWorkerAndChecksPublication(string file, string expected)
     {

@@ -9,6 +9,10 @@ public sealed class GridSearchRequestSlot
 {
     private Request? _current;
 
+    // Dispatcher-owned state: cancellation invalidates it before callbacks,
+    // and only the owning request can release it on completion.
+    public bool IsPending => _current is not null;
+
     public Request Begin()
     {
         Cancel();

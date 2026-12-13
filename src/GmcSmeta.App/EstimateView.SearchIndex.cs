@@ -50,6 +50,8 @@ public partial class EstimateView
         // Only immutable domain rows and the completed structural map enter
         // the worker. EditableEstimateRow, frozen order and WPF stay on UI.
         var revision = _publishedEstimateRevision;
+        var contract = _contractId;
+        var connection = _sqlConnectionString;
         var prepared = index.ForkForWorker();
         using var request = _estimateSearchRequest.Begin();
         var token = request.Token;
@@ -57,7 +59,8 @@ public partial class EstimateView
         {
             using var timing = StartupTrace.MeasureElapsed("estimate_search_match_worker");
             await Task.Run(() => prepared.Match(query, token), token);
-            if (!request.IsCurrent || !EstimateSearchIsActive() || !_searchPending) return;
+            if (!request.IsCurrent || !EstimateSearchIsActive() || !_searchPending ||
+                contract != _contractId || connection != _sqlConnectionString) return;
             if (!ReferenceEquals(display, _deletePreview ?? _movePreview ?? _estimate) ||
                 revision != _publishedEstimateRevision ||
                 !string.Equals(query, EstimateSearch.Text, StringComparison.Ordinal) ||
@@ -76,7 +79,10 @@ public partial class EstimateView
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            if (request.IsCurrent && EstimateSearchIsActive())
+            if (request.IsCurrent && EstimateSearchIsActive() && contract == _contractId &&
+                connection == _sqlConnectionString && revision == _publishedEstimateRevision &&
+                ReferenceEquals(display, _deletePreview ?? _movePreview ?? _estimate) &&
+                string.Equals(query, EstimateSearch.Text, StringComparison.Ordinal))
                 SetStatus("Смета: ошибка поиска — " + ex.Message, true);
         }
     }
