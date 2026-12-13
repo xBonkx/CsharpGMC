@@ -73,7 +73,14 @@ internal static class SqlProcurementFeedProjection
             textBudget.Charge(reader, 19);
             textBudget.Charge(reader, 21);
             var identity = new SqlNoteWriteBaseline(reader, contract, position);
-            SqlWriteValue Value(int ordinal) => SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetValue(ordinal));
+            SqlWriteValue? stage = null, source = null;
+            SqlWriteValue Value(int ordinal) => ordinal switch
+            {
+                18 => stage ??= ReadValue(18),
+                19 => source ??= ReadValue(19),
+                _ => ReadValue(ordinal)
+            };
+            SqlWriteValue ReadValue(int ordinal) => SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetValue(ordinal));
             foreach (var (group, field, ordinal, companion) in Fields)
                 if ((fields & group) != 0)
                     originals.Add(new(identity, id, field, Value(ordinal), companion < 0 ? null : Value(companion),
