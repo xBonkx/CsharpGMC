@@ -21,15 +21,20 @@ public sealed class SqlFinancialArticleSnapshot
     { Original = original; View = view; Cursor = cursor; Amounts = amounts; Totals = totals; }
 
     public static Task<SqlFinancialArticleSnapshot> CaptureAsync(string connectionString, int contractId,
-        CancellationToken token = default, bool includePlanningRows = false)
+        CancellationToken token = default, bool includePlanningRows = false, bool includeClientAmounts = false)
     {
         if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
-        return SqlFeedSnapshot.RunAsync(connectionString, (conn, tx, ct) => Capture(conn, tx, contractId, ct, includePlanningRows), token);
+        if (includeClientAmounts && !includePlanningRows)
+            throw new ArgumentException("Client amounts require an explicit financial root projection.", nameof(includeClientAmounts));
+        return SqlFeedSnapshot.RunAsync(connectionString, (conn, tx, ct) =>
+            Capture(conn, tx, contractId, ct, includePlanningRows, includeClientAmounts), token);
     }
 
     internal static SqlFinancialArticleSnapshot Capture(SqlConnection conn, SqlTransaction tx, int contractId,
-        CancellationToken token, bool includePlanningRows = false)
+        CancellationToken token, bool includePlanningRows = false, bool includeClientAmounts = false)
     {
+        if (includeClientAmounts && !includePlanningRows)
+            throw new ArgumentException("Client amounts require financial root membership.", nameof(includeClientAmounts));
         var articles = SqlTotalsArticleFeed.Capture(conn, tx, contractId, token: token, requireCompleteGuardCoverage: true);
         // The narrow article original has already validated schema28 in this
         // transaction. The exact existing financial readers own all formulas.
@@ -40,7 +45,7 @@ public sealed class SqlFinancialArticleSnapshot
             throw new SqlWriteDependencyException("Financial document totals missing.");
         // The freshly built lists are local to this bootstrap. Wrap instead of
         // copying all rows again, and do not expose mutable predecessors.
-        var view = includePlanningRows ? SqlNoteFeedView.ForFinancialRows(contractId, summary.Rows.Select(row => row.Id), procurements) : articles.View;
+        var view = includePlanningRows ? SqlNoteFeedView.ForFinancialRows(contractId, summary.Rows.Select(row => row.Id), procurements, includeClientAmounts) : articles.View;
         summary = summary with
         {
             Rows = includePlanningRows ? SqlServerCostSummary.OwnFinancialRows(summary.Rows, token) : Freeze(summary.Rows), Systems = Freeze(summary.Systems),
@@ -85,13 +90,16 @@ public sealed class SqlFinancialArticleSnapshot
         // Prove the whole window BEFORE requesting any current article values.
         // No narrow readback or partial publication if unseen monetary events
         // remain, or a dependent target requires a full financial bootstrap.
-        if (!TryPlanWindow(Cursor, page, View.FinancialRows, out var rows, token, View.FinancialProcurements))
+        if (!TryPlanWindow(Cursor, page, View.FinancialRows, out var rows, token, View.FinancialProcurements, View.FinancialClientAmounts))
             return Resync(page.Reason ?? "FinancialDependenciesChanged");
         if (rows.Keys.Any(id => ticket.Pending.Contains((id, SqlPositionFeedFields.PurchasePrice)) ||
             ticket.Pending.Contains((id, SqlPositionFeedFields.WorkCost)) ||
             ticket.Pending.Contains((id, SqlPositionFeedFields.WorkSell)) ||
             ticket.Pending.Contains((id, SqlPositionFeedFields.FactCost)) ||
-            ticket.Pending.Contains((id, SqlPositionFeedFields.Supplier))))
+            ticket.Pending.Contains((id, SqlPositionFeedFields.Supplier)) ||
+            ticket.Pending.Contains((id, SqlPositionFeedFields.Quantity)) ||
+            ticket.Pending.Contains((id, SqlPositionFeedFields.SalePrice)) ||
+            ticket.Pending.Contains((id, SqlPositionFeedFields.WorkPrice))))
             return new(new(ticket, page, SqlNoteFeedRefreshState.DeferredPendingInput, [], "PendingFinancialRow"), null);
         var readback = SqlNoteFeedReadback.ReadFromPage(conn, tx, ticket, page, token);
         if (readback.State != SqlNoteFeedRefreshState.Ready)
@@ -133,28 +141,49 @@ public sealed class SqlFinancialArticleSnapshot
             }
             catch (SqlWriteDependencyException) { return Resync("FinancialRowScopeChanged"); }
         }
+        var document = summary.DocumentTotals;
+        if (document is null) return Resync("FinancialDocumentTotalsMissing");
+        if (rows.Values.Any(fields => (fields & SqlNoteFeedView.FinancialClientFields) != 0))
+        {
+            // Recompute only the authoritative numeric contract projection in
+            // this same Snapshot. No full Summary text/component/metadata reload.
+            var observed = GmcSmeta.Core.Domain.Totals.ReadSqlBatch(conn,
+                new ContractReadScope(new[] { checked((int)View.ContractId) }), out var rules,
+                rehearsalSchema: 28, token: token, transaction: tx).SingleOrDefault();
+            if (observed is null || !SameClientContext(document, observed) ||
+                rules.Has(observed.Form, "vat_top") != totals.VatTop)
+                return Resync("FinancialClientContextChanged");
+            if (observed != document)
+            {
+                document = observed;
+                summary = summary with { DocumentTotals = document, SmrContract = document.Smr };
+            }
+        }
         var amounts = CostSummaryAmounts.TryUpdateSnapshot(Amounts, summary, token) ??
             CostSummaryAmounts.PrepareSnapshot(summary, token);
         if (rows.Count != 0)
         {
-            var lines = totals.Lines.ToArray();
-            lines[0] = lines[0] with { Cost = decimal.Round(amounts.Amounts.MaterialCost, 2) };
-            lines[1] = lines[1] with { Cost = decimal.Round(amounts.Amounts.WorkCost, 2) };
             var noCost = checked(totals.NoCost + missingCostDelta);
             if (noCost < 0 || noCost > summary.Rows.Count) return Resync("InvalidMissingCostCount");
-            if (noCost != totals.NoCost || !lines.SequenceEqual(totals.Lines))
-                totals = totals with { Lines = Array.AsReadOnly(lines), NoCost = noCost };
+            totals = SqlServerCostTotals.ApplyFinancialAmounts(totals, amounts.Amounts, document, noCost);
         }
         token.ThrowIfCancellationRequested();
         return new(readback, new(original, View, page.Cursor, amounts, totals));
     }
+
+    internal static bool SameClientContext(ContractTotals before, ContractTotals after) =>
+        before.Id == after.Id && before.Kind == after.Kind && before.Form == after.Form &&
+        before.VatRate == after.VatRate && before.Positions == after.Positions &&
+        before.Transport == after.Transport && before.Pnr == after.Pnr &&
+        before.DiscountPercent == after.DiscountPercent;
 
     internal static bool IsCompleteArticleWindow(SqlWriteFeedCursor cursor, SqlWriteFeedPage page,
         CancellationToken token = default) => TryPlanWindow(cursor, page, null, out _, token);
 
     internal static bool TryPlanWindow(SqlWriteFeedCursor cursor, SqlWriteFeedPage page,
         IReadOnlySet<long>? financialRows, out Dictionary<long, SqlPositionFeedFields> rows,
-        CancellationToken token = default, IReadOnlyDictionary<long, long>? procurements = null)
+        CancellationToken token = default, IReadOnlyDictionary<long, long>? procurements = null,
+        bool includeClientAmounts = false)
     {
         token.ThrowIfCancellationRequested();
         rows = new();
@@ -181,7 +210,10 @@ public sealed class SqlFinancialArticleSnapshot
                 {
                     root = target.Id;
                     field = SqlPositionFeedProjection.GroupFor(target.Field);
-                    if (field == 0 || (field & ~SqlNoteFeedView.FinancialRowFields) != 0) return false;
+                    var allowed = SqlNoteFeedView.FinancialRowFields |
+                        (includeClientAmounts ? SqlNoteFeedView.FinancialClientFields : 0);
+                    // Raw map evidence cannot identify the changed formula key.
+                    if (target.Field == "formulas" || field == 0 || (field & ~allowed) != 0) return false;
                 }
                 else if (target.Entity == SqlWriteEntity.Procurement && procurements is not null &&
                     procurements.TryGetValue(target.Id, out root))
