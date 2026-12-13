@@ -39,9 +39,7 @@ internal static class SqlPlainPositionRead
         """;
 
 
-    private const string Schema32NoteEligibility = """
-        AND EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'32')
-        AND EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'agr10_schema_manifest' AND [value]=N'AGR10-expand-1')
+    private const string Schema32NoteEligibility = "AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ") " + """
         AND c.agreement_id IS NULL AND DATALENGTH(c.annex_number)=0
         AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml WHERE ml.document_id=c.id)
         """;
