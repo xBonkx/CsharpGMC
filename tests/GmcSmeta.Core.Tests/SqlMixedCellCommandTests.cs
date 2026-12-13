@@ -39,6 +39,7 @@ public sealed class SqlMixedCellCommandTests
     [Theory]
     [InlineData(SqlMixedCellWriteCommand.CommandKind)]
     [InlineData(SqlMixedCellWriteCommand.HistoryKind)]
+    [InlineData(SqlMixedCellWriteCommand.FixtureKind)]
     public void ReservedMixedKindsRejectUnreviewedAdapter(string kind)
     {
         Assert.Throws<ArgumentException>(() => SqlWriteExecutor.Prepare(Intent(kind), new UnreviewedAdapter(kind)));
@@ -56,6 +57,24 @@ public sealed class SqlMixedCellCommandTests
         Assert.Contains("kind=@requiredKind1", command.CommandText);
         Assert.Contains("kind=@kind", command.CommandText);
         Assert.Equal(SqlMixedCellWriteCommand.CommandKind, command.Parameters["@kind"].Value);
+    }
+
+    [Fact]
+    public void Schema32MixedAdmissionRequiresOnlyExactReviewedConstituentKinds()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var intent = Intent(SqlMixedCellWriteCommand.FixtureKind);
+        using var missing = new SqlCommand();
+        Assert.Throws<InvalidOperationException>(() => SqlWriteProtocolAdmission.AppendEnter(missing,intent,schema32FixtureNonce:nonce));
+        using var legacy = new SqlCommand();
+        Assert.Throws<ArgumentException>(() => SqlWriteProtocolAdmission.AppendEnter(legacy,intent,["position_notes"],nonce));
+        using var nested = new SqlCommand();
+        Assert.Throws<ArgumentException>(() => SqlWriteProtocolAdmission.AppendEnter(nested,intent,[SqlMixedCellWriteCommand.FixtureKind],nonce));
+        using var numeric = new SqlCommand();
+        SqlWriteProtocolAdmission.AppendEnter(numeric,intent,[SqlPurchasePriceKeyCommand.FixtureKind],nonce);
+        Assert.Equal(SqlPurchasePriceKeyCommand.FixtureKind,numeric.Parameters["@requiredKind0"].Value);
+        Assert.Contains("kind=@requiredKind0",numeric.CommandText);
+        Assert.Contains("AGR10-expand-1",numeric.CommandText);
     }
 
     [Fact]

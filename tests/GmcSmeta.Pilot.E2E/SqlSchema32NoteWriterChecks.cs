@@ -417,6 +417,16 @@ internal static class SqlSchema32NoteWriterChecks
         var structural = SqlSchema32StructuralChecks.Run(cs,nonce,epoch,session,peer,structuralContract,
             structuralRow,contract,row,signedContract,signedRow);
         results.AddRange(structural.Outcomes);
+        var mixed = SqlSchema32MixedCellChecks.Run(cs,nonce,session,peer,contract,row,row+400);
+        results.AddRange(mixed.Outcomes);
+        var wpf = Environment.GetEnvironmentVariable("GMC_S1_WPF_CHECK_EXE");
+        if (!string.IsNullOrWhiteSpace(wpf))
+        {
+            // Different untouched rows; one explicit child process with two
+            // independent UI owners, not a regular application startup.
+            SqlScopedWpfChildCheck.Run(wpf,cs,Guid.ParseExact(nonce,"N"),contract,row+600,row+601,schema32:true);
+            Pass("s1_schema32_wpf_note_owner_independent_conflict_pending_readback_and_detach");
+        }
 
         // Seal both existing FIFO owners before the server-side freeze. Do
         // not restore adapter admission or remove guards on this fixture.
@@ -424,8 +434,8 @@ internal static class SqlSchema32NoteWriterChecks
             .WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
         var afterStop = Make(Capture(row),session,"must not save after stop");
         var stopped = SqlWriteProtocolFreeze.FreezeOwnedSchema32Fixture(cs,nonce,epoch);
-        Check(stopped.DisabledKinds == 7 && Equals(Scalar("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE enabled=1"),0),
-            "Schema32 freeze did not close all seven reviewed writers.");
+        Check(stopped.DisabledKinds == 8 && Equals(Scalar("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE enabled=1"),0),
+            "Schema32 freeze did not close all eight reviewed writers.");
         foreach (var pair in finance.Recovery)
         {
             var blocked = SqlWriteExecutor.Execute(cs,pair.DelayedIntent,pair.DelayedAdapter);
@@ -448,6 +458,13 @@ internal static class SqlSchema32NoteWriterChecks
                 "Frozen structural route lost receipt or admitted replay.");
         }
         Pass("s1_schema32_structural_and_smr_freeze_preserves_receipts");
+        Check(SqlWriteExecutor.Execute(cs,mixed.Delayed.Intent,mixed.Delayed).State==SqlWriteExecutionState.Rejected &&
+            SqlWriteReceipt.IsConfirmed(session,mixed.Confirmed.Intent,
+                SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,mixed.Confirmed.Intent)) &&
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,mixed.Delayed.Intent).State==SqlWriteExecutionState.ConfirmedFenced &&
+            SqlWriteExecutor.Execute(cs,mixed.Delayed.Intent,mixed.Delayed).State==SqlWriteExecutionState.ConfirmedFenced,
+            "Frozen mixed route lost receipt or admitted replay.");
+        Pass("s1_schema32_mixed_freeze_preserves_outer_receipt_and_fences_delayed_group");
         var frozenAggregate = aggregates.Snapshot.ReadNextOwnedSchema32Async(cs,nonce,aggregates.Gate.TryBegin()!)
             .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
         Check(frozenAggregate.Next is null && frozenAggregate.Readback.State==SqlNoteFeedRefreshState.RequiresResync &&
