@@ -1,0 +1,192 @@
+using System.Data;
+using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
+
+/// <summary>Direct logical numeric writes on the same owned synthetic schema32
+/// fixture as notes. Not linked financial/KS propagation or real AGR10 admission.</summary>
+internal static class SqlSchema32NumericChecks
+{
+    internal sealed record Result(string[] Outcomes, SqlPurchasePriceKeyCommand Confirmed,
+        SqlPurchasePriceKeyCommand Delayed);
+
+    internal static Result Run(string cs, string nonce, Guid epoch, Guid session, Guid peer,
+        int contract, long row, int linkedContract, long linkedRow, int signedContract, long signedRow)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
+        var outcomes = new List<string>();
+        void Pass(string name) { outcomes.Add(name); Console.WriteLine("PASS "+name); }
+        void Check(bool ok, string message) { if (!ok) throw new InvalidOperationException(message); }
+        SqlPurchasePriceOriginal Read(long id, SqlPositionNumericField field, int? document = null) =>
+            SqlPurchasePriceOriginal.CaptureOwnedSchema32(cs,nonce,[((long)(document ?? contract),id)],field)[0];
+        SqlPurchasePriceKeyCommand Make(SqlPurchasePriceOriginal original, string input, Guid? actor = null) =>
+            SqlPurchasePriceKeyCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),actor ?? session,input);
+        SqlWriteExecutionResult Execute(SqlPurchasePriceKeyCommand command) =>
+            SqlWriteExecutor.Execute(cs,command.Intent,command);
+        SqlWriteExecutionResult Applied(SqlPurchasePriceKeyCommand command)
+        {
+            var result=Execute(command);
+            Check(SqlWriteReceipt.IsConfirmed(command.Intent.ClientSessionId,command.Intent,result),
+                "Numeric operation failed: "+result.ErrorType+"/"+result.SqlErrorNumber);
+            return result;
+        }
+        void Value(long id, SqlPositionNumericField field, double expected, string? formula = null, int? document = null)
+        {
+            var actual=Read(id,field,document);
+            Check(actual.Price.Equals(SqlWriteValue.From(expected)) &&
+                (!SqlPositionNumericPolicy.HasFormula(field) || Equals(actual.FormulaEvidence.Value,formula)),
+                "Numeric original or formula mismatch: "+field);
+        }
+        void Refuse(Action action)
+        {
+            try { action(); }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or SqlWriteDependencyException) { return; }
+            throw new Exception("Ineligible numeric operation was accepted.");
+        }
+
+        var id=row+200;
+        var original=Read(id,SqlPositionNumericField.PurchasePrice);
+        var disabled=Make(original,"101");
+        Check(Execute(disabled).State==SqlWriteExecutionState.Rejected,"Disabled numeric kind accepted a write.");
+        Refuse(()=>SqlPurchasePriceKeyCommand.Create(original,Guid.NewGuid(),session,"101"));
+        Refuse(()=>SqlPurchasePriceWriteCommand.Create(original,Guid.NewGuid(),session,"101"));
+        Refuse(()=>SqlPurchasePriceKeyCommand.CreateOwnedSchema32("bad",original,Guid.NewGuid(),session,"101"));
+        Refuse(()=>Read(linkedRow,SqlPositionNumericField.PurchasePrice,linkedContract));
+        Refuse(()=>Read(row+210,SqlPositionNumericField.WorkCost));
+        Refuse(()=>Read(row+210,SqlPositionNumericField.WorkSell));
+        Pass("s1_schema32_numeric_disabled_legacy_linked_and_excluded_routes_refused");
+
+        using (var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using (var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var enable=new SqlCommand("""
+                UPDATE dbo.gmc_write_adapters SET enabled=1
+                WHERE kind=N'fixture32_position_numeric' AND protocol_version=2 AND enabled=0;
+                """,conn,tx);
+            Check(enable.ExecuteNonQuery()==1,"Exact numeric fixture enable failed.");
+            tx.Commit();
+        }
+
+        // Separate signed plain KP: preserve exactly the existing two planning/
+        // purchase exceptions, without admitting linked or unsigned-only fields.
+        Applied(Make(Read(signedRow,SqlPositionNumericField.PurchasePrice,signedContract),"123"));
+        Applied(Make(Read(signedRow,SqlPositionNumericField.WorkCost,signedContract),"45"));
+        Value(signedRow,SqlPositionNumericField.PurchasePrice,123,document:signedContract);
+        Value(signedRow,SqlPositionNumericField.WorkCost,45,document:signedContract);
+        foreach (var field in new[]{SqlPositionNumericField.Quantity,SqlPositionNumericField.SalePrice,
+            SqlPositionNumericField.WorkPrice,SqlPositionNumericField.WorkSell})
+            Refuse(()=>Read(signedRow,field,signedContract));
+        Pass("s1_schema32_numeric_signed_purchase_and_cost_exceptions_only");
+
+        // Capture separate logical field originals before either edit. The
+        // physical JSON lock serializes short patches, not all document writes.
+        var quantity=Make(Read(id,SqlPositionNumericField.Quantity),"2*3");
+        var sale=Make(Read(id,SqlPositionNumericField.SalePrice),"7*8",peer);
+        Applied(sale);
+        var quantityAck=Applied(quantity);
+        Applied(Make(Read(id,SqlPositionNumericField.WorkPrice),"5*6",peer));
+        Applied(Make(original,"11*9",peer));
+        Applied(Make(Read(id,SqlPositionNumericField.WorkCost),"-20"));
+        Applied(Make(Read(id,SqlPositionNumericField.WorkSell),"80"));
+        Value(id,SqlPositionNumericField.Quantity,6,"=2*3");
+        Value(id,SqlPositionNumericField.SalePrice,56,"=7*8");
+        Value(id,SqlPositionNumericField.WorkPrice,30,"=5*6");
+        Value(id,SqlPositionNumericField.PurchasePrice,99,"=11*9");
+        Value(id,SqlPositionNumericField.WorkCost,-20);
+        Value(id,SqlPositionNumericField.WorkSell,80);
+        var undo=quantity.CreateInverse(session,quantityAck,Guid.NewGuid());
+        var undoAck=Applied(undo);
+        Value(id,SqlPositionNumericField.Quantity,2);
+        Value(id,SqlPositionNumericField.SalePrice,56,"=7*8");
+        Value(id,SqlPositionNumericField.PurchasePrice,99,"=11*9");
+        Value(id,SqlPositionNumericField.WorkPrice,30,"=5*6");
+        var redo=undo.CreateInverse(session,undoAck,Guid.NewGuid());
+        Applied(redo);
+        Value(id,SqlPositionNumericField.Quantity,6,"=2*3");
+        Pass("s1_schema32_six_numeric_fields_logical_formula_undo_redo_preserve_peer");
+
+        // Mixed projection uses one shared physical formula map for the fields
+        // it actually reads. Pending quantity must not block unrelated changes.
+        var bootstrap=SqlPositionFeedBootstrap.CaptureOwnedSchema32Async(cs,nonce,contract,[id],
+            SqlPositionFeedFields.All).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        Check(bootstrap.Notes.Count==1 && bootstrap.Notes[0].Schema32Fixture &&
+            bootstrap.NumericOriginals.Count==6 && bootstrap.NumericOriginals.All(o=>o.Identity.Schema32Fixture),
+            "Mixed schema32 bootstrap lost original identity.");
+        var gate=new SqlNoteFeedPublicationGate(bootstrap.View,bootstrap.Cursor);
+        gate.SetPending(id,SqlPositionFeedFields.Quantity,true);
+        var note=SqlSchema32NoteCommand.Create(nonce,bootstrap.Notes[0],Guid.NewGuid(),peer,"peer note");
+        Check(SqlWriteExecutor.Execute(cs,note.Intent,note).State==SqlWriteExecutionState.ConfirmedApplied,"Peer note failed.");
+        Applied(Make(Read(id,SqlPositionNumericField.SalePrice),"9*9",peer));
+        Applied(Make(Read(id,SqlPositionNumericField.WorkPrice),"7*9",peer));
+        SqlNoteFeedRefreshResult Poll() => SqlNoteFeedReadback.ReadOwnedSchema32Async(cs,nonce,gate.TryBegin()!)
+            .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var refresh=Poll();
+        Check(refresh.State==SqlNoteFeedRefreshState.Ready && refresh.Originals.Count==1 &&
+            Equals(refresh.Originals[0].OriginalNote.Value,"peer note") && refresh.NumericOriginals.Count==2 &&
+            refresh.NumericOriginals.All(o=>o.Field!=SqlPositionNumericField.Quantity &&
+                ReferenceEquals(o.Formulas,refresh.NumericOriginals[0].Formulas)) &&
+            gate.ConfirmPublished(refresh),"Mixed feed overwrote pending quantity or duplicated physical map.");
+        var peerQuantity=Make(Read(id,SqlPositionNumericField.Quantity),"12",peer);
+        Applied(peerQuantity);
+        var cursor=gate.Cursor;
+        var deferred=Poll();
+        Check(deferred.State==SqlNoteFeedRefreshState.DeferredPendingInput && gate.Reject(deferred) &&
+            ReferenceEquals(cursor,gate.Cursor),"Feed advanced across pending quantity.");
+        gate.SetPending(id,SqlPositionFeedFields.Quantity,false);
+        var afterPending=Poll();
+        Check(afterPending.State==SqlNoteFeedRefreshState.Ready && afterPending.NumericOriginals.Count==1 &&
+            afterPending.NumericOriginals[0].Price.Equals(SqlWriteValue.From(12d)) &&
+            gate.ConfirmPublished(afterPending),"Feed failed to converge after pending editor cleared.");
+        gate.Close();
+        Pass("s1_schema32_mixed_note_numeric_feed_preserves_pending_formula_key");
+
+        // Proven same-field conflict may drain a previously reserved independent
+        // logical field through the same FIFO, never a blind retry.
+        var staleOriginal=Read(id,SqlPositionNumericField.Quantity);
+        var stale=Make(staleOriginal,"13");
+        var independent=Make(Read(id,SqlPositionNumericField.SalePrice),"90");
+        Applied(Make(staleOriginal,"14",peer));
+        var order=new OrderedWriteGate();
+        using var hold=order.Reserve();
+        var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(session,epoch,
+            command=>Task.FromResult(SqlWriteExecutor.ExecutePrepared(cs,command))));
+        var first=queue.EnqueueScoped(SqlWriteExecutor.Prepare(stale.Intent,stale),order.Reserve());
+        var second=queue.EnqueueScoped(SqlWriteExecutor.Prepare(independent.Intent,independent),order.Reserve());
+        hold.Dispose();
+        var receipts=Task.WhenAll(first,second).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        queue.SealScopedAndDrainAsync().WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+        Check(receipts[0].IsolatedConflict && receipts[1].Saved && queue.Blocked,
+            "Numeric FIFO failed to drain independent reserved input after conflict.");
+        Value(id,SqlPositionNumericField.Quantity,14);
+        Value(id,SqlPositionNumericField.SalePrice,90);
+        Pass("s1_schema32_numeric_fifo_drains_independent_key_after_conflict");
+
+        // Group32 exact atomicity and receipt-owned history. A peer changes one
+        // target after redo; the whole inverse must refuse with no partial DML.
+        var targets=Enumerable.Range(250,32).Select(i=>((long)contract,row+i)).ToArray();
+        var originals=SqlPurchasePriceOriginal.CaptureOwnedSchema32(cs,nonce,targets,SqlPositionNumericField.SalePrice);
+        var group=SqlPurchasePriceKeyCommand.CreateOwnedSchema32Group(nonce,originals,Guid.NewGuid(),session,
+            originals.ToDictionary(o=>o.PositionId,o=>"3*11"),Guid.NewGuid());
+        var groupAck=Applied(group);
+        Check(groupAck.Receipt?.Changes.Count==64 && Execute(group).AlreadyRecorded,"Atomic numeric group receipt missing.");
+        var groupUndo=group.CreateInverse(session,groupAck,Guid.NewGuid());
+        var groupUndoAck=Applied(groupUndo);
+        var restored=SqlPurchasePriceOriginal.CaptureOwnedSchema32(cs,nonce,targets,SqlPositionNumericField.SalePrice);
+        Check(restored.Zip(originals).All(pair=>pair.First.Price.Equals(pair.Second.Price) &&
+            pair.First.FormulaEvidence.Equals(pair.Second.FormulaEvidence)),"Numeric group undo lost originals.");
+        var groupRedo=groupUndo.CreateInverse(session,groupUndoAck,Guid.NewGuid());
+        var groupRedoAck=Applied(groupRedo);
+        var inverse=groupRedo.CreateInverse(session,groupRedoAck,Guid.NewGuid());
+        Applied(Make(Read(row+250,SqlPositionNumericField.SalePrice),"34",peer));
+        var failed=Execute(inverse);
+        var afterConflict=SqlPurchasePriceOriginal.CaptureOwnedSchema32(cs,nonce,targets,SqlPositionNumericField.SalePrice);
+        Check(failed.State==SqlWriteExecutionState.Rejected && afterConflict[0].Price.Equals(SqlWriteValue.From(34d)) &&
+            afterConflict.Skip(1).All(o=>o.Price.Equals(SqlWriteValue.From(33d)) && Equals(o.FormulaEvidence.Value,"=3*11")),
+            "Numeric group inverse partially overwrote foreign changes.");
+        Pass("s1_schema32_numeric_atomic32_history_and_whole_group_conflict");
+
+        var delayed=Make(Read(id,SqlPositionNumericField.WorkSell),"81");
+        return new(outcomes.ToArray(),groupRedo,delayed);
+    }
+}

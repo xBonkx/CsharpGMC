@@ -64,9 +64,11 @@ internal static class SqlConcurrencyBaselineChecks
             }
             string Rev() => SqlServerDatabase.Revision(seed);
             var obj = SqlServerWorkspace.CreateObject(cs, new ObjectProperties("Synthetic SQL-CONCUR baseline"), Rev());
-            var docs = new int[2];
-            var rows = new long[2];
-            for (var i = 0; i < 2; i++)
+            // The schema32 rehearsal needs a separate signed plain contract.
+            // Other baseline modes retain their original two-document shape.
+            var docs = new int[schema32Writer ? 3 : 2];
+            var rows = new long[docs.Length];
+            for (var i = 0; i < docs.Length; i++)
             {
                 docs[i] = checked((int)SqlServerWorkspace.CreateEmptyContract(cs, obj,
                     new("kp", "Baseline " + i, "13.12.2026", "Baseline " + i, null, null), Rev()));
@@ -85,7 +87,7 @@ internal static class SqlConcurrencyBaselineChecks
             if (schema32Writer)
             {
                 phase = "schema32_note_writer";
-                protocolResults = SqlSchema32NoteWriterChecks.Run(cs, nonce, docs[0], rows[0], docs[1], rows[1]);
+                protocolResults = SqlSchema32NoteWriterChecks.Run(cs, nonce, docs[0], rows[0], docs[1], rows[1], docs[2], rows[2]);
                 status = "PASS";
                 return 0;
             }
@@ -204,8 +206,8 @@ internal static class SqlConcurrencyBaselineChecks
                 Status = status, FailureType = failure, Database = database, Nonce = nonce,
                 ProtocolProbe = protocolProbe, SchemaReview = schemaReview, Schema32Writer = schema32Writer, ProtocolResults = protocolResults,
                 DatabaseCreated = created, DatabaseRetained = created, DatabaseDeleted = false, HostsTouched = false,
-                RowsPerDocument = rowsPerDocument, SourceSha = Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_SHA") ?? "unspecified",
-                Scope = schema32Writer ? "Synthetic schema32-shaped note writer only; not production schema32 or WPF acceptance" : schemaReview ? "Synthetic schema32 metadata and read-only note eligibility review; not actual migration or admission" : "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",
+                RowsPerDocument = rowsPerDocument, Documents = schema32Writer ? 3 : 2, SourceSha = Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_SHA") ?? "unspecified",
+                Scope = schema32Writer ? "Synthetic schema32-shaped direct note/numeric writers and feed; not production schema32 or WPF acceptance" : schemaReview ? "Synthetic schema32 metadata and read-only note eligibility review; not actual migration or admission" : "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",
                 Metrics = metrics, Samples = sorted, ProviderSamples = trace.Samples.ToArray()
             };
             File.WriteAllText(Path.Combine(output, "baseline.json"), JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));

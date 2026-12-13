@@ -6,7 +6,8 @@ using Microsoft.Data.SqlClient;
 /// fixture. Never uses the actual AGR10 migration or a restored database.</summary>
 internal static class SqlSchema32NoteWriterChecks
 {
-    internal static string[] Run(string cs, string nonce, int contract, long row, int otherContract, long otherRow)
+    internal static string[] Run(string cs, string nonce, int contract, long row, int otherContract, long otherRow,
+        int signedContract, long signedRow)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce);
         using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
@@ -54,6 +55,19 @@ internal static class SqlSchema32NoteWriterChecks
                 INSERT dbo.agreements(object_id) SELECT object_id FROM dbo.contracts WHERE id=@contract;
                 UPDATE dbo.contracts SET agreement_id=CONVERT(bigint,SCOPE_IDENTITY()) WHERE id=@contract;
                 """, tx);
+            // Seed signature and excluded planning row only on the owned
+            // synthetic fixture, before business guards are installed.
+            using (var state = new SqlCommand("""
+                UPDATE dbo.contracts SET locked=1 WHERE id=@signed;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing signed fixture',1;
+                UPDATE dbo.positions SET out_of_kp=1 WHERE id=@excluded;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing excluded fixture row',1;
+                """,conn,tx))
+            {
+                state.Parameters.Add("@signed",SqlDbType.BigInt).Value=signedContract;
+                state.Parameters.Add("@excluded",SqlDbType.BigInt).Value=row+210;
+                state.ExecuteNonQuery();
+            }
             // Exact text originals for the owned history rehearsal, before guards.
             using (var notes = new SqlCommand("""
                 UPDATE dbo.positions SET note=CASE id
@@ -360,14 +374,29 @@ internal static class SqlSchema32NoteWriterChecks
             "Peer note was not published.");
         Pass("s1_schema32_feed_coalesces_history_and_peer_write_to_current_values");
 
+        // Run direct numeric candidates only after the note-only rehearsal.
+        // The helper explicitly admits the second fixture kind and drains its
+        // own existing FIFO before returning. Both kinds remain enabled for freeze.
+        var numeric = SqlSchema32NumericChecks.Run(cs,nonce,epoch,session,peer,contract,row,
+            otherContract,otherRow,signedContract,signedRow);
+        results.AddRange(numeric.Outcomes);
+
         // Seal both existing FIFO owners before the server-side freeze. Do
         // not restore adapter admission or remove guards on this fixture.
         Task.WhenAll(leftQueue.SealScopedAndDrainAsync(),rightQueue.SealScopedAndDrainAsync())
             .WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
         var afterStop = Make(Capture(row),session,"must not save after stop");
         var stopped = SqlWriteProtocolFreeze.FreezeOwnedSchema32Fixture(cs,nonce,epoch);
-        Check(stopped.DisabledKinds == 1 && Equals(Scalar("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE enabled=1"),0),
-            "Schema32 freeze did not close the only new writer.");
+        Check(stopped.DisabledKinds == 2 && Equals(Scalar("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE enabled=1"),0),
+            "Schema32 freeze did not close both reviewed writers.");
+        var numericBlocked = SqlWriteExecutor.Execute(cs,numeric.Delayed.Intent,numeric.Delayed);
+        Check(numericBlocked.State==SqlWriteExecutionState.Rejected &&
+            SqlWriteReceipt.IsConfirmed(session,numeric.Confirmed.Intent,
+                SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,numeric.Confirmed.Intent)) &&
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,numeric.Delayed.Intent).State==SqlWriteExecutionState.ConfirmedFenced &&
+            SqlWriteExecutor.Execute(cs,numeric.Delayed.Intent,numeric.Delayed).State==SqlWriteExecutionState.ConfirmedFenced,
+            "Frozen numeric route lost ACK or allowed delayed replay.");
+        Pass("s1_schema32_numeric_freeze_preserves_receipt_and_fences_delayed_operation");
         Check(Execute(afterStop).State == SqlWriteExecutionState.Rejected &&
             SqlWriteReceipt.IsConfirmed(session,left.Intent,SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,left.Intent)) &&
             SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,afterStop.Intent).State == SqlWriteExecutionState.ConfirmedFenced &&
