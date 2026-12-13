@@ -19,7 +19,7 @@ public partial class ProcurementPane
     private ObservableCollection<ProcurementPreviewRow>? _buyDisplay;
     private bool _buyDisplayGrouped;
     private BuyDisplayKey[] _buyDisplayKeys = Array.Empty<BuyDisplayKey>();
-    private HashSet<long> _buyVisibleIds = new();
+    private Dictionary<long, int>? _buyVisibleIndex;
     private Dictionary<long, int>? _buyRowIndex;
 
     private sealed record BuyFilterKey(string Category, string Systems, string? Supplier,
@@ -49,15 +49,28 @@ public partial class ProcurementPane
 
     private bool TryReuseBuyPlan(IReadOnlyList<(int Index, ProcurementPreviewRow Row)> replacements)
     {
-        if (_buyDisplay is null || _publishedBuyFilter is null || _categoryRefreshPending ||
+        if (_buyDisplay is not { } display || _buyVisibleIndex is not { } visibleIndex ||
+            visibleIndex.Count != display.Count || _buyDisplayKeys.Length != display.Count ||
+            _publishedBuyFilter is null || _categoryRefreshPending ||
             _publishedBuyFilter != CurrentBuyFilter() ||
             BuyGrid.ItemsSource is not ListCollectionView view ||
-            !ReferenceEquals(view.SourceCollection, _buyDisplay)) return false;
+            !ReferenceEquals(view.SourceCollection, display)) return false;
         var filter = _publishedBuyFilter;
         var hasSearch = ProcurementScopeFilter.PrepareSearch(filter.Search).Length > 0;
         if (!replacements.All(x => SameBuyPlanInputs(_allRows[x.Index], x.Row,
             hasSearch, filter.MissingCost, filter.Sort)))
             return false;
+        // Validate every affected visible slot BEFORE touching either collection.
+        // The index belongs to the last accepted membership/order/group plan.
+        var visibleChanges = new List<(int Index, ProcurementPreviewRow Row)>();
+        foreach (var (i, row) in replacements)
+        {
+            if (!visibleIndex.TryGetValue(row.PositionId, out var slot)) continue;
+            if ((uint)slot >= (uint)display.Count ||
+                !ReferenceEquals(display[slot], _allRows[i]) ||
+                _buyDisplayKeys[slot] != BuyDisplayKey.Of(_allRows[i])) return false;
+            visibleChanges.Add((slot, row));
+        }
         foreach (var (i, row) in replacements)
         {
             var old = _allRows[i];
@@ -67,16 +80,18 @@ public partial class ProcurementPane
             row.GroupIdentity = old.GroupIdentity;
             _allRows[i] = row;
         }
-        // An update to filtered-out IDs cannot change an otherwise identical plan.
-        if (!replacements.Any(x => _buyVisibleIds.Contains(x.Row.PositionId)))
+        // A hidden update needs no selection, key, grouping or WPF work.
+        if (visibleChanges.Count == 0)
         {
-            StartupTrace.Sample("procurement_delta_hidden_plan", replacements.Count, _buyDisplay.Count);
+            StartupTrace.Sample("procurement_delta_hidden_plan", replacements.Count, display.Count);
             return true;
         }
-        var next = replacements.ToDictionary(x => x.Row.PositionId, x => x.Row);
-        ApplyBuyDisplay(_buyDisplay.Select(row => next.GetValueOrDefault(row.PositionId, row)).ToList(),
-            _buyDisplayGrouped);
-        StartupTrace.Sample("procurement_delta_reused_plan", replacements.Count, _buyDisplay.Count);
+        PublishBuyDisplayChange(() =>
+        {
+            foreach (var (slot, row) in visibleChanges)
+                display[slot] = row;
+        });
+        StartupTrace.Sample("procurement_delta_reused_plan", replacements.Count, display.Count);
         return true;
     }
 
@@ -89,13 +104,7 @@ public partial class ProcurementPane
     }
 
     internal static bool SameBuyRowReferences(IList<ProcurementPreviewRow> current,
-        IReadOnlyList<ProcurementPreviewRow> next)
-    {
-        if (current.Count != next.Count) return false;
-        for (var i = 0; i < next.Count; i++)
-            if (!ReferenceEquals(current[i], next[i])) return false;
-        return true;
-    }
+        IReadOnlyList<ProcurementPreviewRow> next) => GridRowSequence.SameReferences(current, next);
 
     /// <summary>Update the current view in place only when its membership, order and groups agree.
     /// Otherwise rebuild from the in-memory projection, not from SQL.</summary>
@@ -117,12 +126,7 @@ public partial class ProcurementPane
         if (canReplace && SameBuyRowReferences(_buyDisplay!, display))
             return;
 
-        var selected = GridSelectionScope.CaptureCells<ProcurementPreviewRow>(BuyGrid, row => row.PositionId);
-        var currentId = (BuyGrid.CurrentCell.Item as ProcurementPreviewRow)?.PositionId;
-        var column = BuyGrid.CurrentCell.Column;
-        var viewport = GridViewportOffsets.Capture(BuyGrid) ?? new GridViewportOffsets(0, 0);
-        _restoringBuySelection = true;
-        try
+        PublishBuyDisplayChange(() =>
         {
             if (canReplace)
             {
@@ -140,9 +144,24 @@ public partial class ProcurementPane
                 BuyGrid.ItemsSource = view;
             }
             _buyDisplayKeys = keys;
-            if (!canReplace) _buyVisibleIds = keys.Select(key => key.Id).ToHashSet();
-            GridSelectionScope.RestoreCellsAndCurrent(BuyGrid, display, selected, row => row.PositionId,
-                currentId, column);
+            if (!canReplace) _buyVisibleIndex = GridRowSequence.UniqueIndices(keys, key => key.Id);
+        });
+    }
+
+    // Both sparse and structural publication use the same selection/viewport
+    // lifecycle. Do not construct another full display merely to restore state.
+    private void PublishBuyDisplayChange(Action publish)
+    {
+        var selected = GridSelectionScope.CaptureCells<ProcurementPreviewRow>(BuyGrid, row => row.PositionId);
+        var currentId = (BuyGrid.CurrentCell.Item as ProcurementPreviewRow)?.PositionId;
+        var column = BuyGrid.CurrentCell.Column;
+        var viewport = GridViewportOffsets.Capture(BuyGrid) ?? new GridViewportOffsets(0, 0);
+        _restoringBuySelection = true;
+        try
+        {
+            publish();
+            GridSelectionScope.RestoreCellsAndCurrent(BuyGrid, BuyGrid.Items.OfType<ProcurementPreviewRow>(),
+                selected, row => row.PositionId, currentId, column);
         }
         finally { _restoringBuySelection = false; }
         var generation = ++_buyViewportGeneration;

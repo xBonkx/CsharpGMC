@@ -92,8 +92,14 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("if (!TryReuseBuyPlan(replacements))", incremental);
         Assert.Contains("_publishedBuyFilter != CurrentBuyFilter()", incremental);
         Assert.Contains("SameBuyPlanInputs(_allRows[x.Index], x.Row", incremental);
-        Assert.Contains("if (!replacements.Any(x => _buyVisibleIds.Contains(x.Row.PositionId)))", incremental);
-        Assert.Contains("if (!canReplace) _buyVisibleIds = keys.Select(key => key.Id).ToHashSet();", incremental);
+        Assert.Contains("visibleIndex.TryGetValue(row.PositionId, out var slot)", incremental);
+        Assert.Contains("!ReferenceEquals(display[slot], _allRows[i])", incremental);
+        Assert.Contains("_buyDisplayKeys[slot] != BuyDisplayKey.Of(_allRows[i])", incremental);
+        Assert.Contains("if (visibleChanges.Count == 0)", incremental);
+        Assert.Contains("if (!canReplace) _buyVisibleIndex = GridRowSequence.UniqueIndices(keys, key => key.Id);", incremental);
+        Assert.Contains("display[slot] = row;", incremental);
+        Assert.Contains("private void PublishBuyDisplayChange(Action publish)", incremental);
+        Assert.DoesNotContain("ApplyBuyDisplay(_buyDisplay.Select", incremental);
         Assert.Contains("string.IsNullOrWhiteSpace(old.CostPrice) == string.IsNullOrWhiteSpace(next.CostPrice)", incremental);
         Assert.Contains("ProcurementViewPlanner.Build(visible, filter.Mode, filter.Sort, token)",
             File.ReadAllText(Path.Combine(app, "ProcurementPane.Filtering.cs")));

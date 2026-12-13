@@ -1169,6 +1169,14 @@ internal static class Program
         };
         var current = Enumerable.Range(1, 2500).Select(Row).ToList();
         var visible = current.ToList();
+        var index = GridRowSequence.UniqueIndices(current, row => row.PositionId);
+        if (index is null || index.Count != 2500 || index[1235] != 1234 ||
+            index.ContainsKey(3000))
+            throw new Exception("Sparse procurement index must resolve exact visible slots.");
+        if (GridRowSequence.UniqueIndices(new[] { Row(1), Row(2), Row(1) }, row => row.PositionId) is not null)
+            throw new Exception("Ambiguous procurement identity must reject sparse indexing.");
+        if (GridRowSequence.UniqueIndices(Array.Empty<ProcurementPreviewRow>(), row => row.PositionId) is not { Count: 0 })
+            throw new Exception("An empty visible projection has a valid empty index.");
         if (!ProcurementPane.SameBuyRowReferences(current, visible))
             throw new Exception("Unchanged procurement rows must retain their current view.");
 
