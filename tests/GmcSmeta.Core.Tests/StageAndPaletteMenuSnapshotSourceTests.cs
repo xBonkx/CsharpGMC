@@ -87,6 +87,6 @@ public sealed class StageAndPaletteMenuSnapshotSourceTests
         Assert.Contains("EditExtraDialog(hit.PositionId, CanExecute)", code);
         var extra = Read("GmcSmeta.App", "ActsEditorView.ExtraMenu.cs");
         Assert.Contains("!menuCurrent() || !CanMoveExtra(row, actId, revision)", extra);
-        Assert.Contains("!ActGrid.CommitEdit(DataGridEditingUnit.Row, true)", extra);
+        Assert.Contains("!GridEditInteraction.TryCommitEditor(ActGrid)", extra);
     }
 }

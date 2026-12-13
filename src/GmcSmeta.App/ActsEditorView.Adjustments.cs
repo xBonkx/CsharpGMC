@@ -11,7 +11,7 @@ public partial class ActsEditorView
     {
         if(!SqlSchemaCompatibility.Schema31WritesAllowed(_connectionString)||_signed||_contractLocked||
             _details?.SupportsAdjustment!=true||_totals is null||Current is null)return null;
-        if(!ActGrid.CommitEdit(DataGridEditingUnit.Cell,true)||!ActGrid.CommitEdit(DataGridEditingUnit.Row,true))
+        if(!GridEditInteraction.TryCommitEditor(ActGrid))
             return null;
         return CaptureMoreCommand(sender);
     }

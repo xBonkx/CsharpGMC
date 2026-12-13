@@ -240,8 +240,7 @@ public partial class PassportsWindow : Window
     private void CollectSection()
     {
         if (_sectionIndex < 0 || _sectionIndex >= _equipment.Count || _sectionIndex == 6) return;
-        if (!EquipmentGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !EquipmentGrid.CommitEdit(DataGridEditingUnit.Row, true))
+        if (!GridEditInteraction.TryCommitEditor(EquipmentGrid))
             throw new InvalidOperationException("Завершите редактирование оборудования.");
         var spec = VentPassports.Sections[_sectionIndex].Parameters;
         var item = _equipment[_sectionIndex];
@@ -278,8 +277,7 @@ public partial class PassportsWindow : Window
     {
         if (_current < 0 || _current >= _rows.Count) return;
         CollectSection();
-        if (!PointsGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !PointsGrid.CommitEdit(DataGridEditingUnit.Row, true))
+        if (!GridEditInteraction.TryCommitEditor(PointsGrid))
             throw new InvalidOperationException("Завершите редактирование измерений.");
         var p = _rows[_current];
         p.System = SystemBox.Text.Trim();
@@ -402,8 +400,7 @@ public partial class PassportsWindow : Window
         if (e.Key != Key.V || Keyboard.Modifiers != ModifierKeys.Control) return;
         if (!Clipboard.ContainsText()) return;
         e.Handled = true;
-        if (!PointsGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !PointsGrid.CommitEdit(DataGridEditingUnit.Row, true))
+        if (!GridEditInteraction.TryCommitEditor(PointsGrid))
         {
             MessageBox.Show(this, "Завершите редактирование измерений.", "Вставка");
             return;

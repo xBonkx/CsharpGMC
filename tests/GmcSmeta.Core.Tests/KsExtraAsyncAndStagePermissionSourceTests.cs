@@ -24,7 +24,7 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("await ReloadAsync(target.ActId, reuseList: false);", method);
         Assert.Contains("row.PositionId == savedId && row.InAct", method);
         Assert.Contains("Результат сохранения не подтверждён", method);
-        Assert.Contains("!ActGrid.CommitEdit(DataGridEditingUnit.Row, true)", method);
+        Assert.Contains("!GridEditInteraction.TryCommitEditor(ActGrid)", method);
     }
 
     [Fact]

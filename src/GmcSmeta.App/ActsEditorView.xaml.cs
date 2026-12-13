@@ -116,8 +116,7 @@ public partial class ActsEditorView : UserControl
     {
         if (!CanNavigateWorkspace) return false;
         if (_sheet is not null &&
-            (!ActGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-             !ActGrid.CommitEdit(DataGridEditingUnit.Row, true))) return false;
+            (!GridEditInteraction.TryCommitEditor(ActGrid))) return false;
         return CanNavigateWorkspace;
     }
 
@@ -158,8 +157,7 @@ public partial class ActsEditorView : UserControl
             (_sheet is not null && !string.IsNullOrEmpty(_revision)))) return;
         if (ActWritePending ||
             (!_loadingAct && !_resumeActId.HasValue && _sheet is not null &&
-             (!ActGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-              !ActGrid.CommitEdit(DataGridEditingUnit.Row, true))) ||
+             (!GridEditInteraction.TryCommitEditor(ActGrid))) ||
             ActWritePending)
         {
             SetStatus("Завершите ввод и сохранение текущей КС-2 перед переключением.", true);
@@ -201,8 +199,7 @@ public partial class ActsEditorView : UserControl
     public void RefreshFromServer()
     {
         if (_contractId == 0 || _building || ActWritePending || _actLoadRequired) return;
-        if (_sheet is not null && (!ActGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !ActGrid.CommitEdit(DataGridEditingUnit.Row, true) || ActWritePending)) return;
+        if (_sheet is not null && (!GridEditInteraction.TryCommitEditor(ActGrid) || ActWritePending)) return;
         _revision = string.Empty;
         _ = ReloadAsync(null, reuseList: false, requiredReadback: false);
     }
@@ -1135,8 +1132,7 @@ public partial class ActsEditorView : UserControl
             SetStatus("Выделите строки или систему", true);
             return;
         }
-        if (!ActGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !ActGrid.CommitEdit(DataGridEditingUnit.Row, true) || !IsCurrentActCommand(target) ||
+        if (!GridEditInteraction.TryCommitEditor(ActGrid) || !IsCurrentActCommand(target) ||
             !ReferenceEquals(sheet, _sheet) ||
             !GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(selection))
         {
@@ -1177,8 +1173,7 @@ public partial class ActsEditorView : UserControl
         bool CurrentSelection() => IsCurrentActCommand(target) && ReferenceEquals(sheet, _sheet) &&
             Equals(Current, current) && !_signed && !_contractLocked &&
             GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(selection);
-        if (!ActGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !ActGrid.CommitEdit(DataGridEditingUnit.Row, true) || !CurrentSelection())
+        if (!GridEditInteraction.TryCommitEditor(ActGrid) || !CurrentSelection())
         {
             SetStatus("Сначала завершите сохранение текущего акта.", true);
             return;
@@ -1402,8 +1397,7 @@ public partial class ActsEditorView : UserControl
     {
         var target = CaptureMoreCommand(sender);
         if (target is null) return;
-        if (ActWritePending || !ActGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !ActGrid.CommitEdit(DataGridEditingUnit.Row, true) || !IsCurrentActCommand(target))
+        if (ActWritePending || !GridEditInteraction.TryCommitEditor(ActGrid) || !IsCurrentActCommand(target))
         { SetStatus("Сначала завершите сохранение текущего акта.", true); return; }
         var sheet = _sheet;
         var current = Current;
@@ -1504,8 +1498,7 @@ public partial class ActsEditorView : UserControl
         {
             // A failed/invalid edit must not be bypassed by signing the last
             // successfully saved server value.
-            if (!ActGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-                !ActGrid.CommitEdit(DataGridEditingUnit.Row, true))
+            if (!GridEditInteraction.TryCommitEditor(ActGrid))
             {
                 SetStatus("Не удалось завершить ввод в ячейке. Исправьте значение перед подписанием.", true);
                 return;
@@ -1721,8 +1714,7 @@ public partial class ActsEditorView : UserControl
         };
         if (dialog.ShowDialog() != true || edit is not { } values) return;
         if (!IsCurrentActCommand(target) || _signed || _contractLocked || menuCurrent?.Invoke() == false ||
-            !ActGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !ActGrid.CommitEdit(DataGridEditingUnit.Row, true) ||
+            !GridEditInteraction.TryCommitEditor(ActGrid) ||
             !IsCurrentActCommand(target) || _signed || _contractLocked || menuCurrent?.Invoke() == false)
         {
             SetStatus("Выбор или данные изменились. Откройте команду заново.", true);

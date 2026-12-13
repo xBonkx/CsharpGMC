@@ -14,6 +14,11 @@ public sealed class SharedGridCommitEditorSourceTests
     [InlineData("CostSummaryPane.SummaryRoundTrip.cs")]
     [InlineData("ActsEditorView.CreateAct.cs")]
     [InlineData("ActsEditorView.MoreCommands.cs")]
+    [InlineData("ActsEditorView.ExtraMenu.cs")]
+    [InlineData("ActsEditorView.xaml.cs")]
+    [InlineData("ActsEditorView.Adjustments.cs")]
+    [InlineData("PassportsWindow.xaml.cs")]
+    [InlineData("ActSectionAmountsDialog.cs")]
     public void CommandsUseSharedCellThenRowCommit(string file)
     {
         var app = AppResourceSource.AppDirectory();

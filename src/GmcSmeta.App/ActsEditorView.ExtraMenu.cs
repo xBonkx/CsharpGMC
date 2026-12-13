@@ -94,8 +94,7 @@ public partial class ActsEditorView
         }
 
         if (!menuCurrent() || !CanMoveExtra(row, actId, revision) ||
-            !ActGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !ActGrid.CommitEdit(DataGridEditingUnit.Row, true) ||
+            !GridEditInteraction.TryCommitEditor(ActGrid) ||
             !menuCurrent() || !CanMoveExtra(row, actId, revision))
         {
             SetStatus("Данные изменились. Повторите команду после обновления КС.", true);

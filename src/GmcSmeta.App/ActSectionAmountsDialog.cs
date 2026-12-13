@@ -88,7 +88,7 @@ internal sealed class ActSectionAmountsDialog : Window
     }
 
     private static string Fmt(decimal v)=>v.ToString("N2",CultureInfo.GetCultureInfo("ru-RU"));
-    private bool Commit()=>_grid.CommitEdit(DataGridEditingUnit.Cell,true)&&_grid.CommitEdit(DataGridEditingUnit.Row,true);
+    private bool Commit()=>GridEditInteraction.TryCommitEditor(_grid);
     private void Fill(KsActAllocation.SectionAmounts values)
     {
         foreach(var row in _rows)

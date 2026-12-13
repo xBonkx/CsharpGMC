@@ -239,3 +239,6 @@
 ## 13.12 — общий commit редактора перед командами (.01/.02/.07)
 - 13.12.2026 — GRID-UNIFY-01.01/.02/.07 / UNIFY-01.03 PARTIAL: общий GridEditInteraction.TryCommitEditor используется в 23 существующих command guards КП, Материалов, Сводной, КС-2 и preview paste/selection. Сохранены short-circuit Cell→Row, прежние pre/post document/revision/selection checks, SQL, FIFO, Undo. Это унификация WPF validation/commit, не новый writer. Остальные диалоги и отдельные commit paths требуют дальнейшего аудита. Сборка/WPF не выполнялись; 12 PARTIAL/0 DONE.
 - Приёмка: отклонённая валидация ячейки не запускает commit строки; изменение revision/selection при commit блокирует прежнюю команду; native row/cell events сохраняются.
+
+## 13.12 — расширение общего commit редактора (.01/.07)
+- 13.12.2026 — GRID-UNIFY-01.01/.07 / UNIFY-01.03 PARTIAL: ещё 14 call sites КС-2, распределения сумм и паспортов используют общий GridEditInteraction.TryCommitEditor вместо пары Cell/Row. Внешние проверки контекста, validation short-circuit, сообщения, SQL/FIFO/Undo сохранены. Обновлены source tests; сборка/WPF не выполнялись; 12 PARTIAL/0 DONE.
