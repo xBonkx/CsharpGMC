@@ -134,7 +134,31 @@ public sealed class SqlNoteFeedReadbackTests
         var priceTicket = priceGate.TryBegin()!;
         Assert.Empty(SqlNoteFeedReadback.Plan(priceTicket, Page(priceTicket, [Note(1)])).Positions);
         Assert.Equal(SqlNoteFeedRefreshState.RequiresResync,
-            SqlNoteFeedReadback.Plan(priceTicket, Page(priceTicket, [new(SqlWriteEntity.Position, 999, "qty")])).State);
+            SqlNoteFeedReadback.Plan(priceTicket, Page(priceTicket, [new(SqlWriteEntity.Position, 999, "unit")])).State);
+    }
+
+    [Fact]
+    public void MultipleNumericTargetsCoalesceByRowAndPendingIsExact()
+    {
+        var gate = new SqlNoteFeedPublicationGate(new(7, [1, 2], SqlPositionFeedFields.All), Cursor());
+        gate.SetPending(1, SqlPositionFeedFields.Quantity, true);
+        var ticket = gate.TryBegin()!;
+        SqlWriteTarget Target(long id, string field) => new(SqlWriteEntity.Position, id, field);
+        var independent = SqlNoteFeedReadback.Plan(ticket, Page(ticket,
+            [Target(1, "price"), Target(1, "formula_price"), Target(1, "work_price")],
+            [Target(1, "purchase_price"), Target(2, "note")]));
+        Assert.Equal(SqlNoteFeedRefreshState.Ready, independent.State);
+        Assert.Equal(new[]
+        {
+            (1L, SqlPositionFeedFields.SalePrice | SqlPositionFeedFields.WorkPrice | SqlPositionFeedFields.PurchasePrice),
+            (2L, SqlPositionFeedFields.Note)
+        }, independent.Targets);
+        Assert.Equal(SqlNoteFeedRefreshState.DeferredPendingInput,
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [Target(1, "formula_qty")])).State);
+        Assert.Equal(SqlNoteFeedRefreshState.DeferredPendingInput,
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [Target(1, "formulas")])).State);
+        var raw = SqlNoteFeedReadback.Plan(ticket, Page(ticket, [Target(2, "formulas")]));
+        Assert.Equal(new[] { (2L, SqlPositionFeedFields.Numeric) }, raw.Targets);
     }
 
     [Fact]

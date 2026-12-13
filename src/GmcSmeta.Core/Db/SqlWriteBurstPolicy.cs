@@ -14,7 +14,8 @@ internal sealed class SqlWriteBurstPolicy
     private const int MaxBlockedScopes = 4096;
     private readonly Guid _session;
     private readonly Guid _epoch;
-    private readonly Dictionary<string, SqlWriteLockMode> _blocked = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, BlockedScope> _blocked = new(StringComparer.Ordinal);
+    private readonly record struct BlockedScope(SqlWriteLockMode Mode, bool SerializationOnly);
     private bool _isolating;
     private bool _stopped;
     private OrderedWriteGate.Ticket? _previous;
@@ -44,12 +45,13 @@ internal sealed class SqlWriteBurstPolicy
         if (!contiguous || !HasExactFieldScopes(command)) return Stop();
         foreach (var request in command.DomainScope.Requests)
         {
-            if (_blocked.TryGetValue(request.Key.Resource, out var mode) &&
-                (mode == SqlWriteLockMode.Exclusive || request.Mode == SqlWriteLockMode.Exclusive))
+            if (_blocked.TryGetValue(request.Key.Resource, out var blocked) &&
+                (blocked.Mode == SqlWriteLockMode.Exclusive || request.Mode == SqlWriteLockMode.Exclusive) &&
+                !(blocked.SerializationOnly && IsSerializationOnly(command, request)))
             {
                 // A skipped operation can itself be a dependency of later queued
                 // input. Track its ENTIRE scope, never just the conflicting cell.
-                return Track(command.DomainScope)
+                return Track(command)
                     ? SqlWriteBurstDecision.PreserveOverlappingInput : Stop();
             }
         }
@@ -88,14 +90,14 @@ internal sealed class SqlWriteBurstPolicy
         { Stop(); return; }
 
         _isolating = true;
-        if (!Track(command.DomainScope)) Stop();
+        if (!Track(command)) Stop();
     }
 
     private bool Owns(SqlWriteIntent intent) => intent.ClientSessionId == _session && intent.ProtocolEpoch == _epoch;
 
     // Domain adapters must also prove ALL structural/aggregate/ownership scopes;
     // exact field coverage is a necessary sanity check, not that proof.
-    // Only the narrow note and purchase-price candidates have explicit coverage here.
+    // Only the narrow note and numeric candidates have explicit coverage here.
     private static bool HasExactFieldScopes(SqlWritePreparedCommand command)
     {
         if (command.Adapter is not (SqlNoteWriteAdapter or SqlNoteWriteBatchAdapter or SqlNoteWriteHistoryCommand or SqlPurchasePriceWriteCommand or SqlPurchasePriceKeyCommand))
@@ -116,19 +118,30 @@ internal sealed class SqlWriteBurstPolicy
         return true;
     }
 
-    private bool Track(SqlWriteScopePlan scope)
+    // Only a known logical-key command treats the physical JSON scope as a
+    // short serialization lock rather than a business dependency. Raw-map,
+    // structural and all other scopes remain conservative. SQL lock plans are
+    // never relaxed; this distinction applies only after a confirmed rollback.
+    private static bool IsSerializationOnly(SqlWritePreparedCommand command, SqlWriteScopeRequest request) =>
+        command.Adapter is SqlPurchasePriceKeyCommand &&
+        request.Key.Resource.StartsWith("GMC.SqlWrite.v2/Position/", StringComparison.Ordinal) &&
+        request.Key.Resource.EndsWith("/Field/formulas", StringComparison.Ordinal);
+
+    private bool Track(SqlWritePreparedCommand command)
     {
-        foreach (var request in scope.Requests)
+        foreach (var request in command.DomainScope.Requests)
         {
+            var serializationOnly = IsSerializationOnly(command, request);
             if (_blocked.TryGetValue(request.Key.Resource, out var prior))
             {
-                if (prior == SqlWriteLockMode.Shared && request.Mode == SqlWriteLockMode.Exclusive)
-                    _blocked[request.Key.Resource] = SqlWriteLockMode.Exclusive;
+                var mode = prior.Mode == SqlWriteLockMode.Exclusive || request.Mode == SqlWriteLockMode.Exclusive
+                    ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared;
+                _blocked[request.Key.Resource] = new(mode, prior.SerializationOnly && serializationOnly);
             }
             else
             {
                 if (_blocked.Count == MaxBlockedScopes) return false;
-                _blocked.Add(request.Key.Resource, request.Mode);
+                _blocked.Add(request.Key.Resource, new(request.Mode, serializationOnly));
             }
         }
         return true;
