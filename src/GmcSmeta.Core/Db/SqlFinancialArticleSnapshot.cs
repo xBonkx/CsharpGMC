@@ -48,13 +48,19 @@ public sealed class SqlFinancialArticleSnapshot
         string nonce, int contractId, CancellationToken token = default)
     {
         if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
-        return SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
-        {
-            if (!SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, OwnedFinancialAdmission, ct))
-                throw new InvalidOperationException("Schema32 financial projection admission changed.");
-            return CaptureCore(conn, tx, contractId, ct, includePlanningRows: true,
-                includeClientAmounts: true, fixtureNonce: nonce);
-        }, token);
+        return SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce,
+            (conn, tx, ct) => CaptureOwnedSchema32InSnapshot(conn, tx, nonce, contractId, ct), token);
+    }
+
+    // Call only inside the exact owned transport Snapshot. This allows
+    // selected editable originals and financial membership to share its cursor.
+    internal static SqlFinancialArticleSnapshot CaptureOwnedSchema32InSnapshot(SqlConnection conn,
+        SqlTransaction tx, string nonce, int contractId, CancellationToken token)
+    {
+        if (!SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, OwnedFinancialAdmission, token))
+            throw new InvalidOperationException("Schema32 financial projection admission changed.");
+        return CaptureCore(conn, tx, contractId, token, includePlanningRows: true,
+            includeClientAmounts: true, fixtureNonce: nonce);
     }
 
     internal static SqlFinancialArticleSnapshot Capture(SqlConnection conn, SqlTransaction tx, int contractId,
@@ -124,7 +130,17 @@ public sealed class SqlFinancialArticleSnapshot
         if (fixtureNonce is null || !string.Equals(fixtureNonce, nonce, StringComparison.Ordinal))
             throw new InvalidOperationException("Exact owned financial snapshot nonce required.");
         return SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce,
-            (conn, tx, ct) => ReadNextCore(conn, tx, ticket, ct, pageSize, schema32Fixture: true), token);
+            (conn, tx, ct) => ReadNextOwnedSchema32InSnapshot(conn, tx, nonce, ticket, ct, pageSize), token);
+    }
+
+    // Same physical Snapshot for derived totals and selected direct field originals.
+    internal SqlFinancialArticleRefresh ReadNextOwnedSchema32InSnapshot(SqlConnection conn,
+        SqlTransaction tx, string nonce, SqlNoteFeedReadTicket ticket, CancellationToken token,
+        int pageSize = SqlWriteNotificationFeed.MaxCompleteOperations)
+    {
+        if (fixtureNonce is null || !string.Equals(fixtureNonce, nonce, StringComparison.Ordinal))
+            throw new InvalidOperationException("Exact owned financial snapshot nonce required.");
+        return ReadNextCore(conn, tx, ticket, token, pageSize, schema32Fixture: true);
     }
 
     internal SqlFinancialArticleRefresh ReadNext(SqlConnection conn, SqlTransaction tx, SqlNoteFeedReadTicket ticket,
