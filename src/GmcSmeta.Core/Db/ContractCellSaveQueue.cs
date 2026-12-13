@@ -104,6 +104,48 @@ public sealed class ContractCellSaveQueue
         return EnqueueCore(null, reservation, command);
     }
 
+    // Candidate UI-owner bridge: use the EXISTING FIFO and document gate.
+    // The returned handle is retained by the owner alongside the raw editor input.
+    // No continuation on a worker thread may release its publication protection.
+    internal ProtectedPositionSubmission EnqueueProtectedPosition(SqlWritePreparedCommand command,
+        OrderedWriteGate gate, SqlNoteFeedPublicationGate publication)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        ArgumentNullException.ThrowIfNull(gate);
+        ArgumentNullException.ThrowIfNull(publication);
+        if (_scoped is null || !_scoped.Owns(command.Intent))
+            throw new InvalidOperationException("Position input must belong to this scoped queue context.");
+        var protection = publication.AcquirePositionIntentPending(command.Intent);
+        var reservation = gate.Reserve();
+        var completion = EnqueueScoped(command, reservation);
+        return new ProtectedPositionSubmission(command.Intent, completion, protection);
+    }
+
+    internal sealed class ProtectedPositionSubmission
+    {
+        private readonly IDisposable protection;
+        internal SqlWriteIntent Intent { get; }
+        internal Task<Receipt> Completion { get; }
+
+        internal ProtectedPositionSubmission(SqlWriteIntent intent, Task<Receipt> completion, IDisposable protection)
+        {
+            Intent = intent;
+            Completion = completion;
+            this.protection = protection;
+        }
+
+        // Owner must first publish its confirmed receipt or explicitly resolve
+        // recovery after authoritative readback/journal reconciliation. Merely
+        // receiving a failure, switching documents or finishing a worker is
+        // not permission to release. Raw input remains the owner's responsibility.
+        internal void ReleaseAfterOwnerResolution()
+        {
+            if (!Completion.IsCompletedSuccessfully)
+                throw new InvalidOperationException("Position submission has not reached a terminal queue receipt.");
+            protection.Dispose();
+        }
+    }
+
     private Task<Receipt> EnqueueCore(Edit? edit, OrderedWriteGate.Ticket? reservation, SqlWritePreparedCommand? command)
     {
         lock (_sync)
