@@ -62,6 +62,22 @@ public sealed class SqlFinancialArticleSnapshotTests
     }
 
     [Fact]
+    public void FinancialEditableSelectionIsBoundedBeforeTransport()
+    {
+        const string cs=@"Server=(localdb)\GmcSqlConcur_12345678;Database=GmcSmetaPilot_SqlConcur_abcdef012345;Integrated Security=True";
+        const string nonce="abcdef0123456789abcdef0123456789";
+        var visited=0;
+        IEnumerable<long> TooMany()
+        {
+            while(true) yield return ++visited;
+        }
+        Assert.Throws<ArgumentException>(()=>SqlOwnedFinancialCells.CaptureAsync(cs,nonce,7,TooMany(),SqlPositionFeedFields.Numeric,default));
+        Assert.Equal(33,visited);
+        Assert.Throws<ArgumentException>(()=>SqlOwnedFinancialCells.CaptureAsync(cs,nonce,7,[1L,1L],SqlPositionFeedFields.Numeric,default));
+        Assert.Throws<ArgumentException>(()=>SqlOwnedFinancialCells.CaptureAsync(cs,nonce,7,[1L],SqlPositionFeedFields.Note,default));
+    }
+
+    [Fact]
     public void CompleteWindowAcceptsOnlyInternalArticlesAndNonfinancialNotes()
     {
         var cursor = Cursor();

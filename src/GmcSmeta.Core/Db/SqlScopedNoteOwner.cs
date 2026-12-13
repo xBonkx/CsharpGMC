@@ -32,7 +32,7 @@ public sealed class SqlScopedNoteOwner
     private readonly Dictionary<CellKey, Cell> _originals;
     private readonly Dictionary<CellKey, EditTicket> _editors = [];
     private readonly Dictionary<CellKey, PendingWrite> _writes = [];
-    // One exact last own acknowledged inverse per displayed note. This is
+    // One exact last own acknowledged inverse per displayed cell. This is
     // deliberately not a document-wide undo stack or a fresh SQL rebase.
     private readonly Dictionary<CellKey, SaveOutcome> _history = [];
     private readonly CellEditRecoveryLedger _recovery = new();
@@ -286,7 +286,7 @@ public sealed class SqlScopedNoteOwner
     {
         RequireOwner();
         if (!CanApplyInverse(previous))
-            throw new InvalidOperationException("The exact last own note inverse is not available.");
+            throw new InvalidOperationException("The exact last own cell inverse is not available.");
         ISqlWriteAdapter adapter;
         SqlWriteIntent intent;
         if (_schema32Nonce is not null && previous.NumericInverse is { } number && number.FixtureNonce == _schema32Nonce)
@@ -518,10 +518,13 @@ public sealed class SqlScopedNoteOwner
                         SqlNoteFeedReadback.Read(conn, tx, ticket, token: ct, requireCompleteGuardCoverage: true), cancellation.Token)
                     : await SqlNoteFeedReadback.ReadOwnedSchema32Async(_connectionString, _schema32Nonce, ticket, cancellation.Token);
             RequireOwner();
+            // Even a retired/cancelled read can reveal a newer financial
+            // window. Until a current ticket is published, keep it marked stale.
+            if (source is not null && (result.Page.Notifications.Count != 0 ||
+                result.State != SqlNoteFeedRefreshState.Ready)) _financialDirty = true;
             if (_stopping || cancellation.IsCancellationRequested) return null;
             if (result.State != SqlNoteFeedRefreshState.Ready)
             {
-                if (source is not null) _financialDirty = true;
                 if (_publication.Reject(result) && result.State == SqlNoteFeedRefreshState.RequiresResync)
                     _requiresBootstrap = true;
                 return result.State;
