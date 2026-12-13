@@ -1,0 +1,95 @@
+{
+  "id": 49047812323,
+  "status": "completed",
+  "conclusion": "success",
+  "url": "https://github.com/xBonkx/CsharpGMC/actions/runs/49047812323",
+  "jobs": [
+    {
+      "id": 150869373254,
+      "status": "completed",
+      "conclusion": "success",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Checkout",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Guard SQL schema before release",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Install .NET 10",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Read version from tag",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Restore",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Build solution",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Offline unit tests (without local base.db parity fixtures)",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "SQL Pilot, two WPF clients and export acceptance",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Build one shared-runtime bundle and small entry points",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Verify the shared-runtime package",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Upload build artifacts (diagnostics)",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Publish GitHub Release",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Install .NET 10",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Checkout",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ]
+    }
+  ]
+}

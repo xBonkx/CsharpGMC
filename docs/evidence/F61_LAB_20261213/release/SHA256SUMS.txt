@@ -1,0 +1,4 @@
+# launcher-source-sha256: fdb67733de8851b2f92e719f9710587bcef6fec935e24c3d4227778efaaac15d
+998cabbc16e724b1448aaa051cf869abad1df692d34b54ee3ffd9aa9bb502b2f  GMC-Smeta-CSharp-Start.exe
+72bd8ffdf66f5b2c5f9326f1d5cf394ff6667341435e6a55dea1e5d50bf33733  GMC-Smeta-Next-win-x64.zip
+998cabbc16e724b1448aaa051cf869abad1df692d34b54ee3ffd9aa9bb502b2f  GmcSmeta.Launcher.exe

@@ -1,0 +1,34 @@
+{
+  "id": 479976741,
+  "tag": "v1.35.31",
+  "draft": false,
+  "published_at": "2026-12-13T00:59:08Z",
+  "url": "https://github.com/xBonkx/CsharpGMC/releases/tag/v1.35.31",
+  "target": "de5d310102675f7aa84c996e02b3e62c5703fc5a",
+  "assets": [
+    {
+      "name": "GMC-Smeta-CSharp-Start.exe",
+      "size": 37888,
+      "state": "uploaded",
+      "digest": "sha256:998cabbc16e724b1448aaa051cf869abad1df692d34b54ee3ffd9aa9bb502b2f"
+    },
+    {
+      "name": "GMC-Smeta-Next-win-x64.zip",
+      "size": 77055005,
+      "state": "uploaded",
+      "digest": "sha256:72bd8ffdf66f5b2c5f9326f1d5cf394ff6667341435e6a55dea1e5d50bf33733"
+    },
+    {
+      "name": "GmcSmeta.Launcher.exe",
+      "size": 37888,
+      "state": "uploaded",
+      "digest": "sha256:998cabbc16e724b1448aaa051cf869abad1df692d34b54ee3ffd9aa9bb502b2f"
+    },
+    {
+      "name": "SHA256SUMS.txt",
+      "size": 369,
+      "state": "uploaded",
+      "digest": "sha256:273140ad0fe21585af86f5fccca055621c0c0e77b501f8bf4ed2920d77c36bf2"
+    }
+  ]
+}

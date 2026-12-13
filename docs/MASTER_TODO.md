@@ -1,3 +1,5 @@
+13.12.2026 — опубликован v1.35.31: полный release workflow49047812323 SUCCESS,4778 offline/WPF/SQL/two-client/export/package gates PASS; исходники и все замеры F61 в Git. Первый test-viewport отказ и исправление сохранены. BUG-F61 PARTIAL, счётчики прежние. [Релизная приёмка](BUG_F61_LAB_20261213.md).
+
 13.12.2026 — BUG-F61 PARTIAL: в main интегрирован GlmStep14 (readback/Undo, known SQL image, published projections, startup lease, фоновые очереди Материалов/Сводной и возврат при сохранении).282 адресных xUnit PASS, Release build PASS;4 финальных двухклиентных раунда:240 вводов/Undo и оба snapshots PASS, input max56,6мс; navigation pulse до303,9мс остаётся. Все замеры и исходники тестов сохранены; без релиза/повышения DONE. [Отчёт и доказательства](BUG_F61_LAB_20261213.md).
 
 11.12.2026 — BUG-F61 PARTIAL: настроен отдельный домашний GMCF61:14333, доверенный TLS и non-admin SQL runner; добавлен строгий home1433-профиль. 12 xUnit, 13 series и 7 report checks PASS; серверный WPF smoke/cleanup PASS, latency NEEDS_ATTENTION; финальные negative admission/preflight PASS. Три прогона с ноутбука ещё не выполнены. [Отчёт](F61_HOME_ISOLATED_20261211.md).

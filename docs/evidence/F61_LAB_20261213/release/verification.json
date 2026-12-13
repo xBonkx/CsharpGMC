@@ -1,0 +1,14 @@
+{
+  "Status": "PASS",
+  "Workflow": "https://github.com/xBonkx/CsharpGMC/actions/runs/49047812323",
+  "Tag": "v1.35.31",
+  "Commit": "de5d310102675f7aa84c996e02b3e62c5703fc5a",
+  "PublicRelease": true,
+  "PayloadsMatchedToPublishedChecksums": [
+    "GMC-Smeta-CSharp-Start.exe",
+    "GMC-Smeta-Next-win-x64.zip",
+    "GmcSmeta.Launcher.exe"
+  ],
+  "ChecksumsFileSha256": "273140ad0fe21585af86f5fccca055621c0c0e77b501f8bf4ed2920d77c36bf2",
+  "ArtifactDownloadAndByteHashVerification": "performed by successful release workflow before publication"
+}
