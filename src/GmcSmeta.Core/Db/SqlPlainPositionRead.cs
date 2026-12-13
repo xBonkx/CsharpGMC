@@ -93,8 +93,9 @@ internal static class SqlPlainPositionRead
 
     internal static IReadOnlyList<T> ReadProcurementProjection<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId, SqlPositionFeedFields Fields)> targets,
-        Func<SqlDataReader, long, long, T> project)
+        Func<SqlDataReader, long, long, T> project, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
             targets.Any(t => t.Fields == 0 || (t.Fields & ~SqlPositionFeedFields.ProcurementAll) != 0))
             throw new ArgumentOutOfRangeException(nameof(targets));
@@ -116,15 +117,16 @@ internal static class SqlPlainPositionRead
                 """)
             .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
         return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),
-            template, project, targets.Select(t => (int)t.Fields).ToArray());
+            template, project, targets.Select(t => (int)t.Fields).ToArray(), token);
     }
 
     // The projected rows are selected once, even when several fields of the same row
     // have changed. The raw JSON column is fetched at most once per requested row.
     internal static IReadOnlyList<T> ReadProjection<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId, SqlPositionFeedFields Fields)> targets,
-        Func<SqlDataReader, long, long, T> project)
+        Func<SqlDataReader, long, long, T> project, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
             targets.Any(t => t.Fields == 0 || (t.Fields & ~SqlPositionFeedFields.All) != 0))
             throw new ArgumentOutOfRangeException(nameof(targets));
@@ -144,35 +146,60 @@ internal static class SqlPlainPositionRead
             .Replace("{{lockPredicate}}", "AND ((requested.mask & 93)=0 OR c.locked=0) " +
                 "AND ((requested.mask & 96)=0 OR ISNULL(p.out_of_kp,0)=0)");
         return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),
-            template, project, targets.Select(t => (int)t.Fields).ToArray());
+            template, project, targets.Select(t => (int)t.Fields).ToArray(), token);
     }
 
     private static IReadOnlyList<T> ReadCore<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId)> targets, string template,
-        Func<SqlDataReader, long, long, T> project, int[]? masks)
+        Func<SqlDataReader, long, long, T> project, int[]? masks, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         using var command = new SqlCommand { Connection = conn, Transaction = tx };
-        var values = new string[targets.Count];
-        for (var index = 0; index < targets.Count; index++)
-        {
-            var suffix = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            values[index] = "(@contract" + suffix + ",@position" + suffix + "," + suffix +
-                (masks is null ? "" : "," + masks[index].ToString(System.Globalization.CultureInfo.InvariantCulture)) + ")";
-            command.Parameters.Add("@position" + suffix, SqlDbType.BigInt).Value = targets[index].PositionId;
-            command.Parameters.Add("@contract" + suffix, SqlDbType.BigInt).Value = targets[index].ContractId;
-        }
-        command.CommandText = template.Replace("{{targets}}", string.Join(",", values))
+        command.CommandText = template.Replace("{{targets}}", BindTargets(command, targets, masks))
             .Replace("{{maskColumn}}", masks is null ? "" : ",mask");
+        token.ThrowIfCancellationRequested();
         using var reader = command.ExecuteReader();
         var result = new T[targets.Count];
         for (var index = 0; index < targets.Count; index++)
         {
+            token.ThrowIfCancellationRequested();
             if (!reader.Read() || reader.GetInt32(10) != index)
                 throw new SqlWriteDependencyException("Position is missing, protected, linked or outside the supported original scope.");
+            token.ThrowIfCancellationRequested();
             result[index] = project(reader, targets[index].ContractId, targets[index].PositionId);
         }
+        token.ThrowIfCancellationRequested();
         if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous or unexpected position original result.");
+        token.ThrowIfCancellationRequested();
         return Array.AsReadOnly(result);
+    }
+
+    // Same-size projection batches use stable SQL text regardless of the changed
+    // field masks. Reuse the contract parameter only when every row shares it.
+    // 256 rows still use at most 768 parameters, below SQL Server's limit.
+    internal static string BindTargets(SqlCommand command,
+        IReadOnlyList<(long ContractId, long PositionId)> targets, int[]? masks)
+    {
+        if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
+            (masks is not null && masks.Length != targets.Count))
+            throw new ArgumentOutOfRangeException(nameof(targets));
+        var sharedContract = targets.All(t => t.ContractId == targets[0].ContractId);
+        if (sharedContract)
+            command.Parameters.Add("@contract", SqlDbType.BigInt).Value = targets[0].ContractId;
+        var values = new string[targets.Count];
+        for (var index = 0; index < targets.Count; index++)
+        {
+            var suffix = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var contract = sharedContract ? "@contract" : "@contract" + suffix;
+            values[index] = "(" + contract + ",@position" + suffix + "," + suffix +
+                (masks is null ? "" : ",@mask" + suffix) + ")";
+            command.Parameters.Add("@position" + suffix, SqlDbType.BigInt).Value = targets[index].PositionId;
+            if (!sharedContract)
+                command.Parameters.Add(contract, SqlDbType.BigInt).Value = targets[index].ContractId;
+            if (masks is not null)
+                command.Parameters.Add("@mask" + suffix, SqlDbType.Int).Value = masks[index];
+        }
+        return string.Join(",", values);
     }
 
     internal static bool SameIdentity(SqlNoteWriteBaseline before, SqlNoteWriteBaseline now) =>
