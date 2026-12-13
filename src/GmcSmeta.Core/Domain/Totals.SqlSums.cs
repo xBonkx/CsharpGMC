@@ -50,7 +50,7 @@ public static partial class Totals
 
     private static IReadOnlyList<ContractTotals> FinishSqlSums(TagRules rules,
         IReadOnlyList<ContractRow> contracts, IReadOnlyDictionary<int, List<SystemRow>> systems,
-        SqlSums sums, IReadOnlyDictionary<int, int> counts)
+        SqlSums sums, IReadOnlyDictionary<int, int> counts, ClientCapture? clientCapture = null)
     {
         var result = new List<ContractTotals>(contracts.Count);
         foreach (var contract in contracts)
@@ -63,9 +63,16 @@ public static partial class Totals
                     systemsSmr += section.SmrAmount;
                     materials += sums.MaterialBySystem.GetValueOrDefault(section.Id);
                 }
-            result.Add(FinishContract(contract, rules.Has(contract.Form, "vat_top"),
-                materials, sums.WorkByContract.GetValueOrDefault(contract.Id),
-                systemsSmr, counts.GetValueOrDefault(contract.Id)));
+            var vatTop = rules.Has(contract.Form, "vat_top");
+            var work = sums.WorkByContract.GetValueOrDefault(contract.Id);
+            var count = counts.GetValueOrDefault(contract.Id);
+            var canonical = FinishContract(contract, vatTop, materials, work, systemsSmr, count);
+            result.Add(canonical);
+            if (clientCapture is not null)
+                clientCapture.Finish(new TotalsContract(contract.Id, contract.Kind, contract.Form,
+                    contract.VatRate, contract.SmrMode, contract.SmrAmount, contract.SmrPercent,
+                    contract.Transport, contract.Pnr, contract.DiscountPercent),
+                    rules.Has(contract.Form, "round_rows"), vatTop, systemsSmr, count, materials, work, canonical);
         }
         return result;
     }
