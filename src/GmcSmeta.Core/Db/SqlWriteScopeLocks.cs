@@ -59,7 +59,7 @@ public static class SqlWriteScopeLocks
         if (lockTimeoutMs is < 0 or > 15000) throw new ArgumentOutOfRangeException(nameof(lockTimeoutMs));
         if (plan.Requests.Count > 1000) throw new ArgumentException("Scope plan exceeds the bounded SQL parameter budget.", nameof(plan));
         command.Parameters.Add("@timeout", SqlDbType.Int).Value = lockTimeoutMs;
-        var sql = new StringBuilder("DECLARE @result int;\\n");
+        var sql = new StringBuilder("DECLARE @result int;\n");
         for (var index = 0; index < plan.Requests.Count; index++)
         {
             var request = plan.Requests[index];
@@ -73,8 +73,8 @@ public static class SqlWriteScopeLocks
             };
             sql.Append("EXEC @result=sys.sp_getapplock @Resource=@resource").Append(suffix)
                 .Append(",@LockMode=").Append(mode)
-                .Append(",@LockOwner=N'Transaction',@LockTimeout=@timeout;\\n")
-                .Append("IF @result<0 BEGIN SELECT @result,").Append(suffix).Append("; RETURN; END;\\n");
+                .Append(",@LockOwner=N'Transaction',@LockTimeout=@timeout;\n")
+                .Append("IF @result<0 BEGIN SELECT @result,").Append(suffix).Append("; RETURN; END;\n");
         }
         sql.Append("SELECT 0,-1;");
         command.CommandText = sql.ToString();
