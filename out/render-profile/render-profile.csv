@@ -1,0 +1,17 @@
+case,items,assign_ms,bind_ms,layout_passes,visual_nodes,max_depth,text_blocks,rows,cells,unfrozen_freezables,binding_errors,status
+procurement,300,0.0000,554.3909,3,2681,27,301,22,286,0,0,PASS
+shipment,300,0.0000,353.7369,5,2780,29,255,35,280,0,0,PASS
+spec_preview,300,0.0000,0.1305,0,1555,22,148,20,160,0,0,PASS
+spec_history,300,0.0000,0.0692,0,641,18,66,10,60,0,0,PASS
+materials,300,0.3055,264.4597,4,1931,26,208,15,195,0,0,PASS
+summary,300,1.1625,269.5141,7,1173,26,128,7,112,0,0,PASS
+document_table_wide,300,0.3382,210.4523,3,1864,18,230,22,220,0,0,PASS
+binding_listener_probe,300,0,29.5983,0,0,0,0,0,0,0,0,FAIL
+procurement,2500,0.0000,366.4599,5,2681,27,301,22,286,0,0,PASS
+shipment,2500,0.0000,300.7587,5,2716,29,248,34,272,0,0,PASS
+spec_preview,2500,0.0000,0.0658,0,1555,22,148,20,160,0,0,PASS
+spec_history,2500,0.0000,0.0699,0,641,18,66,10,60,0,0,PASS
+materials,2500,0.2873,274.2136,4,1931,26,208,15,195,0,0,PASS
+summary,2500,0.3212,257.1458,7,1173,26,128,7,112,0,0,PASS
+document_table_wide,2500,0.3124,209.3153,3,1864,18,230,22,220,0,0,PASS
+binding_listener_probe,2500,0,50.8851,0,0,0,0,0,0,0,0,FAIL

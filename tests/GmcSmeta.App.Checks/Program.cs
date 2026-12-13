@@ -455,6 +455,13 @@ internal static class Program
                 finally { layoutApp.Shutdown(); }
                 return 0;
             }
+            if (args.Length == 2 && args[0] == "--render-profile-check")
+            {
+                var profileApp = CreateApplication();
+                try { RenderProfileChecks.Run(args[1]); }
+                finally { profileApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length == 1 && args[0] == "--document-tab-scope-check")
             {
                 var tabs = CreateApplication();
