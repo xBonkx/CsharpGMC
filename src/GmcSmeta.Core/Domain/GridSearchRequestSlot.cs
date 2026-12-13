@@ -8,6 +8,7 @@ namespace GmcSmeta.Core.Domain;
 public sealed class GridSearchRequestSlot
 {
     private Request? _current;
+    private long _changeVersion;
 
     // Dispatcher-owned state: cancellation invalidates it before callbacks,
     // and only the owning request can release it on completion.
@@ -15,15 +16,23 @@ public sealed class GridSearchRequestSlot
 
     public Request Begin()
     {
-        Cancel();
-        return _current = new Request(this);
+        var version = CancelCurrent();
+        var next = new Request(this);
+        // Cancellation callbacks run synchronously and may start or cancel another request.
+        if (version == _changeVersion) _current = next;
+        else next.Cancel();
+        return next;
     }
 
-    public void Cancel()
+    public void Cancel() => CancelCurrent();
+
+    private long CancelCurrent()
     {
+        var version = unchecked(++_changeVersion);
         var previous = _current;
         _current = null; // invalidate before invoking cancellation callbacks
         previous?.Cancel();
+        return version;
     }
 
     public sealed class Request : IDisposable

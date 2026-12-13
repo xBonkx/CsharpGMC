@@ -84,6 +84,40 @@ public sealed class GridSearchRequestSlotTests
     }
 
     [Fact]
+    public void BeginFromCancellationCallbackKeepsNewerOwner()
+    {
+        var slot = new GridSearchRequestSlot();
+        using var first = slot.Begin();
+        GridSearchRequestSlot.Request? nested = null;
+        using var callback = first.Token.Register(() => nested = slot.Begin());
+
+        using var superseded = slot.Begin();
+        using var newer = Assert.IsType<GridSearchRequestSlot.Request>(nested);
+        Assert.True(newer.IsCurrent);
+        Assert.False(newer.Token.IsCancellationRequested);
+        Assert.False(superseded.IsCurrent);
+        Assert.True(superseded.Token.IsCancellationRequested);
+        superseded.Dispose();
+        Assert.True(newer.IsCurrent);
+    }
+
+    [Fact]
+    public void CancelFromCancellationCallbackKeepsSlotIdle()
+    {
+        var slot = new GridSearchRequestSlot();
+        using var first = slot.Begin();
+        using var callback = first.Token.Register(slot.Cancel);
+
+        using var superseded = slot.Begin();
+        Assert.False(slot.IsPending);
+        Assert.False(superseded.IsCurrent);
+        Assert.True(superseded.Token.IsCancellationRequested);
+
+        using var retry = slot.Begin();
+        Assert.True(retry.IsCurrent);
+    }
+
+    [Fact]
     public void CompletedRequestNoLongerOwnsPublicationAndSlotsAreIndependent()
     {
         var left = new GridSearchRequestSlot();
