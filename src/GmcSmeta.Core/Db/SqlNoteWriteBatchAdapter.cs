@@ -25,6 +25,8 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
             this.originals.Select(o => o.PositionId).Distinct().Count() != this.originals.Length ||
             this.originals.Select(o => o.ProtocolEpoch).Distinct().Count() != 1)
             throw new ArgumentException("One to 32 distinct note originals in one protocol epoch required.", nameof(originals));
+        if (this.originals.Any(o => o.Schema32Fixture != (kind == SqlSchema32NoteCommand.CommandKind)))
+            throw new ArgumentException("Schema32 fixture originals require the dedicated note kind.", nameof(originals));
         Array.Sort(this.originals, (a, b) => a.PositionId.CompareTo(b.PositionId));
         Kind = kind;
         this.exactHistory = exactHistory;
@@ -98,8 +100,10 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         SqlWriteIntent intent)
     {
         RequireIntent(intent);
-        var current = SqlNoteWriteBaseline.ReadCurrentMany(connection, transaction,
-            originals.Select(o => (o.ContractId, o.PositionId)).ToArray());
+        var targets = originals.Select(o => (o.ContractId, o.PositionId)).ToArray();
+        var current = originals[0].Schema32Fixture
+            ? SqlPlainPositionRead.ReadSchema32Notes(connection, transaction, targets)
+            : SqlNoteWriteBaseline.ReadCurrentMany(connection, transaction, targets);
         // Check the whole group's dependencies before classifying a field conflict as isolated.
         for (var index = 0; index < originals.Length; index++)
         {
