@@ -3,7 +3,7 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-/// <summary>First schema32 note writer candidate, strictly for the nonce-owned
+/// <summary>Bounded schema32 note and exact own history candidate, strictly for the nonce-owned
 /// synthetic LocalDB fixture. No normal UI or restored-copy admission.
 /// Reuses the existing exact note batch, journal and transaction executor.</summary>
 internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
@@ -14,13 +14,14 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
     private readonly SqlNoteWriteBatchAdapter _implementation;
     public string Kind => CommandKind;
 
-    private SqlSchema32NoteCommand(string nonce, SqlNoteWriteBaseline original,
-        Guid operation, Guid session, string input)
+    private SqlSchema32NoteCommand(string nonce, SqlNoteWriteBatchAdapter implementation,
+        SqlWriteIntent intent)
     {
         Nonce = nonce;
-        _implementation = new([original], CommandKind);
-        Intent = _implementation.CreateIntent(operation, session,
-            new Dictionary<long, string> { [original.PositionId] = input });
+        _implementation = implementation;
+        Intent = intent;
+        // Exact dependencies, target set and original values must still match.
+        _implementation.PrepareScope(intent);
     }
 
     internal static IReadOnlyList<SqlNoteWriteBaseline> CaptureOwned(string cs, string nonce,
@@ -41,7 +42,38 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
         ArgumentNullException.ThrowIfNull(original);
         if (!Guid.TryParseExact(nonce, "N", out _) || !original.Schema32Fixture)
             throw new InvalidOperationException("Exact schema32 fixture original required.");
-        return new(nonce, original, operation, session, input);
+        var adapter = new SqlNoteWriteBatchAdapter([original], CommandKind);
+        return new(nonce, adapter, adapter.CreateIntent(operation, session,
+            new Dictionary<long, string> { [original.PositionId] = input }));
+    }
+
+    // One explicit atomic group. Never merge separately queued inputs or
+    // silently split a group. The shared note adapter enforces its target budget.
+    internal static SqlSchema32NoteCommand CreateGroup(string nonce,
+        IEnumerable<SqlNoteWriteBaseline> originals, Guid operation, Guid session,
+        IReadOnlyDictionary<long, string> inputs, Guid atomicGroupId)
+    {
+        if (!Guid.TryParseExact(nonce, "N", out _) || atomicGroupId == Guid.Empty)
+            throw new InvalidOperationException("Exact fixture nonce and atomic group required.");
+        ArgumentNullException.ThrowIfNull(originals);
+        var bounded = originals.Take(SqlNoteWriteBatchAdapter.MaxPositions + 1).ToArray();
+        if (bounded.Length is < 2 or > SqlNoteWriteBatchAdapter.MaxPositions)
+            throw new ArgumentException("Two to 32 exact fixture note originals required.", nameof(originals));
+        var adapter = new SqlNoteWriteBatchAdapter(bounded, CommandKind);
+        return new(nonce, adapter, adapter.CreateIntent(operation, session, inputs, atomicGroupId));
+    }
+
+    // Same dedicated fixture kind and admission, but exact before/after values
+    // (including SQL NULL, empty text and whitespace) instead of input trimming.
+    // The source command and own confirmed receipt, not a fresh SQL read,
+    // supply every original and dependency. Reversing an inverse is Redo.
+    internal SqlSchema32NoteCommand CreateInverse(Guid ownerSession,
+        SqlWriteExecutionResult confirmed, Guid operation)
+    {
+        var step = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, confirmed);
+        var ownAfter = _implementation.AdvanceConfirmed(Intent, confirmed);
+        var adapter = new SqlNoteWriteBatchAdapter(ownAfter, CommandKind, exactHistory: true);
+        return new(Nonce, adapter, step.CreateInverse(operation, CommandKind));
     }
 
     private void RequireExact(SqlWriteIntent intent)

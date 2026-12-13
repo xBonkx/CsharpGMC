@@ -47,6 +47,28 @@ public sealed class SqlSchema32NoteAdmissionTests
         Assert.DoesNotContain("sp_set_session_context", refused.CommandText);
     }
 
+    [Fact]
+    public void Schema32GroupRequiresExplicitIdentityAndBoundedOriginalsBeforeSql()
+    {
+        var operation = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var inputs = new Dictionary<long, string>();
+        Assert.Throws<InvalidOperationException>(() => SqlSchema32NoteCommand.CreateGroup(
+            "bad", [], operation, session, inputs, Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(() => SqlSchema32NoteCommand.CreateGroup(
+            Nonce, [], operation, session, inputs, Guid.Empty));
+        Assert.Throws<ArgumentException>(() => SqlSchema32NoteCommand.CreateGroup(
+            Nonce, [], operation, session, inputs, Guid.NewGuid()));
+        var count = 0;
+        IEnumerable<SqlNoteWriteBaseline> TooMany()
+        {
+            while (true) { count++; yield return null!; }
+        }
+        Assert.Throws<ArgumentException>(() => SqlSchema32NoteCommand.CreateGroup(
+            Nonce, TooMany(), operation, session, inputs, Guid.NewGuid()));
+        Assert.Equal(SqlNoteWriteBatchAdapter.MaxPositions + 1, count);
+    }
+
     private sealed class WrongAdapter : ISqlWriteAdapter
     {
         public string Kind => SqlSchema32NoteCommand.CommandKind;

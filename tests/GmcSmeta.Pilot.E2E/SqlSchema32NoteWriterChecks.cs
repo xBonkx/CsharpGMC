@@ -54,6 +54,19 @@ internal static class SqlSchema32NoteWriterChecks
                 INSERT dbo.agreements(object_id) SELECT object_id FROM dbo.contracts WHERE id=@contract;
                 UPDATE dbo.contracts SET agreement_id=CONVERT(bigint,SCOPE_IDENTITY()) WHERE id=@contract;
                 """, tx);
+            // Exact text originals for the owned history rehearsal, before guards.
+            using (var notes = new SqlCommand("""
+                UPDATE dbo.positions SET note=CASE id
+                    WHEN @first THEN N'  original '+NCHAR(9)+NCHAR(13)+NCHAR(10)
+                    WHEN @second THEN N'' ELSE NULL END
+                WHERE id IN (@first,@second,@third);
+                """,conn,tx))
+            {
+                notes.Parameters.Add("@first",SqlDbType.BigInt).Value=row+20;
+                notes.Parameters.Add("@second",SqlDbType.BigInt).Value=row+21;
+                notes.Parameters.Add("@third",SqlDbType.BigInt).Value=row+22;
+                Check(notes.ExecuteNonQuery()==3,"Missing exact history seed rows.");
+            }
             Exec(SqlWriteProtocolSchema.JournalDdl, tx);
             Exec("ALTER TABLE dbo.gmc_write_operations ENABLE CHANGE_TRACKING;", tx);
             tx.Commit();
@@ -237,6 +250,74 @@ internal static class SqlSchema32NoteWriterChecks
         Check(Equals(Scalar("SELECT note FROM dbo.positions WHERE id=@row"),"schema32 left"),"Authoritative note changed.");
         Pass("s1_schema32_note_overlap_ack_reconciliation_and_fence_preserve_meta_rev");
 
+        // A 32-row atomic group and exact local history through the same
+        // existing FIFO. Separate rows used by the earlier checks remain intact.
+        var groupTargets = Enumerable.Range(20,32).Select(i => ((long)contract,row+i)).ToArray();
+        var groupOriginals = SqlSchema32NoteCommand.CaptureOwned(cs,nonce,groupTargets);
+        Check(Equals(groupOriginals[0].OriginalNote.Value,"  original \t\r\n") &&
+            Equals(groupOriginals[1].OriginalNote.Value,"") && groupOriginals[2].OriginalNote.Value is null,
+            "Missing exact history originals.");
+        var inputs = groupOriginals.ToDictionary(o=>o.PositionId,o=>"group "+o.PositionId);
+        var group = SqlSchema32NoteCommand.CreateGroup(nonce,groupOriginals,Guid.NewGuid(),session,inputs,Guid.NewGuid());
+        SqlWriteExecutionResult Dispatch(SqlSchema32NoteCommand command)
+        {
+            var queued = leftQueue.EnqueueScoped(SqlWriteExecutor.Prepare(command.Intent,command),leftGate.Reserve())
+                .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+            if (!queued.Saved || queued.ScopedResult is not { } result ||
+                !SqlWriteReceipt.IsConfirmed(session,command.Intent,result))
+                throw new InvalidOperationException("Owned history FIFO did not confirm exact receipt.");
+            return result;
+        }
+        var appliedGroup = Dispatch(group);
+        Check(appliedGroup.Receipt?.Changes.Count==32 &&
+            group.Intent.Changes.All(ch=>Capture(ch.Target.Id).OriginalNote.Equals(ch.Desired)),
+            "Atomic schema32 note group incomplete.");
+        var duplicate = Execute(group);
+        Check(duplicate.AlreadyRecorded && SqlWriteReceipt.IsConfirmed(session,group.Intent,duplicate),
+            "Group duplicate did not return its recorded receipt.");
+        Pass("s1_schema32_atomic32_group_and_duplicate_ack");
+
+        // Refuse a foreign owner, unknown outcome and operation ID reuse.
+        void InverseMustRefuse(Guid owner, SqlWriteExecutionResult result, Guid operation)
+        {
+            try
+            {
+                _ = group.CreateInverse(owner,result,operation);
+                throw new Exception("Invalid inverse evidence accepted.");
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { }
+        }
+        InverseMustRefuse(peer,appliedGroup,Guid.NewGuid());
+        InverseMustRefuse(session,new SqlWriteExecutionResult(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid());
+        InverseMustRefuse(session,appliedGroup,group.Intent.OperationId);
+        var undo = group.CreateInverse(session,appliedGroup,Guid.NewGuid());
+        // A foreign confirmed note on another row cannot be overwritten by Undo.
+        var peerOutside = Make(Capture(row+100),peer,"peer outside group");
+        Check(Execute(peerOutside).State==SqlWriteExecutionState.ConfirmedApplied,"Peer outside group failed.");
+        var undone = Dispatch(undo);
+        var restored = SqlSchema32NoteCommand.CaptureOwned(cs,nonce,groupTargets);
+        Check(restored.Zip(groupOriginals).All(pair=>pair.First.OriginalNote.Equals(pair.Second.OriginalNote)) &&
+            Equals(Capture(row+100).OriginalNote.Value,"peer outside group"),"Undo lost exact originals or peer note.");
+        var redo = undo.CreateInverse(session,undone,Guid.NewGuid());
+        var redone = Dispatch(redo);
+        Check(redone.Receipt?.Changes.Count==32 &&
+            group.Intent.Changes.All(ch=>Capture(ch.Target.Id).OriginalNote.Equals(ch.Desired)),
+            "Redo did not restore exact own group.");
+        Pass("s1_schema32_fifo_group_undo_redo_exact_null_empty_whitespace_and_peer_preservation");
+
+        var staleUndo = redo.CreateInverse(session,redone,Guid.NewGuid());
+        var peerInside = Make(Capture(row+20),peer,"peer inside group");
+        Check(Execute(peerInside).State==SqlWriteExecutionState.ConfirmedApplied,"Peer inside group failed.");
+        var refusedUndo = Execute(staleUndo);
+        Check(refusedUndo.State==SqlWriteExecutionState.Rejected &&
+            refusedUndo.Conflict is { Isolated:true } && Equals(refusedUndo.Conflict.Current.Value,"peer inside group") &&
+            refusedUndo.Conflict.Entered.Equals(groupOriginals[0].OriginalNote) &&
+            group.Intent.Changes.Skip(1).All(ch=>Capture(ch.Target.Id).OriginalNote.Equals(ch.Desired)),
+            "Stale inverse overwrote a peer or partially applied the group.");
+        Check(Equals(Capture(row+20).OriginalNote.Value,"peer inside group") &&
+            SqlServerDatabase.Revision(conn)==rev,"Stale inverse changed peer or global revision.");
+        Pass("s1_schema32_group_inverse_refuses_whole_group_after_peer_overlap");
+
         // Seal both existing FIFO owners before the server-side freeze. Do
         // not restore adapter admission or remove guards on this fixture.
         Task.WhenAll(leftQueue.SealScopedAndDrainAsync(),rightQueue.SealScopedAndDrainAsync())
@@ -254,7 +335,10 @@ internal static class SqlSchema32NoteWriterChecks
         var repeatedStop = SqlWriteProtocolFreeze.FreezeOwnedSchema32Fixture(cs,nonce,epoch);
         Check(repeatedStop.DisabledKinds == 0 && repeatedStop.Epoch == epoch,
             "Repeated fixture stop did not preserve the epoch and disabled state.");
-        Check(SqlServerDatabase.Revision(conn) == rev &&
+        Check(SqlWriteReceipt.IsConfirmed(session,redo.Intent,
+                SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,redo.Intent)) &&
+            Equals(Capture(row+20).OriginalNote.Value,"peer inside group") &&
+            SqlServerDatabase.Revision(conn) == rev &&
             Equals(Capture(row).OriginalNote.Value,"schema32 left") &&
             Equals(Capture(row+1).OriginalNote.Value,"schema32 right"),
             "Freeze changed confirmed business data.");
