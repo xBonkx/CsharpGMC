@@ -54,7 +54,7 @@ public partial class MainWindow : Window
     private sealed record PendingNavigationDocuments(IReadOnlyList<DocRow> Documents, HashSet<string>? Opened, HashSet<string>? Known);
     // На время поиска временно раскрываем совпадения, затем возвращаем состояние пользователя.
     private Dictionary<TreeViewItem, bool>? _searchExpansionSnapshot;
-    private System.Windows.Threading.DispatcherTimer? _navigationSearchTimer;
+    private GridSearchDebounce? _navigationSearchTimer;
     private NavigationSearchIndex _navigationSearchIndex = new(Array.Empty<NavigationObject>());
     private bool _syncingNavigation;
     private (bool Wide, bool Progress)? _objectTileLayout;
@@ -81,16 +81,8 @@ public partial class MainWindow : Window
         Closing += (_, e) => { if (_peopleWorkspace is { } view && !view.TryLeave()) e.Cancel = true; };
         Title = WindowTitle + " — C#" +
             (GmcSmeta.Core.Demo.DemoMode.Active ? " · ТЕСТОВЫЙ РЕЖИМ" : "");
-        _navigationSearchTimer = new System.Windows.Threading.DispatcherTimer(
-            System.Windows.Threading.DispatcherPriority.Background)
-        {
-            Interval = TimeSpan.FromMilliseconds(180),
-        };
-        _navigationSearchTimer.Tick += (_, _) =>
-        {
-            _navigationSearchTimer.Stop();
-            if (_ready && !_startupClosed) ApplyNavigationFilter();
-        };
+        _navigationSearchTimer = GridSearchDebounce.Create(ApplyNavigationFilter,
+            () => _ready && !_startupClosed, delayMs: 180);
         InitializeEstimateCacheTrim();
         StartupTrace.Mark("main_shell_setup_end");
         StartupTrace.Mark("main_settings_apply_begin");
@@ -312,17 +304,12 @@ public partial class MainWindow : Window
     private void ObjectSearch_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (!_ready || _navigationSearchTimer is null) return;
-        _navigationSearchTimer.Stop();
-        if (string.IsNullOrWhiteSpace(ObjectSearch.Text))
-            ApplyNavigationFilter(); // programmatic Clear and Escape remain immediate
-        else
-            _navigationSearchTimer.Start();
+        _navigationSearchTimer.Schedule(ObjectSearch.Text);
     }
 
     private void ClearObjectSearch_Click(object sender, RoutedEventArgs e)
     {
-        ObjectSearch.Clear();
-        ObjectSearch.Focus();
+        GridSearchDebounce.ClearAndFocus(ObjectSearch);
     }
 
     private void ObjectSearch_KeyDown(object sender, KeyEventArgs e)

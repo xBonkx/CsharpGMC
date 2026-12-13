@@ -25,7 +25,9 @@ public sealed class LettersWindowLifecycleTests
         Assert.Contains("_listReadCancellation?.Cancel();", code);
         Assert.Contains("token.IsCancellationRequested || generation != _generation", code);
         Assert.Contains("_listReadCancellation = null;", code);
-        Assert.Contains("_searchTimer.Tick -= SearchTimer_Tick;", code);
+        Assert.Contains("_searchTimer.Stop();", code);
+        Assert.Contains("GridSearchDebounce.Create(ApplyLetterSearch, () => !_closed, delayMs: 200)", code);
+        Assert.Contains("_searchTimer.Restart();", code);
     }
 
     [Fact]

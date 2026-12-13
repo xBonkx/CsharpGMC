@@ -17,7 +17,7 @@ public partial class LettersWindow : Window
     private readonly DocRow? _contractContext;
     private readonly IReadOnlySet<long>? _objectContractIds;
     private LettersArchive? _archive;
-    private readonly DispatcherTimer _searchTimer = new() { Interval = TimeSpan.FromMilliseconds(200) };
+    private readonly GridSearchDebounce _searchTimer;
     private bool _closed, _busy, _reading, _refreshRequested, _ready;
     private long _generation;
     private CancellationTokenSource? _listReadCancellation;
@@ -51,6 +51,7 @@ public partial class LettersWindow : Window
     public LettersWindow(string connectionString, ObjectRow? objectContext = null,
         IReadOnlySet<long>? objectContractIds = null, DocRow? contractContext = null)
     {
+        _searchTimer = GridSearchDebounce.Create(ApplyLetterSearch, () => !_closed, delayMs: 200);
         InitializeComponent();
         _connectionString = connectionString;
         _objectContext = objectContext;
@@ -64,7 +65,6 @@ public partial class LettersWindow : Window
         StatusFilter.SelectedIndex = 0;
         SetControls();
         ArchivePath.Text = "Подключение к архиву писем…";
-        _searchTimer.Tick += SearchTimer_Tick;
         Loaded += InitializeAsync;
     }
 
@@ -109,14 +109,13 @@ public partial class LettersWindow : Window
             _refreshRequested = true;
             _ = RefreshAsync();
         }
-        else _searchTimer.Start();
+        else _searchTimer.Restart();
     }
 
     private void Refresh_Click(object sender, RoutedEventArgs e) => RequestRefresh(immediate: true);
 
-    private void SearchTimer_Tick(object? sender, EventArgs e)
+    private void ApplyLetterSearch()
     {
-        _searchTimer.Stop();
         _refreshRequested = true;
         _ = RefreshAsync();
     }
@@ -187,7 +186,6 @@ public partial class LettersWindow : Window
         ++_generation;
         _listReadCancellation?.Cancel();
         _searchTimer.Stop();
-        _searchTimer.Tick -= SearchTimer_Tick;
         base.OnClosed(e);
     }
 

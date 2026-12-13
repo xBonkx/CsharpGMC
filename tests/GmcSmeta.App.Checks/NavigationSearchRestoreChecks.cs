@@ -16,7 +16,7 @@ internal static class NavigationSearchRestoreChecks
         // Real compiled shell/controls and dispatcher; no Show/SQL initialization,
         // so this check never activates a window or opens a working document.
         var window = new MainWindow();
-        var timer = (DispatcherTimer)Field("_navigationSearchTimer").GetValue(window)!;
+        var timer = (GridSearchDebounce)Field("_navigationSearchTimer").GetValue(window)!;
         try
         {
             ((RadioButton)window.FindName("KpMode")).IsChecked = true;

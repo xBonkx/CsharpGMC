@@ -1,3 +1,4 @@
+using GmcSmeta.Core.Domain;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Threading;
@@ -16,7 +17,7 @@ public partial class CostSummaryPane
     private MaterialOptions? _lastMaterialOptions;
     private object? _lastMaterialSource;
     private CultureInfo? _lastMaterialCulture;
-    private System.Windows.Threading.DispatcherTimer? _materialSearchDebounce;
+    private GridSearchDebounce? _materialSearchDebounce;
     private bool _materialSearchDirty;
     private bool MaterialSearchPending => _materialSearchDirty;
 
@@ -39,20 +40,11 @@ public partial class CostSummaryPane
         if (!_attached || _summaryData is null) return;
         _materialSearchDirty = true;
         if (CostTabs.SelectedIndex != 0) return;
-        if (_materialSearchDebounce is null)
-        {
-            _materialSearchDebounce = new System.Windows.Threading.DispatcherTimer(
-                System.Windows.Threading.DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(150) };
-            _materialSearchDebounce.Tick += (_, _) =>
-            {
-                if (!_attached || CostTabs.SelectedIndex != 0) { _materialSearchDebounce.Stop(); return; }
-                if (_operationActive || _loadingCosts || MaterialsGrid.Items is
-                    System.ComponentModel.IEditableCollectionView { IsEditingItem: true }) return;
-                ReloadMaterialView();
-            };
-        }
-        _materialSearchDebounce.Stop();
-        _materialSearchDebounce.Start();
+        _materialSearchDebounce ??= GridSearchDebounce.Create(ReloadMaterialView,
+            () => _attached && CostTabs.SelectedIndex == 0,
+            () => _operationActive || _loadingCosts || MaterialsGrid.Items is
+                System.ComponentModel.IEditableCollectionView { IsEditingItem: true });
+        _materialSearchDebounce.Schedule(MaterialSearch.Text);
     }
 
     /// <summary>
@@ -101,7 +93,8 @@ public partial class CostSummaryPane
         var all = allRows.Where(x => x.Id > 0).ToDictionary(x => x.Id);
         var result = new List<CostSummaryPreviewRow>();
         var (search, noCost, noPrice) = (options.Search, options.NoCost, options.NoPrice);
-        var anyFilter = noCost || noPrice || search.Length != 0;
+        var words = GridSearchQuery.Words(search);
+        var anyFilter = noCost || noPrice || words.Length != 0;
         string MoneyValue(decimal value) => value == 0m ? "—" : Money.Format(value);
         foreach (var group in groups)
         {
@@ -109,10 +102,7 @@ public partial class CostSummaryPane
             var members = group.Rows
                 .Where(r => (!noCost && !noPrice) ||
                     (noCost && r.NoCost) || (noPrice && r.NoPrice))
-                .Where(r => search.Length == 0 ||
-                    r.Name.Contains(search, StringComparison.CurrentCultureIgnoreCase) ||
-                    r.Supplier.Contains(search, StringComparison.CurrentCultureIgnoreCase) ||
-                    group.Label.Contains(search, StringComparison.CurrentCultureIgnoreCase))
+                .Where(r => GridSearchQuery.MatchesAll(words, r.Name, group.Label, r.Supplier))
                 .ToList();
             if (members.Count == 0 && anyFilter)
                 continue;

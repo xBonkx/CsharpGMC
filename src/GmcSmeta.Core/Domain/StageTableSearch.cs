@@ -8,9 +8,8 @@ public static class StageTableSearch
     public const string Column = "__Search";
 
     public static string Expression(string? text) =>
-        string.Join(" AND ", (text ?? "").ToLowerInvariant()
-            .Split(' ', StringSplitOptions.RemoveEmptyEntries)
-            .Select(word => $"[{Column}] LIKE '%{Escape(word)}%'"));
+        string.Join(" AND ", GridSearchQuery.Words(text)
+            .Select(word => $"[{Column}] LIKE '%{Escape(word.ToLowerInvariant())}%'"));
 
     private static string Escape(string word)
     {

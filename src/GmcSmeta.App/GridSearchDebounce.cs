@@ -11,20 +11,29 @@ internal sealed class GridSearchDebounce
     private readonly Func<bool>? _active;
     private readonly Func<bool>? _blocked;
 
-    private GridSearchDebounce(Action apply, Func<bool>? active, Func<bool>? blocked)
+    private GridSearchDebounce(Action apply, Func<bool>? active, Func<bool>? blocked, int delayMs)
     {
         _apply = apply;
         _active = active;
         _blocked = blocked;
         _timer = new DispatcherTimer(DispatcherPriority.Background)
         {
-            Interval = TimeSpan.FromMilliseconds(150)
+            Interval = TimeSpan.FromMilliseconds(delayMs)
         };
         _timer.Tick += (_, _) => TryApply();
     }
 
-    internal static GridSearchDebounce Create(Action apply, Func<bool>? active = null, Func<bool>? blocked = null) =>
-        new(apply, active, blocked);
+    internal static GridSearchDebounce Create(Action apply, Func<bool>? active = null,
+        Func<bool>? blocked = null, int delayMs = 150) =>
+        new(apply, active, blocked, delayMs);
+
+    // Some adapters coalesce a filter refresh after RowEditEnding or an I/O
+    // list read, even for an empty query. Never run these inline with the edit.
+    internal void Restart()
+    {
+        Stop();
+        if (_active?.Invoke() != false) Start();
+    }
 
     internal bool IsEnabled => _timer.IsEnabled;
     internal void Start() => _timer.Start();

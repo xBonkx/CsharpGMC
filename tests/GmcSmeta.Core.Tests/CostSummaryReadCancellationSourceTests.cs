@@ -25,7 +25,7 @@ public sealed class CostSummaryReadCancellationSourceTests
     [InlineData("CostSummaryPane.xaml.cs", "SqlServerCostSummary.ReadChangedCostRow(conn, contractId")]
     [InlineData("CostSummaryPane.xaml.cs", "delta.Revision == before")]
     [InlineData("CostSummaryPane.xaml.cs", "await ReloadAsync(delta: delta)")]
-    [InlineData("CostSummaryPane.Materials.cs", "TimeSpan.FromMilliseconds(150)")]
+    [InlineData("CostSummaryPane.Materials.cs", "GridSearchDebounce.Create(ReloadMaterialView,")]
     [InlineData("EstimateView.CostSummary.cs", "if (_summarySearchDirty) SummaryRebuild();")]
     [InlineData("EstimateView.Materials.cs", "if (_materialsSearchDirty) MaterialsApplyViewFilter();")]
     [InlineData("EstimateView.Materials.cs", "visible?.Contains(row) == true")]

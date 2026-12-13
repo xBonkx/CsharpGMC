@@ -8,6 +8,7 @@ public sealed class StageTableSearchTests
 {
     [Theory]
     [InlineData("КЛАПАН П1", 1)]
+    [InlineData("КЛАПАН\tП1\n", 1)]
     [InlineData("100%", 1)]
     [InlineData("[А]", 1)]
     [InlineData("O'Neil", 1)]

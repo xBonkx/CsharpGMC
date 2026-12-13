@@ -170,7 +170,12 @@ internal static class SummaryFilterChecks
             blocked = false;
             search.Schedule("");
             Require(!search.IsEnabled && applied == 2, "Unblocked clear must apply exactly once.");
+            search.Restart();
+            Require(search.IsEnabled && applied == 2, "Deferred refresh must not execute inline.");
+            search.Stop();
             active = false;
+            search.Restart();
+            Require(!search.IsEnabled && applied == 2, "Inactive deferred refresh must not start.");
             search.Schedule("клапан");
             Require(!search.IsEnabled && applied == 2, "Inactive search must not schedule work.");
             search.Schedule("");

@@ -142,8 +142,7 @@ public sealed class NavigationSearchIndex
 
     public HashSet<int> Match(string? search)
     {
-        var words = string.IsNullOrWhiteSpace(search) ? Array.Empty<string>() :
-            search.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var words = GridSearchQuery.Words(search);
         var result = new HashSet<int>();
         // Reuse a single scratch buffer for the whole query, not one array
         // and closures per object. Preserve one-document matching semantics.

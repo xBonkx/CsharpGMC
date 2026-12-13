@@ -31,7 +31,7 @@ public partial class StagesDialog : Window
     private DataTable? _table;
     private bool _closed;
     private CancellationTokenSource? _distributionCancellation;
-    private readonly DispatcherTimer _searchTimer = new() { Interval = TimeSpan.FromMilliseconds(150) };
+    private readonly GridSearchDebounce _searchTimer;
     internal event Action? InitialSnapshotReady;
 
     public StagesDialog(string connectionString, int fullId, string fullTitle)
@@ -39,9 +39,10 @@ public partial class StagesDialog : Window
         _connectionString = connectionString;
         _fullId = fullId;
         _fullTitle = fullTitle;
+        _searchTimer = GridSearchDebounce.Create(ApplyStageSearch,
+            () => !_closed && !_building && !_quantityWriteBusy && _table is not null);
         InitializeComponent();
         CaptionText.Text = $"Этапы: {fullTitle}";
-        _searchTimer.Tick += SearchTimer_Tick;
         Loaded += InitialLoadAsync;
         SetReadControls(false);
         SetStatus("Загрузка этапов…");
@@ -245,13 +246,11 @@ public partial class StagesDialog : Window
     private void QueueSearch()
     {
         if (_closed || _building || _quantityWriteBusy || _table is null) return;
-        _searchTimer.Stop();
-        _searchTimer.Start();
+        _searchTimer.Restart();
     }
 
-    private void SearchTimer_Tick(object? sender, EventArgs e)
+    private void ApplyStageSearch()
     {
-        _searchTimer.Stop();
         if (_closed || _building || _quantityWriteBusy || _table is null ||
             System.Windows.Data.CollectionViewSource.GetDefaultView(StagesGrid.ItemsSource)
                 is IEditableCollectionView { IsEditingItem: true }) return;
@@ -280,7 +279,6 @@ public partial class StagesDialog : Window
         _closed = true;
         _distributionCancellation?.Cancel();
         _searchTimer.Stop();
-        _searchTimer.Tick -= SearchTimer_Tick;
         InitialSnapshotReady = null;
         base.OnClosed(e);
     }
