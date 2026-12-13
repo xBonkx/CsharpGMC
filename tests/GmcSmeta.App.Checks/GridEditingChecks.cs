@@ -463,7 +463,34 @@ internal static class GridEditingChecks
                 grid.BeginningEdit -= reject;
                 column.IsReadOnly = true; Click(cell, 1); Pump();
                 Require(!cell.IsEditing, header + ": read-only column remains protected");
+                if (header == "Ед.")
+                {
+                    grid.CurrentCell = new DataGridCellInfo(row, column);
+                    Require(cell.Focus(), "Materials read-only cell did not acquire keyboard focus");
+                    TypeAtCell(cell, "м");
+                    Require(!cell.IsEditing, "Materials typing must respect the read-only column");
+                }
                 column.IsReadOnly = false;
+                if (header == "Ед.")
+                {
+                    grid.CurrentCell = new DataGridCellInfo(row, column);
+                    Require(cell.Focus(), "Materials cell did not acquire keyboard focus");
+                    // Keyboard navigation can select a quick-edit cell without the single-click editor.
+                    var typed = TypeAtCell(cell, "м");
+                    Require(typed.Handled && cell.IsEditing, "Materials keyboard input must open the current cell");
+                    var keyboardEditor = GridEditInteraction.FindTextEditor(cell)!;
+                    Pump();
+                    Require(keyboardEditor.IsKeyboardFocusWithin && keyboardEditor.Text == "м" &&
+                        keyboardEditor.SelectionLength == 0, "Materials first character was lost after deferred focus");
+                    TextCompositionManager.StartComposition(new TextComposition(InputManager.Current, keyboardEditor, "²"));
+                    Pump();
+                    Require(keyboardEditor.Text == "м²", "Materials second character must append to the first");
+                    var beforeKeyboardCommit = committed.Count;
+                    Require(grid.CommitEdit(DataGridEditingUnit.Row, true), "Materials keyboard edit could not commit");
+                    Require(committed.Count == beforeKeyboardCommit + 1 && committed.LastOrDefault() == "м²",
+                        "Materials keyboard edit must commit the typed value exactly once");
+                    Pump();
+                }
             }
             var name = grid.Columns.Single(c => c.Header?.ToString() == "Наименование");
             grid.ScrollIntoView(row, name); host.UpdateLayout();
