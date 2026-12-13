@@ -41,8 +41,8 @@ public sealed class SqlNoteFeedView
         if (Positions.Any(id => id <= 0)) throw new ArgumentException("Existing position identities required.", nameof(positions));
         if (procurements is not null)
         {
-            var entries = procurements.Take(SqlNoteWriteBaseline.MaxRefreshPositions + 1).ToArray();
-            if (entries.Length > SqlNoteWriteBaseline.MaxRefreshPositions ||
+            var entries = procurements.Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
+            if (entries.Length > SqlFeedSnapshot.MaxLargeRows ||
                 entries.Length != Positions.Count ||
                 entries.Any(p => p.ProcurementId <= 0 || !Positions.Contains(p.PositionId)) ||
                 entries.Select(p => p.ProcurementId).Distinct().Count() != entries.Length ||
@@ -85,6 +85,7 @@ public sealed class SqlNoteFeedPublicationGate
     private SqlNoteFeedReadTicket? _active;
     private bool _retired;
     private readonly HashSet<(long Id, SqlPositionFeedFields Field)> _pending = [];
+    private FrozenSet<(long Id, SqlPositionFeedFields Field)>? _pendingSnapshot;
     private bool _requiresResync;
     private bool _closed;
     public SqlWriteFeedCursor Cursor { get { RequireOwner(); return _cursor; } }
@@ -102,7 +103,7 @@ public sealed class SqlNoteFeedPublicationGate
         RequireOwner();
         if (_closed || _requiresResync || _active is not null) return null;
         _retired = false;
-        return _active = new(_view, _cursor, _pending.ToFrozenSet());
+        return _active = new(_view, _cursor, _pendingSnapshot ??= _pending.ToFrozenSet());
     }
 
     // Existing row-wide callers retain conservative protection for every projected field.
@@ -118,7 +119,11 @@ public sealed class SqlNoteFeedPublicationGate
         foreach (var field in SqlPositionFeedProjection.FieldGroups.Concat(SqlProcurementFeedProjection.FieldGroups))
             if ((fields & field) != 0)
                 changed |= pending ? _pending.Add((positionId, field)) : _pending.Remove((positionId, field));
-        if (changed) Retire();
+        if (changed)
+        {
+            _pendingSnapshot = null;
+            Retire();
+        }
     }
 
     // Call before local input/baseline changes even if the pending set itself does not change.
