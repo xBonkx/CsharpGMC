@@ -1,3 +1,5 @@
+13.12.2026 — S-1.03 начата PARTIAL: проверены наработки GLM, реестр707/179 воспроизведён, все строки назначены;290 W/22 WR/395 U (без ложного read-only). Генератор защищён от неизвестных owners, дублей и stale evidence;11/11 Python +19/19 inventory checks PASS. Полная матрица Undo/readback/test пока только .23; WPF/scoped migration открыты.39 PARTIAL/15 NOT STARTED/0 CODE READY/0 DONE. [Доказательства](S1_COVERAGE_MATRIX_20261213.md).
+
 13.12.2026 — S-1 возобновлён. S-1.46 started PARTIAL; .15/.39/.44 PARTIAL: потеря ACK реального COMMIT в actual scoped FIFO останавливает burst, 7 последующих input не отправлены с точной identity, обычный reload resume запрещён; exact journal reconciliation доказывает COMMIT без повтора, новый контекст очереди сохраняет повторный input и own Undo, чужая цена строки сохранена; незафиксированная операция fenced, поздняя исходная попытка без DML.190/190 combined SQL PASS (187 прежних +3). Инъекция только на seam executor/delegate: физическая потеря сети, deadlock, поздний COMMIT, reconnect и WPF открыты.38 PARTIAL/16 NOT STARTED/0 DONE. [Доказательства](S1_UNKNOWN_COMMIT_QUEUE_20261213.md).
 
 13.12.2026 — ПАУЗА по указанию владельца для сжатия чата. S-1.44 PARTIAL:100 mixed commands в actual FIFO/SQL,1 conflict/1 unsent overlap/98 independent ACK; точные inputs/order/SQL, readback/fresh burst и own Undo через тот же worker.187/187 combined SQL PASS;37 PARTIAL/17 NOT STARTED. Новых проверок не запускать до возобновления. [Точка продолжения](S1_HUNDRED_QUEUE_CHECKPOINT_20261213.md).
@@ -764,7 +766,7 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 ## S-1 — самостоятельная инициатива P0: независимое сохранение и скорость SQL
 
-**S-1 (SQL-CONCUR-01) · IN PROGRESS.** [Отдельный TODO: 54 конечные подзадачи](SQL_CONCURRENCY_TODO_20261213.md). Независимые поля и строки одной сметы должны сохраняться без общей блокировки программы/сметы; полный охват действующих writers, Undo, уведомлений, пакетирования и приёмки. Не дочерняя задача Ф61. Собственный учёт: 16 NOT STARTED, 38 PARTIAL, 0 DONE; не включать в четыре канонические таблицы основных замечаний и не суммировать с Ф61. Существующие критерии Ф61 не отменены.
+**S-1 (SQL-CONCUR-01) · IN PROGRESS.** [Отдельный TODO: 54 конечные подзадачи](SQL_CONCURRENCY_TODO_20261213.md). Независимые поля и строки одной сметы должны сохраняться без общей блокировки программы/сметы; полный охват действующих writers, Undo, уведомлений, пакетирования и приёмки. Не дочерняя задача Ф61. Собственный учёт: 15 NOT STARTED, 39 PARTIAL, 0 DONE; не включать в четыре канонические таблицы основных замечаний и не суммировать с Ф61. Существующие критерии Ф61 не отменены.
 
 ## Приоритет владельца P0 — совместное редактирование
 

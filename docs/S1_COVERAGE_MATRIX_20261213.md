@@ -1,0 +1,96 @@
+# S-1 — матрица охвата .03: первая конечная привязка реестра
+
+13.12.2026 · S-1.01/.03 · PARTIAL. Исходники на `40faeea6`. [План](SQL_CONCURRENCY_TODO_20261213.md), [инвентарь](SQL_CONCURRENCY_INVENTORY_20261213.md), [реестр](SQL_CONCURRENCY_CANDIDATES_20261213.csv), [назначения](S1_COVERAGE_20261213.csv). Изменены только утилита анализа и документация: продуктовый writer, схема, данные и релиз не трогались.
+
+## Что сделано
+
+- Реестр .01 перегенерирован штатной утилитой на текущем дереве: 809 C#-файлов src/tools, **707 владельцев SQL-признаков в 179 файлах** (на `c887641e` было 751 / 661 / 156: добавилось 65, исчезло 19). Self-test утилиты 19/19; два прохода на одном дереве совпали. Диагностика прежняя — два неактивных `#if`-участка без SQL.
+- Script-кандидатов стало 12 вместо 10: добавились `build_coverage.py` и его `test_build_coverage.py` (служебные названия API). Оба не выполняют SQL; прежние десять сохранены.
+- Новый генератор `tools/sql-concurrency/build_coverage.py` назначает каждому владельцу реестра ровно одно назначение по явной таблице правил «файл / метод → семейство → владелец». Результат — [S1_COVERAGE_20261213.csv](S1_COVERAGE_20261213.csv), 707 строк, **неприписанных 0**.
+- Генератор отказывается работать (exit 1, файл не создаётся), если у владельца нет правила, есть дубли либо компактный реестр (включая evidence) не совпадает с `inventory.json`; без аргументов — exit 2. 11/11 адресных unittest PASS: точные evidence kinds, transitive wrappers, generic sink exclusions, family overrides, deferred exclusion и отказ без перезаписи отчёта. CLI без аргументов проверен отдельно (exit 2).
+
+Вид строки: **W** — в самом владельце есть SQL записи (ExecuteNonQuery, bulk copy, литерал DML/DDL); **WR** — своего SQL записи нет, но по имени вызывается W/WR-владелец того же файла или типа; **U** — запись не разрешена синтаксическим анализом; это не доказательство чтения. Включает чтения, guards, previews и неразрешённые вызовы writers других типов. Имена `Execute`, `Add`, `Register` не используются как sinks: первые два встречаются у коллекций и параметров, `Register` — у `SqlReadCancellation`.
+
+## Итог по назначениям
+
+| Назначение | W | WR | U | Файлов |
+|---|---:|---:|---:|---:|
+| .23 Ячейки сметы/КП | 9 | 0 | 13 | 14 |
+| .24 Материалы | 3 | 0 | 2 | 4 |
+| .25 Сводная | 4 | 0 | 9 | 6 |
+| .26 Итоги | 15 | 1 | 13 | 9 |
+| .27 Закупки: прямые правки | 7 | 0 | 14 | 10 |
+| .28 Закупки: групповые процессы | 21 | 0 | 22 | 6 |
+| .29 Структура позиций (включая 3 CLI Bench) | 19 | 3 | 12 | 9 |
+| .30 Разделы и системы | 10 | 1 | 5 | 4 |
+| .31 Этапы | 23 | 5 | 28 | 10 |
+| .32 КС-2/КС-3 | 29 | 1 | 40 | 24 |
+| .33 Карточки и справочники | 50 | 3 | 85 | 25 |
+| .34 Импорт и массовое обновление | 23 | 2 | 19 | 12 |
+| .35 Вложения и технические writers | 17 | 1 | 20 | 8 |
+| .36 Undo/Redo | 9 | 0 | 9 | 7 |
+| .19 Чтения (общие помощники) | 0 | 0 | 12 | 6 |
+| .21 Отдельный legacy-клиент (CLI live-проверки) | 0 | 0 | 8 | 1 |
+| X-DEFERRED отключённые модули | 26 | 2 | 38 | 9 |
+| X-TOOL инструменты | 9 | 3 | 23 | 11 |
+| X-SCHEMA миграции | 5 | 0 | 11 | 6 |
+| X-MECHANISM общий механизм протокола | 9 | 0 | 12 | 8 |
+| X-FALSEPOSITIVE | 2 | 0 | 0 | 2 |
+| **Всего** | **290** | **22** | **395** | 179 |
+
+Пути записи продуктовых семейств (W+WR): 256, из них больше всего у карточек (53), актов (29), этапов (28), импорта (25) и структуры (22). Неразрешённые строки продуктовых семейств: 311 (среди них есть чтения и cross-type wrappers). Колонка `Cross` привязывает каждый путь записи к scoped readback (.19) и полноте Undo (.36), а также к смежной подзадаче: `.34` у импортов, `.29` у вставки/вставки из буфера, `.21` у CLI, `.22` у runtime-DDL.
+
+## Обоснованные исключения
+
+- **X-DEFERRED (66).** ПТО, паспорта, металл и склад отключены решением владельца от 01.12 ([DEFERRED_PTO_METAL](DEFERRED_PTO_METAL_20261201.md)). Точки входа инвентаризованы, не включаются и не развиваются; будущий допуск потребует нового протокола. Внутри есть runtime-DDL `EnsureSchema` (металл, ПТО, паспорта).
+- **X-TOOL (35).** `tools/**` без миграций: RemoteSqlBench, f61-lab, KsPilotChecks, launcher, OfficeSqlCheck — диагностические и тестовые harness, не продуктовые клиенты; исключение из продуктовых операций не является разрешением на запуск: endpoint/lifecycle каждого инструмента нужно проверять отдельно (.21/.22).
+- **X-SCHEMA (16).** `tools/sql-migrations/**` — технические миграции и репетиции схемы. Это не операции пользовательского сохранения; владелец — .22 (план схемы и отката) и .21, автоматический запуск запрещён.
+- **X-MECHANISM (21).** Общий механизм scoped-протокола: `SqlWriteExecutor`, `SqlWritePreparation`, `SqlWriteProtocolAdmission`, `SqlWriteProtocolSchema`, `SqlWriteReceiptStore`, `SqlWriteScopeLocks`, `SqlWriteNotificationFeed`, `SqlDmlCount`. Не пользовательская операция; владельцы — .07–.22.
+- **X-FALSEPOSITIVE (2).** `UpdateRestartCoordinator.Tick` и `EstimateView.BulkInsertPreview.RestoreRejectedBulkInsert`: слова Update, rollback и Close взяты из текстов трассировки. SQL в этих методах нет (проверено по исходнику; в файле координатора нет SQL-классов).
+- **.21 (8).** `GmcSmeta.Cli/SqlLive` — отдельный legacy-клиент, его live-проверки вызывают Core writers. Допуск или отказ при переключении — .21. `Bench` того же CLI пишет positions/systems сам и отнесён к .29 с перекрёстной связью .21.
+
+## Семейство ячеек (.23) — первая полная строка матрицы
+
+Все 9 путей с write evidence и 13 неразрешённых строк семейства перечислены. Точки входа найдены поиском вызовов в `src` на `40faeea6`.
+
+| Путь записи | Вход | Scoped-протокол | Проверки |
+|---|---|---|---|
+| `SaveCell`/`SaveCellCore`, поле note | WPF `EstimateView.QueueSave.cs`; CLI `Bench` | Кандидат `position_note` (одна строка и группа до 32), смешанная группа; в WPF не включён | SqlNoteAdapterChecks, SqlNoteBatchChecks, SqlNoteHistoryChecks, SqlMixedCellChecks, SqlWriteBurstChecks |
+| `SaveCell`/`SaveCellCore`, поля purchase_price, qty, price, work_price | тот же вход | Кандидаты numeric: raw-map для purchase_price и логический ключ для четырёх формульных полей. Узкий охват: без parent/children, связанных этапов, актов, закупок и выдач; производные эффекты не реализованы | SqlPurchasePriceChecks, SqlPurchasePriceKeyChecks, SqlPositionNumericChecks |
+| `SaveCell`, поля name/unit | тот же вход | Нет кандидата: меняется identity, пишется `catalog_items`, пересчитывается area parent | legacy |
+| `SaveSpecialCell` + `RefreshAreaParent`, поля area_manual/basis | `SaveCell` делегирует; `RefreshAreaParent` также из `SqlServerNumericPaste` | Нет кандидата: area parent меняет `qty` сводных строк | legacy |
+| `SetPriceLike` | WPF `EstimateView.Cells.cs` | Нет кандидата | legacy |
+| `ClearFormula` | `SqlServerEditorOps` (price, work_price) | Нет кандидата | legacy |
+| `SetWorkPrice` | **вызовов из продукта нет**, используется только `tests/GmcSmeta.Pilot.E2E/PilotBatchWriteEvidence.cs` | Нет кандидата | только test harness |
+
+Межсемейная зависимость, найденная при сверке: `SyncActWork` (пересчёт `act_lines`/`acts` после цены работы) — не локальный помощник ячеек. У него 13 вызовов из 9 файлов: акты, каталог, сводная, групповые правки, числовая и обычная вставка. По домену записываемых данных он отнесён к .32 с перекрёстной связью .23. Так же широко используется `RefreshLinkedPrices` (6 файлов; этапы, .31). Оба требуют отдельного разбора в .02, пока запись ячейки нельзя считать независимой от актов и этапов.
+
+Undo и readback по состоянию в [профильном TODO](SQL_CONCURRENCY_TODO_20261213.md): обратные команды по собственной квитанции есть для note, purchase_price и логических ключей (.16); ограниченные originals для note и шести numeric полей читаются в position bootstrap (.19). Для name/unit, area и `SetPriceLike` scoped-кандидата нет. Перечисленные компоненты SQL-проверок входят в ProtocolProbe. Проверен сохранённый отчёт GLM: 190/190 PASS, база `66db4259` + patch `40faeea6`; fixture retained/stopped. Повторно SQL в этом этапе не запускался. Unit-наборы Core.Tests в этом шаге не запускались.
+
+Подтверждение границы внедрения: `ContractCellSaveQueue.EnqueueScoped` не вызывается нигде в `src`; единственный экземпляр очереди создаётся в `App/EstimateView.xaml.cs` в legacy-режиме. Рабочие WPF writers на scoped-протокол не переключены.
+
+## Как воспроизвести
+
+Из корня checkout:
+
+```powershell
+dotnet run --project tools/sql-concurrency/SqlWriteInventory -- --self-test
+dotnet run --no-build --project tools/sql-concurrency/SqlWriteInventory -- . artifacts/sql-concurrency/inventory.json
+Copy-Item artifacts/sql-concurrency/inventory.csv docs/SQL_CONCURRENCY_CANDIDATES_20261213.csv
+python -m unittest discover -s tools/sql-concurrency -p test_build_coverage.py
+python tools/sql-concurrency/build_coverage.py artifacts/sql-concurrency/inventory.json docs/SQL_CONCURRENCY_CANDIDATES_20261213.csv docs/S1_COVERAGE_20261213.csv
+```
+
+## Границы доказательства и остаток
+
+- Правила назначают владельца по файлу и имени метода; семейство выбрано по домену записываемых данных, а не транзитивным разбором зависимостей — это остаток .02.
+- **U — не доказательство «только чтение» для всей цепочки.** Вызовы writers другого типа не разрешаются (например, `MainWindow.ExcelImport.cs::ImportExcelForObjectAsync` → `SqlServerExcelImport.Import` остаётся U), перегрузки не различаются. Такие строки помечены U своего семейства и входят в остаток .01 «связать wrappers с sinks».
+- Полная строка «вход / протокол / Undo / readback / проверки» заполнена только для .23. Для остальных 13 семейств известны владелец и число путей; разбор — следующие части.
+- Внешние runtime-клиенты не открывались; отсутствие внешних writers не заявляется.
+- SQL, WPF, измерения и полный прогон в этом шаге не выполнялись.
+
+Следующая конечная часть: разобрать тем же способом семейства .27/.28 (закупки и выдача) и .29/.30 (структура), затем карточки .33 как самое большое.
+
+## Проверка незавершённого этапа GLM
+
+`40faeea6` найден на origin/main; исходный SQL-отчёт и retained/stopped flags проверены. Матрица и генератор оставались незакоммиченными в другом worktree. Они скопированы без изменения оригиналов, реестр воспроизведён заново. Исправлены устаревшие числа после переноса SyncActWork к актам, недоказанная метка read-only заменена U; сравнение реестра проверяет все поля/evidence, generic sinks исключены на каждом шаге транзитивного анализа. Product source не менялся. .03 начата PARTIAL, целиком S-1 не завершён.

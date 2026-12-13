@@ -1,0 +1,265 @@
+"""S-1.03 coverage assignment for the SQL-CONCUR writer inventory.
+
+Joins every inventory owner to exactly one assignment: a profile subtask (.19 reads, .21 legacy
+clients, .23-.36 write families) or an explicit justified exclusion. The script refuses to write
+when an owner has no rule, when the compact registry is not the same run as inventory.json, or
+when no arguments are given, so a new writer cannot disappear into an unnamed remainder.
+
+Kind: W  = SQL write evidence in this owner (ExecuteNonQuery, bulk copy, DML/DDL literal)
+      WR = no write SQL itself, but calls a W/WR owner of the same file or type by name
+      U  = no write evidence resolved; NOT proof of read-only behavior. Cross-type calls,
+           generic execution and runtime reachability still require review.
+Generic names are never used as sinks: Execute may run reads; Add and Register also belong to
+collections, parameters and SqlReadCancellation.Register. A missed wrapper stays visible as R.
+
+Usage: python tools/sql-concurrency/build_coverage.py <inventory.json> <registry.csv> <coverage.csv>
+"""
+import csv
+import fnmatch
+import json
+import sys
+from collections import OrderedDict
+
+READS = "19"
+WRITE_EVIDENCE = ("ExecuteNonQuery", "BulkWrite", "SqlWriteLiteralCandidate", "SchemaLiteralCandidate")
+GENERIC_SINKS = {"Execute", "Add", "Register"}
+# file pattern, owner names (None = whole file), family, owner, extra cross tags of write paths,
+# assignment of every row (exclusions and shared mechanism are not write operations).
+RULES = [
+    # Justified exclusions.
+    ("tools/sql-migrations/*", None, "schema-migration", "X-SCHEMA", "", "X-SCHEMA"),
+    ("tools/*", None, "tooling", "X-TOOL", "", "X-TOOL"),
+    ("src/GmcSmeta.App/UpdateRestartCoordinator.cs", None, "no-sql", "X-FALSEPOSITIVE", "", "X-FALSEPOSITIVE"),
+    ("src/GmcSmeta.App/EstimateView.BulkInsertPreview.cs", {"RestoreRejectedBulkInsert"}, "no-sql", "X-FALSEPOSITIVE", "", "X-FALSEPOSITIVE"),
+    ("src/GmcSmeta.Core/Db/SqlServerMetal*", None, "deferred", "X-DEFERRED", "", "X-DEFERRED"),
+    ("src/GmcSmeta.Core/Db/SqlServerPassports*", None, "deferred", "X-DEFERRED", "", "X-DEFERRED"),
+    ("src/GmcSmeta.Core/Db/SqlServerPto*", None, "deferred", "X-DEFERRED", "", "X-DEFERRED"),
+    ("src/GmcSmeta.App/PtoSqlSource.cs", None, "deferred", "X-DEFERRED", "", "X-DEFERRED"),
+    # Shared protocol mechanism, owned by S-1.07-.22 rather than by one write family.
+    ("src/GmcSmeta.Core/Db/SqlWriteExecutor.cs", None, "protocol", "X-MECHANISM", "", "X-MECHANISM"),
+    ("src/GmcSmeta.Core/Db/SqlWritePreparation.cs", None, "protocol", "X-MECHANISM", "", "X-MECHANISM"),
+    ("src/GmcSmeta.Core/Db/SqlWriteProtocolAdmission.cs", None, "protocol", "X-MECHANISM", "", "X-MECHANISM"),
+    ("src/GmcSmeta.Core/Db/SqlWriteProtocolSchema.cs", None, "protocol", "X-MECHANISM", "", "X-MECHANISM"),
+    ("src/GmcSmeta.Core/Db/SqlWriteReceiptStore.cs", None, "protocol", "X-MECHANISM", "", "X-MECHANISM"),
+    ("src/GmcSmeta.Core/Db/SqlWriteScopeLocks.cs", None, "protocol", "X-MECHANISM", "", "X-MECHANISM"),
+    ("src/GmcSmeta.Core/Db/SqlWriteNotificationFeed.cs", None, "protocol", "X-MECHANISM", "", "X-MECHANISM"),
+    ("src/GmcSmeta.Core/Db/SqlDmlCount.cs", None, "protocol", "X-MECHANISM", "", "X-MECHANISM"),
+    # Owner-level overrides inside files that serve several families.
+    ("src/GmcSmeta.Core/Db/SqlServerDatabase.cs", {"SaveCell", "SaveCellCore", "SetWorkPrice"}, "cells", "23", "", None),
+    # Shared act recalculation: called from nine files of several families; the data belongs to acts.
+    ("src/GmcSmeta.Core/Db/SqlServerDatabase.cs", {"SyncActWork"}, "acts", "32", "23", None),
+    ("src/GmcSmeta.Core/Db/SqlServerDatabase.cs", {"TouchedUnsignedActs"}, "acts", "32", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerDatabase.cs", {"Open", "OpenAsync", "Revision", "RevisionAsync"}, "reads", READS, "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerDatabase.cs", {"AddPositionCore"}, "structure", "29", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerEditorOps.cs", {"ClearFormula"}, "cells", "23", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerEditorOps.cs", {"PositionsToSections"}, "structure", "29", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerEditorOps.cs", {"ApplyDiscount"}, "acts", "32", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerSectionActions.cs", {"MovePositionToSection"}, "structure", "29", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerCostOperations*.cs", {"SetSupplierBatch"}, "procurement-direct", "27", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerCostOperations*.cs", {"ClearMaterialCells", "MarkupMaterials", "FillPurchaseFromCatalog"}, "materials", "24", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerCostOperations*.cs", {"SaveTransport"}, "totals", "26", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerCostSummary*.cs", {"SetSupplierWithRevision"}, "procurement-direct", "27", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerCostSummary*.cs", {"ApplySmrMarkupWithRevision", "ApplySmrMarkupBatch", "TransferSmrToSystemsWithOutcome"}, "totals", "26", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerLetters.cs", {"EnsureSchema", "field:Schema"}, "cards", "35", "22", None),
+    ("src/GmcSmeta.Core/Db/SqlServerPeopleAccess*.cs", {"Import", "Bulk"}, "cards", "33", "34", None),
+    # File-level families. The family owns its write paths, their readback and its reads.
+    ("src/GmcSmeta.Core/Db/SqlServerDatabase.SpecialColumns.cs", None, "cells", "23", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerDatabase.cs", None, "cells", "23", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerEditorOps.cs", None, "structure", "29", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerPriceLike.cs", None, "cells", "23", "", None),
+    ("src/GmcSmeta.Core/Db/SqlNoteWriteSql.cs", None, "cells", "23", "", None),
+    ("src/GmcSmeta.Core/Db/SqlPurchasePriceWriteSql.cs", None, "cells", "23", "", None),
+    ("src/GmcSmeta.Core/Db/SqlPlainPositionRead.cs", None, "cells", "23", "", None),
+    ("src/GmcSmeta.Core/Db/SqlPositionFeedBootstrap.cs", None, "cells", "23", "", None),
+    ("src/GmcSmeta.Core/Db/SqlNoteWriteBaseline.cs", None, "cells", "23", "", None),
+    ("src/GmcSmeta.Core/Db/SqlPurchasePriceOriginal.cs", None, "cells", "23", "", None),
+    ("src/GmcSmeta.App/GridEditInteraction.cs", None, "cells", "23", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerDatabase.AreaCollapse.cs", None, "structure", "29", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerDatabase.DragDrop.cs", None, "structure", "29", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerDatabase.Indent.cs", None, "structure", "29", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerPositions*.cs", None, "structure", "29", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerSections.cs", None, "sections", "30", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerSectionActions.cs", None, "sections", "30", "", None),
+    ("src/GmcSmeta.Core/Db/SqlSectionRenameCommand.cs", None, "sections", "30", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerSystemCopy.cs", None, "sections", "30", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerStages*.cs", None, "stages", "31", "", None),
+    ("src/GmcSmeta.Core/Db/StageExistingRowReader.cs", None, "stages", "31", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerActs*.cs", None, "acts", "32", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerKs*.cs", None, "acts", "32", "", None),
+    ("src/GmcSmeta.App/ActsEditorView*.cs", None, "acts", "32", "", None),
+    ("src/GmcSmeta.App/MainWindow.ContractExport.cs", None, "acts", "32", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerShipments.cs", None, "procurement-group", "28", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerShipmentPrintData.cs", None, "procurement-group", "28", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerProcurement.Movements.cs", None, "procurement-group", "28", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerProcurement.Extras.cs", None, "procurement-group", "28", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerProcurement.BulkExtras.cs", None, "procurement-group", "28", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerProcurement.SheetImport.cs", None, "procurement-group", "28", "34", None),
+    ("src/GmcSmeta.Core/Db/SqlServerProcurement*.cs", None, "procurement-direct", "27", "", None),
+    ("src/GmcSmeta.Core/Db/ProcurementRequestPlanner*.cs", None, "procurement-direct", "27", "", None),
+    ("src/GmcSmeta.Core/Db/SqlProcurementFieldOriginal.cs", None, "procurement-direct", "27", "", None),
+    ("src/GmcSmeta.Core/Db/SqlProcurementFieldSql.cs", None, "procurement-direct", "27", "", None),
+    ("src/GmcSmeta.Core/Db/SqlSupplierChoice.cs", None, "procurement-direct", "27", "", None),
+    ("src/GmcSmeta.App/ProcurementPane.xaml.cs", None, "procurement-direct", "27", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerCostSummary.Materials.cs", None, "materials", "24", "", None),
+    ("src/GmcSmeta.Core/Db/SqlCostGroupOriginal.cs", None, "materials", "24", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerCostSummary*.cs", None, "summary", "25", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerCostOperations*.cs", None, "summary", "25", "", None),
+    ("src/GmcSmeta.App/CostSummaryPane.xaml.cs", None, "summary", "25", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerCostTotals.cs", None, "totals", "26", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerSmrExpenses.cs", None, "totals", "26", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerSmrMode.cs", None, "totals", "26", "", None),
+    ("src/GmcSmeta.Core/Db/SqlSmrModeCommand.cs", None, "totals", "26", "", None),
+    ("src/GmcSmeta.Core/Db/SqlSystemSmrTransfer.cs", None, "totals", "26", "", None),
+    ("src/GmcSmeta.Core/Db/SqlTotalsArticleCommand.cs", None, "totals", "26", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerWorkspace*.cs", None, "cards", "33", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerAgreements.cs", None, "cards", "33", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerLetters*.cs", None, "cards", "33", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerCatalog.cs", None, "cards", "33", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerPeopleAccess*.cs", None, "cards", "33", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerRateTransfer.cs", None, "cards", "33", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerSuppliers.cs", None, "cards", "33", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerKpRequisites.cs", None, "cards", "33", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerWorkspaceNavigation.cs", None, "cards", "33", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerDirector.cs", None, "cards", "33", "", None),
+    ("src/GmcSmeta.App/LetterEditorWindow.xaml.cs", None, "cards", "33", "", None),
+    ("src/GmcSmeta.App/RateTransferDialog.xaml.cs", None, "cards", "33", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerExcel*.cs", None, "import", "34", "29", None),
+    ("src/GmcSmeta.Core/Db/SqlServerPaste.cs", None, "import", "34", "29", None),
+    ("src/GmcSmeta.Core/Db/SqlServerNumericPaste.cs", None, "import", "34", "23", None),
+    ("src/GmcSmeta.Core/Db/SqlServerGroupEdit.cs", None, "import", "34", "23", None),
+    ("src/GmcSmeta.Core/Db/SqlServerSpecUpdate.cs", None, "import", "34", "29", None),
+    ("src/GmcSmeta.Core/Db/SqlServerSummaryExcel.Apply.cs", None, "import", "34", "25", None),
+    ("src/GmcSmeta.App/MainWindow.ExcelImport.cs", None, "import", "34", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerAttachments.cs", None, "files-technical", "35", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerAgreementFiles.cs", None, "files-technical", "35", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerTrash*.cs", None, "files-technical", "35", "", None),
+    ("src/GmcSmeta.Core/Db/TrashExternalDependencies.cs", None, "files-technical", "35", "", None),
+    ("src/GmcSmeta.Core/Db/TrashRestoreReconciliation.cs", None, "files-technical", "35", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerUndo*.cs", None, "undo", "36", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerHistory.cs", None, "undo", "36", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerDatabase.SnapshotRead.cs", None, "undo", "36", "", None),
+    # The product CLI is a separate legacy client: its live checks reach Core writers (.21),
+    # the bench writes positions and systems itself.
+    ("src/GmcSmeta.Cli/SqlLive.cs", None, "cli", "21", "", "21"),
+    ("src/GmcSmeta.Cli/*", None, "cli", "29", "21", None),
+    # Read-only helpers and projections of the read scope.
+    ("src/GmcSmeta.Core/Db/EstimateMutationScope.cs", None, "reads", READS, "", None),
+    ("src/GmcSmeta.Core/Db/MigrationFinanceSnapshot.cs", None, "reads", READS, "", None),
+    ("src/GmcSmeta.Core/Db/RemoteSqlProfiles.cs", None, "reads", READS, "", None),
+    ("src/GmcSmeta.Core/Db/SqlReadCancellation.cs", None, "reads", READS, "", None),
+    ("src/GmcSmeta.Core/Demo/*", None, "reads", READS, "", None),
+    ("src/GmcSmeta.Core/Domain/Estimate*.cs", None, "cells", "23", "", None),
+    ("src/GmcSmeta.Core/Domain/Finance*.cs", None, "acts", "32", "", None),
+    ("src/GmcSmeta.Core/Domain/TagRules.cs", None, "cards", "33", "", None),
+    ("src/GmcSmeta.Core/Domain/Totals.cs", None, "totals", "26", "", None),
+    ("src/GmcSmeta.Core/Domain/Workspace.cs", None, "cards", "33", "", None),
+]
+
+
+def owner_name(owner):
+    head = owner.split("(")[0]
+    return head if head.startswith(("local:", "field:", "<")) else head.rsplit("/", 1)[-1]
+
+
+def owner_type(owner):
+    head = owner.split("(")[0]
+    return None if head.startswith(("local:", "field:", "<")) else head.rsplit("/", 1)[0]
+
+
+def has_write_evidence(method):
+    return any(item["Kind"] in WRITE_EVIDENCE for item in method["Evidence"])
+
+
+def write_paths(methods):
+    """Indices of owners with write SQL or with a named call to such an owner of the same file/type."""
+    reached = {index for index, method in enumerate(methods) if has_write_evidence(method)}
+    sinks = {}
+    for index in reached:
+        method = methods[index]
+        if owner_name(method["Owner"]) not in GENERIC_SINKS:
+            sinks.setdefault(owner_name(method["Owner"]), set()).add((method["File"], owner_type(method["Owner"])))
+    changed = True
+    while changed:
+        changed = False
+        for index, method in enumerate(methods):
+            if index in reached:
+                continue
+            kind = owner_type(method["Owner"])
+            for call in method.get("Calls") or []:
+                if any(path == method["File"] or kind is not None and kind == owner
+                       for path, owner in sinks.get(call, ())):
+                    reached.add(index)
+                    if owner_name(method["Owner"]) not in GENERIC_SINKS:
+                        sinks.setdefault(owner_name(method["Owner"]), set()).add((method["File"], kind))
+                    changed = True
+                    break
+    return reached
+
+
+def rule_for(method):
+    for pattern, owners, family, owner, cross, every in RULES:
+        if fnmatch.fnmatchcase(method["File"], pattern) and (
+                owners is None or owner_name(method["Owner"]) in owners):
+            return family, owner, cross, every
+    return None
+
+
+def main(inventory_path, registry_path, output_path):
+    with open(inventory_path, encoding="utf-8-sig") as source:
+        methods = json.load(source)["Methods"]
+    with open(registry_path, encoding="utf-8-sig", newline="") as source:
+        registry = list(csv.DictReader(source))
+    identity = lambda item: (item["File"], item["Owner"], str(item["Line"]))
+    if len({identity(method) for method in methods}) != len(methods):
+        print("Coverage refused: duplicate inventory owners.")
+        return 1
+    def compact(method):
+        return {"File": method["File"], "Owner": method["Owner"], "Line": str(method["Line"]),
+                "Access": method["Access"], "Category": method["Category"],
+                "DirectTables": ";".join(method["DirectTables"]),
+                "Evidence": ";".join("%s:%s:%s" % (e["Line"], e["Kind"], e["Name"]) for e in method["Evidence"])}
+    if [compact(method) for method in methods] != registry:
+        print("Coverage refused: the compact registry is not the same inventory run as inventory.json.")
+        return 1
+    rules = [rule_for(method) for method in methods]
+    unassigned = sorted({(method["File"], owner_name(method["Owner"])) for method, rule in zip(methods, rules) if rule is None})
+    if unassigned:
+        for path, owner in unassigned:
+            print("UNASSIGNED %s :: %s" % (path, owner))
+        print("Coverage refused: %d inventory owners have no rule." % len(unassigned))
+        return 1
+    writes = write_paths(methods)
+    fields = ["File", "Owner", "Line", "Category", "Kind", "Family", "Assignment", "Cross"]
+    summary = OrderedDict()
+    with open(output_path, "w", encoding="utf-8", newline="") as target:
+        writer = csv.DictWriter(target, fieldnames=fields, lineterminator="\n")
+        writer.writeheader()
+        for index, (method, (family, owner, cross, every)) in enumerate(zip(methods, rules)):
+            kind = "W" if has_write_evidence(method) else "WR" if index in writes else "U"
+            if every is not None:
+                assignment, tags = every, ""
+            else:
+                assignment = owner
+                # Every write path is also bound to scoped readback (.19) and Undo/Redo completeness (.36).
+                tags = "19;36" + (";" + cross if cross else "") if kind != "U" else (READS if owner != READS else "")
+            writer.writerow({"File": method["File"], "Owner": method["Owner"], "Line": method["Line"],
+                             "Category": method["Category"], "Kind": kind, "Family": family,
+                             "Assignment": assignment, "Cross": tags})
+            entry = summary.setdefault(assignment, {"W": 0, "WR": 0, "U": 0, "files": set(), "families": set()})
+            entry[kind] += 1
+            entry["files"].add(method["File"])
+            entry["families"].add(family)
+    print("Assignment    W  WR   U  Files  Families")
+    for assignment, entry in sorted(summary.items(), key=lambda item: (len(item[0]), item[0])):
+        print("%-12s %3d %3d %3d %6d  %s" % (assignment, entry["W"], entry["WR"], entry["U"],
+                                              len(entry["files"]), ",".join(sorted(entry["families"]))))
+    total = {kind: sum(entry[kind] for entry in summary.values()) for kind in ("W", "WR", "U")}
+    print("Rows=%d write SQL=%d wrappers of writes=%d unresolved=%d" % (len(methods), total["W"], total["WR"], total["U"]))
+    return 0
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 4:
+        print(__doc__)
+        sys.exit(2)
+    sys.exit(main(sys.argv[1], sys.argv[2], sys.argv[3]))

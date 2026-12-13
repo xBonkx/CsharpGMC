@@ -1,0 +1,91 @@
+"""Finite safety checks for coverage assignment; no SQL or application execution."""
+import contextlib
+import csv
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import build_coverage as coverage
+
+
+def method(owner, kind=None, calls=(), file="src/GmcSmeta.Core/Db/SqlServerDatabase.cs"):
+    return {"File": file, "Owner": owner, "Line": 1, "Access": "public", "Category": "application-review",
+            "DirectTables": [], "Calls": list(calls),
+            "Evidence": [] if kind is None else [{"Line": 1, "Kind": kind, "Name": "test"}]}
+
+
+class CoverageChecks(unittest.TestCase):
+    def generate(self, methods, edit_registry=None, existing=None):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            inventory, registry, output = (root / name for name in ("inventory.json", "registry.csv", "coverage.csv"))
+            inventory.write_text(json.dumps({"Methods": methods}), encoding="utf-8")
+            rows = [{"File": m["File"], "Owner": m["Owner"], "Line": str(m["Line"]), "Access": m["Access"],
+                     "Category": m["Category"], "DirectTables": ";".join(m["DirectTables"]),
+                     "Evidence": ";".join("%s:%s:%s" % (e["Line"], e["Kind"], e["Name"]) for e in m["Evidence"])} for m in methods]
+            if edit_registry:
+                edit_registry(rows)
+            with registry.open("w", encoding="utf-8", newline="") as target:
+                writer = csv.DictWriter(target, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+            if existing:
+                output.write_text(existing, encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = coverage.main(inventory, registry, output)
+            return code, output.read_text(encoding="utf-8") if output.exists() else None
+
+    def test_exact_kind_not_sql_like_name(self):
+        item = method("Db/Read", "ExecuteScalarOrReader")
+        item["Evidence"][0]["Name"] = "ExecuteNonQuery"
+        self.assertFalse(coverage.has_write_evidence(item))
+
+    def test_transitive_same_type_wrappers(self):
+        items = [method("Db/Store", "ExecuteNonQuery"), method("Db/Inner", calls=["Store"]),
+                 method("Db/Outer", calls=["Inner"], file="src/GmcSmeta.Core/Db/SqlServerActs.cs")]
+        self.assertEqual(coverage.write_paths(items), {0, 1, 2})
+
+    def test_cross_type_name_is_not_proof(self):
+        self.assertEqual(coverage.write_paths([method("Db/Store", "ExecuteNonQuery"),
+                         method("Other/Read", calls=["Store"], file="other.cs")]), {0})
+
+    def test_generic_sinks_not_propagated_even_when_wrapper(self):
+        for generic in coverage.GENERIC_SINKS:
+            with self.subTest(generic=generic):
+                items = [method("Db/Store", "ExecuteNonQuery"), method("Db/" + generic, calls=["Store"]),
+                         method("Db/Read", calls=[generic])]
+                self.assertEqual(coverage.write_paths(items), {0, 1})
+
+    def test_no_write_evidence_stays_unresolved(self):
+        code, result = self.generate([method("Db/Read", "ExecuteScalarOrReader")])
+        self.assertEqual(code, 0)
+        self.assertEqual(next(csv.DictReader(io.StringIO(result)))["Kind"], "U")
+
+    def test_writer_gets_family_readback_and_undo(self):
+        code, result = self.generate([method("Db/SaveCell", "ExecuteNonQuery")])
+        row = next(csv.DictReader(io.StringIO(result)))
+        self.assertEqual((code, row["Kind"], row["Assignment"], row["Cross"]), (0, "W", "23", "19;36"))
+
+    def test_unassigned_owner_refuses_output(self):
+        self.assertEqual(self.generate([method("Db/Store", "ExecuteNonQuery", file="src/NewWriter.cs")]), (1, None))
+
+    def test_registry_evidence_drift_preserves_existing_output(self):
+        code, result = self.generate([method("Db/SaveCell", "ExecuteNonQuery")],
+                                    lambda rows: rows[0].update(Evidence="changed"), existing="previous report")
+        self.assertEqual((code, result), (1, "previous report"))
+
+    def test_duplicate_owner_refuses_output(self):
+        item = method("Db/SaveCell", "ExecuteNonQuery")
+        self.assertEqual(self.generate([item, item]), (1, None))
+
+    def test_method_override_precedes_file_rule(self):
+        self.assertEqual(coverage.rule_for(method("Db/SyncActWork"))[1], "32")
+
+    def test_deferred_has_explicit_exclusion(self):
+        self.assertEqual(coverage.rule_for(method("Db/Store", file="src/GmcSmeta.Core/Db/SqlServerPto.cs"))[3], "X-DEFERRED")
+
+
+if __name__ == "__main__":
+    unittest.main()
