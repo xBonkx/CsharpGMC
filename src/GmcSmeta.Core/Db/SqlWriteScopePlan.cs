@@ -55,6 +55,30 @@ public sealed class SqlWriteScopePlan
         Requests = Array.AsReadOnly(normalized.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Value).ToArray());
     }
 
+    // The plan is already sorted by the canonical ordinal resource key.
+    // Avoid a full scan for every expected/written field of a batch.
+    internal bool TryGetMode(SqlWriteScopeKey key, out SqlWriteLockMode mode)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        var low = 0;
+        var high = Requests.Count - 1;
+        while (low <= high)
+        {
+            var middle = low + (high - low) / 2;
+            var request = Requests[middle];
+            var order = StringComparer.Ordinal.Compare(request.Key.Resource, key.Resource);
+            if (order == 0)
+            {
+                mode = request.Mode;
+                return true;
+            }
+            if (order < 0) low = middle + 1;
+            else high = middle - 1;
+        }
+        mode = default;
+        return false;
+    }
+
     public bool ConflictsWith(SqlWriteScopePlan other)
     {
         ArgumentNullException.ThrowIfNull(other);
