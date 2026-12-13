@@ -220,7 +220,7 @@ public partial class ProcurementPane : UserControl
         !_needsReloadAfterAttach && _snapshotDay == DateTime.Today && !string.IsNullOrWhiteSpace(_revision);
     private bool CanStartOperation => CanStartReadOperation && _snapshotCanWrite;
     internal bool HasCacheActivity => _batchBusy ||
-        (BuyGrid.ItemsSource is System.ComponentModel.IEditableCollectionView { IsEditingItem: true });
+        GridEditInteraction.HasPendingEdit(BuyGrid);
 
     private sealed class OperationLease : IDisposable
     {
@@ -785,20 +785,20 @@ public partial class ProcurementPane : UserControl
 
     public void RefreshFromSqlServer()
     {
-        if (IsLoaded && !_batchBusy && BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: true })
+        if (IsLoaded && !_batchBusy && !GridEditInteraction.HasPendingEdit(BuyGrid))
             _ = TryReloadAsync(requiredReadback: false);
     }
 
     internal void RefreshOnTabReturn()
     {
         if (IsLoaded && !_batchBusy && _ordinaryReloadCancellation is null &&
-            BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: true })
+            !GridEditInteraction.HasPendingEdit(BuyGrid))
             _ = TryReloadAsync(allowUnchanged: true, requiredReadback: false);
     }
 
     private async void ProcurementRefresh_Click(object sender, RoutedEventArgs e)
     {
-        if (_batchBusy || BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: true }) return;
+        if (_batchBusy || GridEditInteraction.HasPendingEdit(BuyGrid)) return;
         try
         {
             if (await ReloadAsync(requiredReadback: false))

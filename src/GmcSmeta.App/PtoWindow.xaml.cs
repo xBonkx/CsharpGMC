@@ -3,7 +3,6 @@ using System.IO;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Threading;
 using GmcSmeta.Core.Domain;
 using Microsoft.Win32;
 
@@ -17,7 +16,7 @@ public partial class PtoWindow : Window
     private readonly PtoSqlSource _source;
     private PtoArchive _archive=null!;
     private IReadOnlyList<PtoPackageListProjection.Row> _rows=Array.Empty<PtoPackageListProjection.Row>();
-    private readonly DispatcherTimer _filterTimer=new(){Interval=TimeSpan.FromMilliseconds(150)};
+    private readonly GridSearchDebounce _filterTimer;
     private (string Query,string? Status)? _publishedFilter;
     private bool _initializing=true;
     private bool _initialReadStarted;
@@ -30,13 +29,14 @@ public partial class PtoWindow : Window
 
     public PtoWindow(string connection,long? objectId=null,long? contractId=null)
     {
+        _filterTimer=GridSearchDebounce.Create(()=>ApplyFilter(SelectedId()),
+            active:()=>!_closed&&!_loading&&!_initializing);
         InitializeComponent();
         if(contractId.HasValue && !objectId.HasValue)throw new ArgumentException("Для договора требуется объект.");
         _connection=connection;_scopeObjectId=objectId;_scopeContractId=contractId;
         _source=new PtoSqlSource(connection);
         SetLoading(true);
         ArchiveLabel.Text="Загрузка исполнительной документации…";
-        _filterTimer.Tick+=FilterTimer_Tick;
         Loaded+=async (_,_)=>await InitializeAsync();
         // Archive initialization includes the existing Pilot-only schema check/creation.
         Closing+=(_,e)=>{if(_initializingArchive||_archiveOperation)e.Cancel=true;};
@@ -45,7 +45,6 @@ public partial class PtoWindow : Window
             _closed=true;
             _readCancellation?.Cancel();
             _filterTimer.Stop();
-            _filterTimer.Tick-=FilterTimer_Tick;
         };
     }
 
@@ -173,23 +172,15 @@ public partial class PtoWindow : Window
     private void Filter_Changed(object sender,RoutedEventArgs e)
     {
         if(_closed || _loading || _initializing || Packages is null || Search is null)return;
-        _filterTimer.Stop();
-        if(ReferenceEquals(sender,StatusFilter))ApplyFilter(SelectedId());
-        else _filterTimer.Start();
+        if(ReferenceEquals(sender,StatusFilter))
+        {
+            _filterTimer.Stop();
+            ApplyFilter(SelectedId());
+        }
+        else _filterTimer.Restart();
     }
 
-    private void FilterTimer_Tick(object? sender,EventArgs e)
-    {
-        _filterTimer.Stop();
-        if(!_closed && !_loading && !_initializing)ApplyFilter(SelectedId());
-    }
-
-    private void FlushPendingFilter()
-    {
-        if(!_filterTimer.IsEnabled)return;
-        _filterTimer.Stop();
-        ApplyFilter(SelectedId());
-    }
+    private void FlushPendingFilter()=>_filterTimer.FlushPending();
 
     private async void Refresh_Click(object sender,RoutedEventArgs e)=>await RefreshAsync();
 

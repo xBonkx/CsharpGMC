@@ -448,8 +448,7 @@ internal sealed class MetalRegisterSheet : UserControl
     }
 
     internal bool CommitEditor() =>
-        _table.CommitEdit(DataGridEditingUnit.Cell, true) &&
-        _table.CommitEdit(DataGridEditingUnit.Row, true);
+        GridEditInteraction.TryCommitEditor(_table);
 
     private void SetSection(int index)
     {
@@ -643,7 +642,7 @@ internal sealed class MetalRegisterSheet : UserControl
             _refreshQueued = false;
             if (!_refreshPending) return;
             if (!_table.IsLoaded) return;
-            if (_table.Items is IEditableCollectionView { IsEditingItem: true }) return;
+            if (GridEditInteraction.HasPendingEdit(_table)) return;
             _refreshPending = false;
             _table.Items.Refresh();
         }), DispatcherPriority.Background);

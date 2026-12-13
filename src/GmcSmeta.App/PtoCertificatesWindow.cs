@@ -6,7 +6,6 @@ using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Threading;
 using GmcSmeta.Core.Domain;
 using Microsoft.Win32;
 
@@ -24,7 +23,7 @@ public sealed class PtoCertificatesWindow : Window
         CanUserAddRows=false,CanUserDeleteRows=false,SelectionUnit=DataGridSelectionUnit.FullRow
     };
     private IReadOnlyList<PtoCertificateSearch.Row> _rows=Array.Empty<PtoCertificateSearch.Row>();
-    private readonly DispatcherTimer _filterTimer=new(){Interval=TimeSpan.FromMilliseconds(150)};
+    private readonly GridSearchDebounce _filterTimer;
     private readonly WrapPanel _actions=new(){Margin=LayoutSpacing.Get("LayoutCompactSectionGap")};
     private bool _busy,_closed,_ready;
     private CancellationTokenSource? _refreshCancellation;
@@ -34,6 +33,8 @@ public sealed class PtoCertificatesWindow : Window
     public PtoCertificatesWindow(PtoArchive archive,bool pick=false)
     {
         _archive=archive;_pick=pick;
+        _filterTimer=GridSearchDebounce.Create(()=>ApplyFilter(Selected()?.Id),
+            active:()=>!_busy&&!_closed&&_ready);
         Title=pick?"Выберите подтверждающий документ":"ПТО · Библиотека сертификатов";
         Width=1050;Height=650;MinWidth=680;MinHeight=420;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;
@@ -69,7 +70,6 @@ public sealed class PtoCertificatesWindow : Window
         _search.BorderBrush=new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xD0,0xD7,0xE2));
         _search.ToolTip="Поиск по производителю, номеру, материалу, виду документа";
         _search.TextChanged+=(_,_)=>QueueFilter();
-        _filterTimer.Tick+=FilterTimer_Tick;
         header.Children.Add(PtoFormUi.WithPlaceholder(_search,"Продукция, материал, производитель, номер"));
         foreach(var(title,path,width) in new[]{
             ("Продукция","Product",260d),("Тип","Kind",150d),("Производитель","Manufacturer",180d),
@@ -112,7 +112,6 @@ public sealed class PtoCertificatesWindow : Window
             _closed=true;
             _refreshCancellation?.Cancel();
             _filterTimer.Stop();
-            _filterTimer.Tick-=FilterTimer_Tick;
         };
     }
 
@@ -125,11 +124,7 @@ public sealed class PtoCertificatesWindow : Window
     private async Task RunAsync(Func<Task> act)
     {
         if(_busy||_closed||(!_ready&&act!=RefreshAsync))return;
-        if(_ready&&_filterTimer.IsEnabled)
-        {
-            _filterTimer.Stop();
-            ApplyFilter(Selected()?.Id);
-        }
+        if(_ready)_filterTimer.FlushPending();
         _busy=true;_actions.IsEnabled=_grid.IsEnabled=_search.IsEnabled=false;
         _filterTimer.Stop();
         try{await act();}
@@ -192,14 +187,7 @@ public sealed class PtoCertificatesWindow : Window
     private void QueueFilter()
     {
         if(_busy||_closed||!_ready)return;
-        _filterTimer.Stop();
-        _filterTimer.Start();
-    }
-
-    private void FilterTimer_Tick(object? sender,EventArgs e)
-    {
-        _filterTimer.Stop();
-        if(!_busy&&!_closed&&_ready)ApplyFilter(Selected()?.Id);
+        _filterTimer.Restart();
     }
 
     private void ApplyFilter(Guid? selected)
@@ -307,9 +295,9 @@ public sealed class PtoCertificatesWindow : Window
     }
     private void Choose()
     {
-        if(!_ready||_busy||Selected() is not { } current)return;
+        if(!_ready||_busy||Selected() is null)return;
         // A pending search must not let Enter/double click pick a stale visible row.
-        if(_filterTimer.IsEnabled){_filterTimer.Stop();ApplyFilter(current.Id);}
+        _filterTimer.FlushPending();
         if(Selected() is not { } confirmed)return;
         SelectedCertificate=confirmed;
         DialogResult=true;

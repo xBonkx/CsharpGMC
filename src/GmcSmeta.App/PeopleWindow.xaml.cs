@@ -194,10 +194,8 @@ public partial class PeopleView : UserControl
     }
 
     private bool CommitChecks() =>
-        PeopleGrid.CommitEdit(DataGridEditingUnit.Cell, true) &&
-        PeopleGrid.CommitEdit(DataGridEditingUnit.Row, true) &&
-        CarsGrid.CommitEdit(DataGridEditingUnit.Cell, true) &&
-        CarsGrid.CommitEdit(DataGridEditingUnit.Row, true);
+        GridEditInteraction.TryCommitEditor(PeopleGrid) &&
+        GridEditInteraction.TryCommitEditor(CarsGrid);
 
     private void RememberChecks()
     {

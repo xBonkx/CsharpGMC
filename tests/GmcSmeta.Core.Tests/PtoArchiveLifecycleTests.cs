@@ -28,6 +28,22 @@ public sealed class PtoArchiveLifecycleTests
         Assert.Contains("if(_busy&&_refreshCancellation is null)e.Cancel=true",code);
     }
 
+    [Theory]
+    [InlineData("PtoWindow.xaml.cs")]
+    [InlineData("PtoCertificatesWindow.cs")]
+    public void LocalSearchUsesSharedScheduleAndFlushesBeforeCommands(string file)
+    {
+        var code=Source(file);
+        Assert.Contains("GridSearchDebounce.Create(",code);
+        Assert.Contains("_filterTimer.Restart();",code);
+        Assert.Contains("_filterTimer.FlushPending();",code);
+        Assert.DoesNotContain("DispatcherTimer",code);
+        Assert.DoesNotContain("FilterTimer_Tick",code);
+        var shared=Source("GridSearchDebounce.cs");
+        Assert.Contains("if (IsEnabled) TryApply();",shared);
+        Assert.Contains("if (_blocked?.Invoke() == true) return;",shared);
+    }
+
     [Fact]
     public void ArchiveOperationsAreGuardedAndBackupUsesCreateNewPublication()
     {

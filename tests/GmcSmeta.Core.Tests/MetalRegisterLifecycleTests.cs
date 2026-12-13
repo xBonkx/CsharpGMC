@@ -56,9 +56,8 @@ public sealed class MetalRegisterLifecycleTests
         var code = Source();
         Assert.Contains("nonempty = usedColumns[col] = true;", code);
         Assert.DoesNotContain("rows.Any(row => !_sheet.Cell(row,col)", code);
-        Assert.Contains("_table.CommitEdit(DataGridEditingUnit.Cell, true)", code);
-        Assert.Contains("_table.CommitEdit(DataGridEditingUnit.Row, true)", code);
-        Assert.Contains("if (_table.Items is IEditableCollectionView { IsEditingItem: true }) return;", code);
+        Assert.Contains("GridEditInteraction.TryCommitEditor(_table)", code);
+        Assert.Contains("if (GridEditInteraction.HasPendingEdit(_table)) return;", code);
         Assert.Contains("_table.RowEditEnding += (_, _) => QueueRefresh();", code);
         Assert.Contains("_formulas.Clear();", code);
     }

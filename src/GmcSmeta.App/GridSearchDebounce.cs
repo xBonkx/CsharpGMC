@@ -35,6 +35,13 @@ internal sealed class GridSearchDebounce
         if (_active?.Invoke() != false) Start();
     }
 
+    // Commands that act on filtered rows must not use a pending, older view.
+    // Respect the same active/blocked guards as the scheduled callback.
+    internal void FlushPending()
+    {
+        if (IsEnabled) TryApply();
+    }
+
     internal bool IsEnabled => _timer.IsEnabled;
     internal void Start() => _timer.Start();
     internal void Stop() => _timer.Stop();
