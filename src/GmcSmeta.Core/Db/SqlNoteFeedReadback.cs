@@ -64,12 +64,13 @@ public static class SqlNoteFeedReadback
     }
 
     public static SqlNoteFeedRefreshResult Read(SqlConnection connection, SqlTransaction transaction,
-        SqlNoteFeedReadTicket ticket, int pageSize = 64, CancellationToken token = default)
+        SqlNoteFeedReadTicket ticket, int pageSize = 64, CancellationToken token = default,
+        bool requireCompleteGuardCoverage = false)
     {
         ArgumentNullException.ThrowIfNull(ticket);
         token.ThrowIfCancellationRequested();
         // Feed validates Snapshot, connection and Pilot scope, including on an empty page.
-        var page = SqlWriteNotificationFeed.Read(connection, transaction, ticket.Cursor, pageSize, token);
+        var page = SqlWriteNotificationFeed.Read(connection, transaction, ticket.Cursor, pageSize, token, requireCompleteGuardCoverage);
         token.ThrowIfCancellationRequested();
         var plan = Plan(ticket, page, token);
         if (plan.State != SqlNoteFeedRefreshState.Ready)
