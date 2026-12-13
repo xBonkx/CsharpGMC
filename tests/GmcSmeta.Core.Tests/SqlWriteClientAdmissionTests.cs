@@ -1,0 +1,72 @@
+using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class SqlWriteClientAdmissionTests
+{
+    [Fact]
+    public void OrdinaryWorkspaceOnlyAcceptsExactAbsentProtocolEvidence()
+    {
+        SqlWriteClientAdmission.RequireLegacyFootprint(0);
+        foreach (var value in new object?[] { null, DBNull.Value, 1, -1, 0L, "0" })
+            Assert.Throws<InvalidOperationException>(() => SqlWriteClientAdmission.RequireLegacyFootprint(value));
+        foreach (var name in new[] { "gmc_write_protocol", "gmc_write_adapters",
+            "gmc_write_guard_manifest", "gmc_write_operations", "gmc[_]v2[_]guard[_]%" })
+            Assert.Contains(name, SqlWriteClientAdmission.ProtocolFootprintSql);
+    }
+
+    [Theory]
+    [InlineData(@"localhost", "GmcSmetaPilot_Cutover_20261120_160840")]
+    [InlineData(@".\SQLEXPRESS", "GmcSmetaPilot_Cutover_20261125")]
+    [InlineData("tcp:DIMA,1433", "GmcSmetaPilot_Cutover_20261125")]
+    [InlineData("localhost", "gmcsmetapilot_cutover_other")]
+    [InlineData("localhost", "GmcSmetaProd")]
+    [InlineData("localhost", "GmcSmetaPilot_Test_Csharp")]
+    public void ScopedAdmissionNeverInheritsLegacyCutoverOrPreviewExceptions(string server, string database)
+    {
+        var cs = new SqlConnectionStringBuilder { DataSource = server, InitialCatalog = database,
+            IntegratedSecurity = true }.ConnectionString;
+        Assert.Throws<InvalidOperationException>(() => SqlWriteClientAdmission.RequireScopedPilot(cs));
+    }
+
+    [Fact]
+    public void ScopedPilotGuardRejectsAttachedFilesAndClosedConnections()
+    {
+        var b = new SqlConnectionStringBuilder
+        {
+            DataSource = "localhost", InitialCatalog = "GmcSmetaPilot_Synthetic", IntegratedSecurity = true
+        };
+        SqlWriteClientAdmission.RequireScopedPilot(b.ConnectionString);
+        using var closed = new SqlConnection(b.ConnectionString);
+        Assert.Throws<InvalidOperationException>(() => SqlWriteClientAdmission.RequireScopedPilot(closed));
+        b.AttachDBFilename = @"C:\not-an-authorized-fixture.mdf";
+        Assert.Throws<InvalidOperationException>(() => SqlWriteClientAdmission.RequireScopedPilot(b.ConnectionString));
+    }
+
+    [Fact]
+    public void NewAdmissionRequiresReviewedBusinessSchemaBeforeSettingContext()
+    {
+        var intent = new SqlWriteIntent(Guid.NewGuid(), Guid.NewGuid(), "position_note",
+            [new(new(SqlWriteEntity.Position, 1, "note"), SqlWriteValue.From("old"), SqlWriteValue.From("new"))],
+            protocolEpoch: Guid.NewGuid());
+        using var command = new SqlCommand();
+        SqlWriteProtocolAdmission.AppendEnter(command, intent);
+        var schema = command.CommandText.IndexOf("[key]=N'schema_version' AND [value]=N'28'", StringComparison.Ordinal);
+        var context = command.CommandText.IndexOf("sp_set_session_context", StringComparison.Ordinal);
+        Assert.True(schema >= 0 && context > schema);
+        Assert.Contains("Scoped business schema is not admitted", command.CommandText);
+        using var recovery = new SqlCommand();
+        SqlWriteProtocolAdmission.AppendRequireEpoch(recovery, intent);
+        Assert.DoesNotContain("schema_version", recovery.CommandText);
+    }
+
+    [Fact]
+    public void InstallerAndFreezeRejectUnownedTargetBeforeAnySql()
+    {
+        const string cs = "Server=localhost;Database=GmcSmetaPilot_Synthetic;Integrated Security=True";
+        var nonce = Guid.NewGuid().ToString("N");
+        Assert.Throws<InvalidOperationException>(() => SqlWriteProtocolFixtureInstaller.InstallOwnedFixture(cs, nonce));
+        Assert.Throws<InvalidOperationException>(() => SqlWriteProtocolFreeze.FreezeOwnedFixture(cs, nonce, Guid.NewGuid()));
+    }
+}
