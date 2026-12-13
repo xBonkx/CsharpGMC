@@ -439,6 +439,14 @@ SELECT 1,N'Bulk '+CONVERT(NVARCHAR(20),n),N'шт',1,1000+n,0 FROM nums;");
             while (rd.Read()) bulk.Add(new SqlServerProcurement.MovementInput(rd.GetInt64(0), 1m));
         }
         Check(bulk.Count == 2500, "2500 SQL positions not inserted");
+        var beforeInvalidChunk = Revision(connection);
+        var badChunk = bulk.Take(256).Append(new SqlServerProcurement.MovementInput(4, 1m)).ToArray();
+        AssertCannotSave(SqlServerProcurement.AddMovements(connection, 1, badChunk, "back",
+            DateTime.Today, "invalid-chunk-257", "", beforeInvalidChunk), "Foreign position in second chunk accepted");
+        Check(Revision(connection) == beforeInvalidChunk &&
+            Count(connection, "SELECT COUNT_BIG(*) FROM dbo.movements WHERE doc=N'invalid-chunk-257'") == 0 &&
+            Count(connection, "SELECT COUNT_BIG(*) FROM dbo.change_log WHERE details LIKE N'%invalid-chunk-257%'") == 0,
+            "Rejected second chunk changed movement, audit or revision");
         var sw = Stopwatch.StartNew();
         var large = SqlServerProcurement.AddMovements(connection, 1, bulk, "in",
             DateTime.Today, "bulk-2500", "", Revision(connection));
@@ -447,6 +455,9 @@ SELECT 1,N'Bulk '+CONVERT(NVARCHAR(20),n),N'шт',1,1000+n,0 FROM nums;");
         Check(Count(connection,
             "SELECT COUNT_BIG(*) FROM dbo.movements WHERE doc=N'bulk-2500'") == 2500,
             "2500 movements mismatch");
+        Check(Count(connection, "SELECT COUNT_BIG(*) FROM dbo.change_log WHERE entity=N'movement' " +
+            "AND action=N'in' AND contract_id=1 AND details LIKE N'%, bulk-2500'") == 2500,
+            "2500 movement audits mismatch");
         Console.WriteLine($"PROCUREMENT LARGE BATCH {bulk.Count}: {sw.ElapsedMilliseconds} ms");
         Console.WriteLine($"PROCUREMENT REAL SQL CHECKS PASSED {checks}/{checks}");
     }

@@ -109,6 +109,29 @@ public sealed class ProcurementWriteIntegrityTests
     }
 
     [Fact]
+    public void MovementBatchReadsAllTargetsBeforeBoundedOrderedWrites()
+    {
+        var source = Source("SqlServerProcurement.Movements.cs");
+        var add = source.IndexOf("public static SqlServerDatabase.SaveResult AddMovements(", StringComparison.Ordinal);
+        var helper = source.IndexOf("private static Dictionary<long, string>? ReadMovementTargets(", StringComparison.Ordinal);
+        Assert.True(add >= 0 && helper > add);
+        var method = source[add..helper];
+        Assert.Contains("ReadMovementTargets(conn, tx, contractId, rows, requireIssueHierarchy: false)", method);
+        Assert.Contains("new SqlBatch(conn, tx)", method);
+        Assert.Contains("if (pending.Count >= 128) FlushWrites();", method);
+        Assert.Contains("pending[i].RecordsAffected != 1", method);
+        Assert.True(method.IndexOf("ReadMovementTargets(conn, tx", StringComparison.Ordinal) <
+            method.IndexOf("batch.ExecuteNonQuery()", StringComparison.Ordinal));
+        Assert.True(method.LastIndexOf("FlushWrites();", StringComparison.Ordinal) <
+            method.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal));
+        Assert.Contains("rows.Chunk(256)", source);
+        Assert.Contains("chunk.Any(row => !names.ContainsKey(row.PositionId))", source);
+        Assert.Contains("EstimateStatistics.IsWorkName(name) || !names.TryAdd(id, name)", source);
+        Assert.Contains("ReadMovementTargets(conn, tx, contractId, rows, requireIssueHierarchy: true)", source);
+        Assert.Contains("parent.id IS NOT NULL AND parent.parent_id IS NULL", source);
+    }
+
+    [Fact]
     public void ReusedFixedShipmentMustHaveConsistentCompleteLedger()
     {
         var source = Source("SqlServerProcurement.Movements.cs");

@@ -54,56 +54,106 @@ public static partial class SqlServerProcurement
         CellWriteBaseline? documentBefore;
         try { documentBefore = SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId, expectedRevision, rev, documentBaseline); }
         catch (DBConcurrencyException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
+        var names = ReadMovementTargets(conn, tx, contractId, rows, requireIssueHierarchy: false);
+        if (names is null)
+            return SqlServerDatabase.SaveResult.Fail(
+                "Позиция не найдена в выбранном договоре. Операция отменена.", rev);
+
+        // Preserve the per-row INSERT and audit statement order/trigger semantics,
+        // but send at most 64 movement/audit pairs per provider batch.
+        var pending = new List<SqlBatchCommand>(128);
+        void FlushWrites()
+        {
+            if (pending.Count == 0) return;
+            using var batch = new SqlBatch(conn, tx);
+            foreach (var command in pending) batch.BatchCommands.Add(command);
+            batch.ExecuteNonQuery();
+            for (var i = 0; i < pending.Count; i += 2)
+                if (pending[i].RecordsAffected != 1)
+                    throw new DBConcurrencyException("Не удалось записать движение позиции.");
+            pending.Clear();
+        }
         foreach (var row in rows)
         {
-            string? name = null;
-            using (var find = new SqlCommand(
-                "SELECT p.name FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK) " +
-                "JOIN dbo.systems s ON s.id=p.system_id " +
-                "JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=s.contract_id " +
-                "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
-                "WHERE p.id=@position AND s.contract_id=@contract AND c.locked=0 " +
-                "AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", conn, tx))
-            {
-                find.Parameters.Add("@position", SqlDbType.BigInt).Value = row.PositionId;
-                find.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-                name = find.ExecuteScalar() as string;
-            }
-            if (name is null || EstimateStatistics.IsWorkName(name))
-                return SqlServerDatabase.SaveResult.Fail(
-                    "Позиция не найдена в выбранном договоре. Операция отменена.", rev);
-            using (var insert = new SqlCommand(
+            var name = names[row.PositionId];
+            var insert = new SqlBatchCommand(
                 "INSERT dbo.movements (position_id,kind,qty,[date],doc,note,[user]) " +
-                "VALUES (@position,@kind,@qty,@date,@doc,@note,@user)", conn, tx))
-            {
-                insert.Parameters.Add("@position", SqlDbType.BigInt).Value = row.PositionId;
-                insert.Parameters.Add("@kind", SqlDbType.NVarChar, 30).Value = kind;
-                insert.Parameters.Add("@qty", SqlDbType.Float).Value = (double)row.Quantity;
-                insert.Parameters.Add("@date", SqlDbType.Date).Value = (object?)when?.Date ?? DBNull.Value;
-                insert.Parameters.Add("@doc", SqlDbType.NVarChar, -1).Value = doc ?? "";
-                insert.Parameters.Add("@note", SqlDbType.NVarChar, -1).Value = note ?? "";
-                insert.Parameters.Add("@user", SqlDbType.NVarChar, 255).Value = ChangeLog.CurrentUser;
-                insert.ExecuteNonQuery();
-            }
-            using (var log = new SqlCommand(
+                "VALUES (@position,@kind,@qty,@date,@doc,@note,@user)");
+            insert.Parameters.Add(new SqlParameter("@position", SqlDbType.BigInt) { Value = row.PositionId });
+            insert.Parameters.Add(new SqlParameter("@kind", SqlDbType.NVarChar, 30) { Value = kind });
+            insert.Parameters.Add(new SqlParameter("@qty", SqlDbType.Float) { Value = (double)row.Quantity });
+            insert.Parameters.Add(new SqlParameter("@date", SqlDbType.Date) { Value = (object?)when?.Date ?? DBNull.Value });
+            insert.Parameters.Add(new SqlParameter("@doc", SqlDbType.NVarChar, -1) { Value = doc ?? "" });
+            insert.Parameters.Add(new SqlParameter("@note", SqlDbType.NVarChar, -1) { Value = note ?? "" });
+            insert.Parameters.Add(new SqlParameter("@user", SqlDbType.NVarChar, 255) { Value = ChangeLog.CurrentUser });
+            pending.Add(insert);
+
+            var log = new SqlBatchCommand(
                 "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
-                "VALUES (SYSDATETIME(),@user,N'movement',@position,@kind,@details,@contract)", conn, tx))
-            {
-                log.Parameters.Add("@user", SqlDbType.NVarChar, 255).Value = ChangeLog.CurrentUser;
-                log.Parameters.Add("@position", SqlDbType.BigInt).Value = row.PositionId;
-                log.Parameters.Add("@kind", SqlDbType.NVarChar, 30).Value = kind;
-                log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value =
-                    $"{name[..Math.Min(60, name.Length)]}: {MovementKindLabel(kind)} {row.Quantity:0.######}" +
-                    (when is null ? "" : $" ({when.Value:dd.MM.yyyy})") +
-                    (string.IsNullOrWhiteSpace(doc) ? "" : $", {doc}");
-                log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-                log.ExecuteNonQuery();
-            }
+                "VALUES (SYSDATETIME(),@user,N'movement',@position,@kind,@details,@contract)");
+            log.Parameters.Add(new SqlParameter("@user", SqlDbType.NVarChar, 255) { Value = ChangeLog.CurrentUser });
+            log.Parameters.Add(new SqlParameter("@position", SqlDbType.BigInt) { Value = row.PositionId });
+            log.Parameters.Add(new SqlParameter("@kind", SqlDbType.NVarChar, 30) { Value = kind });
+            log.Parameters.Add(new SqlParameter("@details", SqlDbType.NVarChar, -1) { Value =
+                $"{name[..Math.Min(60, name.Length)]}: {MovementKindLabel(kind)} {row.Quantity:0.######}" +
+                (when is null ? "" : $" ({when.Value:dd.MM.yyyy})") +
+                (string.IsNullOrWhiteSpace(doc) ? "" : $", {doc}") });
+            log.Parameters.Add(new SqlParameter("@contract", SqlDbType.BigInt) { Value = contractId });
+            pending.Add(log);
+            if (pending.Count >= 128) FlushWrites();
         }
+        FlushWrites();
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, updated, documentBefore);
         tx.Commit();
         return receipt;
+    }
+
+    // Same exact contract/lock/archive/work-name guards as the original single
+    // target reads. The additional hierarchy predicate belongs only to issue.
+    // Read every chunk before the first movement or shipping-ledger mutation.
+    private static Dictionary<long, string>? ReadMovementTargets(
+        SqlConnection conn, SqlTransaction tx, int contractId,
+        IReadOnlyList<MovementInput> rows, bool requireIssueHierarchy)
+    {
+        var names = new Dictionary<long, string>(rows.Count);
+        foreach (var chunk in rows.Chunk(256))
+        {
+            using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
+            var parameters = new string[chunk.Length];
+            for (var i = 0; i < chunk.Length; i++)
+            {
+                var parameter = "@p" + i.ToString(CultureInfo.InvariantCulture);
+                parameters[i] = parameter;
+                cmd.Parameters.Add(parameter, SqlDbType.BigInt).Value = chunk[i].PositionId;
+            }
+            cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+            cmd.CommandText =
+                "SELECT p.id,p.name FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK) " +
+                "JOIN dbo.systems sy ON sy.id=p.system_id " +
+                "JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=sy.contract_id " +
+                "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
+                (requireIssueHierarchy
+                    ? "LEFT JOIN dbo.positions parent ON parent.id=p.parent_id AND parent.system_id=p.system_id "
+                    : "") +
+                "WHERE sy.contract_id=@contract AND c.locked=0 " +
+                "AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0 " +
+                (requireIssueHierarchy
+                    ? "AND (p.parent_id IS NULL OR (parent.id IS NOT NULL AND parent.parent_id IS NULL)) "
+                    : "") +
+                "AND p.id IN (" + string.Join(",", parameters) + ")";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var id = SqlInteger.ReadInt64(reader, 0);
+                if (reader.IsDBNull(1)) return null;
+                var name = reader.GetString(1);
+                if (EstimateStatistics.IsWorkName(name) || !names.TryAdd(id, name))
+                    return null;
+            }
+            if (chunk.Any(row => !names.ContainsKey(row.PositionId))) return null;
+        }
+        return names.Count == rows.Count ? names : null;
     }
 
     /// <summary>
@@ -204,22 +254,8 @@ public static partial class SqlServerProcurement
             objectId = Convert.ToInt64(value, CultureInfo.InvariantCulture);
         }
         // Validate ALL source positions before touching the shipping ledger.
-        foreach (var row in rows)
-        {
-            using var scope = new SqlCommand(
-                "SELECT p.name FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK) " +
-                "JOIN dbo.systems sy ON sy.id=p.system_id " +
-                "JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=sy.contract_id " +
-                "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id AND ISNULL(o.archived,0)=0 " +
-                "AND ISNULL(c.stage_rest,0)=0 " +
-                "LEFT JOIN dbo.positions parent ON parent.id=p.parent_id AND parent.system_id=p.system_id " +
-                "WHERE p.id=@id AND sy.contract_id=@contract AND c.locked=0 " +
-                "AND (p.parent_id IS NULL OR (parent.id IS NOT NULL AND parent.parent_id IS NULL))", conn, tx);
-            scope.Parameters.Add("@id", SqlDbType.BigInt).Value = row.PositionId;
-            scope.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            if (scope.ExecuteScalar() is not string name || EstimateStatistics.IsWorkName(name))
-                throw new InvalidOperationException("Позиция вне договора; выдача отменена.");
-        }
+        if (ReadMovementTargets(conn, tx, contractId, rows, requireIssueHierarchy: true) is null)
+            throw new InvalidOperationException("Позиция вне договора; выдача отменена.");
 
         long shipmentId = 0;
         var created = false;

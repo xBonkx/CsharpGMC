@@ -1,0 +1,9 @@
+# S-1 — массовые движения закупок и проверка выдачи (13.12.2026)
+
+Scope: .28/.38/.40, transitional writer optimization. No schema, release or production connection.
+
+- Shared transactional ReadMovementTargets reads up to 256 typed position IDs per SELECT, validates exact membership, non-work name, contract lock, archive and stage-rest; issue retains its additional parent/system hierarchy guard. All chunks are checked before any mutation. No new writer or FIFO.
+- AddMovements keeps original movement/audit SQL statements, original input order, values, labels and trigger statement boundaries. It batches up to 64 pairs (128 commands) in SqlBatch on the existing transaction. Unexpected movement row count aborts the transaction. Existing document baseline, meta.rev, receipt before COMMIT and caller Undo restrictions unchanged.
+- For N receipt/return rows, source path changes from 3N individual provider executions to ceil(N/256) target queries + ceil(N/64) batch executions (2500: 7500 -> 50), excluding unchanged revision/baseline/receipt/open/COMMIT and provider internals. This is a static count of calls, not measured network latency or verified SQL roundtrips. Issue target validation alone changes from N to ceil(N/256); per-line ledger validation and writes deliberately unchanged.
+- Tests: ProcurementWriteIntegrityTests source regression, existing Procurement.SqlChecks 2500 movement scenario now verifies all audits; invalid foreign target in second chunk verifies no movement/audit/revision change. Existing two-row and issue integrity scenarios remain. Not executed in connector environment; build and Windows/SQL acceptance pending. Full test suite deferred to separately requested release.
+- Remaining: exact scoped protocol for movements/shipments, linked-ledger batching, lifecycle/Undo integration and real network/SQL measurements. Status PARTIAL.
