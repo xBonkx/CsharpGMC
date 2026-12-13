@@ -9,9 +9,12 @@ public static class MaterialsMerge
         IReadOnlySet<decimal> Prices, IReadOnlySet<decimal?> Costs, IReadOnlySet<string> Suppliers,
         IReadOnlySet<string> Notes, decimal? SingleMarkup, IReadOnlySet<decimal?> Markups);
 
+    // Shared by actual cost-tab grouping and the scoped SQL membership proof.
+    public static (string Name, string Unit) IdentityKey(string? name, string? unit) =>
+        ((name ?? "").Trim().ToLowerInvariant(), (unit ?? "").Trim().ToLowerInvariant());
+
     public static IEnumerable<List<CostMaterialsPosition>> Groups(IEnumerable<CostMaterialsPosition> positions) =>
-        positions.GroupBy(p => (Name: p.Name.Trim().ToLowerInvariant(),
-            Unit: (p.Unit ?? "").Trim().ToLowerInvariant())).Select(g => g.ToList());
+        positions.GroupBy(p => IdentityKey(p.Name, p.Unit)).Select(g => g.ToList());
 
     public static Summary Summarize(IEnumerable<CostMaterialsPosition> positions)
     {

@@ -244,7 +244,7 @@ public partial class EstimateView
             foreach (var r in rows)
             {
                 token.ThrowIfCancellationRequested();
-                var key = (r.Name.Trim().ToLowerInvariant(), r.Unit.Trim().ToLowerInvariant());
+                var key = GmcSmeta.Core.Domain.MaterialsMerge.IdentityKey(r.Name, r.Unit);
                 if (!map.TryGetValue(key, out var m))
                 {
                     m = new SummaryRec

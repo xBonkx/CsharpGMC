@@ -1,0 +1,129 @@
+using System.Data;
+using System.Text.Json;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+public enum SqlCostGroupMode { System, Same, Supplier, SupplierSame }
+
+/// <summary>Frozen full, unfiltered top-row group. Never infer a group from just the
+/// selected IDs; compare the exact displayed membership with a caller-owned Snapshot.
+/// Current v2 candidate still excludes linked/child/procurement targets.
+/// All future identity, membership and supplier writers MUST take the contract
+/// Membership scope exclusively before a change that can alter these groups.</summary>
+public sealed class SqlCostGroupOriginal
+{
+    private const int MaxKeyChars = 4096;
+    private const int MaxScannedRows = 100_000;
+    public long ContractId { get; }
+    public SqlCostGroupMode Mode { get; }
+    public long? SystemId { get; }
+    public string Name { get; }
+    public string Unit { get; }
+    public string Supplier { get; }
+    public IReadOnlyList<long> PositionIds { get; }
+    internal SqlWriteExpectation Evidence { get; }
+
+    private SqlCostGroupOriginal(long contractId, SqlCostGroupMode mode, long? systemId,
+        string? name, string? unit, string? supplier, IEnumerable<long> displayedIds)
+    {
+        if (contractId <= 0 || !Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(contractId));
+        ArgumentNullException.ThrowIfNull(displayedIds);
+        var ids = displayedIds.Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).Order().ToArray();
+        if (ids.Length is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
+            ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Length)
+            throw new ArgumentException("Exact distinct group of 1–32 positions required.", nameof(displayedIds));
+        if ((mode == SqlCostGroupMode.System) != (systemId is > 0) ||
+            mode != SqlCostGroupMode.System && systemId is not null)
+            throw new ArgumentException("System group requires its exact system ID.", nameof(systemId));
+        if (mode is not (SqlCostGroupMode.Same or SqlCostGroupMode.SupplierSame) &&
+            (name is not null || unit is not null) ||
+            mode is not (SqlCostGroupMode.Supplier or SqlCostGroupMode.SupplierSame) && supplier is not null)
+            throw new ArgumentException("Unexpected group key.");
+        if (new[] { name, unit, supplier }.Any(s => s?.Length > MaxKeyChars))
+            throw new ArgumentException("Group key budget exceeded.");
+        ContractId = contractId; Mode = mode; SystemId = systemId;
+        (Name, Unit) = MaterialsMerge.IdentityKey(name, unit);
+        Supplier = supplier ?? "";
+        PositionIds = Array.AsReadOnly(ids);
+        // Bind the exact group selector and membership to the operation identity.
+        // This is a logical dependency, never used as a dynamic SQL identifier.
+        Evidence = new(new(SqlWriteEntity.Contract, contractId, "display_group"),
+            SqlWriteValue.From(JsonSerializer.Serialize(new { Mode, SystemId, Name, Unit, Supplier, Ids = ids })));
+    }
+
+    /// <summary>Only full groups captured before input are supported. Filtered
+    /// Summary groups cannot be passed as a full group; membership must match SQL.</summary>
+    public static SqlCostGroupOriginal Capture(SqlConnection connection, SqlTransaction transaction,
+        long contractId, SqlCostGroupMode mode, IEnumerable<long> displayedIds,
+        long? systemId = null, string? name = null, string? unit = null, string? supplier = null)
+    {
+        if (!ReferenceEquals(transaction.Connection, connection) || transaction.IsolationLevel != IsolationLevel.Snapshot)
+            throw new InvalidOperationException("Displayed group requires active Snapshot.");
+        var result = new SqlCostGroupOriginal(contractId, mode, systemId, name, unit, supplier, displayedIds);
+        result.RequireCurrent(connection, transaction);
+        return result;
+    }
+
+    internal bool Matches(long system, string? name, string? unit, string? supplier)
+    {
+        if (Mode == SqlCostGroupMode.System) return system == SystemId;
+        if (Mode is SqlCostGroupMode.Supplier or SqlCostGroupMode.SupplierSame &&
+            !string.Equals(Supplier, supplier ?? "", StringComparison.Ordinal)) return false;
+        return Mode == SqlCostGroupMode.Supplier || MaterialsMerge.IdentityKey(name, unit) == (Name, Unit);
+    }
+
+    internal void RequireTargets(IEnumerable<SqlPurchasePriceOriginal> originals)
+    {
+        var rows = originals.ToArray();
+        if (rows.Any(o => o.ContractId != ContractId) ||
+            !rows.Select(o => o.PositionId).Order().SequenceEqual(PositionIds))
+            throw new ArgumentException("Numeric originals do not exactly cover the captured group.");
+    }
+
+    internal void RequireCurrent(SqlConnection connection, SqlTransaction transaction)
+    {
+        SqlServerWorkspace.RequirePilotDatabase(connection.ConnectionString);
+        if (!ReferenceEquals(transaction.Connection, connection) ||
+            transaction.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted))
+            throw new InvalidOperationException("Active group evidence transaction required.");
+        // The UI's invariant .NET comparison is intentional. SQL collations
+        // cannot be assumed equivalent (case, trailing spaces, Unicode).
+        // Read only identity columns, not financial values or document snapshots.
+        using var cmd = new SqlCommand("""
+            SELECT p.id,p.system_id,p.name,p.unit,sup.name
+            FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+            LEFT JOIN dbo.procurement pr ON pr.position_id=p.id
+            LEFT JOIN dbo.suppliers sup ON sup.id=pr.supplier_id
+            WHERE sy.contract_id=@contract AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0
+              AND (@system IS NULL OR sy.id=@system)
+            ORDER BY p.id;
+            """, connection, transaction);
+        cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = ContractId;
+        cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = (object?)SystemId ?? DBNull.Value;
+        using var reader = cmd.ExecuteReader();
+        var index = 0;
+        var scanned = 0;
+        long previous = 0;
+        while (reader.Read())
+        {
+            var id = SqlInteger.ReadInt64(reader, 0);
+            if (++scanned > MaxScannedRows || id <= previous)
+                throw new SqlWriteDependencyException("Ambiguous or oversized group membership.");
+            previous = id;
+            string Text(int ordinal)
+            {
+                if (reader.IsDBNull(ordinal)) return "";
+                if (reader.GetChars(ordinal, 0, null, 0, 0) > MaxKeyChars)
+                    throw new SqlWriteDependencyException("Group identity text budget exceeded.");
+                return reader.GetString(ordinal);
+            }
+            if (!Matches(SqlInteger.ReadInt64(reader, 1), Text(2), Text(3), Text(4))) continue;
+            if (index >= PositionIds.Count || PositionIds[index++] != id)
+                throw new SqlWriteDependencyException("Displayed cost group membership changed.");
+        }
+        if (index != PositionIds.Count || reader.NextResult())
+            throw new SqlWriteDependencyException("Displayed cost group membership changed.");
+    }
+}
