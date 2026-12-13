@@ -1,3 +1,5 @@
+13.12.2026 — S-1.25 started PARTIAL; .14/.16/.19/.20/.38/.40 updated: direct work_cost/work_sell scalar in shared numeric engine, own receipt/inverse, signed cost exception, no formula lock/LOB payload, mixed targeted readback. 3 xUnit +5 Pilot scenarios prepared, not run; grouped/linked effects, WPF, DDL/release unchanged. 24 PARTIAL/30 NOT STARTED/0 CODE READY/0 DONE. [Подробности](S1_SUMMARY_PLANNING_20261213.md).
+
 13.12.2026 — S-1.14/.16/.19/.20/.23/.37/.38/.40 PARTIAL: shared logical numeric writer for qty/price/purchase_price/work_price, coalesced one-query mixed projection, independent logical FIFO after confirmed isolated rollback, 6 xUnit +8 Pilot scenarios prepared not run. Narrow schema28 plain KP only; linked effects/WPF/DDL/release unchanged. 23 PARTIAL/31 NOT STARTED/0 CODE READY/0 DONE. [Подробности](S1_NUMERIC_FIELDS_20261213.md).
 
 13.12.2026 — S-1.14/.16/.19/.23/.38/.40 PARTIAL: logical formula_purchase_price key + SQL-native price, shared physical CAS/lock, single/atomic32 and logical own inverse preserving foreign map keys, bounded physical JSON and existing notification projection. 15 xUnit +7 Pilot cases prepared, not run; WPF/DDL/release unchanged. 23 PARTIAL/31 NOT STARTED/0 CODE READY/0 DONE. [Подробности](S1_FORMULA_KEYS_20261213.md).
@@ -704,7 +706,7 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 ## S-1 — самостоятельная инициатива P0: независимое сохранение и скорость SQL
 
-**S-1 (SQL-CONCUR-01) · IN PROGRESS.** [Отдельный TODO: 54 конечные подзадачи](SQL_CONCURRENCY_TODO_20261213.md). Независимые поля и строки одной сметы должны сохраняться без общей блокировки программы/сметы; полный охват действующих writers, Undo, уведомлений, пакетирования и приёмки. Не дочерняя задача Ф61. Собственный учёт: 31 NOT STARTED, 23 PARTIAL, 0 DONE; не включать в четыре канонические таблицы основных замечаний и не суммировать с Ф61. Существующие критерии Ф61 не отменены.
+**S-1 (SQL-CONCUR-01) · IN PROGRESS.** [Отдельный TODO: 54 конечные подзадачи](SQL_CONCURRENCY_TODO_20261213.md). Независимые поля и строки одной сметы должны сохраняться без общей блокировки программы/сметы; полный охват действующих writers, Undo, уведомлений, пакетирования и приёмки. Не дочерняя задача Ф61. Собственный учёт: 30 NOT STARTED, 24 PARTIAL, 0 DONE; не включать в четыре канонические таблицы основных замечаний и не суммировать с Ф61. Существующие критерии Ф61 не отменены.
 
 ## Приоритет владельца P0 — совместное редактирование
 
