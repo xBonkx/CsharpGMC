@@ -1,43 +1,41 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media;
 
 namespace GmcSmeta.App;
 
 /// <summary>Visual contents of the estimate totals tab; constructed on first access.</summary>
 public partial class EstimateTotalsPanel : Grid
 {
+    private static readonly DependencyPropertyDescriptor ScrollbarVisibility =
+        DependencyPropertyDescriptor.FromProperty(ScrollViewer.ComputedHorizontalScrollBarVisibilityProperty, typeof(ScrollViewer));
+    private ScrollViewer? _stripViewer;
+
     public EstimateTotalsPanel()
     {
         InitializeComponent();
-        // cost_totals_view.py keeps the horizontal scrollbar strip even while it is empty.
-        TotalsGrid.Loaded += (_, _) => ReserveScrollbarStrip(FindScrollViewer(TotalsGrid));
+        // Keep the horizontal scrollbar strip even while it is empty.
+        TotalsGrid.Loaded += (_, _) => ReserveScrollbarStrip(GridViewportOffsets.FindScrollViewer(TotalsGrid));
+        TotalsGrid.Unloaded += (_, _) => ReserveScrollbarStrip(null);
     }
 
     private void ReserveScrollbarStrip(ScrollViewer? viewer)
     {
-        if (viewer is null) return;
-        var hidden = (double)FindResource("LayoutTotalsScrollbarSizeHint");
-        var padding = (Thickness)FindResource("LayoutTotalsTablePadding");
-        void Update()
+        if (!ReferenceEquals(_stripViewer, viewer))
         {
-            var strip = viewer.ComputedHorizontalScrollBarVisibility == Visibility.Visible ? 0 : hidden;
-            TotalsFrame.Padding = new Thickness(padding.Left, padding.Top, padding.Right, padding.Bottom + strip);
+            if (_stripViewer is { } prior) ScrollbarVisibility.RemoveValueChanged(prior, UpdateScrollbarStrip);
+            _stripViewer = viewer;
+            if (viewer is not null) ScrollbarVisibility.AddValueChanged(viewer, UpdateScrollbarStrip);
         }
-        System.ComponentModel.DependencyPropertyDescriptor
-            .FromProperty(ScrollViewer.ComputedHorizontalScrollBarVisibilityProperty, typeof(ScrollViewer))
-            .AddValueChanged(viewer, (_, _) => Update());
-        Update();
+        if (viewer is not null) UpdateScrollbarStrip(viewer, EventArgs.Empty);
     }
 
-    private static ScrollViewer? FindScrollViewer(DependencyObject root)
+    private void UpdateScrollbarStrip(object? sender, EventArgs e)
     {
-        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
-        {
-            var child = VisualTreeHelper.GetChild(root, i);
-            if (child is ScrollViewer viewer) return viewer;
-            if (FindScrollViewer(child) is { } nested) return nested;
-        }
-        return null;
+        if (_stripViewer is not { } viewer || !ReferenceEquals(sender, viewer)) return;
+        var hidden = (double)FindResource("LayoutTotalsScrollbarSizeHint");
+        var padding = (Thickness)FindResource("LayoutTotalsTablePadding");
+        var strip = viewer.ComputedHorizontalScrollBarVisibility == Visibility.Visible ? 0 : hidden;
+        TotalsFrame.Padding = new Thickness(padding.Left, padding.Top, padding.Right, padding.Bottom + strip);
     }
 }

@@ -10,7 +10,21 @@ namespace GmcSmeta.App;
 internal sealed record GridViewportOffsets(double Vertical, double Horizontal)
 {
     internal static ScrollViewer? FindScrollViewer(DataGrid grid) =>
-        grid.Template?.FindName("DG_ScrollViewer", grid) as ScrollViewer;
+        grid.Template?.FindName("DG_ScrollViewer", grid) as ScrollViewer ?? FindOuterViewer(grid);
+
+    // Custom themes can omit the standard part name. Never enter data rows,
+    // nested grids or cell editors when looking for the outer viewport.
+    private static ScrollViewer? FindOuterViewer(DependencyObject root)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is ScrollViewer viewer) return viewer;
+            if (child is DataGrid or DataGridRow or DataGridCell) continue;
+            if (FindOuterViewer(child) is { } nested) return nested;
+        }
+        return null;
+    }
 
     internal static ScrollContentPresenter? FindViewport(ScrollViewer? scroll) =>
         scroll?.Template?.FindName("PART_ScrollContentPresenter", scroll) as ScrollContentPresenter;

@@ -93,8 +93,7 @@ internal sealed class SummaryColumnFit
         return true;
     }
 
-    private ScrollViewer? Viewer() =>
-        _grid.Template?.FindName("DG_ScrollViewer", _grid) as ScrollViewer;
+    private ScrollViewer? Viewer() => GridViewportOffsets.FindScrollViewer(_grid);
 
     private void ViewportChanged(object sender, ScrollChangedEventArgs e)
     {

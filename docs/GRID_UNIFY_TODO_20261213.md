@@ -297,3 +297,6 @@
 
 ## 13.12 — общая keyed viewport КС-2 (.03/.04)
 - 13.12.2026 — GRID-UNIFY-01.03/.04 PARTIAL: GridSelectionScope.RestoreKeyedCellsAndCurrent supports composite keys and optional exact owner guard; long wrapper unchanged. Cached ActViewport uses same fenced selection diff, exact live capture, separate section/position identity, current-first, 8/4096 limits and existing document/filter/load checks. Removed independent clear/add loop. Source and WPF composite/stale owner cases prepared, not run; SQL/FIFO/Undo unchanged; 12 PARTIAL/0 DONE.
+
+## 13.12 — общий viewport lookup и lifetime scrollbar strip (.04/.09/.10/.12)
+- 13.12.2026 — GRID-UNIFY-01.04/.09/.10/.12 PARTIAL: общий GridViewportOffsets.FindScrollViewer для КП, Сводной и Итогов, стандартный template part + fallback исключает nested grid/row/cell. Итоги отсоединяют DependencyPropertyDescriptor handler на Unloaded/смене viewer, повторный Loaded не накапливает подписки. Сохранены 11 DIP scrollbar reserve и все sizing policies. Исправлены generic test tuple type и ленивость retired enumeration. Source checks prepared, not run; SQL/FIFO/Undo unchanged; 12 PARTIAL/0 DONE.

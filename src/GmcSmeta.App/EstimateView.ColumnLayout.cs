@@ -74,25 +74,7 @@ public partial class EstimateView
         }
     }
 
-    private ScrollViewer? EstimateScrollViewer()
-    {
-        if (EstimateGrid.Template?.FindName("DG_ScrollViewer", EstimateGrid) is ScrollViewer named)
-            return named;
-        // Custom themes may use a different template part name. Stop at the
-        // outer viewer, not an editor's nested scroll viewer.
-        return FindOuterScrollViewer(EstimateGrid);
-    }
-
-    private static ScrollViewer? FindOuterScrollViewer(DependencyObject root)
-    {
-        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
-        {
-            var child = VisualTreeHelper.GetChild(root, i);
-            if (child is ScrollViewer scroll) return scroll;
-            if (FindOuterScrollViewer(child) is { } nested) return nested;
-        }
-        return null;
-    }
+    private ScrollViewer? EstimateScrollViewer() => GridViewportOffsets.FindScrollViewer(EstimateGrid);
 
     private void RequestEstimateColumnFit()
     {

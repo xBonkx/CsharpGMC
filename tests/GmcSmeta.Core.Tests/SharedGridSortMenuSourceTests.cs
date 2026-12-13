@@ -85,6 +85,17 @@ public sealed class SharedGridSortMenuSourceTests
     }
 
     [Fact]
+    public void ViewportLookupUsesOneOuterViewerPolicy()
+    {
+        Assert.Contains("GridViewportOffsets.FindScrollViewer(EstimateGrid)", Read("EstimateView.ColumnLayout.cs"));
+        Assert.Contains("GridViewportOffsets.FindScrollViewer(_grid)", Read("SummaryColumnFit.cs"));
+        Assert.Contains("GridViewportOffsets.FindScrollViewer(TotalsGrid)", Read("EstimateTotalsPanel.xaml.cs"));
+        var viewport = Read("GridViewportOffsets.cs");
+        Assert.Contains("FindOuterViewer(grid)", viewport);
+        Assert.Contains("if (child is DataGrid or DataGridRow or DataGridCell) continue;", viewport);
+    }
+
+    [Fact]
     public void EstimateHeaderSortKeepsHierarchyAndGuardsDraftView()
     {
         var source = Read("EstimateView.Sorting.cs");

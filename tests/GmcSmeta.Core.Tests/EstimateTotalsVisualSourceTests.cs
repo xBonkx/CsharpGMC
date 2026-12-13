@@ -92,7 +92,13 @@ public sealed class EstimateTotalsVisualSourceTests
         // KP-TOT-19/21: Python keeps an empty 11 DIP scrollbar strip under the last row and paints
         // the accent tile caption white (theme.py:63).
         Assert.Equal("11", Metric("LayoutTotalsScrollbarSizeHint"));
-        Assert.Contains("ComputedHorizontalScrollBarVisibility", Source("EstimateTotalsPanel.xaml.cs"));
+        var code = Source("EstimateTotalsPanel.xaml.cs");
+        Assert.Contains("ComputedHorizontalScrollBarVisibility", code);
+        Assert.Contains("GridViewportOffsets.FindScrollViewer(TotalsGrid)", code);
+        Assert.Contains("TotalsGrid.Unloaded += (_, _) => ReserveScrollbarStrip(null);", code);
+        Assert.Contains("ScrollbarVisibility.RemoveValueChanged(prior, UpdateScrollbarStrip)", code);
+        Assert.Contains("ScrollbarVisibility.AddValueChanged(viewer, UpdateScrollbarStrip)", code);
+        Assert.Contains("!ReferenceEquals(_stripViewer, viewer)", code);
         var caption = frame.Parent!.Descendants().Single(e => (string?)e.Attribute(X + "Name") == "TotalsTileSellCaption");
         Assert.Equal("White", (string?)caption.Attribute("Foreground"));
         var page = frame.Parent;
