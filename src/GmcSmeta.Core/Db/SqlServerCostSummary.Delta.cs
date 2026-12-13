@@ -39,15 +39,8 @@ public static partial class SqlServerCostSummary
         if (contractId <= 0 || positionId <= 0 || !SupportsCostRowDelta(field) ||
             string.IsNullOrWhiteSpace(committedRevision) ||
             !CostSummaryOrigin.Matches(baseline, conn, contractId)) return null;
-        CostSummaryRow? previous = null;
-        foreach (var row in baseline.Rows)
-        {
-            token.ThrowIfCancellationRequested();
-            if (row.Id != positionId) continue;
-            if (previous is not null) return null;
-            previous = row;
-        }
-        if (previous is null) return null;
+        if (!CostRowPreview.TryGetUniqueById(baseline.Rows, positionId, PreviewRowId, out var previous, token) ||
+            previous is null) return null;
         string Revision() => SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult();
         if (Revision() != committedRevision) return null;
         using var timing = StartupTrace.Measure("cost_targeted_row_readback");
