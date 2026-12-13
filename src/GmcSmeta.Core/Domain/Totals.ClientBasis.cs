@@ -103,13 +103,10 @@ public static partial class Totals
             displayed.Count == rows.Count && displayed.All(row => rows.TryGetValue(row.Id, out var value) &&
                 value.SystemId == row.SystemId && value.Qty == row.Qty && value.Price == row.UPrice);
 
-        internal ClientBasis? TryAdvance(IReadOnlyDictionary<long, SqlPositionFeedFields> fields,
+        internal bool MatchesChanges(IReadOnlyDictionary<long, SqlPositionFeedFields> fields,
             IReadOnlyDictionary<long, ClientRow> observed, CancellationToken token)
         {
-            token.ThrowIfCancellationRequested();
-            if (fields.Count != observed.Count || fields.Count > SqlNoteWriteBaseline.MaxRefreshPositions) return null;
-            var nextRows = rows.ToBuilder();
-            var m = materials; var w = work;
+            if (fields.Count != observed.Count || fields.Count > SqlNoteWriteBaseline.MaxRefreshPositions) return false;
             foreach (var pair in observed)
             {
                 token.ThrowIfCancellationRequested();
@@ -118,8 +115,25 @@ public static partial class Totals
                     !fields.TryGetValue(row.Id, out var mask) || row.SystemId != old.SystemId ||
                     ((mask & SqlPositionFeedFields.Quantity) == 0 && row.Qty != old.Qty) ||
                     ((mask & SqlPositionFeedFields.SalePrice) == 0 && row.Price != old.Price) ||
-                    ((mask & SqlPositionFeedFields.WorkPrice) == 0 && row.WorkPrice != old.WorkPrice) ||
-                    !TryContribution(old, roundRows, out var oldM, out var oldW) ||
+                    ((mask & SqlPositionFeedFields.WorkPrice) == 0 && row.WorkPrice != old.WorkPrice))
+                    return false;
+            }
+            return true;
+        }
+
+        internal ClientBasis? TryAdvance(IReadOnlyDictionary<long, SqlPositionFeedFields> fields,
+            IReadOnlyDictionary<long, ClientRow> observed, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!MatchesChanges(fields, observed, token)) return null;
+            var nextRows = rows.ToBuilder();
+            var m = materials; var w = work;
+            foreach (var pair in observed)
+            {
+                token.ThrowIfCancellationRequested();
+                var row = pair.Value;
+                var old = rows[row.Id];
+                if (!TryContribution(old, roundRows, out var oldM, out var oldW) ||
                     !TryContribution(row, roundRows, out var newM, out var newW))
                     return null;
                 m -= oldM; m += newM; w -= oldW; w += newW;
