@@ -1,0 +1,72 @@
+{
+  "id": "SQL-CONCUR-01.05",
+  "version": 1,
+  "date": "2026-12-13",
+  "state": "provisional",
+  "source_baseline": "docs/SQL_CONCURRENCY_BASELINE_20261213.md",
+  "source_baseline_sha": "fc64c07e",
+  "source_todo_section": "docs/SQL_CONCURRENCY_TODO_20261213.md#s-105--предварительный-бюджет-измерений-не-результат-приёмки",
+  "baseline_commands": {
+    "baseline_per_operation": 3,
+    "save_cell_per_operation": 8,
+    "equivalent_original_plus_write": 11,
+    "commit_per_operation": 1
+  },
+  "provider_commands": {
+    "single_equivalent_max": 11,
+    "single_equivalent_target": 9,
+    "atomic_group_max": 6,
+    "atomic_group_max_cells": 32,
+    "no_regression_ratio_max": 1.0,
+    "bulk_legacy_reduction_min_ratio": 0.50
+  },
+  "latency_ms": {
+    "ui_p95_max": 100,
+    "ordinary_pause_max": 250,
+    "single_p95_no_regression_ratio": 1.0,
+    "paired_network_reduction_min_ratio": 0.20
+  },
+  "concurrency": {
+    "independent_false_conflicts_max": 0,
+    "same_cell_peer_rejections_expected": 1,
+    "peer_commit_before_parent_release": true
+  },
+  "allocations": {
+    "managed_reduction_min_ratio": 0.20,
+    "no_increase_without_evidence_ratio": 1.0
+  },
+  "repeatability": {
+    "warmup_iterations": 1,
+    "measured_operations_min": 30,
+    "repetitions": 3,
+    "aggregate": "per_repeat_distribution"
+  },
+  "load": {
+    "documents": 2,
+    "rows_per_document": 2500,
+    "row_counts": [100, 2500, 10000],
+    "ui_rows": 25000,
+    "clients": [1, 2],
+    "memory_modes": ["normal", "limited"],
+    "scenarios": [
+      "different_documents",
+      "same_document_different_rows",
+      "same_row_independent_fields",
+      "same_cell_conflict",
+      "hundred_edits",
+      "bulk",
+      "refresh",
+      "undo"
+    ],
+    "separate_measurements": [
+      "lock_waits",
+      "network",
+      "deadlock_retry",
+      "connection_opens",
+      "allocations",
+      "peak_managed_bytes",
+      "peak_private_bytes",
+      "gc"
+    ]
+  }
+}
