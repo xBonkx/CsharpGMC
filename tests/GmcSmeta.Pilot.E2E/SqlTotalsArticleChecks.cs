@@ -339,6 +339,8 @@ internal static class SqlTotalsArticleChecks
             includePlanningRows: true, includeClientAmounts: true).GetAwaiter().GetResult();
         financialGate = new SqlNoteFeedPublicationGate(financial.View, financial.Cursor);
         var clientBasis = financial;
+        if (!clientBasis.HasExactClientBasis)
+            throw new Exception("Synthetic 2500-row client basis failed exact proof.");
         financialGate.SetFinancialRowPending(secondTarget, true);
         Numeric(target, SqlPositionNumericField.Quantity, "54");
         Numeric(target, SqlPositionNumericField.SalePrice, "61.25");
@@ -348,7 +350,8 @@ internal static class SqlTotalsArticleChecks
         financialTicket = financialGate.TryBegin()!;
         delta = financial.ReadNextAsync(cs, financialTicket).GetAwaiter().GetResult();
         financial = delta.Next ?? throw new Exception("Client amount delta refused: " + delta.Readback.Reason);
-        if (!ReferenceEquals(clientBasis.Summary.Systems, financial.Summary.Systems) ||
+        if (delta.ClientCalculation != SqlClientCalculation.ExactDelta || !financial.HasExactClientBasis ||
+            !ReferenceEquals(clientBasis.Summary.Systems, financial.Summary.Systems) ||
             !ReferenceEquals(clientBasis.Summary.Rows.First(r => r.Id == secondTarget),
                 financial.Summary.Rows.First(r => r.Id == secondTarget)) ||
             financial.Summary.Rows.Single(r => r.Id == target).Qty != 54m ||
@@ -368,7 +371,8 @@ internal static class SqlTotalsArticleChecks
         financialTicket = financialGate.TryBegin()!;
         delta = financial.ReadNextAsync(cs, financialTicket).GetAwaiter().GetResult();
         financial = delta.Next ?? throw new Exception("Client amount catch-up refused.");
-        if (!financialGate.ConfirmPublished(delta.Readback)) throw new Exception("Client cursor not confirmed.");
+        if (delta.ClientCalculation != SqlClientCalculation.ExactDelta || !financialGate.ConfirmPublished(delta.Readback))
+            throw new Exception("Client cursor not confirmed through exact delta.");
         CompareFull(financial);
         Pass("financial_client_pending_row_defers_then_refreshes_authoritative_totals");
 
@@ -381,13 +385,41 @@ internal static class SqlTotalsArticleChecks
                 t.Entity == SqlWriteEntity.Position && t.Id == secondTarget && t.Field == "formula_price") ||
             delta.Readback.Page.Notifications.SelectMany(n => n.Targets).Any(t =>
                 t.Entity == SqlWriteEntity.Position && t.Id == secondTarget && t.Field == "price") ||
+            delta.ClientCalculation != SqlClientCalculation.None ||
             !ReferenceEquals(formulaBasis.Amounts, financial.Amounts) ||
             !ReferenceEquals(formulaBasis.Totals, financial.Totals) ||
             !financialGate.ConfirmPublished(delta.Readback))
             throw new Exception("Logical formula-only notification caused financial reread or lost evidence.");
         CompareFull(financial);
-        financialGate.Close();
         Pass("financial_client_formula_only_event_reuses_amounts_and_totals");
+
+        // Force a contribution larger than the exact-sum proof allows (not
+        // an invalid business input). Canonical calculation must still work.
+        Numeric(target, SqlPositionNumericField.SalePrice, "100000000000");
+        financialTicket = financialGate.TryBegin()!;
+        delta = financial.ReadNextAsync(cs, financialTicket).GetAwaiter().GetResult();
+        financial = delta.Next ?? throw new Exception("Out-of-proof contribution refused instead of fallback.");
+        if (delta.ClientCalculation != SqlClientCalculation.FullNumericRead || financial.HasExactClientBasis ||
+            !financialGate.ConfirmPublished(delta.Readback))
+            throw new Exception("Out-of-proof contribution incorrectly used incremental sum.");
+        CompareFull(financial);
+        Numeric(target, SqlPositionNumericField.SalePrice, "61.25");
+        financialTicket = financialGate.TryBegin()!;
+        delta = financial.ReadNextAsync(cs, financialTicket).GetAwaiter().GetResult();
+        financial = delta.Next ?? throw new Exception("Client basis rebuild refused.");
+        if (delta.ClientCalculation != SqlClientCalculation.FullNumericRead || !financial.HasExactClientBasis ||
+            !financialGate.ConfirmPublished(delta.Readback))
+            throw new Exception("Canonical fallback failed to rebuild exact evidence.");
+        CompareFull(financial);
+        Numeric(target, SqlPositionNumericField.WorkPrice, "19.25");
+        financialTicket = financialGate.TryBegin()!;
+        delta = financial.ReadNextAsync(cs, financialTicket).GetAwaiter().GetResult();
+        financial = delta.Next ?? throw new Exception("Client exact refresh after recovery refused.");
+        if (delta.ClientCalculation != SqlClientCalculation.ExactDelta || !financialGate.ConfirmPublished(delta.Readback))
+            throw new Exception("Client basis recovery did not restore exact incremental calculation.");
+        CompareFull(financial);
+        financialGate.Close();
+        Pass("financial_client_exact_proof_fallback_rebuild_and_resume");
         return outcomes.ToArray();
     }
 }
