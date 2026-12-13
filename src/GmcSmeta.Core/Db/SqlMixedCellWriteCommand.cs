@@ -50,7 +50,7 @@ public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
     /// Repeated targets or overlapping physical/dependency scopes are rejected.</summary>
     public static SqlMixedCellWriteCommand Create(Guid operationId, Guid session, Guid atomicGroupId,
         IEnumerable<NoteEdit>? notes = null, IEnumerable<NumericEdit>? numbers = null,
-        IEnumerable<ProcurementEdit>? procurements = null, DateTime inputDay = default)
+        IEnumerable<ProcurementEdit>? procurements = null, DateTime? inputDay = null)
     {
         if (operationId == Guid.Empty || session == Guid.Empty || atomicGroupId == Guid.Empty)
             throw new ArgumentException("Operation, owner and explicit atomic group required.");
@@ -64,6 +64,8 @@ public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
             throw new ArgumentException("Every edit needs an exact displayed original and input.");
         if (procurementRows.Any(e => e.Original.Field == SqlProcurementField.Supplier))
             throw new ArgumentException("Use the dedicated captured-supplier group.");
+        if (inputDay is null && procurementRows.Any(e => e.Original.Field == SqlProcurementField.DueDate))
+            throw new ArgumentException("Capture the input day before preparing relative procurement dates.", nameof(inputDay));
         var identities = noteRows.Select(e => (e.Original.ContractId, e.Original.ProtocolEpoch))
             .Concat(numericRows.Select(e => (e.Original.ContractId, e.Original.ProtocolEpoch)))
             .Concat(procurementRows.Select(e => (e.Original.ContractId, e.Original.ProtocolEpoch)))
@@ -89,7 +91,7 @@ public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
         foreach (var group in procurementRows.GroupBy(e => e.Original.Field).OrderBy(g => g.Key))
         {
             var command = SqlProcurementFieldCommand.CreateGroup(group.Select(e => e.Original),
-                operationId, session, group.ToDictionary(e => e.Original.PositionId, e => e.Input), inputDay, atomicGroupId);
+                operationId, session, group.ToDictionary(e => e.Original.PositionId, e => e.Input), inputDay.GetValueOrDefault(), atomicGroupId);
             parts.Add(new(command.Intent, command));
         }
         return new(parts.ToArray(), operationId, session, identities[0].ProtocolEpoch, atomicGroupId, history: false);
