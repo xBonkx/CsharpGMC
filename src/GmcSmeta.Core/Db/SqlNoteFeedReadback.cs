@@ -64,9 +64,9 @@ public static class SqlNoteFeedReadback
         ArgumentNullException.ThrowIfNull(ticket);
         token.ThrowIfCancellationRequested();
         // Feed validates Snapshot, connection and Pilot scope, including on an empty page.
-        var page = SqlWriteNotificationFeed.Read(connection, transaction, ticket.Cursor, pageSize);
+        var page = SqlWriteNotificationFeed.Read(connection, transaction, ticket.Cursor, pageSize, token);
         token.ThrowIfCancellationRequested();
-        var plan = Plan(ticket, page);
+        var plan = Plan(ticket, page, token);
         if (plan.State != SqlNoteFeedRefreshState.Ready)
             return new(ticket, page, plan.State, [], plan.Reason);
         if (plan.Targets.Length == 0 && plan.ProcurementTargets.Length == 0)
@@ -75,13 +75,13 @@ public static class SqlNoteFeedReadback
         {
             if (plan.ProcurementTargets.Length != 0)
             {
-                var procurement = SqlProcurementFeedProjection.Read(connection, transaction, ticket.View, plan.ProcurementTargets);
+                var procurement = SqlProcurementFeedProjection.Read(connection, transaction, ticket.View, plan.ProcurementTargets, token);
                 token.ThrowIfCancellationRequested();
                 if (procurement.Any(o => o.ProtocolEpoch != ticket.Cursor.ProtocolEpoch))
                     return new(ticket, page, SqlNoteFeedRefreshState.RequiresResync, [], "OriginalEpochChanged");
                 return new(ticket, page, SqlNoteFeedRefreshState.Ready, [], procurementOriginals: procurement);
             }
-            var projection = SqlPositionFeedProjection.Read(connection, transaction, ticket.View.ContractId, plan.Targets);
+            var projection = SqlPositionFeedProjection.Read(connection, transaction, ticket.View.ContractId, plan.Targets, token);
             token.ThrowIfCancellationRequested();
             if (projection.Notes.Any(o => o.ProtocolEpoch != ticket.Cursor.ProtocolEpoch) ||
                 projection.Numbers.Any(o => o.ProtocolEpoch != ticket.Cursor.ProtocolEpoch))
@@ -94,8 +94,9 @@ public static class SqlNoteFeedReadback
         }
     }
 
-    internal static SqlNoteFeedPlan Plan(SqlNoteFeedReadTicket ticket, SqlWriteFeedPage page)
+    internal static SqlNoteFeedPlan Plan(SqlNoteFeedReadTicket ticket, SqlWriteFeedPage page, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         if (page.RequiresResync) return new(SqlNoteFeedRefreshState.RequiresResync, [], page.Reason);
         var targets = new Dictionary<long, SqlPositionFeedFields>();
         var procurements = new Dictionary<long, SqlPositionFeedFields>();
@@ -104,6 +105,7 @@ public static class SqlNoteFeedReadback
         var oversized = false;
         foreach (var notification in page.Notifications)
         {
+            token.ThrowIfCancellationRequested();
             if (notification.ProtocolEpoch != ticket.Cursor.ProtocolEpoch)
                 return new(SqlNoteFeedRefreshState.RequiresResync, [], "NotificationEpochChanged");
             foreach (var target in notification.Targets)
