@@ -45,7 +45,7 @@ public partial class ProcurementPane
     private void ResumeVisibleBuyReads()
     {
         if (!IsLoaded || !IsVisible || _batchBusy || _ordinaryReloadCancellation is not null ||
-            BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: true }) return;
+            GridEditInteraction.HasPendingEdit(BuyGrid)) return;
         if (_needsReloadAfterAttach)
             _ = TryReloadAsync(requiredReadback: false);
         else if (_historyNeedsResume)
@@ -93,7 +93,7 @@ public partial class ProcurementPane
                 SqlServerProcurement.ReadBuySnapshotIfChanged(_connectionString, _contractId,
                     cachedRevision, cachedDay, token, publishedCanWrite: cachedCanWrite, captureWriteBaseline: true), token);
             if (token.IsCancellationRequested || generation != _reloadGeneration || !IsLoaded) return false;
-            if (BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: true })
+            if (GridEditInteraction.HasPendingEdit(BuyGrid))
                 throw new InvalidOperationException("Завершите редактирование строки и обновите закупки.");
             if (snapshot is null)
             {
@@ -105,7 +105,7 @@ public partial class ProcurementPane
                         _connectionString, _contractId, "", null, token, captureWriteBaseline: true), token);
                     if (token.IsCancellationRequested || generation != _reloadGeneration || !IsLoaded) return false;
                     if (snapshot is null) throw new InvalidOperationException("Не получен снимок закупок.");
-                    if (BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: true })
+                    if (GridEditInteraction.HasPendingEdit(BuyGrid))
                         throw new InvalidOperationException("Завершите редактирование строки и обновите закупки.");
                 }
                 else
@@ -126,7 +126,7 @@ public partial class ProcurementPane
             if (token.IsCancellationRequested || generation != _reloadGeneration || !IsLoaded) return false;
             if (accepted.Day != DateTime.Today)
                 throw new InvalidOperationException("Дата изменилась во время загрузки. Обновите закупки.");
-            if (BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: true })
+            if (GridEditInteraction.HasPendingEdit(BuyGrid))
                 throw new InvalidOperationException("Завершите редактирование строки и обновите закупки.");
             using var bindTiming = StartupTrace.Measure("procurement_snapshot_bind");
             _applyingBuySnapshot = true;

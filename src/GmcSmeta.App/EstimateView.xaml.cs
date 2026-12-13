@@ -48,10 +48,7 @@ public partial class EstimateView : UserControl
         ContractActsControl?.HasCacheActivity == true ||
         HasGridEdit(SummaryGrid) || HasGridEdit(TotalsGrid) || HasGridEdit(MaterialsGrid);
 
-    private static bool HasGridEdit(DataGrid? grid) =>
-        grid?.ItemsSource is not null &&
-        System.Windows.Data.CollectionViewSource.GetDefaultView(grid.ItemsSource)
-            is System.ComponentModel.IEditableCollectionView { IsEditingItem: true };
+    private static bool HasGridEdit(DataGrid? grid) => GridEditInteraction.HasPendingEdit(grid);
 
     internal bool CanTransferDocument => !CacheReadOrWriteInProgress && !HasUnsettledCacheWrites &&
         !HasCellRecovery && !HasActiveEstimateEdit() && !HasNestedCacheActivity;
@@ -1256,9 +1253,7 @@ public partial class EstimateView : UserControl
         EstimateReloadGate.CanReusePublishedRevision(_publishedEstimateRevision,
             _serverRevision, observedRevision, Volatile.Read(ref _undoCheckpointNeeded) != 0);
 
-    private bool HasActiveEstimateEdit() =>
-        System.Windows.Data.CollectionViewSource.GetDefaultView(EstimateGrid.ItemsSource)
-            is System.ComponentModel.IEditableCollectionView { IsEditingItem: true };
+    private bool HasActiveEstimateEdit() => HasGridEdit(EstimateGrid);
 
     private static bool IsInside(DependencyObject child, DependencyObject parent)
     {

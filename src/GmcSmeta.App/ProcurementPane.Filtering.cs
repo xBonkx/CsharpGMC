@@ -85,7 +85,7 @@ public partial class ProcurementPane
     private void ApplyProcurementFilters()
     {
         if (BuyGrid is null || ProcurementSearchBox is null || ProcurementSupplierFilter is null ||
-            _rebuildingScopeFilters || BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: true })
+            _rebuildingScopeFilters || GridEditInteraction.HasPendingEdit(BuyGrid))
             return;
         CancelBuyFilter();
         using var operationTiming = StartupTrace.BeginOperation();
@@ -99,7 +99,7 @@ public partial class ProcurementPane
             _rebuildingScopeFilters) return;
         _categoryRefreshPending = true;
         if (!IsLoaded || !IsVisible || _batchBusy || string.IsNullOrEmpty(_revision) ||
-            BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: true }) return;
+            GridEditInteraction.HasPendingEdit(BuyGrid)) return;
 
         CancelBuyFilter();
         var generation = _buyFilterGeneration;
@@ -122,7 +122,7 @@ public partial class ProcurementPane
             if (generation != _buyFilterGeneration || attachment != _attachmentGeneration ||
                 reload != _reloadGeneration || revision != _revision || !IsLoaded || !IsVisible ||
                 _batchBusy || !ReferenceEquals(liveRows, _allRows) || filter != CurrentBuyFilter() ||
-                BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: true }) return;
+                GridEditInteraction.HasPendingEdit(BuyGrid)) return;
             PublishBuyFilterPlan(plan, filter);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)

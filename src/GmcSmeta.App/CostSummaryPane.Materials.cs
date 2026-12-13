@@ -42,8 +42,7 @@ public partial class CostSummaryPane
         if (CostTabs.SelectedIndex != 0) return;
         _materialSearchDebounce ??= GridSearchDebounce.Create(ReloadMaterialView,
             () => _attached && CostTabs.SelectedIndex == 0,
-            () => _operationActive || _loadingCosts || MaterialsGrid.Items is
-                System.ComponentModel.IEditableCollectionView { IsEditingItem: true });
+            () => _operationActive || _loadingCosts || GridEditInteraction.HasPendingEdit(MaterialsGrid));
         _materialSearchDebounce.Schedule(MaterialSearch.Text);
     }
 

@@ -94,7 +94,7 @@ public partial class CostSummaryPane
             grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
             {
                 if (!_attached || generation != _loadGeneration ||
-                    !grid.IsVisible || GridEditInteraction.HasActiveCellEditor(grid) ||
+                    !grid.IsVisible || GridEditInteraction.HasPendingEdit(grid) || GridEditInteraction.HasActiveCellEditor(grid) ||
                     !ReferenceEquals(grid.ItemsSource, source) ||
                     GridViewportOffsets.FindScrollViewer(grid) is not { } target) return;
                 target.ScrollToHorizontalOffset(horizontal);
@@ -107,7 +107,7 @@ public partial class CostSummaryPane
                 grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
                 {
                     if (!_attached || generation != _loadGeneration || !grid.IsVisible ||
-                        GridEditInteraction.HasActiveCellEditor(grid) ||
+                        GridEditInteraction.HasPendingEdit(grid) || GridEditInteraction.HasActiveCellEditor(grid) ||
                         !ReferenceEquals(grid.ItemsSource, source) || GridViewportOffsets.FindScrollViewer(grid) is not { } updated ||
                         GridViewportOffsets.FindViewport(updated) is not { } updatedViewport ||
                         grid.ItemContainerGenerator.ContainerFromItem(item) is not DataGridRow row ||

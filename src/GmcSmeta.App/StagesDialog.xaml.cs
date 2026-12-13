@@ -252,8 +252,7 @@ public partial class StagesDialog : Window
     private void ApplyStageSearch()
     {
         if (_closed || _building || _quantityWriteBusy || _table is null ||
-            System.Windows.Data.CollectionViewSource.GetDefaultView(StagesGrid.ItemsSource)
-                is IEditableCollectionView { IsEditingItem: true }) return;
+            GridEditInteraction.HasPendingEdit(StagesGrid)) return;
         try
         {
             var expression = StageTableSearch.Expression(SearchBox.Text);

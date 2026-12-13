@@ -185,12 +185,12 @@ public partial class ShipmentsPane : UserControl
     private bool CanStartRead => IsLoaded && IsVisible && IsEnabled && !_building && !_quantityBusy &&
         !_needsReloadAfterAttach && !string.IsNullOrEmpty(_revision);
     internal bool HasCacheActivity => _quantityBusy || _building || HasHeaderDraft() ||
-        (LinesGrid.ItemsSource is System.ComponentModel.IEditableCollectionView { IsEditingItem: true });
+        GridEditInteraction.HasPendingEdit(LinesGrid);
 
     public void RefreshFromSqlServer()
     {
         if (IsLoaded && !_quantityBusy && !_building && !HeaderDirty() &&
-            LinesGrid.ItemsSource is not ListCollectionView { IsEditingItem: true })
+            !GridEditInteraction.HasPendingEdit(LinesGrid))
         {
             _ = ReloadAsync(requiredReadback: false);
         }
@@ -199,7 +199,7 @@ public partial class ShipmentsPane : UserControl
     internal void RefreshOnTabReturn()
     {
         if (IsLoaded && !_quantityBusy && !_building && !HasHeaderDraft() &&
-            LinesGrid.ItemsSource is not ListCollectionView { IsEditingItem: true })
+            !GridEditInteraction.HasPendingEdit(LinesGrid))
             _ = ReloadAsync(allowUnchanged: true, requiredReadback: false);
     }
 
@@ -416,7 +416,7 @@ public partial class ShipmentsPane : UserControl
 
     private async void Refresh_Click(object sender, RoutedEventArgs e)
     {
-        if (_quantityBusy || _building || LinesGrid.ItemsSource is ListCollectionView { IsEditingItem: true }) return;
+        if (_quantityBusy || _building || GridEditInteraction.HasPendingEdit(LinesGrid)) return;
         if (HeaderDirty() && !Ask("Обновление", "Отбросить несохранённые реквизиты?")) return;
         await ReloadAsync(requiredReadback: false);
     }
@@ -425,7 +425,7 @@ public partial class ShipmentsPane : UserControl
     {
         if (!IsLoaded || _building) return;
         if (_quantityBusy || HeaderDirty() ||
-            LinesGrid.ItemsSource is ListCollectionView { IsEditingItem: true })
+            GridEditInteraction.HasPendingEdit(LinesGrid))
         {
             // A pending cell commit reserves the operation before Dispatcher.Yield.
             // WPF may still raise selection events in that interval.

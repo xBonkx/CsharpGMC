@@ -60,8 +60,7 @@ public partial class ActsEditorView : UserControl
     private int _pendingActWrites;
     private bool ActWritePending => _inSave || _signingAct || _pendingActWrites > 0;
     internal bool HasCacheActivity => ActWritePending || _loadingAct || _exportInProgress ||
-        (ActGrid.ItemsSource is not null && CollectionViewSource.GetDefaultView(ActGrid.ItemsSource)
-            is IEditableCollectionView { IsEditingItem: true });
+        GridEditInteraction.HasPendingEdit(ActGrid);
     internal bool CanNavigateWorkspace => !_building && !_actLoadRequired && !HasCacheActivity;
 
     /// <summary>Акт сменился или его итоги обновились (список актов слева перечитывает суммы).</summary>
@@ -213,7 +212,7 @@ public partial class ActsEditorView : UserControl
     // can contain unsaved input. Only signed acts and a confirmed empty list
     // have no such mutable fields.
     private bool CleanReadOnlyAct => !_loadFailed && !ActWritePending && !_exportInProgress &&
-        (ActGrid.ItemsSource is not System.ComponentModel.IEditableCollectionView { IsEditingItem: true }) &&
+        !GridEditInteraction.HasPendingEdit(ActGrid) &&
         (_actId == 0 ? _acts.Count == 0 && _sheet is null :
             Current is { Signed: true } && _signed && _sheet is not null &&
             _details is not null && _totals is not null && SignedCheck.IsChecked == true);

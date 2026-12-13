@@ -48,7 +48,7 @@ internal sealed record GridViewportOffsets(double Vertical, double Horizontal)
         grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
         {
             if (!isCurrent() || !ReferenceEquals(grid.ItemsSource, source) ||
-                GridEditInteraction.HasActiveCellEditor(grid)) return;
+                GridEditInteraction.HasPendingEdit(grid) || GridEditInteraction.HasActiveCellEditor(grid)) return;
             Restore(grid);
         }));
     }

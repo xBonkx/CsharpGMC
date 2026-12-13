@@ -213,7 +213,7 @@ public partial class CostSummaryPane : UserControl
             return;
         }
         if (_publishedCostTab >= 0 && new[] { SummaryGrid, MaterialsGrid, SmrWorkGrid, SmrExpenseGrid, TotalsGrid }
-            .Any(grid => grid.Items is System.ComponentModel.IEditableCollectionView { IsEditingItem: true }))
+            .Any(GridEditInteraction.HasPendingEdit))
         {
             _restoringCostTab = true;
             try { CostTabs.SelectedIndex = _publishedCostTab; }
