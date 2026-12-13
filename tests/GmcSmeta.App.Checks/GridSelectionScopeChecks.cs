@@ -53,6 +53,19 @@ internal static class GridSelectionScopeChecks
             "Command membership must use the current row instance, not value equality.");
         Require(!GridSelectionScope.ContainsCell(grid, staleCell),
             "An equal row from another snapshot is not the selected row.");
+        Require(GridSelectionScope.RestoreCurrentCell(grid, b, first) &&
+            ReferenceEquals(grid.CurrentCell.Item, b) && grid.CurrentCell.Column == first,
+            "Current cell must restore the exact visible row and column.");
+        Require(!GridSelectionScope.RestoreCurrentCell(grid, staleEqualRow, first) &&
+            ReferenceEquals(grid.CurrentCell.Item, b),
+            "Equal foreign row must not replace the current cell.");
+        Require(!GridSelectionScope.RestoreCurrentCell(grid, b, new DataGridTextColumn()) &&
+            !GridSelectionScope.RestoreCurrentCell(grid, b, null),
+            "Foreign or absent column cannot restore the current cell.");
+        var visibleCapture = GridSelectionScope.CaptureVisibleCells<Row>(grid);
+        Require(visibleCapture.Length == 1 && ReferenceEquals(visibleCapture[0].Item, b) &&
+            visibleCapture[0].Column == first,
+            "Shared capture must preserve exact cell reference and column.");
         Require(!GridSelectionScope.RestoreCell(grid, staleEqualRow, first),
             "An equal row from another snapshot must not be added.");
         Require(!GridSelectionScope.SelectSingleCell(grid, staleCell) &&
@@ -83,6 +96,10 @@ internal static class GridSelectionScopeChecks
         grid.UnselectAllCells();
         second.Visibility = Visibility.Collapsed;
         Require(!GridSelectionScope.RestoreCell(grid, c, second), "Hidden column must not be restored.");
+        Require(!GridSelectionScope.RestoreCurrentCell(grid, c, second),
+            "Hidden column must not become CurrentCell.");
+        Require(GridSelectionScope.CaptureVisibleCells<Row>(grid).All(cell => cell.Column == first),
+            "Hidden column must not appear in the shared capture.");
         grid.SelectionUnit = DataGridSelectionUnit.FullRow;
         grid.SelectedItems.Clear();
         grid.SelectedItems.Add(c);

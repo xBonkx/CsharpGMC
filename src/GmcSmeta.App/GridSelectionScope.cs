@@ -85,9 +85,19 @@ internal static class GridSelectionScope
 
     internal static DataGridCellInfo[] CaptureVisibleCells<T>(DataGrid grid) where T : class
     {
+        if (grid.SelectedCells.Count == 0) return [];
         var columns = grid.Columns.Where(c => c.Visibility == Visibility.Visible).ToHashSet();
-        return grid.SelectedCells.Where(cell => cell.IsValid && cell.Item is T &&
+        var candidates = grid.SelectedCells.Where(cell => cell.IsValid && cell.Item is T &&
             columns.Contains(cell.Column)).ToArray();
+        if (candidates.Length == 0) return candidates;
+
+        // A rebind must never promote an old row into a new snapshot merely
+        // because its semantic key is equal. Check each distinct row once;
+        // for large rectangles scan the current rows once, not once per cell.
+        var wanted = candidates.Select(cell => cell.Item).ToHashSet(ReferenceEqualityComparer.Instance);
+        if (AllCurrentRows(grid, wanted)) return candidates;
+        var current = grid.Items.Cast<object>().ToHashSet(ReferenceEqualityComparer.Instance);
+        return candidates.Where(cell => current.Contains(cell.Item)).ToArray();
     }
 
     internal static (long Id, DataGridColumn Column)[] CaptureCells<T>(DataGrid grid, Func<T, long> identity)
