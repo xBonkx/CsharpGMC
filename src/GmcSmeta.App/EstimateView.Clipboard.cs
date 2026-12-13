@@ -148,12 +148,13 @@ public partial class EstimateView
         if (systemText is not null && !isInternal)
         {
             var text = systemText;
-            if (TryParseNumberColumn(text, out var values))
+            var kind = EstimateClipboardPolicy.ClassifyNumberColumn(text, out var values);
+            if (kind == EstimateClipboardPolicy.NumberColumnKind.Numbers)
             {
                 PasteNumbers(values);                // столбец чисел — в текущую колонку вниз
                 return;
             }
-            if (NumericColumnHasGaps(text))
+            if (kind == EstimateClipboardPolicy.NumberColumnKind.Gaps)
             {
                 SetStatus("В скопированном числовом столбце есть пустые ячейки. " +
                     "Вставка отменена: заполните пропуски и повторите Ctrl+V.", true);

@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text;
 
 namespace GmcSmeta.Core.Db;
 
@@ -24,7 +23,7 @@ public static class PastedPositions
             throw new FormatException("Слишком большой фрагмент Excel (не более 2 млн символов).");
         var result = new List<PastedPosition>();
         var rowIndex = 0;
-        foreach (var columns in ParseTsv(source))
+        foreach (var columns in ClipboardTsv.ReadStructuralRows(source))
         {
             rowIndex++;
             if (columns.All(string.IsNullOrWhiteSpace)) continue;
@@ -63,42 +62,5 @@ public static class PastedPositions
                 CultureInfo.InvariantCulture, out var value) || value < 0 || !double.IsFinite((double)value))
             throw new FormatException($"Строка {row}: некорректное значение «{label}» — {fields[index]}.");
         return value;
-    }
-
-    private static IEnumerable<List<string>> ParseTsv(string data)
-    {
-        var fields = new List<string>();
-        var cell = new StringBuilder();
-        var quoted = false;
-        for (var i = 0; i < data.Length; i++)
-        {
-            var c = data[i];
-            if (c == '"')
-            {
-                if (quoted && i + 1 < data.Length && data[i + 1] == '"')
-                {
-                    cell.Append('"'); i++;
-                }
-                else if (quoted || cell.Length == 0) quoted = !quoted;
-                else cell.Append(c);
-            }
-            else if (!quoted && (c == '\t' || c == '\r' || c == '\n'))
-            {
-                fields.Add(cell.ToString()); cell.Clear();
-                if (c != '\t')
-                {
-                    yield return fields;
-                    fields = new List<string>();
-                    if (c == '\r' && i + 1 < data.Length && data[i + 1] == '\n') i++;
-                }
-            }
-            else cell.Append(c);
-        }
-        if (quoted) throw new FormatException("Незакрытые кавычки в данных Excel.");
-        if (cell.Length > 0 || fields.Count > 0)
-        {
-            fields.Add(cell.ToString());
-            yield return fields;
-        }
     }
 }

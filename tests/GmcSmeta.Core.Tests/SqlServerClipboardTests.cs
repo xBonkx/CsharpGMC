@@ -56,6 +56,17 @@ public sealed class SqlServerClipboardTests
         Assert.Throws<FormatException>(() => PastedPositions.Parse(text));
 
     [Fact]
+    public void StructuralPasteDoesNotInheritRectangularCellLimit()
+    {
+        var input = string.Concat(Enumerable.Repeat("Товар\tшт\t1\t10\t2\tпримечание\n", 2000));
+        Assert.False(ClipboardTsv.TryParse(input, out _));
+        Assert.Equal(2000, PastedPositions.Parse(input).Count);
+        var ragged = PastedPositions.Parse("Товар\tшт\t2\nДругой");
+        Assert.Equal(2m, ragged[0].Qty);
+        Assert.Equal(1m, ragged[1].Qty);
+    }
+
+    [Fact]
     public void ParseTsv_RejectsMoreThan5000Rows()
     {
         var input = string.Concat(Enumerable.Repeat("Товар\tшт\t1\t10\n", 5001));

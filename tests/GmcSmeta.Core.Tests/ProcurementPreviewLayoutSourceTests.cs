@@ -64,8 +64,12 @@ public sealed class ProcurementPreviewLayoutSourceTests
         Assert.Contains("Keyboard.FocusedElement is TextBoxBase", source);
         Assert.Contains("TryPasteInEditingCell(grid)", source);
         Assert.Contains("Distinct<T>(ReferenceEqualityComparer.Instance)", source);
-        Assert.True(source.IndexOf("targets.Add(", StringComparison.Ordinal) <
-            source.IndexOf("target.Property.SetValue(", StringComparison.Ordinal));
+        var plan = source.IndexOf("ClipboardRangePlan.TryCreate<", StringComparison.Ordinal);
+        var mutation = source.IndexOf("target.Property.SetValue(", StringComparison.Ordinal);
+        Assert.True(plan >= 0 && mutation > plan);
+        Assert.Contains("GridSelectionScope.IsCurrentVisibleCell(grid, anchor)", source);
+        Assert.Contains("GridSelectionScope.RestoreCurrentCell(grid, anchor.Item, anchor.Column)", source);
+        Assert.Contains("GridSelectionScope.RestoreCell(grid, targetRow, targetColumn)", source);
         Assert.DoesNotContain("SqlServer", source);
     }
 }

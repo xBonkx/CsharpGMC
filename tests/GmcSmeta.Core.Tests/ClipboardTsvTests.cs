@@ -28,6 +28,30 @@ public sealed class ClipboardTsvTests
     public void RejectsInvalidRange(string input) => Assert.False(ClipboardTsv.TryParse(input, out _));
 
     [Fact]
+    public void StructuralAndRangeTokenizerAgreeOnValidRectangles()
+    {
+        const string input = "\"А\tБ\"\t\"строка\r\n2\"\r\n\"цитата \"\"да\"\"\"\t\"\"\r\n";
+        Assert.True(ClipboardTsv.TryParse(input, out var range));
+        var structural = ClipboardTsv.ReadStructuralRows(input).ToArray();
+        Assert.Equal(range.Count, structural.Length);
+        for (int i = 0; i < range.Count; i++)
+            Assert.Equal(range[i].ToArray(), structural[i].ToArray());
+    }
+
+    [Fact]
+    public void StructuralModeKeepsLegacyRaggedRowsAndQuotePolicy()
+    {
+        const string input = "\"A\"suffix\tшт\r\nB";
+        Assert.False(ClipboardTsv.TryParse(input, out _));
+        var rows = ClipboardTsv.ReadStructuralRows(input).ToArray();
+        Assert.Equal(new[] { "Asuffix", "шт" }, rows[0]);
+        Assert.Equal(new[] { "B" }, rows[1]);
+        Assert.Empty(ClipboardTsv.ReadStructuralRows("\"\""));
+        Assert.True(ClipboardTsv.TryParse("\"\"", out var emptyCell));
+        Assert.Equal("", Assert.Single(Assert.Single(emptyCell)));
+    }
+
+    [Fact]
     public void CapsCellsAndInputLength()
     {
         static string Row(int count) => string.Join("\t", Enumerable.Repeat("x", count));

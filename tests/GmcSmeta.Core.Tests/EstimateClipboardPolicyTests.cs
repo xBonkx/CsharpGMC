@@ -42,4 +42,26 @@ public sealed class EstimateClipboardPolicyTests
     {
         Assert.Equal(expected, EstimateClipboardPolicy.IsExternalText(copied, owned, actual, "token", "token"));
     }
+
+    [Theory]
+    [InlineData("1\r2\r\n3\n", EstimateClipboardPolicy.NumberColumnKind.Numbers)]
+    [InlineData("1\n \n2\n", EstimateClipboardPolicy.NumberColumnKind.Gaps)]
+    [InlineData("\n-1\n2", EstimateClipboardPolicy.NumberColumnKind.Gaps)]
+    [InlineData("1000000000001\n\n2", EstimateClipboardPolicy.NumberColumnKind.Gaps)]
+    [InlineData("1\n\ntext", EstimateClipboardPolicy.NumberColumnKind.Other)]
+    [InlineData("-1\n2", EstimateClipboardPolicy.NumberColumnKind.Other)]
+    [InlineData("1\t2\n", EstimateClipboardPolicy.NumberColumnKind.Other)]
+    [InlineData(" \r\n", EstimateClipboardPolicy.NumberColumnKind.Other)]
+    public void ClassifierPreservesLegacyRoutingWithoutPartialWritePlan(string text,
+        EstimateClipboardPolicy.NumberColumnKind expected)
+    {
+        Assert.Equal(expected, EstimateClipboardPolicy.ClassifyNumberColumn(text, out var values));
+        Assert.Equal(expected == EstimateClipboardPolicy.NumberColumnKind.Numbers,
+            EstimateClipboardPolicy.TryParseNumberColumn(text, out _));
+        Assert.Equal(expected == EstimateClipboardPolicy.NumberColumnKind.Gaps,
+            EstimateClipboardPolicy.NumericColumnHasGaps(text));
+        if (expected == EstimateClipboardPolicy.NumberColumnKind.Numbers)
+            Assert.Equal(new[] { 1m, 2m, 3m }, values);
+        else Assert.Empty(values);
+    }
 }

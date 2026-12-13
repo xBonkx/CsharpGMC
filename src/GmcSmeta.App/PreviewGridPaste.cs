@@ -39,13 +39,16 @@ internal static class PreviewGridPaste
         out string error) where T : class
     {
         error = "Выберите начальную ячейку диапазона.";
-        if (!grid.CurrentCell.IsValid || grid.IsReadOnly || !grid.IsEnabled ||
+        if (!GridSelectionScope.IsCurrentVisibleCell(grid, grid.CurrentCell) || grid.IsReadOnly || !grid.IsEnabled ||
             grid.SelectionUnit != DataGridSelectionUnit.Cell) return false;
         if (!TryParse(text, out var values)) { error = "Нужен прямоугольный диапазон до 10 000 ячеек."; return false; }
         var anchor = grid.CurrentCell;
         if (!grid.CommitEdit(DataGridEditingUnit.Cell, true) || !grid.CommitEdit(DataGridEditingUnit.Row, true))
         { error = "Сначала исправьте текущую ячейку."; return false; }
-        if (grid.CurrentCell != anchor) { error = "Начальная ячейка изменилась."; return false; }
+        if (!ReferenceEquals(grid.CurrentCell.Item, anchor.Item) ||
+            !ReferenceEquals(grid.CurrentCell.Column, anchor.Column) ||
+            !GridSelectionScope.IsCurrentVisibleCell(grid, anchor) || grid.IsReadOnly || !grid.IsEnabled)
+        { error = "Начальная ячейка изменилась."; return false; }
         var columns = grid.Columns.Where(c => c.Visibility == Visibility.Visible).OrderBy(c => c.DisplayIndex).ToArray();
         int col = Array.IndexOf(columns, anchor.Column), row = grid.Items.IndexOf(anchor.Item);
         bool Resolve(ClipboardRangePlan.Cell cell, out (T Row, PropertyInfo Property, object? Value) target, out string error)
@@ -88,13 +91,10 @@ internal static class PreviewGridPaste
         foreach (var target in targets) target.Property.SetValue(target.Row, target.Value);
         grid.Items.Refresh();
         grid.SelectedCells.Clear();
-        if (grid.Items.Contains(anchor.Item)) grid.CurrentCell = anchor;
-        foreach (var targetRow in affectedRows.Where(r => grid.Items.Contains(r)))
+        GridSelectionScope.RestoreCurrentCell(grid, anchor.Item, anchor.Column);
+        foreach (var targetRow in affectedRows)
             foreach (var targetColumn in columns.Skip(col).Take(values[0].Count))
-            {
-                var cell = new DataGridCellInfo(targetRow, targetColumn);
-                if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
-            }
+                GridSelectionScope.RestoreCell(grid, targetRow, targetColumn);
         error = "";
         return true;
     }

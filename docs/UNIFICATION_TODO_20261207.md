@@ -1,3 +1,5 @@
+13.12.2026 — GRID-UNIFY-01.02/.03/.04 PARTIAL: один streaming TSV tokenizer для структурного импорта КП и прямоугольной вставки preview; сохранены отдельные лимиты/legacy quotes/форма. Один проход классификации числового столбца КП, общая exact anchor и selection restore для preview. Добавлены regression cases, тесты не запускались. SQL/FIFO/Undo без изменений; 12 PARTIAL/0 DONE. [Подробности](GRID_UNIFY_TODO_20261213.md).
+
 13.12.2026 — GRID-UNIFY-01.03/.07 PARTIAL: общий exact live selection guard КП/Материалов/Сводной, общая публикация ПКМ и placement, один mouse hit для очистки Материалов, Сводная проверяет реальные row references до СМР/поставщика. Source/WPF cases подготовлены, не запускались; SQL/FIFO/Undo и статусы прежние. [Подробности](GRID_UNIFY_TODO_20261213.md).
 
 13.12.2026 — GRID-UNIFY-01.03/.04/.06/.07 PARTIAL: общие меню группировки и сортировки КП/Материалов/Сводной, единые guarded choices и команды раскрытия/сброса; общий capture видимых ячеек и точное восстановление CurrentCell Материалов/Сводной. Source-регрессии добавлены/обновлены, не запускались. SQL/FIFO/Undo без изменений; 12 PARTIAL/0 DONE. [Подробности](GRID_UNIFY_TODO_20261213.md).
