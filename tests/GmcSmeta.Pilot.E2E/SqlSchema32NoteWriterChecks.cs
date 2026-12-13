@@ -74,7 +74,17 @@ internal static class SqlSchema32NoteWriterChecks
             throw new Exception("Ordinary schema32 opener accepted the synthetic catalog.");
         }
         catch (InvalidOperationException) { }
-        Pass("s1_schema32_note_fixture_installs_disabled_and_refuses_legacy_startup");
+        // A direct legacy UPDATE must also be refused by server guards,
+        // even if an old executable never performs the new startup check.
+        try
+        {
+            using var raw = new SqlCommand("UPDATE dbo.positions SET note=N'legacy bypass' WHERE id=@row;", conn);
+            raw.Parameters.Add("@row", SqlDbType.BigInt).Value = row;
+            raw.ExecuteNonQuery();
+            throw new Exception("Server guard admitted a legacy write.");
+        }
+        catch (SqlException ex) when (ex.Number == 51005) { }
+        Pass("s1_schema32_note_fixture_installs_disabled_and_refuses_legacy_startup_and_dml");
 
         var session = Guid.NewGuid();
         var peer = Guid.NewGuid();
@@ -133,6 +143,25 @@ internal static class SqlSchema32NoteWriterChecks
         Check(SqlServerDatabase.Revision(conn) == rev, "Scoped notes touched the global revision.");
         Check(Equals(Scalar("SELECT note FROM dbo.positions WHERE id=@row"),"schema32 left"),"Authoritative note changed.");
         Pass("s1_schema32_note_overlap_ack_reconciliation_and_fence_preserve_meta_rev");
+
+        // Seal both existing FIFO owners before the server-side freeze. Do
+        // not restore adapter admission or remove guards on this fixture.
+        Task.WhenAll(leftQueue.SealScopedAndDrainAsync(),rightQueue.SealScopedAndDrainAsync())
+            .WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+        var afterStop = Make(Capture(row),session,"must not save after stop");
+        var stopped = SqlWriteProtocolFreeze.FreezeOwnedSchema32Fixture(cs,nonce,epoch);
+        Check(stopped.DisabledKinds == 1 && Equals(Scalar("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE enabled=1"),0),
+            "Schema32 freeze did not close the only new writer.");
+        Check(Execute(afterStop).State == SqlWriteExecutionState.Rejected &&
+            SqlWriteReceipt.IsConfirmed(session,left.Intent,SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,left.Intent)) &&
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,afterStop.Intent).State == SqlWriteExecutionState.ConfirmedFenced &&
+            Execute(afterStop).State == SqlWriteExecutionState.ConfirmedFenced,
+            "Freeze did not preserve terminal evidence or block delayed submission.");
+        Check(SqlServerDatabase.Revision(conn) == rev &&
+            Equals(Capture(row).OriginalNote.Value,"schema32 left") &&
+            Equals(Capture(row+1).OriginalNote.Value,"schema32 right"),
+            "Freeze changed confirmed business data.");
+        Pass("s1_schema32_note_fifo_drain_freeze_and_receipt_preservation");
         return results.ToArray();
     }
 }
