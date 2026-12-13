@@ -174,4 +174,47 @@ public sealed class SqlFinancialArticleSnapshotTests
         Assert.DoesNotContain((7L, SqlPositionFeedFields.PnrCost), ticket.Pending);
     }
 
+    [Fact]
+    public void ClientWindowRequiresOptInAndIgnoresOnlyExactFormulaKeyChanges()
+    {
+        var cursor = Cursor();
+        var roots = new HashSet<long> { 7, 9 };
+        var client = Page(cursor,
+            new(SqlWriteEntity.Position, 7, "qty"),
+            new(SqlWriteEntity.Position, 7, "formula_qty"),
+            new(SqlWriteEntity.Position, 7, "price"),
+            new(SqlWriteEntity.Position, 9, "work_price"));
+        Assert.False(SqlFinancialArticleSnapshot.TryPlanWindow(cursor, client, roots, out _));
+        Assert.True(SqlFinancialArticleSnapshot.TryPlanWindow(cursor, client, roots, out var rows, includeClientAmounts: true));
+        Assert.Equal(SqlPositionFeedFields.Quantity | SqlPositionFeedFields.SalePrice, rows[7]);
+        Assert.Equal(SqlPositionFeedFields.WorkPrice, rows[9]);
+        Assert.True(SqlFinancialArticleSnapshot.TryPlanWindow(cursor, Page(cursor,
+            new(SqlWriteEntity.Position, 7, "formula_price"),
+            new(SqlWriteEntity.Position, 9, "formula_work_price"),
+            new(SqlWriteEntity.Position, 9, "formula_purchase_price")), roots, out var formulaOnly, includeClientAmounts: true));
+        Assert.Empty(formulaOnly);
+        Assert.False(SqlFinancialArticleSnapshot.TryPlanWindow(cursor, Page(cursor,
+            new SqlWriteTarget(SqlWriteEntity.Position, 7, "formulas")), roots, out _, includeClientAmounts: true));
+        Assert.False(SqlFinancialArticleSnapshot.TryPlanWindow(cursor, Page(cursor,
+            new SqlWriteTarget(SqlWriteEntity.Position, 8, "formula_qty")), roots, out _, includeClientAmounts: true));
+    }
+
+    [Fact]
+    public void ClientPendingUsesSameGateAndRejectsClientModeWithoutRoots()
+    {
+        Assert.Throws<ArgumentException>(() => SqlFinancialArticleSnapshot.CaptureAsync("must not connect", 7,
+            includeClientAmounts: true));
+        var view = SqlNoteFeedView.ForFinancialRows(7, [7, 9], includeClientAmounts: true);
+        var gate = new SqlNoteFeedPublicationGate(view, Cursor());
+        gate.SetFinancialRowPending(7, true);
+        var ticket = gate.TryBegin()!;
+        Assert.Contains((7L, SqlPositionFeedFields.Quantity), ticket.Pending);
+        Assert.Contains((7L, SqlPositionFeedFields.SalePrice), ticket.Pending);
+        Assert.Contains((7L, SqlPositionFeedFields.WorkPrice), ticket.Pending);
+        Assert.DoesNotContain((7L, SqlPositionFeedFields.PnrCost), ticket.Pending);
+        gate.Release(ticket);
+        gate.SetFinancialRowPending(7, false);
+        Assert.Empty(gate.TryBegin()!.Pending);
+    }
+
 }
