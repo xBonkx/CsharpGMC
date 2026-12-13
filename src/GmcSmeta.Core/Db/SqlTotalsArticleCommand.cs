@@ -111,6 +111,12 @@ public sealed class SqlTotalsArticleOriginal
         yield return new(new(SqlWriteEntity.Contract, ContractId, "kind"), SqlWriteValue.From("kp"));
         yield return new(new(SqlWriteEntity.Contract, ContractId, "form"), Form);
         yield return new(new(SqlWriteEntity.Contract, ContractId, "company_id"), SqlWriteValue.From(null));
+        if (Schema32Fixture)
+        {
+            yield return new(new(SqlWriteEntity.Contract, ContractId, "agreement_id"), SqlWriteValue.From(null));
+            yield return new(new(SqlWriteEntity.Contract, ContractId, "annex_number"), SqlWriteValue.From(""));
+            yield return new(new(SqlWriteEntity.Contract, ContractId, "agreement_mapping_present"), SqlWriteValue.From(false));
+        }
         yield return new(new(SqlWriteEntity.Contract, ContractId, "stage_of"), SqlWriteValue.From(null));
         yield return new(new(SqlWriteEntity.Contract, ContractId, "base_contract_id"), SqlWriteValue.From(null));
         yield return new(new(SqlWriteEntity.Contract, ContractId, "stage_rest"), SqlWriteValue.From(false));

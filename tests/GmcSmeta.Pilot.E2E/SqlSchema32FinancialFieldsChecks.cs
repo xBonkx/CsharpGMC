@@ -206,6 +206,33 @@ internal static class SqlSchema32FinancialFieldsChecks
         articleGate.Close();
         Pass("s1_schema32_article_feed_pending_and_independent_procurement");
 
+        // One mixed-domain FIFO on the same contract. A proved isolated
+        // procurement conflict must not block a previously reserved article
+        // or unrelated position input. No new submissions after the conflict.
+        var staleCost=P(id,SqlProcurementField.FactCost);
+        var staleProc=Proc(staleCost,"127");
+        var independentArticle=Article(A(),SqlTotalsArticle.OtherCost,29m);
+        var noteOriginal=SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[((long)contract,row+500)])[0];
+        var independentNote=SqlSchema32NoteCommand.Create(nonce,noteOriginal,Guid.NewGuid(),session,"mixed FIFO");
+        SaveP(Proc(staleCost,"128",peer));
+        var orderGate=new OrderedWriteGate();
+        using var hold=orderGate.Reserve();
+        var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(session,epoch,
+            command=>Task.FromResult(SqlWriteExecutor.ExecutePrepared(cs,command))));
+        var first=queue.EnqueueScoped(SqlWriteExecutor.Prepare(staleProc.Intent,staleProc),orderGate.Reserve());
+        var second=queue.EnqueueScoped(SqlWriteExecutor.Prepare(independentArticle.Intent,independentArticle),orderGate.Reserve());
+        var third=queue.EnqueueScoped(SqlWriteExecutor.Prepare(independentNote.Intent,independentNote),orderGate.Reserve());
+        hold.Dispose();
+        var receipts=Task.WhenAll(first,second,third).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        queue.SealScopedAndDrainAsync().WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+        Check(receipts[0].IsolatedConflict && receipts[1].Saved && receipts[2].Saved && queue.Blocked,
+            "Mixed-domain FIFO lost an independent reserved edit.");
+        PV(SqlProcurementField.FactCost,128d);
+        AV(SqlTotalsArticle.OtherCost,29d);
+        Check(Equals(SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[((long)contract,row+500)])[0].OriginalNote.Value,"mixed FIFO"),
+            "Independent note was not persisted.");
+        Pass("s1_schema32_procurement_conflict_drains_independent_article_and_note_in_same_fifo");
+
         var delayedP=Proc(P(id,SqlProcurementField.FactCost),"126");
         var delayedA=Article(A(),SqlTotalsArticle.ReserveCost,22m);
         return new(outcomes.ToArray(),[new(costRedo.Intent,delayedP.Intent,delayedP),

@@ -31,9 +31,9 @@ internal static class SqlWriteProtocolAdmission
         string? schema32FixtureNonce = null)
     {
         AppendRequireEpoch(command, intent);
-        // Current reviewed domain candidates target the owned schema28
-        // fixture only. Schema31/32 compatibility of the ordinary client
-        // is not permission to execute a new S-1 operation.
+        // Ordinary reviewed domain candidates target schema28. Only
+        // explicitly reserved kinds with exact owned provenance use the
+        // synthetic schema32 route. Normal client compatibility is not admission.
         if (schema32FixtureNonce is null)
         {
             if (IsFixture32Kind(intent.Kind))
