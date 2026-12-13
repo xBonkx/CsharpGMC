@@ -7,11 +7,11 @@ namespace GmcSmeta.Core.Db;
 /// Additive installation rehearsal for the nonce-owned schema28 fixture.
 /// The existing probe runner owns database options and creation of the tracked
 /// journal. No migration of business tables, production admission or rollback.
-/// Default leaves every business adapter disabled. Probe admission is explicit.
+/// Leaves every business adapter disabled. There is no enable API.
 /// </summary>
 internal static class SqlWriteProtocolFixtureInstaller
 {
-    internal static Guid InstallOwnedFixture(string connectionString, string nonce, bool enableFixtureProbes = false)
+    internal static Guid InstallOwnedFixture(string connectionString, string nonce)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, nonce);
         using var conn = SqlServerDatabase.Open(connectionString);
@@ -86,12 +86,6 @@ internal static class SqlWriteProtocolFixtureInstaller
             verify.Parameters.Add("@count", SqlDbType.Int).Value = tables.Count;
             if (!Equals(verify.ExecuteScalar(), 1))
                 throw new InvalidOperationException("Installed guard coverage did not match the preflight.");
-        }
-        if (enableFixtureProbes)
-        {
-            using var enable = new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 " +
-                "WHERE kind IN (N'note_probe',N'purchase_probe') AND protocol_version=2 AND enabled=0;", conn, tx);
-            if (enable.ExecuteNonQuery() != 2) throw new InvalidOperationException("Exact fixture probe admission failed.");
         }
         // Commit failure is an unknown installation outcome. Caller must
         // retain the fixture and inspect; no automatic retry or rollback DDL.
