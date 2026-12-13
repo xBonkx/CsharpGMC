@@ -1,0 +1,101 @@
+using System.Data;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>
+/// Additive installation rehearsal for the nonce-owned schema28 fixture.
+/// The existing probe runner owns database options and creation of the tracked
+/// journal. No migration of business tables, production admission or rollback.
+/// Default leaves every business adapter disabled. Probe admission is explicit.
+/// </summary>
+internal static class SqlWriteProtocolFixtureInstaller
+{
+    internal static Guid InstallOwnedFixture(string connectionString, string nonce, bool enableFixtureProbes = false)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, nonce);
+        using var conn = SqlServerDatabase.Open(connectionString);
+        using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+        SqlWriteScopeLocks.Acquire(conn, tx,
+            new([new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Exclusive)]), 0);
+        using (var preflight = new SqlCommand("""
+            SELECT CASE WHEN
+            """ + SqlWriteClientAdmission.OwnedFixturePredicate + """
+              AND EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'28')
+              AND EXISTS(SELECT 1 FROM sys.databases WHERE database_id=DB_ID() AND snapshot_isolation_state=1)
+              AND EXISTS(SELECT 1 FROM sys.change_tracking_tables
+                  WHERE object_id=OBJECT_ID(N'dbo.gmc_write_operations',N'U'))
+              AND NOT EXISTS(SELECT 1 FROM sys.objects o JOIN sys.schemas s ON s.schema_id=o.schema_id
+                  WHERE s.name=N'dbo' AND (o.name IN (N'gmc_write_protocol',N'gmc_write_adapters',N'gmc_write_guard_manifest')
+                    OR o.name LIKE N'gmc[_]v2[_]guard[_]%'))
+              AND NOT EXISTS(SELECT 1 FROM sys.triggers tr JOIN sys.tables t ON t.object_id=tr.parent_id
+                  WHERE tr.is_ms_shipped=0 AND tr.is_disabled=0 AND
+            """ + SqlWriteProtocolSchema.ProtectedTablePredicate + """
+              ) THEN 1 ELSE 0 END;
+            """, conn, tx) { CommandTimeout = 5 })
+        {
+            preflight.Parameters.Add("@nonce", SqlDbType.NVarChar, 40).Value = nonce;
+            if (!Equals(preflight.ExecuteScalar(), 1))
+                throw new InvalidOperationException("Fixture is not in the exact pre-install state; no repair or retry.");
+        }
+
+        // Capture finite table membership before creating any DDL. SQL names
+        // come from the owned catalog, not from user-provided identifiers.
+        var tables = new List<(int Id, string Name)>();
+        using (var query = new SqlCommand("SELECT TOP(513) t.object_id,t.name FROM sys.tables t WHERE " +
+            SqlWriteProtocolSchema.ProtectedTablePredicate + " ORDER BY t.object_id;", conn, tx))
+        using (var reader = query.ExecuteReader())
+            while (reader.Read()) tables.Add((reader.GetInt32(0), reader.GetString(1)));
+        if (tables.Count is < 2 or > 512 || !tables.Any(t => t.Name == "gmc_write_operations"))
+            throw new InvalidOperationException("Unexpected bounded protected table membership.");
+
+        var epoch = Guid.NewGuid();
+        using (var ddl = new SqlCommand(SqlWriteProtocolSchema.MetadataDdl, conn, tx)) ddl.ExecuteNonQuery();
+        using (var marker = new SqlCommand("""
+            INSERT dbo.gmc_write_protocol SELECT 1,2,@epoch,object_id,begin_version
+                FROM sys.change_tracking_tables WHERE object_id=OBJECT_ID(N'dbo.gmc_write_operations');
+            IF @@ROWCOUNT<>1 THROW 51006,'Missing exact journal generation',1;
+            INSERT dbo.gmc_write_adapters VALUES(N'note_probe',2,0),(N'purchase_probe',2,0);
+            """, conn, tx))
+        {
+            marker.Parameters.Add("@epoch", SqlDbType.UniqueIdentifier).Value = epoch;
+            marker.ExecuteNonQuery();
+        }
+        foreach (var table in tables)
+        {
+            using (var trigger = new SqlCommand(table.Name == "gmc_write_operations"
+                ? SqlWriteProtocolSchema.JournalGuardDdl(table.Id)
+                : SqlWriteProtocolSchema.GuardDdl(table.Name, table.Id), conn, tx))
+                trigger.ExecuteNonQuery();
+            using var manifest = new SqlCommand("""
+                INSERT dbo.gmc_write_guard_manifest
+                    SELECT @table,OBJECT_ID(@trigger),HASHBYTES('SHA2_256',CONVERT(varbinary(max),OBJECT_DEFINITION(OBJECT_ID(@trigger))));
+                IF @@ROWCOUNT<>1 THROW 51006,'Missing guard manifest evidence',1;
+                """, conn, tx);
+            manifest.Parameters.Add("@table", SqlDbType.Int).Value = table.Id;
+            manifest.Parameters.Add("@trigger", SqlDbType.NVarChar, 128).Value = "dbo." + SqlWriteProtocolSchema.TriggerName(table.Id);
+            manifest.ExecuteNonQuery();
+        }
+        // Verify the exact installed guard set and journal generation before
+        // enabling even the two fixture-only probe adapters.
+        using (var verify = new SqlCommand("SELECT CASE WHEN " + SqlWriteProtocolSchema.ActiveTrackingPredicate +
+            " AND " + SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate +
+            " AND (SELECT COUNT(*) FROM dbo.gmc_write_guard_manifest)=@count " +
+            " AND NOT EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE enabled=1) THEN 1 ELSE 0 END;", conn, tx))
+        {
+            verify.Parameters.Add("@count", SqlDbType.Int).Value = tables.Count;
+            if (!Equals(verify.ExecuteScalar(), 1))
+                throw new InvalidOperationException("Installed guard coverage did not match the preflight.");
+        }
+        if (enableFixtureProbes)
+        {
+            using var enable = new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 " +
+                "WHERE kind IN (N'note_probe',N'purchase_probe') AND protocol_version=2 AND enabled=0;", conn, tx);
+            if (enable.ExecuteNonQuery() != 2) throw new InvalidOperationException("Exact fixture probe admission failed.");
+        }
+        // Commit failure is an unknown installation outcome. Caller must
+        // retain the fixture and inspect; no automatic retry or rollback DDL.
+        tx.Commit();
+        return epoch;
+    }
+}
