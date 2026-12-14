@@ -147,10 +147,12 @@ public partial class EstimateView
     // represents every matching top position, not just its visible children.
     private long[]? ScopedMaterialsTargets(MaterialsRow row, string field)
     {
-        if (_estimate is not { Locked: false } estimate || !ScopedEstimateReady(estimate) ||
+        if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
+            (estimate.Locked && field != "purchase_price") ||
             _visibleEstimateMode != "materials" || _materialsLoading || _materialsBusy ||
             _materialsSearchDirty || _materialsViewProjection.IsPending ||
-            _materialsRevision != _serverRevision || _materialsData is not { Locked: false } ||
+            _materialsRevision != _serverRevision || _materialsData is not { } data ||
+            data.Locked != estimate.Locked ||
             _scopedMaterialsCursor is not { } cursor || _scopedCursor is not { } owner ||
             cursor.ProtocolEpoch != owner.ProtocolEpoch ||
             cursor.TrackingStartVersion != owner.TrackingStartVersion ||
@@ -229,8 +231,8 @@ public partial class EstimateView
             var command = rows.Length > 1
                 ? SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, rows, operation, _scopedSession,
                     ids.ToDictionary(id => id, _ => value), Guid.NewGuid(),
-                    group is null ? null : SqlCostGroupOriginal.FromOwnedMaterials(rows, group.Name, group.Unit))
-                : SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, _scopedSession, value);
+                    group is null ? null : SqlCostGroupOriginal.FromOwnedMaterials(rows, group.Name, group.Unit), requireInEstimate: true)
+                : SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, _scopedSession, value, requireInEstimate: true);
             return SqlWriteExecutor.Prepare(command.Intent, command);
         }
     }
@@ -270,10 +272,11 @@ public partial class EstimateView
     private static ScopedCells? ReadScopedMaterialsCells(
         Microsoft.Data.SqlClient.SqlConnection conn, Microsoft.Data.SqlClient.SqlTransaction tx,
         string nonce, int contract, CostMaterialsData data, SqlWriteFeedCursor cursor, CancellationToken token) =>
-        data.Locked ? null : ReadScopedCellsForIds(conn, tx, nonce, contract,
+        ReadScopedCellsForIds(conn, tx, nonce, contract,
             data.Positions.Where(p => p.ParentId is null && !p.Work && !p.IsAreaSummary).Select(p => p.Id),
-            SqlPositionFeedFields.Quantity | SqlPositionFeedFields.SalePrice | SqlPositionFeedFields.PurchasePrice,
-            token, includeCostNote: true, expectedEpoch: cursor.ProtocolEpoch);
+            data.Locked ? SqlPositionFeedFields.PurchasePrice :
+                SqlPositionFeedFields.Quantity | SqlPositionFeedFields.SalePrice | SqlPositionFeedFields.PurchasePrice,
+            token, includeCostNote: !data.Locked, expectedEpoch: cursor.ProtocolEpoch);
 
     private bool MaterialsWriteContextCurrent => ActiveEstimateWriter() &&
         _visibleEstimateMode == "materials" && !_cellSaveQueue.Blocked &&
