@@ -291,13 +291,14 @@ public static class SqlServerAgreements
         if (update.ExecuteNonQuery() != 1) throw new DBConcurrencyException("Документ изменился.");
     }
 
-    internal static Values? ForDocument(SqlConnection conn, long documentId, CancellationToken token = default)
+    internal static Values? ForDocument(SqlConnection conn, long documentId, CancellationToken token = default,
+        SqlTransaction? transaction = null)
     {
-        if (!Enabled(conn, token: token)) return null;
+        if (!Enabled(conn, transaction, token)) return null;
         // The schema probe remains uncached for compatibility. The linked
         // read now needs one scoped command instead of rechecking schema
         // and materializing every active legal card of the object.
-        using var cmd = new SqlCommand(DocumentAgreementReadSql, conn);
+        using var cmd = new SqlCommand(DocumentAgreementReadSql, conn, transaction);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = documentId;
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);

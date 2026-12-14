@@ -333,7 +333,8 @@ public partial class ActsEditorView : UserControl
     }
 
     private sealed record ActCommandTarget(string ConnectionString, int ContractId, long ActId, string Revision,
-        long ReadGeneration, long AttachmentGeneration, CellWriteBaseline? WriteBaseline = null);
+        long ReadGeneration, long AttachmentGeneration, CellWriteBaseline? WriteBaseline = null,
+        string? ScopedNonce = null, SqlWriteFeedCursor? ScopedCursor = null, string? ActNumber = null, DateTime ActDate = default);
 
     private ActCommandTarget? CaptureActCommand()
     {
@@ -344,6 +345,7 @@ public partial class ActsEditorView : UserControl
     }
 
     private bool IsCurrentActCommand(ActCommandTarget target) =>
+        target.ScopedNonce is null && _scopedReadNonce is null &&
         IsLoaded && !_building && !ActWritePending && !_loadingAct && !_loadFailed &&
         _connectionString == target.ConnectionString && _contractId == target.ContractId &&
         _actId == target.ActId && _revision == target.Revision &&
@@ -1931,8 +1933,15 @@ public partial class ActsEditorView : UserControl
         var editable = unsigned && !_contractLocked;
         var manualSections = !string.IsNullOrEmpty(_details?.SectionAmountsJson);
         PreSignMenuItem.IsEnabled = ready;
-        ExportActMenuItem.IsEnabled = ready && !_exportInProgress;
-        VorMenuItem.IsEnabled = ExportAllMenuItem.IsEnabled = ready && !_exportInProgress;
+        var scopedExport=CaptureScopedExportTarget();
+        var exportReady=ready || IsVisible && scopedExport is not null && _sheet is not null;
+        if(scopedExport is not null && _sheet is not null)
+        {
+            var exportSnapshot=new ActMoreSnapshot(scopedExport,_sheet,[]);
+            ExportActMenuItem.Tag=VorMenuItem.Tag=ExportAllMenuItem.Tag=exportSnapshot;
+        }
+        ExportActMenuItem.IsEnabled = exportReady && !_exportInProgress;
+        VorMenuItem.IsEnabled = ExportAllMenuItem.IsEnabled = exportReady && !_exportInProgress;
         DeleteActMenuItem.IsEnabled = editable;
         ExtraMenuItem.IsEnabled = IssuedMenuItem.IsEnabled = editable;
         var scopedBatch = ScopedCanSubmit && _scopedInputs?.Quantities.Count>0 && !ScopedChargeHasPendingInput();

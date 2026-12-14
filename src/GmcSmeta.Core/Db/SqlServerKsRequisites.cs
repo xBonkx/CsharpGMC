@@ -64,7 +64,8 @@ public static class SqlServerKsRequisites
         throw new InvalidOperationException("Реквизиты договора изменились. Обновите КС.");
     }
 
-    internal static Values Read(SqlConnection conn, long contractId, CancellationToken token = default)
+    internal static Values Read(SqlConnection conn, long contractId, CancellationToken token = default,
+        SqlTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
         using var command = new SqlCommand(
@@ -72,7 +73,7 @@ public static class SqlServerKsRequisites
             "o.cust_org, o.cust_post, o.cust_name, o.second_role, o.second_org, " +
             "o.second_post, o.second_name, o.work_title, o.works_start, c.ks_site_part " +
             "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id " +
-            "WHERE c.id=@id", conn);
+            "WHERE c.id=@id", conn, transaction);
         command.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         using var registration = SqlReadCancellation.Register(command, token);
         using var reader = SqlReadCancellation.ExecuteReader(command, token);
@@ -86,7 +87,7 @@ public static class SqlServerKsRequisites
             S(10), S(11), S(12), S(13));
         reader.Close();
         token.ThrowIfCancellationRequested();
-        var legal = SqlServerAgreements.ForDocument(conn, contractId, token);
+        var legal = SqlServerAgreements.ForDocument(conn, contractId, token, transaction);
         return legal is null ? result : legal.Print with { SitePart = result.SitePart };
     }
 

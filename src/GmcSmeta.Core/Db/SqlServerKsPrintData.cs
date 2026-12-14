@@ -89,8 +89,7 @@ public static partial class SqlServerKsPrintData
         if (string.IsNullOrWhiteSpace(before) || before != expectedRevision)
             throw new InvalidOperationException("КС изменились. Обновите акт перед выгрузкой.");
         var scope = SqlServerKsContractScope.Read(conn, contractId, token: token);
-        var report = KsGroupReport.CalculateSingle(scope, actId);
-        var package = ReadPackage(conn, contractId, scope, report, token: token);
+        var package = ReadSingleCore(conn, contractId, actId, scope, token);
         if (before != SqlReadCancellation.Revision(conn, token))
             throw new InvalidOperationException("КС изменились во время подготовки экспорта. Обновите акт.");
         return package;
@@ -106,12 +105,7 @@ public static partial class SqlServerKsPrintData
         if (string.IsNullOrWhiteSpace(before) || before != expectedRevision)
             throw new InvalidOperationException("КС изменились. Обновите акт.");
         var scope = SqlServerKsContractScope.Read(conn, contractId, token: token);
-        var act = scope.Acts.SingleOrDefault(a => a.Id == actId && a.ContractId == contractId)
-            ?? throw new InvalidOperationException("Акт не принадлежит выбранному документу.");
-        var grouped = forceGroup || act.ExplicitKs3Group is not null;
-        var report = grouped ? KsGroupReport.Calculate(scope, KsWorkspaceProjection.GroupKey(act))
-            : KsGroupReport.CalculateSingle(scope, actId);
-        var package = ReadPackage(conn, contractId, scope, report, groupReport: grouped, token: token);
+        var package = ReadForActCore(conn, contractId, actId, scope, token, forceGroup);
         if (before != SqlReadCancellation.Revision(conn, token))
             throw new InvalidOperationException("КС изменились во время подготовки экспорта.");
         return package;
@@ -127,6 +121,70 @@ public static partial class SqlServerKsPrintData
         if (string.IsNullOrWhiteSpace(before) || before != expectedRevision)
             throw new InvalidOperationException("КС изменились. Обновите акт перед выгрузкой.");
         var scope = SqlServerKsContractScope.Read(conn, contractId, token: token);
+        var packages = ReadAllCore(conn, contractId, scope, token);
+        if (before != SqlReadCancellation.Revision(conn, token))
+            throw new InvalidOperationException("КС изменились во время подготовки экспорта. Обновите акт.");
+        return packages;
+    }
+
+    private static Package ReadSingleCore(SqlConnection conn,long contractId,long actId,
+        SqlServerKsContractScope.Scope scope,CancellationToken token,SqlTransaction? transaction=null)
+    {
+        return ReadPackage(conn,contractId,scope,KsGroupReport.CalculateSingle(scope,actId),
+            token:token,transaction:transaction);
+    }
+
+    private static Package ReadForActCore(SqlConnection conn,long contractId,long actId,
+        SqlServerKsContractScope.Scope scope,CancellationToken token,bool forceGroup=false,SqlTransaction? transaction=null)
+    {
+        var act = scope.Acts.SingleOrDefault(a => a.Id == actId && a.ContractId == contractId)
+            ?? throw new InvalidOperationException("Акт не принадлежит выбранному документу.");
+        var grouped = forceGroup || act.ExplicitKs3Group is not null;
+        var report = grouped ? KsGroupReport.Calculate(scope, KsWorkspaceProjection.GroupKey(act))
+            : KsGroupReport.CalculateSingle(scope, actId);
+        return ReadPackage(conn, contractId, scope, report, groupReport: grouped, token: token,transaction:transaction);
+    }
+
+    // One fresh coherent print snapshot, not an equality check against the
+    // global change watermark. Other contracts may commit independently.
+    // The displayed act identity/date are required to keep the chosen file
+    // name and target meaningful; all export amounts come from this snapshot.
+    internal static Task<Package> ReadOwnedActAsync(string cs,string nonce,SqlWriteFeedCursor displayed,
+        long contractId,long actId,string number,DateTime date,bool single,CancellationToken token=default) =>
+        ReadOwnedAsync(cs,nonce,displayed,contractId,actId,number,date,(conn,tx,scope,ct)=>
+            single ? ReadSingleCore(conn,contractId,actId,scope,ct,tx) :
+                ReadForActCore(conn,contractId,actId,scope,ct,transaction:tx),token);
+
+    internal static Task<IReadOnlyList<Package>> ReadOwnedAllAsync(string cs,string nonce,SqlWriteFeedCursor displayed,
+        long contractId,long actId,string number,DateTime date,CancellationToken token=default) =>
+        ReadOwnedAsync(cs,nonce,displayed,contractId,actId,number,date,
+            (conn,tx,scope,ct)=>ReadAllCore(conn,contractId,scope,ct,tx),token);
+
+    private static Task<T> ReadOwnedAsync<T>(string cs,string nonce,SqlWriteFeedCursor displayed,
+        long contractId,long actId,string number,DateTime date,
+        Func<SqlConnection,SqlTransaction,SqlServerKsContractScope.Scope,CancellationToken,T> read,
+        CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(displayed);
+        return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var current=SqlWriteNotificationFeed.CaptureCursor(conn,tx,ct,requireCompleteGuardCoverage:true);
+            if(displayed.IsPartial || current.ProtocolEpoch!=displayed.ProtocolEpoch ||
+                current.TrackingStartVersion!=displayed.TrackingStartVersion ||
+                current.JournalTableObjectId!=displayed.JournalTableObjectId || current.Version<displayed.Version ||
+                !SqlFeedSnapshot.IsSchema32ReadAdmitted(conn,tx,ct))
+                throw new InvalidOperationException("S-01: обновите КС перед выгрузкой.");
+            var scope=SqlServerKsContractScope.Read(conn,contractId,32,ct,tx);
+            var act=scope.Acts.SingleOrDefault(a=>a.Id==actId && a.ContractId==contractId);
+            if(act is null || act.Number!=number || act.Date!=date)
+                throw new InvalidOperationException("Акт изменился. Обновите КС перед выгрузкой.");
+            return read(conn,tx,scope,ct);
+        },token);
+    }
+
+    private static IReadOnlyList<Package> ReadAllCore(SqlConnection conn,long contractId,
+        SqlServerKsContractScope.Scope scope,CancellationToken token,SqlTransaction? transaction=null)
+    {
         var local = scope.Acts.Where(a => a.ContractId == contractId)
             .OrderBy(a => a.Date).ThenBy(a => a.Id).ToArray();
         if (local.Length == 0 || local.Length > 500)
@@ -139,7 +197,7 @@ public static partial class SqlServerKsPrintData
         var firstReport = local[0].ExplicitKs3Group is { } firstKey
             ? prepared.Group(firstKey) : prepared.Single(local[0].Id);
         var snapshot = ReadPackage(conn, contractId, scope, firstReport, exportActs,
-            groupReport: firstReport.Acts.Count > 1, token: token);
+            groupReport: firstReport.Acts.Count > 1, token: token,transaction:transaction);
         var document = scope.Documents.Single(d => d.Id == contractId);
         var objectName = snapshot.Requisites.ObjectName.Trim().ToLowerInvariant();
         var grouped = document.Form.Trim().Equals("r4", StringComparison.OrdinalIgnoreCase) &&
@@ -157,10 +215,7 @@ public static partial class SqlServerKsPrintData
             foreach (var report in reports)
                 KsLegalRequisites.RequirePrintAgreement(scope, report, snapshot.LegalAgreements, grouped || report.Acts.Count > 1);
         token.ThrowIfCancellationRequested();
-        var packages = ScopeReports(snapshot, reports, token);
-        if (before != SqlReadCancellation.Revision(conn, token))
-            throw new InvalidOperationException("КС изменились во время подготовки экспорта. Обновите акт.");
-        return packages;
+        return ScopeReports(snapshot, reports, token);
     }
 
     /// <summary>
@@ -189,17 +244,18 @@ public static partial class SqlServerKsPrintData
 
     private static Package ReadPackage(SqlConnection conn, long contractId,
         SqlServerKsContractScope.Scope scope, KsGroupReport report,
-        IReadOnlyList<SqlServerActs.ActInfo>? readActs = null, bool groupReport = false, CancellationToken token = default)
+        IReadOnlyList<SqlServerActs.ActInfo>? readActs = null, bool groupReport = false, CancellationToken token = default,
+        SqlTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
-        var requisites = SqlServerKsRequisites.Read(conn, contractId, token);
+        var requisites = SqlServerKsRequisites.Read(conn, contractId, token, transaction);
         if (requisites.ObjectId != scope.Documents[0].ObjectId)
             throw new InvalidOperationException("Реквизиты не относятся к объекту выбранной КС-3.");
         var selectedActs = readActs ?? report.Acts;
         if (selectedActs.Count == 0 || selectedActs.Count > 500)
             throw new InvalidOperationException("Неверное число актов для экспорта.");
 
-        var contractors = ReadContractors(conn, scope.Documents, token);
+        var contractors = ReadContractors(conn, scope.Documents, token, transaction);
 
         var scopeIds = scope.Documents.Select(d => d.Id).ToHashSet();
         var docIds = selectedActs.Select(a => a.ContractId).Distinct().ToArray();
@@ -217,7 +273,7 @@ public static partial class SqlServerKsPrintData
             "WHERE al.act_id IN (" + string.Join(",",parameters) + ") " +
             "AND sy.contract_id=a.contract_id AND a.contract_id IN (" +
             string.Join(",", docIds.Select((_,i) => "@doc"+i)) + ") " +
-            "ORDER BY a.id,sy.[order],sy.id,p.[order],p.id", conn))
+            "ORDER BY a.id,sy.[order],sy.id,p.[order],p.id", conn, transaction))
         {
             for (var i=0;i<ids.Count;i++)
                 command.Parameters.Add(parameters[i], SqlDbType.BigInt).Value = ids[i];
@@ -257,7 +313,7 @@ public static partial class SqlServerKsPrintData
         var sections=new List<Section>();
         using(var cmd=new SqlCommand(
             "SELECT id,contract_id,name FROM dbo.systems WHERE contract_id IN ("+
-            string.Join(",",docIds.Select((_,i)=>"@d"+i))+") ORDER BY contract_id,[order],id",conn))
+            string.Join(",",docIds.Select((_,i)=>"@d"+i))+") ORDER BY contract_id,[order],id",conn,transaction))
         {
             for(var i=0;i<docIds.Length;i++)cmd.Parameters.Add("@d"+i,SqlDbType.BigInt).Value=docIds[i];
             using var registration = SqlReadCancellation.Register(cmd, token);
@@ -270,14 +326,14 @@ public static partial class SqlServerKsPrintData
             }
         }
         var legalSources = new Dictionary<long, KsLegalRequisites.Agreement>();
-        if (SqlServerAgreements.Enabled(conn, token: token))
+        if (SqlServerAgreements.Enabled(conn, transaction, token))
         {
             var objectId = scope.Documents[0].ObjectId;
-            var cards = SqlServerAgreements.Read(conn, objectId, token: token).ToDictionary(c => c.Id);
-            var companies = SqlServerAgreements.Companies(conn, token: token).ToDictionary(c => c.Id);
+            var cards = SqlServerAgreements.ReadEnabled(conn, objectId, transaction, token).ToDictionary(c => c.Id);
+            var companies = SqlServerAgreements.Companies(conn, transaction, token).ToDictionary(c => c.Id);
             // Keep the full object's legal map for the completeness guard.
             // Report rows and money still use the original scope.
-            using (var mapping = new SqlCommand("SELECT id,agreement_id FROM dbo.contracts WHERE object_id=@object AND kind IN (N'main',N'dop') AND agreement_id IS NOT NULL", conn))
+            using (var mapping = new SqlCommand("SELECT id,agreement_id FROM dbo.contracts WHERE object_id=@object AND kind IN (N'main',N'dop') AND agreement_id IS NOT NULL", conn, transaction))
             {
                 mapping.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
                 using var registration = SqlReadCancellation.Register(mapping, token);

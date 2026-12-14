@@ -26,7 +26,7 @@ public static partial class SqlServerKsPrintData
     }
 
     private static Dictionary<long, Contractor> ReadContractors(SqlConnection conn,
-        IReadOnlyList<SqlServerKsContractScope.Document> documents, CancellationToken token)
+        IReadOnlyList<SqlServerKsContractScope.Document> documents, CancellationToken token, SqlTransaction? transaction = null)
     {
         var contractors = new Dictionary<long, Contractor>(documents.Count);
         foreach (var batch in ContractorBatches(documents))
@@ -36,7 +36,7 @@ public static partial class SqlServerKsPrintData
             using var cmd = new SqlCommand(
                 "SELECT c.id,c.[date],co.name,co.legal_full,co.signer_post,co.signer_name " +
                 "FROM dbo.contracts c LEFT JOIN dbo.companies co ON co.id=c.company_id " +
-                "WHERE c.object_id=@obj AND c.id IN (" + string.Join(",", parameters) + ")", conn);
+                "WHERE c.object_id=@obj AND c.id IN (" + string.Join(",", parameters) + ")", conn, transaction);
             cmd.Parameters.Add("@obj", SqlDbType.BigInt).Value = batch[0].ObjectId;
             for (var i = 0; i < batch.Length; i++)
                 cmd.Parameters.Add(parameters[i], SqlDbType.BigInt).Value = batch[i].Id;

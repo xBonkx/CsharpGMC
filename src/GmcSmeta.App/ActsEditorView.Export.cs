@@ -19,6 +19,31 @@ public partial class ActsEditorView
 {
     private CancellationTokenSource? _actExportCancellation;
 
+    // Separate read-only target. Never hand a scoped target to a legacy writer.
+    private ActCommandTarget? CaptureScopedExportTarget()
+    {
+        if(_scopedReadNonce is not { } nonce || ScopedReadCursor is not { } cursor ||
+            Current is not { } act || !IsLoaded || _building || _loadingAct || _loadFailed ||
+            ActWritePending || _scopedPending is not null || _actId<=0 ||
+            GridEditInteraction.HasPendingEdit(ActGrid) || ScopedChargeHasPendingInput()) return null;
+        return new(_connectionString,_contractId,_actId,"",_actLoadGeneration,
+            _exportAttachmentGeneration,ScopedNonce:nonce,ScopedCursor:cursor,
+            ActNumber:act.Number,ActDate:act.Date);
+    }
+
+    private bool IsCurrentExportCommand(ActCommandTarget target) =>
+        target.ScopedNonce is null ? IsCurrentActCommand(target) :
+            CaptureScopedExportTarget()==target;
+
+    private ActCommandTarget? CaptureExportCommand(object sender)
+    {
+        if(_scopedReadNonce is null) return CaptureMoreCommand(sender);
+        var target=CaptureScopedExportTarget();
+        if(sender is MenuItem item && (!item.IsEnabled || item.Tag is not ActMoreSnapshot snapshot ||
+            target!=snapshot.Target || !ReferenceEquals(snapshot.Sheet,_sheet))) return null;
+        return target;
+    }
+
     // -------------------------------------------------------------- выгрузки (меню «Ещё»)
 
     private static string SafeName(string name)
@@ -31,7 +56,7 @@ public partial class ActsEditorView
     /// <summary>«Сохранить КС-2 и КС-3» — Excel (форма заказчика) или PDF этого акта.</summary>
     private async void ExportAct_Click(object sender, RoutedEventArgs e)
     {
-        var target = CaptureMoreCommand(sender);
+        var target = CaptureExportCommand(sender);
         var act = Current;
         if (_exportInProgress || target is null || act is null) return;
         var dlg = new Microsoft.Win32.SaveFileDialog
@@ -43,7 +68,11 @@ public partial class ActsEditorView
         if (dlg.ShowDialog() != true) return;
         var isPdf = dlg.FileName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase);
         await ExportActFileAsync(target, dlg.FileName, "КС-2 и КС-3",
-            token => SqlServerKsPrintData.ReadForAct(target.ConnectionString, target.ContractId, target.ActId, target.Revision, token),
+            token => target.ScopedNonce is { } nonce
+                ? SqlServerKsPrintData.ReadOwnedActAsync(target.ConnectionString,nonce,target.ScopedCursor!,
+                    target.ContractId,target.ActId,target.ActNumber!,target.ActDate,single:false,token:token)
+                : Task.Run(()=>SqlServerKsPrintData.ReadForAct(target.ConnectionString,target.ContractId,
+                    target.ActId,target.Revision,token),token),
             (package, stream, token) => isPdf
                 ? SaveKsPdf(stream, () => KsPdfForms.Create(package), token)
                 : SaveKsWorkbook(stream, () => KsCustomerForms.Create(package), token), checkRequisites: true);
@@ -52,7 +81,7 @@ public partial class ActsEditorView
     /// <summary>«Ведомость объёмов работ (ВОР) по этому акту…».</summary>
     private async void ExportVor_Click(object sender, RoutedEventArgs e)
     {
-        var target = CaptureMoreCommand(sender);
+        var target = CaptureExportCommand(sender);
         var act = Current;
         if (_exportInProgress || target is null || act is null) return;
         var dlg = new Microsoft.Win32.SaveFileDialog
@@ -63,14 +92,18 @@ public partial class ActsEditorView
         };
         if (dlg.ShowDialog() != true) return;
         await ExportActFileAsync(target, dlg.FileName, "ВОР",
-            token => SqlServerKsPrintData.ReadSingle(target.ConnectionString, target.ContractId, target.ActId, target.Revision, token),
+            token => target.ScopedNonce is { } nonce
+                ? SqlServerKsPrintData.ReadOwnedActAsync(target.ConnectionString,nonce,target.ScopedCursor!,
+                    target.ContractId,target.ActId,target.ActNumber!,target.ActDate,single:true,token:token)
+                : Task.Run(()=>SqlServerKsPrintData.ReadSingle(target.ConnectionString,target.ContractId,
+                    target.ActId,target.Revision,token),token),
             (package, stream, token) => SaveKsWorkbook(stream, () => KsVorForms.Create(package, target.ActId), token));
     }
 
     /// <summary>All acts of this document, in one workbook (Python export_all).</summary>
     private async void ExportAll_Click(object sender, RoutedEventArgs e)
     {
-        var target = CaptureMoreCommand(sender);
+        var target = CaptureExportCommand(sender);
         if (_exportInProgress || target is null) return;
         var dlg = new Microsoft.Win32.SaveFileDialog
         {
@@ -80,7 +113,11 @@ public partial class ActsEditorView
         };
         if (dlg.ShowDialog() != true) return;
         await ExportActFileAsync(target, dlg.FileName, "всех актов",
-            token => SqlServerKsPrintData.ReadAll(target.ConnectionString, target.ContractId, target.Revision, token),
+            token => target.ScopedNonce is { } nonce
+                ? SqlServerKsPrintData.ReadOwnedAllAsync(target.ConnectionString,nonce,target.ScopedCursor!,
+                    target.ContractId,target.ActId,target.ActNumber!,target.ActDate,token)
+                : Task.Run(()=>SqlServerKsPrintData.ReadAll(target.ConnectionString,target.ContractId,
+                    target.Revision,token),token),
             (packages, stream, token) => SaveKsWorkbook(stream, () => KsCustomerForms.CreateAll(packages), token),
             checkRequisites: true);
     }
@@ -96,12 +133,12 @@ public partial class ActsEditorView
     // The snapshot and output are independent of the live UI. Recheck the
     // editor context after each await and publish only a complete staged file.
     private async Task ExportActFileAsync<T>(ActCommandTarget target, string destination,
-        string label, Func<CancellationToken, T> read,
+        string label, Func<CancellationToken, Task<T>> read,
         Func<T, Stream, CancellationToken, (long BuildMs, long SaveMs)> render, bool checkRequisites = false)
     {
         if (_exportInProgress) return;
         // The SaveFileDialog pumps the dispatcher; reject the target captured before it.
-        if (!IsVisible || !IsCurrentActCommand(target))
+        if (!IsVisible || !IsCurrentExportCommand(target))
         {
             SetStatus("Акт или данные изменились. Повторите экспорт.", true);
             return;
@@ -119,7 +156,8 @@ public partial class ActsEditorView
         {
             token.ThrowIfCancellationRequested();
             if (!IsSameView()) throw new OperationCanceledException();
-            RequireCurrentActCommand(target);
+            if(target.ScopedNonce is null) RequireCurrentActCommand(target);
+            else if(!IsCurrentExportCommand(target)) throw new OperationCanceledException();
         }
 
         ExportFilePublication.PreparedExport? prepared = null;
@@ -129,7 +167,7 @@ public partial class ActsEditorView
             RequireExportContext();
             SetStatus("Подготовка " + label + "…");
             timings.Start();
-            var snapshot = await Task.Run(() => read(token), token);
+            var snapshot = await read(token);
             var sqlMs = timings.ElapsedMilliseconds;
             RequireExportContext();
             if (checkRequisites)
@@ -141,7 +179,8 @@ public partial class ActsEditorView
                     _ => throw new InvalidOperationException("Не найден снимок реквизитов КС.")
                 };
                 if (!KsExportRequisitesDialog.Confirm(this, target.ConnectionString, packages,
-                    () => IsSameView() && !token.IsCancellationRequested && IsCurrentActCommand(target)))
+                    () => IsSameView() && !token.IsCancellationRequested && IsCurrentExportCommand(target),
+                    allowFill:target.ScopedNonce is null))
                 {
                     if (IsSameView()) SetStatus("Экспорт отменён. После заполнения реквизитов повторите выгрузку.");
                     return;
@@ -166,7 +205,7 @@ public partial class ActsEditorView
             timings.Restart();
             await Task.Run(prepared.Publish);
             System.Diagnostics.Trace.WriteLine($"KS export: SQL={sqlMs}ms; build={phases.BuildMs}ms; save={phases.SaveMs}ms; render+stage={renderMs}ms; publish={timings.ElapsedMilliseconds}ms");
-            if (IsSameView() && IsCurrentActCommand(target))
+            if (IsSameView() && IsCurrentExportCommand(target))
                 SetStatus("Сохранено: " + Path.GetFileName(destination));
         }
         catch (OperationCanceledException)

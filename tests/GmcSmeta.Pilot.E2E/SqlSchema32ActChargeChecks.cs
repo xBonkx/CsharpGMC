@@ -480,6 +480,33 @@ internal static class SqlSchema32ActChargeChecks
             view.summary.Acts.SequenceEqual(view.acts) && view.extras.Count==0,
             "Scoped KS sheet/header/summary projection differs from canonical state.");
         Pass("s1_schema32_ks_shared_transaction_readers_and_other_tab_admission");
+        var printAct=view.acts.Single(a=>a.Id==act);
+        // An unrelated contract can commit after the editor snapshot without
+        // invalidating this export's identity or forcing a global refresh.
+        var unrelatedOriginal=Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(
+            cs,nonce,signedContract,positionalAct,SqlActChargeField.Pnr));
+        var unrelated=Make(unrelatedOriginal,22m,peer);
+        var unrelatedAck=Applied(unrelated);
+        var print=Await(SqlServerKsPrintData.ReadOwnedActAsync(cs,nonce,view.cursor,contract,act,
+            printAct.Number,printAct.Date,single:false));
+        var vor=Await(SqlServerKsPrintData.ReadOwnedActAsync(cs,nonce,view.cursor,contract,act,
+            printAct.Number,printAct.Date,single:true));
+        var all=Await(SqlServerKsPrintData.ReadOwnedAllAsync(cs,nonce,view.cursor,contract,act,
+            printAct.Number,printAct.Date));
+        Check(print.Report.Acts.Single().Id==act && vor.Lines.SequenceEqual(print.Lines) &&
+            print.Lines.Single().Quantity==displayed.LineQty && all.Count==view.acts.Count &&
+            all.SelectMany(p=>p.Report.Acts).Select(a=>a.Id).ToHashSet().SetEquals(view.acts.Select(a=>a.Id)) &&
+            all.Single(p=>p.Report.Acts.Single().Id==act).Lines.SequenceEqual(print.Lines),
+            "Owned KS print/VOR/all packages differ from canonical snapshot.");
+        try
+        {
+            _=Await(SqlServerKsPrintData.ReadOwnedActAsync(cs,nonce,view.cursor,contract,act,
+                "changed number",printAct.Date,single:true));
+            throw new Exception("Stale export identity admitted.");
+        }
+        catch(InvalidOperationException) { }
+        Applied(unrelated.CreateInverse(peer,unrelatedAck,Guid.NewGuid()));
+        Pass("s1_schema32_ks_print_vor_all_shared_snapshot_and_exact_target");
         return new(outcomes.ToArray(),redo,Make(Capture(SqlActChargeField.Pnr),55m),qtyRedo,delayedQty);
     }
 }

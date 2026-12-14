@@ -13,7 +13,11 @@ public sealed class KsAsyncExportSourceTests
         Assert.DoesNotContain("GetAwaiter().GetResult()", export);
         Assert.Contains("private async void ExportVor_Click(", export);
         Assert.Contains("private async void ExportAll_Click(", export);
-        Assert.Contains("await Task.Run(() => read(token), token)", export);
+        Assert.Contains("await read(token)", export);
+        Assert.Contains("SqlServerKsPrintData.ReadOwnedActAsync", export);
+        Assert.Contains("SqlServerKsPrintData.ReadOwnedAllAsync", export);
+        Assert.Contains("allowFill:target.ScopedNonce is null", export);
+        Assert.Contains("IsCurrentExportCommand(target)", export);
         Assert.Contains("await Task.Run(() => ExportFilePublication.Stage(destination,", export);
         Assert.Contains("phases = render(snapshot, stream, token);", export);
         Assert.Contains("token.ThrowIfCancellationRequested();", export);
@@ -76,7 +80,10 @@ public sealed class KsAsyncExportSourceTests
         Assert.Contains("cmd.Parameters.Add(\"@obj\", SqlDbType.BigInt).Value = batch[0].ObjectId;", code);
         Assert.Contains("cmd.Parameters.Add(parameters[i], SqlDbType.BigInt).Value = batch[i].Id;", code);
         Assert.Contains("RequireContractorCoverage(documents, contractors);", code);
-        Assert.Contains("ReadContractors(conn, scope.Documents, token)", package);
+        Assert.Contains("ReadContractors(conn, scope.Documents, token, transaction)", package);
+        Assert.Contains("SqlServerKsRequisites.Read(conn, contractId, token, transaction)", package);
+        Assert.Contains("SqlServerAgreements.ReadEnabled(conn, objectId, transaction, token)", package);
+        Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async", package);
         Assert.Contains("KsLegalRequisites.RequirePrintAgreement(scope, report, legalSources, groupReport)", package);
     }
 
