@@ -98,7 +98,7 @@ public partial class ActsEditorView
                 var original=SqlActSignatureCommand.FromProjection(conn,tx,contractId,actId,
                     acts.Single(a=>a.Id==actId),details,sheet,token);
                 if(enabled.Contains(SqlActSignatureCommand.FixtureKind)) signature=original;
-                if(!details.Signed && !original.HasExtras && enabled.Contains(SqlActLifecycleCommand.FixtureKind))
+                if(!details.Signed && enabled.Contains(SqlActLifecycleCommand.FixtureKind))
                 {
                     if(original.Header.Identity.ExplicitGroup is null) deletion=original;
                     else if(original.LegalScope is { } legal)

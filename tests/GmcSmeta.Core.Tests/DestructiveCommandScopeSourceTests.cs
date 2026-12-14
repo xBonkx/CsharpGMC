@@ -42,6 +42,15 @@ public sealed class DestructiveCommandScopeSourceTests
         Assert.Contains("!ReferenceEquals(sheet, _sheet) || !Equals(Current, current)", ui);
         Assert.Contains("if (!CurrentSigningTarget()) return;", ui);
         Assert.Contains("DeleteActMenuItem.IsEnabled = editable || ScopedDeleteCanSubmit", ui);
+        var scopedUi = Source("GmcSmeta.App/ActsEditorView.CreateAct.cs");
+        var cascade = scopedUi.IndexOf("await SqlActLifecycleCommand.CaptureDeletionExtrasAsync", StringComparison.Ordinal);
+        var confirmDelete = scopedUi.IndexOf("StyledMessageBox.ConfirmDelete", cascade, StringComparison.Ordinal);
+        var submitDelete = scopedUi.IndexOf("await BeginScopedActWrite", confirmDelete, StringComparison.Ordinal);
+        Assert.True(cascade >= 0 && confirmDelete > cascade && submitDelete > confirmDelete);
+        var lifecycle = Source("GmcSmeta.Core/Db/SqlActLifecycleCommand.cs");
+        var write = lifecycle.IndexOf("SqlServerActs.ApplyDelete", StringComparison.Ordinal);
+        var verify = lifecycle.IndexOf("extraCascade.VerifyAfter(extrasAfter)", StringComparison.Ordinal);
+        Assert.True(write >= 0 && verify > write);
         var sql = Source("GmcSmeta.Core/Db/SqlServerActs.cs");
         // Check the specific routes rather than counting unrelated guards added to other writers.
         var delete = sql.IndexOf("public static SqlServerDatabase.SaveResult Delete(", StringComparison.Ordinal);

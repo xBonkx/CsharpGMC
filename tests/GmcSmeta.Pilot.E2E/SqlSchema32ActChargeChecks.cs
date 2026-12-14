@@ -1479,6 +1479,59 @@ internal static class SqlSchema32ActChargeChecks
         ExtraApplied(SqlActExtraCommand.Delete(nonce,ExtraBasis(),sharedId,Guid.NewGuid(),session));
         Check(ExtraBasis().Positions.Single(p=>p.Id==sharedId).Qty==3d &&
             ExtraBasis().PeerLines.SequenceEqual(sharedBasis.PeerLines),"Shared detach removed signed data.");
+        var clearedExtra=ExtraBasis();
+        Check(clearedExtra.Positions.Where(p=>p.Id!=sharedId).SequenceEqual(emptyExtra.Positions) &&
+            clearedExtra.Lines.SequenceEqual(emptyExtra.Lines) && clearedExtra.Smr==emptyExtra.Smr,
+            "Extra lifecycle changed other rows or SMR.");
+        var wholeExtra=AddExtra("Whole act owned extra",session);
+        var wholeAck=ExtraApplied(wholeExtra);
+        var wholeId=Await(wholeExtra.ReadConfirmedCreatedIdAsync(cs,session,wholeAck));
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var seed=new SqlCommand("""
+                INSERT dbo.act_lines(act_id,position_id,qty,qty_formula,price,work_price)
+                VALUES(@act,@pos,2,N'',10.5,0);
+                UPDATE dbo.positions SET qty=5 WHERE id=@pos;
+                """,conn,tx);
+            seed.Parameters.Add("@act",SqlDbType.BigInt).Value=extraActId;
+            seed.Parameters.Add("@pos",SqlDbType.BigInt).Value=sharedId;
+            seed.ExecuteNonQuery();
+            tx.Commit();
+        }
+        var wholeBasis=Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId));
+        var wholeCascade=Await(SqlActLifecycleCommand.CaptureDeletionExtrasAsync(cs,nonce,wholeBasis));
+        Check(wholeCascade.Ids.Count==2 && wholeCascade.Ids.Contains(wholeId) && wholeCascade.Ids.Contains(sharedId),
+            "Whole-act deletion missed extra membership.");
+        var wholeDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,wholeBasis,Guid.NewGuid(),session,wholeCascade);
+        // A changed signed peer must invalidate the reviewed cascade, even when the current draft is untouched.
+        void SeedWholePeerPrice(double price)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var seed=new SqlCommand("UPDATE dbo.act_lines SET price=@price WHERE act_id=@act AND position_id=@pos",conn,tx);
+            seed.Parameters.Add("@act",SqlDbType.BigInt).Value=linked[4];
+            seed.Parameters.Add("@pos",SqlDbType.BigInt).Value=sharedId;
+            seed.Parameters.Add("@price",SqlDbType.Float).Value=price;
+            Check(seed.ExecuteNonQuery()==1,"Missing signed peer in whole deletion fixture.");
+            tx.Commit();
+        }
+        SeedWholePeerPrice(8.75d);
+        Check(Lifecycle(wholeDelete).State==SqlWriteExecutionState.Rejected && ExtraBasis().Positions.Any(p=>p.Id==wholeId),
+            "Stale whole-act extra cascade deleted the draft.");
+        SeedWholePeerPrice(8.5d);
+        wholeBasis=Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId));
+        wholeCascade=Await(SqlActLifecycleCommand.CaptureDeletionExtrasAsync(cs,nonce,wholeBasis));
+        wholeDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,wholeBasis,Guid.NewGuid(),session,wholeCascade);
+        var wholeDeleteAck=Lifecycle(wholeDelete);
+        Check(SqlWriteReceipt.IsConfirmed(session,wholeDelete.Intent,wholeDeleteAck),"Whole extra draft deletion failed.");
+        var wholeAfter=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            SqlActExtraCommand.ReadDeletionCascade(conn,tx,linked[1],extraActId,wholeCascade.Ids,ct),default));
+        wholeCascade.VerifyAfter(wholeAfter);
+        Check(wholeAfter.Positions.Single().Id==sharedId && wholeAfter.Positions.Single().Qty==3d &&
+            wholeAfter.PeerLines.SequenceEqual(sharedBasis.PeerLines),"Whole-act deletion damaged signed history.");
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
@@ -1489,12 +1542,6 @@ internal static class SqlSchema32ActChargeChecks
             clean.ExecuteNonQuery();
             tx.Commit();
         }
-        var clearedExtra=ExtraBasis();
-        Check(clearedExtra.Positions.SequenceEqual(emptyExtra.Positions) && clearedExtra.Lines.SequenceEqual(emptyExtra.Lines)
-            && clearedExtra.Smr==emptyExtra.Smr,"Extra lifecycle changed other rows or SMR.");
-        var deleteExtraAct=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,
-            Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId)),Guid.NewGuid(),session);
-        Check(SqlWriteReceipt.IsConfirmed(session,deleteExtraAct.Intent,Lifecycle(deleteExtraAct)),"Extra draft cleanup failed.");
         Pass("s1_schema32_act_extra_add_edit_order_delete_own_inverse_and_stale_peer");
         var adjustedDelayed=Adjustment(AdjustmentBasis(),"total",1m);
         var delayedRate=ContractRate(ContractRateBasis(),5m);

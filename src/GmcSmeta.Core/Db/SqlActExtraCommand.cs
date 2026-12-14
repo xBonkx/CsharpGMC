@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -150,13 +151,7 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
         return p;
     }
 
-    internal static Original Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,long systemId,
-        CancellationToken token=default)
-    {
-        var h=SqlActChargeOriginal.Read(conn,tx,contractId,actId,SqlActChargeField.Pnr,token,requireUnstaged:true,allowExtras:true);
-        if(h.Identity.SectionJson.Length!=0 || h.Identity.SmrBySystem || h.Identity.ManualTotalCents!=-1)
-            throw new SqlWriteDependencyException("Доппозиции с ручным итогом или разбивкой требуют отдельной проверки.");
-        using var cmd=new SqlCommand("""
+    private const string UnknownLinksSql="""
             DECLARE @unknownLinks bit=CASE WHEN EXISTS(
                 SELECT 1 FROM sys.foreign_key_columns fk
                 JOIN sys.columns col ON col.object_id=fk.parent_object_id AND col.column_id=fk.parent_column_id
@@ -166,13 +161,8 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
                         OR (fk.parent_object_id IN(OBJECT_ID(N'dbo.act_lines'),OBJECT_ID(N'dbo.procurement'),
                             OBJECT_ID(N'dbo.movements'),OBJECT_ID(N'dbo.shipment_lines')) AND col.name=N'position_id')))
                 THEN 1 ELSE 0 END;
-            SELECT sy.* FROM dbo.systems sy WHERE sy.id=@system AND sy.contract_id=@cid;
-            SELECT smr_amount,transport_amount FROM dbo.acts WHERE id=@act AND contract_id=@cid AND signed=0;
-            WITH peerAmounts AS (
-                SELECT l.position_id,ROUND(SUM(l.qty),6) AS qty,COUNT_BIG(*) AS count
-                FROM dbo.act_lines l JOIN dbo.positions p ON p.id=l.position_id
-                WHERE p.system_id=@system AND l.act_id<>@act GROUP BY l.position_id
-            )
+            """;
+    private const string PositionProjection="""
             SELECT p.*,
                 CASE WHEN EXISTS(SELECT 1 FROM dbo.procurement l WHERE l.position_id=p.id)
                     OR EXISTS(SELECT 1 FROM dbo.movements l WHERE l.position_id=p.id)
@@ -190,6 +180,135 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
                     THEN 1 ELSE 0 END AS copyable_extra,
                 CASE WHEN peers.count IS NULL THEN 0 ELSE 1 END AS shared_extra,
                 ISNULL(peers.qty,CONVERT(float,0)) AS remaining_qty
+            """;
+
+    private static string DigestFields(DbDataReader r,Func<string,bool> include)
+    {
+        var fields=new List<object?>();
+        for(var i=0;i<r.FieldCount;i++)
+            if(include(r.GetName(i))) fields.Add(r.IsDBNull(i)?null:r.GetValue(i));
+        return SqlActSignatureCommand.Digest(fields);
+    }
+
+    private static IReadOnlyList<Position> ReadPositions(DbDataReader r,CancellationToken token)
+    {
+        var positions=new List<Position>();
+        int Col(string field)=>r.GetOrdinal(field);
+        while(r.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if(positions.Count>=10000) throw new SqlWriteDependencyException("Состав раздела превышает проверенный пакет.");
+            positions.Add(new(SqlInteger.ReadInt64(r,Col("id")),SqlInteger.ReadInt32(r,Col("order")),
+                r.GetString(Col("name")),r.GetString(Col("unit")),r.GetDouble(Col("qty")),r.GetDouble(Col("price")),
+                SqlFlag.Read(r,Col("out_of_kp")),r.IsDBNull(Col("parent_id")),r.GetInt32(Col("unsafe_extra"))!=0,
+                r.GetInt32(Col("canonical_extra"))==1,r.GetInt32(Col("copyable_extra"))==1,
+                DigestFields(r,field=>field is not ("id" or "order" or "name" or "unit" or "qty" or "price" or "unsafe_extra" or "canonical_extra" or "copyable_extra" or "shared_extra" or "remaining_qty")),
+                r.GetInt32(Col("shared_extra"))==1,r.GetDouble(Col("remaining_qty"))));
+        }
+        return positions.AsReadOnly();
+    }
+
+    private static IReadOnlyList<PeerLine> ReadPeers(DbDataReader r,long contractId,CancellationToken token)
+    {
+        var peerLines=new List<PeerLine>();
+        var peerMembership=new HashSet<(long Act,long Position)>();
+        while(r.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if(peerLines.Count>=10000 || r.IsDBNull(0) || r.IsDBNull(1) ||
+                SqlInteger.ReadInt64(r,1)!=contractId ||
+                !peerMembership.Add((SqlInteger.ReadInt64(r,0),SqlInteger.ReadInt64(r,4))) ||
+                r.IsDBNull(6) || r.GetString(6).Length!=0)
+                throw new SqlWriteDependencyException("Общая доппозиция имеет неподтверждённые ссылки или формулы.");
+            peerLines.Add(new(SqlInteger.ReadInt64(r,0),SqlInteger.ReadInt64(r,1),SqlFlag.Read(r,2),
+                new(SqlInteger.ReadInt64(r,3),SqlInteger.ReadInt64(r,4),r.GetDouble(5),r.GetString(6),r.GetDouble(7),r.GetDouble(8))));
+        }
+        return peerLines.AsReadOnly();
+    }
+
+    // The full-act deletion reads only affected extras, not every section
+    // or an additional copy of the complete act sheet. The same native
+    // position/peer projections and reference guards are used as single-row deletion.
+    internal sealed record DeletionCascade(IReadOnlyList<long> Ids,IReadOnlyList<Position> Positions,
+        IReadOnlyList<PeerLine> PeerLines)
+    {
+        internal string Digest=>SqlActSignatureCommand.Digest(new {Ids,Positions,PeerLines});
+        internal void VerifyAfter(DeletionCascade after)
+        {
+            if(!after.Ids.SequenceEqual(Ids) ||
+                !after.Positions.SequenceEqual(Positions.Where(p=>p.Shared).Select(p=>p with {Qty=p.RemainingQty})) ||
+                !after.PeerLines.SequenceEqual(PeerLines))
+                throw new InvalidDataException("Удаление КС изменило связанные доппозиции или чужие строки.");
+        }
+    }
+
+    private const int MaxDeletionExtras=256;
+    internal static DeletionCascade ReadDeletionCascade(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
+        IReadOnlyList<long>? confirmedIds=null,CancellationToken token=default)
+    {
+        var before=confirmedIds is null;
+        var ids=confirmedIds?.ToList()??new List<long>();
+        if(before)
+        {
+            using var idCommand=new SqlCommand("""
+                SELECT TOP(257) p.id FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id
+                WHERE al.act_id=@act AND p.out_of_kp=1 ORDER BY p.id
+                """,conn,tx);
+            idCommand.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
+            using var cancel=SqlReadCancellation.Register(idCommand,token);
+            using var reader=SqlReadCancellation.ExecuteReader(idCommand,token);
+            while(reader.Read()) { token.ThrowIfCancellationRequested(); ids.Add(SqlInteger.ReadInt64(reader,0)); }
+        }
+        if(ids.Count is <1 or >MaxDeletionExtras || ids.Distinct().Count()!=ids.Count)
+            throw new SqlWriteDependencyException("Состав доппозиций удаляемой КС вне допустимого пакета.");
+        var keys=string.Join(",",ids.Select((_,i)=>"@p"+i));
+        using var cmd=new SqlCommand($$"""
+            {{UnknownLinksSql}}
+            WITH peerAmounts AS (
+                SELECT l.position_id,ROUND(SUM(l.qty),6) AS qty,COUNT_BIG(*) AS count
+                FROM dbo.act_lines l WHERE l.position_id IN ({{keys}}) AND l.act_id<>@act GROUP BY l.position_id
+            )
+            {{PositionProjection}}
+            FROM dbo.positions p LEFT JOIN peerAmounts peers ON peers.position_id=p.id
+            JOIN dbo.systems sy ON sy.id=p.system_id AND sy.contract_id=@cid
+            WHERE p.id IN ({{keys}}) ORDER BY p.id;
+            SELECT a.id,a.contract_id,a.signed,l.id,l.position_id,l.qty,l.qty_formula,l.price,l.work_price
+            FROM dbo.act_lines l LEFT JOIN dbo.acts a ON a.id=l.act_id
+            WHERE l.position_id IN ({{keys}}) AND l.act_id<>@act ORDER BY l.id;
+            SELECT COUNT_BIG(*) FROM dbo.positions p WHERE p.id IN ({{keys}});
+            """,conn,tx);
+        cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
+        cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
+        for(var i=0;i<ids.Count;i++) cmd.Parameters.Add("@p"+i,SqlDbType.BigInt).Value=ids[i];
+        using var cancellation=SqlReadCancellation.Register(cmd,token);
+        using var r=SqlReadCancellation.ExecuteReader(cmd,token);
+        var positions=ReadPositions(r,token);
+        if(!r.NextResult()) throw new InvalidDataException("Нет состава общих доппозиций.");
+        var peers=ReadPeers(r,contractId,token);
+        if(!r.NextResult() || !r.Read() || SqlInteger.ReadInt64(r,0)!=positions.Count || r.Read() || r.NextResult())
+            throw new SqlWriteDependencyException("Доппозиция находится за пределами проверенного договора.");
+        if(before && (!positions.Select(p=>p.Id).SequenceEqual(ids) ||
+            positions.Any(p=>!p.Extra || !p.Root || p.Unsafe)))
+            throw new SqlWriteDependencyException("Удаление КС имеет неподтверждённые ссылки доппозиций.");
+        return new(ids.AsReadOnly(),positions,peers);
+    }
+
+    internal static Original Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,long systemId,
+        CancellationToken token=default)
+    {
+        var h=SqlActChargeOriginal.Read(conn,tx,contractId,actId,SqlActChargeField.Pnr,token,requireUnstaged:true,allowExtras:true);
+        if(h.Identity.SectionJson.Length!=0 || h.Identity.SmrBySystem || h.Identity.ManualTotalCents!=-1)
+            throw new SqlWriteDependencyException("Доппозиции с ручным итогом или разбивкой требуют отдельной проверки.");
+        using var cmd=new SqlCommand($$"""
+            {{UnknownLinksSql}}
+            SELECT sy.* FROM dbo.systems sy WHERE sy.id=@system AND sy.contract_id=@cid;
+            SELECT smr_amount,transport_amount FROM dbo.acts WHERE id=@act AND contract_id=@cid AND signed=0;
+            WITH peerAmounts AS (
+                SELECT l.position_id,ROUND(SUM(l.qty),6) AS qty,COUNT_BIG(*) AS count
+                FROM dbo.act_lines l JOIN dbo.positions p ON p.id=l.position_id
+                WHERE p.system_id=@system AND l.act_id<>@act GROUP BY l.position_id
+            )
+            {{PositionProjection}}
             FROM dbo.positions p LEFT JOIN peerAmounts peers ON peers.position_id=p.id
             WHERE p.system_id=@system ORDER BY p.id;
             SELECT al.id,al.position_id,al.qty,al.qty_formula,al.price,al.work_price
@@ -205,30 +324,11 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var r=SqlReadCancellation.ExecuteReader(cmd,token);
         if(!r.Read()) throw new SqlWriteDependencyException("Раздел не принадлежит договору.");
-        string DigestFields(Func<string,bool> include)
-        {
-            var fields=new List<object?>();
-            for(var i=0;i<r.FieldCount;i++)
-                if(include(r.GetName(i))) fields.Add(r.IsDBNull(i)?null:r.GetValue(i));
-            return SqlActSignatureCommand.Digest(fields);
-        }
-        var systemDigest=DigestFields(_=>true);
+        var systemDigest=DigestFields(r,_=>true);
         if(r.Read() || !r.NextResult() || !r.Read()) throw new InvalidDataException("Нет финансового оригинала КС.");
         var smr=r.GetDouble(0); var transport=r.GetDouble(1);
         if(r.Read() || !r.NextResult()) throw new InvalidDataException("Нет состава раздела КС.");
-        var positions=new List<Position>();
-        int Col(string field)=>r.GetOrdinal(field);
-        while(r.Read())
-        {
-            token.ThrowIfCancellationRequested();
-            if(positions.Count>=10000) throw new SqlWriteDependencyException("Состав раздела превышает проверенный пакет.");
-            positions.Add(new(SqlInteger.ReadInt64(r,Col("id")),SqlInteger.ReadInt32(r,Col("order")),
-                r.GetString(Col("name")),r.GetString(Col("unit")),r.GetDouble(Col("qty")),r.GetDouble(Col("price")),
-                SqlFlag.Read(r,Col("out_of_kp")),r.IsDBNull(Col("parent_id")),r.GetInt32(Col("unsafe_extra"))!=0,
-                r.GetInt32(Col("canonical_extra"))==1,r.GetInt32(Col("copyable_extra"))==1,
-                DigestFields(field=>field is not ("id" or "order" or "name" or "unit" or "qty" or "price" or "unsafe_extra" or "canonical_extra" or "copyable_extra" or "shared_extra" or "remaining_qty")),
-                r.GetInt32(Col("shared_extra"))==1,r.GetDouble(Col("remaining_qty"))));
-        }
+        var positions=ReadPositions(r,token);
         if(!r.NextResult()) throw new InvalidDataException("Нет состава строк КС.");
         var lines=new List<Line>();
         while(r.Read())
@@ -239,21 +339,9 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
             lines.Add(new(SqlInteger.ReadInt64(r,0),SqlInteger.ReadInt64(r,1),r.GetDouble(2),r.GetString(3),r.GetDouble(4),r.GetDouble(5)));
         }
         if(!r.NextResult()) throw new InvalidDataException("Нет состава общих доппозиций.");
-        var peerLines=new List<PeerLine>();
-        var peerMembership=new HashSet<(long Act,long Position)>();
-        while(r.Read())
-        {
-            token.ThrowIfCancellationRequested();
-            if(peerLines.Count>=10000 || r.IsDBNull(0) || r.IsDBNull(1) ||
-                SqlInteger.ReadInt64(r,1)!=contractId ||
-                !peerMembership.Add((SqlInteger.ReadInt64(r,0),SqlInteger.ReadInt64(r,4))) ||
-                r.IsDBNull(6) || r.GetString(6).Length!=0)
-                throw new SqlWriteDependencyException("Общая доппозиция имеет неподтверждённые ссылки или формулы.");
-            peerLines.Add(new(SqlInteger.ReadInt64(r,0),SqlInteger.ReadInt64(r,1),SqlFlag.Read(r,2),
-                new(SqlInteger.ReadInt64(r,3),SqlInteger.ReadInt64(r,4),r.GetDouble(5),r.GetString(6),r.GetDouble(7),r.GetDouble(8))));
-        }
+        var peerLines=ReadPeers(r,contractId,token);
         if(r.NextResult()) throw new InvalidDataException("Unexpected extra original result.");
-        return new(h,systemId,systemDigest,smr,transport,positions.AsReadOnly(),lines.AsReadOnly(),peerLines.AsReadOnly());
+        return new(h,systemId,systemDigest,smr,transport,positions,lines.AsReadOnly(),peerLines);
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contractId,long actId,long systemId,

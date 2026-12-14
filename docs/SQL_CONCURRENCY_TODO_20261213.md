@@ -48,6 +48,8 @@
 
 14.12.2026 — R03: reused existing extra copy-on-write DML for noncanonical historical notes/basis/cost metadata, with exact unchanged-field digest; nonempty number, formulas, opaque JSON and unsafe references remain blocked. Own inverse restores distinct historical position and native act-line prices in one transaction, without changing ordinary legacy calls. Existing Pilot expanded to cover both cases and signed peer preservation. R03/R04 still partial; shared move/auxiliary dependencies and whole-act deletion remain open. No compile/SQL/WPF/performance run; no DB/release.
 
+14.12.2026 — R04/R08: ordinary whole-draft deletion with extras uses existing ApplyDelete/cleanup and one bounded affected-position/peer projection, shared with single-extra checks. Capture exact displayed original before dialog, recheck native cascade in the same writer transaction, receipt for removed/retained extras and peer readback; existing scoped FIFO reused. Existing Pilot covers own and signed shared extras. Unsafe references and special forms remain blocked; R04/R08 partial. No compile/SQL/WPF/performance run; no DB/release.
+
 ## Результат для сотрудников
 
 Независимые изменения сохраняются без общего замка программы **и без замка всей сметы**. Разные сметы, разные строки одной сметы и независимые поля одной строки не получают ложных конфликтов и не выстраиваются в общую очередь. Одна ячейка и действительно связанные операции согласуются с проверкой исходных значений. Чужие изменения не теряются; конфликт одной команды не сбрасывает остальные независимые правки; Undo отменяет только собственные подтверждённые изменения.

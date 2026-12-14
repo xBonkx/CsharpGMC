@@ -16,6 +16,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     internal bool IsCreation=>creation is not null;
     private readonly CreationOriginal? creation;
     private readonly SqlActSignatureCommand.Original? deletion;
+    private readonly SqlActExtraCommand.DeletionCascade? extraCascade;
     private readonly KsCreationPeriod? period;
     private readonly SqlServerKsExplicitGroups.DraftDeletionPlan? groupedDeletion;
     private readonly SqlWriteScopePlan scope;
@@ -27,11 +28,12 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     }
 
     private SqlActLifecycleCommand(string nonce,CreationOriginal? create,
-        SqlActSignatureCommand.Original? delete,KsCreationPeriod? period,Guid operation,Guid session)
+        SqlActSignatureCommand.Original? delete,KsCreationPeriod? period,Guid operation,Guid session,
+        SqlActExtraCommand.DeletionCascade? extraCascade=null)
     {
         if(!Guid.TryParseExact(nonce,"N",out _) || (create is null)==(delete is null))
             throw new ArgumentException("Exact owned lifecycle original required.");
-        FixtureNonce=nonce; creation=create; deletion=delete; this.period=period;
+        FixtureNonce=nonce; creation=create; deletion=delete; this.period=period; this.extraCascade=extraCascade;
         if(create is not null)
         {
             var doc=create.Scope.Documents.Single(d=>d.Id==create.ContractId);
@@ -64,6 +66,14 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             };
             var dependencies=h.Dependencies().Append(new(SqlActChargeCommand.Target(h),h.Value))
                 .Append(new(new(SqlWriteEntity.Act,h.ActId,"deletion_snapshot"),SqlWriteValue.From(delete.Digest)));
+            if(extraCascade is not null)
+            {
+                dependencies=dependencies.Append(new(new(SqlWriteEntity.Act,h.ActId,"extra_deletion_snapshot"),
+                    SqlWriteValue.From(extraCascade.Digest)));
+                changes.AddRange(extraCascade.Positions.Select(p=>p.Shared
+                    ? new SqlWriteChange(new(SqlWriteEntity.Position,p.Id,"qty"),SqlWriteValue.From(p.Qty),SqlWriteValue.From(p.RemainingQty))
+                    : new SqlWriteChange(new(SqlWriteEntity.Position,p.Id,"extra_exists"),SqlWriteValue.From(true),SqlWriteValue.From(false))));
+            }
             if(h.Identity.ExplicitGroup is not null)
             {
                 groupedDeletion=SqlServerKsExplicitGroups.PlanDraftDeletion(delete.LegalScope ??
@@ -87,7 +97,9 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 .Append(new(new(SqlWriteEntity.Act,h.ActId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive))
                 .Concat(groupedDeletion is null ? Array.Empty<SqlWriteScopeRequest>() :
                     groupedDeletion.Before.Documents.Select(d=>new SqlWriteScopeRequest(
-                        new(SqlWriteEntity.Contract,d.Id,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive))));
+                        new(SqlWriteEntity.Contract,d.Id,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive)))
+                .Concat(changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position)
+                    .Select(c=>SqlPlainPositionRead.FieldScope(c.Target,SqlWriteLockMode.Exclusive))));
         }
     }
 
@@ -151,14 +163,28 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         return new(nonce,original,null,period with { Date=period.Date.Date,From=period.From.Date,To=period.To.Date },operation,session);
     }
 
+    internal static Task<SqlActExtraCommand.DeletionCascade> CaptureDeletionExtrasAsync(string cs,string nonce,
+        SqlActSignatureCommand.Original displayed,CancellationToken token=default)=>
+        SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var h=displayed.Header;
+            if(!displayed.HasExtras || SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct).ProtocolEpoch!=h.Identity.Epoch)
+                throw new SqlWriteDependencyException("Изменился контекст удаления КС.");
+            var current=SqlActSignatureCommand.Read(conn,tx,h.Identity.ContractId,h.ActId,ct,includeAudit:false);
+            if(current.Header.Identity!=h.Identity || !current.Header.Value.Equals(h.Value) ||
+                current.Digest!=displayed.Digest || !current.HasExtras || current.Header.Identity.Signed)
+                throw new SqlWriteDependencyException("Отображаемая КС изменилась. Подтвердите удаление заново.");
+            return SqlActExtraCommand.ReadDeletionCascade(conn,tx,h.Identity.ContractId,h.ActId,token:ct);
+        },token);
+
     internal static SqlActLifecycleCommand DeleteOwnedSchema32(string nonce,SqlActSignatureCommand.Original original,
-        Guid operation,Guid session)
+        Guid operation,Guid session,SqlActExtraCommand.DeletionCascade? extraCascade=null)
     {
         ArgumentNullException.ThrowIfNull(original);
         if(original.Header.Identity.Signed) throw new ArgumentException("Подписанный акт удалить нельзя.");
-        if(original.HasExtras)
+        if(original.HasExtras!=(extraCascade is not null))
             throw new SqlWriteDependencyException("Удаление целого акта с доппозициями требует подтверждённого состава каскада.");
-        return new(nonce,null,original,null,operation,session);
+        return new(nonce,null,original,null,operation,session,extraCascade);
     }
 
     internal static string CreationMarker(Guid operation)=>" [S-01:"+operation.ToString("N")+"]";
@@ -238,8 +264,10 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             var h=deletion!.Header;
             var current=SqlActSignatureCommand.Read(conn,tx,h.Identity.ContractId,h.ActId,includeAudit:false);
             if(current.Header.Identity!=h.Identity || current.Header.Identity.Signed ||
-                !current.Header.Value.Equals(h.Value) || current.Digest!=deletion.Digest)
+                !current.Header.Value.Equals(h.Value) || current.Digest!=deletion.Digest || current.HasExtras!=deletion.HasExtras)
                 throw new SqlWriteDependencyException("КС изменилась после подтверждения удаления.");
+            if(extraCascade is not null && SqlActExtraCommand.ReadDeletionCascade(conn,tx,h.Identity.ContractId,h.ActId).Digest!=extraCascade.Digest)
+                throw new SqlWriteDependencyException("Состав доппозиций изменился после подтверждения удаления.");
             SqlServerKsExplicitGroups.DraftDeletionPlan? plan=null;
             if(groupedDeletion is not null)
             {
@@ -250,17 +278,27 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             }
             SqlServerActs.ApplyDelete(conn,tx,h.ActId,h.Identity.ContractId,h.Identity.ActNumber,
                 deletion:plan,expectedLines:deletion.LineCount,rehearsalSchema:32);
-            using(var gone=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.acts WHERE id=@id",conn,tx))
+            using(var gone=new SqlCommand("SELECT (SELECT COUNT_BIG(*) FROM dbo.acts WHERE id=@id)+"+
+                "(SELECT COUNT_BIG(*) FROM dbo.act_lines WHERE act_id=@id)",conn,tx))
             {
                 gone.Parameters.Add("@id",SqlDbType.BigInt).Value=h.ActId;
                 if(SqlInteger.RequireInt64(gone.ExecuteScalar())!=0)
                     throw new InvalidDataException("Удаление КС-2 не подтверждено.");
             }
+            SqlActExtraCommand.DeletionCascade? extrasAfter=null;
+            if(extraCascade is not null)
+            {
+                extrasAfter=SqlActExtraCommand.ReadDeletionCascade(conn,tx,h.Identity.ContractId,h.ActId,extraCascade.Ids);
+                extraCascade.VerifyAfter(extrasAfter);
+            }
             var applied=new List<SqlWriteAppliedChange>();
             foreach(var item in intent.Changes)
             {
                 var actual=item.Target.Entity==SqlWriteEntity.Act ? SqlWriteValue.From(false) :
-                    SqlWriteValue.From(SqlServerKsExplicitGroups.ReadMeta(conn,tx,item.Target.Field=="ks3_explicit"
+                    item.Target.Entity==SqlWriteEntity.Position
+                        ? item.Target.Field=="extra_exists" ? SqlWriteValue.From(extrasAfter!.Positions.Any(p=>p.Id==item.Target.Id))
+                            : SqlWriteValue.From(extrasAfter!.Positions.Single(p=>p.Id==item.Target.Id).Qty)
+                    : SqlWriteValue.From(SqlServerKsExplicitGroups.ReadMeta(conn,tx,item.Target.Field=="ks3_explicit"
                         ? SqlServerKsExplicitGroups.Key(h.Identity.AgreementId)
                         : SqlServerKsExplicitGroups.OrderKey(h.Identity.AgreementId)));
                 applied.Add(new(item.Target,item.Expected,actual));

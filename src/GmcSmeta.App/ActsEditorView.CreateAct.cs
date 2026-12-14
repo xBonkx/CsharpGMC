@@ -103,16 +103,25 @@ public partial class ActsEditorView
         var target=CaptureReadCommand(sender);
         var basis=_scopedInputs?.Deletion;
         if(!ScopedDeleteCanSubmit || target is null || basis is null || Current is not { } act) return;
-        var group=basis.Header.Identity.ExplicitGroup;
-        var membership=group is null ? "" : $"\nАкт будет удалён из сохранённой КС-3 № {group}.";
-        if(!StyledMessageBox.ConfirmDelete(System.Windows.Window.GetWindow(this),"Удаление КС-2",
-            $"Удалить КС-2 № {act.Number} от {act.Date:dd.MM.yyyy}?"+membership+"\n\n"+
-            "Объёмы вернутся в остаток. Восстановление акта не предусмотрено.")) return;
-        if(!ScopedDeleteCanSubmit || !IsCurrentReadCommand(target) ||
-            !ReferenceEquals(basis,_scopedInputs?.Deletion)) return;
+        bool CurrentTarget()=>ScopedDeleteCanSubmit && IsCurrentReadCommand(target) &&
+            ReferenceEquals(basis,_scopedInputs?.Deletion) && !ScopedChargeHasPendingInput() &&
+            !GridEditInteraction.HasPendingEdit(ActGrid);
+        if(!CurrentTarget()) return;
         try
         {
-            var command=SqlActLifecycleCommand.DeleteOwnedSchema32(target.ScopedNonce!,basis,Guid.NewGuid(),_scopedSession);
+            var extras=basis.HasExtras
+                ? await SqlActLifecycleCommand.CaptureDeletionExtrasAsync(target.ConnectionString,target.ScopedNonce!,basis)
+                : null;
+            if(!CurrentTarget()) return;
+            var group=basis.Header.Identity.ExplicitGroup;
+            var membership=group is null ? "" : $"\nАкт будет удалён из сохранённой КС-3 № {group}.";
+            if(extras is not null)
+                membership+=$"\nДоппозиции: {extras.Ids.Count}. Общие позиции останутся в других актах.";
+            if(!StyledMessageBox.ConfirmDelete(System.Windows.Window.GetWindow(this),"Удаление КС-2",
+                $"Удалить КС-2 № {act.Number} от {act.Date:dd.MM.yyyy}?"+membership+"\n\n"+
+                "Объёмы вернутся в остаток. Восстановление акта не предусмотрено.")) return;
+            if(!CurrentTarget()) return;
+            var command=SqlActLifecycleCommand.DeleteOwnedSchema32(target.ScopedNonce!,basis,Guid.NewGuid(),_scopedSession,extras);
             await BeginScopedActWrite(SqlWriteExecutor.Prepare(command.Intent,command),$"Удаление КС-2 № {act.Number}");
         }
         catch(Exception ex) { SetStatus("Удаление КС-2: "+ex.Message,true); }
