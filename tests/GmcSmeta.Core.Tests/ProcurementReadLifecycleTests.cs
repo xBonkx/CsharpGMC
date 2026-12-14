@@ -183,7 +183,16 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("DocumentFileRouteCurrent(route)", Read("MainWindow.SqlServer.cs"));
         Assert.Contains("ReadMovementHistoryOwnedSchema32Async", Read("ProcurementPane.Loading.cs"));
         Assert.Contains("HasPublishedBuySnapshot", Read("ProcurementPane.Filtering.cs"));
-        Assert.Contains("if (_scopedBuyNonce is not null)", Read("ProcurementPane.Exports.cs"));
+        var exports = Read("ProcurementPane.Exports.cs");
+        Assert.Contains("ScopedBuyReportReady", exports);
+        Assert.Contains("ProcurementControlExport.ReadOwned(_connectionString, nonce, _contractId, observed!)", exports);
+        Assert.Contains("ProcurementRequestPlanner.ReadOwnedReportOnWorker", exports);
+        Assert.Contains("observed.IsCompletedContinuationOf(basis.Cursor)", exports);
+        Assert.Contains("ReferenceEquals(observed, _scopedBuyHistoryCursor)", exports);
+        Assert.Contains("!selectedIds.IsSubsetOf(report.Rows.Select(row => row.PositionId))", exports);
+        Assert.Contains("!HasUnsubmittedBuyDetails()", exports);
+        Assert.Contains("!_batchBusy && !_controlExportBusy", Read("ProcurementPane.Loading.cs"));
+        Assert.Contains("enabled: !_controlExportBusy && (_scopedBuyNonce is null || ScopedBuyReportReady)", Read("ProcurementPane.Navigation.cs"));
         var sql = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerProcurement.cs"));
         var history = sql[sql.IndexOf("internal static Task<IReadOnlyList<MovementHistoryRow>> ReadMovementHistoryOwnedSchema32Async", StringComparison.Ordinal)..
             sql.IndexOf("/// <summary>Python proc_view.py:delete_movement", StringComparison.Ordinal)];
