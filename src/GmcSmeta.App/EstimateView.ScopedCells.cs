@@ -69,7 +69,8 @@ public partial class EstimateView
                     var requiredNumbers = batch.Count * System.Numerics.BitOperations.PopCount((uint)(fields & SqlPositionFeedFields.Numeric));
                     if (projection.Numbers.Count < requiredNumbers ||
                         (!includeEstimateFields && projection.Numbers.Count != requiredNumbers) ||
-                        (includeCostNote && projection.AdditionalText.Count(t => t.Field == "cost_note") != batch.Count) ||
+                        (includeCostNote && (projection.AdditionalText.Count(t => t.Field == "cost_note") != batch.Count ||
+                            projection.AdditionalText.Count(t => t.Field == "cost_color") != batch.Count)) ||
                         (expectedEpoch is Guid epoch &&
                             (projection.Numbers.Any(n => n.ProtocolEpoch != epoch) ||
                              projection.Notes.Any(n => n.ProtocolEpoch != epoch) ||
