@@ -60,7 +60,7 @@ internal static class SqlPlainPositionRead
         var template = WithSchema32Eligibility(CandidateSql).Replace("{{value}}", "p.[" + field + "]")
             .Replace("{{extra}}", field == "basis" ? ",(SELECT t.rules FROM dbo.tags t WHERE t.[key]=c.form)" : "")
             .Replace("{{lockPredicate}}", "AND c.locked=0" +
-                (field == "cost_note" ? " AND ISNULL(p.out_of_kp,0)=0" : ""));
+                (field is "cost_note" or "cost_color" ? " AND ISNULL(p.out_of_kp,0)=0" : ""));
         var textBudget = budget ?? new SqlFeedProjectionBudget();
         return ReadCore(conn, tx, targets, template,
             (reader, contractId, positionId) =>
@@ -253,7 +253,7 @@ internal static class SqlPlainPositionRead
                 ,CASE WHEN (requested.mask & 32)<>0 THEN p.work_cost END
                 ,CASE WHEN (requested.mask & 64)<>0 THEN p.work_sell END
                 """ + (includeEstimateFields ? ",p.area_manual,p.extra_json,p.cost_color,p.basis,(SELECT t.rules FROM dbo.tags t WHERE t.[key]=c.form)" : "") +
-                (includeCostNote ? ",p.cost_note" : ""))
+                (includeCostNote ? (includeEstimateFields ? ",p.cost_note" : ",p.cost_note,p.cost_color") : ""))
             .Replace("{{lockPredicate}}", "AND ((requested.mask & 93)=0 OR c.locked=0) " +
                 "AND ((requested.mask & 96)=0 OR ISNULL(p.out_of_kp,0)=0)" +
                 (includeEstimateFields || includeCostNote ? " AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0" : ""));
