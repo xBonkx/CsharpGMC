@@ -84,7 +84,11 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("SqlPlainPositionRead.ReviewSchema32NoteTargets",shared);
         Assert.Contains("SqlScopedNumericCell.FromProjection",shared);
         Assert.Contains("originals.Numbers[(id, field)]",scoped);
-        Assert.Contains("originals.AdditionalText[(ids[0], field)]",scoped);
+        Assert.Contains("originals.AdditionalText[(id, field)]",scoped);
+        Assert.Contains("SqlCostGroupOriginal.FromOwnedMaterialNotes(rows, row.Name, row.Unit)",scoped);
+        Assert.Contains("SqlSchema32NoteCommand.CreateGroup",scoped);
+        Assert.Contains("DisplayGroup?.RequireCurrent(connection, transaction)",Read("Db/SqlNoteWriteBatchAdapter.cs"));
+        Assert.Contains("displayGroup: _implementation.DisplayGroup",Read("Db/SqlSchema32NoteCommand.cs"));
         Assert.Contains("SqlSchema32NoteCommand.Create",scoped);
         Assert.Contains("target.Field is \"cost_color\" or \"basis\" or \"cost_note\"",shared);
         Assert.Contains("includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field == \"cost_note\")",
