@@ -17,6 +17,10 @@ public partial class TrashWindow : Window
 {
     private readonly string _connectionString;
     private readonly bool _canWrite;
+    private readonly string? _scopedNonce;
+    private readonly long _scopedFullId;
+    private readonly Guid _scopedEpoch;
+    internal SqlStageRestoreCommand.Original? ScopedSelection { get; private set; }
     private string _revision = "";
     private bool _commitUncertain;
     private bool _mutationBusy;
@@ -25,12 +29,29 @@ public partial class TrashWindow : Window
     /// <summary>("object" | "contract", новый id) для главного окна, как TrashDialog.restored.</summary>
     public SqlServerTrash.RestoredItem? Restored { get; private set; }
 
-    public TrashWindow(string connectionString)
+    public TrashWindow(string connectionString) : this(connectionString, null, 0, Guid.Empty) { }
+
+    // Scoped mode is a selector only. The existing estimate owner executes
+    // the confirmed command after this dialog closes, through its own FIFO.
+    internal TrashWindow(string connectionString, string? scopedNonce, long fullId, Guid epoch)
     {
         _connectionString = connectionString;
+        _scopedNonce = scopedNonce;
+        _scopedFullId = fullId;
+        _scopedEpoch = epoch;
+        if (scopedNonce is not null)
+        {
+            SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, scopedNonce);
+            if (fullId <= 0 || epoch == Guid.Empty) throw new ArgumentException("Exact scoped stage context required.");
+        }
         var builder = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(connectionString);
-        _canWrite = SqlSchemaCompatibility.IsWritablePilot(builder.InitialCatalog, builder.DataSource);
+        _canWrite = scopedNonce is not null || SqlSchemaCompatibility.IsWritablePilot(builder.InitialCatalog, builder.DataSource);
         InitializeComponent();
+        if (scopedNonce is not null)
+        {
+            Title = "Корзина этапов открытого КП";
+            ForgetButton.Visibility = Visibility.Collapsed;
+        }
         RestoreButton.IsEnabled = ForgetButton.IsEnabled = false;
         EmptyText.Text = "Загрузка корзины…";
         EmptyText.Visibility = Visibility.Visible;
@@ -51,9 +72,12 @@ public partial class TrashWindow : Window
         var token = cancellation.Token;
         try
         {
-            var snapshot = await Task.Run(() =>
+            var snapshot = await Task.Run(async () =>
             {
-                var (entries, revision) = SqlServerTrash.ReadSnapshot(_connectionString, token);
+                var (entries, revision) = _scopedNonce is { } nonce
+                    ? (await SqlServerTrash.ReadOwnedStageEntriesAsync(_connectionString, nonce,
+                        _scopedFullId, _scopedEpoch, token).ConfigureAwait(false), "")
+                    : SqlServerTrash.ReadSnapshot(_connectionString, token);
                 var rows = new List<Row>(entries.Count);
                 foreach (var entry in entries)
                 {
@@ -71,7 +95,8 @@ public partial class TrashWindow : Window
             if (!_commitUncertain && _canWrite)
             {
                 _revision = snapshot.Revision;
-                RestoreButton.IsEnabled = ForgetButton.IsEnabled = hasData;
+                RestoreButton.IsEnabled = hasData;
+                ForgetButton.IsEnabled = _scopedNonce is null && hasData;
             }
         }
         catch (Exception ex)
@@ -120,6 +145,11 @@ public partial class TrashWindow : Window
 
     private async Task RestoreAsync()
     {
+        if (_scopedNonce is { } nonce)
+        {
+            await SelectScopedStageAsync(nonce);
+            return;
+        }
         if (!_canWrite || !IsLoaded || _loadCancellation is not null || _mutationBusy || _commitUncertain ||
             string.IsNullOrWhiteSpace(_revision) || TrashGrid.SelectedItems.Count != 1 ||
             TrashGrid.SelectedItem is not Row row) return;
@@ -153,8 +183,57 @@ public partial class TrashWindow : Window
         if (Restored is not null) DialogResult = true; // main window opens the restored item
     }
 
+    private async Task SelectScopedStageAsync(string nonce)
+    {
+        if (!_canWrite || !IsLoaded || _loadCancellation is not null || _mutationBusy || _commitUncertain ||
+            TrashGrid.SelectedItems.Count != 1 || TrashGrid.SelectedItem is not Row row) return;
+        using var cancellation = new CancellationTokenSource();
+        _loadCancellation = cancellation;
+        var token = cancellation.Token;
+        RestoreButton.IsEnabled = false;
+        TrashGrid.IsEnabled = false;
+        EmptyText.Text = "Проверка этапа и распределения…";
+        EmptyText.Visibility = Visibility.Visible;
+        var reload = false;
+        try
+        {
+            var original = await SqlStageRestoreCommand.CaptureOwnedEntryAsync(_connectionString, nonce,
+                row.Entry, _scopedFullId, _scopedEpoch, token);
+            if (token.IsCancellationRequested || !IsLoaded || !ReferenceEquals(TrashGrid.SelectedItem, row)) return;
+            if (MessageBox.Show(this,
+                $"Восстановить «{row.Title}»?\nКарточка: {row.ObjectName}. Позиций: {row.RowsText}.\n" +
+                "Этап получит новый ID, распределение и остаток будут пересчитаны. " +
+                "При изменении исходных данных операция будет отклонена.",
+                "Восстановление этапа", MessageBoxButton.YesNo, MessageBoxImage.Question,
+                MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            if (!token.IsCancellationRequested && IsLoaded && ReferenceEquals(TrashGrid.SelectedItem, row))
+                ScopedSelection = original;
+        }
+        catch (Exception ex)
+        {
+            if (token.IsCancellationRequested || !IsLoaded) return;
+            reload = true;
+            var ticket = new ErrorLog().Record(ErrorCategory.TrashRejected, ex);
+            MessageBox.Show(this, ex is SqlWriteDependencyException ? ex.Message : ticket.Notification,
+                "Корзина этапов", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            _loadCancellation = null;
+            if (IsLoaded && !token.IsCancellationRequested)
+            {
+                TrashGrid.IsEnabled = true;
+                RestoreButton.IsEnabled = TrashGrid.SelectedItem is Row;
+                EmptyText.Visibility = Visibility.Collapsed;
+            }
+        }
+        if (ScopedSelection is not null && IsLoaded) DialogResult = true;
+        else if (reload && IsLoaded) await SafeReloadAsync();
+    }
+
     private async Task ForgetAsync()
     {
+        if (_scopedNonce is not null) return; // no legacy fallback in scoped selector
         if (!_canWrite || !IsLoaded || _loadCancellation is not null || _mutationBusy || _commitUncertain ||
             string.IsNullOrWhiteSpace(_revision) || TrashGrid.SelectedItems.Count != 1 ||
             TrashGrid.SelectedItem is not Row row) return;
