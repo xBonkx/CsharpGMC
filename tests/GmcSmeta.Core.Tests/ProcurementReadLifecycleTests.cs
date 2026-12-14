@@ -203,7 +203,13 @@ public sealed class ProcurementReadLifecycleTests
             sql.IndexOf("/// <summary>Python proc_view.py:delete_movement", StringComparison.Ordinal)];
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, cursor)", history);
         Assert.Contains("rows[0].Structure != displayed.Structure", history);
-        Assert.Contains("MovementsForPosition(conn, contractId, displayed.PositionId, ct, tx)", history);
+        Assert.Contains("BuyRowsQuery(1) + \";\\nIF @@ROWCOUNT = 1 \" + MovementHistoryQuery", history);
+        Assert.Contains("ReadMovementHistory(reader, ct)", history);
+        Assert.Contains("if (!reader.NextResult())", history);
+        Assert.Contains("if (reader.NextResult())", history);
+        Assert.Contains("new SqlCommand(MovementHistoryQuery, conn, tx)", sql);
+        Assert.Contains("return ReadMovementHistory(reader, token);", sql);
+        Assert.DoesNotContain("MovementsForPosition(conn", history);
         Assert.DoesNotContain("SqlServerDatabase.Revision", history);
     }
 
