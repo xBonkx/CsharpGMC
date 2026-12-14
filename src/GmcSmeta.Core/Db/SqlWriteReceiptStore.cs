@@ -50,12 +50,17 @@ public static class SqlWriteReceiptStore
         command.CommandText += LookupSql;
     }
 
-    internal static SqlWriteJournalResult ReadLookup(SqlDataReader reader, SqlWriteIntent intent)
+    internal static SqlWriteJournalResult ReadLookup(SqlDataReader reader, SqlWriteIntent intent,
+        Action? matchingTerminalObserved = null)
     {
         if (!reader.Read()) return SqlWriteJournalResult.Missing();
         if (reader.GetGuid(0) != intent.ClientSessionId ||
-            !((byte[])reader.GetValue(1)).SequenceEqual(Convert.FromHexString(intent.RequestFingerprint)) ||
-            reader.GetInt32(2) != SqlWriteReceiptCodec.Version)
+            !((byte[])reader.GetValue(1)).SequenceEqual(Convert.FromHexString(intent.RequestFingerprint)))
+            throw new InvalidDataException("Operation ID belongs to another request/session or receipt version.");
+        // The exact operation already has durable evidence. Any subsequent
+        // decoding/transport error cannot prove that the original write failed.
+        matchingTerminalObserved?.Invoke();
+        if (reader.GetInt32(2) != SqlWriteReceiptCodec.Version)
             throw new InvalidDataException("Operation ID belongs to another request/session or receipt version.");
         var outcome = reader.GetByte(3);
         if (outcome == 2)
