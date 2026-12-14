@@ -1,0 +1,116 @@
+using System.ComponentModel;
+using System.Windows;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
+
+namespace GmcSmeta.App;
+
+public partial class AllContractActsWindow
+{
+    private readonly string? _scopedNonce;
+    private SqlKsGroupCommand.Original? _scopedBasis;
+    private SqlWriteFeedCursor? _scopedCursor;
+    private bool _scopedGroupEnabled;
+    private readonly Guid _groupSession=Guid.NewGuid();
+    private readonly OrderedWriteGate _groupOrder=new();
+    private SqlWritePreparedCommand? _pendingScopedGroup;
+    private Window? _groupWriteOwner;
+    internal SqlWriteFeedCursor? ScopedOverviewCursor=>_scopedCursor;
+
+    private bool HasGroupWriteSnapshot(SqlServerKsContractScope.Scope scope)=>
+        _scopedNonce is null ? !string.IsNullOrWhiteSpace(scope.Revision) :
+        _scopedGroupEnabled && _scopedCursor is not null && ReferenceEquals(scope,_scopedBasis?.Scope) &&
+        _pendingScopedGroup is null;
+
+    // Existing tree mutation gate serializes dialogs and readback. Dispatch
+    // through the common scoped FIFO; no new SQL worker or automatic replay.
+    private async Task RunGroupWriteAsync(SqlServerKsContractScope.Scope scope,
+        Func<SqlServerDatabase.SaveResult> legacy,Func<SqlKsGroupCommand.Original,SqlKsGroupCommand> build)
+    {
+        if(_scopedNonce is not { } nonce)
+        {
+            var result=await Task.Run(legacy);
+            if(!result.Saved) throw new InvalidOperationException(result.Error);
+            return;
+        }
+        if(!_mutating || !ReferenceEquals(scope,_scope) || !HasGroupWriteSnapshot(scope) ||
+            _scopedBasis is not { } basis)
+            throw new InvalidOperationException("Снимок КС-3 изменился.");
+        _groupWriteOwner=Window.GetWindow(this);
+        if(_groupWriteOwner is not null) _groupWriteOwner.Closing+=ProtectGroupWrite;
+        try
+        {
+            var command=await Task.Run(()=>build(basis));
+            if(_closed || !ReferenceEquals(scope,_scope) || !HasGroupWriteSnapshot(scope))
+                throw new InvalidOperationException("Снимок КС-3 изменился.");
+            var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+            _pendingScopedGroup=prepared;
+            var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(_groupSession,basis.Epoch,
+                c=>Task.FromResult(SqlWriteExecutor.ExecutePrepared(_connectionString,c))));
+            SqlWriteExecutionResult? result=null;
+            string? failure=null;
+            try
+            {
+                var ack=await queue.EnqueueScoped(prepared,_groupOrder.Reserve());
+                result=ack.ScopedResult;
+                failure=ack.Error;
+                if(ack.UnknownCommit) result=null;
+            }
+            finally { await queue.SealScopedAndDrainAsync(); }
+            if(result is null || result.State==SqlWriteExecutionState.Unconfirmed)
+                result=await Task.Run(()=>SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString,nonce,command.Intent));
+            if(SqlWriteReceipt.IsConfirmed(_groupSession,command.Intent,result))
+            {
+                _pendingScopedGroup=null;
+                return;
+            }
+            if(result.State is SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced)
+                _pendingScopedGroup=null;
+            throw new InvalidOperationException(failure ?? "Операция КС-3 не подтверждена.");
+        }
+        finally { ReleaseGroupWriteOwner(); }
+    }
+
+    private void ProtectGroupWrite(object? sender,CancelEventArgs e)
+    {
+        if(!IsMutating) return;
+        e.Cancel=true;
+        OverviewStatus.Text="Сначала подтвердите операцию КС-3.";
+    }
+
+    private void ReleaseGroupWriteOwner()
+    {
+        if(_pendingScopedGroup is not null) return;
+        if(_groupWriteOwner is not null) _groupWriteOwner.Closing-=ProtectGroupWrite;
+        _groupWriteOwner=null;
+    }
+
+    private async Task RecoverScopedGroupAsync()
+    {
+        if(_pendingScopedGroup is not { } pending || _scopedNonce is not { } nonce || _mutating || _loading) return;
+        _mutating=_loading=true;
+        UpdateSelectedButtons();
+        string? status=null;
+        try
+        {
+            var result=await Task.Run(()=>SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString,nonce,pending.Intent));
+            if(SqlWriteReceipt.IsConfirmed(_groupSession,pending.Intent,result))
+            {
+                _pendingScopedGroup=null;
+                status="Запись КС-3 подтверждена по журналу.";
+            }
+            else if(result.State==SqlWriteExecutionState.ConfirmedFenced)
+            {
+                _pendingScopedGroup=null;
+                status="Операция не была записана. Обновлён список КС.";
+            }
+        }
+        catch(Exception ex) { status="Не удалось сверить журнал: "+ex.Message; }
+        finally
+        {
+            ReleaseGroupWriteOwner();
+            await FinishGroupMutationAsync();
+            if(!_closed && status is not null) OverviewStatus.Text=status;
+        }
+    }
+}

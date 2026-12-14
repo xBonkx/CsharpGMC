@@ -18,8 +18,8 @@ public partial class AllContractActsWindow
 
     private async void EditInitialCosts()
     {
-        if (!CanUseTree || _scope is not { LegalAgreementId: not null, Revision: { } revision } scope ||
-            string.IsNullOrWhiteSpace(revision) || _groups.FirstOrDefault() is not { } first) return;
+        if (!CanUseTree || _scope is not { LegalAgreementId: not null } scope ||
+            !HasGroupWriteSnapshot(scope) || _groups.FirstOrDefault() is not { } first) return;
         var owner = Window.GetWindow(this);
         if (scope.Opening is not null || scope.Acts.Any(a => a.Signed))
         {
@@ -116,9 +116,10 @@ public partial class AllContractActsWindow
         OverviewStatus.Text = "Сохраняю начальные стоимости КС-3…";
         try
         {
-            var result = await Task.Run(() => SqlServerKsInitialCosts.Save(
-                _connectionString, _contractId, firstKey, startValue, yearValue, revision));
-            if (!result.Saved) throw new InvalidOperationException(result.Error);
+            await RunGroupWriteAsync(scope,()=>SqlServerKsInitialCosts.Save(
+                _connectionString,_contractId,firstKey,startValue,yearValue,scope.Revision!),
+                basis=>SqlKsGroupCommand.CorrectInitialOwnedSchema32(_scopedNonce!,basis,firstKey,
+                    startValue,yearValue,Guid.NewGuid(),_groupSession));
             RememberGroupMutationResult(scope, firstKey, first.Acts.Select(a => a.Id).ToArray());
         }
         catch (Exception ex)

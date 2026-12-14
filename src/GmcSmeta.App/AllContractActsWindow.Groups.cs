@@ -124,7 +124,8 @@ public partial class AllContractActsWindow
     private string? TransferBlockReason(long id, string to)
     {
         if (!CanUseTree) return "Дождитесь сохранения или обновите список КС.";
-        if (_scope?.LegalAgreementId is null) return "Для переноса нужен юридический договор.";
+        if (_scope is not { LegalAgreementId:not null } scope || !HasGroupWriteSnapshot(scope))
+            return "Для переноса нужен действующий юридический договор и доступ к записи.";
         var act = _acts.SingleOrDefault(a => a.Id == id);
         if (act is null) return "КС-2 больше не найдена. Обновите список.";
         var from = KsWorkspaceProjection.GroupKey(act);
@@ -216,8 +217,8 @@ public partial class AllContractActsWindow
     private async Task ReorderActAsync(TreeTransferPayload payload, long targetId, bool before)
     {
         if (GetReorder(payload, targetId, before) is not { } ids ||
-            _scope is not { LegalAgreementId: not null, Revision: { } revision } scope ||
-            string.IsNullOrWhiteSpace(revision)) return;
+            _scope is not { LegalAgreementId: not null } scope ||
+            !HasGroupWriteSnapshot(scope)) return;
         if (!TryBeginGroupMutation())
         {
             OverviewStatus.Text = "Завершите редактирование или дождитесь сохранения.";
@@ -226,9 +227,10 @@ public partial class AllContractActsWindow
         try
         {
             OverviewStatus.Text = "Сохраняю порядок КС-2…";
-            var result = await Task.Run(() => SqlServerKsExplicitGroups.SaveActOrder(
-                _connectionString, _contractId, payload.From, ids, revision, scope));
-            if (!result.Saved) throw new InvalidOperationException(result.Error);
+            await RunGroupWriteAsync(scope,()=>SqlServerKsExplicitGroups.SaveActOrder(
+                _connectionString,_contractId,payload.From,ids,scope.Revision!,scope),
+                basis=>SqlKsGroupCommand.CreateOwnedSchema32(_scopedNonce!,basis,
+                    SqlServerKsExplicitGroups.GroupOperation.Order,payload.From,ids,Guid.NewGuid(),_groupSession));
             RememberGroupMutationResult(scope, payload.From, ids);
         }
         catch (Exception ex)
@@ -343,10 +345,10 @@ public partial class AllContractActsWindow
         await ReassignAsync(KsWorkspaceProjection.GroupKey(act), to, ids, false, date);
     }
 
-    private async Task ReassignAsync(string from, string to, long[] ids, bool rename, DateTime? date = null)
+    internal async Task ReassignAsync(string from, string to, long[] ids, bool rename, DateTime? date = null)
     {
-        if (!CanUseTree || _scope is not { LegalAgreementId: not null, Revision: { } revision } scope ||
-            string.IsNullOrWhiteSpace(revision)) return;
+        if (!CanUseTree || _scope is not { LegalAgreementId: not null } scope ||
+            !HasGroupWriteSnapshot(scope)) return;
         try
         {
             _ = scope.ExplicitGroups.Reassign(scope, from, to, ids, rename, date);
@@ -356,9 +358,10 @@ public partial class AllContractActsWindow
                 return;
             }
             OverviewStatus.Text = "Сохраняю состав КС-3…";
-            var result = await Task.Run(() => SqlServerKsExplicitGroups.Reassign(
-                _connectionString, _contractId, ids, from, to, rename, revision, date, scope));
-            if (!result.Saved) throw new InvalidOperationException(result.Error);
+            await RunGroupWriteAsync(scope,()=>SqlServerKsExplicitGroups.Reassign(
+                _connectionString,_contractId,ids,from,to,rename,scope.Revision!,date,scope),
+                basis=>SqlKsGroupCommand.CreateOwnedSchema32(_scopedNonce!,basis,
+                    SqlServerKsExplicitGroups.GroupOperation.Reassign,to,ids,Guid.NewGuid(),_groupSession,from,rename,date));
             _markedIds.ExceptWith(ids);
             RememberGroupMutationResult(scope, to, ids);
         }
@@ -393,12 +396,13 @@ public partial class AllContractActsWindow
     private void ShowGroupActionsMenu(KsWorkspaceProjection.Ks3Group group, FrameworkElement anchor,
         bool includeNavigationAndExport)
     {
-        if (!CanUseTree || _scope is not { } scope || string.IsNullOrWhiteSpace(scope.Revision) ||
+        if (!CanUseTree || _scope is not { } scope ||
+            !(_scopedNonce is not null ? _scopedCursor is not null : !string.IsNullOrWhiteSpace(scope.Revision)) ||
             !_groups.Any(g => ReferenceEquals(g, group))) return;
         var key = group.Key;
         bool StillCurrent() => anchor.IsLoaded && anchor.IsVisible && CanUseTree && ReferenceEquals(scope, _scope) &&
             _groups.Any(g => ReferenceEquals(g, group));
-        var editable = scope.LegalAgreementId is not null && group.Acts.All(a => !a.Signed);
+        var editable = HasGroupWriteSnapshot(scope) && scope.LegalAgreementId is not null && group.Acts.All(a => !a.Signed);
         var menu = new ContextMenu { PlacementTarget = anchor,
             Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
         void Add(string title, bool enabled, Action action)
@@ -410,7 +414,7 @@ public partial class AllContractActsWindow
         if (includeNavigationAndExport) Add("Открыть КС-3", true, () => OpenGroupKs3(key));
         Add("Изменить номер и дату КС-3…", editable, () => EditGroupNumber(group));
         Add("Удержания…", editable, () => EditDeductions(group));
-        Add("Скорректировать начальные стоимости…", _scope?.LegalAgreementId is not null,
+        Add("Скорректировать начальные стоимости…", HasGroupWriteSnapshot(scope) && scope.LegalAgreementId is not null,
             () => EditInitialCosts());
         var add = new MenuItem { Header = "Добавить существующую КС-2", IsEnabled = editable };
         foreach (var act in _acts.Where(a => CanTransfer(a.Id, key)))

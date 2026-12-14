@@ -28,7 +28,8 @@ public partial class AllContractActsWindow
         var result = _mutationResult;
         _mutationResult = null;
         if (result is null || !CanUseTree || _scope is not { } scope ||
-            ReferenceEquals(scope, result.Before) || string.IsNullOrWhiteSpace(scope.Revision) ||
+            ReferenceEquals(scope, result.Before) ||
+            !(_scopedNonce is not null ? _scopedCursor is not null : !string.IsNullOrWhiteSpace(scope.Revision)) ||
             scope.LegalAgreementId != result.Before.LegalAgreementId ||
             scope.SelectedDocumentId != result.Before.SelectedDocumentId) return false;
 

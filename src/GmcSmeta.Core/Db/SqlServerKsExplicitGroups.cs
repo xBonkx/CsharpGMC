@@ -10,19 +10,27 @@ namespace GmcSmeta.Core.Db;
 /// agreement ID. Data, audit and global revision commit together. No DDL.</summary>
 public static class SqlServerKsExplicitGroups
 {
-    private static string Key(long agreementId) => $"ks3_explicit:v1:{agreementId}";
+    internal static string Key(long agreementId) => $"ks3_explicit:v1:{agreementId}";
 
-    private static string OrderKey(long agreementId) => $"ks3_act_order:v1:{agreementId}";
+    internal static string OrderKey(long agreementId) => $"ks3_act_order:v1:{agreementId}";
 
     internal static Dictionary<string, long[]> ReadActOrder(SqlConnection conn, SqlTransaction? tx,
         long agreementId, CancellationToken token = default)
     {
-        using var cmd = new SqlCommand("SELECT [value] FROM dbo.meta WHERE [key]=@key", conn, tx);
-        cmd.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = OrderKey(agreementId);
-        var raw = SqlReadCancellation.Scalar(cmd, token);
-        if (raw is null or DBNull) return new Dictionary<string, long[]>(StringComparer.Ordinal);
-        return JsonSerializer.Deserialize<Dictionary<string, long[]>>(Convert.ToString(raw, CultureInfo.InvariantCulture)!)
-            ?? throw new InvalidOperationException("Не удалось прочитать порядок КС-2.");
+        return ParseOrder(ReadMeta(conn,tx,OrderKey(agreementId),token));
+    }
+
+    internal static Dictionary<string,long[]> ParseOrder(string? json) => json is null
+        ? new(StringComparer.Ordinal)
+        : JsonSerializer.Deserialize<Dictionary<string,long[]>>(json)
+          ?? throw new InvalidOperationException("Не удалось прочитать порядок КС-2.");
+
+    internal static string? ReadMeta(SqlConnection conn,SqlTransaction? tx,string key,CancellationToken token=default)
+    {
+        using var cmd=new SqlCommand("SELECT [value] FROM dbo.meta WHERE [key]=@key",conn,tx);
+        cmd.Parameters.Add("@key",SqlDbType.NVarChar,512).Value=key;
+        var raw=SqlReadCancellation.Scalar(cmd,token);
+        return raw is null or DBNull ? null : Convert.ToString(raw,CultureInfo.InvariantCulture);
     }
 
     public static SqlServerDatabase.SaveResult SaveActOrder(string connectionString, long documentId,
@@ -44,31 +52,11 @@ public static class SqlServerKsExplicitGroups
         var ownership = SqlServerKsContractScope.ReadLegalOwnership(conn, scope, transaction: tx)
             ?? throw new InvalidOperationException("Нет юридической привязки.");
         KsLegalScopePolicy.RequireOverview(scope, ownership);
-        var group = KsWorkspaceProjection.Build(scope.Acts).SingleOrDefault(g => g.Key == number);
-        if (group is null || ids.Length < 2 || ids.Length != group.Acts.Count ||
-            ids.Distinct().Count() != ids.Length || !group.Acts.Select(a => a.Id).ToHashSet().SetEquals(ids))
-            return SqlServerDatabase.SaveResult.Fail("Состав КС-3 изменился.", rev);
-        if (ValidateMembers(conn, tx, agreementId, group.Acts) is { } error)
-            return SqlServerDatabase.SaveResult.Fail(error, rev);
-        var stored = ReadActOrder(conn, tx, agreementId);
-        stored[number] = ids.ToArray();
-        using (var write = new SqlCommand("UPDATE dbo.meta SET [value]=@value WHERE [key]=@key; " +
-            "IF @@ROWCOUNT=0 INSERT dbo.meta ([key],[value]) VALUES (@key,@value);", conn, tx))
-        {
-            write.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = OrderKey(agreementId);
-            write.Parameters.Add("@value", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(stored);
-            write.ExecuteNonQuery();
-        }
-        using (var log = new SqlCommand("INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
-            "VALUES (@ts,@user,N'act',@id,N'ks3_order',@details,@doc)", conn, tx))
-        {
-            log.Parameters.AddWithValue("@ts", DateTime.Now);
-            log.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
-            log.Parameters.AddWithValue("@id", ids[0]);
-            log.Parameters.AddWithValue("@doc", documentId);
-            log.Parameters.AddWithValue("@details", $"Порядок КС-2 в КС-3 № {number}: {string.Join(", ", ids)}");
-            log.ExecuteNonQuery();
-        }
+        GroupPlan plan;
+        try { plan=Plan(scope,GroupOperation.Order,number,ids,order:ParseOrder(scope.Storage?.Order)); }
+        catch(InvalidOperationException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message,rev); }
+        if(ApplyPlan(conn,tx,agreementId,documentId,plan) is { } error)
+            return SqlServerDatabase.SaveResult.Fail(error,rev);
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         tx.Commit();
         return new SqlServerDatabase.SaveResult(true, null, updated);
@@ -116,13 +104,12 @@ public static class SqlServerKsExplicitGroups
     }
 
     internal static KsExplicitGroups Read(SqlConnection conn, SqlTransaction? tx, long agreementId,
-        CancellationToken token = default)
+        CancellationToken token = default) =>
+        ParseLedger(ReadMeta(conn,tx,Key(agreementId),token));
+
+    internal static KsExplicitGroups ParseLedger(string? json)
     {
-        using var cmd = new SqlCommand("SELECT [value] FROM dbo.meta WHERE [key]=@key", conn, tx);
-        cmd.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = Key(agreementId);
-        var value = SqlReadCancellation.Scalar(cmd, token);
-        if (value is null || value is DBNull) return KsExplicitGroups.Empty;
-        var json = Convert.ToString(value, CultureInfo.InvariantCulture);
+        if(json is null) return KsExplicitGroups.Empty;
         if (string.IsNullOrWhiteSpace(json))
             throw new InvalidOperationException("Пустая запись состава КС-3.");
         return JsonSerializer.Deserialize<KsExplicitGroups>(json)
@@ -178,28 +165,10 @@ public static class SqlServerKsExplicitGroups
         var ownership = SqlServerKsContractScope.ReadLegalOwnership(conn, scope, transaction: tx)
             ?? throw new InvalidOperationException("Нет юридической привязки.");
         KsLegalScopePolicy.RequireOverview(scope, ownership);
-        var ids = selectedIds.ToArray();
-        var proposed = from is not null ? scope.ExplicitGroups.Reassign(scope, from, number, ids, rename, date)
-            : dissolve ? scope.ExplicitGroups.Dissolve(scope, ids, number)
-            : scope.ExplicitGroups.Merge(scope, ids, number);
-        // Validate every member under the transaction, including locks and
-        // archived objects. The global revision serializes other C# writes.
-        var selected = scope.Acts.Where(a => ids.Contains(a.Id) ||
-            (from is not null && (KsWorkspaceProjection.GroupKey(a) == from ||
-                KsWorkspaceProjection.GroupKey(a) == number))).ToArray();
-        if (ValidateMembers(conn, tx, agreementId, selected) is { } error)
-            return SqlServerDatabase.SaveResult.Fail(error, rev);
-        WriteLedger(conn, tx, agreementId, proposed);
-        using (var log = new SqlCommand("INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
-            "VALUES (@ts,@user,N'act',@id,N'ks3_group',@details,@doc)", conn, tx))
-        {
-            log.Parameters.AddWithValue("@ts", DateTime.Now);
-            log.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
-            log.Parameters.AddWithValue("@id", selected[0].Id);
-            log.Parameters.AddWithValue("@doc", documentId);
-            log.Parameters.AddWithValue("@details", $"{(from is not null ? $"Перенос/переименование из КС-3 № {from}" : dissolve ? "Разъединение" : "Объединение")} КС-3 № {number}: КС-2 ID {string.Join(", ", ids)}; договор ID {agreementId}");
-            log.ExecuteNonQuery();
-        }
+        var plan=Plan(scope,from is not null ? GroupOperation.Reassign :
+            dissolve ? GroupOperation.Dissolve : GroupOperation.Merge,number,selectedIds,from,rename,date);
+        if(ApplyPlan(conn,tx,agreementId,documentId,plan) is { } error)
+            return SqlServerDatabase.SaveResult.Fail(error,rev);
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         tx.Commit(); // on uncertain outcome the caller must read back, never retry
         return new SqlServerDatabase.SaveResult(true, null, updated);
@@ -225,55 +194,134 @@ public static class SqlServerKsExplicitGroups
         var ownership = SqlServerKsContractScope.ReadLegalOwnership(conn, scope, transaction: tx)
             ?? throw new InvalidOperationException("Нет юридической привязки.");
         KsLegalScopePolicy.RequireOverview(scope, ownership);
-        var proposed = scope.ExplicitGroups.WithDeductions(scope, number, ids, deductions);
-        var selected = scope.Acts.Where(a => ids.Contains(a.Id)).ToArray();
-        if (ValidateMembers(conn, tx, agreementId, selected) is { } error)
-            return SqlServerDatabase.SaveResult.Fail(error, rev);
-        WriteLedger(conn, tx, agreementId, proposed);
-        using var log = new SqlCommand("INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
-            "VALUES (@ts,@user,N'act',@id,N'ks3_deductions',@details,@doc)", conn, tx);
-        log.Parameters.AddWithValue("@ts", DateTime.Now);
-        log.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
-        log.Parameters.AddWithValue("@id", selected[0].Id);
-        log.Parameters.AddWithValue("@doc", documentId);
-        log.Parameters.AddWithValue("@details", $"КС-3 № {number}: аванс {deductions.Advance:0.00}; гарантия {deductions.Warranty:0.00}");
-        log.ExecuteNonQuery();
+        var plan=Plan(scope,GroupOperation.Deductions,number,ids,deductions:deductions);
+        if(ApplyPlan(conn,tx,agreementId,documentId,plan) is { } error)
+            return SqlServerDatabase.SaveResult.Fail(error,rev);
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         tx.Commit();
         return new SqlServerDatabase.SaveResult(true, null, updated);
     }
 
+    internal enum GroupOperation { Merge,Dissolve,Reassign,Order,Deductions }
+    internal sealed record GroupPlan(string Key,string Field,string Json,
+        SqlServerActs.ActInfo[] Members,string Action,string Details);
+
+    // One business planner for the legacy and scoped paths. The caller
+    // supplies the original, coherent legal projection and stored order.
+    internal static GroupPlan Plan(SqlServerKsContractScope.Scope scope,GroupOperation operation,
+        string number,IReadOnlyCollection<long> ids,string? from=null,bool rename=false,DateTime? date=null,
+        Ks3Deductions? deductions=null,Dictionary<string,long[]>? order=null)
+    {
+        var agreementId=scope.LegalAgreementId ?? throw new InvalidOperationException("Нет юридической привязки.");
+        var selectedIds=ids.ToArray();
+        if(selectedIds.Length==0 || selectedIds.Distinct().Count()!=selectedIds.Length)
+            throw new InvalidOperationException("Состав КС-3 изменился.");
+        var set=selectedIds.ToHashSet();
+        var selected=scope.Acts.Where(a=>set.Contains(a.Id) ||
+            operation==GroupOperation.Reassign &&
+            (KsWorkspaceProjection.GroupKey(a)==from || KsWorkspaceProjection.GroupKey(a)==number)).ToArray();
+        if(operation==GroupOperation.Order)
+        {
+            var group=KsWorkspaceProjection.Build(scope.Acts).SingleOrDefault(g=>g.Key==number);
+            if(group is null || selectedIds.Length<2 || selectedIds.Length!=group.Acts.Count ||
+                !group.Acts.Select(a=>a.Id).ToHashSet().SetEquals(set))
+                throw new InvalidOperationException("Состав КС-3 изменился.");
+            var stored=new Dictionary<string,long[]>(order ?? throw new ArgumentNullException(nameof(order)),
+                StringComparer.Ordinal) { [number]=selectedIds };
+            var byId=group.Acts.ToDictionary(a=>a.Id);
+            return new(OrderKey(agreementId),"ks3_act_order",JsonSerializer.Serialize(stored),
+                selectedIds.Select(id=>byId[id]).ToArray(),"ks3_order",
+                $"Порядок КС-2 в КС-3 № {number}: {string.Join(", ",selectedIds)}");
+        }
+        var proposed=operation switch
+        {
+            GroupOperation.Merge=>scope.ExplicitGroups.Merge(scope,selectedIds,number),
+            GroupOperation.Dissolve=>scope.ExplicitGroups.Dissolve(scope,selectedIds,number),
+            GroupOperation.Reassign=>scope.ExplicitGroups.Reassign(scope,
+                from ?? throw new ArgumentNullException(nameof(from)),number,selectedIds,rename,date),
+            GroupOperation.Deductions=>scope.ExplicitGroups.WithDeductions(scope,number,selectedIds,
+                deductions ?? throw new ArgumentNullException(nameof(deductions))),
+            _=>throw new ArgumentOutOfRangeException(nameof(operation))
+        };
+        var description=operation switch
+        {
+            GroupOperation.Reassign=>$"Перенос/переименование из КС-3 № {from}",
+            GroupOperation.Dissolve=>"Разъединение",
+            _=>"Объединение"
+        };
+        var detail=operation==GroupOperation.Deductions
+            ? $"КС-3 № {number}: аванс {deductions!.Advance:0.00}; гарантия {deductions.Warranty:0.00}"
+            : $"{description} КС-3 № {number}: КС-2 ID {string.Join(", ",selectedIds)}; договор ID {agreementId}";
+        return new(Key(agreementId),"ks3_explicit",JsonSerializer.Serialize(proposed),selected,
+            operation==GroupOperation.Deductions?"ks3_deductions":"ks3_group",detail);
+    }
+
+    internal static string? ApplyPlan(SqlConnection conn,SqlTransaction tx,long agreementId,long documentId,GroupPlan plan)
+    {
+        if(plan.Members.Length==0) throw new InvalidOperationException("Нет участников КС-3.");
+        if(ValidateMembers(conn,tx,agreementId,plan.Members) is { } error) return error;
+        WriteMeta(conn,tx,plan.Key,plan.Json);
+        WriteGroupAudit(conn,tx,documentId,plan.Members[0].Id,plan.Action,plan.Details);
+        return null;
+    }
+
+    internal static void WriteGroupAudit(SqlConnection conn,SqlTransaction tx,long documentId,long actId,string action,string details)
+    {
+        using var log=new SqlCommand("INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) "+
+            "VALUES (@ts,@user,N'act',@id,@action,@details,@doc)",conn,tx);
+        log.Parameters.AddWithValue("@ts",DateTime.Now);
+        log.Parameters.AddWithValue("@user",ChangeLog.CurrentUser);
+        log.Parameters.Add("@id",SqlDbType.BigInt).Value=actId;
+        log.Parameters.Add("@doc",SqlDbType.BigInt).Value=documentId;
+        log.Parameters.Add("@action",SqlDbType.NVarChar,32).Value=action;
+        log.Parameters.Add("@details",SqlDbType.NVarChar,-1).Value=details;
+        if(SqlDmlCount.Execute(log)!=1) throw new InvalidDataException("Журнал КС-3 не подтверждён.");
+    }
+
     private static string? ValidateMembers(SqlConnection conn, SqlTransaction tx, long agreementId,
         IEnumerable<SqlServerActs.ActInfo> selected)
     {
-        foreach (var act in selected)
+        // Validate the same member/line predicates in bounded sets, not two
+        // round trips per act. Existing row locks and exact membership remain.
+        foreach(var batch in selected.OrderBy(a=>a.Id).Chunk(128))
         {
-            using var guard = new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK) " +
-                "JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=a.contract_id " +
-                "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
-                "JOIN dbo.agreements ag WITH (HOLDLOCK) ON ag.id=c.agreement_id AND ag.object_id=o.id " +
-                "WHERE a.id=@act AND c.id=@doc AND ag.id=@agreement AND ag.archived=0 " +
-                "AND a.signed=0 AND ISNULL(c.stage_rest,0)=0 AND ISNULL(o.archived,0)=0", conn, tx);
-            guard.Parameters.Add("@act", SqlDbType.BigInt).Value = act.Id;
-            guard.Parameters.Add("@doc", SqlDbType.BigInt).Value = act.ContractId;
-            guard.Parameters.Add("@agreement", SqlDbType.BigInt).Value = agreementId;
-            if (SqlInteger.RequireInt64(guard.ExecuteScalar()) != 1)
-                return "Один из актов подписан, заблокирован или относится к другому договору.";
-            if (!SqlServerActs.ActLinesMatchContract(conn, tx, act.Id, act.ContractId))
-                return "В акте есть чужие или повторяющиеся позиции.";
+            var values=string.Join(",",batch.Select((_,i)=>$"(@act{i},@doc{i})"));
+            var invalid=SqlServerActs.InvalidActLinesPredicate.Replace("@act","a.id",StringComparison.Ordinal)
+                .Replace("@cid","a.contract_id",StringComparison.Ordinal);
+            using var guard=new SqlCommand("SELECT COUNT_BIG(*) FROM (VALUES "+values+") wanted(act_id,doc_id) "+
+                "JOIN dbo.acts a WITH (UPDLOCK,HOLDLOCK) ON a.id=wanted.act_id AND a.contract_id=wanted.doc_id "+
+                "JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=a.contract_id "+
+                "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id "+
+                "JOIN dbo.agreements ag WITH (HOLDLOCK) ON ag.id=c.agreement_id AND ag.object_id=o.id "+
+                "WHERE ag.id=@agreement AND ag.archived=0 AND a.signed=0 AND ISNULL(c.stage_rest,0)=0 "+
+                "AND ISNULL(o.archived,0)=0 AND NOT ("+invalid+")",conn,tx);
+            guard.Parameters.Add("@agreement",SqlDbType.BigInt).Value=agreementId;
+            for(var i=0;i<batch.Length;i++)
+            {
+                guard.Parameters.Add("@act"+i,SqlDbType.BigInt).Value=batch[i].Id;
+                guard.Parameters.Add("@doc"+i,SqlDbType.BigInt).Value=batch[i].ContractId;
+            }
+            if(SqlInteger.RequireInt64(guard.ExecuteScalar())!=batch.Length)
+                return "Один из актов подписан, заблокирован, содержит чужие/повторяющиеся позиции или относится к другому договору.";
         }
         return null;
     }
 
-    private static void WriteLedger(SqlConnection conn, SqlTransaction tx, long agreementId, KsExplicitGroups proposed)
+    private static void WriteLedger(SqlConnection conn,SqlTransaction tx,long agreementId,KsExplicitGroups proposed) =>
+        WriteMeta(conn,tx,Key(agreementId),JsonSerializer.Serialize(proposed));
+
+    // The existing per-agreement metadata, not meta.rev. Exact DML evidence
+    // works with the installed NOCOUNT guard triggers, including absent keys.
+    internal static void WriteMeta(SqlConnection conn,SqlTransaction tx,string key,string? json)
     {
-        using (var write = new SqlCommand("UPDATE dbo.meta SET [value]=@value WHERE [key]=@key; " +
-            "IF @@ROWCOUNT=0 INSERT dbo.meta ([key],[value]) VALUES (@key,@value);", conn, tx))
-        {
-            write.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = Key(agreementId);
-            write.Parameters.Add("@value", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(proposed);
-            write.ExecuteNonQuery();
-        }
+        using var write=new SqlCommand(json is null ? "DELETE FROM dbo.meta WHERE [key]=@key; SELECT CONVERT(int,@@ROWCOUNT);" :
+            "UPDATE dbo.meta SET [value]=@value WHERE [key]=@key; DECLARE @n int=@@ROWCOUNT; "+
+            "IF @n=0 BEGIN INSERT dbo.meta ([key],[value]) VALUES (@key,@value); SET @n=@@ROWCOUNT; END; SELECT @n;",conn,tx);
+        write.Parameters.Add("@key",SqlDbType.NVarChar,512).Value=key;
+        if(json is not null) write.Parameters.Add("@value",SqlDbType.NVarChar,-1).Value=json;
+        var count=SqlInteger.RequireInt32(write.ExecuteScalar());
+        if(json is null ? count is <0 or >1 : count!=1)
+            throw new InvalidDataException("Запись данных КС-3 не подтверждена.");
     }
 
     internal sealed record DraftDeletionPlan(long AgreementId, SqlServerKsContractScope.Scope Before,

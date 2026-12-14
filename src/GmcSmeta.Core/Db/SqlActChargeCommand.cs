@@ -94,10 +94,14 @@ internal sealed class SqlActChargeOriginal
               AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
                   WHERE ml.document_id=c.id AND ml.agreement_id<>c.agreement_id)
               AND c.discount_percent=0
-              AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key] IN
-                 (N'ks3_explicit:v1:'+CONVERT(nvarchar(32),g.id),
-                  N'ks3_act_order:v1:'+CONVERT(nvarchar(32),g.id),
-                  N'ks3_initial_net:v1:'+CONVERT(nvarchar(32),g.id),
+              -- Stored order is presentation-only; an empty canonical ledger
+              -- after dissolving the final group must not disable cell edits.
+              AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE
+                 (m.[key]=N'ks3_explicit:v1:'+CONVERT(nvarchar(32),g.id) AND
+                  (m.[value] IS NULL OR DATALENGTH(m.[value])<>DATALENGTH(N'{"Version":1,"Groups":[]}')
+                   OR m.[value] COLLATE Latin1_General_100_BIN2<>N'{"Version":1,"Groups":[]}'))
+                 OR m.[key] IN
+                 (N'ks3_initial_net:v1:'+CONVERT(nvarchar(32),g.id),
                   N'ks3_optional_deductions:v1:'+CONVERT(nvarchar(32),g.id),
                   N'ks3_opening:'+CONVERT(nvarchar(32),c.object_id)+N':'+LTRIM(RTRIM(COALESCE(b.number,c.number))),
                   N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id),

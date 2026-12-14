@@ -92,13 +92,23 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     private bool CanRead => CanReadOverview?.Invoke() ?? IsVisible;
     internal Func<bool>? CanNavigate { get; set; }
     internal Func<bool>? CanMutate { get; set; }
-    internal bool IsBusy => _loading || _mutating;
-    internal bool IsMutating => _mutating;
-    private bool CanUseTree => !_closed && !_loading && !_mutating &&
+    internal bool IsBusy => _loading || IsMutating;
+    internal bool IsMutating => _mutating || _pendingScopedGroup is not null;
+    private bool CanUseTree => !_closed && !_loading && !IsMutating &&
         _scope is not null && CanNavigate?.Invoke() == true;
 
     public AllContractActsWindow(string connectionString, int contractId, string title)
+        : this(connectionString,contractId,title,null) { }
+
+    internal static AllContractActsWindow CreateOwnedSchema32(string cs,string nonce,int contractId,string title)
     {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
+        return new(cs,contractId,title,nonce);
+    }
+
+    private AllContractActsWindow(string connectionString,int contractId,string title,string? scopedNonce)
+    {
+        _scopedNonce=scopedNonce;
         _connectionString = connectionString;
         _contractId = contractId;
         _title = title;
@@ -125,7 +135,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
 
     public void Dispose()
     {
-        if (_closed) return;
+        if (_closed || _scopedNonce is not null && IsMutating) return;
         CloseGroupReport();
         _closed = true;
         _requestVersion++;
@@ -141,6 +151,11 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     internal void RequestRefresh(string? revision = null, bool force = false)
     {
         if (!_initialized || _closed || !IsLoaded || !CanRead) return;
+        if(_pendingScopedGroup is not null && !_mutating && !_loading)
+        {
+            if(force) _=RecoverScopedGroupAsync();
+            return;
+        }
         if (!force && !string.IsNullOrEmpty(revision) && _scope?.Revision == revision) return;
         if (_loading || _mutating)
         {
@@ -159,7 +174,8 @@ public partial class AllContractActsWindow : UserControl, IDisposable
 
     private bool TryBeginGroupMutation()
     {
-        if (!CanUseTree || CanMutate?.Invoke() != true || !CanUseTree) return false;
+        if (!CanUseTree || _scope is not { } scope || !HasGroupWriteSnapshot(scope) ||
+            CanMutate?.Invoke() != true || !CanUseTree || !ReferenceEquals(scope,_scope)) return false;
         _mutationResult = null;
         CloseGroupReport();
         _mutating = _loading = true;
@@ -172,6 +188,13 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         _loading = false;
         _refreshRequested = false; // the mandatory readback supersedes earlier refresh requests
         _forceRefreshRequested = false;
+        if(_pendingScopedGroup is not null)
+        {
+            _mutating=false;
+            OverviewStatus.Text="SQL не подтвердил операцию КС-3. Нажмите «Сверить сохранение», без повтора записи.";
+            UpdateSelectedButtons();
+            return;
+        }
         try { if (!_closed) await RefreshActsAsync(allowRevisionHit: false); }
         finally
         {
@@ -207,8 +230,17 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         OverviewStatus.Text = "Загружаю акты из SQL Server…";
         try
         {
-            var (scope, groups, views) = await Task.Run(() =>
+            var (scope, groups, views, basis, cursor, editable) = await Task.Run(async () =>
             {
+                if(_scopedNonce is { } nonce)
+                {
+                    var owned=await SqlKsGroupCommand.CaptureOverviewOwnedSchema32Async(_connectionString,nonce,_contractId,token)
+                        .ConfigureAwait(false);
+                    var ownedScope=owned.Basis.Scope;
+                    return (ownedScope,(IReadOnlyList<KsWorkspaceProjection.Ks3Group>?)KsWorkspaceProjection.Build(ownedScope.Acts),
+                        (Dictionary<long,Ks2RowVm>?)ownedScope.Acts.ToDictionary(a=>a.Id,a=>new Ks2RowVm(a)),
+                        (SqlKsGroupCommand.Original?)owned.Basis,(SqlWriteFeedCursor?)owned.Cursor,owned.Editable);
+                }
                 if (cachedScope is not null && !string.IsNullOrWhiteSpace(cachedScope.Revision))
                 {
                     using var conn = SqlServerDatabase.OpenAsync(_connectionString, token).GetAwaiter().GetResult();
@@ -216,14 +248,14 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                     token.ThrowIfCancellationRequested();
                     if (KsReadRevisionPolicy.IsStable(cachedScope.Revision, observed))
                         return (cachedScope, (IReadOnlyList<KsWorkspaceProjection.Ks3Group>?)null,
-                            (Dictionary<long, Ks2RowVm>?)null);
+                            (Dictionary<long, Ks2RowVm>?)null,(SqlKsGroupCommand.Original?)null,(SqlWriteFeedCursor?)null,false);
                 }
                 var snapshot = SqlServerKsContractScope.ReadOverview(_connectionString, _contractId, token);
                 var grouped = KsWorkspaceProjection.Build(snapshot.Acts);
                 var rows = snapshot.Acts.ToDictionary(a => a.Id, a => new Ks2RowVm(a));
                 token.ThrowIfCancellationRequested();
                 return (snapshot, (IReadOnlyList<KsWorkspaceProjection.Ks3Group>?)grouped,
-                    (Dictionary<long, Ks2RowVm>?)rows);
+                    (Dictionary<long, Ks2RowVm>?)rows,(SqlKsGroupCommand.Original?)null,(SqlWriteFeedCursor?)null,false);
             }, token);
             if (token.IsCancellationRequested || _closed || version != _requestVersion) return;
             if (ReferenceEquals(scope, cachedScope) && groups is null)
@@ -236,6 +268,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 return;
             }
             _scope = scope;
+            _scopedBasis=basis; _scopedCursor=cursor; _scopedGroupEnabled=editable;
             var acts = scope.Acts;
             _acts = acts;
             _groups = groups!;
@@ -259,6 +292,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 // A failed refresh can indicate a changed legal mapping. Never
                 // keep showing the previous scope as if it were still valid.
                 _scope = null;
+                _scopedBasis=null; _scopedCursor=null; _scopedGroupEnabled=false;
                 _acts = Array.Empty<SqlServerActs.ActInfo>();
                 _groups = Array.Empty<KsWorkspaceProjection.Ks3Group>();
                 _rowViews.Clear();
@@ -370,12 +404,15 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         if (!_initialized || _closed) return;
         var selected = MarkedActs();
         MergePreviewButton.IsEnabled = CanUseTree && selected.Length >= 2 &&
-            selected.All(r => !r.Info.Signed) && _scope?.LegalAgreementId is not null;
+            selected.All(r => !r.Info.Signed) && _scope is { LegalAgreementId:not null } scope &&
+            HasGroupWriteSnapshot(scope);
         MergePreviewButton.Content = selected.Length >= 2
             ? $"Объединить ({selected.Length})"
             : "Объединить КС-2…";
         MergePreviewButton.Visibility = selected.Length >= 2 ? Visibility.Visible : Visibility.Collapsed;
-        TreePanel.IsEnabled = !_loading && !_mutating;
+        TreePanel.IsEnabled = !_loading && !IsMutating;
+        RecoverGroupButton.Visibility=_pendingScopedGroup is not null ? Visibility.Visible : Visibility.Collapsed;
+        RecoverGroupButton.IsEnabled=_pendingScopedGroup is not null && !_loading && !_mutating;
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -404,7 +441,15 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         KsGroupReportWindow? report = null;
         try
         {
-            report = new KsGroupReportWindow(_connectionString, sourceDocumentId ?? _contractId, key, _scope.Revision,
+            if(_scopedNonce is { } nonce)
+            {
+                if(_scopedCursor is not { } cursor) return false;
+                var member=memberActId is long id ? _scope.Acts.SingleOrDefault(a=>a.Id==id) : null;
+                if(memberActId.HasValue && member is null) return false;
+                report=KsGroupReportWindow.CreateOwnedSchema32(_connectionString,nonce,cursor,
+                    sourceDocumentId??_contractId,key,member:member);
+            }
+            else report = new KsGroupReportWindow(_connectionString, sourceDocumentId ?? _contractId, key, _scope.Revision,
                 memberActId: memberActId);
             report.InitialExport = export;
             SetSelectedGroup(key);
@@ -435,13 +480,14 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         try
         {
             _ = scope.ExplicitGroups.Merge(scope, ids, groupNumber);
-            if (string.IsNullOrWhiteSpace(scope.Revision))
+            if (!HasGroupWriteSnapshot(scope))
                 throw new InvalidOperationException("Обновите список КС.");
             if (!TryBeginGroupMutation()) return;
             OverviewStatus.Text = "Сохраняю состав КС-3…";
-            var result = await Task.Run(() => SqlServerKsExplicitGroups.Save(
-                _connectionString, _contractId, ids, groupNumber, scope.Revision, scope));
-            if (!result.Saved) throw new InvalidOperationException(result.Error);
+            await RunGroupWriteAsync(scope,()=>SqlServerKsExplicitGroups.Save(
+                _connectionString, _contractId, ids, groupNumber, scope.Revision!, scope),
+                basis=>SqlKsGroupCommand.CreateOwnedSchema32(_scopedNonce!,basis,
+                    SqlServerKsExplicitGroups.GroupOperation.Merge,groupNumber,ids,Guid.NewGuid(),_groupSession));
             _markedIds.Clear();
             RememberGroupMutationResult(scope, groupNumber, ids);
         }
@@ -459,7 +505,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
 
     private async void DissolveSelectedGroup(KsWorkspaceProjection.Ks3Group group)
     {
-        if (!CanUseTree || _scope is not { Revision: { } revision } scope ||
+        if (!CanUseTree || _scope is not { } scope || !HasGroupWriteSnapshot(scope) ||
             group.Acts.Any(a => a.Signed || a.ExplicitKs3Group != group.Key)) return;
         var ids = group.Acts.Select(a => a.Id).ToArray();
         if (MessageBox.Show(Window.GetWindow(this), $"Разъединить КС-3 № {group.Key}? Номера КС-2 сохранятся.",
@@ -468,9 +514,10 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         try
         {
             if (!TryBeginGroupMutation()) return;
-            var result = await Task.Run(() => SqlServerKsExplicitGroups.Dissolve(
-                _connectionString, _contractId, ids, group.Key, revision, scope));
-            if (!result.Saved) throw new InvalidOperationException(result.Error);
+            await RunGroupWriteAsync(scope,()=>SqlServerKsExplicitGroups.Dissolve(
+                _connectionString,_contractId,ids,group.Key,scope.Revision!,scope),
+                basis=>SqlKsGroupCommand.CreateOwnedSchema32(_scopedNonce!,basis,
+                    SqlServerKsExplicitGroups.GroupOperation.Dissolve,group.Key,ids,Guid.NewGuid(),_groupSession));
             RememberActMutationResult(scope, group.Acts[0]);
         }
         catch (Exception ex)

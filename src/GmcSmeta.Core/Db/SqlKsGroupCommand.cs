@@ -1,0 +1,163 @@
+using System.Data;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>Agreement-local KS-3 membership, order, deductions and opening net
+/// correction. Reuse the existing business planners and SQL metadata/audit DML.
+/// The exact original legal scope and metadata are checked before any write.</summary>
+internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
+{
+    internal const string FixtureKind="fixture32_ks_group";
+    internal string FixtureNonce { get; }
+    internal SqlWriteIntent Intent { get; }
+    public string Kind=>FixtureKind;
+    internal sealed record Original(Guid Epoch,long AgreementId,string AgreementVersion,
+        SqlServerKsContractScope.Scope Scope,string? Ledger,string? Order,string? Initial,string Digest);
+    private readonly Original original;
+    private readonly SqlServerKsExplicitGroups.GroupPlan? group;
+    private readonly Ks3InitialCosts? correction;
+    private readonly string? firstKey;
+    private readonly string key;
+    private readonly SqlWriteScopePlan scope;
+
+    private SqlKsGroupCommand(string nonce,Original original,SqlServerKsExplicitGroups.GroupPlan? group,
+        Ks3InitialCosts? correction,string? firstKey,Guid operation,Guid session)
+    {
+        if(!Guid.TryParseExact(nonce,"N",out _) || (group is null)==(correction is null))
+            throw new ArgumentException("Exact owned KS-3 operation required.");
+        FixtureNonce=nonce; this.original=original; this.group=group; this.correction=correction; this.firstKey=firstKey;
+        key=group?.Key ?? SqlServerKsInitialCosts.Key(original.AgreementId);
+        var field=group?.Field ?? "ks3_initial_net";
+        var before=field switch { "ks3_explicit"=>original.Ledger,"ks3_act_order"=>original.Order,
+            "ks3_initial_net"=>original.Initial,_=>throw new InvalidOperationException("Unknown KS-3 field.") };
+        var after=group is null ? SqlServerKsInitialCosts.SerializeCorrection(correction!) : group.Json;
+        var target=new SqlWriteTarget(SqlWriteEntity.Agreement,original.AgreementId,field);
+        Intent=new(operation,session,FixtureKind,[new(target,SqlWriteValue.From(before),SqlWriteValue.From(after))],
+            [new(new(SqlWriteEntity.Agreement,original.AgreementId,"ks3_snapshot"),SqlWriteValue.From(original.Digest))],
+            protocolEpoch:original.Epoch);
+        var doc=original.Scope.Documents.Single(d=>d.Id==original.Scope.SelectedDocumentId);
+        // The entire legal agreement is a real dependency of cumulative KS-3.
+        // Lock only it and its documents, never another agreement or the DB.
+        scope=new(new SqlWriteScopeRequest[]
+        {
+            new(new(SqlWriteEntity.Object,doc.ObjectId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Object,doc.ObjectId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Agreement,original.AgreementId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Agreement,original.AgreementId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Agreement,original.AgreementId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive),
+            new(new(SqlWriteEntity.Agreement,original.AgreementId,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive),
+            SqlPlainPositionRead.FieldScope(target,SqlWriteLockMode.Exclusive)
+        }.Concat(original.Scope.Documents.SelectMany(d=>new SqlWriteScopeRequest[]
+        {
+            new(new(SqlWriteEntity.Contract,d.Id,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive),
+            new(new(SqlWriteEntity.Contract,d.Id,SqlWriteScopeRole.Structure),SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Contract,d.Id,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared)
+        })));
+    }
+
+    internal static Original Read(SqlConnection conn,SqlTransaction tx,long document,CancellationToken token=default)
+    {
+        SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,document,token);
+        using var cmd=new SqlCommand("SELECT pm.epoch,g.id,CONVERT(varchar(16),g.row_version,2) "+
+            "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id "+
+            "JOIN dbo.agreements g ON g.id=c.agreement_id AND g.object_id=c.object_id "+
+            "CROSS JOIN dbo.gmc_write_protocol pm WHERE c.id=@id AND c.kind IN (N'main',N'dop') "+
+            "AND c.stage_rest=0 AND c.stage_of IS NULL AND o.archived=0 AND g.archived=0 "+
+            "AND pm.id=1 AND pm.protocol_version=2 AND ("+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+")",conn,tx);
+        cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=document;
+        using var cancel=SqlReadCancellation.Register(cmd,token);
+        Guid epoch; long agreement; string version;
+        using(var reader=SqlReadCancellation.ExecuteReader(cmd,token))
+        {
+            if(!reader.Read()) throw new SqlWriteDependencyException("Нет действующего юридического договора КС.");
+            epoch=reader.GetGuid(0); agreement=SqlInteger.ReadInt64(reader,1); version=reader.GetString(2);
+            if(reader.Read() || reader.NextResult()) throw new SqlWriteDependencyException("Неоднозначная принадлежность КС.");
+        }
+        var legal=SqlServerKsContractScope.Read(conn,document,32,token,tx,requireOverview:true);
+        if(legal.LegalAgreementId!=agreement || legal.Storage is not { } storage)
+            throw new SqlWriteDependencyException("Изменился договор КС.");
+        var (ledger,order,initial)=storage;
+        var digest=SqlActSignatureCommand.Digest(new { agreement,version,legal.SelectedDocumentId,
+            legal.AgreementNumber,legal.Documents,legal.Acts,legal.Opening,legal.InitialCosts,
+            Optional=legal.OptionalDeductionsActIds.OrderBy(x=>x),ledger,order,initial });
+        return new(epoch,agreement,version,legal,ledger,order,initial,digest);
+    }
+
+    internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long document,
+        SqlWriteFeedCursor? displayed=null,CancellationToken token=default)=>
+        SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            _=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
+            return Read(conn,tx,document,ct);
+        },token);
+
+    internal static Task<(Original Basis,SqlWriteFeedCursor Cursor,bool Editable)> CaptureOverviewOwnedSchema32Async(
+        string cs,string nonce,long document,CancellationToken token=default)=>
+        SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
+            var basis=Read(conn,tx,document,ct);
+            using var cmd=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2 AND enabled=1",conn,tx);
+            cmd.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=FixtureKind;
+            return (basis,cursor,SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct))==1);
+        },token);
+
+    internal static SqlKsGroupCommand CreateOwnedSchema32(string nonce,Original original,
+        SqlServerKsExplicitGroups.GroupOperation operation,string number,IReadOnlyCollection<long> ids,
+        Guid operationId,Guid session,string? from=null,bool rename=false,DateTime? date=null,Ks3Deductions? deductions=null)
+    {
+        var plan=SqlServerKsExplicitGroups.Plan(original.Scope,operation,number,ids,from,rename,date,deductions,
+            operation==SqlServerKsExplicitGroups.GroupOperation.Order ? SqlServerKsExplicitGroups.ParseOrder(original.Order) : null);
+        return new(nonce,original,plan,null,null,operationId,session);
+    }
+
+    internal static SqlKsGroupCommand CorrectInitialOwnedSchema32(string nonce,Original original,string firstKey,
+        decimal targetStart,decimal targetYear,Guid operation,Guid session)=>
+        new(nonce,original,null,Ks3InitialCosts.FromTargets(original.Scope,firstKey,targetStart,targetYear),
+            firstKey,operation,session);
+
+    private void RequireIntent(SqlWriteIntent intent)
+    {
+        if(intent.RequestFingerprint!=Intent.RequestFingerprint) throw new ArgumentException("Exact KS-3 intent required.");
+    }
+    public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
+    public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>RequireIntent(intent);
+
+    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    {
+        RequireIntent(intent);
+        var document=original.Scope.SelectedDocumentId;
+        var current=Read(conn,tx,document);
+        if(current.Epoch!=original.Epoch || current.Digest!=original.Digest ||
+            !SqlServerKsContractScope.MatchesGroupWrite(original.Scope,current.Scope))
+            throw new SqlWriteDependencyException("Состав, порядок или суммы КС изменились. Обновите список.");
+        var error=group is not null
+            ? SqlServerKsExplicitGroups.ApplyPlan(conn,tx,current.AgreementId,document,group)
+            : SqlServerKsInitialCosts.ApplyCorrection(conn,tx,current.AgreementId,document,current.Scope,firstKey!,correction!);
+        if(error is not null) throw new SqlWriteDependencyException(error);
+        var change=intent.Changes.Single();
+        // One legal readback proves both exact raw metadata and the
+        // canonical signed report projection.
+        var after=SqlServerKsContractScope.Read(conn,document,32,transaction:tx,requireOverview:true);
+        var storage=after.Storage ?? throw new InvalidDataException("Нет исходных данных КС-3 после записи.");
+        var actual=SqlWriteValue.From(key==SqlServerKsExplicitGroups.Key(current.AgreementId) ? storage.Ledger :
+            key==SqlServerKsExplicitGroups.OrderKey(current.AgreementId) ? storage.Order : storage.Initial);
+        if(!change.Desired.Equals(actual) ||
+            key!=SqlServerKsExplicitGroups.Key(current.AgreementId) && storage.Ledger!=current.Ledger ||
+            key!=SqlServerKsExplicitGroups.OrderKey(current.AgreementId) && storage.Order!=current.Order ||
+            key!=SqlServerKsInitialCosts.Key(current.AgreementId) && storage.Initial!=current.Initial)
+            throw new InvalidDataException("Запись КС-3 не совпала с подтверждённым изменением.");
+        KsExplicitGroups.RequireSignedHistoryUnchanged(current.Scope,after);
+        static SqlServerActs.ActInfo Raw(SqlServerActs.ActInfo a)=>a with
+        { ExplicitKs3Group=null,ExplicitKs3Date=null,PreviewKs3Group=null,Ks3OrderGroup=null,Ks3OrderIndex=null };
+        if(after.LegalAgreementId!=current.AgreementId || after.AgreementNumber!=current.Scope.AgreementNumber ||
+            after.Opening!=current.Scope.Opening ||
+            !after.OptionalDeductionsActIds.SetEquals(current.Scope.OptionalDeductionsActIds) ||
+            !current.Scope.Acts.Select(Raw).OrderBy(a=>a.Id).SequenceEqual(after.Acts.Select(Raw).OrderBy(a=>a.Id)) ||
+            !current.Scope.Documents.SequenceEqual(after.Documents))
+            throw new InvalidDataException("Изменились исходные КС-2 или документы при записи КС-3.");
+        return new(intent,[new(change.Target,change.Expected,actual)]);
+    }
+}

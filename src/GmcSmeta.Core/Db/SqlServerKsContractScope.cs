@@ -22,6 +22,8 @@ public static class SqlServerKsContractScope
             : (string.IsNullOrWhiteSpace(Name) ? "Договор № " + Number : Name);
     }
 
+    internal sealed record GroupStorage(string? Ledger,string? Order,string? Initial);
+
     public sealed record Scope(long SelectedDocumentId, string AgreementNumber,
         IReadOnlyList<Document> Documents, IReadOnlyList<SqlServerActs.ActInfo> Acts,
         Ks3OpeningBalance? Opening = null)
@@ -31,6 +33,7 @@ public static class SqlServerKsContractScope
         public KsExplicitGroups ExplicitGroups { get; init; } = KsExplicitGroups.Empty;
         public Ks3InitialCosts? InitialCosts { get; init; }
         public IReadOnlySet<long> OptionalDeductionsActIds { get; init; } = new HashSet<long>();
+        internal GroupStorage? Storage { get; init; }
     }
 
     // Group mutations depend on the displayed legal scope, not every estimate
@@ -40,6 +43,7 @@ public static class SqlServerKsContractScope
         original.SelectedDocumentId == current.SelectedDocumentId &&
         original.LegalAgreementId == current.LegalAgreementId &&
         original.AgreementNumber == current.AgreementNumber &&
+        (original.Storage is null || current.Storage is null || original.Storage==current.Storage) &&
         original.Documents.SequenceEqual(current.Documents) &&
         original.Acts.SequenceEqual(current.Acts) &&
         original.OptionalDeductionsActIds.SetEquals(current.OptionalDeductionsActIds) &&
@@ -103,7 +107,8 @@ public static class SqlServerKsContractScope
         throw new InvalidOperationException("Данные договора изменились во время чтения КС. Повторите обновление.");
     }
 
-    internal static Scope Read(SqlConnection conn, long selectedDocumentId,int? rehearsalSchema=null, CancellationToken token = default, SqlTransaction? transaction = null)
+    internal static Scope Read(SqlConnection conn, long selectedDocumentId,int? rehearsalSchema=null, CancellationToken token = default, SqlTransaction? transaction = null,
+        bool requireOverview=false)
     {
         token.ThrowIfCancellationRequested();
         var documents = new List<Document>();
@@ -163,15 +168,20 @@ public static class SqlServerKsContractScope
         }
         var scope = new Scope(selectedDocumentId, agreementNumber, scopeDocs, acts, opening);
         var legalId = SqlServerKsExplicitGroups.AgreementId(conn, transaction, selectedDocumentId, token);
-        if (legalId is not long id) return scope;
-        var initialCosts = SqlServerKsInitialCosts.Read(conn, transaction, id, token);
-        scope = scope with { LegalAgreementId = id, InitialCosts = initialCosts,
+        if (legalId is not long id)
+        {
+            if(requireOverview) throw new SqlWriteDependencyException("Нет действующего юридического договора КС.");
+            return scope;
+        }
+        var storage=ReadGroupStorage(conn,transaction,id,token);
+        var initialCosts=SqlServerKsInitialCosts.Parse(storage.Initial);
+        scope = scope with { LegalAgreementId = id, InitialCosts = initialCosts,Storage=storage,
             OptionalDeductionsActIds = scopeDocs.Any(d => d.Form.Trim().Equals("r4", StringComparison.OrdinalIgnoreCase))
                 ? SqlServerKsExplicitGroups.ReadOptionalDeductionsActIds(conn, transaction, id, token)
                 : new HashSet<long>() };
-        var groups = SqlServerKsExplicitGroups.Read(conn, transaction, id, token);
-        var storedOrder = SqlServerKsExplicitGroups.ReadActOrder(conn, transaction, id, token);
-        if (groups.Groups is { Length: 0 } && groups.Version == 1 && initialCosts is null && storedOrder.Count == 0) return scope;
+        var groups=SqlServerKsExplicitGroups.ParseLedger(storage.Ledger);
+        var storedOrder=SqlServerKsExplicitGroups.ParseOrder(storage.Order);
+        if (!requireOverview && groups.Groups is { Length: 0 } && groups.Version == 1 && initialCosts is null && storedOrder.Count == 0) return scope;
         var ownership = ReadLegalOwnership(conn, scope, token, transaction)
             ?? throw new InvalidOperationException("Нет юридической привязки КС-3.");
         KsLegalScopePolicy.RequireOverview(scope, ownership);
@@ -180,6 +190,27 @@ public static class SqlServerKsContractScope
         {
             Acts = KsWorkspaceProjection.ApplyStoredOrder(resolved.Acts, storedOrder)
         };
+    }
+
+    // One query for the three exact persisted originals used by both the
+    // normal legal overview and the scoped writer; no second JSON readback.
+    private static GroupStorage ReadGroupStorage(SqlConnection conn,SqlTransaction? tx,long id,CancellationToken token)
+    {
+        var keys=new[]{SqlServerKsExplicitGroups.Key(id),SqlServerKsExplicitGroups.OrderKey(id),SqlServerKsInitialCosts.Key(id)};
+        using var cmd=new SqlCommand("SELECT [key],[value] FROM dbo.meta WHERE [key] IN (@ledger,@order,@initial)",conn,tx);
+        cmd.Parameters.Add("@ledger",SqlDbType.NVarChar,512).Value=keys[0];
+        cmd.Parameters.Add("@order",SqlDbType.NVarChar,512).Value=keys[1];
+        cmd.Parameters.Add("@initial",SqlDbType.NVarChar,512).Value=keys[2];
+        var values=new Dictionary<string,string?>(StringComparer.OrdinalIgnoreCase);
+        using var registration=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        while(reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if(!values.TryAdd(reader.GetString(0),reader.IsDBNull(1)?null:reader.GetString(1)))
+                throw new InvalidDataException("Неоднозначная запись данных КС-3.");
+        }
+        return new(values.GetValueOrDefault(keys[0]),values.GetValueOrDefault(keys[1]),values.GetValueOrDefault(keys[2]));
     }
 
     // Null means the legacy schema has no legal IDs; an empty map on schema 32

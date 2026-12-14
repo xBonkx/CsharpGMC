@@ -10,8 +10,8 @@ public partial class AllContractActsWindow
 {
     private async void EditDeductions(KsWorkspaceProjection.Ks3Group group)
     {
-        if (!CanUseTree || _scope is not { LegalAgreementId: not null, Revision: { } revision } scope ||
-            string.IsNullOrWhiteSpace(revision) || group.Acts.Any(a => a.Signed) ||
+        if (!CanUseTree || _scope is not { LegalAgreementId: not null } scope ||
+            !HasGroupWriteSnapshot(scope) || group.Acts.Any(a => a.Signed) ||
             !_groups.Any(g => ReferenceEquals(g, group))) return;
 
         var report = KsGroupReport.Calculate(scope, group.Key);
@@ -104,9 +104,10 @@ public partial class AllContractActsWindow
         OverviewStatus.Text = "Сохраняю удержания КС-3…";
         try
         {
-            var result = await Task.Run(() => SqlServerKsExplicitGroups.SaveDeductions(
-                connection, document, key, ids, value, revision, scope));
-            if (!result.Saved) throw new InvalidOperationException(result.Error);
+            await RunGroupWriteAsync(scope,()=>SqlServerKsExplicitGroups.SaveDeductions(
+                connection,document,key,ids,value,scope.Revision!,scope),
+                basis=>SqlKsGroupCommand.CreateOwnedSchema32(_scopedNonce!,basis,
+                    SqlServerKsExplicitGroups.GroupOperation.Deductions,key,ids,Guid.NewGuid(),_groupSession,deductions:value));
             RememberGroupMutationResult(scope, key, ids);
         }
         catch (Exception ex)

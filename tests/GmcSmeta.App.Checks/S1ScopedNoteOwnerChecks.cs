@@ -192,6 +192,40 @@ internal static class S1ScopedNoteOwnerChecks
                     Console.WriteLine("PASS s1_schema32_wpf_actual_ks_editor_scoped_charge_quantity_history");
                 }
                 finally { ksHost.Close(); }
+                // Exercise the real tree binding and existing confirmed
+                // reassign handler on the separate linked legal fixture.
+                var linkedDoc=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+                {
+                    using var cmd=new Microsoft.Data.SqlClient.SqlCommand(
+                        "SELECT id FROM dbo.contracts WHERE name=N'S1 linked KS main'",conn,tx);
+                    return checked((int)SqlInteger.RequireInt64(cmd.ExecuteScalar()));
+                },default),"linked KS overview source");
+                using(var overview=AllContractActsWindow.CreateOwnedSchema32(cs,nonce,linkedDoc,"S-01 КС-3"))
+                {
+                    overview.CanNavigate=()=>true;
+                    overview.CanMutate=()=>true;
+                    var treeHost=new Window { Content=overview,Width=500,Height=650,ShowActivated=false,ShowInTaskbar=false };
+                    treeHost.Show();
+                    try
+                    {
+                        Program.PumpUntil(()=>overview.ScopedOverviewCursor is not null && !overview.IsBusy,
+                            "actual scoped KS tree");
+                        var before=Await(SqlKsGroupCommand.CaptureOwnedSchema32Async(cs,nonce,linkedDoc),"linked KS tree basis");
+                        var group=GmcSmeta.Core.Domain.KsWorkspaceProjection.Build(before.Scope.Acts).Single(g=>g.Key=="1");
+                        var memberIds=group.Acts.Select(a=>a.Id).ToArray();
+                        Wait(overview.ReassignAsync("1","99",memberIds,true,group.Date),"actual scoped KS tree rename");
+                        var after=Await(SqlKsGroupCommand.CaptureOwnedSchema32Async(cs,nonce,linkedDoc),"linked KS tree readback");
+                        Check(after.Scope.ExplicitGroups.Groups.Single(g=>g.Number=="99").Members.Select(m=>m.ActId)
+                            .ToHashSet().SetEquals(memberIds) && overview.ScopedOverviewCursor is not null && !overview.IsBusy,
+                            "Actual scoped tree did not save or publish the confirmed group.");
+                        Wait(overview.ReassignAsync("99","1",memberIds,true,group.Date),"actual scoped KS tree restore");
+                        var restored=Await(SqlKsGroupCommand.CaptureOwnedSchema32Async(cs,nonce,linkedDoc),"linked KS tree restore readback");
+                        Check(restored.Scope.ExplicitGroups.Groups.Single(g=>g.Number=="1").Members.Select(m=>m.ActId)
+                            .ToHashSet().SetEquals(memberIds) && !overview.IsBusy,"Actual scoped tree restore failed.");
+                        Console.WriteLine("PASS s1_schema32_wpf_actual_ks_tree_scoped_group_write");
+                    }
+                    finally { treeHost.Close(); }
+                }
             }
             var a = leftEditors[ids[0]];
             var b = rightEditors[ids[1]];

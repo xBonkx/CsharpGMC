@@ -82,7 +82,7 @@ public partial class ActsEditorView
         {
             var basis=await SqlActLifecycleCommand.CaptureCreationAsync(cs,nonce,cid,cursor);
             if(!CurrentTarget() || !basis.Scope.Acts.Where(a=>a.ContractId==cid)
-                .Select(a=>a with { SourceName="" }).SequenceEqual(_acts) ||
+                .Select(a=>a with { SourceName="",Ks3OrderGroup=null,Ks3OrderIndex=null }).SequenceEqual(_acts) ||
                 displayedScope is not null && !SqlServerKsContractScope.MatchesGroupWrite(displayedScope,basis.Scope))
             {
                 SetStatus("Изменился состав КС. Обновите список перед созданием.",true);

@@ -7,7 +7,8 @@ internal static class SqlSchema32ActChargeChecks
     internal sealed record Result(string[] Outcomes,SqlActChargeCommand Confirmed,SqlActChargeCommand Delayed,
         SqlActQuantityCommand QuantityConfirmed,SqlActQuantityCommand QuantityDelayed,
         SqlActSignatureCommand SignatureConfirmed,SqlActSignatureCommand SignatureDelayed,
-        SqlActLifecycleCommand LifecycleConfirmed,SqlActLifecycleCommand LifecycleDelayed);
+        SqlActLifecycleCommand LifecycleConfirmed,SqlActLifecycleCommand LifecycleDelayed,
+        SqlKsGroupCommand GroupConfirmed,SqlKsGroupCommand GroupDelayed);
     internal static Result Run(string cs,string nonce,Guid session,Guid peer,int contract,int signedContract)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
@@ -848,7 +849,129 @@ internal static class SqlSchema32ActChargeChecks
         Check(SqlWriteReceipt.IsConfirmed(session,removeReplacement.Intent,Lifecycle(removeReplacement)),
             "Replacement cleanup failed.");
         Pass("s1_schema32_act_create_exact_id_replay_numbering_and_delete_peer_guard");
-        return new(outcomes.ToArray(),redo,Make(Capture(SqlActChargeField.Pnr),55m),qtyRedo,delayedQty,
-            sign,Signature(SignatureBasis(),true),create,Create(Creation(contract),session));
+        // Group changes run after ordinary lifecycle checks: the earlier
+        // adapters still intentionally reject explicit group metadata.
+        SqlKsGroupCommand.Original GroupBasis(long doc)=>Await(SqlKsGroupCommand.CaptureOwnedSchema32Async(cs,nonce,doc));
+        SqlKsGroupCommand GroupEdit(SqlKsGroupCommand.Original basis,SqlServerKsExplicitGroups.GroupOperation op,
+            string number,long[] ids,Guid owner,string? from=null,bool rename=false,DateTime? date=null,
+            GmcSmeta.Core.Domain.Ks3Deductions? deductions=null)=>
+            SqlKsGroupCommand.CreateOwnedSchema32(nonce,basis,op,number,ids,Guid.NewGuid(),owner,from,rename,date,deductions);
+        SqlWriteExecutionResult GroupWrite(SqlKsGroupCommand command)=>SqlWriteExecutor.Execute(cs,command.Intent,command);
+        SqlWriteExecutionResult GroupApplied(SqlKsGroupCommand command)
+        {
+            var result=GroupWrite(command);
+            Check(SqlWriteReceipt.IsConfirmed(command.Intent.ClientSessionId,command.Intent,result),
+                "KS-3 write failed: "+result.ErrorType+"/"+result.SqlErrorNumber);
+            return result;
+        }
+        var delayedCharge=Make(Capture(SqlActChargeField.Pnr),55m);
+        var delayedSignature=Signature(SignatureBasis(),true);
+        var delayedCreation=Create(Creation(contract),session);
+        var members=new[]{linked[2],linked[3]};
+        var legalGroupBasis=GroupBasis(linked[0]);
+        var disabledGroup=GroupEdit(legalGroupBasis,SqlServerKsExplicitGroups.GroupOperation.Order,"1",
+            members.Reverse().ToArray(),session);
+        Check(GroupWrite(disabledGroup).State==SqlWriteExecutionState.Rejected,"Disabled KS-3 writer admitted.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var enable=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=@kind AND enabled=0 AND protocol_version=2",conn,tx);
+            enable.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlKsGroupCommand.FixtureKind;
+            Check(enable.ExecuteNonQuery()==1,"Exact KS-3 registration missing.");
+            tx.Commit();
+        }
+        // Initial net correction uses the same canonical cumulative report.
+        // Explicitly reopen the fixture's earlier signed act, correct, reset
+        // and restore its signature before exercising grouping.
+        var linkedEarlier=Signature(Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(
+            cs,nonce,linked[1],linked[4])),false);
+        Check(SqlWriteReceipt.IsConfirmed(session,linkedEarlier.Intent,ExecuteSignature(linkedEarlier)),
+            "Linked initial correction fixture could not reopen.");
+        var initialBasis=GroupBasis(linked[0]);
+        var firstKey=GmcSmeta.Core.Domain.KsWorkspaceProjection.Build(initialBasis.Scope.Acts).First().Key;
+        var initialReport=GmcSmeta.Core.Domain.KsGroupReport.Calculate(initialBasis.Scope,firstKey);
+        var initialStart=decimal.Round(initialReport.SinceStartNet,2);
+        var initialYear=decimal.Round(initialReport.YearNet,2);
+        var initialEdit=SqlKsGroupCommand.CorrectInitialOwnedSchema32(nonce,initialBasis,firstKey,
+            initialStart+123m,initialYear+123m,Guid.NewGuid(),session);
+        GroupApplied(initialEdit);
+        var correctedBasis=GroupBasis(linked[0]);
+        var correctedReport=GmcSmeta.Core.Domain.KsGroupReport.Calculate(correctedBasis.Scope,firstKey);
+        Check(correctedBasis.Scope.InitialCosts is { StartNet:123m,YearNet:123m } &&
+            decimal.Round(correctedReport.SinceStartNet,2)==initialStart+123m &&
+            decimal.Round(correctedReport.YearNet,2)==initialYear+123m &&
+            correctedReport.PeriodGross==initialReport.PeriodGross,"Initial correction changed the period.");
+        GroupApplied(SqlKsGroupCommand.CorrectInitialOwnedSchema32(nonce,correctedBasis,firstKey,
+            initialStart,initialYear,Guid.NewGuid(),session));
+        Check(GroupBasis(linked[0]).Initial is null,"Initial net correction did not reset.");
+        var linkedResign=Signature(Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(
+            cs,nonce,linked[1],linked[4])),true);
+        Check(SqlWriteReceipt.IsConfirmed(session,linkedResign.Intent,ExecuteSignature(linkedResign)),
+            "Linked earlier signature not restored.");
+        Pass("s1_schema32_ks_group_initial_net_canonical_period_and_reset");
+        var staleLegalGroup=GroupEdit(legalGroupBasis,SqlServerKsExplicitGroups.GroupOperation.Order,"1",
+            members.Reverse().ToArray(),peer);
+        var groupPeer=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[0],linked[2],
+            SqlActChargeField.Pnr)),15m,peer);
+        var groupPeerAck=Applied(groupPeer);
+        Check(staleLegalGroup.PrepareScope(staleLegalGroup.Intent).ConflictsWith(groupPeer.PrepareScope(groupPeer.Intent)) &&
+            !staleLegalGroup.PrepareScope(staleLegalGroup.Intent).ConflictsWith(delayedCharge.PrepareScope(delayedCharge.Intent)) &&
+            GroupWrite(staleLegalGroup).State==SqlWriteExecutionState.Rejected,"Stale KS-3 confirmation overwrote a peer.");
+        Applied(groupPeer.CreateInverse(peer,groupPeerAck,Guid.NewGuid()));
+        var orderGroup=GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Order,"1",
+            members.Reverse().ToArray(),session);
+        GroupApplied(orderGroup);
+        Check(GroupWrite(orderGroup).AlreadyRecorded &&
+            GmcSmeta.Core.Domain.KsWorkspaceProjection.Build(GroupBasis(linked[0]).Scope.Acts)
+                .Single(g=>g.Key=="1").Acts.Select(a=>a.Id).SequenceEqual(members.Reverse()),
+            "KS-3 order or replay mismatch.");
+        var deductionsGroup=GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Deductions,"1",members,
+            session,deductions:new(1m,2m));
+        GroupApplied(deductionsGroup);
+        Check(GroupBasis(linked[0]).Scope.ExplicitGroups.Groups.Single(g=>g.Number=="1").Deductions==
+            new GmcSmeta.Core.Domain.Ks3Deductions(1m,2m),"KS-3 deductions not saved.");
+        GroupApplied(GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Deductions,"1",members,
+            session,deductions:new(0m,0m)));
+        var renamed=GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Reassign,"3",members,
+            session,from:"1",rename:true,date:today);
+        GroupApplied(renamed);
+        var groupAfter=GroupBasis(linked[0]);
+        Check(groupAfter.Scope.ExplicitGroups.Groups.Single(g=>g.Number=="3").Members.Select(m=>m.ActId).ToHashSet().SetEquals(members) &&
+            groupAfter.Scope.Acts.Single(a=>a.Id==linked[2]).Number=="1.1" &&
+            groupAfter.Scope.Acts.Single(a=>a.Id==linked[3]).Number=="1.2","KS-3 rename changed native KS-2 numbers.");
+        GroupApplied(GroupEdit(groupAfter,SqlServerKsExplicitGroups.GroupOperation.Dissolve,"3",members,session));
+        Check(GroupBasis(linked[0]).Scope.ExplicitGroups.Groups.Length==0,"KS-3 dissolve failed.");
+        // The last dissolved ledger and stored order are not a financial
+        // override. Ordinary cell writes must become available again.
+        var reopenedCharge=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,
+            linked[0],linked[2],SqlActChargeField.Pnr)),16m,session);
+        var reopenedAck=Applied(reopenedCharge);
+        Applied(reopenedCharge.CreateInverse(session,reopenedAck,Guid.NewGuid()));
+        var merged=GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Merge,"4",members,session);
+        GroupApplied(merged);
+        var split=GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Reassign,"5",[members[1]],
+            session,from:"4",date:today);
+        GroupApplied(split);
+        var splitScope=GroupBasis(linked[0]).Scope;
+        Check(splitScope.ExplicitGroups.Groups.Single(g=>g.Number=="4").Members.Single().ActId==members[0] &&
+            splitScope.ExplicitGroups.Groups.Single(g=>g.Number=="5").Members.Single().ActId==members[1],
+            "KS-3 transfer did not retain the source member.");
+        GroupApplied(GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Reassign,"4",[members[1]],
+            session,from:"5"));
+        GroupApplied(GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Dissolve,"4",members,session));
+        Check(GroupBasis(linked[0]).Scope.ExplicitGroups.Groups.Length==0,"Merge/transfer cleanup failed.");
+        try
+        {
+            _=GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Reassign,"9",[linked[4]],
+                session,from:"0",rename:true,date:today);
+            throw new Exception("Signed group mutation planned.");
+        }
+        catch(InvalidOperationException) { }
+        var groupDelayed=GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Order,"1",members,session);
+        Pass("s1_schema32_ks_group_exact_order_deductions_rename_dissolve_merge_transfer_signed_peer_conflict_and_replay");
+        return new(outcomes.ToArray(),redo,delayedCharge,qtyRedo,delayedQty,
+            sign,delayedSignature,create,delayedCreation,orderGroup,groupDelayed);
     }
 }

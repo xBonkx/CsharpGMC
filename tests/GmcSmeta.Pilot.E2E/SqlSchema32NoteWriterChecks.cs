@@ -583,6 +583,7 @@ internal static class SqlSchema32NoteWriterChecks
                 procurementRows:[row+430,row+431],supplierId:supplierId,ksContract:ksContract);
             Pass("s1_schema32_wpf_actual_ks_editor_scoped_read_only_binding");
             Pass("s1_schema32_wpf_actual_ks_editor_scoped_charge_quantity_history");
+            Pass("s1_schema32_wpf_actual_ks_tree_scoped_group_write");
             Pass("s1_schema32_wpf_note_owner_independent_conflict_pending_readback_and_detach");
             Pass("s1_schema32_wpf_numeric_same_row_formulas_history_and_planning");
             Pass("s1_schema32_wpf_numeric_pending_conflict_and_recovery");
@@ -667,6 +668,13 @@ internal static class SqlSchema32NoteWriterChecks
             SqlWriteExecutor.Execute(cs,ksCharge.LifecycleDelayed.Intent,ksCharge.LifecycleDelayed).State==SqlWriteExecutionState.ConfirmedFenced,
             "Frozen KS lifecycle lost receipt or admitted replay.");
         Pass("s1_schema32_act_lifecycle_freeze_and_terminal_evidence");
+        Check(SqlWriteExecutor.Execute(cs,ksCharge.GroupDelayed.Intent,ksCharge.GroupDelayed).State==SqlWriteExecutionState.Rejected &&
+            SqlWriteReceipt.IsConfirmed(session,ksCharge.GroupConfirmed.Intent,
+                SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,ksCharge.GroupConfirmed.Intent)) &&
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,ksCharge.GroupDelayed.Intent).State==SqlWriteExecutionState.ConfirmedFenced &&
+            SqlWriteExecutor.Execute(cs,ksCharge.GroupDelayed.Intent,ksCharge.GroupDelayed).State==SqlWriteExecutionState.ConfirmedFenced,
+            "Frozen KS-3 writer lost receipt or admitted replay.");
+        Pass("s1_schema32_ks_group_freeze_and_terminal_evidence");
         Check(SqlWriteExecutor.Execute(cs,mixed.Delayed.Intent,mixed.Delayed).State==SqlWriteExecutionState.Rejected &&
             SqlWriteReceipt.IsConfirmed(session,mixed.Confirmed.Intent,
                 SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,mixed.Confirmed.Intent)) &&

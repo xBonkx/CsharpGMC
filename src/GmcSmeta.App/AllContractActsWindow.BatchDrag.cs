@@ -13,7 +13,7 @@ public partial class AllContractActsWindow
     private TreeTransferPayload? CaptureTreeDrag(long id)
     {
         if (!CanUseTree || _scope is not { LegalAgreementId: not null } scope ||
-            string.IsNullOrWhiteSpace(scope.Revision) ||
+            !HasGroupWriteSnapshot(scope) ||
             !_visibleRows.TryGetValue(id, out var row) || !row.CanMark) return null;
         var marked = MarkedActs();
         var batch = marked.Length >= 2 && marked.Any(r => r.Id == id);
