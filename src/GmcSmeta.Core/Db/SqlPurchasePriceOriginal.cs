@@ -44,11 +44,11 @@ public sealed class SqlPurchasePriceOriginal
 
     private static IReadOnlyList<SqlPurchasePriceOriginal> ReadBounded(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId)> targets, SqlPositionNumericField field, bool includeMarkupCost = false,
-        bool schema32Fixture = false)
+        bool schema32Fixture = false, bool requireInEstimate = false)
     {
         long bytes = 0;
         var budget = schema32Fixture ? new SqlFeedProjectionBudget() : null;
-        return SqlPlainPositionRead.Read(conn, tx, targets, SqlPlainPositionField.Numeric, Project, field, includeMarkupCost, schema32Fixture);
+        return SqlPlainPositionRead.Read(conn, tx, targets, SqlPlainPositionField.Numeric, Project, field, includeMarkupCost, schema32Fixture, requireInEstimate);
 
         SqlPurchasePriceOriginal Project(SqlDataReader reader, long contractId, long positionId)
         {
@@ -148,8 +148,8 @@ public sealed class SqlPurchasePriceOriginal
     }
 
     internal static IReadOnlyList<SqlPurchasePriceOriginal> ReadCurrentSchema32(SqlConnection conn, SqlTransaction tx,
-        IReadOnlyList<(long ContractId, long PositionId)> targets, SqlPositionNumericField field) =>
-        ReadBounded(conn, tx, targets, field, schema32Fixture: true);
+        IReadOnlyList<(long ContractId, long PositionId)> targets, SqlPositionNumericField field, bool requireInEstimate = false) =>
+        ReadBounded(conn, tx, targets, field, schema32Fixture: true, requireInEstimate: requireInEstimate);
 
     internal SqlWriteTarget Target(string field) => new(SqlWriteEntity.Position, PositionId, field);
 
