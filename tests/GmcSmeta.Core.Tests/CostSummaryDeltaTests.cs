@@ -104,6 +104,10 @@ public sealed class CostSummaryDeltaTests
         Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(before with { Rows = [row, row] }, fields, [row], out _));
         Assert.Same(before, SqlServerCostSummary.TryPatchPlanningRows(before, fields, [row], out var unchanged));
         Assert.Equal(0, unchanged);
+        var both = new Dictionary<long, SqlPositionFeedFields>(fields) { [2] = SqlPositionFeedFields.Supplier };
+        Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(before, both, [row, row with { Id = 2 }], out var missing));
+        Assert.Equal(0, missing);
+        Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(before, both, [row, row], out _));
     }
 
     [Fact]
@@ -142,6 +146,21 @@ public sealed class CostSummaryDeltaTests
         Assert.True(SqlServerCostSummary.CanPatchPlanningRow(before, before, SqlPositionFeedFields.WorkPrice));
         Assert.False(SqlServerCostSummary.CanPatchPlanningRow(before, before with { WSell = 1m }, SqlPositionFeedFields.WorkPrice));
         Assert.False(SqlServerCostSummary.CanPatchCostRow(before, quantity, "qty")); // old rev path stays narrow
+
+        var combined = SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.FactCost |
+            SqlPositionFeedFields.Supplier | SqlPositionFeedFields.WorkCost | SqlPositionFeedFields.WorkSell |
+            SqlPositionFeedFields.Quantity | SqlPositionFeedFields.SalePrice | SqlPositionFeedFields.WorkPrice;
+        var changed = before with
+        {
+            Plan = 6m, FactPrice = 7m, Fact = true, UCost = 7m, MCost = 35m,
+            NoCost = true, Supplier = "B", UWcost = 8m, WCost = 40m,
+            NowCost = true, MarkupCostOverride = 8.0000001m, UWsell = 9m,
+            WSell = 45m, NowSell = true, Qty = 5m, UPrice = 12m, MSell = 60m, NoPrice = true
+        };
+        Assert.True(SqlServerCostSummary.CanPatchPlanningRow(before, changed, combined));
+        Assert.False(SqlServerCostSummary.CanPatchPlanningRow(before, changed with { ComponentCost = 99m }, combined));
+        Assert.False(SqlServerCostSummary.CanPatchPlanningRow(before, changed with { SystemId = 99 }, combined));
+        Assert.False(SqlServerCostSummary.CanPatchPlanningRow(before, changed, combined & ~SqlPositionFeedFields.Supplier));
     }
 
 }
