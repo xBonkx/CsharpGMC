@@ -171,10 +171,39 @@ public sealed class SqlWriteReceiptTests
         }
 
         rows.Clear();
+        rows.Rows.Add(Guid.NewGuid(), hash, 1, (byte)2, DBNull.Value, DBNull.Value);
         rows.Rows.Add(intent.ClientSessionId, hash, 1, (byte)2, DBNull.Value, DBNull.Value);
         noMatchProven = false;
-        using var fenced = rows.CreateDataReader();
-        Assert.Equal(SqlWriteJournalState.Fenced, SqlWriteReceiptStore.ReadLookup(fenced, intent, Observe).State);
+        using (var ambiguous = rows.CreateDataReader())
+            Assert.Throws<InvalidDataException>(() => SqlWriteReceiptStore.ReadLookup(ambiguous, intent, Observe));
+        Assert.False(noMatchProven);
+
+        rows.Clear();
+        rows.Rows.Add(intent.ClientSessionId, hash, 1, (byte)2, DBNull.Value, DBNull.Value);
+        using (var fenced = rows.CreateDataReader())
+            Assert.Equal(SqlWriteJournalState.Fenced, SqlWriteReceiptStore.ReadLookup(fenced, intent, Observe).State);
+        Assert.False(noMatchProven);
+
+        var encoded = SqlWriteReceiptCodec.Encode(Actual(intent));
+        rows.Clear();
+        rows.Rows.Add(intent.ClientSessionId, hash, 1, (byte)1, (long)encoded.Length, encoded);
+        using (var recorded = rows.CreateDataReader())
+        {
+            var result = SqlWriteReceiptStore.ReadLookup(recorded, intent, Observe);
+            Assert.Equal(SqlWriteJournalState.Recorded, result.State);
+            Assert.Equal(intent.OperationId, result.Receipt!.OperationId);
+            Assert.Equal(Actual(intent).Changes, result.Receipt.Changes);
+        }
+        Assert.False(noMatchProven);
+        rows.Rows.Add(intent.ClientSessionId, hash, 1, (byte)1, (long)encoded.Length, encoded);
+        using (var duplicate = rows.CreateDataReader())
+            Assert.Throws<InvalidDataException>(() => SqlWriteReceiptStore.ReadLookup(duplicate, intent, Observe));
+        Assert.False(noMatchProven);
+
+        rows.Clear();
+        rows.Rows.Add(intent.ClientSessionId, hash, 1, (byte)1, (long)encoded.Length, encoded[..^1]);
+        using (var truncated = rows.CreateDataReader())
+            Assert.ThrowsAny<IOException>(() => SqlWriteReceiptStore.ReadLookup(truncated, intent, Observe));
         Assert.False(noMatchProven);
     }
 

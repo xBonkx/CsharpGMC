@@ -83,6 +83,10 @@ public static class SqlWriteReceiptStore
         if (session != intent.ClientSessionId ||
             !hash.SequenceEqual(Convert.FromHexString(intent.RequestFingerprint)))
         {
+            // A foreign first row is only conclusive when the unique-key
+            // result actually ends. Never certify rejection on a duplicate
+            // or an interrupted read of a possibly matching terminal row.
+            if (reader.Read()) throw new InvalidDataException("Duplicate terminal operation evidence.");
             noMatchingTerminalObserved?.Invoke();
             throw new InvalidDataException("Operation ID belongs to another request/session or receipt version.");
         }
