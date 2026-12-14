@@ -378,6 +378,31 @@ public sealed class SqlServerTrashRestoreTests
     }
 
     [Fact]
+    public void OnlyReviewedScopedStageMayRetainExternalAgreementIdentity()
+    {
+        var stage = Json("""
+            {"contracts":[{"id":11,"object_id":10,"kind":"kp","locked":false,
+                "stage_of":12,"stage_rest":false,"agreement_id":20,"annex_number":""}]}
+            """);
+        Assert.Throws<InvalidOperationException>(() => TrashRestoreSafety.ValidateSnapshot(stage, "contract", allowStage: true));
+        TrashRestoreSafety.ValidateSnapshot(stage, "contract", allowStage: true, allowStageAgreement: true);
+        Assert.Throws<InvalidOperationException>(() => TrashRestoreSafety.ValidateForget(stage, "contract"));
+        Assert.Throws<InvalidOperationException>(() => TrashRestoreSafety.ValidateLegalSchema(stage, false));
+        var annex = Json("""
+            {"contracts":[{"id":11,"object_id":10,"kind":"kp","locked":false,
+                "stage_of":12,"agreement_id":20,"annex_number":"1"}]}
+            """);
+        Assert.Throws<InvalidOperationException>(() =>
+            TrashRestoreSafety.ValidateSnapshot(annex, "contract", allowStage: true, allowStageAgreement: true));
+        var badKey = Json("""
+            {"contracts":[{"id":11,"object_id":10,"kind":"kp","locked":false,
+                "stage_of":12,"agreement_id":0}]}
+            """);
+        Assert.Throws<InvalidOperationException>(() =>
+            TrashRestoreSafety.ValidateSnapshot(badKey, "contract", allowStage: true, allowStageAgreement: true));
+    }
+
+    [Fact]
     public void ArchivedLegalHistoryAndLegalFilesRemainProtected()
     {
         var archived = Json("""{"objects":[{"id":10,"archived":false}],"agreements":[{"id":20,"object_id":10,"archived":true}]}""");
