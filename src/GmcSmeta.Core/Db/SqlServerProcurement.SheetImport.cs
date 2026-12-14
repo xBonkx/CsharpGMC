@@ -172,6 +172,17 @@ public static partial class SqlServerProcurement
             : x).ToArray();
     }
 
+    // The preview and atomic invoice writer must agree on every relation that
+    // removes a position from the allowed set. Writes protect the searched
+    // position ranges until their transaction commits.
+    private static string SheetLinkedSql(bool protectUntilCommit)
+    {
+        var hint=protectUntilCommit ? " WITH (HOLDLOCK)" : "";
+        return "EXISTS(SELECT 1 FROM dbo.act_lines al"+hint+" WHERE al.position_id=p.id) "+
+            "OR EXISTS(SELECT 1 FROM dbo.movements m"+hint+" WHERE m.position_id=p.id) "+
+            "OR EXISTS(SELECT 1 FROM dbo.shipment_lines sl"+hint+" WHERE sl.position_id=p.id)";
+    }
+
     private static (bool Locked, List<SheetCandidate> Candidates) SheetSnapshot(
         SqlConnection conn, SqlTransaction? tx, int contractId, int? rowLimit = null,
         bool ownedSnapshot = false, CancellationToken token = default, IReadOnlyList<long>? invoiceTargets = null)
@@ -198,10 +209,7 @@ public static partial class SqlServerProcurement
             (rowLimit.HasValue ? "SELECT TOP (@rowLimit) " : "SELECT ") + "p.id,sy.name,p.name,p.unit,p.qty,pr.supplier_id,ISNULL(sup.name,N'')," +
             "ISNULL(pr.stage,N''),ISNULL(pr.order_ref,N''),ISNULL(pr.invoice_ref,N'')," +
             "COALESCE(pr.cost_price,p.purchase_price),pr.due_date,ISNULL(pr.replacement,N''),ISNULL(pr.note,N'')," +
-            "CASE WHEN EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id) " +
-            "OR EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id) " +
-            "OR EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id) " +
-            "THEN 1 ELSE 0 END AS linked " +
+            "CASE WHEN "+SheetLinkedSql(protectUntilCommit:false)+" THEN 1 ELSE 0 END AS linked " +
             "FROM dbo.positions p" + (tx is null || ownedSnapshot ? "" : " WITH (UPDLOCK,HOLDLOCK)") +
             " JOIN dbo.systems sy ON sy.id=p.system_id " +
             "LEFT JOIN dbo.procurement pr ON pr.position_id=p.id " +
@@ -353,7 +361,8 @@ public static partial class SqlServerProcurement
                 ORDER BY p.id FOR JSON PATH, INCLUDE_NULL_VALUES
             )))
             FROM dbo.positions p
-            """ + " JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=@id AND p.id IN (" + idList + ")",conn,tx);
+            """ + " JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=@id AND p.id IN (" + idList + ")" +
+            (preserveOthersOnly ? " AND NOT ("+SheetLinkedSql(protectUntilCommit:true)+")" : ""),conn,tx);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var data=SqlReadCancellation.ExecuteReader(cmd,token);

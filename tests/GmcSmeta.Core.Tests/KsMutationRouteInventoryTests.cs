@@ -62,7 +62,11 @@ public sealed class KsMutationRouteInventoryTests
         var method = source[start..end];
         Assert.Contains("var targetConnection=_sqlConnectionString", method);
         Assert.Contains("var targetContract=_contractId", method);
-        Assert.Contains("!SameTarget() || !CanChangeHeader", method);
+        var modal=method.IndexOf("dialog.ShowDialog()",StringComparison.Ordinal);
+        var target=method.IndexOf("if(!SameTarget())",StringComparison.Ordinal);
+        var legacy=method.IndexOf("if(!CanChangeHeader(estimate, baselineRevision, false))",StringComparison.Ordinal);
+        var queue=method.IndexOf("await _writeLock.WaitAsync();",StringComparison.Ordinal);
+        Assert.True(modal>=0 && modal<target && target<legacy && legacy<queue);
         Assert.Contains("!SameTarget() || _serverConflict", method);
         Assert.Contains("SaveContractDiscount(targetConnection,targetContract", method);
         Assert.Contains("if (!SameTarget()) return;", method);
@@ -75,7 +79,7 @@ public sealed class KsMutationRouteInventoryTests
     [InlineData("SetQuantitiesBatch", 1)]
     [InlineData("SetQuantitiesAndChargesBatch", 1)]
     [InlineData("ToggleSigned", 1)]
-    [InlineData("SaveDraft", 3)]
+    [InlineData("SaveDraft", 2)]
     [InlineData("UpdateExtraLine", 1)]
     [InlineData("AddExtraLine", 1)]
     [InlineData("MoveExtraLine", 1)]

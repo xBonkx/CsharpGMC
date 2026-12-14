@@ -449,18 +449,10 @@ public static partial class SqlServerActs
     internal static void ApplyDelete(SqlConnection conn,SqlTransaction tx,long actId,long contractId,
         string number,SqlServerKsExplicitGroups.DraftDeletionPlan? deletion=null,int? expectedLines=null,int rehearsalSchema=31)
     {
-        using (var log=new SqlCommand(
-            "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
-            "VALUES (@ts,@user,N'act',@id,N'delete',@details,@contract)",conn,tx))
-        {
-            log.Parameters.AddWithValue("@ts",DateTime.Now);
-            log.Parameters.AddWithValue("@user",ChangeLog.CurrentUser);
-            log.Parameters.AddWithValue("@id",actId);
-            log.Parameters.AddWithValue("@details","КС-2 № "+number+": удаление черновика");
-            log.Parameters.AddWithValue("@contract",contractId);
-            if(SqlDmlCount.Execute(log)!=1)
-                throw new InvalidDataException("Не подтверждён журнал удаления КС-2.");
-        }
+        // Legacy preserves audit ordering. Scoped exact witnesses were
+        // captured before this method; run audit after deleting the act
+        // so an audit trigger cannot alter an original just before deletion.
+        if(expectedLines is null) LogDelete();
         var extras = new List<long>();
         using (var candidates = new SqlCommand(
             "SELECT DISTINCT al.position_id FROM dbo.act_lines al " +
@@ -488,6 +480,23 @@ public static partial class SqlServerActs
         }
         if (deletion is not null)
             SqlServerKsExplicitGroups.PersistDraftDeletion(conn, tx, contractId, actId, deletion,rehearsalSchema);
+        if(expectedLines is not null) LogDelete();
+
+        void LogDelete()
+        {
+            using (var log=new SqlCommand(
+                "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
+                "VALUES (@ts,@user,N'act',@id,N'delete',@details,@contract)",conn,tx))
+            {
+                log.Parameters.AddWithValue("@ts",DateTime.Now);
+                log.Parameters.AddWithValue("@user",ChangeLog.CurrentUser);
+                log.Parameters.AddWithValue("@id",actId);
+                log.Parameters.AddWithValue("@details","КС-2 № "+number+": удаление черновика");
+                log.Parameters.AddWithValue("@contract",contractId);
+                if(SqlDmlCount.Execute(log)!=1)
+                    throw new InvalidDataException("Не подтверждён журнал удаления КС-2.");
+            }
+        }
     }
 
     /// <summary>

@@ -16,3 +16,16 @@ Request interval overlap is host evidence only; not SQL transaction overlap.
 Raw fixture and source remain in baseline.json, under PairedNote. This is one
 probe per arm, not a paired benchmark; host provenance, run repetitions, waits,
 physical independence/isolation, switch, and actual integration remain open.
+
+Compare two saved version-2 reports offline, without opening any database:
+
+    node tools/sql-concurrency/compare_owned_pair.cjs legacy-baseline.json scoped-baseline.json
+    node tools/sql-concurrency/test_compare_owned_pair.cjs
+
+The comparison checks the same source SHA and native seeded target IDs in two
+different fresh fixtures, all 30 measured pairs and their exact predecessor,
+requested and confirmed values, the raw host intervals, and each of the 62
+observed write-provider IDs (hashed, including warmup). A version-1 report does
+not contain per-operation ownership evidence and is refused, not upgraded.
+Incomplete or failed reports are refused. No SQL waits, transaction overlap,
+environment equivalence, speedup or rollout readiness is inferred.

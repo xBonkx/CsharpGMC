@@ -146,7 +146,7 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("ReferenceEquals(observed, _scopedFeedCursor)", feed);
         Assert.Contains("CanTransferDocument", feed);
         Assert.Contains("if (!Current()) return;", feed);
-        Assert.Contains("await ReloadDocumentAsync(prefetchedScoped: loaded)", feed);
+        Assert.Contains("await ReloadDocumentAsync(prefetchedScoped: loaded, prefetchedCancellation: token)", feed);
         Assert.Contains("VerifyScopedFinancialReadback(loaded, scopedContinuation)", reload);
         Assert.Contains("scopedContinuation && loaded.StageBurstReadback == true", scoped);
         Assert.Contains("scopedContinuation && loaded.ScopedCursor?.ProtocolEpoch", scoped);
@@ -163,7 +163,8 @@ public sealed class EstimateDocumentActionsSourceTests
         var totals = Source("EstimateView.CostTotals.cs");
         Assert.Contains("SqlServerCostTotals.CaptureOwnedTotalsAsync", totals);
         Assert.DoesNotContain("SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async", totals);
-        Assert.Contains("_scopedReadNonce != nonce", totals);
+        Assert.Contains("_scopedReadNonce == nonce && ReferenceEquals(document, _estimate)", totals);
+        Assert.Contains("if (!ScopedContextCurrent() || !financial.Cursor.IsCompletedContinuationOf(displayed)) return;", totals);
         Assert.Contains("ReferenceEquals(displayed, _scopedCursor)", totals);
         Assert.Contains("CanEditTotalsArticle", totals);
         Assert.Contains("ScopedArticleAvailable(_scopedTotalsGridOriginal, article)", totals);

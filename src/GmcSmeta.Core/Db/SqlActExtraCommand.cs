@@ -310,9 +310,9 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
     // or an additional copy of the complete act sheet. The same native
     // position/peer projections and reference guards are used as single-row deletion.
     internal sealed record DeletionCascade(IReadOnlyList<long> Ids,IReadOnlyList<Position> Positions,
-        IReadOnlyList<PeerLine> PeerLines)
+        IReadOnlyList<PeerLine> PeerLines,IReadOnlyList<Line>? OwnDeletedLines=null)
     {
-        internal string Digest=>SqlActSignatureCommand.Digest(new {Ids,Positions,PeerLines});
+        internal string Digest=>SqlActSignatureCommand.Digest(new {Ids,Positions,PeerLines,OwnDeletedLines});
         internal void VerifyAfter(DeletionCascade after)
         {
             if(!after.Ids.SequenceEqual(Ids) ||
@@ -328,16 +328,27 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
     {
         var before=confirmedIds is null;
         var ids=confirmedIds?.ToList()??new List<long>();
+        var own=new List<Line>();
         if(before)
         {
             using var idCommand=new SqlCommand("""
-                SELECT TOP(257) p.id FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id
+                SELECT TOP(257) p.id,al.id,al.qty,al.qty_formula,al.price,al.work_price
+                FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id
                 WHERE al.act_id=@act AND p.out_of_kp=1 ORDER BY p.id
                 """,conn,tx);
             idCommand.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
             using var cancel=SqlReadCancellation.Register(idCommand,token);
             using var reader=SqlReadCancellation.ExecuteReader(idCommand,token);
-            while(reader.Read()) { token.ThrowIfCancellationRequested(); ids.Add(SqlInteger.ReadInt64(reader,0)); }
+            while(reader.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                if(Enumerable.Range(1,5).Any(reader.IsDBNull))
+                    throw new SqlWriteDependencyException("Нет полного исходного объёма удаляемой доппозиции.");
+                var id=SqlInteger.ReadInt64(reader,0);
+                ids.Add(id);
+                own.Add(new(SqlInteger.ReadInt64(reader,1),id,reader.GetDouble(2),reader.GetString(3),
+                    reader.GetDouble(4),reader.GetDouble(5)));
+            }
         }
         if(ids.Count is <1 or >MaxDeletionExtras || ids.Distinct().Count()!=ids.Count)
             throw new SqlWriteDependencyException("Состав доппозиций удаляемой КС вне допустимого пакета.");
@@ -371,7 +382,20 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
         if(before && (!positions.Select(p=>p.Id).SequenceEqual(ids) ||
             positions.Any(p=>!p.Extra || !p.Root || p.Unsafe)))
             throw new SqlWriteDependencyException("Удаление КС имеет неподтверждённые ссылки доппозиций.");
-        return new(ids.AsReadOnly(),positions,peers);
+        if(before) RequireExactDeletionCascade(positions,own,peers);
+        return new(ids.AsReadOnly(),positions,peers,before?own.AsReadOnly():null);
+    }
+
+    internal static void RequireExactDeletionCascade(IReadOnlyList<Position> positions,
+        IReadOnlyList<Line> own,IReadOnlyList<PeerLine> peers)
+    {
+        if(positions.Count!=own.Count || !positions.Select(p=>p.Id).SequenceEqual(own.Select(l=>l.PositionId)) ||
+            own.Select(l=>l.Id).Distinct().Count()!=own.Count ||
+            own.Any(l=>l.Id<=0 || !double.IsFinite(l.Price) || !double.IsFinite(l.WorkPrice)))
+            throw new SqlWriteDependencyException("Состав удаляемых строк КС не подтверждён.");
+        var byPosition=peers.ToLookup(peer=>peer.Line.PositionId);
+        for(var i=0;i<positions.Count;i++)
+            RequireExactDeletionQuantity(positions[i],own[i],byPosition[positions[i].Id].ToArray());
     }
 
     internal static Original Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,long systemId,

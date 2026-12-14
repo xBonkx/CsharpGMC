@@ -94,6 +94,44 @@ internal static class SqlSchema32InvoiceImportChecks
                 (error is null || result.ErrorType==error) && Journal(op.Intent.OperationId)==0 && Snapshot()==before,
                 "Owned invoice fault leaked fields, audit or receipt.");
         }
+        void LinkedInverseRejected(SqlServerProcurement.OwnedSheetInvoiceWrite op)
+        {
+            var before=Snapshot();
+            var prepared=SqlWriteExecutor.Prepare(op.Intent,op);
+            using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+            {
+                using var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+                SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+                var journal=SqlWritePreparation.Read(conn,fault,prepared.ExecutionScope,prepared.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce);
+                Check(journal.State==SqlWriteJournalState.NotRecorded,"Linked inverse needs a fresh admitted operation.");
+                op.Validate(conn,fault,op.Intent);
+                try
+                {
+                    using var movement=new SqlCommand("""
+                        INSERT dbo.movements(position_id,kind,qty,doc)
+                        VALUES(@id,N'in',1,N'R46 linked inverse fault');
+                        """,conn,fault);
+                    movement.Parameters.Add("@id",SqlDbType.BigInt).Value=second;
+                    movement.ExecuteNonQuery();
+                    var rejected=false;
+                    try { _=op.Apply(conn,fault,op.Intent); }
+                    catch(SqlWriteDependencyException ex) when(ex.Message=="Изменился исходный состав импорта.")
+                    { rejected=true; }
+                    Check(rejected,"Invoice inverse applied after one target became linked.");
+                    using var proof=new SqlCommand("""
+                        SELECT COUNT_BIG(*) FROM dbo.procurement WHERE position_id IN(@a,@b)
+                            AND invoice_ref<>N'';
+                        """,conn,fault);
+                    proof.Parameters.Add("@a",SqlDbType.BigInt).Value=first;
+                    proof.Parameters.Add("@b",SqlDbType.BigInt).Value=second;
+                    Check(Equals(proof.ExecuteScalar(),2L),"Linked rejection must precede invoice DML.");
+                }
+                finally { fault.Rollback(); }
+            }
+            Check(Journal(op.Intent.OperationId)==0 && Snapshot()==before,
+                "Linked inverse fault retained business data, audit or receipt.");
+        }
         void FaultRejected(SqlServerProcurement.OwnedSheetInvoiceWrite op)
         {
             var before=Snapshot();
@@ -189,6 +227,7 @@ internal static class SqlSchema32InvoiceImportChecks
                 Rejected(disabledInverse);
                 Enable(true);
                 FaultRejected(forward.CreateInverse(session,saved,Guid.NewGuid()));
+                LinkedInverseRejected(forward.CreateInverse(session,saved,Guid.NewGuid()));
                 var undo=forward.CreateInverse(session,saved,Guid.NewGuid());
                 var undone=Confirm(undo);
                 Check(ids.All(id=>Equals(Original(id,SqlProcurementField.InvoiceRef).Value.Value,"")) &&

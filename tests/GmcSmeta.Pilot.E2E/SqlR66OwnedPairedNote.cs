@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Data;
 using System.Diagnostics;
 using System.Globalization;
+using System.Security.Cryptography;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -9,8 +10,9 @@ using Microsoft.Data.SqlClient;
 /// <summary>Separate synthetic two-document experiment; used only by the explicit R66 switch.</summary>
 internal static class SqlR66OwnedPairedNote
 {
+    internal sealed record WriteTransport(int Client,int Sequence,string ConnectionIdHash);
     internal sealed record Evidence(string Schema,string Mode,int Clients,SqlR66PairedController.Pair[] Pairs,
-        int LeftObservedWriteConnections,int RightObservedWriteConnections);
+        int LeftObservedWriteConnections,int RightObservedWriteConnections,long StopwatchFrequency,WriteTransport[] WriteTransports);
     internal static Evidence Run(string initialCs,string nonce,SqlConnection seed,bool scoped)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(initialCs,nonce);
@@ -136,8 +138,9 @@ internal static class SqlR66OwnedPairedNote
             });
         }
         var pairs=SqlR66PairedController.Run(Client(0),Client(1),30,TimeSpan.FromMinutes(8)).GetAwaiter().GetResult();
-        var counts=leases.RequireDistinct();
-        return new("gmc-s01-owned-two-note-probe-v1",scoped?"scoped":"legacy",2,pairs,counts.Left,counts.Right);
+        var observed=leases.RequireDistinct();
+        return new("gmc-s01-owned-two-note-probe-v2",scoped?"scoped":"legacy",2,pairs,31,31,
+            Stopwatch.Frequency,observed);
     }
 
     private sealed class WriteConnections : IObserver<DiagnosticListener>,IObserver<KeyValuePair<string,object?>>,IDisposable
@@ -156,7 +159,7 @@ internal static class SqlR66OwnedPairedNote
             try { return callback(); }
             finally { slot.Value=saved; }
         }
-        internal (int Left,int Right) RequireDistinct()
+        internal WriteTransport[] RequireDistinct()
         {
             var observed=ids.Keys.ToArray();
             if(observed.Length!=62 || observed.Any(key=>key.Client is <0 or >1 || key.Sequence is <0 or >30) ||
@@ -168,7 +171,8 @@ internal static class SqlR66OwnedPairedNote
             // provider connections for the warmup and 30 measured write calls.
             if(left.Count!=31 || right.Count!=31 || left.Overlaps(right))
                 throw new InvalidOperationException("R66 distinct provider write ownership not proved.");
-            return (left.Count,right.Count);
+            return observed.OrderBy(key=>key.Client).ThenBy(key=>key.Sequence).Select(key=>
+                new WriteTransport(key.Client,key.Sequence,Convert.ToHexString(SHA256.HashData(key.Id.ToByteArray())))).ToArray();
         }
         public void OnNext(DiagnosticListener listener)
         {

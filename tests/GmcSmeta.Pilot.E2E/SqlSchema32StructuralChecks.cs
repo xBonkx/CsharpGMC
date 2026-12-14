@@ -256,6 +256,62 @@ internal static class SqlSchema32StructuralChecks
             catch(SqlWriteDependencyException) { }
         }
         Pass("s1_schema32_stage_rename_exact_inverse_sibling_scope_and_guard");
+        var nativeStage=Stage(0);
+        var nativePeer=Stage(1);
+        var nativeRename=StageRename(0,"physical rename proof",session);
+        var nativePrepared=SqlWriteExecutor.Prepare(nativeRename.Intent,nativeRename);
+        void ProbeNativeRename(Action<SqlConnection,SqlTransaction> probe)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prior=SqlWritePreparation.Read(conn,fault,nativePrepared.ExecutionScope,nativePrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Stage fault required exact admitted operation.");
+            try { probe(conn,fault); }
+            finally { fault.Rollback(); }
+            Check(Stage(0)==nativeStage && Stage(1)==nativePeer,"Stage fault leaked changes.");
+        }
+        ProbeNativeRename((conn,fault)=>
+        {
+            // Exercise the real UPDATE predicate after the original has gone
+            // stale, without relying on process timing or app-level checks.
+            using var bump=new SqlCommand("UPDATE dbo.contracts SET name=name+N' ' WHERE id=@id;",conn,fault);
+            bump.Parameters.Add("@id",SqlDbType.BigInt).Value=nativeStage.StageId;
+            Check(bump.ExecuteNonQuery()==1,"Missing stage for exact name CAS.");
+            try
+            {
+                SqlServerStages.WriteStageName(conn,fault,nativeStage.FullId,nativeStage.StageId,
+                    "must not overwrite",expectedName:nativeStage.Name);
+                throw new InvalidOperationException("SQL name CAS ignored a trailing space.");
+            }
+            catch(DBConcurrencyException ex) when(ex.Message=="Этап изменил принадлежность или исходное название.") { }
+            var inside=SqlStageRenameCommand.Read(conn,fault,nativeStage.FullId,nativeStage.StageId);
+            Check(inside.Name==nativeStage.Name+" ","Exact SQL CAS overwrote the new original.");
+        });
+        ProbeNativeRename((conn,fault)=>
+        {
+            var stageId=nativeStage.StageId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_stage_rename_parent_fault ON dbo.contracts AFTER UPDATE AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    IF TRIGGER_NESTLEVEL()>1 RETURN;
+                    IF NOT UPDATE(name) RETURN;
+                    UPDATE f SET name=N'Injected parent rename'
+                    FROM dbo.contracts f JOIN inserted i ON i.stage_of=f.id WHERE i.id={stageId};
+                END;
+                """,conn,fault);
+            trigger.ExecuteNonQuery();
+            nativeRename.Validate(conn,fault,nativePrepared.Intent);
+            try
+            {
+                _=nativeRename.Apply(conn,fault,nativePrepared.Intent);
+                throw new InvalidOperationException("Stage receipt ignored parent name changed by trigger.");
+            }
+            catch(InvalidDataException ex) when(ex.Message=="Переименование этапа не подтверждено.") { }
+        });
+        Pass("s1_schema32_stage_rename_native_cas_and_post_dml_parent_readback");
         var delayedStage=StageRename(1,"delayed stage",session);
         // First signed target must preview the same parent amounts as legacy
         // SyncParentMoney, without actually assigning it in the read transaction.
