@@ -1368,12 +1368,19 @@ public partial class MainWindow : Window
     /// Окно «История изменений» (main_window.py → history_dialog.show_history).
     /// contractId — документ и его объект; null — последние 3000 записей всей базы.
     /// </summary>
-    private void OpenHistory(long? contractId)
+    internal void OpenHistory(long? contractId)
     {
-        if (_sqlConnectionString is null) return;
+        if (_sqlConnectionString is not { } connection) return;
         try
         {
-            new HistoryWindow(_sqlConnectionString, contractId) { Owner = this }.ShowDialog();
+            var route = CaptureDocumentFileRoute(connection);
+            if (route is null || !DocumentFileRouteCurrent(route)) return;
+            var target = contractId is long id ? _docs.FirstOrDefault(d => d.Id == id) : null;
+            bool ContextCurrent() => DocumentFileRouteCurrent(route) &&
+                (contractId is null || target is not null && DocumentLocallyCurrent(target));
+            if (route.Nonce is not null && !ContextCurrent()) return;
+            new HistoryWindow(connection, contractId, route.Nonce, route.ScopedOwner?.ScopedCursor,
+                route.Nonce is null ? null : ContextCurrent) { Owner = this }.ShowDialog();
         }
         catch (Exception ex)
         {
