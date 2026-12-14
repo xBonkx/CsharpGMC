@@ -1,5 +1,7 @@
 using System.Data;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using GmcSmeta.Core.Domain;
@@ -114,9 +116,7 @@ public static partial class SqlServerTrash
                 throw new InvalidOperationException("Состав удаляемых данных изменился. Повторите проверку.");
             dump = preview.Dump;
         }
-        if (stageProof is not null && StageProof(dump) != stageProof)
-            throw new SqlWriteDependencyException("Состав удаляемого этапа изменился после подтверждения.");
-        return Store(conn, tx, "contract", title, objectName, dump);
+        return Store(conn, tx, "contract", title, objectName, dump, stageProof);
     }
 
     internal static IReadOnlyList<string> ValidateContractDeletion(SqlConnection conn, SqlTransaction tx, long contractId, long objectId) =>
@@ -195,8 +195,21 @@ public static partial class SqlServerTrash
 
     /// <summary>Записать снимок в корзину (trash._store): число позиций и пользователь — как в Python.</summary>
     private static long Store(SqlConnection conn, SqlTransaction tx, string kind, string title,
-        string objectName, Dictionary<string, object?> dump)
+        string objectName, Dictionary<string, object?> dump, StageDeletionProof? stageProof = null)
     {
+        var payload = JsonSerializer.Serialize(dump, JsonOptions);
+        var positions = ((List<Dictionary<string, object?>>)dump["positions"]!).Count;
+        if (stageProof is not null)
+        {
+            using var source = new StringReader(payload);
+            if (stageProof.Systems != ((List<Dictionary<string, object?>>)dump["systems"]!).Count ||
+                stageProof.Positions != positions || stageProof.Digest != DigestPayload(source))
+                throw new SqlWriteDependencyException("Состав удаляемого этапа изменился после подтверждения.");
+            // The owned restore route must be able to read what we put into
+            // the trash. Reject before deletion, never strand its only copy.
+            if (payload.Length > MaxStageRestorePayloadChars)
+                throw new SqlWriteDependencyException("Снимок этапа превышает проверенный предел восстановления. Удаление отменено.");
+        }
         using var cmd = new SqlCommand(
             """
             DECLARE @created TABLE(id bigint NOT NULL);
@@ -209,13 +222,34 @@ public static partial class SqlServerTrash
         cmd.Parameters.Add("@kind", SqlDbType.NVarChar, 16).Value = kind;
         cmd.Parameters.Add("@title", SqlDbType.NVarChar, -1).Value = title;
         cmd.Parameters.Add("@object", SqlDbType.NVarChar, -1).Value = objectName;
-        cmd.Parameters.Add("@rows", SqlDbType.BigInt).Value =
-            ((List<Dictionary<string, object?>>)dump["positions"]!).Count;
+        cmd.Parameters.Add("@rows", SqlDbType.BigInt).Value = positions;
         cmd.Parameters.Add("@at", SqlDbType.DateTime2).Value = DateTime.Now;
         cmd.Parameters.Add("@by", SqlDbType.NVarChar, 64).Value = ChangeLog.CurrentUser;
-        cmd.Parameters.Add("@data", SqlDbType.NVarChar, -1).Value =
-            JsonSerializer.Serialize(dump, JsonOptions);
+        cmd.Parameters.Add("@data", SqlDbType.NVarChar, -1).Value = payload;
         return SqlInteger.RequireInt64(cmd.ExecuteScalar());
+    }
+
+    // Keep the existing SHA-256 of exact UTF-8 JSON bytes. A stateful writer
+    // preserves surrogate pairs across reader chunks without allocating a
+    // second full payload or a full UTF-8 byte array.
+    internal static string DigestPayload(TextReader source, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        using var sha = SHA256.Create();
+        using var stream = new CryptoStream(Stream.Null, sha, CryptoStreamMode.Write);
+        using (var writer = new StreamWriter(stream, new UTF8Encoding(false), 4096, leaveOpen: true))
+        {
+            var buffer = new char[4096];
+            int count;
+            while ((count = source.Read(buffer, 0, buffer.Length)) != 0)
+            {
+                token.ThrowIfCancellationRequested();
+                writer.Write(buffer, 0, count);
+            }
+        }
+        token.ThrowIfCancellationRequested();
+        stream.FlushFinalBlock();
+        return Convert.ToHexString(sha.Hash!);
     }
 
     private static readonly JsonSerializerOptions JsonOptions = new()
