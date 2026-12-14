@@ -11,6 +11,12 @@ public sealed class CompareReadLifecycleTests
         cancellation.Cancel();
         Assert.Throws<OperationCanceledException>(() =>
             SqlServerCompare.Compare("invalid connection", 1, 2, cancellation.Token));
+        Assert.Throws<OperationCanceledException>(() =>
+            SqlServerCompare.CompareOwnedSchema32("invalid connection", "invalid nonce",
+                1, 1, 2, null, cancellation.Token));
+        Assert.Throws<ArgumentException>(() =>
+            SqlServerCompare.CompareOwnedSchema32("invalid connection", "invalid nonce",
+                1, 1, 1, null, default));
     }
 
     [Fact]
@@ -25,6 +31,9 @@ public sealed class CompareReadLifecycleTests
         Assert.Contains("_loadCancellation?.Cancel()", source);
         Assert.Contains("await Task.Run", source);
         Assert.Contains("SqlServerCompare.Compare(_connectionString, a.Id, b.Id, token)", source);
+        Assert.Contains("SqlServerCompare.CompareOwnedSchema32(_connectionString, nonce, _objectId,", source);
+        Assert.Contains("a.Id, b.Id, _displayedCursor, token)", source);
+        Assert.Equal(2, source.Split("_scopedSelectionCurrent?.Invoke(a.Id, b.Id) == false").Length - 1);
         Assert.Contains("!ReferenceEquals(_loadCancellation, cancellation)", source);
         Assert.Contains("_result = null;", source);
         Assert.Contains("ExportButton.IsEnabled = false;", source);
@@ -47,6 +56,18 @@ public sealed class CompareReadLifecycleTests
         Assert.Contains("var revision = Revision();", sql);
         Assert.Contains("if (revision != Revision())", sql);
         Assert.Contains("SqlServerDatabase.RevisionAsync(conn, token)", sql);
+        var scoped = sql[sql.IndexOf("internal static CompareResult CompareOwnedSchema32", StringComparison.Ordinal)..];
+        Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", scoped);
+        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", scoped);
+        Assert.Contains("WHERE object_id=@object AND id IN (@a,@b)", scoped);
+        Assert.Contains("LoadSqlAsync(conn, idA, ct, tx, includeDiscount: true)", scoped);
+        Assert.Contains("LoadSqlAsync(conn, idB, ct, tx, includeDiscount: true)", scoped);
+        Assert.DoesNotContain("SqlServerDatabase.Revision", scoped);
+        Assert.True(scoped.IndexOf("}, token);", StringComparison.Ordinal) <
+            scoped.IndexOf("DocumentCompare.CompareDocuments", StringComparison.Ordinal));
+        var shell = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MainWindow.SqlServer.cs"));
+        Assert.Contains("var route = CaptureDocumentFileRoute(connection);", shell);
+        Assert.Contains("route.ScopedOwner?.ScopedCursor, route.Nonce is null ? null : SelectionCurrent", shell);
         var ui = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "CompareDialog.xaml.cs"));
         Assert.Contains("await _readGate.WaitAsync(token)", ui);
         Assert.Contains("finally { _readGate.Release(); }", ui);
