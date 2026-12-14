@@ -403,8 +403,7 @@ public static partial class SqlServerTrash
                 {
                     if (delayed.Count != 0)
                         throw new SqlWriteDependencyException("Отложенные ссылки корзины не подтверждены.");
-                    row["id"] = JsonToSql(JsonSerializer.SerializeToElement(maps[table][oldId]),
-                        columns[table].Single(column => column.Name == "id").DataType);
+                    row["id"] = maps[table][oldId]; // integral comparison normalizes native SQL width
                 }
                 if (delayed.Count > 0) pending.Add((table, oldId, delayed));
             }
