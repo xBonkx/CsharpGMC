@@ -27,31 +27,12 @@ internal static class SqlSchema32InvoiceImportChecks
             Check(cmd.ExecuteNonQuery()==1,"Exact owned invoice fixture kind missing.");
             tx.Commit();
         }
-        void Fault(bool on)
-        {
-            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
-            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
-            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
-            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
-            using var cmd=new SqlCommand(on ? $"""
-                CREATE TRIGGER dbo.[{trigger}] ON dbo.procurement AFTER UPDATE AS
-                BEGIN
-                    SET NOCOUNT ON;
-                    IF NOT UPDATE(invoice_ref) RETURN;
-                    IF EXISTS(SELECT 1 FROM inserted WHERE position_id={faultTarget})
-                        UPDATE dbo.procurement SET responsible=N'fixture injected collateral'
-                        WHERE position_id={faultTarget};
-                END
-                """ : $"DROP TRIGGER dbo.[{trigger}]; IF OBJECT_ID(N'dbo.{trigger}',N'TR') IS NOT NULL THROW 51000,N'Fixture trigger not removed',1;",conn,tx);
-            cmd.ExecuteNonQuery();
-            tx.Commit();
-        }
         SqlProcurementFieldOriginal Original(long id,SqlProcurementField field)=>
             SqlProcurementFieldOriginal.CaptureOwnedSchema32(cs,nonce,[((long)contract,id)],field)[0];
         (string Business,long Audits) Snapshot()=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             using var cmd=new SqlCommand("""
-                SELECT (SELECT position_id,invoice_ref,note,responsible,updated_by,updated_at FROM dbo.procurement
+                SELECT (SELECT position_id,invoice_ref,note,responsible,due_date,paid_date,supplier_id,cost_price,updated_by,updated_at FROM dbo.procurement
                     WHERE position_id IN(@a,@b) ORDER BY position_id FOR JSON PATH,INCLUDE_NULL_VALUES),
                     (SELECT COUNT_BIG(*) FROM dbo.change_log
                     WHERE entity=N'procurement' AND entity_id IN(@a,@b));
@@ -72,7 +53,7 @@ internal static class SqlSchema32InvoiceImportChecks
         {
             var cursor=SqlWriteNotificationFeed.CaptureCursor(conn,tx,ct,requireCompleteGuardCoverage:true);
             using var cmd=new SqlCommand("""
-                SELECT p.id,s.name,p.name,p.unit,p.qty,pr.invoice_ref FROM dbo.positions p
+                SELECT p.id,s.name,p.name,p.unit,p.qty,pr.invoice_ref,pr.due_date,pr.paid_date FROM dbo.positions p
                 JOIN dbo.systems s ON s.id=p.system_id JOIN dbo.procurement pr ON pr.position_id=p.id
                 WHERE s.contract_id=@contract AND p.id IN(@a,@b) ORDER BY p.id;
                 """,conn,tx);
@@ -84,8 +65,8 @@ internal static class SqlSchema32InvoiceImportChecks
             while(read.Read())
             {
                 var id=SqlInteger.ReadInt64(read,0);
-                if(read.IsDBNull(5) || read.GetString(5)!="")
-                    throw new InvalidDataException("Expected exact existing blank invoice fixture.");
+                if(read.IsDBNull(5) || read.GetString(5)!="" || !read.IsDBNull(6) || !read.IsDBNull(7))
+                    throw new InvalidDataException("Expected existing blank invoice and nullable unassigned fixture dates.");
                 rows.Add(new(id,read.GetString(1),read.GetString(2),read.GetString(3),
                     decimal.Round(Convert.ToDecimal(read.GetValue(4),CultureInfo.InvariantCulture),6),
                     "","","","R46-"+id.ToString(CultureInfo.InvariantCulture),null,null,"",""));
@@ -113,6 +94,74 @@ internal static class SqlSchema32InvoiceImportChecks
                 (error is null || result.ErrorType==error) && Journal(op.Intent.OperationId)==0 && Snapshot()==before,
                 "Owned invoice fault leaked fields, audit or receipt.");
         }
+        void FaultRejected(SqlServerProcurement.OwnedSheetInvoiceWrite op)
+        {
+            var before=Snapshot();
+            var prepared=SqlWriteExecutor.Prepare(op.Intent,op);
+            using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+            {
+                using var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+                SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+                var journal=SqlWritePreparation.Read(conn,fault,prepared.ExecutionScope,prepared.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce);
+                Check(journal.State==SqlWriteJournalState.NotRecorded,"Invoice fault needs a fresh admitted operation.");
+                op.Validate(conn,fault,op.Intent);
+                // Install only after real protocol admission and validation.
+                // Roll back the extra trigger, DML and audit in this transaction;
+                // do not run the real executor against a changed guard manifest.
+                using var inject=new SqlCommand($"""
+                    CREATE TRIGGER dbo.[{trigger}] ON dbo.procurement AFTER UPDATE AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        IF TRIGGER_NESTLEVEL()>1 OR NOT UPDATE(invoice_ref) RETURN;
+                        IF EXISTS(SELECT 1 FROM inserted WHERE position_id={faultTarget})
+                            UPDATE dbo.procurement SET responsible=N'fixture injected collateral',
+                                due_date=CONVERT(date,'20300102',112)
+                            WHERE position_id={faultTarget};
+                    END
+                    """,conn,fault);
+                inject.ExecuteNonQuery();
+                try
+                {
+                    var rejected=false;
+                    try { _=op.Apply(conn,fault,op.Intent); }
+                    catch(InvalidDataException ex) when(ex.Message==
+                        "Сохранённые реквизиты или соседние поля отличаются от операции импорта.")
+                    { rejected=true; }
+                    Check(rejected,"Invoice post-DML native proof accepted collateral.");
+                    // No exception from trigger or earlier admission can pass:
+                    // both intended invoices and the non-NULL fault must exist
+                    // inside the transaction before its explicit rollback.
+                    using var proof=new SqlCommand("""
+                        SELECT id,position_id,invoice_ref,responsible,due_date
+                        FROM dbo.procurement WHERE position_id IN(@a,@b) ORDER BY position_id
+                        """,conn,fault);
+                    proof.Parameters.Add("@a",SqlDbType.BigInt).Value=first;
+                    proof.Parameters.Add("@b",SqlDbType.BigInt).Value=second;
+                    var expected=op.Intent.Changes.ToDictionary(c=>c.Target.Id,c=>c.Desired);
+                    using var read=proof.ExecuteReader();
+                    var actual=0;
+                    while(read.Read())
+                    {
+                        var id=SqlInteger.ReadInt64(read,0);
+                        Check(expected.TryGetValue(id,out var desired) &&
+                            desired.Equals(SqlWriteValue.From(read.GetString(2))),
+                            "Missing actual invoice DML before the rollback.");
+                        if(SqlInteger.ReadInt64(read,1)==second)
+                            Check(read.GetString(3)=="fixture injected collateral" &&
+                                !read.IsDBNull(4) && read.GetDateTime(4)==new DateTime(2030,1,2),
+                                "Fault trigger did not affect exact non-target text and nullable date.");
+                        actual++;
+                    }
+                    Check(actual==2,"Both invoice changes must be visible before rollback.");
+                }
+                finally { fault.Rollback(); }
+            }
+            // Re-enter normal exact owned admission; a retained trigger would
+            // fail here as well as preventing all future positive controls.
+            Check(Journal(op.Intent.OperationId)==0 && Snapshot()==before,
+                "Rollback-only invoice fault retained business data, audit or receipt.");
+        }
         Enable(false);
         try { _=Prepare(); throw new InvalidOperationException("Disabled owned invoice prepare succeeded."); }
         catch(SqlWriteDependencyException) { }
@@ -123,10 +172,7 @@ internal static class SqlSchema32InvoiceImportChecks
             Enable(false);
             Rejected(disabled);
             Enable(true);
-            var faulty=Prepare();
-            Fault(true);
-            try { Rejected(faulty,nameof(InvalidDataException)); }
-            finally { Fault(false); }
+            FaultRejected(Prepare());
             var forward=Prepare();
             var saved=Confirm(forward);
             Check(seed.Rows.All(r=>Equals(Original(r.PositionId!.Value,SqlProcurementField.InvoiceRef).Value.Value,r.InvoiceRef)),
@@ -142,10 +188,7 @@ internal static class SqlSchema32InvoiceImportChecks
                 Enable(false);
                 Rejected(disabledInverse);
                 Enable(true);
-                var faultyInverse=forward.CreateInverse(session,saved,Guid.NewGuid());
-                Fault(true);
-                try { Rejected(faultyInverse,nameof(InvalidDataException)); }
-                finally { Fault(false); }
+                FaultRejected(forward.CreateInverse(session,saved,Guid.NewGuid()));
                 var undo=forward.CreateInverse(session,saved,Guid.NewGuid());
                 var undone=Confirm(undo);
                 Check(ids.All(id=>Equals(Original(id,SqlProcurementField.InvoiceRef).Value.Value,"")) &&

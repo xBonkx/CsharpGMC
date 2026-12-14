@@ -20,16 +20,6 @@ internal static class SqlSchema32LinkedChargeRollbackChecks
             count.Parameters.Add("@act",SqlDbType.BigInt).Value=act;
             return Convert.ToInt64(SqlReadCancellation.Scalar(count,ct),CultureInfo.InvariantCulture);
         },default).GetAwaiter().GetResult();
-        void FixtureDdl(string sql)
-        {
-            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
-            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
-            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
-            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
-            using var ddl=new SqlCommand(sql,conn,tx);
-            ddl.ExecuteNonQuery();
-            tx.Commit();
-        }
         var original=Basis();
         if(original.Identity.BaseContractId is null || original.Value.Equals(SqlWriteValue.From(271.25d)))
             throw new InvalidOperationException("Expected a writable originally linked annex, not a main document.");
@@ -48,31 +38,42 @@ internal static class SqlSchema32LinkedChargeRollbackChecks
         var originalTransport=Collateral();
         foreach(var update in new [] { "pnr_amount=271.5", "transport_amount=COALESCE(transport_amount,0)+1" })
         {
-            FixtureDdl($"""
-                CREATE TRIGGER dbo.[{name}] ON dbo.acts AFTER UPDATE AS
-                BEGIN
-                    SET NOCOUNT ON;
-                    IF NOT UPDATE(pnr_amount) RETURN;
-                    IF EXISTS(SELECT 1 FROM inserted WHERE id={target} AND pnr_amount=271.25)
-                        UPDATE dbo.acts SET {update} WHERE id={target};
-                END
-                """);
-            try
+            var write=SqlActChargeCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),session,271.25m);
+            var prepared=SqlWriteExecutor.Prepare(write.Intent,write);
+            var refused=false;
+            using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
             {
-                var write=SqlActChargeCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),session,271.25m);
-                var outcome=SqlWriteExecutor.Execute(cs,write.Intent,write);
-                var after=Basis();
-                if(outcome.State!=SqlWriteExecutionState.Rejected ||
-                    outcome.ErrorType!=nameof(InvalidDataException) || outcome.Receipt is not null ||
-                    after.Identity!=original.Identity || !after.Value.Equals(original.Value) ||
-                    !Collateral().Equals(originalTransport) || Audits()!=audit ||
-                    SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,write.Intent).State!=SqlWriteExecutionState.ConfirmedFenced)
-                    throw new InvalidOperationException("Corrupted native linked charge was not atomically rejected: "+update);
+                using var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+                SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+                var journal=SqlWritePreparation.Read(conn,fault,prepared.ExecutionScope,prepared.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce);
+                if(journal.State!=SqlWriteJournalState.NotRecorded)
+                    throw new InvalidOperationException("Linked rollback probe needs a new exact operation.");
+                // Install only after complete guard/admission was proven on the
+                // clean schema; the fixture DDL and all DML are rolled back.
+                using var poison=new SqlCommand($"""
+                    CREATE TRIGGER dbo.[{name}] ON dbo.acts AFTER UPDATE AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        IF TRIGGER_NESTLEVEL()>1 OR NOT UPDATE(pnr_amount) RETURN;
+                        IF EXISTS(SELECT 1 FROM inserted WHERE id={target} AND pnr_amount=271.25)
+                            UPDATE dbo.acts SET {update} WHERE id={target};
+                    END
+                    """,conn,fault);
+                poison.ExecuteNonQuery();
+                try { _=write.Apply(conn,fault,write.Intent); }
+                catch(InvalidDataException ex) when(ex.Message==
+                    (update.StartsWith("pnr_amount=",StringComparison.Ordinal)
+                        ? "Изменились привязка или фактические суммы КС приложения."
+                        : "При сохранении КС приложения изменилась соседняя сумма."))
+                { refused=true; }
+                finally { fault.Rollback(); }
             }
-            finally
-            {
-                FixtureDdl($"DROP TRIGGER dbo.[{name}]; IF OBJECT_ID(N'dbo.{name}',N'TR') IS NOT NULL THROW 51000,N'Fault trigger not removed',1;");
-            }
+            var after=Basis();
+            if(!refused || after.Identity!=original.Identity || !after.Value.Equals(original.Value) ||
+                !Collateral().Equals(originalTransport) || Audits()!=audit ||
+                SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,write.Intent).State!=SqlWriteExecutionState.ConfirmedFenced)
+                throw new InvalidOperationException("Corrupted native linked charge was not atomically rejected: "+update);
         }
         var good=SqlActChargeCommand.CreateOwnedSchema32(nonce,Basis(),Guid.NewGuid(),session,271.25m);
         var acknowledged=SqlWriteExecutor.Execute(cs,good.Intent,good);

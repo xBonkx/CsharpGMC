@@ -12,6 +12,23 @@ public sealed class NavigationMutationFenceSourceTests
     }
 
     [Fact]
+    public void FreshLegacyNavigationReadsRecheckAdmissionAfterOpening()
+    {
+        var nav = Source("MainWindow.Navigation.cs");
+        var first = nav.IndexOf("using var read = SqlServerDatabase.OpenAsync(connection, token)", StringComparison.Ordinal);
+        Assert.True(first >= 0);
+        var second = nav.IndexOf("using var read = SqlServerDatabase.OpenAsync(connection, token)", first + 1, StringComparison.Ordinal);
+        Assert.True(second > first);
+        foreach (var open in new[] { first, second })
+        {
+            var guard = nav.IndexOf("SqlWriteClientAdmission.RequireLegacyWorkspace(read, token);", open, StringComparison.Ordinal);
+            var project = nav.IndexOf("Workspace.ReadConsistentNavigation(read, token)", open, StringComparison.Ordinal);
+            Assert.True(guard > open && project > guard);
+        }
+        Assert.Equal(2, nav.Split("await Workspace.ReadOwnedNavigationAsync(connection, nonce, token)", StringSplitOptions.None).Length - 1);
+    }
+
+    [Fact]
     public void ObjectDialogsKeepPreConfirmationRevisionAndSafeDefault()
     {
         var code = Source("MainWindow.xaml.cs");
