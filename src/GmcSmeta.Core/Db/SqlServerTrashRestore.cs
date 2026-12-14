@@ -237,7 +237,12 @@ public static partial class SqlServerTrash
         {
             if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Неоднозначная запись корзины.");
             token.ThrowIfCancellationRequested();
-            return new(entry, document, SqlActSignatureCommand.Digest(new { Entry = entry, PayloadDigest = digest }));
+            // DaysLeft is a UI clock projection, not persisted evidence.
+            return new(entry, document, SqlActSignatureCommand.Digest(new
+            {
+                entry.Id, entry.Kind, entry.Title, entry.ObjectName, entry.Rows,
+                entry.DeletedAt, entry.DeletedBy, PayloadDigest = digest
+            }));
         }
         catch { document.Dispose(); throw; }
     }
