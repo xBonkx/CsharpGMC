@@ -79,6 +79,7 @@ public partial class MainWindow : Window
         StartupTrace.Mark("main_initialize_component_end");
         StartupTrace.Mark("main_shell_setup_begin");
         Closing += (_, e) => { if (_peopleWorkspace is { } view && !view.TryLeave()) e.Cancel = true; };
+        Closing += GuardShellTrashClose;
         Title = WindowTitle + " — C#" +
             (GmcSmeta.Core.Demo.DemoMode.Active ? " · ТЕСТОВЫЙ РЕЖИМ" : "");
         _navigationSearchTimer = GridSearchDebounce.Create(ApplyNavigationFilter,
@@ -1315,11 +1316,22 @@ public partial class MainWindow : Window
     /// </summary>
     private void OpenTrash()
     {
+        if (_shellTrashBusy) return;
+        if (_shellTrashPending is not null && ScopedShellNonce is { } recoveryNonce)
+        {
+            _ = OpenOwnedShellTrashAsync(recoveryNonce);
+            return;
+        }
         if (PageHost.Content is EstimateView { ScopedNonce: not null } scoped)
         {
             // The scoped estimate owns the FIFO, epoch and readback. Never
             // open the legacy trash writer from that workspace.
             _ = scoped.OpenScopedStageTrashAsync();
+            return;
+        }
+        if (ScopedShellNonce is { } nonce)
+        {
+            _ = OpenOwnedShellTrashAsync(nonce);
             return;
         }
         if (_serverConn is null || _sqlConnectionString is null) return;
