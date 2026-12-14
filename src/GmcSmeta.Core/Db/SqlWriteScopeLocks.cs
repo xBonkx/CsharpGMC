@@ -87,17 +87,40 @@ public static class SqlWriteScopeLocks
         if (prefixCount < 1 || prefixCount >= plan.Requests.Count || plan.Requests.Count > MaxRequests ||
             !command.Parameters.Contains("@timeout"))
             throw new ArgumentException("An exact initial scope prefix is required.");
+        // A continuation must extend the same exact resource/mode prefix that
+        // was bound before journal lookup. A different/rebound prefix can
+        // bypass a lock or violate the global acquisition order.
+        var expectedPrefix = "DECLARE @result int;\n" + BindRange(null, plan, 0, prefixCount);
+        if (!command.CommandText.StartsWith(expectedPrefix, StringComparison.Ordinal))
+            throw new ArgumentException("Scope continuation does not match the bound lock modes.", nameof(plan));
+        var boundResourceCount = 0;
+        foreach (SqlParameter parameter in command.Parameters)
+            if (parameter.ParameterName.StartsWith("@resource", StringComparison.OrdinalIgnoreCase))
+                boundResourceCount++;
+        if (boundResourceCount != prefixCount)
+            throw new ArgumentException("Scope continuation was already bound or its prefix is incomplete.", nameof(command));
+        for (var index = 0; index < prefixCount; index++)
+        {
+            var parameterName = ResourceParameter(index);
+            if (!command.Parameters.Contains(parameterName) || command.Parameters[parameterName] is not
+                { SqlDbType: SqlDbType.NVarChar, Size: 255, Value: string actual } ||
+                !StringComparer.Ordinal.Equals(actual, plan.Requests[index].Key.Resource))
+                throw new ArgumentException("Scope continuation does not match the bound resource keys.", nameof(plan));
+        }
         command.CommandText += BindRange(command, plan, prefixCount, plan.Requests.Count);
     }
 
-    private static string BindRange(SqlCommand command, SqlWriteScopePlan plan, int start, int end)
+    private static string ResourceParameter(int index) => "@resource" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string BindRange(SqlCommand? command, SqlWriteScopePlan plan, int start, int end)
     {
         var sql = new StringBuilder();
         for (var index = start; index < end; index++)
         {
             var request = plan.Requests[index];
             var suffix = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            command.Parameters.Add("@resource" + suffix, SqlDbType.NVarChar, 255).Value = request.Key.Resource;
+            if (command is not null)
+                command.Parameters.Add(ResourceParameter(index), SqlDbType.NVarChar, 255).Value = request.Key.Resource;
             var mode = request.Mode switch
             {
                 SqlWriteLockMode.Shared => "N'Shared'",

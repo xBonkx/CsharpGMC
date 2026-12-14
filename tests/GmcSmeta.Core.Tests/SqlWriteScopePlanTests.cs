@@ -82,6 +82,34 @@ public sealed class SqlWriteScopePlanTests
     }
 
     [Fact]
+    public void SplitLockBindingRejectsDifferentPrefixKeyOrModeAndDuplicateSuffix()
+    {
+        var original = new SqlWriteScopePlan([Parent(), Field(1)]);
+        var modeChanged = new SqlWriteScopePlan([Parent() with { Mode = SqlWriteLockMode.Exclusive }, Field(1)]);
+        using var cmd = new Microsoft.Data.SqlClient.SqlCommand();
+        SqlWriteScopeLocks.BindAcquisition(cmd, original, 123, prefixCount: 1);
+        // The real preparation appends a journal lookup and unrelated
+        // typed parameters before the branch that takes domain locks.
+        cmd.Parameters.Add("@operation", System.Data.SqlDbType.UniqueIdentifier).Value = Guid.NewGuid();
+        cmd.CommandText += "SELECT @operation; IF @@ROWCOUNT=0 BEGIN ";
+        var before = cmd.CommandText;
+        Assert.Throws<ArgumentException>(() => SqlWriteScopeLocks.AppendRemainingAcquisition(cmd, modeChanged, 1));
+        Assert.Equal(before, cmd.CommandText);
+        var key = cmd.Parameters["@resource0"].Value;
+        cmd.Parameters["@resource0"].Value = "different-operation";
+        Assert.Throws<ArgumentException>(() => SqlWriteScopeLocks.AppendRemainingAcquisition(cmd, original, 1));
+        Assert.Equal(before, cmd.CommandText);
+        Assert.Equal(3, cmd.Parameters.Count);
+        cmd.Parameters["@resource0"].Value = key;
+        SqlWriteScopeLocks.AppendRemainingAcquisition(cmd, original, 1);
+        Assert.Throws<ArgumentException>(() => SqlWriteScopeLocks.AppendRemainingAcquisition(cmd, original, 1));
+        Assert.Equal(4, cmd.Parameters.Count);
+        Assert.Equal(original.Requests[1].Key.Resource, cmd.Parameters["@resource1"].Value);
+        Assert.True(cmd.CommandText.IndexOf("IF @@ROWCOUNT=0", StringComparison.Ordinal) <
+            cmd.CommandText.IndexOf("@Resource=@resource1", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void LockBindingPreservesBudgetAndOrderAtMaximumPlan()
     {
         var plan = new SqlWriteScopePlan(Enumerable.Range(1, 1000).Reverse().Select(i => Field(i)));

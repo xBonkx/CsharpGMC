@@ -1,5 +1,7 @@
 14.12.2026 — R32 PARTIAL: штатные заказ/оплата (F4 и меню) и отправка в цех существующих допустимых строк закупки используют один exact displayed atomic bundle через прежний scalar/mixed writer: order_ref+stage, supplier_id+source, invoice_ref, native paid_date DATE/NULL. Сохранены приоритет явного source, переход paid, отсутствие изменения пропущенных полей, общий FIFO/receipt/recovery/readback/Undo. Paid date добавлена в существующий owned batch; без нового SQL writer, протокола или round trip чтения. Расширены прежние policy/source и admitted mixed Pilot проверки, статическая сверка; Context7 SqlClient. Остались Excel-заявки поставщику с точным доказательством состава/количества, отсутствующие строки и новые поставщики, большие пакеты/связанные формы. Сборка, тесты, SQL/WPF и замеры не выполнялись; рабочая БД/версия/релиз не затронуты. [R32 evidence](S1_REMAINING_STEPS_20261214.md).
 
+14.12.2026 — R52/R54 PARTIAL: точная сверка отключённого manifest и запрет изменения начальных ключей/режимов при продолжении захвата. 9/9 адресных xUnit и App.Checks build PASS; Windows/SQL открыты.
+
 14.12.2026 — R53 PARTIAL: общая проверка порядка резервов предотвращает зависание legacy-очереди. Регрессия: до правки TimeoutException, после 19/19 адресных xUnit PASS. Остальные владельцы, Windows и SQL открыты.
 
 14.12.2026 — R65 / S‑1.51 PARTIAL: Release-сборки `GmcSmeta.slnx` и отдельного `GmcSmeta.Pilot.E2E` прошли в облаке, 0 ошибок. Исправлены три тестовых файла (имена локальных переменных и импорт StageBatchPlanner); стенд не запускался.
