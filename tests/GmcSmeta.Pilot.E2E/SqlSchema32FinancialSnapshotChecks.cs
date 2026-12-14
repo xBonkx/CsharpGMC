@@ -123,6 +123,33 @@ internal static class SqlSchema32FinancialSnapshotChecks
             "Re-enabled article writer did not restore exact originals on refresh.");
         Pass("s1_schema32_visible_totals_canonical_read_and_protected_linked_readonly");
 
+        // Reuse the financial fixture's real scoped writers for the director:
+        // independent mode cursors, idle reuse, calendar and journal resync.
+        SqlServerDirector.ReadSnapshot Director(string mode, SqlServerDirector.ReadSnapshot? cached = null,
+            SqlWriteFeedCursor? probe = null, DateTime? day = null) =>
+            SqlServerDirector.ReadOwned(cs,nonce,mode,cached?.Cursor,default,
+                probe??cached?.Cursor,cached?.EnabledKinds,day??cached?.Day);
+        var directorModes = new[] { "kp", "contracts" };
+        var directorBefore = directorModes.ToDictionary(mode=>mode,mode=>Director(mode));
+        foreach (var mode in directorModes)
+        {
+            var initial = directorBefore[mode];
+            Check(initial.Cursor is not null && initial.EnabledKinds is not null && !initial.ReusePublished,
+                "Director initial projection not fully captured.");
+            Check(Director(mode,initial).ReusePublished,"Idle director projection was reread.");
+            Check(!Director(mode,initial,day:initial.Day.AddDays(-1)).ReusePublished,
+                "Director reused yesterday's procurement due state.");
+            var cursor = initial.Cursor!;
+            var otherTable = cursor.JournalTableObjectId==int.MaxValue ?
+                cursor.JournalTableObjectId-1 : cursor.JournalTableObjectId+1;
+            var invalid = new SqlWriteFeedCursor(cursor.ProtocolEpoch,cursor.Version,
+                cursor.TrackingStartVersion,otherTable);
+            var rebuilt = Director(mode,initial,invalid);
+            Check(!rebuilt.ReusePublished && rebuilt.Rows.SequenceEqual(initial.Rows),
+                "Lost director feed did not rebuild the canonical projection.");
+        }
+        Pass("s1_schema32_director_feed_idle_day_and_journal_resync");
+
         SqlFinancialArticleRefresh Poll(int pageSize=SqlWriteNotificationFeed.MaxCompleteOperations) =>
             Await(snapshot.ReadNextOwnedSchema32Async(cs,nonce,gate.TryBegin()!,pageSize:pageSize));
         SqlFinancialArticleRefresh Publish(int pageSize=SqlWriteNotificationFeed.MaxCompleteOperations)
@@ -152,6 +179,15 @@ internal static class SqlSchema32FinancialSnapshotChecks
             snapshot.Summary.Rows.Single(r=>r.Id==procurement).FactPrice==150m,
             "Financial delta lost independent row, factual procurement or exact calculation.");
         Pass("s1_schema32_mixed_numeric_procurement_article_delta_matches_full_without_replacing_peer_row");
+        foreach (var mode in directorModes)
+        {
+            var updated = Director(mode,directorBefore[mode]);
+            var full = Director(mode);
+            Check(!updated.ReusePublished && updated.Rows.SequenceEqual(full.Rows),
+                "Director after peer financial edits differs from a fresh projection.");
+            Check(Director(mode,updated).ReusePublished,"Updated director checkpoint was not reusable.");
+        }
+        Pass("s1_schema32_director_feed_peer_finance_converges");
 
         Numeric(second,SqlPositionNumericField.SalePrice,"73",peer);
         var deferred=Poll();
