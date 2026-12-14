@@ -161,6 +161,14 @@ public partial class EstimateView
             if (lifecycle is not null) return lifecycle;
             if (IsScopedStageCommand(pending.Adapter))
                 return ReadScopedStageReceipt(conn, tx, contractId, pending, ct);
+            if (pending.Adapter is SqlSystemSmrTransferCommand)
+            {
+                var current = SqlSystemSmrTransferOriginal.Read(conn, tx, contractId, ct, schema32Fixture: true);
+                var actual = current.Entries.ToDictionary(entry =>
+                    new SqlWriteTarget(SqlWriteEntity.System, entry.Id, "smr_amount"), entry => entry.Original);
+                actual.Add(new(SqlWriteEntity.Contract, contractId, "smr_mode"), current.Identity.SmrMode);
+                return actual;
+            }
             if (pending.Adapter is SqlSectionRenameCommand)
             {
                 var target = pending.Intent.Changes.Single().Target;

@@ -271,6 +271,7 @@ public partial class EstimateView
                 SqlPurchasePriceKeyCommand number => PrepareInverse(number.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlTotalsArticleCommand article => PrepareInverse(article.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlSmrModeCommand mode => PrepareInverse(mode.CreateInverse(_scopedSession, previous.Result, operation)),
+                SqlSystemSmrTransferCommand transfer => PrepareInverse(transfer.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlSectionRenameCommand rename => PrepareInverse(rename.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlSectionOrderCommand sections => PrepareInverse(sections.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlPositionOrderCommand positions => PrepareInverse(positions.CreateInverse(_scopedSession, previous.Result, operation)),
@@ -291,6 +292,7 @@ public partial class EstimateView
             SqlPurchasePriceKeyCommand number => SqlWriteExecutor.Prepare(number.Intent, number),
             SqlTotalsArticleCommand article => SqlWriteExecutor.Prepare(article.Intent, article),
             SqlSmrModeCommand mode => SqlWriteExecutor.Prepare(mode.Intent, mode),
+            SqlSystemSmrTransferCommand transfer => SqlWriteExecutor.Prepare(transfer.Intent, transfer),
             SqlSectionRenameCommand rename => SqlWriteExecutor.Prepare(rename.Intent, rename),
             SqlSectionOrderCommand sections => SqlWriteExecutor.Prepare(sections.Intent, sections),
             SqlPositionOrderCommand positions => SqlWriteExecutor.Prepare(positions.Intent, positions),
@@ -331,7 +333,7 @@ public partial class EstimateView
         else
         {
             _scopedRedo.Clear();
-            if (prepared.Adapter is SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or SqlTotalsArticleCommand or SqlSmrModeCommand or
+            if (prepared.Adapter is SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or SqlTotalsArticleCommand or SqlSmrModeCommand or SqlSystemSmrTransferCommand or
                 SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlRootPositionInsertCommand or SqlStageRenameCommand ||
                 CanReverseScopedStage(prepared, confirmed))
                 Append(_scopedUndo);
@@ -577,7 +579,7 @@ public partial class EstimateView
                 return discount.Acts.Any(act => act.Id == change.Target.Id &&
                     change.After.Equals(SqlWriteValue.From(act.Rate)));
             }
-            if (pending.Command.Adapter is SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlRootPositionInsertCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand ||
+            if (pending.Command.Adapter is SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlRootPositionInsertCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlSystemSmrTransferCommand ||
                 IsScopedStageCommand(pending.Command.Adapter))
                 return loaded.StructuralReadback is { } native &&
                     native.TryGetValue(change.Target, out var value) && change.After.Equals(value);

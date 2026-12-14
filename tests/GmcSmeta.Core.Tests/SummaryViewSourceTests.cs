@@ -164,7 +164,8 @@ public sealed class SummaryViewSourceTests
         var source = SummarySource("EstimateView.CostSummary.cs");
         Assert.Contains("SummaryUpdateTransferButton();", source);
         Assert.Contains("private bool SummaryPilotWritable()", source);
-        Assert.Contains("button.IsEnabled = pilot && _estimate?.Locked == false && SummaryWriteReady && !_summaryCellWorkerActive;", source);
+        Assert.Contains("button.IsEnabled = pilot && _estimate is { Locked: false } estimate", source);
+        Assert.Contains("SummaryWriteReady && !_summaryCellWorkerActive : ScopedSummaryTransferReady(estimate)", source);
         Assert.Contains("if (!SummaryWriteReady || _summaryCellWorkerActive || revision != _summaryRevision)", source);
         Assert.Contains("TransferSmrToSystemsWithOutcome", source);
         var queue = SummarySource("EstimateView.CostSummary.Queue.cs").ReplaceLineEndings("\n");

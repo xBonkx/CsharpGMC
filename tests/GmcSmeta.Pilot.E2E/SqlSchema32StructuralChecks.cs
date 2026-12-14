@@ -144,6 +144,38 @@ internal static class SqlSchema32StructuralChecks
         var transferBasis=Transfer();
         transfer=Move(transferBasis);
         Check(transferBasis.Systems==1 && transferBasis.Total==25m,"Unexpected transfer source.");
+        // Audit triggers run after the system UPDATE and mode OUTPUT. They
+        // must not be able to create a successful but false transfer receipt.
+        var transferFault=Move(transferBasis);
+        var transferPrepared=SqlWriteExecutor.Prepare(transferFault.Intent,transferFault);
+        using(var transferConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var fault=transferConn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(transferConn,fault,nonce);
+            var prior=SqlWritePreparation.Read(transferConn,fault,transferPrepared.ExecutionScope,transferPrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Transfer fault requires fresh intent.");
+            using var trigger=new SqlCommand("""
+                CREATE TRIGGER dbo.s1_fixture_transfer_after_audit ON dbo.change_log AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE sy SET smr_amount=999 FROM dbo.systems sy
+                    WHERE sy.smr_amount=25 AND EXISTS(SELECT 1 FROM inserted i WHERE i.contract_id=sy.contract_id AND i.entity=N'contract');
+                END;
+                """,transferConn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=transferFault.Apply(transferConn,fault,transferFault.Intent); }
+            catch(SqlWriteDependencyException ex) when(ex.Message=="SMR transfer verification changed a selected system amount.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"SMR transfer accepted post-audit changed system amount.");
+        }
+        var restoredTransfer=Transfer();
+        Check(restoredTransfer.Identity.SmrMode.Equals(transferBasis.Identity.SmrMode) &&
+            restoredTransfer.Entries.Select(entry=>entry.Original).SequenceEqual(transferBasis.Entries.Select(entry=>entry.Original)),
+            "Faulted transfer changed mode or system amount.");
+        Pass("s1_schema32_system_smr_transfer_rejects_post_audit_amount");
         snap=Await(SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async(cs,nonce,contract));
         gate=new SqlNoteFeedPublicationGate(snap.View,snap.Cursor);
         var transferAck=Applied(transfer.Intent,transfer);

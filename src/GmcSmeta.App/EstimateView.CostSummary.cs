@@ -160,6 +160,7 @@ public partial class EstimateView
     private SqlWriteFeedCursor? _scopedSummaryOwner;
     private ScopedCells? _scopedSummaryNumbers;
     private SqlTotalsArticleOriginal? _scopedSummaryArticles;
+    private SqlSystemSmrTransferOriginal? _scopedSummaryTransfer;
     private bool SummarySnapshotReady => !_detached && !_summaryLoading && !_summaryBusy && !_summarySearchDirty &&
         !_serverConflict && !_refreshing && (Volatile.Read(ref _pendingWrites) == 0 ||
             _summaryCellWorkerActive && Volatile.Read(ref _pendingWrites) == 1) &&
@@ -203,6 +204,7 @@ public partial class EstimateView
         _scopedSummaryCursor = _scopedSummaryOwner = null;
         _scopedSummaryNumbers = null;
         _scopedSummaryArticles = null;
+        _scopedSummaryTransfer = null;
         _costSummaryData = null;
         _summaryPublishedAmounts = null;
         _summaryPublishedKpGroups = null;
@@ -251,6 +253,7 @@ public partial class EstimateView
         _scopedSummaryCursor = _scopedSummaryOwner = null;
         _scopedSummaryNumbers = null;
         _scopedSummaryArticles = null;
+        _scopedSummaryTransfer = null;
         SummaryUpdateTransferButton();
         var version = ++_summaryLoadVersion;
         using var request = _summaryLoadRequest.Begin();
@@ -888,7 +891,8 @@ public partial class EstimateView
     {
         if (SummaryTransferSmrButton is not { } button) return;
         var pilot = SummaryPilotWritable();
-        button.IsEnabled = pilot && _estimate?.Locked == false && SummaryWriteReady && !_summaryCellWorkerActive;
+        button.IsEnabled = pilot && _estimate is { Locked: false } estimate &&
+            (_scopedReadNonce is null ? SummaryWriteReady && !_summaryCellWorkerActive : ScopedSummaryTransferReady(estimate));
         button.ToolTip = !pilot
             ? "Запись разрешена только в тестовой базе GmcSmetaPilot_*."
             : _estimate?.Locked != false
@@ -1504,6 +1508,52 @@ public partial class EstimateView
 
     private string? _summaryTransferredSystemsRevision;
 
+    private const string SummaryTransferExplanation =
+        "Смета перейдёт в режим «По системам». Розница СМР по всем позициям, " +
+        "включая скрытые фильтром, заменит суммы СМР соответствующих систем. " +
+        "Системы без рассчитанных цен сохранят свои суммы.";
+
+    private bool ScopedSummaryTransferReady(EstimateDocument estimate) =>
+        !estimate.Locked && ScopedSummaryInputReady(estimate) && !_summaryCellWorkerActive &&
+        _summaryFeedKinds?.Contains(SqlSystemSmrTransferCommand.FixtureKind) == true &&
+        _scopedSummaryTransfer is { Systems: > 0 } original && original.ContractId == _contractId &&
+        original.ProtocolEpoch == _scopedSummaryCursor?.ProtocolEpoch;
+
+    private async Task ApplyScopedSummaryTransferAsync()
+    {
+        if (_estimate is not { } estimate || !ScopedSummaryTransferReady(estimate) ||
+            _scopedSummaryTransfer is not { } original || _scopedReadNonce is not { } nonce)
+        {
+            SetStatus("Перенос СМР недоступен: нужен согласованный снимок рассчитанных систем без неподдерживаемых связей.", true);
+            SummaryUpdateTransferButton();
+            return;
+        }
+        var cursor = _scopedSummaryCursor;
+        var data = _costSummaryData;
+        var visit = _summaryFeedVisit;
+        var load = _summaryLoadVersion;
+        if (!SummaryTransferConfirmDialog.Confirm(Window.GetWindow(this), SummaryTransferExplanation +
+            $"\nСистем: {original.Systems}. Сумма: {Money.Format(original.Total)}.")) return;
+        try
+        {
+            if (!ScopedSummaryTransferReady(estimate) || !ReferenceEquals(original, _scopedSummaryTransfer) ||
+                !ReferenceEquals(cursor, _scopedSummaryCursor) || !ReferenceEquals(data, _costSummaryData) ||
+                nonce != _scopedReadNonce || visit != _summaryFeedVisit || load != _summaryLoadVersion)
+                throw new SqlWriteDependencyException("Данные сводной изменились во время подтверждения. Обновите сводную и повторите перенос.");
+            var command = SqlSystemSmrTransferCommand.CreateOwnedSchema32(nonce, original,
+                Guid.NewGuid(), _scopedSession, Guid.NewGuid());
+            await SubmitScopedCellAsync(SqlWriteExecutor.Prepare(command.Intent, command), Array.Empty<long>(),
+                "Перенос СМР", "smr_mode", "По системам");
+        }
+        catch (Exception ex)
+        {
+            _cellRecovery.RecordFailure(_cellRecovery.BeginContract(_contractId, "smr_mode", "По системам", "Перенос СМР"), false, ex.Message);
+            SetStatus(ex.Message, true);
+            ScheduleCellRecoveryReport();
+        }
+        finally { SummaryUpdateTransferButton(); }
+    }
+
     internal async void SummaryTransferSmr_Click(object sender, RoutedEventArgs e)
     {
         if (!SummaryPilotWritable())
@@ -1518,6 +1568,11 @@ public partial class EstimateView
             SummaryUpdateTransferButton();
             return;
         }
+        if (_scopedReadNonce is not null)
+        {
+            await ApplyScopedSummaryTransferAsync();
+            return;
+        }
         if (!SummaryWriteReady || _summaryCellWorkerActive)
         {
             SetStatus("Сводная ещё загружается, устарела или сохраняется в фоне. Дождитесь обновления и повторите.", true);
@@ -1526,11 +1581,7 @@ public partial class EstimateView
         }
 
         var revision = _summaryRevision;
-        const string explanation =
-            "Смета перейдёт в режим «По системам». Розница СМР по всем позициям, " +
-            "включая скрытые фильтром, заменит суммы СМР соответствующих систем. " +
-            "Системы без рассчитанных цен сохранят свои суммы.";
-        if (!SummaryTransferConfirmDialog.Confirm(Window.GetWindow(this), explanation)) return;
+        if (!SummaryTransferConfirmDialog.Confirm(Window.GetWindow(this), SummaryTransferExplanation)) return;
 
         if (!SummarySnapshotReady || _summaryCellWorkerActive ||
             _estimate?.Locked != false || revision != _summaryRevision)

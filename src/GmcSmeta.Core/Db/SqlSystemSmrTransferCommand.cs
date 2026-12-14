@@ -21,9 +21,9 @@ public sealed class SqlSystemSmrTransferOriginal
     }
 
     internal static SqlSystemSmrTransferOriginal Read(SqlConnection conn, SqlTransaction tx,
-        long contractId, CancellationToken token = default, bool schema32Fixture = false)
+        long contractId, CancellationToken token = default, bool schema32Fixture = false, bool includeTransportNote = false)
     {
-        var (identity, entries) = SqlSystemSmrTransfer.ReadScoped(conn, tx, contractId, token, schema32Fixture);
+        var (identity, entries) = SqlSystemSmrTransfer.ReadScoped(conn, tx, contractId, token, schema32Fixture, includeTransportNote);
         return new(identity, entries);
     }
 
@@ -158,9 +158,23 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
         }
         if (writes.Count != 0) actual.AddRange(SqlSystemSmrTransfer.Apply(conn, tx, original.ContractId, writes));
         if (writes.Count != 0 || !mode.Expected.Equals(mode.Desired))
+        {
             actual.Add(SqlSmrModeCommand.ApplyModeAndAudit(conn, tx, current.Identity, mode,
                 "SMR system transfer (" + original.Systems + "); " + intent.Kind +
                 "; op=" + intent.OperationId.ToString("N")));
+            // OUTPUT alone precedes AFTER triggers, including the later audit.
+            // Verify the exact selected amounts, mode and aggregate dependencies
+            // in the same still-protected transaction before returning a receipt.
+            var final = SqlSystemSmrTransferOriginal.Read(conn, tx, original.ContractId,
+                schema32Fixture: FixtureNonce is not null);
+            if (!current.SameSource(final) || !final.Identity.SmrMode.Equals(mode.Desired) ||
+                SqlTotalsArticlePolicy.Articles.Any(article => !current.Identity.Value(article).Equals(final.Identity.Value(article))))
+                throw new SqlWriteDependencyException("SMR transfer verification changed source, mode or unrelated articles.");
+            var finalAmounts = final.Entries.ToDictionary(entry => entry.Id, entry => entry.Original);
+            if (actual.Any(change => change.Target.Entity == SqlWriteEntity.System &&
+                (!finalAmounts.TryGetValue(change.Target.Id, out var value) || !value.Equals(change.After))))
+                throw new SqlWriteDependencyException("SMR transfer verification changed a selected system amount.");
+        }
         else
             actual.Add(new(mode.Target, mode.Expected, mode.Expected));
         return new(intent, actual);

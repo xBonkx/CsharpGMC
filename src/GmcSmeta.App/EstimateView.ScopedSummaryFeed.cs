@@ -12,7 +12,8 @@ public partial class EstimateView
 {
     private int _summaryFeedVisit;
 
-    private sealed record OwnedSummarySnapshot(CostSummaryData Data, ScopedCells? Numbers, SqlTotalsArticleOriginal? Articles);
+    private sealed record OwnedSummarySnapshot(CostSummaryData Data, ScopedCells? Numbers,
+        SqlTotalsArticleOriginal? Articles, SqlSystemSmrTransferOriginal? Transfer);
 
     private static OwnedSummarySnapshot ReadScopedSummarySnapshot(SqlConnection conn, SqlTransaction tx,
         string nonce, int contract, bool locked, SqlWriteFeedCursor cursor, IReadOnlySet<string> enabledKinds, CancellationToken token)
@@ -30,14 +31,24 @@ public partial class EstimateView
                 summary.Rows.Where(row => !row.Fact && !row.Kids).Select(row => row.Id), fields, token,
                 expectedEpoch: cursor.ProtocolEpoch, maxRows: EstimateDragPlan.MaxPositions)
             : null;
-        SqlTotalsArticleOriginal? articles = null;
-        if (enabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind))
+        var articlesAdmitted = enabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind);
+        SqlSystemSmrTransferOriginal? transfer = null;
+        if (!locked && enabledKinds.Contains(SqlSystemSmrTransferCommand.FixtureKind))
+            try { transfer = SqlSystemSmrTransferOriginal.Read(conn, tx, contract, token,
+                schema32Fixture: true, includeTransportNote: articlesAdmitted); }
+            catch (Exception ex) when (ex is SqlWriteDependencyException or FormatException or OverflowException)
+            { /* unsafe transfer remains unavailable */ }
+        // Both adapters use the same exact contract identity row. Reuse the
+        // transfer capture when possible, rather than reading that row twice.
+        SqlTotalsArticleOriginal? articles = articlesAdmitted ? transfer?.Identity : null;
+        if (articlesAdmitted && articles is null)
             try { articles = SqlTotalsArticleOriginal.Read(conn, tx, contract, token,
                 schema32Fixture: true, includeTransportNote: true); }
             catch (SqlWriteDependencyException) { /* unsupported document remains read-only */ }
-        if (articles is not null && articles.ProtocolEpoch != cursor.ProtocolEpoch)
-            throw new SqlWriteDependencyException("Transport originals belong to another protocol epoch.");
-        return new(summary, numbers, articles);
+        if (articles is not null && articles.ProtocolEpoch != cursor.ProtocolEpoch ||
+            transfer is not null && transfer.ProtocolEpoch != cursor.ProtocolEpoch)
+            throw new SqlWriteDependencyException("Summary financial originals belong to another protocol epoch.");
+        return new(summary, numbers, articles, transfer);
     }
 
     private void PublishLoadedSummary(CostSummaryData data, PreparedSummaryProjection prepared, string revision,
@@ -68,6 +79,7 @@ public partial class EstimateView
         _scopedSummaryOwner = owner;
         _scopedSummaryNumbers = owned?.Numbers;
         _scopedSummaryArticles = owned?.Articles;
+        _scopedSummaryTransfer = owned?.Transfer;
         _summaryFeedBasis = _summaryFeedObserved = cursor;
         _summaryFeedKinds = kinds;
     }

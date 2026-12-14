@@ -123,6 +123,18 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.Contains("if (!SummarySnapshotReady || _summaryCellWorkerActive ||", transfer);
         Assert.Contains("Данные сводной изменились во время подтверждения", transfer);
         Assert.DoesNotContain("MessageBox.Show", transfer);
+        Assert.Contains("await ApplyScopedSummaryTransferAsync();", transfer);
+        var scoped = source[source.IndexOf("private async Task ApplyScopedSummaryTransferAsync()", StringComparison.Ordinal)..start];
+        Assert.Contains("ReferenceEquals(original, _scopedSummaryTransfer)", scoped);
+        Assert.Contains("ReferenceEquals(cursor, _scopedSummaryCursor)", scoped);
+        Assert.Contains("SummaryTransferConfirmDialog.Confirm", scoped);
+        Assert.Contains("SqlSystemSmrTransferCommand.CreateOwnedSchema32", scoped);
+        Assert.Contains("SubmitScopedCellAsync", scoped);
+        var readback = Source("EstimateView.ScopedStructure.cs");
+        Assert.Contains("pending.Adapter is SqlSystemSmrTransferCommand", readback);
+        Assert.Contains("current.Identity.SmrMode", readback);
+        var history = Source("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("transfer.CreateInverse(_scopedSession, previous.Result, operation)", history);
     }
 
     [Fact]

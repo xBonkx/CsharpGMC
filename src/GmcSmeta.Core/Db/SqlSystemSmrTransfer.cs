@@ -28,15 +28,18 @@ internal static class SqlSystemSmrTransfer
         ReadCore(conn, tx, contractId, token, scoped: false).Entries;
 
     internal static (SqlTotalsArticleOriginal Identity, IReadOnlyList<Entry> Entries) ReadScoped(
-        SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token, bool schema32Fixture = false)
+        SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token,
+        bool schema32Fixture = false, bool includeTransportNote = false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, contractId, token);
-        var result = ReadCore(conn, tx, contractId, token, scoped: true, schema32Fixture: schema32Fixture);
+        var result = ReadCore(conn, tx, contractId, token, scoped: true, schema32Fixture: schema32Fixture,
+            includeTransportNote: includeTransportNote);
         return (result.Identity ?? throw new InvalidDataException("Missing transfer identity."), result.Entries);
     }
 
     private static (SqlTotalsArticleOriginal? Identity, IReadOnlyList<Entry> Entries) ReadCore(
-        SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token, bool scoped, bool schema32Fixture = false)
+        SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token, bool scoped,
+        bool schema32Fixture = false, bool includeTransportNote = false)
     {
         SqlServerWorkspace.RequirePilotDatabase(conn.ConnectionString);
         if (contractId <= 0 || !ReferenceEquals(tx.Connection, conn))
@@ -48,8 +51,7 @@ internal static class SqlSystemSmrTransfer
               OR EXISTS(SELECT 1 FROM dbo.systems sy WHERE sy.contract_id=@id AND sy.stage_sys_src IS NOT NULL)
               THEN 1 ELSE 0 END;
             """;
-        var identitySql = schema32Fixture ? SqlPlainPositionRead.WithSchema32Eligibility(SqlTotalsArticleOriginal.OriginalSql)
-            : SqlTotalsArticleOriginal.OriginalSql;
+        var identitySql = SqlTotalsArticleOriginal.ReadSql(schema32Fixture, includeTransportNote);
         using var cmd = new SqlCommand((scoped ? identitySql + dependencies : "") + ReadSql, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         using var cancel = SqlReadCancellation.Register(cmd, token);
@@ -57,7 +59,7 @@ internal static class SqlSystemSmrTransfer
         SqlTotalsArticleOriginal? identity = null;
         if (scoped)
         {
-            identity = SqlTotalsArticleOriginal.ReadCurrentResult(reader, contractId, token, schema32Fixture);
+            identity = SqlTotalsArticleOriginal.ReadCurrentResult(reader, contractId, token, schema32Fixture, includeTransportNote);
             if (!identity.Locked.Equals(SqlWriteValue.From(false)) ||
                 identity.SmrMode.Value is not string mode || mode is not ("sum" or "pos" or "percent" or "systems"))
                 throw new SqlWriteDependencyException("SMR transfer requires an unsigned ordinary KP with known mode.");
