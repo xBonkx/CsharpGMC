@@ -460,13 +460,14 @@ public partial class MainWindow
         return true;
     }
 
-    private void SelectObjectFromNavigation(ObjectRow obj, bool preserveSearch = false, bool rebuildTree = true)
+    private void SelectObjectFromNavigation(ObjectRow obj, bool preserveSearch = false, bool rebuildTree = true,
+        Workspace.ScopedObjectNavigation? scopedNavigation = null)
     {
         var objectDocs = _docs.Where(d => d.ObjectId == obj.Id).ToArray();
         var active = objectDocs.Where(d => !d.IsKpArchived).ToArray();
         var archiveOnly = objectDocs.Any(d => d.IsKpArchived) &&
             (CurrentMode == NavigationMode.Archive || active.Length == 0);
-        var mode = WorkspaceNavigationPolicy.ForObject(obj.Archived || archiveOnly, CurrentMode,
+        var mode = scopedNavigation?.CardMode ?? WorkspaceNavigationPolicy.ForObject(obj.Archived || archiveOnly, CurrentMode,
             active.Select(d => d.Kind), obj.EmptyMode);
         _ready = false;
         (mode == NavigationMode.Archive ? ArchiveMode : mode == NavigationMode.Kp ? KpMode : ContractsMode).IsChecked = true;
@@ -483,7 +484,8 @@ public partial class MainWindow
             finally { _syncingNavigation = false; }
             if (node.Visibility == Visibility.Visible) node.BringIntoView();
         }
-        ShowObject(obj);
+        if (scopedNavigation is not null) ShowObject(obj, scopedNavigation);
+        else ShowObject(obj);
     }
 
     private void OpenWorkspaceErrorLog()
