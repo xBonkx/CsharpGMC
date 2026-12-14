@@ -84,7 +84,8 @@ internal static class SqlPlainPositionRead
     // a synthetic protocol epoch. Schema32 introduces agreement ownership.
     // Keep linked/mapped contracts outside the first narrow note candidate.
     internal static IReadOnlyList<long> ReviewSchema32NoteTargets(SqlConnection conn, SqlTransaction tx, string nonce,
-        IReadOnlyList<(long ContractId, long PositionId)> targets, CancellationToken token = default)
+        IReadOnlyList<(long ContractId, long PositionId)> targets, CancellationToken token = default,
+        bool allowSignedPurchase = false)
     {
         SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
         if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
@@ -98,7 +99,7 @@ internal static class SqlPlainPositionRead
             JOIN dbo.positions p ON p.id=requested.position_id JOIN dbo.systems sy ON sy.id=p.system_id
             JOIN dbo.contracts c ON c.id=sy.contract_id JOIN dbo.objects o ON o.id=c.object_id
             WHERE c.id=requested.contract_id
-            """ + " " + Schema32NoteEligibility + " " + PlainEligibility.Replace("{{lockPredicate}}", "AND c.locked=0") + " ORDER BY requested.ordinal;";
+            """ + " " + Schema32NoteEligibility + " " + PlainEligibility.Replace("{{lockPredicate}}", allowSignedPurchase ? "AND ISNULL(p.out_of_kp,0)=0" : "AND c.locked=0") + " ORDER BY requested.ordinal;";
         command.CommandText = command.CommandText.Replace("{{targets}}", BindTargets(command, targets, null));
         using var cancel = SqlReadCancellation.Register(command, token);
         using var reader = command.ExecuteReader();
@@ -122,7 +123,7 @@ internal static class SqlPlainPositionRead
         IReadOnlyList<(long ContractId, long PositionId)> targets, SqlPlainPositionField field,
         Func<SqlDataReader, long, long, T> project,
         SqlPositionNumericField numericField = SqlPositionNumericField.PurchasePrice, bool includeMarkupCost = false,
-        bool schema32Fixture = false)
+        bool schema32Fixture = false, bool requireInEstimate = false)
     {
         if (numericField == SqlPositionNumericField.ManualArea && !schema32Fixture)
             throw new ArgumentException("Manual area requires the reviewed owned schema32 route.");
@@ -148,7 +149,7 @@ internal static class SqlPlainPositionRead
                     (includeMarkupCost ? ",p.work_cost" : "") +
                     (numericField == SqlPositionNumericField.ManualArea ? ",p.extra_json" : ""))
                 .Replace("{{lockPredicate}}", (SqlPositionNumericPolicy.RequiresUnsigned(numericField) ? "AND c.locked=0 " : "") +
-                    (SqlPositionNumericPolicy.HasFormula(numericField) ? "" : "AND ISNULL(p.out_of_kp,0)=0")),
+                    (SqlPositionNumericPolicy.HasFormula(numericField) && !requireInEstimate ? "" : "AND ISNULL(p.out_of_kp,0)=0")),
             _ => throw new ArgumentOutOfRangeException(nameof(field))
         };
         if (schema32Fixture)
