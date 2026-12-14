@@ -215,6 +215,45 @@ internal static class SqlWriteFeedChecks
         }
         finally { using var enable = new SqlCommand("ENABLE TRIGGER dbo.[" + guard + "] ON dbo.gmc_write_operations", conn); enable.ExecuteNonQuery(); }
         Pass("journal_feed_unavailable_journal_guard_requires_reinitialization");
+        // Synthetic corrupt terminal row: the valid prefix remains readable, but
+        // no complete cursor may advance through the malformed notification.
+        var budgetStart = Capture();
+        var validPrefix = Save(row + 150, "before oversized feed notification");
+        using (var oversized = new SqlCommand("""
+            INSERT dbo.gmc_write_operations
+              (operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,notification)
+            VALUES(@id,@session,@hash,@version,1,0x01,
+              CONVERT(varbinary(max),REPLICATE(CONVERT(varchar(max),'x'),@length)));
+            """, conn))
+        {
+            oversized.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = Guid.NewGuid();
+            oversized.Parameters.Add("@session", SqlDbType.UniqueIdentifier).Value = session;
+            oversized.Parameters.Add("@hash", SqlDbType.Binary, 32).Value = new byte[32];
+            oversized.Parameters.Add("@version", SqlDbType.Int).Value = SqlWriteReceiptCodec.Version;
+            oversized.Parameters.Add("@length", SqlDbType.Int).Value = SqlWriteBinaryCodec.MaxPayloadBytes + 1;
+            oversized.ExecuteNonQuery();
+        }
+        var prefix = Poll(budgetStart, 1);
+        if (prefix.RequiresResync || !prefix.MoreInWindow || !prefix.Cursor.IsPartial ||
+            prefix.Notifications.Single().OperationId != validPrefix.OperationId)
+            throw new Exception("Oversized lookahead prevented reading the valid prefix.");
+        var invalidTail = Poll(prefix.Cursor, 1);
+        var invalidPage = Poll(budgetStart, 2);
+        if (!invalidTail.RequiresResync || invalidTail.Reason != "InvalidNotificationBudget" ||
+            !ReferenceEquals(invalidTail.Cursor, prefix.Cursor) || invalidTail.Notifications.Count != 0 ||
+            !invalidPage.RequiresResync || invalidPage.Reason != "InvalidNotificationBudget" ||
+            !ReferenceEquals(invalidPage.Cursor, budgetStart) || invalidPage.Notifications.Count != 0)
+            throw new Exception("Malformed notification advanced the feed cursor.");
+        using (var snapshot = conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            var invalidWindow = SqlWriteNotificationFeed.ReadCompleteWindow(conn, snapshot, budgetStart, 2);
+            if (!invalidWindow.RequiresResync || invalidWindow.Reason != "InvalidNotificationBudget" ||
+                !ReferenceEquals(invalidWindow.Cursor, budgetStart) || invalidWindow.Notifications.Count != 0)
+                throw new Exception("Malformed notification advanced the complete window.");
+            snapshot.Commit();
+        }
+        Pass("journal_feed_oversized_lookahead_and_invalid_budget_preserve_cursor");
+
         var beforeReset = Capture();
         using (var disableTracking = new SqlCommand("ALTER TABLE dbo.gmc_write_operations DISABLE CHANGE_TRACKING", conn)) disableTracking.ExecuteNonQuery();
         try
