@@ -63,7 +63,9 @@ public partial class MainWindow
                 new TagsWindow(_sqlConnectionString!) { Owner = this }.ShowDialog(), "Layers", writes: true));
             top.Items.Add(Item("Люди и автомобили (для допуска)…", OpenPeopleWorkspace, "Users", writes: true));
             top.Items.Add(Item("Журнал изменений…", () => OpenHistory(null), "History"));
-            top.Items.Add(Item("Корзина (удалённые карточки и документы)…", OpenTrash, "Trash", writes: true));
+            var trash = Item("Корзина (удалённые карточки и документы)…", OpenTrash, "Trash");
+            top.Items.Add(trash);
+            top.SubmenuOpened += (_, _) => trash.IsEnabled = SqlWritesEnabled || ScopedShellNonce is not null;
             top.Items.Add(new Separator());
             ContextMenuIcons.Set(PtoMenuItem, "File");
             top.Items.Add(PtoMenuItem);
