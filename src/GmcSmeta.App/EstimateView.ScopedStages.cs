@@ -316,7 +316,6 @@ public partial class EstimateView
         if (pending.Adapter is SqlStageAllocationCommand allocation) return allocation.ReadReceiptValues(conn, tx, token);
         if (pending.Adapter is SqlStageTargetCommand money) return money.ReadReceiptValues(conn, tx, token);
         if (pending.Adapter is SqlStageDeleteCommand deletion) return deletion.ReadReceiptValues(conn, tx, token);
-        if (pending.Adapter is SqlStageRestoreCommand restoration) return restoration.ReadReceiptValues(conn, tx, token);
         var change = pending.Intent.Changes.Single();
         if (pending.Adapter is SqlStageRenameCommand)
         {
