@@ -198,6 +198,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     }
 
     internal bool IsCreation => action==Action.Add || clone;
+    internal bool IsDeletion => action==Action.Delete;
     internal bool IsStructural => action is Action.Add or Action.Delete || clone;
     internal long SelectionId => action==Action.Delete ? 0 : positionId;
 

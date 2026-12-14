@@ -70,7 +70,8 @@ public sealed class ActMenuSourceTests
         Assert.Contains("ExtraMenuItem.IsEnabled = editable || ScopedExtraCanSubmit && scopedExport is not null;", code);
         Assert.Contains("IssuedMenuItem.IsEnabled = editable;", code);
         Assert.Contains("RestAllMenuItem.IsEnabled = editable && !manualSections && _totals is not null ||", code);
-        Assert.Contains("FillRestButton.IsEnabled = ClearButton.IsEnabled = editable && hasSelection ||", code);
+        Assert.Contains("FillRestButton.IsEnabled = editable && hasSelection ||", code);
+        Assert.Contains("ClearButton.IsEnabled=FillRestButton.IsEnabled || ScopedExtraDeleteCanSubmit",code);
         Assert.Contains("ExportActMenuItem.IsEnabled = exportReady && !_exportInProgress;", code);
         Assert.Contains("PreSignMenuItem.IsEnabled = exportReady && !_exportInProgress;", code);
         Assert.Contains("FillRestButton.Tag=ClearButton.Tag=CloseSectionsMenuItem.Tag=RestAllMenuItem.Tag=scopedSnapshot;", code);

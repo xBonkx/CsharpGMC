@@ -1088,7 +1088,9 @@ public partial class ActsEditorView : UserControl
             (menuTarget.ScopedNonce is not null || !string.IsNullOrWhiteSpace(menuRevision) && _revision == menuRevision) &&
             GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(menuRows);
         bool CanExecute() => menuTarget.ScopedNonce is null && CanRead() && !_signed && !_contractLocked;
-        bool CanExtra() => menuTarget.ScopedNonce is null ? CanExecute() : CanRead() && ScopedExtraRowAvailable(hit);
+        bool CanExtra() => menuTarget.ScopedNonce is null ? CanExecute() :
+            CanRead() && ScopedExtraCanSubmit && ScopedExtraRowAvailable(hit);
+        bool CanExtraDelete() => menuTarget.ScopedNonce is not null && CanRead() && ScopedExtraRowAvailable(hit);
         var rest = ContextMenuIcons.Create("Закрыть выделенное", "Check");
         rest.Click += (_, _) => { if (CanExecute()) FillRest_Click(sender, new RoutedEventArgs()); };
         var clear = ContextMenuIcons.Create("Убрать выделенное", "X", danger: true);
@@ -1124,21 +1126,24 @@ public partial class ActsEditorView : UserControl
                     "=" + string.Join("+", selectedRefs.Select(id => $"@{id}")));
         }
 
-        if (CanExtra() && !hit.IsSection && hit.OutOfKp && hit.InAct)
+        if ((CanExtra() || CanExtraDelete()) && !hit.IsSection && hit.OutOfKp && hit.InAct)
         {
             menu.Items.Add(new Separator());
-            var edit = new MenuItem { Header = "Изменить позицию вне сметы…" };
-            edit.Click += (_, _) =>
+            if(CanExtra())
             {
-                if (CanExtra() && _rows?.Contains(hit) == true)
-                    EditExtraDialog(hit.PositionId, CanExtra);
-            };
-            menu.Items.Add(edit);
-            AddExtraMoveCommands(menu, hit, menuActId, menuRevision, CanExtra);
-            if(menuTarget.ScopedNonce is not null)
+                var edit = new MenuItem { Header = "Изменить позицию вне сметы…" };
+                edit.Click += (_, _) =>
+                {
+                    if (CanExtra() && _rows?.Contains(hit) == true)
+                        EditExtraDialog(hit.PositionId, CanExtra);
+                };
+                menu.Items.Add(edit);
+                AddExtraMoveCommands(menu, hit, menuActId, menuRevision, CanExtra);
+            }
+            if(CanExtraDelete())
             {
                 var remove=ContextMenuIcons.Create("Удалить доппозицию","X",danger:true);
-                remove.Click+=async (_,_)=>await DeleteScopedExtraAsync(hit,menuTarget,CanExtra);
+                remove.Click+=async (_,_)=>await DeleteScopedExtraAsync(hit,menuTarget,CanExtraDelete);
                 menu.Items.Add(remove);
             }
         }
@@ -1217,8 +1222,34 @@ public partial class ActsEditorView : UserControl
     {
         if(_scopedReadNonce is not null)
         {
-            if(CaptureReadCommand(sender,selectionRequired:true) is null) return;
-            await SaveScopedBatchAsync(KsBatchQuantities.Clear(SelectedPositionStates()));
+            if(CaptureReadCommand(sender,selectionRequired:true) is not { } scopedTarget) return;
+            var scopedSelection=GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray();
+            var scopedEdits=KsBatchQuantities.Clear(SelectedPositionStates());
+            if(scopedEdits.Count==1 && scopedSelection.FirstOrDefault(r=>r.PositionId==scopedEdits[0].PositionId)
+                is { OutOfKp:true,InAct:true } extra && _sheet is { } scopedSheet)
+            {
+                bool SameSelection()=>IsCurrentReadCommand(scopedTarget) && ReferenceEquals(_sheet,scopedSheet) &&
+                    GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(scopedSelection);
+                try
+                {
+                    if(!ScopedExtraRowAvailable(extra) || !SameSelection()) return;
+                    var basis=await ReadScopedExtraAsync(scopedTarget,scopedSheet,extra.SystemId,extra.PositionId,
+                        captureFormulaEffects:true);
+                    if(!SameSelection() || !ScopedExtraRowAvailable(extra) ||
+                        !Confirm("Удаление строк из КС-2","Убрать из КС-2 позицию «"+extra.Name+"»?") ||
+                        !SameSelection() || !ScopedExtraRowAvailable(extra)) return;
+                    await SubmitScopedExtraAsync(SqlActExtraCommand.SetQuantity(scopedTarget.ScopedNonce!,basis,
+                        extra.PositionId,0m,Guid.NewGuid(),_scopedSession),"Удаление доппозиции: "+extra.Name);
+                }
+                catch(Exception ex) { ShowActBatchWarning(ex.Message); }
+                return;
+            }
+            if(scopedEdits.Any(edit=>scopedSelection.Any(row=>row.PositionId==edit.PositionId && row.OutOfKp)))
+            {
+                ShowActBatchWarning("Групповое удаление с доппозициями требует полного атомарного графа S-01.");
+                return;
+            }
+            await SaveScopedBatchAsync(scopedEdits);
             return;
         }
         var target = CaptureMoreCommand(sender, selectionRequired: true);
@@ -2031,8 +2062,11 @@ public partial class ActsEditorView : UserControl
         IssuedMenuItem.IsEnabled = editable;
         var scopedBatch = ScopedCanSubmit && _scopedInputs?.Quantities.Count>0 && !ScopedChargeHasPendingInput();
         CloseSectionsMenuItem.IsEnabled = editable || scopedBatch;
-        FillRestButton.IsEnabled = ClearButton.IsEnabled = editable && hasSelection ||
+        FillRestButton.IsEnabled = editable && hasSelection ||
             scopedBatch && GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().Any();
+        ClearButton.IsEnabled=FillRestButton.IsEnabled || ScopedExtraDeleteCanSubmit &&
+            GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().Count(row=>!row.IsSection && row.InAct)==1 &&
+            GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().Any(ScopedExtraRowAvailable);
         RestAllMenuItem.IsEnabled = editable && !manualSections && _totals is not null ||
             scopedBatch && _scopedInputs?.FullRest is not null;
         var adjustmentAvailable = ActDiscountMenuItem.Visibility == Visibility.Visible &&
