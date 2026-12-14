@@ -1147,7 +1147,7 @@ public partial class EstimateView : UserControl
                     { _scopedUndo.Clear(); _scopedRedo.Clear(); }
                     _scopedCursor = loaded.ScopedCursor;
                     _scopedDiscountOriginal = loaded.DiscountOriginal;
-                    _scopedArticleOriginal = loaded.ArticleOriginal;
+                    _scopedArticleOriginal = loaded.ArticlesAdmitted ? loaded.ArticleOriginal : null;
                     _scopedStructureIdentity = loaded.StructureIdentity;
                     _scopedModeOriginal = loaded.ModeOriginal;
                     _scopedCells = loaded.Cells;

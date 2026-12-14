@@ -94,6 +94,33 @@ internal static class SqlSchema32FinancialSnapshotChecks
         Check(linkedGrid.Original is null && linkedGrid.Totals.Lines.SequenceEqual(linkedFull.Lines) &&
             (linkedGrid.Totals with { Lines=linkedFull.Lines })==linkedFull,
             "Protected linked totals must remain readable without granting an article writer.");
+        // A disabled writer must not hide financial results, even for an
+        // otherwise eligible document. Changing registration is restricted
+        // to the owned fixture and uses the existing protocol barrier.
+        void SetArticleAdmission(bool enabled)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(System.Data.IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var cmd=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=@enabled WHERE kind=@kind AND protocol_version=2",conn,tx);
+            cmd.Parameters.Add("@enabled",System.Data.SqlDbType.Bit).Value=enabled;
+            cmd.Parameters.Add("@kind",System.Data.SqlDbType.NVarChar,64).Value=SqlTotalsArticleCommand.FixtureKind;
+            Check(cmd.ExecuteNonQuery()==1,"Missing owned article registration.");
+            tx.Commit();
+        }
+        SetArticleAdmission(false);
+        try
+        {
+            var disabled=Await(SqlServerCostTotals.CaptureOwnedTotalsAsync(cs,nonce,contract,grid.Cursor));
+            Check(disabled.Original is null && disabled.Totals.Lines.SequenceEqual(grid.Totals.Lines) &&
+                (disabled.Totals with { Lines=grid.Totals.Lines })==grid.Totals,
+                "Disabled article writer hid or modified the canonical totals view.");
+        }
+        finally { SetArticleAdmission(true); }
+        var enabledGrid=Await(SqlServerCostTotals.CaptureOwnedTotalsAsync(cs,nonce,contract,grid.Cursor));
+        Check(enabledGrid.Original is not null && enabledGrid.Totals.Lines.SequenceEqual(grid.Totals.Lines),
+            "Re-enabled article writer did not restore exact originals on refresh.");
         Pass("s1_schema32_visible_totals_canonical_read_and_protected_linked_readonly");
 
         SqlFinancialArticleRefresh Poll(int pageSize=SqlWriteNotificationFeed.MaxCompleteOperations) =>

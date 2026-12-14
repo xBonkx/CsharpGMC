@@ -1,3 +1,5 @@
+14.12.2026 — R29 PARTIAL: общий guarded enabled-kind reader, header/таблица не предлагают disabled writer, native confirmed receipt proof независим от admission, ComboBox использует существующий safe mode Preview. Existing Pilot: disabled writer read-only totals, re-enable via refresh. Source static review, без сборки/SQL/WPF. [R29](S1_REMAINING_STEPS_20261214.md).
+
 14.12.2026 — R29 PARTIAL: штатные Итоги читают canonical Summary/BuildTotals в owned Snapshot без лишнего financial delta bootstrap, optional exact article original, linked/protected читаются без writer fallback. Одна карта статьи, exact editability, nonce/cursor publication fence. Source/Pilot расширены; Context7 SQL SNAPSHOT/Superpowers, сборка/SQL/WPF не запускались. [R29](S1_REMAINING_STEPS_20261214.md).
 
 14.12.2026 — R58 PARTIAL: plain position feed не перечитывает КП при изменении независимого примечания существующей закупки; точный procurement readback и fail-closed для иных неподключённых целей сохранены. Расширена существующая регрессия, не запускалась. [Доказательства R58](S1_REMAINING_STEPS_20261214.md). Статусы без изменения; сборка/стенд не выполнялись.

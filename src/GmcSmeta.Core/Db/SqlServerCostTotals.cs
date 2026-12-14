@@ -70,7 +70,7 @@ public static class SqlServerCostTotals
                 throw new SqlWriteDependencyException("Документ итогов недоступен.");
             var totals = BuildTotals(conn, contractId, summary, document, rules, ct, tx);
             SqlTotalsArticleOriginal? original = null;
-            if (SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.ContractTotalsArticles, ct))
+            if (SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct).Contains(SqlTotalsArticleCommand.FixtureKind))
             {
                 try { original = SqlTotalsArticleOriginal.Read(conn, tx, contractId, ct, schema32Fixture: true); }
                 catch (SqlWriteDependencyException) { /* canonical read-only projection; no writer fallback */ }

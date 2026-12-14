@@ -125,7 +125,13 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("pending.Receipt.Changes.All(Matches)", scoped);
         Assert.Contains("UndoManager.MaxSteps", scoped);
         Assert.Contains("await ApplyScopedArticleAsync(_scopedArticleOriginal", Source("EstimateView.Header.cs"));
-        Assert.Contains("await ApplyScopedModeAsync(snapshot, mode)", Source("EstimateView.Header.cs"));
+        var header = Source("EstimateView.Header.cs");
+        Assert.Contains("await ApplyScopedModeAsync(snapshot, mode)", header);
+        Assert.Contains("original.Preview(targetMode)", header);
+        Assert.Contains("option.IsEnabled = targetMode == mode || plan?.Allowed == true", header);
+        Assert.Contains("SqlFeedSnapshot.ReadEnabledSchema32Kinds", scoped);
+        Assert.Contains("pending?.Adapter is SqlTotalsArticleCommand or SqlSmrModeCommand", scoped);
+        Assert.Contains("loaded.ArticlesAdmitted ? loaded.ArticleOriginal : null", Source("EstimateView.xaml.cs"));
         var totals = Source("EstimateView.CostTotals.cs");
         Assert.Contains("SqlServerCostTotals.CaptureOwnedTotalsAsync", totals);
         Assert.DoesNotContain("SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async", totals);
@@ -134,6 +140,9 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("CanEditTotalsArticle", totals);
         Assert.Contains("ScopedArticleAvailable(_scopedTotalsGridOriginal, article)", totals);
         Assert.Contains("TotalsField(row.Key, column)", totals);
+        Assert.Contains("column switch", totals);
+        Assert.Contains("SqlTotalsArticleCommand article => PrepareInverse", scoped);
+        Assert.Contains("SqlSmrModeCommand mode => PrepareInverse", scoped);
         Assert.Contains("ApplyScopedArticleAsync(_scopedTotalsGridOriginal", Source("EstimateView.CostTotals.Queue.cs"));
         Assert.Contains("await ScopedUndoRedoAsync(undo)", Source("EstimateView.Undo.cs"));
         var structure = Source("EstimateView.ScopedStructure.cs");

@@ -80,6 +80,25 @@ internal static class SqlFeedSnapshot
         }, token);
     }
 
+    // Caller has already captured the fully guarded schema32 cursor in this
+    // Snapshot. Read the small registered capability set once, independently
+    // of native data readback needed to verify a previously confirmed COMMIT.
+    internal static IReadOnlySet<string> ReadEnabledSchema32Kinds(SqlConnection conn, SqlTransaction tx,
+        CancellationToken token)
+    {
+        RequireSnapshot(conn, tx);
+        var enabled = new HashSet<string>(StringComparer.Ordinal);
+        using var cmd = new SqlCommand("SELECT kind FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND enabled=1", conn, tx);
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        while (reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            enabled.Add(reader.GetString(0));
+        }
+        return enabled;
+    }
+
     // Require each projected field's reviewed kind. Unknown enabled kinds
     // invalidate this narrow fixture view, even on an empty feed page.
     internal static bool IsSchema32ProjectionAdmitted(SqlConnection conn, SqlTransaction tx,

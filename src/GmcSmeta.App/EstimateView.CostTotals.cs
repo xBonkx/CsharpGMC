@@ -313,23 +313,26 @@ public partial class EstimateView
         SqlTotalsArticlePolicy.TryFind(TotalsField(key, column), out var article) &&
         ScopedArticleAvailable(_scopedTotalsGridOriginal, article);
 
-    private static string TotalsField(string key, string column) => column == "cost"
-            ? key switch
-            {
-                "pnr" => "pnr_cost",
-                "trans" => "transport_cost",
-                "consumables" => "consumables_cost",
-                "other" => "other_cost",
-                "reserve" => "reserve_cost",
-                _ => "",
-            }
-            : key switch
-            {
-                "smr" => "smr_amount",
-                "pnr" => "pnr_amount",
-                "trans" => "transport_amount",
-                _ => "",
-            };
+    private static string TotalsField(string key, string column) => column switch
+    {
+        "cost" => key switch
+        {
+            "pnr" => "pnr_cost",
+            "trans" => "transport_cost",
+            "consumables" => "consumables_cost",
+            "other" => "other_cost",
+            "reserve" => "reserve_cost",
+            _ => "",
+        },
+        "sell" => key switch
+        {
+            "smr" => "smr_amount",
+            "pnr" => "pnr_amount",
+            "trans" => "transport_amount",
+            _ => "",
+        },
+        _ => "",
+    };
 
     // ------------------------------------------------------------------ editing
     private void TotalsGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)

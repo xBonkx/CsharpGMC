@@ -392,6 +392,21 @@ public partial class EstimateView
         _smrComboSilent = true;
         try
         {
+            foreach (var option in SmrModeCombo.Items.OfType<ComboBoxItem>())
+            {
+                if (_scopedReadNonce is null)
+                {
+                    option.IsEnabled = true;
+                    option.ToolTip = null;
+                    continue;
+                }
+                var targetMode = option.Tag as string;
+                var plan = targetMode is not null && _scopedModeOriginal is { } original &&
+                    original.ContractId == _contractId && original.ProtocolEpoch == _scopedCursor?.ProtocolEpoch
+                    ? original.Preview(targetMode) : null;
+                option.IsEnabled = targetMode == mode || plan?.Allowed == true;
+                option.ToolTip = option.IsEnabled ? null : plan?.RefusalReason ?? "Режим пока недоступен в S-01.";
+            }
             SmrModeCombo.SelectedItem = SmrModeCombo.Items.OfType<ComboBoxItem>()
                 .FirstOrDefault(item => (string?)item.Tag == mode);
         }
@@ -448,7 +463,8 @@ public partial class EstimateView
             SmrEdit.IsReadOnly |= !ScopedArticleAvailable(_scopedArticleOriginal, pct ? SqlTotalsArticle.SmrPercent : SqlTotalsArticle.SmrAmount);
             TransportEdit.IsReadOnly |= !ScopedArticleAvailable(_scopedArticleOriginal, SqlTotalsArticle.TransportAmount);
             PnrEdit.IsReadOnly |= !ScopedArticleAvailable(_scopedArticleOriginal, SqlTotalsArticle.PnrAmount);
-            SmrModeCombo.IsEnabled &= _scopedModeOriginal is not null;
+            SmrModeCombo.IsEnabled &= _scopedModeOriginal is not null &&
+                SmrModeCombo.Items.OfType<ComboBoxItem>().Any(item => item.IsEnabled && (string?)item.Tag != mode);
         }
     }
 

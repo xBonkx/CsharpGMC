@@ -73,7 +73,7 @@ public partial class EstimateView
         SqlTotalsArticleOriginal? ArticleOriginal = null, SqlSmrModeOriginal? ModeOriginal = null,
         IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? StructuralReadback = null, ScopedCells? Cells = null,
         SqlSectionIdentity? StructureIdentity = null, Workspace.ScopedObjectNavigation? TrashNavigation = null,
-        string? TrashNavigationError = null, bool? StageBurstReadback = null);
+        string? TrashNavigationError = null, bool? StageBurstReadback = null, bool ArticlesAdmitted = false);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -93,15 +93,18 @@ public partial class EstimateView
             catch (SqlWriteDependencyException) { /* unsupported forms stay read-only */ }
             SqlTotalsArticleOriginal? articles = null;
             SqlSmrModeOriginal? mode = null;
+            var enabled = SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct);
+            var articlesAdmitted = enabled.Contains(SqlTotalsArticleCommand.FixtureKind);
             // Reuse the identity returned with the canonical safe-mode proof.
             // Unsupported legal/staged documents do not acquire a KP writer.
             if (metadata.Kind == "kp" && !metadata.IsStage && !metadata.StageRest)
             {
-                try { mode = SqlSmrModeOriginal.Read(conn, tx, _contractId, ct, schema32Fixture: true); }
-                catch (Exception ex) when (ex is SqlWriteDependencyException or FormatException or OverflowException)
-                { /* unsafe mode switch remains unavailable */ }
+                if (enabled.Contains(SqlSmrModeCommand.FixtureKind))
+                    try { mode = SqlSmrModeOriginal.Read(conn, tx, _contractId, ct, schema32Fixture: true); }
+                    catch (Exception ex) when (ex is SqlWriteDependencyException or FormatException or OverflowException)
+                    { /* unsafe mode switch remains unavailable */ }
                 if (mode is not null) articles = mode.Identity;
-                else
+                else if (articlesAdmitted || pending?.Adapter is SqlTotalsArticleCommand or SqlSmrModeCommand)
                     try { articles = SqlTotalsArticleOriginal.Read(conn, tx, _contractId, ct, schema32Fixture: true); }
                     catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
             }
@@ -143,7 +146,7 @@ public partial class EstimateView
             }
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, null, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
-                trashNavigation, trashNavigationError, stageBurstReadback);
+                trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted);
         }, token);
     }
 
