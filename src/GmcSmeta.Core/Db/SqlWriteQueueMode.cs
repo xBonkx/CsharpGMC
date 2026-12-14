@@ -42,12 +42,23 @@ internal sealed class SqlWriteQueueMode
             { ScopedIntent = command.Intent };
         }
         var result = await _execute(command).ConfigureAwait(false);
+        // Only a coherent terminal result can leave the dispatch boundary.
+        // Never expose a foreign or incomplete receipt as a confirmed outcome
+        // alongside an unknown-COMMIT flag, even to a caller inspecting only Result.
+        if (result is null ||
+            result.State is not (SqlWriteExecutionState.ConfirmedApplied or SqlWriteExecutionState.ConfirmedFenced or
+                SqlWriteExecutionState.Rejected or SqlWriteExecutionState.Unconfirmed) ||
+            (result.State != SqlWriteExecutionState.ConfirmedApplied && result.Receipt is not null))
+            result = new(SqlWriteExecutionState.Unconfirmed, errorType: "InvalidExecutionResult");
         policy.Observe(command, result);
-        if (result.State == SqlWriteExecutionState.ConfirmedApplied && !policy.Stopped)
-            return ContractCellSaveQueue.Receipt.Success("") with
-            { ScopedIntent = command.Intent, ScopedResult = result };
-        var unknown = result.State == SqlWriteExecutionState.Unconfirmed ||
-            result.State == SqlWriteExecutionState.ConfirmedApplied; // malformed success evidence
+        if (result.State == SqlWriteExecutionState.ConfirmedApplied)
+        {
+            if (!policy.Stopped)
+                return ContractCellSaveQueue.Receipt.Success("") with
+                { ScopedIntent = command.Intent, ScopedResult = result };
+            result = new(SqlWriteExecutionState.Unconfirmed, errorType: "InvalidConfirmedReceipt");
+        }
+        var unknown = result.State == SqlWriteExecutionState.Unconfirmed;
         return ContractCellSaveQueue.Receipt.Reject(
             unknown ? "Исход SQL COMMIT требует сверки." : "SQL Server отклонил операцию.",
             unknownCommit: unknown) with
