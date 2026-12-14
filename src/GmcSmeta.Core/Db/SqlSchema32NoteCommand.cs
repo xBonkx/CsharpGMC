@@ -52,7 +52,7 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
     // silently split a group. The shared note adapter enforces its target budget.
     internal static SqlSchema32NoteCommand CreateGroup(string nonce,
         IEnumerable<SqlNoteWriteBaseline> originals, Guid operation, Guid session,
-        IReadOnlyDictionary<long, string> inputs, Guid atomicGroupId)
+        IReadOnlyDictionary<long, string> inputs, Guid atomicGroupId, SqlCostGroupOriginal? displayGroup = null)
     {
         if (!Guid.TryParseExact(nonce, "N", out _) || atomicGroupId == Guid.Empty)
             throw new InvalidOperationException("Exact fixture nonce and atomic group required.");
@@ -60,7 +60,7 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
         var bounded = originals.Take(SqlNoteWriteBatchAdapter.MaxPositions + 1).ToArray();
         if (bounded.Length is < 2 or > SqlNoteWriteBatchAdapter.MaxPositions)
             throw new ArgumentException("Two to 32 exact fixture note originals required.", nameof(originals));
-        var adapter = new SqlNoteWriteBatchAdapter(bounded, CommandKind);
+        var adapter = new SqlNoteWriteBatchAdapter(bounded, CommandKind, displayGroup: displayGroup);
         return new(nonce, adapter, adapter.CreateIntent(operation, session, inputs, atomicGroupId));
     }
 
@@ -88,7 +88,7 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
     {
         var step = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, confirmed, allowUnchanged);
         var ownAfter = _implementation.AdvanceConfirmed(Intent, confirmed);
-        var adapter = new SqlNoteWriteBatchAdapter(ownAfter, CommandKind, exactHistory: true);
+        var adapter = new SqlNoteWriteBatchAdapter(ownAfter, CommandKind, exactHistory: true, displayGroup: _implementation.DisplayGroup);
         return new(Nonce, adapter, step.CreateInverse(operation, CommandKind));
     }
 
