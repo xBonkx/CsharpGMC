@@ -17,6 +17,17 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.DoesNotContain("LoadMaterialsAsync", route);
         Assert.Contains("if (!Current() || _materialsMode != options.Mode || _materialsSort != options.Sort || options.OrderVersion != _materialsOrderVersion) return;", route);
         Assert.Contains("PublishScopedMaterialsSnapshot(scoped, prepared, expected);", Source("EstimateView.Materials.cs"));
+        Assert.Contains("!_materialsProjection.IsPending && !_materialsSearchProjection.IsPending", route);
+        Assert.Contains("ReferenceEquals(previous, _materialsData)", route);
+        Assert.Contains("ReferenceEquals(_materialsKpPublished, previous)", route);
+        Assert.Contains("ReferenceEquals(ordered.Data, previous)", route);
+        Assert.Contains("MaterialsProjection.TryReuseEqualReadback(previous, snapshot.Data, token)", route);
+        var equalBranch = route[route.IndexOf("if (prepared is null)", StringComparison.Ordinal)..
+            route.IndexOf("else PublishScopedMaterialsSnapshot(snapshot, prepared, revision)", StringComparison.Ordinal)];
+        Assert.Contains("PublishScopedMaterialsEvidence(snapshot);", equalBranch);
+        Assert.DoesNotContain("MaterialsRebuild", equalBranch);
+        Assert.Contains("_scopedMaterialsCells = scoped.Cells;", route);
+        Assert.Contains("_scopedMaterialsCursor = scoped.Cursor;", route);
         Assert.DoesNotContain("SqlServerDatabase.Revision", route);
     }
 
