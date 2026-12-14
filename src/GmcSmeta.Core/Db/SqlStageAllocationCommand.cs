@@ -52,12 +52,19 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         FixtureNonce = nonce;
         this.original = original;
         var g = original.Group;
-        inputs = requested.OrderBy(x => x.SourceId).ThenBy(x => x.StageId).ToArray();
+        // Every admitted input emits at least one pair of exact targets.
+        inputs = requested.Take(SqlWriteBinaryCodec.MaxItems/2+1).OrderBy(x => x.SourceId).ThenBy(x => x.StageId).ToArray();
         var rows = original.Rows.ToDictionary(r => r.Id);
         if (inputs.Length == 0 || inputs.Select(x => (x.StageId, x.SourceId)).Distinct().Count() != inputs.Length ||
             inputs.Any(x => !rows.ContainsKey(x.SourceId) || !original.TargetStages.Contains(x.StageId)))
             throw new ArgumentException("Exact selected allocation originals required.");
-        var changes = new List<SqlWriteChange>();
+        // Intent counts all changes and separate row/group dependencies
+        // together. Reject impossible receipts before materializing formulas.
+        var targets=0;
+        var dependenciesCount=checked(original.Rows.Count+1);
+        foreach(var input in inputs)
+            targets=AddAllocationTargets(targets,rows[input.SourceId].Source.Count,dependenciesCount);
+        var changes = new List<SqlWriteChange>(targets);
         var dependencies = new List<SqlWriteExpectation>();
         for (var i = 0; i < inputs.Length; i++)
         {
@@ -114,6 +121,16 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         foreach (var id in g.Members.Select(m => m.Id).Append(g.FullId))
             requests.Add(new(new(SqlWriteEntity.Contract, id, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive));
         scope = new(requests);
+    }
+
+    internal static int AddAllocationTargets(int already, int nativeNodes, int dependencies)
+    {
+        if (already < 0 || nativeNodes < 1 || dependencies < 1 ||
+            dependencies > SqlWriteBinaryCodec.MaxItems ||
+            already > SqlWriteBinaryCodec.MaxItems-dependencies ||
+            nativeNodes > (SqlWriteBinaryCodec.MaxItems-dependencies-already)/2)
+            throw new SqlWriteDependencyException("Complete stage allocation exceeds the exact receipt target budget.");
+        return already+2*nativeNodes;
     }
 
     private static bool Removes(Input x) => x.Quantity <= (x.Inline ? 0.000001m : 0m);
