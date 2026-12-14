@@ -52,7 +52,10 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
         var requests = SqlStageRenameCommand.IdentityScopes(h).ToList();
         requests.Add(new(new(SqlWriteEntity.Object, h.ObjectId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive));
         if (h.AgreementId is long agreement)
+        {
             requests.Add(new(new(SqlWriteEntity.Agreement, agreement, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive));
+            requests.Add(new(new(SqlWriteEntity.Agreement, agreement, SqlWriteScopeRole.Aggregate), SqlWriteLockMode.Shared));
+        }
         foreach (var id in money.Stages.Select(s => s.Id).Append(h.FullId))
             requests.Add(new(new(SqlWriteEntity.Contract, id, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive));
         foreach (var role in new[] { SqlWriteScopeRole.Membership, SqlWriteScopeRole.Structure, SqlWriteScopeRole.Aggregate })
