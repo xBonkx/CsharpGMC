@@ -128,20 +128,21 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     // Only the captured logical scalar/key survives publication; no raw map
     // reconstruction or fresh SQL rebase on a second edit.
     internal static SqlPurchasePriceKeyCommand CreateOwnedLogical(string nonce, SqlScopedNumericCell original,
-        Guid operation, Guid session, string input)
+        Guid operation, Guid session, string input, bool requireInEstimate = false)
     {
         ArgumentNullException.ThrowIfNull(original);
         return BuildOwnedLogical(nonce, [original], operation, session,
-            new Dictionary<long, string> { [original.PositionId] = input }, null);
+            new Dictionary<long, string> { [original.PositionId] = input }, null, requireInEstimate: requireInEstimate);
     }
 
     internal static SqlPurchasePriceKeyCommand CreateOwnedLogicalGroup(string nonce,
         IEnumerable<SqlScopedNumericCell> originals, Guid operation, Guid session,
-        IReadOnlyDictionary<long, string> inputs, Guid atomicGroupId, SqlCostGroupOriginal? displayGroup = null)
+        IReadOnlyDictionary<long, string> inputs, Guid atomicGroupId, SqlCostGroupOriginal? displayGroup = null,
+        bool requireInEstimate = false)
     {
         ArgumentNullException.ThrowIfNull(originals);
         return BuildOwnedLogical(nonce, originals.Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).ToArray(),
-            operation, session, inputs, atomicGroupId, displayGroup: displayGroup);
+            operation, session, inputs, atomicGroupId, displayGroup: displayGroup, requireInEstimate: requireInEstimate);
     }
 
     // Copy only differing prices. The source and already-equal rows remain
@@ -180,7 +181,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 
     private static SqlPurchasePriceKeyCommand BuildOwnedLogical(string nonce, SqlScopedNumericCell[] rows,
         Guid operation, Guid session, IReadOnlyDictionary<long, string> inputs, Guid? group, bool mixedPart = false,
-        SqlCostGroupOriginal? displayGroup = null, bool keepUnspecified = false)
+        SqlCostGroupOriginal? displayGroup = null, bool keepUnspecified = false, bool requireInEstimate = false)
     {
         if (!Guid.TryParseExact(nonce, "N", out _) || group == Guid.Empty)
             throw new InvalidOperationException("Exact owned logical original and group identity required.");
@@ -204,7 +205,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         }
         var basis = rows.OrderBy(o => o.PositionId)
             .Select(o => new Basis(o.Identity, o.Value, o.FormulaEvidence, null)).ToArray();
-        return Build(basis, rows[0].Field, operation, session, inputs, group, displayGroup, null, nonce, keepUnspecified);
+        return Build(basis, rows[0].Field, operation, session, inputs, group, displayGroup, null, nonce, keepUnspecified, requireInEstimate);
     }
 
     internal IEnumerable<long> PositionIds => originals.Select(o => o.Identity.PositionId);
@@ -250,7 +251,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 
     private static SqlPurchasePriceKeyCommand Build(Basis[] originals, SqlPositionNumericField field,
         Guid operationId, Guid session, IReadOnlyDictionary<long, string>? inputs, Guid? group,
-        SqlCostGroupOriginal? displayGroup, decimal? markupPercent, string? fixtureNonce = null, bool keepUnspecified = false)
+        SqlCostGroupOriginal? displayGroup, decimal? markupPercent, string? fixtureNonce = null, bool keepUnspecified = false, bool requireInEstimate = false)
     {
         var column = SqlPositionNumericPolicy.Column(field);
         var hasFormula = SqlPositionNumericPolicy.HasFormula(field);
@@ -270,6 +271,8 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             changes[i * stride + stride - 1] = new(Target(original, column), original.Price, desired.Value);
         }
         var dependencies = originals.SelectMany(o => SqlPositionNumericPolicy.Dependencies(o.Identity, field));
+        if (requireInEstimate && hasFormula)
+            dependencies = dependencies.Concat(originals.Select(o => new SqlWriteExpectation(Target(o, "out_of_kp"), SqlWriteValue.From(false))));
         if (displayGroup is not null) dependencies = dependencies.Append(displayGroup.Evidence);
         if (displayGroup?.RequiresUnsigned == true)
             dependencies = dependencies.Append(new(new(SqlWriteEntity.Contract, displayGroup.ContractId, "locked"),
@@ -299,7 +302,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         var receipt = SqlWriteReceipt.RequireConfirmed(ownerSession, Intent, result);
         var advanced = AdvanceBasis(receipt);
         return Build(advanced, Field, operationId, ownerSession,
-            new Dictionary<long, string> { [advanced[0].Identity.PositionId] = input }, null, null, null, FixtureNonce);
+            new Dictionary<long, string> { [advanced[0].Identity.PositionId] = input }, null, null, null, FixtureNonce, requireInEstimate: RequiresInEstimate);
     }
 
     private (SqlWriteChange? Formula, SqlWriteChange Price) Changes(int index)
@@ -365,6 +368,9 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         RequireIntent(intent);
     }
 
+    private bool RequiresInEstimate => Intent.Expectations.Any(e => e.Target.Entity == SqlWriteEntity.Position &&
+        e.Target.Field == "out_of_kp" && Equals(e.Expected.Value, false));
+
     public SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
         RequireIntent(intent);
@@ -373,7 +379,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         displayGroup?.RequireCurrent(connection, transaction);
         var targets = originals.Select(o => (o.Identity.ContractId, o.Identity.PositionId)).ToArray();
         var current = FixtureNonce is not null
-            ? SqlPurchasePriceOriginal.ReadCurrentSchema32(connection, transaction, targets, Field)
+            ? SqlPurchasePriceOriginal.ReadCurrentSchema32(connection, transaction, targets, Field, requireInEstimate: RequiresInEstimate)
             : SqlPurchasePriceOriginal.ReadCurrentTargets(connection, transaction, targets, Field, includeMarkupCost: markup);
         var column = SqlPositionNumericPolicy.Column(Field);
         var edits = new SqlPurchasePricePhysicalEdit[originals.Length];
