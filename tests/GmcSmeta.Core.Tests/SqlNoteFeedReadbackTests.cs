@@ -23,6 +23,11 @@ public sealed class SqlNoteFeedReadbackTests
         Assert.Equal(SqlNoteFeedRefreshState.Ready, plan.State);
         Assert.Equal(new long[] { 1, 2 }, plan.Positions);
         Assert.Empty(SqlNoteFeedReadback.Plan(ticket, Page(ticket, [Note(100)])).Positions);
+        var trash = SqlNoteFeedReadback.Plan(ticket, Page(ticket, [new(SqlWriteEntity.Trash, 17, "snapshot")]));
+        Assert.Equal(SqlNoteFeedRefreshState.Ready, trash.State);
+        Assert.Empty(trash.Targets);
+        Assert.Equal(SqlNoteFeedRefreshState.RequiresResync,
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [new(SqlWriteEntity.Trash, 17, "unknown")])).State);
     }
 
     [Fact]
