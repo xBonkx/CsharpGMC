@@ -53,7 +53,8 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
         var requests = new List<SqlWriteScopeRequest>
         {
             new(new(SqlWriteEntity.Object, s.ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
-            new(new(SqlWriteEntity.Object, s.ObjectId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive)
+            new(new(SqlWriteEntity.Object, s.ObjectId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive),
+            new(new(SqlWriteEntity.Trash, s.TrashId, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive)
         };
         foreach (var id in money.Stages.Select(stage => stage.Id).Append(s.FullId).Append(s.OldId))
             requests.Add(new(new(SqlWriteEntity.Contract, id, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive));
@@ -117,7 +118,7 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
             if (epoch is Guid expectedEpoch && cursor.ProtocolEpoch != expectedEpoch)
                 throw new SqlWriteDependencyException("Изменилось поколение протокола корзины.");
             using var record = SqlServerTrash.ReadStageRestoreRecord(conn, tx, trashId, token: ct);
-            if (displayed is not null && record.Entry != displayed)
+            if (displayed is not null && !SqlServerTrash.SameTrashMetadata(record.Entry, displayed))
                 throw new SqlWriteDependencyException("Запись корзины изменилась. Обновите список.");
             var original = Read(conn, tx, trashId, record, ct);
             if (fullId is long expectedFull && original.Snapshot.FullId != expectedFull ||
