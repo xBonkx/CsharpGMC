@@ -188,6 +188,8 @@ public partial class MainWindow
     /// <summary>Смета документа в Excel (kp_export): разделы, строки, количества, цены, суммы.</summary>
     private async void ExportEstimate(DocRow doc)
     {
+        if (_kpExportInProgress) return;
+        _kpExportInProgress = true;
         try
         {
             if (_serverConn is null || _sqlConnectionString is not { } connection) return;
@@ -277,6 +279,7 @@ public partial class MainWindow
             LogError(ex);
             MessageBox.Show(this, ex.Message, "Экспорт сметы", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
+        finally { _kpExportInProgress = false; }
     }
 
     /// <summary>Закупки — контроль оборудования по документу (proc_view).</summary>
