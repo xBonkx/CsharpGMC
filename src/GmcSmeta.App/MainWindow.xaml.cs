@@ -1350,9 +1350,11 @@ public partial class MainWindow : Window
     private void OpenTrash()
     {
         if (_shellTrashBusy) return;
-        if (_shellTrashPending is not null && ScopedShellNonce is { } recoveryNonce)
+        if (_shellTrashPending is not null)
         {
-            _ = OpenOwnedShellTrashAsync(recoveryNonce);
+            if (ScopedShellNonce is { } recoveryNonce)
+                _ = OpenOwnedShellTrashAsync(recoveryNonce);
+            else StatusText.Text = "Сначала вернитесь к исходному подключению S-01 и сверьте операцию корзины.";
             return;
         }
         if (PageHost.Content is EstimateView { ScopedNonce: not null } scoped)
