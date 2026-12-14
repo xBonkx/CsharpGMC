@@ -1257,6 +1257,51 @@ internal static class SqlSchema32StructuralChecks
             SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,legalRestore.Intent).State==SqlWriteExecutionState.ConfirmedApplied,
             "Legal stage restore lost membership, allocated quantities or journal evidence.");
         Pass("s1_schema32_legal_stage_trash_restore_exact_agreement_and_stale_version");
+        // A signed sibling does not make an otherwise independent unsigned
+        // stage immutable. The remainder's calculated contribution must move
+        // with quantities, not retain the pre-delete parent SMR.
+        var legalRestCommand=SqlStageCreationCommand.CreateOwnedSchema32(nonce,
+            Await(SqlStageCreationCommand.CaptureOwnedSchema32Async(cs,nonce,legalParent,true)),Guid.NewGuid(),session);
+        var legalRest=Await(legalRestCommand.ReadConfirmedCreatedIdAsync(cs,session,
+            Applied(legalRestCommand.Intent,legalRestCommand)));
+        var signedSibling=SqlStageCreationCommand.CreateOwnedSchema32(nonce,
+            Await(SqlStageCreationCommand.CaptureOwnedSchema32Async(cs,nonce,legalParent,false)),Guid.NewGuid(),session);
+        var signedSiblingId=Await(signedSibling.ReadConfirmedCreatedIdAsync(cs,session,
+            Applied(signedSibling.Intent,signedSibling)));
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlStageDeleteCommand.FixtureKind,legalParent);
+            using var cmd=new SqlCommand("""
+                UPDATE dbo.contracts SET stage_sum=100,smr_mode=N'sum',smr_amount=11,transport_amount=0 WHERE id=@signed;
+                UPDATE dbo.contracts SET smr_mode=N'percent',smr_percent=10,transport_amount=0 WHERE id=@rest;
+                UPDATE dbo.contracts SET smr_mode=N'percent',smr_percent=20,transport_amount=0 WHERE id=@stage;
+                """,conn,tx);
+            cmd.Parameters.Add("@signed",SqlDbType.BigInt).Value=signedSiblingId;
+            cmd.Parameters.Add("@rest",SqlDbType.BigInt).Value=legalRest;
+            cmd.Parameters.Add("@stage",SqlDbType.BigInt).Value=restoredLegalStage;
+            cmd.ExecuteNonQuery();
+            tx.Commit();
+        }
+        var calculatedDelete=SqlStageDeleteCommand.CreateOwnedSchema32(nonce,
+            Await(SqlStageDeleteCommand.CaptureOwnedSchema32Async(cs,nonce,legalParent,restoredLegalStage)),Guid.NewGuid(),session);
+        var calculatedAck=Applied(calculatedDelete.Intent,calculatedDelete);
+        var calculatedValues=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>calculatedDelete.ReadReceiptValues(conn,tx,ct),default));
+        Check(calculatedAck.Receipt!.Changes.All(c=>calculatedValues[c.Target].Equals(c.After)),
+            "Calculated remainder deletion failed exact parent money receipt.");
+        var calculatedTrash=Await(SqlServerTrash.ReadOwnedStageEntriesAsync(cs,nonce,legalParent,epoch)).Single();
+        var calculatedRestore=SqlStageRestoreCommand.CreateOwnedSchema32(nonce,
+            Await(SqlStageRestoreCommand.CaptureOwnedEntryAsync(cs,nonce,calculatedTrash,legalParent,epoch)),Guid.NewGuid(),peer);
+        var calculatedRestoreAck=Applied(calculatedRestore.Intent,calculatedRestore);
+        var calculatedRestored=Await(calculatedRestore.ReadConfirmedRestoredIdAsync(cs,peer,calculatedRestoreAck));
+        var calculatedRestoreValues=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>calculatedRestore.ReadReceiptValues(conn,tx,ct),default));
+        Check(calculatedRestored!=restoredLegalStage &&
+            calculatedRestoreAck.Receipt!.Changes.All(c=>calculatedRestoreValues[c.Target].Equals(c.After)) &&
+            Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,legalParent)).Rows.Single().PerStage.Sum()==3m,
+            "Calculated remainder restoration failed exact parent money or quantity receipt.");
+        Pass("s1_schema32_signed_sibling_calculated_rest_stage_delete_restore");
         var delayedAllocation=Allocation(2m,null,session);
         var delayedCreation=CreateStage(false,session);
         var delayedTransfer=Move(Transfer());
