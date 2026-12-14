@@ -42,8 +42,8 @@ public sealed class ContractCellSaveQueue
     private readonly Func<Edit, OrderedWriteGate.Ticket?, Task<Receipt>>? _write;
     private readonly SqlWriteQueueMode? _scoped;
     private int _pendingPayloadBytes;
-    private object? _scopedGateIdentity;
-    private long _lastScopedSequence;
+    private object? _reservationGateIdentity;
+    private long _lastReservationSequence;
     private readonly TimeSpan _debounce;
     private TaskCompletionSource<bool>? _idle;
     private bool _running;
@@ -200,9 +200,7 @@ public sealed class ContractCellSaveQueue
                             : "Правка не отправлена: предыдущая операция не подтверждена SQL Server.",
                         _firstFailure?.Revision ?? "") with { ScopedIntent = command.Intent });
                 }
-                if (!_scoped!.Owns(command.Intent) ||
-                    _scopedGateIdentity is not null && (!ReferenceEquals(_scopedGateIdentity, ticket.GateIdentity) ||
-                        ticket.Sequence <= _lastScopedSequence))
+                if (!_scoped!.Owns(command.Intent) || !AcceptReservationOrder(ticket))
                 {
                     // A refused action creates a gap in the input sequence.
                     // Keep the accepted prefix; stop new submissions until readback.
@@ -210,8 +208,6 @@ public sealed class ContractCellSaveQueue
                     ticket.Dispose();
                     return Task.FromResult(refused);
                 }
-                _scopedGateIdentity ??= ticket.GateIdentity;
-                _lastScopedSequence = ticket.Sequence;
             }
             else
             {
@@ -231,6 +227,16 @@ public sealed class ContractCellSaveQueue
                     return Task.FromResult(Receipt.Reject(
                         "Правка не отправлена: предыдущая операция не подтверждена SQL Server.",
                         _firstFailure?.Revision ?? ""));
+                }
+                if (reservation is not null && !AcceptReservationOrder(reservation))
+                {
+                    // The single consumer must never wait for a predecessor queued behind it.
+                    // Refuse the new submission, keep the already admitted prefix and unblock its chain.
+                    _blocked = true;
+                    var refused = Receipt.Reject("Изменился контекст или порядок очереди SQL.");
+                    _firstFailure ??= refused;
+                    reservation.Dispose();
+                    return Task.FromResult(refused);
                 }
             }
             var bytes = command?.Intent.EncodedPayloadBytes ?? 0;
@@ -261,6 +267,18 @@ public sealed class ContractCellSaveQueue
             }
             return completion.Task;
         }
+    }
+
+    // Caller holds _sync. A queue represents one ordered document stream.
+    private bool AcceptReservationOrder(OrderedWriteGate.Ticket ticket)
+    {
+        if (_reservationGateIdentity is not null &&
+            (!ReferenceEquals(_reservationGateIdentity, ticket.GateIdentity) ||
+             ticket.Sequence <= _lastReservationSequence))
+            return false;
+        _reservationGateIdentity ??= ticket.GateIdentity;
+        _lastReservationSequence = ticket.Sequence;
+        return true;
     }
 
     // Caller holds _sync. Preserve the refused immutable input and make the

@@ -1,3 +1,5 @@
+14.12.2026 — R53 PARTIAL: общая проверка порядка резервов предотвращает зависание legacy-очереди. Регрессия: до правки TimeoutException, после 19/19 адресных xUnit PASS. Остальные владельцы, Windows и SQL открыты. [Доказательства](S1_REMAINING_STEPS_20261214.md).
+
 14.12.2026 — R65 / S‑1.51 PARTIAL: Release-сборки `GmcSmeta.slnx` и отдельного `GmcSmeta.Pilot.E2E` прошли в облаке, 0 ошибок. Исправлены три тестовых файла (имена локальных переменных и импорт StageBatchPlanner); стенд не запускался. [Доказательства](S1_REMAINING_STEPS_20261214.md).
 
 14.12.2026 — R65 / S‑1.51 PARTIAL: восстановлена компиляция Windows-target App.Checks и Core.Tests; 148/148 адресных xUnit PASS в Linux. Windows runtime, SQL Pilot и полный набор не запускались; счётчики не менялись. [Доказательства](S1_REMAINING_STEPS_20261214.md).
