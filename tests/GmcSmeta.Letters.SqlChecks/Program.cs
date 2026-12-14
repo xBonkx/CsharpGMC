@@ -246,10 +246,51 @@ internal static class Program
                 "history snapshots were not preserved");
             passed++;
 
+            // The archive backup must pair document revisions and history.
+            // First exercise the default legacy database (Snapshot is not enabled).
+            var legacyCapture = SqlServerLettersBackup.Capture(connection);
+            Check(legacyCapture.Letters.Count == sql.List().Count &&
+                  legacyCapture.History.Count == SqlServerLettersBackup.ExportHistory(connection).Count &&
+                  legacyCapture.Letters.All(d => legacyCapture.History.Where(h => h.LetterId == d.Id)
+                      .Max(h => h.Revision) == d.Revision),
+                "legacy backup returned inconsistent letter/history revisions");
+            passed++;
+
+            // Enable Snapshot ONLY on this disposable CI-owned database.
+            using (var setup = new SqlConnection(connection))
+            {
+                setup.Open();
+                using var enable = new SqlCommand($"ALTER DATABASE [{firstName}] SET ALLOW_SNAPSHOT_ISOLATION ON", setup);
+                enable.ExecuteNonQuery();
+            }
+            SqlServerLettersBackup.ArchiveSnapshot captured;
+            using (var writer = new SqlConnection(connection))
+            {
+                writer.Open();
+                using var pending = writer.BeginTransaction();
+                try
+                {
+                    using var update = new SqlCommand(
+                        "UPDATE dbo.gmc_letters SET revision=revision+1 WHERE id=@id", writer, pending);
+                    update.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = primary.Id;
+                    Check(update.ExecuteNonQuery() == 1, "backup probe did not hold the letter row");
+                    captured = Task.Run(() => SqlServerLettersBackup.Capture(connection))
+                        .WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+                    Check(captured.Letters.Single(d => d.Id == primary.Id).Revision ==
+                          legacyCapture.Letters.Single(d => d.Id == primary.Id).Revision,
+                        "snapshot backup waited for or exposed an uncommitted writer");
+                }
+                finally { pending.Rollback(); }
+            }
+            Check(captured.Letters.All(d => captured.History.Where(h => h.LetterId == d.Id)
+                      .Max(h => h.Revision) == d.Revision),
+                "snapshot backup mixed letter/history revisions");
+            passed++;
+
             var restoreConnection = CreatePilot(builder, secondName);
             createdSecond = true;
-            var archive = sql.List();
-            var historyEntries = SqlServerLettersBackup.ExportHistory(connection);
+            var archive = captured.Letters;
+            var historyEntries = captured.History;
             var releases = new[] { new SqlServerLettersBackup.ReleaseRecord(primary.Id, relPath,
                 snapshot, new string('a', 64), false) };
             // The archive is already installed. Exercise direct write calls, not
