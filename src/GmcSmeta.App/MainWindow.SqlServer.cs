@@ -434,6 +434,8 @@ public partial class MainWindow
             _startupClosed) return;
         if (PageHost.Content is EstimateView editing && !editing.CanTransferDocument)
             throw new InvalidOperationException("Сначала завершите текущие правки и сверку.");
+        if (_shellTrashPending is { } pending && TrashAffectsContract(pending.Command.Adapter, restored.Id))
+            throw new InvalidOperationException("Сначала сверьте операцию корзины через F5.");
         if (_estimateCache.TryGetValue(restored.Id, out var cached) && !cached.CanTransferDocument)
             throw new InvalidOperationException("Документ содержит незавершённые локальные операции.");
         RetainScopedShellBinding();
