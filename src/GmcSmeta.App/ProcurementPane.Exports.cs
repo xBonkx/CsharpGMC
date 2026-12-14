@@ -12,6 +12,11 @@ namespace GmcSmeta.App;
 public partial class ProcurementPane
 {
     private bool _controlExportBusy;
+    private int _controlExportVisibilityGeneration;
+
+    // A hidden pane can become visible again without unloading or changing
+    // its data generation. Do not revive a report from the previous visit.
+    private void InvalidateBuyReportVisit() => ++_controlExportVisibilityGeneration;
 
     // Reports are read-only even when no row has a writable original.
     // Keep the displayed generation and any newer observed sparse ACK.
@@ -28,6 +33,7 @@ public partial class ProcurementPane
     private async void ProcurementExport_Click(object sender, RoutedEventArgs e)
     {
         if (_controlExportBusy || !IsLoaded) return;
+        if (!IsVisible) return;
         var nonce = _scopedBuyNonce;
         if (nonce is not null && !ScopedBuyReportReady)
         {
@@ -39,7 +45,9 @@ public partial class ProcurementPane
         var generation = _reloadGeneration;
         var basis = _scopedBuySnapshot;
         var observed = _scopedBuyHistoryCursor;
-        bool IsCurrent() => IsLoaded && IsVisible && attachment == _attachmentGeneration &&
+        var visit = _controlExportVisibilityGeneration;
+        bool IsCurrent() => IsLoaded && IsVisible && visit == _controlExportVisibilityGeneration &&
+            attachment == _attachmentGeneration &&
             (nonce is null || ScopedBuyReportReady && generation == _reloadGeneration &&
                 ReferenceEquals(basis, _scopedBuySnapshot) && ReferenceEquals(observed, _scopedBuyHistoryCursor));
         SetStatus("Подготовка выгрузки контроля…");
@@ -99,10 +107,12 @@ public partial class ProcurementPane
         var generation = _reloadGeneration;
         var basis = _scopedBuySnapshot;
         var observed = _scopedBuyHistoryCursor;
-        bool IsCurrent() => nonce is null ? operation!.IsCurrent() :
-            ScopedBuyReportReady && attachment == _attachmentGeneration && generation == _reloadGeneration &&
-            ReferenceEquals(basis, _scopedBuySnapshot) && ReferenceEquals(observed, _scopedBuyHistoryCursor) &&
-            selectedIds.SetEquals(SelectedBuyingIds());
+        var visit = _controlExportVisibilityGeneration;
+        bool IsCurrent() => IsLoaded && IsVisible && visit == _controlExportVisibilityGeneration &&
+            (nonce is null ? operation!.IsCurrent() :
+                ScopedBuyReportReady && attachment == _attachmentGeneration && generation == _reloadGeneration &&
+                ReferenceEquals(basis, _scopedBuySnapshot) && ReferenceEquals(observed, _scopedBuyHistoryCursor) &&
+                selectedIds.SetEquals(SelectedBuyingIds()));
 
         _controlExportBusy = true;
         SetStatus("Подготовка заявки в цех…");
@@ -131,8 +141,9 @@ public partial class ProcurementPane
             var preview = new ProcurementShopOrderPreview(snapshot.info,
                 ProcurementRequestPlanner.ShopPrintRows(snapshot.positions), snapshot.selectedOnly)
             { Owner = Window.GetWindow(this) };
-            if (preview.ShowDialog() != true) { SetStatus("Печать заявки отменена."); return; }
+            var previewAccepted = preview.ShowDialog() == true;
             if (!IsCurrent()) return;
+            if (!previewAccepted) { SetStatus("Печать заявки отменена."); return; }
             var file = new SaveFileDialog
             {
                 Title = "Заявка в цех",
@@ -142,8 +153,9 @@ public partial class ProcurementPane
                 AddExtension = true,
                 OverwritePrompt = true
             };
-            if (file.ShowDialog(Window.GetWindow(this)) != true) { SetStatus("Печать заявки отменена."); return; }
+            var fileAccepted = file.ShowDialog(Window.GetWindow(this)) == true;
             if (!IsCurrent()) return;
+            if (!fileAccepted) { SetStatus("Печать заявки отменена."); return; }
             var lines = preview.Lines;
             var number = preview.Number;
             var due = preview.Due;
