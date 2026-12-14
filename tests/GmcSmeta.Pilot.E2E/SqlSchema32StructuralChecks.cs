@@ -277,6 +277,51 @@ internal static class SqlSchema32StructuralChecks
         Pass("s1_schema32_stage_distribution_coherent_cursor_allocations_and_totals");
         Pass("s1_schema32_stage_target_atomic_parent_money_and_signed_barrier");
         var delayedTarget=StageTarget(1,222m,session);
+        var creationParent=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("SELECT id FROM dbo.contracts WHERE name=N'S1 creation parent'",conn,tx);
+            return SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct));
+        },default));
+        SqlStageCreationCommand CreateStage(bool rest,Guid owner)=>SqlStageCreationCommand.CreateOwnedSchema32(
+            nonce,Await(SqlStageCreationCommand.CaptureOwnedSchema32Async(cs,nonce,creationParent,rest)),Guid.NewGuid(),owner);
+        var disabledCreation=CreateStage(false,session);
+        Check(Execute(disabledCreation.Intent,disabledCreation).State==SqlWriteExecutionState.Rejected,
+            "Disabled stage creation executed.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var enable=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=@kind AND enabled=0 AND protocol_version=2",conn,tx);
+            enable.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlStageCreationCommand.FixtureKind;
+            Check(enable.ExecuteNonQuery()==1,"Missing stage creation registration.");
+            tx.Commit();
+        }
+        var createStage=CreateStage(false,session);
+        var staleCreate=CreateStage(false,peer);
+        Check(!createStage.PrepareScope(createStage.Intent).ConflictsWith(foreign.PrepareScope(foreign.Intent)),
+            "Stage creation scope is not object-local.");
+        var createAck=Applied(createStage.Intent,createStage);
+        var createdId=Await(createStage.ReadConfirmedCreatedIdAsync(cs,session,createAck));
+        Check(Execute(staleCreate.Intent,staleCreate).State==SqlWriteExecutionState.Rejected,
+            "Stale stage numbering accepted.");
+        var createRest=CreateStage(true,session);
+        var staleRest=CreateStage(true,peer);
+        var restAck=Applied(createRest.Intent,createRest);
+        var restId=Await(createRest.ReadConfirmedCreatedIdAsync(cs,session,restAck));
+        var createdDistribution=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
+        Check(createdDistribution.Stages.Count==1 && createdDistribution.Stages[0].Id==createdId &&
+            createdDistribution.Remaining?.Id==restId && createdDistribution.Remaining.Locked &&
+            createdDistribution.Rows.Single().Rest==10m &&
+            createdDistribution.Totals.Single(t=>t.Id==restId).Materials==20m,
+            "Created stage/rest membership or totals not confirmed.");
+        Check(Execute(staleRest.Intent,staleRest).State==SqlWriteExecutionState.Rejected,
+            "Second computed rest accepted.");
+        Check(Await(createRest.ReadConfirmedCreatedIdAsync(cs,session,
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,createRest.Intent)))==restId,
+            "Rest identity lost after journal reconciliation.");
+        Pass("s1_schema32_stage_creation_exact_number_rest_and_reconciliation");
+        var delayedCreation=CreateStage(false,session);
         var delayedTransfer=Move(Transfer());
         var delayedRename=Rename(RenameOriginal(),"delayed name");
         return new(outcomes.ToArray(),[
@@ -284,7 +329,8 @@ internal static class SqlSchema32StructuralChecks
             new(transferRestore.Intent,delayedTransfer.Intent,delayedTransfer),
             new(renameRedo.Intent,delayedRename.Intent,delayedRename),
             new(stageRedo.Intent,delayedStage.Intent,delayedStage),
-            new(assignTarget.Intent,delayedTarget.Intent,delayedTarget)
+            new(assignTarget.Intent,delayedTarget.Intent,delayedTarget),
+            new(createRest.Intent,delayedCreation.Intent,delayedCreation)
         ]);
     }
 }

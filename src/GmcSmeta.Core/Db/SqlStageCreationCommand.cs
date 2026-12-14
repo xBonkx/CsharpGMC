@@ -1,0 +1,258 @@
+using System.Data;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>Creation of a normal stage or the missing calculated remainder.
+/// Existing creation, allocation and financial DML stay in one transaction.
+/// Creation is a lifecycle operation: generated identities are recovered from
+/// the committed audit marker, never from a later MAX(id) lookup.</summary>
+internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
+{
+    internal const string FixtureKind = "fixture32_stage_create";
+    internal string FixtureNonce { get; }
+    internal SqlWriteIntent Intent { get; }
+    public string Kind => FixtureKind;
+    internal sealed record Member(long Id, int Number, bool Rest, bool Locked, string Name);
+    internal sealed record Original(Guid Epoch, long FullId, long ObjectId, long? AgreementId,
+        string Name, string HeaderDigest, IReadOnlyList<Member> Members, bool Rest, string? RestDigest);
+    private readonly Original original;
+    private readonly SqlWriteScopePlan scope;
+
+    private SqlStageCreationCommand(string nonce, Original original, Guid operation, Guid session)
+    {
+        if (!Guid.TryParseExact(nonce, "N", out _))
+            throw new ArgumentException("Exact owned fixture nonce required.", nameof(nonce));
+        FixtureNonce = nonce;
+        this.original = original;
+        var target = new SqlWriteTarget(SqlWriteEntity.Contract, original.FullId,
+            original.Rest ? "rest_creation" : "stage_creation");
+        Intent = new(operation, session, FixtureKind,
+            [new(target, SqlWriteValue.From(null), SqlWriteValue.From(operation.ToString("N")))],
+            [new(new(SqlWriteEntity.Contract, original.FullId, "stage_creation_snapshot"),
+                SqlWriteValue.From(SqlActSignatureCommand.Digest(original)))], protocolEpoch: original.Epoch);
+        var requests = new List<SqlWriteScopeRequest>
+        {
+            new(new(SqlWriteEntity.Object, original.ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
+            // Existing insertion takes the next order within the object.
+            new(new(SqlWriteEntity.Object, original.ObjectId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive),
+            new(new(SqlWriteEntity.Contract, original.FullId, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive),
+            new(new(SqlWriteEntity.Contract, original.FullId, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Contract, original.FullId, SqlWriteScopeRole.Structure), SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Contract, original.FullId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive),
+            new(new(SqlWriteEntity.Contract, original.FullId, SqlWriteScopeRole.Aggregate), SqlWriteLockMode.Exclusive)
+        };
+        if (original.AgreementId is long agreement)
+            foreach (var role in new[] { SqlWriteScopeRole.State, SqlWriteScopeRole.Identity,
+                SqlWriteScopeRole.Membership, SqlWriteScopeRole.Aggregate })
+                requests.Add(new(new(SqlWriteEntity.Agreement, agreement, role),
+                    role == SqlWriteScopeRole.Membership ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared));
+        requests.AddRange(original.Members.Select(m => new SqlWriteScopeRequest(
+            new(SqlWriteEntity.Contract, m.Id, SqlWriteScopeRole.State),
+            original.Rest ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared)));
+        scope = new(requests);
+    }
+
+    private static Original Read(SqlConnection conn, SqlTransaction tx, long fullId, bool rest,
+        CancellationToken token = default)
+    {
+        SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, fullId, token);
+        using var cmd = new SqlCommand("""
+            SELECT pm.epoch,f.object_id,f.agreement_id,f.name,f.number,f.[date],f.vat_rate,
+                   f.company_id,f.smr_mode,f.smr_percent,f.kp_phase,f.form,f.m2_mode,
+                   CONVERT(varchar(16),g.row_version,2),o.name,
+                   f.smr_amount,f.transport_amount,f.pnr_amount
+            FROM dbo.contracts f JOIN dbo.objects o ON o.id=f.object_id
+            LEFT JOIN dbo.agreements g ON g.id=f.agreement_id AND g.object_id=f.object_id
+            CROSS JOIN dbo.gmc_write_protocol pm
+            WHERE f.id=@full AND f.kind=N'kp' AND f.stage_of IS NULL AND f.stage_rest=0
+              AND f.base_contract_id IS NULL AND f.locked=0 AND o.archived=0
+              AND pm.id=1 AND pm.protocol_version=2
+              AND (f.agreement_id IS NULL OR (g.id IS NOT NULL AND g.archived=0))
+              AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
+                  WHERE ml.document_id=f.id AND (f.agreement_id IS NULL OR ml.agreement_id<>f.agreement_id))
+              AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),f.id)
+                  AND m.[value] IS NOT NULL)
+              AND (
+            """ + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ");" + """
+            SELECT s.id,s.stage_no,s.stage_rest,s.locked,s.name,
+                CASE WHEN s.object_id=f.object_id AND s.kind=N'kp' AND s.base_contract_id IS NULL
+                    AND (s.agreement_id=f.agreement_id OR (s.agreement_id IS NULL AND f.agreement_id IS NULL))
+                    AND (s.company_id=f.company_id OR (s.company_id IS NULL AND f.company_id IS NULL))
+                    AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
+                        WHERE ml.document_id=s.id AND (f.agreement_id IS NULL OR ml.agreement_id<>f.agreement_id))
+                    AND NOT EXISTS(SELECT 1 FROM dbo.meta m
+                        WHERE m.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),s.id) AND m.[value] IS NOT NULL)
+                    THEN 1 ELSE 0 END
+            FROM dbo.contracts s JOIN dbo.contracts f ON f.id=s.stage_of
+            WHERE f.id=@full ORDER BY s.id;
+            """, conn, tx);
+        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        Guid epoch; long objectId; long? agreement; string name, digest;
+        var members = new List<Member>();
+        using (var r = SqlReadCancellation.ExecuteReader(cmd, token))
+        {
+            if (!r.Read() || r.IsDBNull(3))
+                throw new SqlWriteDependencyException("Полное КП недоступно для создания этапа.");
+            epoch = r.GetGuid(0); objectId = SqlInteger.ReadInt64(r, 1);
+            agreement = r.IsDBNull(2) ? null : SqlInteger.ReadInt64(r, 2);
+            name = r.GetString(3);
+            var header = new object[r.FieldCount];
+            r.GetValues(header);
+            digest = SqlActSignatureCommand.Digest(header.Select(v => v is DBNull ? null : v).ToArray());
+            if (r.Read() || !r.NextResult()) throw new SqlWriteDependencyException("Неоднозначное полное КП.");
+            while (r.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                if (members.Count >= 200 || Enumerable.Range(0, 5).Any(r.IsDBNull) || r.GetInt32(5) != 1)
+                    throw new SqlWriteDependencyException("Неоднозначный состав этапов.");
+                members.Add(new(SqlInteger.ReadInt64(r, 0), SqlInteger.ReadInt32(r, 1),
+                    SqlFlag.Read(r, 2), SqlFlag.Read(r, 3), r.GetString(4)));
+            }
+            if (r.NextResult()) throw new InvalidDataException("Unexpected stage creation result.");
+        }
+        if (members.Count(m => m.Rest) > 1 || members.Select(m => m.Number).Distinct().Count() != members.Count ||
+            members.Any(m => m.Number <= 0) || rest && members.Any(m => m.Rest))
+            throw new SqlWriteDependencyException("Номер этапа или остаток уже существует.");
+        var next = checked(members.Select(m => m.Number).DefaultIfEmpty(0).Max() + 1);
+        var title = rest ? "Остаток" : $"Этап {next}";
+        if ((name.Trim().Length == 0 ? title : name.Trim() + " — " + title).Length > 255)
+            throw new SqlWriteDependencyException("Название создаваемого этапа слишком длинное.");
+        // Rest clones source metadata and components and uses current stage
+        // quantities and money. Hash native SQL values in bounded row order,
+        // not an additional retained full-document Undo snapshot.
+        var restDigest = rest ? ReadRestDigest(conn, tx, fullId, token) : null;
+        return new(epoch, fullId, objectId, agreement, name, digest, members.AsReadOnly(), rest, restDigest);
+    }
+
+    private static string ReadRestDigest(SqlConnection conn, SqlTransaction tx, long fullId, CancellationToken token)
+    {
+        using var cmd = new SqlCommand("""
+            SELECT s.id,s.stage_sum,s.smr_mode,s.smr_percent,s.smr_amount,s.transport_amount,s.pnr_amount,s.form
+                FROM dbo.contracts s WHERE s.stage_of=@full ORDER BY s.id;
+            SELECT sy.id,sy.parent_id,sy.name,sy.[order],sy.heading,sy.smr_amount
+                FROM dbo.systems sy WHERE sy.contract_id=@full ORDER BY sy.id;
+            SELECT p.id,p.system_id,p.parent_id,p.catalog_item_id,p.num,p.basis,p.name,p.unit,p.qty,p.price,
+                p.purchase_price,p.note,p.extra_json,p.[order],p.out_of_kp,p.formulas,p.area_manual,
+                p.work_price,p.cost_note,p.cost_color,p.work_sell,p.work_cost
+                FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE sy.contract_id=@full ORDER BY p.id;
+            SELECT sy.contract_id,p.id,p.stage_src,p.qty,p.formulas
+                FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                JOIN dbo.contracts c ON c.id=sy.contract_id
+                WHERE c.stage_of=@full AND c.stage_rest=0 AND p.parent_id IS NULL AND p.out_of_kp=0
+                ORDER BY sy.contract_id,p.id;
+            SELECT [key],rules FROM dbo.tags ORDER BY [key];
+            """, conn, tx);
+        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        using var r = SqlReadCancellation.ExecuteReader(cmd, token);
+        using var sha = System.Security.Cryptography.SHA256.Create();
+        using var stream = new System.Security.Cryptography.CryptoStream(Stream.Null, sha,
+            System.Security.Cryptography.CryptoStreamMode.Write);
+        var count = 0;
+        do
+        {
+            stream.WriteByte(0x1e);
+            var fields = new object[r.FieldCount];
+            while (r.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                if (++count > 100000) throw new SqlWriteDependencyException("Состав остатка превышает проверенный предел.");
+                r.GetValues(fields);
+                for (var i = 0; i < fields.Length; i++)
+                    if (fields[i] is DBNull) fields[i] = null!;
+                System.Text.Json.JsonSerializer.Serialize(stream, fields);
+                stream.WriteByte(0x0a);
+            }
+        } while (r.NextResult());
+        stream.FlushFinalBlock();
+        return Convert.ToHexString(sha.Hash!);
+    }
+
+    internal static Task<Original> CaptureOwnedSchema32Async(string cs, string nonce, long fullId, bool rest,
+        CancellationToken token = default) => SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+        {
+            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
+            return Read(conn, tx, fullId, rest, ct);
+        }, token);
+
+    internal static SqlStageCreationCommand CreateOwnedSchema32(string nonce, Original original,
+        Guid operation, Guid session) => new(nonce, original, operation, session);
+
+    private static long ReadCreatedId(SqlConnection conn, SqlTransaction tx, long fullId, Guid operation)
+    {
+        using var cmd = new SqlCommand("""
+            SELECT TOP(2) l.entity_id FROM dbo.change_log l
+            JOIN dbo.contracts s ON s.id=l.entity_id AND s.stage_of=@full
+            WHERE l.contract_id=s.id AND l.entity=N'contract' AND l.action=N'create'
+              AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker
+            """, conn, tx);
+        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+        cmd.Parameters.Add("@marker", SqlDbType.NVarChar, 64).Value = SqlActLifecycleCommand.CreationMarker(operation);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) throw new SqlWriteDependencyException("Не найден ID созданного этапа.");
+        var id = SqlInteger.ReadInt64(r, 0);
+        if (id <= 0 || r.Read() || r.NextResult()) throw new InvalidDataException("Неоднозначное создание этапа.");
+        return id;
+    }
+
+    internal Task<long> ReadConfirmedCreatedIdAsync(string cs, Guid owner, SqlWriteExecutionResult result)
+    {
+        _ = SqlWriteReceipt.RequireConfirmed(owner, Intent, result);
+        return SqlFeedSnapshot.RunOwnedSchema32Async(cs, FixtureNonce, (conn, tx, ct) =>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
+            if (cursor.ProtocolEpoch != Intent.ProtocolEpoch)
+                throw new SqlWriteDependencyException("Изменилось поколение протокола этапов.");
+            return ReadCreatedId(conn, tx, original.FullId, Intent.OperationId);
+        }, default);
+    }
+
+    private void RequireIntent(SqlWriteIntent intent)
+    {
+        if (Intent.RequestFingerprint != intent.RequestFingerprint)
+            throw new ArgumentException("Exact stage creation intent required.");
+    }
+    public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
+    public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
+
+    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    {
+        RequireIntent(intent);
+        var current = Read(conn, tx, original.FullId, original.Rest);
+        if (current with { Members = original.Members } != original ||
+            !current.Members.SequenceEqual(original.Members))
+            throw new SqlWriteDependencyException("Полное КП или этапы изменились после подтверждения.");
+        var id = original.Rest
+            ? SqlServerStages.ApplyCreateRest(conn, tx, original.FullId, intent.OperationId)
+            : SqlServerStages.ApplyCreateStage(conn, tx, original.FullId, intent.OperationId);
+        var after = SqlServerStages.StagesOf(conn, original.FullId, tx: tx);
+        var created = after.Single(s => s.Id == id);
+        var expectedNo = current.Members.Select(m => m.Number).DefaultIfEmpty(0).Max() + 1;
+        var title = original.Rest ? "Остаток" : $"Этап {expectedNo}";
+        var name = original.Name.Trim().Length == 0 ? title : original.Name.Trim() + " — " + title;
+        if (created.No != expectedNo || created.Name != name || created.Rest != original.Rest ||
+            created.Locked != original.Rest || created.StageSum is not null ||
+            !after.Where(s => s.Id != id).Select(s => new Member(s.Id, s.No, s.Rest, s.Locked, s.Name))
+                .OrderBy(m => m.Id).SequenceEqual(current.Members) ||
+            ReadCreatedId(conn, tx, original.FullId, intent.OperationId) != id)
+            throw new InvalidDataException("Созданный этап не соответствует операции.");
+        if (original.Rest)
+        {
+            var (_, rows) = SqlServerStages.StageTable(conn, original.FullId, tx);
+            var expected = rows.Select(r => (r.SrcId, Qty: StageAllocationCommandPolicy.ComputedRest(r.Rest)))
+                .Where(r => r.Qty > 0m).OrderBy(r => r.SrcId).ToArray();
+            var actual = StageExistingRowReader.ReadStage(conn, tx, id);
+            if (actual.Count != expected.Length || expected.Any(r => !actual.TryGetValue(r.SrcId, out var a) ||
+                !StageAllocationCommandPolicy.MatchesQuantity(a.Quantity, r.Qty)))
+                throw new InvalidDataException("Не подтверждены количества созданного остатка.");
+        }
+        else if (StageExistingRowReader.ReadStage(conn, tx, id).Count != 0)
+            throw new InvalidDataException("Новый этап не пуст.");
+        var change = intent.Changes.Single();
+        return new(intent, [new(change.Target, change.Expected, change.Desired)]);
+    }
+}

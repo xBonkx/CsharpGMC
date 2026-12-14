@@ -276,6 +276,20 @@ internal static class SqlSchema32NoteWriterChecks
                     FROM dbo.systems sy JOIN dbo.contracts s ON s.id=sy.contract_id
                     WHERE s.stage_of=@full AND sy.stage_sys_src=@sys;
                 IF @@ROWCOUNT<>3 THROW 51007,'Missing stage allocation evidence',1;
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by)
+                    VALUES(@obj,N'kp',N'S1 creation parent',N'',N'',N'',22,100,20,N'',N'',5,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',10,N'',0,N'');
+                DECLARE @create bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                    VALUES(@create,N'S1 creation system',0,N'',N'');
+                DECLARE @createSys bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
+                    VALUES(@createSys,N'S1 creation source',10,2,0,0);
+                DECLARE @createSrc bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,parent_id,name,qty,price,work_price,[order])
+                    VALUES(@createSys,@createSrc,N'S1 creation component',4,1,0,1);
                 """, tx);
             // Exact text originals for the owned history rehearsal, before guards.
             using (var notes = new SqlCommand("""

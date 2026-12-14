@@ -89,6 +89,15 @@ public static partial class SqlServerStages
         CheckStageRevision(conn, tx, fullId, expectedRevision, documentBaseline);
         RequireEditableFull(conn, tx, fullId);
 
+        var stageId = ApplyCreateStage(conn, tx, fullId);
+        SqlServerWorkspace.BumpRevision(conn, tx);
+        tx.Commit();
+        return stageId;
+    }
+
+    internal static long ApplyCreateStage(SqlConnection conn, SqlTransaction tx, long fullId,
+        Guid? operation = null)
+    {
         string objectName, fullName, fullTitle;
         using (var read = new SqlCommand(
             "SELECT c.name,c.number,c.[date],c.locked,c.stage_of,o.name " +
@@ -116,12 +125,12 @@ public static partial class SqlServerStages
             log.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
             log.Parameters.Add("@id", SqlDbType.BigInt).Value = stageId;
             log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value =
-                $"{objectName}: этап {nextNo} из «{fullTitle}»";
+                $"{objectName}: этап {nextNo} из «{fullTitle}»" +
+                (operation is Guid op ? SqlActLifecycleCommand.CreationMarker(op) : "");
             log.Parameters.Add("@contract", SqlDbType.BigInt).Value = stageId;
-            log.ExecuteNonQuery();
+            if (SqlDmlCount.Execute(log) != 1)
+                throw new DBConcurrencyException("Создание этапа не записано в журнал.");
         }
-        SqlServerWorkspace.BumpRevision(conn, tx);
-        tx.Commit();
         return stageId;
     }
 
@@ -362,10 +371,10 @@ public static partial class SqlServerStages
         // Копия раздела: имя/порядок/заголовок от источника, привязка stage_sys_src.
         long newId;
         using (var insert = new SqlCommand(
-            @"INSERT dbo.systems (contract_id,parent_id,name,[order],smr_amount,heading,source_num,stage_sys_src)
-              OUTPUT INSERTED.id
+            @"DECLARE @created TABLE(id bigint NOT NULL); INSERT dbo.systems (contract_id,parent_id,name,[order],smr_amount,heading,source_num,stage_sys_src)
+              OUTPUT INSERTED.id INTO @created
               SELECT @stage,@parent,sy.name,sy.[order],NULL,sy.heading,N'',sy.id
-              FROM dbo.systems sy WHERE sy.id=@src", conn, tx))
+              FROM dbo.systems sy WHERE sy.id=@src; SELECT id FROM @created;", conn, tx))
         {
             insert.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
             insert.Parameters.Add("@parent", SqlDbType.BigInt).Value =
@@ -380,15 +389,15 @@ public static partial class SqlServerStages
         long stageSystemId, long srcPositionId, decimal qty, long? parentId)
     {
         using var insert = new SqlCommand(
-            @"INSERT dbo.positions
+            @"DECLARE @created TABLE(id bigint NOT NULL); INSERT dbo.positions
               (system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price,purchase_price,
                note,extra_json,source_row,[order],out_of_kp,formulas,stage_src,area_manual,
                work_price,cost_note,cost_color,work_sell,work_cost)
-              OUTPUT INSERTED.id
+              OUTPUT INSERTED.id INTO @created
               SELECT @system,@parent,p.catalog_item_id,p.num,p.basis,p.name,p.unit,@qty,p.price,
                      p.purchase_price,p.note,p.extra_json,NULL,p.[order],0,p.formulas,p.id,
                      p.area_manual,p.work_price,p.cost_note,p.cost_color,p.work_sell,p.work_cost
-              FROM dbo.positions p WHERE p.id=@src", conn, tx);
+              FROM dbo.positions p WHERE p.id=@src; SELECT id FROM @created;", conn, tx);
         insert.Parameters.Add("@system", SqlDbType.BigInt).Value = stageSystemId;
         insert.Parameters.Add("@parent", SqlDbType.BigInt).Value =
             parentId is null ? DBNull.Value : parentId.Value;
@@ -656,6 +665,15 @@ public static partial class SqlServerStages
         CheckStageRevision(conn, tx, fullId, expectedRevision, documentBaseline);
         RequireEditableFull(conn, tx, fullId);
 
+        var restId = ApplyCreateRest(conn, tx, fullId);
+        SqlServerWorkspace.BumpRevision(conn, tx);
+        tx.Commit();
+        return restId;
+    }
+
+    internal static long ApplyCreateRest(SqlConnection conn, SqlTransaction tx, long fullId,
+        Guid? operation = null)
+    {
         var restId = RestDoc(conn, tx, fullId);
         if (restId is null)
         {
@@ -670,12 +688,26 @@ public static partial class SqlServerStages
                 update.Parameters.Add("@by", SqlDbType.NVarChar, 64).Value = "этапы — количества считаются сами";
                 update.Parameters.Add("@at", SqlDbType.DateTime2).Value = DateTime.Now;
                 update.Parameters.Add("@id", SqlDbType.BigInt).Value = restId.Value;
-                update.ExecuteNonQuery();
+                if (SqlDmlCount.Execute(update) != 1)
+                    throw new DBConcurrencyException("Не создан документ остатка.");
+            }
+            if (operation is Guid op)
+            {
+                using var log = new SqlCommand(
+                    "INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id) " +
+                    "VALUES(@ts,@user,N'contract',@id,N'create',@details,@id,NULL)", conn, tx);
+                log.Parameters.Add("@ts", SqlDbType.DateTime2).Value = DateTime.Now;
+                log.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
+                log.Parameters.Add("@id", SqlDbType.BigInt).Value = restId.Value;
+                log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value =
+                    restName + SqlActLifecycleCommand.CreationMarker(op);
+                if (SqlDmlCount.Execute(log) != 1)
+                    throw new DBConcurrencyException("Создание остатка не записано в журнал.");
             }
         }
+        else if (operation is not null)
+            throw new SqlWriteDependencyException("Остаток уже создан. Обновите этапы.");
         SyncRestCore(conn, tx, fullId, restId.Value);
-        SqlServerWorkspace.BumpRevision(conn, tx);
-        tx.Commit();
         return restId.Value;
     }
 
@@ -1213,19 +1245,19 @@ public static partial class SqlServerStages
         fullName = fullName.Trim();
         var stageName = fullName.Length > 0 ? $"{fullName} — Этап {nextNo}" : $"Этап {nextNo}";
         using var insert = new SqlCommand(
-            @"INSERT dbo.contracts
+            @"DECLARE @created TABLE(id bigint NOT NULL); INSERT dbo.contracts
               (object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,
                transport_amount,source_file,source_sheet,[order],created_at,
                company_id,base_contract_id,smr_mode,smr_percent,note,kp_phase,
                stage_rest,form,m2_mode,pnr_amount,transport_note,locked,locked_by,
                stage_of,stage_no)
-              OUTPUT INSERTED.id
+              OUTPUT INSERTED.id INTO @created
               SELECT c.object_id,N'kp',@name,N'',c.number,c.[date],c.vat_rate,0,
                      0,N'',N'',
                      (SELECT COALESCE(MAX([order]),0)+1 FROM dbo.contracts WHERE object_id=c.object_id),
                      SYSDATETIME(),c.company_id,NULL,c.smr_mode,c.smr_percent,N'',c.kp_phase,
                      0,c.form,c.m2_mode,0,N'',0,N'',c.id,@no
-              FROM dbo.contracts c WHERE c.id=@full", conn, tx);
+              FROM dbo.contracts c WHERE c.id=@full; SELECT id FROM @created;", conn, tx);
         insert.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = stageName;
         insert.Parameters.Add("@no", SqlDbType.Int).Value = nextNo;
         insert.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
