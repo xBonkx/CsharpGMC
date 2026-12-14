@@ -117,6 +117,7 @@ public partial class ContractActsWorkspace : UserControl
 
     public void Bind(string connectionString, int contractId, string title)
     {
+        if (_ownedKs2Nonce is not null) return; // an admitted owner must never fall back to legacy
         if (_bound && _contractId == contractId && _connectionString == connectionString)
         {
             if (_creatingAct || _treeCommandPending) return;
@@ -237,7 +238,7 @@ public partial class ContractActsWorkspace : UserControl
 
     private void EnsureAllActs()
     {
-        if (!_bound || !IsLoaded || !IsVisible || _allActs is not null) return;
+        if (_ownedKs2Nonce is not null || !_bound || !IsLoaded || !IsVisible || _allActs is not null) return;
         var overview = new AllContractActsWindow(_connectionString, _contractId, _title);
         overview.CanReadOverview = () => ReferenceEquals(_allActs, overview) && !_creatingAct && !_treeCommandPending && IsLoaded && IsVisible && ActsPage.IsVisible;
         overview.CanNavigate = () => ReferenceEquals(_allActs, overview) && IsVisible &&
@@ -336,7 +337,7 @@ public partial class ContractActsWorkspace : UserControl
 
     private void ShowMode(string mode)
     {
-        var progress = mode == "progress";
+        var progress = _ownedKs2Nonce is null && mode == "progress";
         if (progress)
         {
             SuspendEditorGroupReport();

@@ -12,6 +12,34 @@ public sealed class KsEmbeddedRoutesSourceTests
     }
 
     [Fact]
+    public void OwnedEstimateMountsKs2WithoutUsingLegacyAndRetainsCloseGuard()
+    {
+        var estimate = Source("EstimateView.xaml.cs");
+        var mount = estimate.IndexOf("EnsureContractActsWorkspace(ContractActsPanel)", StringComparison.Ordinal);
+        Assert.True(mount >= 0);
+        var end = estimate.IndexOf("break;", mount, StringComparison.Ordinal);
+        Assert.True(end > mount);
+        var route = estimate[mount..end];
+        var owned = route.IndexOf("ks.BindOwnedKs2", StringComparison.Ordinal);
+        var fallback = route.IndexOf("else", StringComparison.Ordinal);
+        Assert.Contains("if (_scopedReadNonce is { } ksNonce)", route);
+        Assert.True(owned >= 0 && fallback > owned &&
+            route.IndexOf("ks.Bind(", StringComparison.Ordinal) > fallback);
+
+        var workspace = Source("ContractActsWorkspace.xaml.cs");
+        Assert.Contains("if (_ownedKs2Nonce is not null || !_bound", workspace);
+        Assert.Contains("_ownedKs2Nonce is null && mode == \"progress\"", workspace);
+        var ownedWorkspace = Source("ContractActsWorkspace.OwnedKs2.cs");
+        var admission = ownedWorkspace.IndexOf("RequireOwnedFixtureTarget", StringComparison.Ordinal);
+        var binding = ownedWorkspace.IndexOf("BindOwnedSchema32EditableAsync", StringComparison.Ordinal);
+        Assert.True(admission >= 0 && binding > admission);
+        Assert.Contains("host.Closing += GuardOwnedKs2Close", ownedWorkspace);
+        Assert.Contains("host.Closing -= GuardOwnedKs2Close", ownedWorkspace);
+        Assert.Contains("ActWritePending || _scopedPending is not null", ownedWorkspace);
+        Assert.Contains("args.Cancel = true;", ownedWorkspace);
+    }
+
+    [Fact]
     public void OverviewPassesExactSourceAndActToExistingEditor()
     {
         var overview = Source("AllContractActsWindow.xaml.cs");

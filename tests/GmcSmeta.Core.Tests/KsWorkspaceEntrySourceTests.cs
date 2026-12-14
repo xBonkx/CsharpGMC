@@ -51,7 +51,9 @@ public sealed class KsWorkspaceEntrySourceTests
         Assert.Contains("if (!_isContract || _detached || !IsEnabled) return;", view);
         Assert.Contains("ContractActsTab.IsChecked = true;", view);
         Assert.Contains("if (_isContract && !_detached && ContractActsTab.IsChecked == true &&", view);
-        Assert.Contains("EnsureContractActsWorkspace(ContractActsPanel).Bind(_sqlConnectionString, _contractId, _estimate.Title);", view);
+        Assert.Contains("var ks = EnsureContractActsWorkspace(ContractActsPanel);", view);
+        Assert.Contains("ks.Bind(_sqlConnectionString, _contractId, _estimate.Title);", view);
+        Assert.Contains("ks.BindOwnedKs2(_sqlConnectionString, ksNonce, _contractId, _estimate.Title);", view);
         Assert.Contains("if (!_isContract || _estimate is null || ContractActsPanel is null ||", view);
     }
 }

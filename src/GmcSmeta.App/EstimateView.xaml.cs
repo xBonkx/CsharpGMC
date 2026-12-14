@@ -546,7 +546,11 @@ public partial class EstimateView : UserControl
                     if (was != "estimate") _ = ReloadDocumentAsync(allowUnchanged: true);
                     break;
                 case "acts":
-                    EnsureContractActsWorkspace(ContractActsPanel).Bind(_sqlConnectionString, _contractId, _estimate.Title);
+                    var ks = EnsureContractActsWorkspace(ContractActsPanel);
+                    if (_scopedReadNonce is { } ksNonce)
+                        ks.BindOwnedKs2(_sqlConnectionString, ksNonce, _contractId, _estimate.Title);
+                    else
+                        ks.Bind(_sqlConnectionString, _contractId, _estimate.Title);
                     break;
                 case "costs":
                     // Keep the selected subsection when returning from another main tab.
