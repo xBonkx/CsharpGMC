@@ -22,8 +22,8 @@ internal sealed class SqlActChargeOriginal
     internal long ActId { get; }
     internal SqlActChargeField Field { get; }
     internal SqlWriteValue Value { get; }
-    // Only the direct charge and explicitly reviewed extra/signature paths
-    // opt in; quantity/formula/whole-act lifecycle readers remain narrow.
+    // Direct charge, extra/signature and reviewed formula-free ordinary
+    // non-positional quantity paths opt in; full formula graphs stay narrow.
     internal bool AllowExtras { get; }
 
     private SqlActChargeOriginal(Scope identity,long actId,SqlActChargeField field,SqlWriteValue value,bool allowExtras)

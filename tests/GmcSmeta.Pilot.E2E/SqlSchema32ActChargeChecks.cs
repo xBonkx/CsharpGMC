@@ -1445,6 +1445,30 @@ internal static class SqlSchema32ActChargeChecks
             linked[1],extraActId,SqlActChargeField.Pnr)),17m,session);
         var chargeWithExtraAck=Applied(chargeWithExtra);
         Applied(chargeWithExtra.CreateInverse(session,chargeWithExtraAck,Guid.NewGuid()));
+        // The presence of unrelated extras must not disable ordinary KP
+        // quantities. The full graph stays guarded until extras participate.
+        var extraOrdinaryBasis=Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(
+            cs,nonce,linked[1],extraActId,[annexMissing]));
+        var extraOrdinaryBatches=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            SqlActQuantityCommand.ReadPlainBatches(conn,tx,linked[1],extraActId,[annexMissing],ct).ToArray(),default));
+        Check(extraOrdinaryBatches.Single().Rows.SequenceEqual(extraOrdinaryBasis.Rows),
+            "Ordinary UI capture blocked by unrelated extras.");
+        Refuse(()=>Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(
+            cs,nonce,linked[1],extraActId,annexRoots,fullFormulaScope:true)));
+        var extraOrdinary=Quantity(extraOrdinaryBasis,1m,session);
+        var extraPeerEdit=SqlActExtraCommand.Edit(nonce,ExtraBasis(),secondExtraId,"S1 extra B","шт",12.5m,Guid.NewGuid(),peer);
+        Check(extraOrdinary.PrepareScope(extraOrdinary.Intent).ConflictsWith(extraPeerEdit.PrepareScope(extraPeerEdit.Intent)),
+            "Extra structure fence lost against ordinary quantity write.");
+        var extraPeerAck=ExtraApplied(extraPeerEdit);
+        var afterExtraPeer=ExtraBasis();
+        var extraOrdinaryAck=LinkedApply(extraOrdinary);
+        Check(ExtraBasis().Lines.Single(l=>l.PositionId==annexMissing).Qty==1d &&
+            ExtraBasis().Lines.Where(l=>l.PositionId!=annexMissing).SequenceEqual(afterExtraPeer.Lines) &&
+            ExtraBasis().Positions.SequenceEqual(afterExtraPeer.Positions),
+            "Ordinary quantity changed extra prices, quantities or structure.");
+        LinkedApply(extraOrdinary.CreateInverse(session,extraOrdinaryAck,Guid.NewGuid()));
+        Check(ExtraBasis().Digest==afterExtraPeer.Digest,"Ordinary inverse changed the peer extra.");
+        ExtraApplied(extraPeerEdit.CreateInverse(peer,extraPeerAck,Guid.NewGuid()));
         var beforeExtraSign=ExtraBasis();
         var delayedExtraSign=SqlActExtraCommand.Edit(nonce,beforeExtraSign,extraId,"Blocked signed edit","шт",99m,Guid.NewGuid(),peer);
         var signExtraBasis=Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId));

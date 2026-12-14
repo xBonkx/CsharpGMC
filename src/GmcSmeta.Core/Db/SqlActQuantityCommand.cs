@@ -185,8 +185,10 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long contractId, long actId,
         long[] ids, CancellationToken token = default,bool fullFormulaScope=false)
     {
-        // All write-time calls still capture the exact current legal header.
-        var header=SqlActChargeOriginal.Read(conn,tx,contractId,actId,SqlActChargeField.Pnr,token,requireUnstaged:true);
+        // Direct ordinary non-positional quantities do not read/write extra
+        // line amounts. Full graphs still require complete line membership.
+        var header=SqlActChargeOriginal.Read(conn,tx,contractId,actId,SqlActChargeField.Pnr,token,
+            requireUnstaged:true,allowExtras:!fullFormulaScope);
         return ReadRows(conn,tx,header,ids,token,fullFormulaScope);
     }
 
@@ -197,7 +199,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     {
         if(tx.IsolationLevel!=IsolationLevel.Snapshot)
             throw new InvalidOperationException("Plain batch capture requires the owned Snapshot.");
-        var header=SqlActChargeOriginal.Read(conn,tx,contractId,actId,SqlActChargeField.Pnr,token,requireUnstaged:true);
+        var header=SqlActChargeOriginal.Read(conn,tx,contractId,actId,SqlActChargeField.Pnr,token,
+            requireUnstaged:true,allowExtras:true);
         foreach(var batch in ids.Chunk(MaxSelectionRows))
         {
             token.ThrowIfCancellationRequested();
@@ -626,7 +629,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // fence. Recheck native header/target group without reading every
         // peer act header again while holding this act's SQL write locks.
         var afterHeader=SqlActChargeOriginal.ReadGroup(conn,tx,header.Identity.ContractId,header.ActId,
-            [SqlActChargeField.Pnr],requireUnstaged:true,currentInTransaction:current.Header).Single();
+            [SqlActChargeField.Pnr],requireUnstaged:true,currentInTransaction:current.Header,
+            allowExtras:!original.FullFormulaScope).Single();
         var after=ReadRows(conn,tx,afterHeader,ids,default,original.FullFormulaScope);
         if(after.Header.Identity!=header.Identity || !after.OtherLines.SequenceEqual(current.OtherLines) ||
             after.Rows.Any(row=>row!=expectedRows[row.PositionId]))
