@@ -60,7 +60,9 @@ public sealed class TrashReadLifecycleTests
         Assert.Contains("await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(restore.Intent, restore)", stages);
         Assert.Contains("await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(forget.Intent, forget)", stages);
         Assert.Contains("await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command)", stages);
-        Assert.Contains("restoration.ReadReceiptValues(conn, tx, token)", stages);
+        var structure = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.ScopedStructure.cs"));
+        Assert.Contains("stageRestore.ReadReceiptValues(conn, tx, ct, out var restoredId)", structure);
+        Assert.Contains("restore.ReadReceiptValues(conn, tx, ct, out var objectId, out var documentId)", structure);
         var scoped = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.ScopedDiscount.cs"));
         Assert.Contains("ReadScopedObjectNavigation", scoped);
         var view = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.xaml.cs"));
