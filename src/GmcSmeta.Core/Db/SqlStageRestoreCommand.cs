@@ -119,7 +119,8 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Изменилось поколение протокола корзины.");
             var record = SqlServerTrash.ReadRestoreRecord(conn, tx, trashId, token: ct, boundedStage: true);
             if (displayed is not null && (record.Kind != displayed.Kind || record.Title != displayed.Title ||
-                record.ObjectName != displayed.ObjectName || record.Rows != displayed.Rows))
+                record.ObjectName != displayed.ObjectName || record.Rows != displayed.Rows ||
+                record.DeletedAt != displayed.DeletedAt || record.DeletedBy != displayed.DeletedBy))
                 throw new SqlWriteDependencyException("Запись корзины изменилась. Обновите список.");
             var original = Read(conn, tx, trashId, record, ct);
             if (fullId is long expectedFull && original.Snapshot.FullId != expectedFull ||
