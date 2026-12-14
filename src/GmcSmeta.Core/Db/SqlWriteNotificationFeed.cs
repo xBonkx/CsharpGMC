@@ -98,16 +98,31 @@ public static class SqlWriteNotificationFeed
         // A validated completed watermark equal to the snapshot's current version has
         // no possible changes. Keep metadata/admission checks; skip only CHANGETABLE.
         if (!cursor.IsPartial && upper == cursor.Version) return new(cursor, []);
+        // SqlDataReader.Close can drain unread data. Bound the LOBs on the server
+        // too, including the lookahead row, without hiding native lengths or IDs.
+        // Window functions run over at most pageSize+1 ordered change keys.
         using var command = new SqlCommand("""
-            SELECT TOP(@take) c.SYS_CHANGE_VERSION,c.operation_id,c.SYS_CHANGE_OPERATION,
-              j.client_session_id,j.request_hash,j.outcome,DATALENGTH(j.notification),j.notification
-            FROM CHANGETABLE(CHANGES dbo.gmc_write_operations,@base) c
+            WITH page_keys AS (
+              SELECT TOP(@take) c.SYS_CHANGE_VERSION,c.operation_id,c.SYS_CHANGE_OPERATION
+              FROM CHANGETABLE(CHANGES dbo.gmc_write_operations,@base) c
+              WHERE c.SYS_CHANGE_VERSION<=@upper AND
+                (c.SYS_CHANGE_VERSION>@after OR (c.SYS_CHANGE_VERSION=@after AND c.operation_id>@operation))
+              ORDER BY c.SYS_CHANGE_VERSION,c.operation_id
+            )
+            SELECT c.SYS_CHANGE_VERSION,c.operation_id,c.SYS_CHANGE_OPERATION,
+              j.client_session_id,j.request_hash,j.outcome,DATALENGTH(j.notification),
+              CASE WHEN ROW_NUMBER() OVER (ORDER BY c.SYS_CHANGE_VERSION,c.operation_id)<=@pageSize
+                AND j.outcome=1 AND DATALENGTH(j.notification) BETWEEN 1 AND @maxBytes
+                AND SUM(COALESCE(DATALENGTH(j.notification),CONVERT(bigint,0))) OVER
+                  (ORDER BY c.SYS_CHANGE_VERSION,c.operation_id ROWS UNBOUNDED PRECEDING)<=@maxBytes
+                THEN j.notification END
+            FROM page_keys c
             LEFT JOIN dbo.gmc_write_operations j ON j.operation_id=c.operation_id
-            WHERE c.SYS_CHANGE_VERSION<=@upper AND
-              (c.SYS_CHANGE_VERSION>@after OR (c.SYS_CHANGE_VERSION=@after AND c.operation_id>@operation))
             ORDER BY c.SYS_CHANGE_VERSION,c.operation_id;
             """, connection, transaction);
         command.Parameters.Add("@take", SqlDbType.Int).Value = pageSize + 1;
+        command.Parameters.Add("@pageSize", SqlDbType.Int).Value = pageSize;
+        command.Parameters.Add("@maxBytes", SqlDbType.Int).Value = SqlWriteBinaryCodec.MaxPayloadBytes;
         command.Parameters.Add("@base", SqlDbType.BigInt).Value = cursor.Version;
         command.Parameters.Add("@upper", SqlDbType.BigInt).Value = upper;
         command.Parameters.Add("@after", SqlDbType.BigInt).Value = cursor.AfterVersion;
@@ -138,6 +153,7 @@ public static class SqlWriteNotificationFeed
                 var length = reader.GetInt64(6);
                 if (length is < 1 or > SqlWriteBinaryCodec.MaxPayloadBytes) return new(cursor, [], reason: "InvalidNotificationBudget");
                 if (bytes + length > SqlWriteBinaryCodec.MaxPayloadBytes) { more = true; break; }
+                if (reader.IsDBNull(7)) return new(cursor, [], reason: "MissingNotificationPayload");
                 var payload = new byte[checked((int)length)];
                 if (reader.GetBytes(7, 0, payload, 0, payload.Length) != length) throw new EndOfStreamException("Truncated SQL notification.");
                 var notification = SqlWriteNotificationCodec.Decode(payload, operation, session, metadata.Epoch, fingerprint, version);
@@ -150,6 +166,9 @@ public static class SqlWriteNotificationFeed
             afterVersion = version;
             afterOperation = operation;
         }
+        // Drain the bounded metadata tail and surface late SQL errors before
+        // returning any publishable cursor; no ignored LOB lies beyond the budget.
+        if (reader.NextResult()) throw new InvalidDataException("Unexpected notification feed result.");
         token.ThrowIfCancellationRequested();
         if (completeOnly && more) return new(cursor, [], reason: "CompleteWindowBudgetExceeded");
         // Never advance to a partially consumed commit version: SQL may commit many journal rows together.
