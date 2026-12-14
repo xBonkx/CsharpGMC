@@ -80,12 +80,28 @@ public static partial class SqlServerTrash
         throw new InvalidOperationException("Корзина изменилась при чтении. Откройте её повторно.");
     }
 
-    private static IReadOnlyList<TrashEntry> List(SqlConnection conn, CancellationToken token = default)
+    internal static Task<IReadOnlyList<TrashEntry>> ReadOwnedStageEntriesAsync(string cs, string nonce,
+        long fullId, Guid epoch, CancellationToken token = default) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+        {
+            if (SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct).ProtocolEpoch != epoch)
+                throw new SqlWriteDependencyException("Изменилось поколение протокола корзины.");
+            return List(conn, ct, tx, fullId);
+        }, token);
+
+    private static IReadOnlyList<TrashEntry> List(SqlConnection conn, CancellationToken token = default,
+        SqlTransaction? tx = null, long? fullId = null)
     {
         var entries = new List<TrashEntry>();
         using var cmd = new SqlCommand(
             "SELECT id,kind,title,object_name,[rows],deleted_at,deleted_by FROM dbo.trash " +
-            "ORDER BY deleted_at DESC, id DESC", conn);
+            (fullId is not null ? """
+                WHERE kind=N'contract' AND TRY_CONVERT(bigint,JSON_VALUE(
+                  CASE WHEN ISJSON(data)=1 THEN data ELSE N'{}' END,'$.contracts[0].stage_of'))=@full
+                """ + " " : "") +
+            "ORDER BY deleted_at DESC, id DESC", conn, tx);
+        if (fullId is long parent)
+            cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = parent;
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
         while (r.Read())
