@@ -2,7 +2,39 @@
 
 13.12.2026 · S-1.01/.03 · PARTIAL. Текущая snapshot на `7d247826` + contract projection patch/rules; первоначальная ревизия GLM была на `40faeea6`. [План](SQL_CONCURRENCY_TODO_20261213.md), [инвентарь](SQL_CONCURRENCY_INVENTORY_20261213.md), [реестр](SQL_CONCURRENCY_CANDIDATES_20261213.csv), [назначения](S1_COVERAGE_20261213.csv). Изменены только утилита анализа и документация: продуктовый writer, схема, данные и релиз не трогались.
 
-## Что сделано
+## Обновление R50 / S‑1.01, 14.12.2026
+
+На исходниках `5e35558a` штатный Roslyn-сканер дважды детерминированно проверил 861 C#‑файл:
+823 SQL-кандидата в 209 файлах и 26 сценариев. Совпали JSON и CSV; 29/29 проверок сканера и
+12/12 тестов генератора прошли. Первая привязка отказалась обработать 38 нераспределённых
+владельцев. Для них добавлены точные правила по файлу и имени метода; повторная привязка покрывает
+все 823 строки: W=297, WR=49, U=477. **U не означает «только чтение».** В частности, маршруты
+`Apply` актов/вложений могут передавать DML другому классу; классификация владельца не меняет допуск.
+
+- Отключённые в штатном UI ПТО, паспорта, металл/склад оставлены в X-DEFERRED; условно
+  действующие письма, допуски и приказы не исключены. Проверены реальные menu/retained точки
+  входа, а не только названия.
+- Два диагностических `#if DEBUG` относятся только к меткам сборки: `StartupTrace.cs`
+  (build-debug/build-release) и `RemoteSqlBench/Program.cs` (BuildConfiguration). Они не
+  скрывают запись. Другие disabled-ветки не игнорируются автоматически.
+- C#‑владельцы и правила: [кандидаты](SQL_CONCURRENCY_CANDIDATES_20261213.csv),
+  [привязка](S1_COVERAGE_20261213.csv). Старый разбор ниже сохранён как историческое сравнение.
+
+### Внешние сценарии, найденные сканером
+
+| Класс | Пути и граница |
+|---|---|
+| Справка, не штатный вход | `schema_reference.sql`: SQL-образец, штатный запуск не найден. |
+| X-SCHEMA, меняют схему или тестовые данные при явном запуске | `migrate_discount_v29.sql`, `migrate_ks_discount_v31.sql`, `migrate_ks_sections_v30.sql`, `proposals/agreements/expand_v32.sql` и `rollback_empty_v32.sql` в `tools/sql-migrations/`. Предложения не включены в обычный запуск. |
+| X-TOOL, реальные внешние записи только для изолированных QA-фикстур | `tools/f61-lab/Run-AllBackground.ps1`, `tools/local-qa/Invoke-F61Timing.ps1`, `tools/local-qa/Invoke-ReleaseAcceptance.ps1`. Не считать только чтением и не запускать без допуска. |
+| X-TOOL, выгрузка и чтение guarded demo/QA | `tools/local-qa/Invoke-LocalAcceptance.ps1`, `paired_qt_reference.py`, `python_baseline.py`. |
+| X-TOOL, статические/эталонные скрипты, не штатные SQL-writers | `metarev_inventory.py`; в `tools/local-qa/`: `estimate_footer_reference.py`, `estimate_toolbar_reference.py`, `menu_inventory.py`, `navigation_glyph_reference.py`, `navigation_surface_reference.py`, `python_baseline_guard.py`, `test_legacy_storage_inventory.py`, `test_menu_inventory.py`, `test_python_baseline.py`, `test_python_baseline_guard.py`, `write_retention_matrix.py`; в `tools/sql-concurrency/`: `build_coverage.py`, `test_build_coverage.py`. |
+
+Это полный список обнаруженных скриптов, а не доказательство отсутствия внешних клиентов или
+косвенных запусков. SQL, QA-сценарии, Windows и рабочая БД не запускались. R50 остаётся PARTIAL:
+нужна проверка неразрешённых цепочек и фактической доступности оставшихся входов; R74 — отдельно.
+
+## Исторический срез: что было сделано 13.12.2026
 
 - Реестр .01 перегенерирован штатной утилитой на текущем дереве: 810 C#-файлов src/tools, **704 владельца SQL-признаков в 180 файлах** (на `c887641e` было 751 / 661 / 156: первый новый проход707: добавилось65, исчезло19; после общего DML helper —706). Self-test утилиты 19/19; два прохода на одном дереве совпали. Диагностика прежняя — два неактивных `#if`-участка без SQL.
 - Script-кандидатов стало 12 вместо 10: добавились `build_coverage.py` и его `test_build_coverage.py` (служебные названия API). Оба не выполняют SQL; прежние десять сохранены.
