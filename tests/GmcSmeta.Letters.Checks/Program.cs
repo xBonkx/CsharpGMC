@@ -107,6 +107,8 @@ internal static class Program
                 throw new Exception("Traversal ZIP was accepted.");
             }
             catch (InvalidDataException) { passed++; }
+            CommittedBackupFiles(root);
+            passed++;
             Console.WriteLine($"LETTERS OFFLINE CHECKS PASSED: {passed}/{passed}");
             var connection = Environment.GetEnvironmentVariable("GMC_SMETA_LETTERS_TEST_SQL");
             if (!string.IsNullOrWhiteSpace(connection))
@@ -162,6 +164,66 @@ internal static class Program
         {
             try { Directory.Delete(root, recursive: true); } catch { /* best effort test cleanup */ }
         }
+    }
+
+    private static void CommittedBackupFiles(string root)
+    {
+        var folder = Path.Combine(root, "backup-fixture");
+        string Resolve(string name, string _) => Path.Combine(folder, name.Replace('/', Path.DirectorySeparatorChar));
+        string Put(string name, string text)
+        {
+            var path = Resolve(name, "");
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, text, new System.Text.UTF8Encoding(false));
+            return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
+        }
+        var currentHash = Put("files/current.pdf", "current bytes");
+        var historicalHash = Put("files/historical.pdf", "old bytes");
+        Put("files/other-client.pdf", "uncommitted bytes");
+        var doc = new LetterDocument();
+        const string release = "exports/letter/release";
+        var partHash = Put(release + "/Письмо.pdf", "released bytes");
+        const string fingerprint = "fixture-fingerprint";
+        var manifestHash = Put(release + "/Состав.json", System.Text.Json.JsonSerializer.Serialize(new
+        {
+            fingerprint, combined = false,
+            files = new[] { new { file = "Письмо.pdf", sha256 = partHash } }
+        }));
+        doc.Files.Add(new LetterAttachment { Path = "files/current.pdf", Sha256 = currentHash });
+        doc.Releases.Add(release);
+        var old = new LetterDocument { Id = doc.Id };
+        old.Files.Add(new LetterAttachment { Path = "files/historical.pdf", Sha256 = historicalHash });
+        var history = new SqlServerLettersBackup.HistoryRecord(doc.Id, 1,
+            System.Text.Json.JsonSerializer.Serialize(old, LettersRules.Json), DateTime.UtcNow);
+        var receipt = new SqlServerLettersBackup.ReleaseRecord(doc.Id, release, fingerprint, manifestHash, false);
+        var snapshot = new SqlServerLettersBackup.ArchiveSnapshot([doc], [history], [receipt]);
+        using var buffer = new MemoryStream();
+        using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+            LettersArchive.WriteCommittedFiles(zip, snapshot, Resolve);
+        buffer.Position = 0;
+        using (var zip = new ZipArchive(buffer, ZipArchiveMode.Read, leaveOpen: true))
+        {
+            var names = zip.Entries.Select(e => e.FullName).ToHashSet(StringComparer.Ordinal);
+            if (!names.SetEquals(new[] { "files/current.pdf", "files/historical.pdf",
+                    release + "/Письмо.pdf", release + "/Состав.json" }))
+                throw new Exception("Backup omitted committed files or included concurrent uncommitted content.");
+        }
+        void MustReject()
+        {
+            using var invalid = new MemoryStream();
+            try
+            {
+                using var zip = new ZipArchive(invalid, ZipArchiveMode.Create, leaveOpen: true);
+                LettersArchive.WriteCommittedFiles(zip, snapshot, Resolve);
+            }
+            catch (InvalidDataException) { return; }
+            throw new Exception("Changed committed file was accepted.");
+        }
+        Put("files/historical.pdf", "corrupt");
+        MustReject();
+        Put("files/historical.pdf", "old bytes");
+        Put(release + "/Состав.json", "{}");
+        MustReject();
     }
 
     private static void CreateBlank(string path, double width)
