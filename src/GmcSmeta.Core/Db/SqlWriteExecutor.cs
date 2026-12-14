@@ -65,6 +65,7 @@ public static class SqlWriteExecutor
         if (domain.Requests.Any(r => r.Key == SqlWriteScopeKey.ForProtocol() ||
             r.Key.Resource.StartsWith("GMC.SqlWrite.v2/00Operation/", StringComparison.Ordinal)))
             throw new ArgumentException("Domain adapters cannot replace reserved operation/protocol scopes.", nameof(adapter));
+        SqlWriteScopeLocks.RequireDomainBudget(domain);
         var plan = new SqlWriteScopePlan(domain.Requests.Concat([
             new(SqlWriteScopeKey.ForOperation(intent.OperationId), SqlWriteLockMode.Exclusive),
             new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Shared)]));
