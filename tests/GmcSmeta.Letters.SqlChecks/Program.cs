@@ -97,6 +97,30 @@ internal static class Program
         {
             var connection = CreatePilot(builder, firstName);
             createdFirst = true;
+            // Deliberately partial protocol in a newly provisioned disposable CI database.
+            using (var probe = new SqlConnection(connection))
+            {
+                probe.Open();
+                using (var create = new SqlCommand("CREATE TABLE dbo.gmc_write_operations(probe_id int NOT NULL);", probe))
+                    create.ExecuteNonQuery();
+                try
+                {
+                    var blocked = false;
+                    try { _ = new SqlServerLetters(connection); }
+                    catch (SqlException ex) when (ex.Number == 51006) { blocked = true; }
+                    Check(blocked, "a partial protocol footprint must block runtime letter DDL");
+                    using var untouched = new SqlCommand(
+                        "SELECT CASE WHEN OBJECT_ID(N'dbo.gmc_letters',N'U') IS NULL THEN 1 ELSE 0 END;", probe);
+                    Check(Convert.ToInt32(untouched.ExecuteScalar(), CultureInfo.InvariantCulture) == 1,
+                        "letter DDL ran against a partial protocol");
+                }
+                finally
+                {
+                    using var remove = new SqlCommand("DROP TABLE dbo.gmc_write_operations;", probe);
+                    remove.ExecuteNonQuery();
+                }
+            }
+            passed++;
             var sql = new SqlServerLetters(connection);
             _ = new SqlServerLetters(connection); // repeated migration must be safe
             Check(sql.List().Count == 0, "new schema is not empty");

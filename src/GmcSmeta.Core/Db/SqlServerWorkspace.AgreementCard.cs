@@ -20,6 +20,7 @@ public static partial class SqlServerWorkspace
         public IReadOnlyList<SqlServerAgreements.Company> LegalCompanies { get; init; } = Array.Empty<SqlServerAgreements.Company>();
         public IReadOnlyList<AgreementCardDocument> Documents { get; init; } = Array.Empty<AgreementCardDocument>();
         internal SqlWriteFeedCursor? ScopedCursor { get; init; }
+        internal SqlOwnedEmptyAgreementCreate.Original? OwnedLegalCreateBasis { get; init; }
         internal SqlServerAgreementFiles.ScopedHistory? ScopedPdfHistory { get; init; }
     }
 
@@ -49,7 +50,11 @@ public static partial class SqlServerWorkspace
         SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
-            return ReadAgreementCardCore(conn, objectId, legalId, "", tx, cursor, ct);
+            var card = ReadAgreementCardCore(conn, objectId, legalId, "", tx, cursor, ct);
+            if (legalId is null && card.LegalEnabled && !card.RequiresLegalSelection &&
+                card.LegalCards.Count == 0 && card.Documents.Count == 0)
+                card = card with { OwnedLegalCreateBasis = SqlOwnedEmptyAgreementCreate.CaptureForCard(conn, tx, objectId, cursor, ct) };
+            return card;
         }, token);
 
     private static AgreementCardSnapshot ReadAgreementCardCore(SqlConnection conn, int objectId, long? legalId,

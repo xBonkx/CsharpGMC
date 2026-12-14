@@ -257,7 +257,9 @@ public partial class MainWindow
         ObjectTitle.ToolTip = truncated ? o.Name : "Двойной щелчок — переименовать объект";
         ObjectNewKpButton.Visibility = ObjectPropertiesButton.Visibility =
             ObjectMoreButton.Visibility = ObjectRenameButton.Visibility = ObjectCrumb.Visibility = Visibility.Visible;
-        ObjectNewKpButton.IsEnabled = SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive;
+        var ownedLegalCard = ScopedShellNonce is not null && mode == NavigationMode.Contracts && !o.Archived;
+        if (ownedLegalCard) { ObjectNewKpButton.Content = "Юридический договор"; ObjectNewKpButton.ToolTip = "Открыть реквизиты договора"; }
+        ObjectNewKpButton.IsEnabled = ownedLegalCard || SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive;
         ObjectPropertiesButton.Content = mode == NavigationMode.Kp ? "Свойства" : "Реквизиты";
         ObjectPropertiesButton.IsEnabled = SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive ||
             ScopedShellNonce is not null && (_objectHeaderPending is not null ||

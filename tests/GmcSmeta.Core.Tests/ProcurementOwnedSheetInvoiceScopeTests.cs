@@ -52,4 +52,14 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
         Assert.Equal("BLOCKED",PlanSheet(rows,targets,true).Single().State);
     }
 
+    [Fact]
+    public void WorkbookRowsAreOnlyForMessagesNotAtomicTargetOffsets()
+    {
+        var plan=Plan();
+        var annotated=plan with { Rows=[plan.Rows[0] with { SourceRow=12 }] };
+        Assert.Equal(12,annotated.Decisions[0].WorkbookRow(annotated.Rows));
+        Assert.Equal(2,plan.Decisions[0].WorkbookRow(plan.Rows));
+        Assert.Equal("IN-11",RequireOwnedInvoiceInputs(annotated)[11]);
+    }
+
 }

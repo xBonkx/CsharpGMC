@@ -14,14 +14,27 @@ public static partial class SqlServerProcurement
     public sealed record SheetRow(
         long? PositionId, string System, string Name, string Unit, decimal Quantity,
         string Supplier, string Stage, string OrderRef, string InvoiceRef,
-        decimal? CostPrice, DateTime? DueDate, string Replacement, string Note);
+        decimal? CostPrice, DateTime? DueDate, string Replacement, string Note)
+    {
+        public int SourceRow { get; init; }
+    }
 
     public sealed record SheetCandidate(
         long Id, string System, string Name, string Unit, decimal Quantity, bool Linked,
         long? SupplierId, string Supplier, string Stage, string OrderRef, string InvoiceRef,
         decimal? CostPrice, DateTime? DueDate, string Replacement, string Note);
 
-    public sealed record SheetDecision(int RowNumber, long? PositionId, string State, string Reason);
+    public sealed record SheetDecision(int RowNumber, long? PositionId, string State, string Reason)
+    {
+        // RowNumber is also the compact offset used by the existing DML.
+        // Never use workbook offsets to address the parsed rows.
+        public int WorkbookRow(IReadOnlyList<SheetRow> rows)
+        {
+            var index = RowNumber - 2;
+            return index >= 0 && index < rows.Count && rows[index].SourceRow > 0
+                ? rows[index].SourceRow : RowNumber;
+        }
+    }
     public sealed record SheetPreview(string Revision, IReadOnlyList<SheetDecision> Decisions)
     {
         public int Ready => Decisions.Count(x => x.State == "READY");
@@ -381,7 +394,7 @@ public static partial class SqlServerProcurement
         if (blocked.Length > 0)
             return SqlServerDatabase.SaveResult.Fail(
                 "Импорт отменён целиком: " +
-                string.Join("; ", blocked.Select(x => $"строка {x.RowNumber}: {x.Reason}")), rev);
+                string.Join("; ", blocked.Select(x => $"строка {x.WorkbookRow(rows)}: {x.Reason}")), rev);
         var byId = snapshot.Candidates.ToDictionary(x => x.Id);
         var pending = new List<SqlBatchCommand>(128);
         void FlushWrites()

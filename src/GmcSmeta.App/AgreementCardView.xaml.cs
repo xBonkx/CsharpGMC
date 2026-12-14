@@ -45,10 +45,10 @@ public partial class AgreementCardView : UserControl
         };
         host.Closing += (_, e) =>
         {
-            if (page._saving || page._pendingPdf is not null)
+            if (page._saving || page._pendingPdf is not null || page.OwnedLegalCreateUnresolved)
             {
                 e.Cancel = true;
-                page.StatusText.Text = "Сначала дождитесь или сверьте запись PDF.";
+                page.StatusText.Text = page.OwnedLegalCreateUnresolved ? "Сначала сверьте создание договора." : "Сначала дождитесь или сверьте запись PDF.";
             }
         };
         page.BackRequested += host.Close;
@@ -77,6 +77,8 @@ public partial class AgreementCardView : UserControl
                 : await Task.Run(() => SqlServerWorkspace.ReadAgreementCard(_connection, _objectId, legalId));
             if (!IsLoaded) return false;
             validateReadback?.Invoke(snapshot);
+            _ownedLegalCreateBasis = snapshot.OwnedLegalCreateBasis;
+            _ownedLegalCreateDraft = false;
             _snapshot = snapshot;
             var p = snapshot.Properties;
             var v = snapshot.Print;
@@ -117,7 +119,9 @@ public partial class AgreementCardView : UserControl
             SetSelectionOnly(snapshot.RequiresLegalSelection);
             StatusText.Text = snapshot.RequiresLegalSelection
                 ? "Выберите юридический договор или явно создайте новый. Сохранение пока недоступно."
-                : _scopedNonce is not null ? "Тестовый режим S-01: регистрация и открытие PDF; реквизиты только для чтения."
+                : _scopedNonce is not null ? (_ownedLegalCreateBasis is not null
+                    ? "Тестовый режим S-01: можно создать первый юридический договор."
+                    : "Тестовый режим S-01: регистрация и открытие PDF; реквизиты только для чтения.")
                 : "Изменения вступят в силу после сохранения. Переход на другую карточку отменяет несохранённые правки.";
             return true;
         }
@@ -143,7 +147,8 @@ public partial class AgreementCardView : UserControl
         TagBox.IsEnabled = !readOnly;
         LegalDetailsPanel.IsEnabled = !selectionOnly;
         LegalCompanySelector.IsEnabled = !readOnly;
-        NewLegalButton.IsEnabled = _scopedNonce is null;
+        NewLegalButton.IsEnabled = _scopedNonce is null || _ownedLegalCreateBasis is not null && _ownedLegalCreatePending is null;
+        if (_scopedNonce is not null) NewLegalButton.Content = "Создать первый договор…";
         BrowseFolderButton.IsEnabled = !readOnly;
         if (_scopedNonce is not null)
         {
@@ -174,7 +179,12 @@ public partial class AgreementCardView : UserControl
 
     private async void Save_Click(object sender, RoutedEventArgs e)
     {
-        if (_scopedNonce is not null || _saving || _loadingCard || _snapshot is not { } snapshot || snapshot.RequiresLegalSelection || !SaveButton.IsEnabled) return;
+        if (_scopedNonce is not null)
+        {
+            if (_ownedLegalCreateDraft && _ownedLegalCreatePending is null) await RunOwnedLegalCreateAsync();
+            return;
+        }
+        if (_saving || _loadingCard || _snapshot is not { } snapshot || snapshot.RequiresLegalSelection || !SaveButton.IsEnabled) return;
         var properties = ReadProperties();
         var print = ReadPrint(snapshot.Print);
         var legal = ReadLegal(print);

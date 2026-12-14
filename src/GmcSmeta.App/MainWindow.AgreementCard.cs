@@ -20,6 +20,11 @@ public partial class MainWindow
         return true;
     }
 
+    private bool CanOpenOwnedObjectLegalCard(ObjectRow target) =>
+        ScopedShellNonce is not null && CurrentMode == NavigationMode.Contracts && !target.Archived &&
+        !_startupClosed && !_objectCardTransitionPending && ReferenceEquals(PageHost.Content,ObjectPage) &&
+        _selectedObject?.Id == target.Id && _displayedObjectId == target.Id;
+
     private void OpenAgreementCard(ObjectRow target, long? legalId = null)
     {
         if (_sqlConnectionString is not { } connection || target.Archived) return;

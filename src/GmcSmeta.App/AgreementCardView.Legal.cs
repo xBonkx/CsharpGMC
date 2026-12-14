@@ -65,7 +65,8 @@ public partial class AgreementCardView
 
     private async void LegalSelector_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (_loadingLegal || _saving || _loadingCard || _pendingPdf is not null || LegalSelector.SelectedValue is not long id || id == _snapshot?.SelectedLegal?.Id) return;
+        if (_loadingLegal || _saving || _loadingCard || _pendingPdf is not null || _ownedLegalCreatePending is not null || _ownedLegalCreateDraft ||
+            LegalSelector.SelectedValue is not long id || id == _snapshot?.SelectedLegal?.Id) return;
         if (_scopedNonce is null && HasUnsavedChanges())
         {
             StatusText.Text = "Сначала сохраните текущие реквизиты.";
@@ -80,7 +81,8 @@ public partial class AgreementCardView
 
     private async void NewLegal_Click(object sender, RoutedEventArgs e)
     {
-        if (_scopedNonce is not null || _saving || _loadingCard || _snapshot is null) return;
+        if (_scopedNonce is not null) { BeginOwnedLegalCreate(); return; }
+        if (_saving || _loadingCard || _snapshot is null) return;
         if (HasUnsavedChanges()) { StatusText.Text = "Сначала сохраните текущие реквизиты."; return; }
         Fields.IsEnabled = SaveButton.IsEnabled = false;
         await LoadCard(0);
@@ -88,13 +90,15 @@ public partial class AgreementCardView
 
     private async void LegalPdf_Add(object sender, RoutedEventArgs e)
     {
-        if (_saving || _loadingCard || _pendingPdf is not null || _snapshot is not { SelectedLegal: { } legal } snapshot)
+        if (_saving || _loadingCard || _pendingPdf is not null || _ownedLegalCreateDraft || _ownedLegalCreatePending is not null ||
+            _snapshot is not { SelectedLegal: { } legal } snapshot)
         { StatusText.Text = "Сначала сохраните договор."; return; }
         if (_scopedNonce is not null && snapshot.ScopedPdfHistory is null) return;
         if (_scopedNonce is null && HasUnsavedChanges()) { StatusText.Text = "Сначала сохраните реквизиты и папку документов."; return; }
         var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "PDF (*.pdf)|*.pdf", Title = "Подписанный договор" };
         if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
-        if (!IsLoaded || _saving || _loadingCard || _pendingPdf is not null || !ReferenceEquals(snapshot, _snapshot) ||
+        if (!IsLoaded || _saving || _loadingCard || _pendingPdf is not null || _ownedLegalCreatePending is not null ||
+            _ownedLegalCreateDraft || !ReferenceEquals(snapshot, _snapshot) ||
             (_scopedNonce is null && HasUnsavedChanges())) return;
         var source = dialog.FileName;
         _saving = true; Fields.IsEnabled = SaveButton.IsEnabled = false;
@@ -186,7 +190,8 @@ public partial class AgreementCardView
 
     private async void RecoverPdf_Click(object sender, RoutedEventArgs e)
     {
-        if (_saving || _loadingCard || _scopedNonce is not { } nonce || _pendingPdf is not { } pending) return;
+        if (_saving || _loadingCard || _ownedLegalCreatePending is not null || _ownedLegalCreateDraft ||
+            _scopedNonce is not { } nonce || _pendingPdf is not { } pending) return;
         _saving = true;
         UpdatePdfRecovery();
         try

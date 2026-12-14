@@ -9,16 +9,17 @@ public static class SqlWriteClientAdmission
 {
     // Reject even incomplete protocol installation. Ordinary UI uses global
     // revision readers and legacy writers, so it must not open this workspace.
-    internal const string ProtocolFootprintSql = """
-        SELECT CASE WHEN EXISTS(
+    internal const string ProtocolFootprintPresentPredicate = """
+        EXISTS(
             SELECT 1 FROM sys.objects o JOIN sys.schemas s ON s.schema_id=o.schema_id
             WHERE s.name=N'dbo' AND (o.name IN (N'gmc_write_protocol',N'gmc_write_adapters',
                 N'gmc_write_guard_manifest',N'gmc_write_operations')
                 OR o.name LIKE N'gmc[_]v2[_]guard[_]%'))
-            THEN 1 WHEN
-        """ + " " + SqlWriteProtocolAdmission.MetadataVisiblePredicate + " " + """
-            THEN 0 ELSE -1 END;
         """;
+
+    internal const string ProtocolFootprintSql =
+        "SELECT CASE WHEN " + ProtocolFootprintPresentPredicate + " THEN 1 WHEN " +
+        SqlWriteProtocolAdmission.MetadataVisiblePredicate + " THEN 0 ELSE -1 END;";
 
     public static void RequireLegacyWorkspace(SqlConnection connection, CancellationToken token = default)
     {

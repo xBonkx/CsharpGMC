@@ -116,12 +116,13 @@ public sealed class LettersWindowLifecycleTests
             code.IndexOf("private const string Schema =", StringComparison.Ordinal)];
         var fastPath = ensure.IndexOf("SqlInteger.RequireInt64(ready.ExecuteScalar()) == 1) return;", StringComparison.Ordinal);
         var transaction = ensure.IndexOf("conn.BeginTransaction()", StringComparison.Ordinal);
+        var protocolLock = ensure.IndexOf("SqlWriteScopeKey.ForProtocol().Resource", StringComparison.Ordinal);
         var schemaLock = ensure.IndexOf("GMC.Letters.Schema", StringComparison.Ordinal);
         var recheck = ensure.IndexOf("SchemaReadyPredicate", schemaLock, StringComparison.Ordinal);
         var visibility = ensure.IndexOf("SqlWriteProtocolAdmission.MetadataVisiblePredicate", StringComparison.Ordinal);
-        var protocol = ensure.IndexOf("OBJECT_ID(N'dbo.gmc_write_protocol') IS NOT NULL", StringComparison.Ordinal);
+        var protocol = ensure.IndexOf("SqlWriteClientAdmission.ProtocolFootprintPresentPredicate", StringComparison.Ordinal);
         var ddl = ensure.IndexOf(" + Schema, conn, tx)", StringComparison.Ordinal);
-        Assert.True(fastPath >= 0 && fastPath < transaction && transaction < schemaLock &&
+        Assert.True(fastPath >= 0 && fastPath < transaction && transaction < protocolLock && protocolLock < schemaLock &&
             schemaLock < recheck && recheck < visibility && visibility < protocol && protocol < ddl);
         Assert.Contains("THROW 51006,'Letter schema requires explicit migration',1;", ensure);
     }

@@ -29,7 +29,7 @@ public partial class ProcurementPane
                 _connectionString, _contractId, rows));
             if (!await CheckPreviewRevisionAsync(operation, preview.Revision)) return;
             var errors = string.Join("\n", preview.Decisions.Where(x => x.State == "BLOCKED")
-                .Take(12).Select(x => $"Строка {x.RowNumber}: {x.Reason}"));
+                .Take(12).Select(x => $"Строка {x.WorkbookRow(rows)}: {x.Reason}"));
             var summary = $"Лист: {chosenSheet}\n" +
                 $"Готово к заполнению: {preview.Ready}\n" +
                 $"Без изменений: {preview.Unchanged}\n" +
@@ -145,7 +145,7 @@ public partial class ProcurementPane
             var blocked = preview.Decisions.Count(d => d.State == "BLOCKED");
             var ready = preview.Decisions.Count(d => d.State == "READY");
             var details = string.Join("\n",preview.Decisions.Where(d => d.State == "BLOCKED").Take(12)
-                .Select(d => $"Строка {d.RowNumber}: {d.Reason}"));
+                .Select(d => $"Строка {d.WorkbookRow(rows)}: {d.Reason}"));
             var summary = $"Лист: {sheet}\nГотово: {ready}\nЗаблокировано: {blocked}";
             SqlServerProcurement.OwnedSheetInvoiceWrite? command = null;
             string? why = null;
@@ -211,7 +211,11 @@ public partial class ProcurementPane
     private static List<SqlServerProcurement.SheetRow> ParseSheet(string path, string sheetName)
     {
         using var workbook = new XLWorkbook(path);
-        var sheet = workbook.Worksheet(sheetName);
+        return ParseProcurementSheet(workbook.Worksheet(sheetName));
+    }
+
+    internal static List<SqlServerProcurement.SheetRow> ParseProcurementSheet(IXLWorksheet sheet)
+    {
         var range = sheet.RangeUsed() ?? throw new FormatException("Пустой лист.");
         var columns = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var cell in range.Row(1).Cells())
@@ -240,8 +244,10 @@ public partial class ProcurementPane
         foreach (var required in new[] { "system", "name", "unit", "qty" })
             if (!columns.ContainsKey(required))
                 throw new FormatException($"Нет обязательной колонки «{required}».");
-        string Get(IXLRangeRow row, string key) =>
-            columns.TryGetValue(key, out var col) ? row.Cell(col).GetString().Trim() : "";
+        // Header columns are worksheet-absolute. IXLRangeRow.Cell indexes
+        // from the start of RangeUsed, which can be to the right of column A.
+        string Get(int row, string key) =>
+            columns.TryGetValue(key, out var col) ? sheet.Cell(row, col).GetString().Trim() : "";
         decimal ParseMoney(string text, string label, int rowNumber)
         {
             var clean = text.Replace(" ", "").Replace("\u00a0", "").Replace(',', '.');
@@ -252,23 +258,23 @@ public partial class ProcurementPane
         var result = new List<SqlServerProcurement.SheetRow>();
         foreach (var row in range.Rows().Skip(1))
         {
-            var name = Get(row, "name");
+            var nr = row.FirstCell().Address.RowNumber;
+            var name = Get(nr, "name");
             if (string.IsNullOrWhiteSpace(name)) continue;
-            var nr = row.RowNumber();
             long? id = null;
-            var idText = Get(row, "id");
+            var idText = Get(nr, "id");
             if (idText.Length > 0)
             {
                 if (!long.TryParse(idText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) || value <= 0)
                     throw new FormatException($"Строка {nr}: неверный ID позиции.");
                 id = value;
             }
-            var qty = ParseMoney(Get(row, "qty"), "количество", nr);
+            var qty = ParseMoney(Get(nr, "qty"), "количество", nr);
             decimal? cost = null;
-            if (Get(row, "cost") is var rawCost && rawCost.Length > 0)
+            if (Get(nr, "cost") is var rawCost && rawCost.Length > 0)
                 cost = ParseMoney(rawCost, "цена", nr);
             DateTime? due = null;
-            var dateText = Get(row, "due");
+            var dateText = Get(nr, "due");
             if (dateText.Length > 0)
             {
                 if (!DateTime.TryParse(dateText, CultureInfo.GetCultureInfo("ru-RU"),
@@ -277,9 +283,9 @@ public partial class ProcurementPane
                 due = parsed.Date;
             }
             result.Add(new SqlServerProcurement.SheetRow(
-                id, Get(row, "system"), name, Get(row, "unit"), qty,
-                Get(row, "supplier"), Get(row, "stage"), Get(row, "order"),
-                Get(row, "invoice"), cost, due, Get(row, "replacement"), Get(row, "note")));
+                id, Get(nr, "system"), name, Get(nr, "unit"), qty,
+                Get(nr, "supplier"), Get(nr, "stage"), Get(nr, "order"),
+                Get(nr, "invoice"), cost, due, Get(nr, "replacement"), Get(nr, "note")) { SourceRow = nr });
         }
         return result;
     }

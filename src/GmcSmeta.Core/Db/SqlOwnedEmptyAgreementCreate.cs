@@ -55,6 +55,15 @@ internal sealed class SqlOwnedEmptyAgreementCreate : ISqlWriteAdapter
             return Read(conn,tx,objectId,c.ProtocolEpoch,false,ct);
         },token);
 
+    internal static Original? CaptureForCard(SqlConnection conn,SqlTransaction tx,long objectId,
+        SqlWriteFeedCursor cursor,CancellationToken token)
+    {
+        if(cursor.IsPartial || !SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,token).Contains(FixtureKind))
+            return null;
+        try { return Read(conn,tx,objectId,cursor.ProtocolEpoch,false,token); }
+        catch(SqlWriteDependencyException) { return null; }
+    }
+
     private static Original Read(SqlConnection conn,SqlTransaction tx,long objectId,Guid epoch,bool write,
         CancellationToken token=default)
     {

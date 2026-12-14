@@ -60,6 +60,9 @@ public sealed partial class SqlServerLetters
             if (SqlInteger.RequireInt64(ready.ExecuteScalar()) == 1) return;
 
         using var tx = conn.BeginTransaction();
+        // Serialize the missing-schema branch with protocol installation.
+        // Ready archive reads do not enter either installer lock.
+        Lock(conn, tx, SqlWriteScopeKey.ForProtocol().Resource);
         Lock(conn, tx, "GMC.Letters.Schema");
         // Recheck after the installer lock. Once the write protocol exists,
         // new tables would invalidate its guard manifest; only the explicitly
@@ -68,7 +71,7 @@ public sealed partial class SqlServerLetters
         using var command = new SqlCommand(
             "IF (" + SchemaReadyPredicate + ") RETURN; " +
             "IF NOT (" + SqlWriteProtocolAdmission.MetadataVisiblePredicate + ") " +
-            "OR OBJECT_ID(N'dbo.gmc_write_protocol') IS NOT NULL " +
+            "OR " + SqlWriteClientAdmission.ProtocolFootprintPresentPredicate + " " +
             "THROW 51006,'Letter schema requires explicit migration',1; " + Schema, conn, tx);
         command.CommandTimeout = 30;
         command.ExecuteNonQuery();

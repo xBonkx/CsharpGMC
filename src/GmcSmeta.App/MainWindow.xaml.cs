@@ -479,7 +479,13 @@ public partial class MainWindow : Window
 
     private void ObjectNewContract_Click(object sender, RoutedEventArgs e)
     {
-        if (_selectedObject is { } obj) NewContractFlow(obj.Id);
+        if (_selectedObject is not { } obj) return;
+        if (ScopedShellNonce is not null)
+        {
+            if (CanOpenOwnedObjectLegalCard(obj)) OpenAgreementCard(obj);
+            return; // the scoped contract action never creates a legacy estimate
+        }
+        NewContractFlow(obj.Id);
     }
 
     /// <summary>
