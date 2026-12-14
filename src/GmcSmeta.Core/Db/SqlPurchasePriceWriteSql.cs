@@ -51,7 +51,7 @@ internal static class SqlPurchasePriceWriteSql
             SET NOCOUNT ON;
             DECLARE @requested TABLE(id bigint PRIMARY KEY,bp float,ap float,bf nvarchar(max),af nvarchar(max),
               changed bit NOT NULL,contract_id bigint,object_id bigint,details nvarchar(max));
-            DECLARE @actual TABLE(id bigint PRIMARY KEY,bp float,ap float,bf nvarchar(max),af nvarchar(max));
+            DECLARE @actual TABLE(id bigint PRIMARY KEY,bp float,bf nvarchar(max));
             INSERT @requested(id,bp,ap,bf,af,changed,contract_id,object_id,details) VALUES
             """);
         var changedCount = 0;
@@ -97,8 +97,8 @@ internal static class SqlPurchasePriceWriteSql
         {
             sql.Append("UPDATE p SET [").Append(column).Append("]=r.ap")
                 .Append(hasFormula ? ",formulas=r.af " : " ")
-                .Append("OUTPUT inserted.id,deleted.[").Append(column).Append("],inserted.[").Append(column)
-                .Append(hasFormula ? "],deleted.formulas,inserted.formulas INTO @actual " : "],NULL,NULL INTO @actual ")
+                .Append("OUTPUT inserted.id,deleted.[").Append(column)
+                .Append(hasFormula ? "],deleted.formulas INTO @actual " : "],NULL INTO @actual ")
                 .Append("FROM dbo.positions p JOIN @requested r ON r.id=p.id WHERE r.changed=1 AND ")
                 .Append(exactBefore).AppendLine(";");
             sql.AppendLine("IF @@ROWCOUNT<>@changed_count THROW 51007,'Guarded numeric target changed',1;");
@@ -106,8 +106,8 @@ internal static class SqlPurchasePriceWriteSql
         }
         if (changedCount < edits.Count)
         {
-            sql.Append("INSERT @actual SELECT p.id,p.[").Append(column).Append("],p.[").Append(column)
-                .Append(hasFormula ? "],p.formulas,p.formulas FROM dbo.positions p " : "],NULL,NULL FROM dbo.positions p ")
+            sql.Append("INSERT @actual SELECT p.id,p.[").Append(column)
+                .Append(hasFormula ? "],p.formulas FROM dbo.positions p " : "],NULL FROM dbo.positions p ")
                 .Append("JOIN @requested r ON r.id=p.id WHERE r.changed=0 AND ").Append(exactBefore).AppendLine(";");
         }
         sql.AppendLine("IF (SELECT COUNT(*) FROM @actual)<>@expected_count THROW 51007,'Guarded numeric target changed',1;");
@@ -123,7 +123,13 @@ internal static class SqlPurchasePriceWriteSql
                 IF @@ROWCOUNT<>@changed_count THROW 51007,'Guarded numeric audit incomplete',1;
                 """);
         }
-        sql.AppendLine("SELECT id,bp,ap,bf,af FROM @actual ORDER BY id;");
+        // The exact deleted price/map come from OUTPUT. Read the persisted
+        // price and complete physical map only after all business/audit triggers.
+        // A missing row or any changed formula key fails the existing receipt
+        // validation, so no false acknowledgement or inverse can be recorded.
+        sql.Append("SELECT a.id,a.bp,p.[").Append(column).Append("],a.bf,")
+            .Append(hasFormula ? "p.formulas" : "CAST(NULL AS nvarchar(max))")
+            .AppendLine(" FROM @actual a JOIN dbo.positions p ON p.id=a.id ORDER BY a.id;");
         cmd.CommandText = sql.ToString();
         using var reader = cmd.ExecuteReader();
         return new SqlWriteReceipt(intent, Actual());

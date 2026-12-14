@@ -71,6 +71,61 @@ internal static class SqlSchema32NumericChecks
             tx.Commit();
         }
 
+        // Admit the exact operation first; inject each fault only in a
+        // rollback-only transaction. This exercises the writer, not a
+        // manifest rejection caused by adding a trigger to the fixture.
+        void RejectPostTrigger(SqlWriteIntent intent, ISqlWriteAdapter adapter, string triggerSql,
+            Func<Exception,bool> expected)
+        {
+            var prepared=SqlWriteExecutor.Prepare(intent,adapter);
+            using var faultConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var fault=faultConn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(faultConn,fault,nonce);
+            var journal=SqlWritePreparation.Read(faultConn,fault,prepared.ExecutionScope,prepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(journal.State==SqlWriteJournalState.NotRecorded,"Fault test required a new exact cell operation.");
+            adapter.Validate(faultConn,fault,intent);
+            using var trigger=new SqlCommand(triggerSql,faultConn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=adapter.Apply(faultConn,fault,intent); }
+            catch(Exception ex) when(expected(ex)) { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Cell adapter accepted post-trigger values.");
+        }
+
+        // Test a text change that differs only by a trailing space and a
+        // numeric edit whose unrelated physical formula key was rewritten.
+        // The row and audit must be unchanged after rolling back either fault.
+        var faultNote=SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(contract,id)])[0];
+        var noteCommand=SqlSchema32NoteCommand.Create(nonce,faultNote,Guid.NewGuid(),session,"S1 trigger note");
+        RejectPostTrigger(noteCommand.Intent,noteCommand,"""
+            CREATE TRIGGER dbo.s1_fixture_note_after_audit ON dbo.change_log AFTER INSERT AS
+            BEGIN
+                SET NOCOUNT ON;
+                UPDATE p SET note=N'S1 trigger note '
+                FROM dbo.positions p JOIN inserted i ON i.entity_id=p.id
+                WHERE i.entity=N'position' AND p.note=N'S1 trigger note';
+            END;
+            """,ex=>ex is InvalidOperationException &&
+                ex.Message=="Actual receipt does not match the exact submitted command.");
+        Check(SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(contract,id)])[0].OriginalNote.Equals(faultNote.OriginalNote),
+            "Rollback retained a faulted note.");
+        var faultNumber=Make(original,"5*7");
+        RejectPostTrigger(faultNumber.Intent,faultNumber,"""
+            CREATE TRIGGER dbo.s1_fixture_numeric_after_audit ON dbo.change_log AFTER INSERT AS
+            BEGIN
+                SET NOCOUNT ON;
+                UPDATE p SET formulas=N'{"purchase_price":"5*7","price":"123"}'
+                FROM dbo.positions p JOIN inserted i ON i.entity_id=p.id
+                WHERE i.entity=N'position' AND p.purchase_price=35;
+            END;
+            """,ex=>ex is InvalidDataException && ex.Message=="Physical numeric evidence mismatch.");
+        var restoredNumber=Read(id,SqlPositionNumericField.PurchasePrice);
+        Check(restoredNumber.Price.Equals(original.Price) && restoredNumber.FormulaEvidence.Equals(original.FormulaEvidence),
+            "Rollback retained a faulted numeric cell.");
+        Pass("s1_schema32_cells_reject_post_audit_native_value_and_formula_mutation");
+
         // A displayed logical cell carries no physical map. Advance only
         // exact own receipt, even when a peer changes a different formula key.
         var logicalId=row+230;

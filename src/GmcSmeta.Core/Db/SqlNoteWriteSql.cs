@@ -24,7 +24,7 @@ internal static class SqlNoteWriteSql
             SET NOCOUNT ON;
             DECLARE @requested TABLE(id bigint PRIMARY KEY,before_value nvarchar(max),after_value nvarchar(max),
               changed bit NOT NULL,contract_id bigint,object_id bigint,details nvarchar(max));
-            DECLARE @actual TABLE(id bigint PRIMARY KEY,before_value nvarchar(max),after_value nvarchar(max));
+            DECLARE @actual TABLE(id bigint PRIMARY KEY,before_value nvarchar(max));
             INSERT @requested(id,before_value,after_value,changed,contract_id,object_id,details) VALUES
             """);
         var changedCount = 0;
@@ -63,7 +63,7 @@ internal static class SqlNoteWriteSql
         {
             sql.Append($"""
                 UPDATE p SET [{field}]=r.after_value
-                OUTPUT inserted.id,deleted.[{field}],inserted.[{field}] INTO @actual
+                OUTPUT inserted.id,deleted.[{field}] INTO @actual
                 FROM dbo.positions p JOIN @requested r ON r.id=p.id WHERE r.changed=1 AND
                 """).Append(' ').Append(ExactBefore(field)).AppendLine(";");
             sql.AppendLine("IF @@ROWCOUNT<>@changed_count THROW 51007,'Guarded note target changed',1;");
@@ -72,7 +72,7 @@ internal static class SqlNoteWriteSql
         if (changedCount < originals.Count)
         {
             sql.Append($"""
-                INSERT @actual SELECT p.id,p.[{field}],p.[{field}] FROM dbo.positions p
+                INSERT @actual SELECT p.id,p.[{field}] FROM dbo.positions p
                 JOIN @requested r ON r.id=p.id WHERE r.changed=0 AND
                 """).Append(' ').Append(ExactBefore(field)).AppendLine(";");
         }
@@ -90,7 +90,10 @@ internal static class SqlNoteWriteSql
                 IF @@ROWCOUNT<>@changed_count THROW 51007,'Guarded note audit incomplete',1;
                 """);
         }
-        sql.AppendLine("SELECT id,before_value,after_value FROM @actual ORDER BY id;");
+        // OUTPUT is pre-trigger evidence. Only the deleted value belongs in
+        // the witness table; confirm the persisted target after UPDATE and
+        // audit triggers in the same transaction, including no-op members.
+        sql.AppendLine($"SELECT a.id,a.before_value,p.[{field}] FROM @actual a JOIN dbo.positions p ON p.id=a.id ORDER BY a.id;");
         command.CommandText = sql.ToString();
         using var reader = command.ExecuteReader();
         return new SqlWriteReceipt(intent, Actual());
