@@ -703,7 +703,15 @@ internal static class SqlSchema32StructuralChecks
         Applied(releaseRest.Intent,releaseRest);
         var restoreStage=RestoreStage(session);
         var concurrentRestore=RestoreStage(peer);
+        var beforeRestoreFeed=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct),default));
         var restoreStageAck=Applied(restoreStage.Intent,restoreStage);
+        var restoreFeed=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,beforeRestoreFeed,token:ct),default));
+        Check(!restoreFeed.RequiresResync && !restoreFeed.MoreInWindow &&
+            restoreFeed.Notifications.Single(n=>n.OperationId==restoreStage.Intent.OperationId).Targets
+                .Contains(new SqlWriteTarget(SqlWriteEntity.Contract,creationParent,"stage_restored")),
+            "Restore did not invalidate the live parent document for peer readers.");
         var restoreReadback=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
             (conn,tx,ct)=>restoreStage.ReadReceiptValues(conn,tx,ct),default));
         Check(restoreStageAck.Receipt!.Changes.All(c=>restoreReadback.TryGetValue(c.Target,out var value) && value.Equals(c.After)),
