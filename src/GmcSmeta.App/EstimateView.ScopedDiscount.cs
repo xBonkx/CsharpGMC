@@ -41,6 +41,21 @@ public partial class EstimateView
         _publishedEstimateRevision = "";
         _reloadAfterAttach = true;
     }
+
+    internal void OnScopedTrashLifecycleConfirmed()
+    {
+        if (_scopedReadNonce is null) return;
+        // Never discard pending local input. A settled affected view receives
+        // the same irreversible lifecycle barrier as its active owner.
+        if (CanTransferDocument)
+        {
+            _scopedUndo.Clear();
+            _scopedRedo.Clear();
+            _publishedEstimateRevision = "";
+            UpdateUndoButtons();
+        }
+        RequestRefresh();
+    }
     internal decimal? ScopedDiscountRate =>
         _scopedDiscountOriginal is { } original ? (decimal)original.Rate : null;
 
