@@ -1071,7 +1071,7 @@ public partial class ActsEditorView : UserControl
             return;
         }
         var menu = new ContextMenu();
-        var menuTarget = CaptureActCommand();
+        var menuTarget = _scopedReadNonce is null ? CaptureActCommand() : CaptureScopedReadTarget();
         if (menuTarget is null || !IsVisible) { e.Handled = true; return; }
         var menuActId = _actId;
         var menuContractId = _contractId;
@@ -1079,13 +1079,14 @@ public partial class ActsEditorView : UserControl
         var menuSheet = _sheet;
         var menuRevision = _revision;
         var menuRows = GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray();
-        bool CanRead() => IsVisible && IsCurrentActCommand(menuTarget) && IsLoaded && !_loadingAct && !_loadFailed &&
+        bool CanRead() => IsVisible && IsCurrentReadCommand(menuTarget) && IsLoaded && !_loadingAct && !_loadFailed &&
             !_building && !ActWritePending && _actId == menuActId &&
             _contractId == menuContractId && _connectionString == menuConnection &&
             ReferenceEquals(_sheet, menuSheet) &&
-            !string.IsNullOrWhiteSpace(menuRevision) && _revision == menuRevision &&
+            (menuTarget.ScopedNonce is not null || !string.IsNullOrWhiteSpace(menuRevision) && _revision == menuRevision) &&
             GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(menuRows);
-        bool CanExecute() => CanRead() && !_signed && !_contractLocked;
+        bool CanExecute() => menuTarget.ScopedNonce is null && CanRead() && !_signed && !_contractLocked;
+        bool CanExtra() => menuTarget.ScopedNonce is null ? CanExecute() : CanRead() && ScopedExtraRowAvailable(hit);
         var rest = ContextMenuIcons.Create("Закрыть выделенное", "Check");
         rest.Click += (_, _) => { if (CanExecute()) FillRest_Click(sender, new RoutedEventArgs()); };
         var clear = ContextMenuIcons.Create("Убрать выделенное", "X", danger: true);
@@ -1121,17 +1122,23 @@ public partial class ActsEditorView : UserControl
                     "=" + string.Join("+", selectedRefs.Select(id => $"@{id}")));
         }
 
-        if (enabled && !hit.IsSection && hit.OutOfKp && hit.InAct)
+        if (CanExtra() && !hit.IsSection && hit.OutOfKp && hit.InAct)
         {
             menu.Items.Add(new Separator());
             var edit = new MenuItem { Header = "Изменить позицию вне сметы…" };
             edit.Click += (_, _) =>
             {
-                if (CanExecute() && _rows?.Contains(hit) == true)
-                    EditExtraDialog(hit.PositionId, CanExecute);
+                if (CanExtra() && _rows?.Contains(hit) == true)
+                    EditExtraDialog(hit.PositionId, CanExtra);
             };
             menu.Items.Add(edit);
-            AddExtraMoveCommands(menu, hit, menuActId, menuRevision, CanExecute);
+            AddExtraMoveCommands(menu, hit, menuActId, menuRevision, CanExtra);
+            if(menuTarget.ScopedNonce is not null)
+            {
+                var remove=ContextMenuIcons.Create("Удалить доппозицию","X",danger:true);
+                remove.Click+=async (_,_)=>await DeleteScopedExtraAsync(hit,menuTarget,CanExtra);
+                menu.Items.Add(remove);
+            }
         }
         menu.PlacementTarget = ActGrid;
         menu.Placement = e.CursorLeft < 0 && e.CursorTop < 0
@@ -1706,13 +1713,25 @@ public partial class ActsEditorView : UserControl
     /// актами строки клонируются, подписанные документы не меняются.</summary>
     private async void EditExtraDialog(long positionId, Func<bool>? menuCurrent = null)
     {
-        var target = CaptureActCommand();
+        var target = _scopedReadNonce is null ? CaptureActCommand() : CaptureScopedReadTarget();
         var current = Current;
         if (target is null || current is null || current.Signed || _contractLocked ||
             _sheet is null || menuCurrent?.Invoke() == false) return;
         var line = _sheet.Positions.FirstOrDefault(p => p.PositionId == positionId);
         if (line is null || !line.OutOfKp ||
             _rows?.Any(row => !row.IsSection && row.PositionId == positionId && row.InAct) != true) return;
+        var displayed=_sheet;
+        SqlActExtraCommand.Original? scopedBasis=null;
+        if(target.ScopedNonce is not null)
+        {
+            if(!ScopedExtraCanSubmit || _sharedExtraIds.Contains(positionId)) return;
+            try { scopedBasis=await ReadScopedExtraAsync(target,displayed,line.SystemId); }
+            catch(Exception ex) { SetStatus("Доппозиция: "+ex.Message,true); return; }
+            if(menuCurrent?.Invoke()==false) return;
+        }
+        bool CurrentExtra()=>IsCurrentReadCommand(target) && ReferenceEquals(displayed,_sheet) &&
+            (target.ScopedNonce is null || ScopedExtraCanSubmit) && !_signed && !_contractLocked &&
+            menuCurrent?.Invoke()!=false;
         var dialog = new Window
         {
             Title = "Изменить позицию вне сметы",
@@ -1773,8 +1792,7 @@ public partial class ActsEditorView : UserControl
                     ?? throw new InvalidOperationException("Введите неотрицательную цену");
                 if (price < 0m || price > 1000000000000m)
                     throw new InvalidOperationException("Цена вне допустимого диапазона");
-                RequireCurrentActCommand(target);
-                if (_signed || _contractLocked || menuCurrent?.Invoke() == false)
+                if (!CurrentExtra())
                     throw new InvalidOperationException("Выбор или состояние акта изменились. Откройте команду снова.");
                 edit = (nameBox.Text.Trim(), unitBox.Text.Trim(), price);
                 dialog.DialogResult = true;
@@ -1785,11 +1803,20 @@ public partial class ActsEditorView : UserControl
             }
         };
         if (dialog.ShowDialog() != true || edit is not { } values) return;
-        if (!IsCurrentActCommand(target) || _signed || _contractLocked || menuCurrent?.Invoke() == false ||
-            !GridEditInteraction.TryCommitEditor(ActGrid) ||
-            !IsCurrentActCommand(target) || _signed || _contractLocked || menuCurrent?.Invoke() == false)
+        if (!CurrentExtra() || !GridEditInteraction.TryCommitEditor(ActGrid) || !CurrentExtra())
         {
             SetStatus("Выбор или данные изменились. Откройте команду заново.", true);
+            return;
+        }
+        if(target.ScopedNonce is not null)
+        {
+            try
+            {
+                if(scopedBasis is null) return;
+                await SubmitScopedExtraAsync(SqlActExtraCommand.Edit(target.ScopedNonce,scopedBasis,positionId,
+                    values.Name,values.Unit,values.Price,Guid.NewGuid(),_scopedSession),values.Name);
+            }
+            catch(Exception ex) { SetStatus("Доппозиция: "+ex.Message,true); }
             return;
         }
         bool SameAct() => _actId == target.ActId && _contractId == target.ContractId &&
@@ -1992,13 +2019,14 @@ public partial class ActsEditorView : UserControl
                 GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray());
             DeleteActMenuItem.Tag=PreSignMenuItem.Tag=ExportActMenuItem.Tag=VorMenuItem.Tag=ExportAllMenuItem.Tag=scopedSnapshot;
             FillRestButton.Tag=ClearButton.Tag=CloseSectionsMenuItem.Tag=RestAllMenuItem.Tag=scopedSnapshot;
-            ActDiscountMenuItem.Tag=SectionAmountsMenuItem.Tag=scopedSnapshot;
+            ActDiscountMenuItem.Tag=SectionAmountsMenuItem.Tag=ExtraMenuItem.Tag=scopedSnapshot;
         }
         PreSignMenuItem.IsEnabled = exportReady && !_exportInProgress;
         ExportActMenuItem.IsEnabled = exportReady && !_exportInProgress;
         VorMenuItem.IsEnabled = ExportAllMenuItem.IsEnabled = exportReady && !_exportInProgress;
         DeleteActMenuItem.IsEnabled = editable || ScopedDeleteCanSubmit && scopedExport is not null;
-        ExtraMenuItem.IsEnabled = IssuedMenuItem.IsEnabled = editable;
+        ExtraMenuItem.IsEnabled = editable || ScopedExtraCanSubmit && scopedExport is not null;
+        IssuedMenuItem.IsEnabled = editable;
         var scopedBatch = ScopedCanSubmit && _scopedInputs?.Quantities.Count>0 && !ScopedChargeHasPendingInput();
         CloseSectionsMenuItem.IsEnabled = editable || scopedBatch;
         FillRestButton.IsEnabled = ClearButton.IsEnabled = editable && hasSelection ||

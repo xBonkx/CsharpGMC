@@ -19,7 +19,7 @@ public partial class ActsEditorView
         Dictionary<long,SqlActQuantityCommand.Original> Quantities,
         SqlActQuantityCommand.Original? FormulaGraph,SqlActQuantityCommand.FullRestOriginal? FullRest,
         SqlActSignatureCommand.Original? Signature,SqlActSignatureCommand.Original? Deletion,
-        SqlActPropertiesCommand.Native? Properties,SqlActAdjustmentCommand.Original? Adjustment);
+        SqlActPropertiesCommand.Native? Properties,SqlActAdjustmentCommand.Original? Adjustment,bool ExtrasEnabled);
     private bool _scopedEditable;
     private ScopedActInputs? _scopedInputs;
     private readonly Guid _scopedSession=Guid.NewGuid();
@@ -41,6 +41,41 @@ public partial class ActsEditorView
     private bool ScopedDeleteCanSubmit => ScopedCanSubmit && _scopedInputs?.Deletion is not null;
     private bool ScopedPropertiesCanSubmit => ScopedCanSubmit && _scopedInputs?.Properties is not null;
     private bool ScopedAdjustmentCanSubmit => ScopedCanSubmit && _scopedInputs?.Adjustment is not null;
+    private bool ScopedExtraCanSubmit => ScopedCanSubmit && _scopedInputs?.ExtrasEnabled==true &&
+        !ScopedChargeHasPendingInput();
+
+    private bool ScopedExtraRowAvailable(KsRowVm row) => ScopedExtraCanSubmit &&
+        row.OutOfKp && row.InAct && !row.IsSection && !_sharedExtraIds.Contains(row.PositionId);
+
+    private async Task<SqlActExtraCommand.Original> ReadScopedExtraAsync(ActCommandTarget target,
+        SqlServerActs.ActSheetData sheet,long systemId)
+    {
+        if(!ScopedExtraCanSubmit || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet))
+            throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
+        var basis=await SqlActExtraCommand.CaptureForSheetAsync(target.ConnectionString,target.ScopedNonce!,
+            target.ContractId,target.ActId,systemId,sheet,target.ScopedCursor!.ProtocolEpoch);
+        if(!ScopedExtraCanSubmit || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet))
+            throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
+        return basis;
+    }
+
+    private Task SubmitScopedExtraAsync(SqlActExtraCommand command,string input) =>
+        BeginScopedActWrite(SqlWriteExecutor.Prepare(command.Intent,command),input);
+
+    private async Task DeleteScopedExtraAsync(KsRowVm row,ActCommandTarget target,Func<bool> current)
+    {
+        try
+        {
+            if(!current() || !ScopedExtraRowAvailable(row) || _sheet is not { } sheet) return;
+            var basis=await ReadScopedExtraAsync(target,sheet,row.SystemId);
+            if(!current() || !ScopedExtraRowAvailable(row)) return;
+            if(!Confirm("Удаление доппозиции","Удалить из КС-2 позицию «"+row.Name+"»?")) return;
+            if(!current() || !ScopedExtraRowAvailable(row) || !GridEditInteraction.TryCommitEditor(ActGrid) || !current()) return;
+            await SubmitScopedExtraAsync(SqlActExtraCommand.Delete(target.ScopedNonce!,basis,row.PositionId,
+                Guid.NewGuid(),_scopedSession),"Удаление доппозиции: "+row.Name);
+        }
+        catch(Exception ex) { SetStatus("Доппозиция: "+ex.Message,true); }
+    }
 
     private static ScopedActInputs ReadScopedActInputs(SqlConnection conn,SqlTransaction tx,int contractId,long actId,
         SqlServerActs.ActSheetData sheet,SqlServerActs.ActDetails details,ContractTotals totals,
@@ -135,7 +170,12 @@ public partial class ActsEditorView
             try { adjustment=SqlActAdjustmentCommand.FromProjection(conn,tx,contractId,actId,
                 acts.Single(a=>a.Id==actId),details,sheet,token); }
             catch(SqlWriteDependencyException) { /* unsupported financial shape */ }
-        return new(charges,quantities,graph,fullRest,signature,deletion,properties,adjustment);
+        // No per-section SQL reads in the ordinary load. Capture the selected
+        // section only when the corresponding modal command is requested.
+        var extras=!details.Signed && enabled.Contains(SqlActExtraCommand.FixtureKind) &&
+            sheet.Form.Length==0 && string.IsNullOrEmpty(details.SectionAmountsJson) &&
+            !sheet.Positions.Any(p=>p.LineId is not null && !string.IsNullOrEmpty(p.LineFormula));
+        return new(charges,quantities,graph,fullRest,signature,deletion,properties,adjustment,extras);
     }
 
     private void ApplyScopedInputAccess()
@@ -145,6 +185,7 @@ public partial class ActsEditorView
         var available=admitted && !_signed;
         SignedCheck.IsEnabled=admitted && _scopedInputs?.Signature is not null;
         PropsButton.IsEnabled=available && _scopedInputs?.Properties is not null;
+        ExtraMenuItem.IsEnabled=available && _scopedInputs?.ExtrasEnabled==true;
         ActDiscountMenuItem.Visibility=SectionAmountsMenuItem.Visibility=
             _scopedInputs?.Adjustment is not null ? Visibility.Visible : Visibility.Collapsed;
         ActDiscountMenuItem.IsEnabled=SectionAmountsMenuItem.IsEnabled=available && _scopedInputs?.Adjustment is not null;
@@ -153,7 +194,7 @@ public partial class ActsEditorView
         CloseVolumesButton.IsEnabled=available && _scopedInputs?.Quantities.Count>0;
         WriteAccessText.Text=admitted && _scopedInputs is { } inputs &&
             (inputs.Signature is not null || available && (inputs.Deletion is not null || inputs.Properties is not null || inputs.Adjustment is not null ||
-                inputs.Charges.Count>0 || inputs.Quantities.Count>0))
+                inputs.Charges.Count>0 || inputs.Quantities.Count>0 || inputs.ExtrasEnabled))
             ? "S-01: доступны проверенные операции. Ctrl+Z / Ctrl+Y — свои правки; статус подписи меняется отдельно."
             : "S-01: только просмотр. Неподдерживаемые операции отключены.";
     }
@@ -318,6 +359,7 @@ public partial class ActsEditorView
             SqlActChargeCommand charge => PrepareInverse(charge.CreateInverse(_scopedSession,step.Result,operation)),
             SqlActQuantityCommand quantity => PrepareInverse(quantity.CreateInverse(_scopedSession,step.Result,operation)),
             SqlActPropertiesCommand properties => PrepareInverse(properties.CreateInverse(_scopedSession,step.Result,operation)),
+            SqlActExtraCommand extra => PrepareInverse(extra.CreateInverse(_scopedSession,step.Result,operation)),
             _ => throw new InvalidOperationException("Unsupported KS history command.")
         };
         return BeginScopedActWrite(prepared,redo ? "Повтор своей правки" : "Отмена своей правки",redo ? 1 : -1);
@@ -326,7 +368,7 @@ public partial class ActsEditorView
             SqlWriteExecutor.Prepare(adapter switch
             {
                 SqlActChargeCommand c=>c.Intent, SqlActQuantityCommand q=>q.Intent,
-                SqlActPropertiesCommand p=>p.Intent,
+                SqlActPropertiesCommand p=>p.Intent, SqlActExtraCommand e=>e.Intent,
                 _=>throw new InvalidOperationException("Unsupported KS inverse.")
             },adapter);
     }
@@ -338,6 +380,7 @@ public partial class ActsEditorView
             SqlActSignatureCommand=>ScopedSignatureCanSubmit,
             SqlActPropertiesCommand=>ScopedPropertiesCanSubmit,
             SqlActAdjustmentCommand=>ScopedAdjustmentCanSubmit,
+            SqlActExtraCommand=>ScopedExtraCanSubmit,
             SqlActLifecycleCommand lifecycle=>lifecycle.IsCreation ? ScopedCreateCanSubmit : ScopedDeleteCanSubmit,
             _=>ScopedCanSubmit
         };
@@ -363,6 +406,7 @@ public partial class ActsEditorView
         var cs=_connectionString;
         var actId=_actId;
         var reloadId=actId;
+        long selectPosition=0;
         var owner=Window.GetWindow(this);
         _inSave=true;
         if(owner is not null) owner.Closing+=ScopedWriteClosing;
@@ -404,7 +448,7 @@ public partial class ActsEditorView
                 // Signing is an explicit lifecycle barrier, not a cell undo.
                 // Reopen only through the confirmed checkbox, with fresh evidence.
                 if(pending.Command.Adapter is SqlActSignatureCommand or SqlActLifecycleCommand or
-                    SqlActPropertiesCommand { IsStructural:true } or SqlActAdjustmentCommand)
+                    SqlActPropertiesCommand { IsStructural:true } or SqlActAdjustmentCommand or SqlActExtraCommand { IsStructural:true })
                 {
                     _scopedUndo.Clear(); _scopedRedo.Clear();
                     if(pending.Command.Adapter is SqlActLifecycleCommand lifecycle)
@@ -434,6 +478,16 @@ public partial class ActsEditorView
                     history.Add(new(pending.Command,result));
                     if(history.Count>128) history.RemoveAt(0);
                 }
+                if(pending.Command.Adapter is SqlActExtraCommand extra)
+                {
+                    selectPosition=extra.SelectionId;
+                    if(extra.IsCreation)
+                        try { selectPosition=await extra.ReadConfirmedCreatedIdAsync(cs,_scopedSession,result); }
+                        catch(Exception ex)
+                        {
+                            failure="SQL подтвердил создание доппозиции; ID не прочитан. Не создавайте повторно: "+ex.Message;
+                        }
+                }
                 _scopedPending=null;
             }
             else
@@ -461,6 +515,12 @@ public partial class ActsEditorView
         // The authoritative Snapshot replaces the display only after the
         // physical queue drains. Unknown outcomes keep the editor locked.
         await ReloadAsync(reloadId,reuseList:false,requiredReadback:true);
+        if(selectPosition>0 && !_loadFailed && _actId==actId && _connectionString==cs &&
+            _rows?.FirstOrDefault(row=>!row.IsSection && row.PositionId==selectPosition && row.InAct) is { } restored)
+        {
+            GridSelectionScope.SelectRows(ActGrid,new[]{restored});
+            ActGrid.ScrollIntoView(restored);
+        }
         if(failure is null)
         {
             SetStatus(_loadFailed ? "SQL подтвердил правку; требуется повторная загрузка." :

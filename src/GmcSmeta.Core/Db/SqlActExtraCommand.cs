@@ -106,6 +106,10 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
         SqlWriteTarget Pos(string field)=>new(SqlWriteEntity.Position,positionId,field);
     }
 
+    internal bool IsCreation => action==Action.Add;
+    internal bool IsStructural => action is Action.Add or Action.Delete;
+    internal long SelectionId => action==Action.Delete ? 0 : positionId;
+
     private static Position RequirePosition(Original original,long positionId)
     {
         var p=original.Positions.SingleOrDefault(p=>p.Id==positionId);
@@ -197,6 +201,21 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
         (conn,tx,ct)=>
         {
             _=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
+            return Read(conn,tx,contractId,actId,systemId,ct);
+        },token);
+
+    // Capture only the section the user is about to edit. The already
+    // displayed sheet must still be exact; never silently replace it with a
+    // newer baseline. Native originals and the cursor share this Snapshot.
+    internal static Task<Original> CaptureForSheetAsync(string cs,string nonce,long contractId,long actId,
+        long systemId,SqlServerActs.ActSheetData displayed,Guid epoch,CancellationToken token=default)
+        =>SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            if(SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct).ProtocolEpoch!=epoch)
+                throw new SqlWriteDependencyException("Изменилось поколение протокола.");
+            var sheet=SqlServerActs.ActSheet(conn,actId,contractId,ct,transaction:tx);
+            if(SqlActSignatureCommand.Digest(sheet)!=SqlActSignatureCommand.Digest(displayed))
+                throw new SqlWriteDependencyException("Отображаемая КС изменилась. Обновите её перед правкой.");
             return Read(conn,tx,contractId,actId,systemId,ct);
         },token);
 

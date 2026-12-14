@@ -32,15 +32,16 @@ public partial class ActsEditorView
     /// строка акта одной операцией, сумма строки видна до сохранения.</summary>
     private async void AddExtra_Click(object sender, RoutedEventArgs e)
     {
-        var target = CaptureMoreCommand(sender);
+        var target = CaptureReadCommand(sender);
         var current = Current;
-        if (target is null || current is null || current.Signed || _contractLocked) return;
-        var sheet = _sheet;
+        if (target is null || current is null || current.Signed || _contractLocked || _sheet is not { } sheet) return;
+        var scoped=target.ScopedNonce is not null;
+        if(scoped && !ScopedExtraCanSubmit) return;
         var selectedSystem = GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().FirstOrDefault()?.SystemId;
         List<(long Id, string Label)> systems;
         try
         {
-            systems = await Task.Run(() =>
+            systems = scoped ? sheet.Systems.Select(s=>(s.SystemId,s.Label)).ToList() : await Task.Run(() =>
             {
                 using var conn = SqlServerDatabase.Open(target.ConnectionString);
                 var head = SqlServerDatabase.Revision(conn);
@@ -66,8 +67,7 @@ public partial class ActsEditorView
                     throw new InvalidOperationException("Данные изменились во время чтения систем. Обновите КС.");
                 return rows;
             });
-            RequireCurrentActCommand(target);
-            if (!ReferenceEquals(sheet, _sheet) || _signed || _contractLocked) return;
+            if(!IsCurrentReadCommand(target) || !ReferenceEquals(sheet,_sheet) || _signed || _contractLocked) return;
         }
         catch (Exception ex)
         {
@@ -195,9 +195,16 @@ public partial class ActsEditorView
         if (dialog.ShowDialog() != true || draft is not { } value) return;
         try
         {
-            RequireCurrentActCommand(target);
-            if (!ReferenceEquals(sheet, _sheet) || _signed || _contractLocked)
+            if(!IsCurrentReadCommand(target) || !ReferenceEquals(sheet,_sheet) || _signed || _contractLocked)
                 throw new InvalidOperationException("Снимок акта изменился. Повторите команду.");
+            if(scoped)
+            {
+                var basis=await ReadScopedExtraAsync(target,sheet,value.SystemId);
+                if(!GridEditInteraction.TryCommitEditor(ActGrid) || !IsCurrentReadCommand(target)) return;
+                await SubmitScopedExtraAsync(SqlActExtraCommand.Add(target.ScopedNonce!,basis,value.Name,value.Unit,
+                    value.Qty,value.Price,Guid.NewGuid(),_scopedSession),value.Name);
+                return;
+            }
         }
         catch (Exception ex) { SetStatus(ex.Message, true); return; }
 

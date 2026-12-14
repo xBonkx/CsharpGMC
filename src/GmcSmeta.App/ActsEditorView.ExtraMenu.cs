@@ -35,7 +35,8 @@ public partial class ActsEditorView
     private bool CanMoveExtra(KsRowVm row, long actId, string revision) =>
         !_building && !_loadingAct && !_loadFailed && !ActWritePending &&
         !_signed && !_contractLocked && _actId == actId &&
-        !string.IsNullOrWhiteSpace(revision) && _revision == revision &&
+        (_scopedReadNonce is null ? !string.IsNullOrWhiteSpace(revision) && _revision == revision :
+            ScopedExtraRowAvailable(row)) &&
         _rows?.Contains(row) == true && !row.IsSection && row.OutOfKp &&
         row.InAct && !_sharedExtraIds.Contains(row.PositionId);
 
@@ -62,6 +63,16 @@ public partial class ActsEditorView
     private async Task MoveExtraFromMenuAsync(KsRowVm row, long actId, string revision, int direction, Func<bool> menuCurrent)
     {
         if (!menuCurrent() || !CanMoveExtra(row, actId, revision)) return;
+        var scopedTarget=CaptureScopedReadTarget();
+        var displayed=_sheet;
+        SqlActExtraCommand.Original? basis=null;
+        if(_scopedReadNonce is not null)
+        {
+            if(scopedTarget is null || displayed is null) return;
+            try { basis=await ReadScopedExtraAsync(scopedTarget,displayed,row.SystemId); }
+            catch(Exception ex) { SetStatus("Доппозиция: "+ex.Message,true); return; }
+            if(!menuCurrent()) return;
+        }
         long? anchorId = null;
         if (direction == 0)
         {
@@ -102,6 +113,17 @@ public partial class ActsEditorView
             return;
         }
 
+        if(_scopedReadNonce is not null)
+        {
+            if(scopedTarget is null || basis is null || !IsCurrentReadCommand(scopedTarget)) return;
+            try
+            {
+                await SubmitScopedExtraAsync(SqlActExtraCommand.Move(scopedTarget.ScopedNonce!,basis,row.PositionId,
+                    direction,anchorId,false,Guid.NewGuid(),_scopedSession),"Перемещение доппозиции: "+row.Name);
+            }
+            catch(Exception ex) { SetStatus("Доппозиция: "+ex.Message,true); }
+            return;
+        }
         var connectionString = _connectionString;
         var contractId = _contractId;
         var positionId = row.PositionId;

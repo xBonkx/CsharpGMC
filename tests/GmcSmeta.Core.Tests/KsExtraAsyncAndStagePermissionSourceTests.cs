@@ -25,6 +25,17 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("row.PositionId == savedId && row.InAct", method);
         Assert.Contains("Результат сохранения не подтверждён", method);
         Assert.Contains("!GridEditInteraction.TryCommitEditor(ActGrid)", method);
+        Assert.Contains("await ReadScopedExtraAsync(target,displayed,line.SystemId)", method);
+        Assert.Contains("SubmitScopedExtraAsync(SqlActExtraCommand.Edit", method);
+        var scoped = Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
+        Assert.Contains("SqlActExtraCommand=>ScopedExtraCanSubmit", scoped);
+        Assert.Contains("SqlActExtraCommand { IsStructural:true }", scoped);
+        Assert.Contains("extra.ReadConfirmedCreatedIdAsync", scoped);
+        Assert.Contains("SqlActExtraCommand extra => PrepareInverse(extra.CreateInverse", scoped);
+        Assert.Contains("SubmitScopedExtraAsync(SqlActExtraCommand.Add",
+            Read("GmcSmeta.App/ActsEditorView.MoreCommands.cs"));
+        Assert.Contains("SubmitScopedExtraAsync(SqlActExtraCommand.Move",
+            Read("GmcSmeta.App/ActsEditorView.ExtraMenu.cs"));
     }
 
     [Fact]
