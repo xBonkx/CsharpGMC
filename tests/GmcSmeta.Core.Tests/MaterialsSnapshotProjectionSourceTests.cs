@@ -46,7 +46,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async",branch);
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, owner)",branch);
         Assert.Contains("MaterialsDataInSnapshot(conn, tx, contract, ct)",branch);
-        Assert.Contains("ReadScopedMaterialsNumbers(conn, tx, nonce, contract, data, cursor, ct)",branch);
+        Assert.Contains("ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, ct)",branch);
         Assert.Contains("!ReferenceEquals(owner, _scopedCursor)",branch);
         Assert.Contains("HasGridEdit(MaterialsGrid)",branch);
         Assert.Contains("_materialsCellBaseline = null",branch);
@@ -72,9 +72,17 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("!row.IsGroup && !row.IsSub && !row.IsWork",scoped);
         Assert.Contains("Equals(row.Source, source)",scoped);
         Assert.Contains("cursor.ProtocolEpoch == owner.ProtocolEpoch",scoped);
-        Assert.Contains("SqlPlainPositionRead.ReviewSchema32NoteTargets",scoped);
-        Assert.Contains("SqlScopedNumericCell.FromProjection",scoped);
-        Assert.Contains("originals[(row.PositionId, field)]",scoped);
+        var shared=Read("EstimateView.ScopedCells.cs","GmcSmeta.App");
+        Assert.Contains("ReadScopedCellsForIds(",scoped);
+        Assert.DoesNotContain("SqlPlainPositionRead.ReviewSchema32NoteTargets",scoped);
+        Assert.Contains("SqlPlainPositionRead.ReviewSchema32NoteTargets",shared);
+        Assert.Contains("SqlScopedNumericCell.FromProjection",shared);
+        Assert.Contains("originals.Numbers[(row.PositionId, field)]",scoped);
+        Assert.Contains("originals.AdditionalText[(row.PositionId, field)]",scoped);
+        Assert.Contains("SqlSchema32NoteCommand.Create",scoped);
+        Assert.Contains("target.Field is \"cost_color\" or \"basis\" or \"cost_note\"",shared);
+        Assert.Contains("includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field == \"cost_note\")",
+            Read("EstimateView.ScopedDiscount.cs","GmcSmeta.App"));
         Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogical",scoped);
         Assert.Contains("SubmitScopedCellAsync",scoped);
         Assert.DoesNotContain("QueueMaterialsCells",scoped);
