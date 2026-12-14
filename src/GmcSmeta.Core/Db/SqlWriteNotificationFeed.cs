@@ -156,7 +156,18 @@ public static class SqlWriteNotificationFeed
                 if (reader.IsDBNull(7)) return new(cursor, [], reason: "MissingNotificationPayload");
                 var payload = new byte[checked((int)length)];
                 if (reader.GetBytes(7, 0, payload, 0, payload.Length) != length) throw new EndOfStreamException("Truncated SQL notification.");
-                var notification = SqlWriteNotificationCodec.Decode(payload, operation, session, metadata.Epoch, fingerprint, version);
+                SqlWriteNotification notification;
+                try
+                {
+                    notification = SqlWriteNotificationCodec.Decode(payload, operation, session, metadata.Epoch, fingerprint, version);
+                }
+                catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException or ArgumentException)
+                {
+                    // Only the in-memory decoder is covered by this catch. SQL,
+                    // cancellation and transport failures retain their usual handling.
+                    // A corrupt durable event invalidates the entire unpublished page.
+                    return new(cursor, [], reason: "InvalidNotificationPayload");
+                }
                 if (notification.Targets.Count > 0) events.Add(notification);
                 bytes += length;
             }
