@@ -25,6 +25,18 @@ public sealed class DocumentFilePermissionSourceTests
         Assert.Contains("confirmed.Archived || confirmed.Revision != revision", app);
         Assert.True(app.IndexOf("confirmed.Archived", StringComparison.Ordinal) <
             app.IndexOf("EnsureProfileDirectory(folder)", StringComparison.Ordinal));
+        var register = sql.Substring(sql.IndexOf("private static string RegisterCore", StringComparison.Ordinal));
+        Assert.Contains("catch (Exception error) when (commitStarted)", sql);
+        Assert.Contains("throw new RegistrationUnconfirmedException(files, error);", sql);
+        Assert.Contains("commitStarted = true;\n        tx.Commit();", register.Replace("\r\n", "\n"));
+        Assert.Contains("FileMode.CreateNew", app);
+        Assert.Contains("output.Flush(flushToDisk: true)", app);
+        Assert.Contains("ownedPaths.Add(temp);", app);
+        Assert.Contains("ownedPaths.Remove(temp);", app);
+        Assert.Contains("ownedPaths.Add(dst);", app);
+        Assert.Contains("catch (Exception error) when (error is not SqlServerAttachments.RegistrationUnconfirmedException)", app);
+        Assert.Contains("foreach (var path in ownedPaths)", app);
+        Assert.DoesNotContain("if (File.Exists(temp)) File.Delete", app);
     }
 
     [Fact]

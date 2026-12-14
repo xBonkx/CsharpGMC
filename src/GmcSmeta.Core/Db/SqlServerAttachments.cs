@@ -129,8 +129,27 @@ public static class SqlServerAttachments
                 contractId.ToString(System.Globalization.CultureInfo.InvariantCulture)));
     }
 
+    public sealed class RegistrationUnconfirmedException : InvalidOperationException
+    {
+        internal RegistrationUnconfirmedException(IReadOnlyList<NewFile> files, Exception error)
+            : base("Регистрация вложений не подтверждена. Перед повтором проверьте список. Файлы сохранены:\n" +
+                string.Join("\n", files.Select(file => file.Path)), error) { }
+    }
+
     public static string Register(string connectionString, long contractId, IReadOnlyList<NewFile> files,
         bool signed, string expectedRevision)
+    {
+        var commitStarted = false;
+        try { return RegisterCore(connectionString, contractId, files, signed, expectedRevision, ref commitStarted); }
+        catch (Exception error) when (commitStarted)
+        {
+            // COMMIT or subsequent provider cleanup may fail after SQL persisted the paths.
+            throw new RegistrationUnconfirmedException(files, error);
+        }
+    }
+
+    private static string RegisterCore(string connectionString, long contractId, IReadOnlyList<NewFile> files,
+        bool signed, string expectedRevision, ref bool commitStarted)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         if (files.Count == 0 || files.Select(f => f.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != files.Count || files.Any(f => f.Size < 0 || f.Name.Length == 0 || f.Name.Length > 255 ||
@@ -163,6 +182,7 @@ public static class SqlServerAttachments
         }
         if (signed && firstNew is long id) EnsurePrimary(conn, tx, contractId, id);
         var revision = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        commitStarted = true;
         tx.Commit();
         return revision;
     }

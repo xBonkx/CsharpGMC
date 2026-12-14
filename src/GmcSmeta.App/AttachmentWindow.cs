@@ -399,35 +399,62 @@ public sealed class AttachmentWindow : Window
                 if (_signedOnly) foreach (var file in selected) ValidatePdf(file);
                 GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder);
                 var files = new List<SqlServerAttachments.NewFile>();
-                foreach (var src in selected)
+                var ownedPaths = new List<string>();
+                try
                 {
-                    var name = Path.GetFileName(src);
-                    var stem = Path.GetFileNameWithoutExtension(name);
-                    if (stem.Length > 70) stem = stem[..70];
-                    var dst = Path.Combine(folder, stem + "_" + Guid.NewGuid().ToString("N")[..12] + Path.GetExtension(name));
-                    var temp = dst + ".copying";
-                    GmcSmeta.Core.Demo.DemoMode.ProfilePath(dst);
-                    GmcSmeta.Core.Demo.DemoMode.ProfilePath(temp);
-                    try
+                    foreach (var src in selected)
                     {
-                        File.Copy(src, temp, overwrite: false);
+                        var name = Path.GetFileName(src);
+                        var stem = Path.GetFileNameWithoutExtension(name);
+                        if (stem.Length > 70) stem = stem[..70];
+                        var dst = Path.Combine(folder, stem + "_" + Guid.NewGuid().ToString("N") + Path.GetExtension(name));
+                        var temp = dst + ".copying";
+                        GmcSmeta.Core.Demo.DemoMode.ProfilePath(dst);
+                        GmcSmeta.Core.Demo.DemoMode.ProfilePath(temp);
+                        using (var input = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.Read))
+                        using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        {
+                            // Only a successfully created path belongs to this copy attempt.
+                            ownedPaths.Add(temp);
+                            input.CopyTo(output);
+                            output.Flush(flushToDisk: true);
+                        }
                         GmcSmeta.Core.Demo.DemoMode.ProfilePath(temp);
                         GmcSmeta.Core.Demo.DemoMode.ProfilePath(dst);
                         File.Move(temp, dst);
+                        ownedPaths.Remove(temp);
+                        ownedPaths.Add(dst);
+                        if (_signedOnly) ValidatePdf(dst);
+                        files.Add(new SqlServerAttachments.NewFile(name, dst, new FileInfo(dst).Length));
                     }
-                    finally { if (File.Exists(temp)) File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(temp)); }
-                    if (_signedOnly) ValidatePdf(dst);
-                    files.Add(new SqlServerAttachments.NewFile(name, dst, new FileInfo(dst).Length));
+                    SqlServerAttachments.Register(_connectionString, _contractId, files, _signedOnly, revision);
                 }
-                // Do not delete completed files after an uncertain SQL COMMIT.
-                // Registration is all-or-nothing; preserved files allow reconciliation.
-                SqlServerAttachments.Register(_connectionString, _contractId, files, _signedOnly, revision);
+                catch (Exception error) when (error is not SqlServerAttachments.RegistrationUnconfirmedException)
+                {
+                    // SQL never attempted COMMIT, or copying/validation failed before registration.
+                    // Never remove a colliding destination or an unowned temporary file.
+                    var cleanupErrors = new List<Exception>();
+                    foreach (var path in ownedPaths)
+                    {
+                        try { File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(path)); }
+                        catch (Exception cleanup)
+                        {
+                            cleanupErrors.Add(new IOException("Не удалось удалить незарегистрированную копию: " + path, cleanup));
+                        }
+                    }
+                    if (cleanupErrors.Count != 0)
+                    {
+                        cleanupErrors.Insert(0, error);
+                        throw new IOException("Добавление отменено, но очистка копий не завершена:\n" +
+                            string.Join("\n", cleanupErrors.Select(item => item.Message)), new AggregateException(cleanupErrors));
+                    }
+                    throw;
+                }
             });
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, ex.Message + "\n\nСкопированные файлы могут остаться в тестовой папке. Проверьте список перед повтором.",
-                Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally { await ReloadAsync(); }
     }
