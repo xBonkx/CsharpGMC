@@ -57,8 +57,13 @@ internal static class SqlPlainPositionRead
             tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted) ||
             targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions)
             throw new InvalidOperationException("Active bounded schema32 fixture read required.");
+        // Basis eligibility depends on the current form rule. The scoped
+        // tag writer can update it independently of the position lock.
+        // Retain only the matching rule/range through write commit; ordinary
+        // Snapshot reads must keep their nonblocking versioned semantics.
+        var tagHint = tx.IsolationLevel == IsolationLevel.ReadCommitted ? " WITH (HOLDLOCK)" : "";
         var template = WithSchema32Eligibility(CandidateSql).Replace("{{value}}", "p.[" + field + "]")
-            .Replace("{{extra}}", field == "basis" ? ",(SELECT t.rules FROM dbo.tags t WHERE t.[key]=c.form)" : "")
+            .Replace("{{extra}}", field == "basis" ? $",(SELECT t.rules FROM dbo.tags t{tagHint} WHERE t.[key]=c.form)" : "")
             .Replace("{{lockPredicate}}", field is "cost_note" or "cost_color"
                 ? "AND ISNULL(p.out_of_kp,0)=0" : "AND c.locked=0");
         var textBudget = budget ?? new SqlFeedProjectionBudget();
