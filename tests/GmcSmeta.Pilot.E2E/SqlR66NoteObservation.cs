@@ -34,26 +34,68 @@ internal static class SqlR66NoteObservation
         var confirmed=Observe("scoped",()=> (0,""),(_,_)=>true,()=>Desired);
         if(confirmed.Clients!=1 || !confirmed.ConfirmedCommit || confirmed.Actual!=Desired)
             throw new InvalidOperationException("R66 confirmation evidence changed.");
+        var current="";
+        var serial=ObserveSeries("legacy",()=> (0,current),(_,value)=>{current=value;return true;},()=>current);
+        if(serial.Clients!=1 || !serial.Edits.Select(edit=>edit.Expected).SequenceEqual(SeriesValues) ||
+            serial.Edits.Where((edit,index)=>index>0 && edit.Original!=serial.Edits[index-1].Actual).Any() ||
+            serial.Edits.Any(edit=>edit.SourceMs<0 || edit.WriteAckMs<0 || edit.ReadbackMs<0) || current!="")
+            throw new InvalidOperationException("R66 serial workload or phase evidence changed.");
+        var writes=0;
+        var driftRejected=false;
+        try
+        {
+            ObserveSeries("scoped",()=> (0,writes==0?"":"peer drift"),
+                (_,_)=>{writes++;return true;},()=>Desired);
+        }
+        catch(InvalidOperationException) { driftRejected=true; }
+        if(!driftRejected || writes!=1)
+            throw new InvalidOperationException("R66 series scheduled a write from a different predecessor.");
         Console.WriteLine("PASS R66 offline argument and observation self-check");
         return 0;
     }
     internal const string Desired = "S-01 R66 standalone probe";
+    private static readonly string[] SeriesValues = [Desired, "S-01 R66 sample 2", "S-01 R66 sample 3", ""];
     internal sealed record Evidence(string Schema, string Mode, int Clients, string LogicalEdit,
-        string Original, string Expected, string Actual, bool ConfirmedCommit, double ElapsedMs);
+        string Original, string Expected, string Actual, bool ConfirmedCommit, double ElapsedMs,
+        double SourceMs, double WriteAckMs, double ReadbackMs);
+    internal sealed record Series(string Schema,string Mode,int Clients,string LogicalEdit,Evidence[] Edits);
+
+    internal static Series ObserveSeries<T>(string mode,Func<(T Basis,string? Original)> capture,
+        Func<T,string,bool> write,Func<string?> readback)
+    {
+        var edits=new Evidence[SeriesValues.Length];
+        var previous="";
+        for(var i=0;i<SeriesValues.Length;i++)
+        {
+            edits[i]=ObserveStep(mode,previous,SeriesValues[i],capture,write,readback);
+            previous=edits[i].Actual;
+        }
+        return new("gmc-s01-serial-note-diagnostic-v1",mode,1,"primary:row-2500:note",edits);
+    }
 
     internal static Evidence Observe<T>(string mode, Func<(T Basis,string? Original)> capture,
-        Func<T,string,bool> write, Func<string?> readback)
+        Func<T,string,bool> write, Func<string?> readback) =>
+        ObserveStep(mode,"",Desired,capture,write,readback);
+
+    private static Evidence ObserveStep<T>(string mode,string expectedOriginal,string desired,
+        Func<(T Basis,string? Original)> capture,Func<T,string,bool> write,Func<string?> readback)
     {
         if (mode is not ("legacy" or "scoped")) throw new ArgumentException("Expected known note mode.",nameof(mode));
         var started=Stopwatch.GetTimestamp();
         var (basis,original)=capture();
-        if (!string.Equals(original,"",StringComparison.Ordinal))
-            throw new InvalidOperationException("R66 spare position must have the exact seed note.");
-        if (!write(basis,Desired)) throw new InvalidOperationException("R66 note commit was not confirmed.");
+        var captured=Stopwatch.GetTimestamp();
+        if (!string.Equals(original,expectedOriginal,StringComparison.Ordinal))
+            throw new InvalidOperationException("R66 spare position no longer matches the expected prior note.");
+        if (!write(basis,desired)) throw new InvalidOperationException("R66 note commit was not confirmed.");
+        var acknowledged=Stopwatch.GetTimestamp();
         var actual=readback();
-        if (!string.Equals(actual,Desired,StringComparison.Ordinal))
+        var verified=Stopwatch.GetTimestamp();
+        if (!string.Equals(actual,desired,StringComparison.Ordinal))
             throw new InvalidOperationException("R66 authoritative note readback disagrees.");
         return new("gmc-s01-single-note-observation-v1",mode,1,"primary:row-2500:note",original!,
-            Desired,actual!,true,Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            desired,actual!,true,Stopwatch.GetElapsedTime(started,verified).TotalMilliseconds,
+            Stopwatch.GetElapsedTime(started,captured).TotalMilliseconds,
+            Stopwatch.GetElapsedTime(captured,acknowledged).TotalMilliseconds,
+            Stopwatch.GetElapsedTime(acknowledged,verified).TotalMilliseconds);
     }
 }

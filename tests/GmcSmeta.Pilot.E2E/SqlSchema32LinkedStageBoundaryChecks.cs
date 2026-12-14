@@ -66,6 +66,29 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
             var staged=Read(false);
             if(staged.Identity!=original.Identity || !staged.Value.Equals(original.Value))
                 throw new InvalidOperationException("Only a stage edge may differ in the staged control.");
+            var before=ReadDependentAmounts();
+            const decimal stagedPnr=23.25m;
+            var stageWrite=SqlActChargeCommand.CreateOwnedSchema32(nonce,staged,Guid.NewGuid(),session,stagedPnr);
+            var stageAck=SqlWriteExecutor.Execute(cs,stageWrite.Intent,stageWrite);
+            var field=stageAck.Receipt?.Changes.Single();
+            var expected=GmcSmeta.Core.Domain.KsFinancialPolicy.Calculate(before.Act.Materials,before.Act.Smr,
+                before.Act.Transport,stagedPnr,before.Act.VatRate,before.Act.VatOnTop,
+                before.Act.GrossAdjustmentCents,before.Act.DiscountPercent,before.Act.ManualTotalCents);
+            var after=ReadDependentAmounts();
+            if(!SqlWriteReceipt.IsConfirmed(session,stageWrite.Intent,stageAck) ||
+                field is null || field.Target!=SqlActChargeCommand.Target(staged) ||
+                !field.Before.Equals(staged.Value) || !field.After.Equals(SqlWriteValue.From((double)stagedPnr)) ||
+                after.Act.Pnr!=stagedPnr || after.Act.Total!=expected.Gross ||
+                after.Act.Ks3Net!=expected.Ks3Net || after.Act.Vat!=expected.Vat ||
+                !before.ContractMoney.SequenceEqual(after.ContractMoney) ||
+                !SqlWriteExecutor.Execute(cs,stageWrite.Intent,stageWrite).AlreadyRecorded)
+                throw new InvalidOperationException("Staged linked charge receipt or dependent sums diverged.");
+            var stageUndo=stageWrite.CreateInverse(session,stageAck,Guid.NewGuid());
+            if(!SqlWriteReceipt.IsConfirmed(session,stageUndo.Intent,SqlWriteExecutor.Execute(cs,stageUndo.Intent,stageUndo)))
+                throw new InvalidOperationException("Staged linked own inverse was not confirmed.");
+            var restored=ReadDependentAmounts();
+            if(restored.Act!=before.Act || !restored.ContractMoney.SequenceEqual(before.ContractMoney))
+                throw new InvalidOperationException("Staged linked own inverse did not restore canonical amounts.");
             try { _=Read(true); }
             catch(SqlWriteDependencyException) { return; }
             throw new InvalidOperationException("Unstaged admission accepted a linked draft with a child stage.");
@@ -85,6 +108,26 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
             if(unblocked.Identity!=original.Identity || !unblocked.Value.Equals(original.Value))
                 throw new InvalidOperationException("Removing only the stage edge did not restore admission.");
         }
+
+        (SqlServerActs.ActInfo Act,SqlWriteValue[] ContractMoney) ReadDependentAmounts()=>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            {
+                var current=SqlServerActs.ActsOfVersion(conn,checked((int)annex),tx,32,ct).Single(a=>a.Id==act);
+                using var query=new SqlCommand("""
+                    SELECT id,smr_amount,transport_amount,pnr_amount
+                    FROM dbo.contracts WHERE id IN (@base,@annex,@stage) ORDER BY id;
+                    """,conn,tx);
+                query.Parameters.Add("@base",SqlDbType.BigInt).Value=baseId;
+                query.Parameters.Add("@annex",SqlDbType.BigInt).Value=annex;
+                query.Parameters.Add("@stage",SqlDbType.BigInt).Value=stage;
+                using var reader=query.ExecuteReader();
+                var money=new List<SqlWriteValue>(12);
+                while(reader.Read())
+                    for(var index=0;index<4;index++)
+                        money.Add(SqlWriteValue.From(reader.IsDBNull(index)?null:reader.GetValue(index)));
+                if(money.Count!=12 || reader.NextResult()) throw new InvalidOperationException("Missing linked or stage amounts.");
+                return (current,money.ToArray());
+            },default).GetAwaiter().GetResult();
 
         long[] Fixture(string sql,Action<SqlCommand>? bind,int columns)
         {

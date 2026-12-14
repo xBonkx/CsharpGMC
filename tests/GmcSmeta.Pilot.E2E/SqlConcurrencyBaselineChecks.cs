@@ -29,7 +29,7 @@ internal static class SqlConcurrencyBaselineChecks
         var created = false;
         var rowsPerDocument = 2500;
         long? noteObservationRow=null;
-        SqlR66NoteObservation.Evidence? noteObservation=null;
+        SqlR66NoteObservation.Series? noteObservation=null;
         var phase = "setup";
         var commandPhase = new AsyncLocal<string?>();
         string[] protocolResults = [];
@@ -210,7 +210,7 @@ internal static class SqlConcurrencyBaselineChecks
             if (noteObservationRow is long observationRow)
             {
                 phase="r66_single_note_observation";
-                noteObservation=SqlR66NoteObservation.Observe("legacy",()=>
+                noteObservation=SqlR66NoteObservation.ObserveSeries("legacy",()=>
                 {
                     var captured=Baseline(docs[0]);
                     var found=captured.Baseline.Snapshot.Rows("positions").Single(

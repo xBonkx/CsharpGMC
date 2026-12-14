@@ -29,7 +29,11 @@ public partial class EstimateView
         Loaded += (_, _) => UpdateScopedEstimatePolling();
         Unloaded += (_, _) => StopScopedEstimatePolling();
         EstimateTablePanel.IsVisibleChanged += (_, _) => UpdateScopedEstimatePolling();
-        SummaryPanel.IsVisibleChanged += (_, _) => UpdateScopedEstimatePolling();
+        SummaryPanel.IsVisibleChanged += (_, _) =>
+        {
+            ++_summaryFeedVisit;
+            UpdateScopedEstimatePolling();
+        };
         MaterialsPanel.IsVisibleChanged += (_, _) =>
         {
             ++_materialsFeedVisit;

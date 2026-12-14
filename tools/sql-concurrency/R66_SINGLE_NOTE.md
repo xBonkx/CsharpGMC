@@ -7,11 +7,15 @@ From repository root, on an authorized Windows LocalDB test stand only:
 
 The wrapper creates and retains its own nonce-owned LocalDB fixture. No office/working
 database, empty default SQL instance, or ordinary connection fallback is supported.
-The optional NoteObservation is a diagnostic one operation/one client, not a paired benchmark.
+The optional NoteObservation is a diagnostic one serial client with four fixed writes including restoration of the empty seed, not a paired benchmark.
 In legacy it runs after regular metrics; scoped uses the existing confirmed writer.
 The exact seeded position is selected by document, section, seed order and label; a missing
 or ambiguous match is rejected and no identity offset is trusted. The known source,
 commit and authoritative readback safety checks execute on the owned fixture only.
+Each write requires the exact preceding reread. The report gives monotonic
+source, write-to-returned-ACK, readback and end-to-end durations per operation.
+A failure stops the sequence; earlier confirmed writes can remain in the retained
+fixture. The write-to-ACK duration is not a physical SQL COMMIT timestamp.
 Without the option no extra DML or measurement is performed.
 The current scoped option runs existing synthetic writer checks, not a release workflow.
 

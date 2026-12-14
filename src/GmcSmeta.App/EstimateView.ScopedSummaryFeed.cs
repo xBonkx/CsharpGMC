@@ -1,23 +1,59 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
+    private int _summaryFeedVisit;
+
+    private static CostSummaryData ReadScopedSummarySnapshot(SqlConnection conn, SqlTransaction tx,
+        int contract, CancellationToken token)
+    {
+        var summary = SqlServerCostSummary.Summary(conn, contract, out var document, out _, token,
+            transaction: tx, rehearsalSchema: 32);
+        if (document is null || document.Id != contract)
+            throw new SqlWriteDependencyException("Документ сводной недоступен.");
+        return summary;
+    }
+
+    private void PublishLoadedSummary(CostSummaryData data, PreparedSummaryProjection prepared, string revision,
+        CellWriteBaseline? baseline, SqlWriteFeedCursor? cursor, SqlWriteFeedCursor? owner)
+    {
+        using var bind = StartupTrace.Measure("embedded_summary_bind");
+        _summaryCellBaseline = baseline;
+        _summaryCellBaselineRevision = owner is null ? revision : "";
+        _scopedSummaryCursor = cursor;
+        _scopedSummaryOwner = owner;
+        _costSummaryData = data;
+        _summaryPreparedProjection = prepared;
+        _summaryMissingIndex = prepared.Missing;
+        _summaryLabels = prepared.Input.Labels;
+        _summarySearchIndex = prepared.Input.Index;
+        _summaryIndexedData = data;
+        if (SummaryExcelButton is not null) SummaryExcelButton.IsEnabled = _summaryExcelCancellation is null;
+        SummaryFillSystemFilter();
+        SummaryRebuild();
+        _summaryRevision = revision;
+    }
+
     private bool CanPollScopedSummary() =>
         _scopedReadNonce is not null && IsLoaded && IsVisible && IsEnabled && !_detached &&
         SummaryPanel.IsVisible && _visibleEstimateMode == "summary" &&
         Window.GetWindow(this) is { IsActive: true } && !_reloadAfterAttach &&
         !_reloadTimer.IsEnabled && CanTransferDocument && SummarySnapshotReady &&
-        !HasGridEdit(SummaryGrid) && !(Keyboard.FocusedElement is TextBox input && IsInside(input, this));
+        !_summarySearchProjection.IsPending && !HasGridEdit(SummaryGrid) && !(Keyboard.FocusedElement is TextBox input && IsInside(input, this));
 
     private async Task PollScopedSummaryAsync()
     {
         if (!CanPollScopedSummary() || _scopedSummaryCursor is not { IsPartial: false } displayed ||
-            _scopedCursor is not { IsPartial: false } owner || _scopedReadNonce is not { } nonce)
+            _scopedCursor is not { IsPartial: false } owner || _scopedReadNonce is not { } nonce ||
+            !displayed.IsCompletedContinuationOf(owner))
             return;
         using var cancellation = new CancellationTokenSource();
         _scopedEstimatePollCancellation = cancellation;
@@ -25,45 +61,46 @@ public partial class EstimateView
         var connection = _sqlConnectionString;
         var version = _summaryLoadVersion;
         var contract = _contractId;
+        var visit = _summaryFeedVisit;
+        var revision = _summaryRevision;
+        var options = CaptureSummaryProjectionOptions();
+        var cache = CaptureSummaryPreparationCache();
         bool OwnerCurrent() => !token.IsCancellationRequested && CanPollScopedSummary() &&
             _contractId == contract && _sqlConnectionString == connection && _scopedReadNonce == nonce &&
             ReferenceEquals(owner, _scopedCursor);
         bool OriginalCurrent() => OwnerCurrent() && _summaryLoadVersion == version &&
+            _summaryFeedVisit == visit && _summaryRevision == revision &&
             ReferenceEquals(displayed, _scopedSummaryCursor);
         try
         {
             var sameBasis = ReferenceEquals(_summaryFeedBasis, displayed);
             var observed = sameBasis ? _summaryFeedObserved ?? displayed : displayed;
             var kinds = sameBasis ? _summaryFeedKinds : null;
-            var checkpoint = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
-                SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
-                    probeCursor: observed, probeKinds: kinds), token);
+            var result = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+            {
+                var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
+                    probeCursor: observed, probeKinds: kinds);
+                var data = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner)
+                    ? ReadScopedSummarySnapshot(conn, tx, contract, ct) : null;
+                return (Checkpoint: checkpoint, Data: data);
+            }, token);
             if (!OriginalCurrent()) return;
-            if (!checkpoint.Cursor.IsCompletedContinuationOf(owner))
+            if (!result.Checkpoint.Cursor.IsCompletedContinuationOf(owner))
             {
                 _summaryRevision = "";
+                SummaryUpdateTransferButton();
                 SetStatus("Изменилось поколение S-01. Повторно откройте документ для обновления сводной.", true);
                 return;
             }
-            if (checkpoint.Unchanged)
+            if (result.Data is { } data)
             {
-                _summaryFeedBasis = displayed;
-                _summaryFeedObserved = checkpoint.Cursor;
-                _summaryFeedKinds = checkpoint.EnabledKinds;
-                return;
+                var prepared = await Task.Run(() => PrepareSummaryProjection(data, options, token, cache), token);
+                if (!OriginalCurrent() || !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)) return;
+                PublishLoadedSummary(data, prepared, revision, null, result.Checkpoint.Cursor, owner);
             }
-
-            // Missing/evicted history or a changed complete window must force
-            // the normal authoritative Snapshot, never merge a guessed delta.
-            await LoadCostSummaryAsync(force: true);
-            if (OwnerCurrent() && _summaryLoadVersion == version + 1 &&
-                _scopedSummaryCursor is { } refreshed && !ReferenceEquals(refreshed, displayed) &&
-                refreshed.IsCompletedContinuationOf(checkpoint.Cursor))
-            {
-                _summaryFeedBasis = refreshed;
-                _summaryFeedObserved = refreshed;
-                _summaryFeedKinds = checkpoint.EnabledKinds;
-            }
+            _summaryFeedBasis = _scopedSummaryCursor;
+            _summaryFeedObserved = result.Checkpoint.Cursor;
+            _summaryFeedKinds = result.Checkpoint.EnabledKinds;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)

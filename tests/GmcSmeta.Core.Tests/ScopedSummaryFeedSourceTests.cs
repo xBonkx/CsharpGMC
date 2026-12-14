@@ -12,13 +12,14 @@ public sealed class ScopedSummaryFeedSourceTests
         Assert.Contains("!HasGridEdit(SummaryGrid)", summary);
         Assert.Contains("ReferenceEquals(displayed, _scopedSummaryCursor)", summary);
         Assert.Contains("CaptureOwnedProjectionCheckpoint", summary);
-        var checkpoint = summary.IndexOf("CaptureOwnedProjectionCheckpoint", StringComparison.Ordinal);
-        var guard = summary.IndexOf("if (!OriginalCurrent()) return;", checkpoint, StringComparison.Ordinal);
-        var quiet = summary.IndexOf("if (checkpoint.Unchanged)", guard, StringComparison.Ordinal);
-        var reload = summary.IndexOf("await LoadCostSummaryAsync(force: true);", quiet, StringComparison.Ordinal);
-        Assert.True(checkpoint >= 0 && guard > checkpoint && quiet > guard && reload > quiet);
-        Assert.Contains("return;", summary[quiet..reload]);
-        Assert.Contains("refreshed.IsCompletedContinuationOf(checkpoint.Cursor)", summary);
+        Assert.Contains("_summaryFeedVisit == visit", summary);
+        Assert.Contains("_summarySearchProjection.IsPending", summary);
+        Assert.Contains("!checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner)", summary);
+        Assert.Contains("if (!OriginalCurrent() || !SameSummaryProjectionOptions(", summary);
+        Assert.Contains("PublishLoadedSummary(data, prepared, revision, null, result.Checkpoint.Cursor, owner)", summary);
+        Assert.Contains("PublishLoadedSummary(snapshot.Data, snapshot.Prepared!", Source("EstimateView.CostSummary.cs"));
+        Assert.Equal(1, summary.Split("RunOwnedSchema32Async", StringSplitOptions.None).Length - 1);
+        Assert.DoesNotContain("LoadCostSummaryAsync", summary);
         Assert.DoesNotContain("SqlServerDatabase.Revision", summary);
     }
 

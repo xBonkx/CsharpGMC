@@ -43,6 +43,8 @@ public sealed class AttachmentWindow : Window
     private bool _loading;
     private bool _closed;
     private bool _allowCloseDuringRead;
+    private bool _ownerRevoked;
+    private long? _openedObjectId;
     private CancellationTokenSource? _readCancellation;
     private CancellationTokenSource? _openCancellation;
     private long _selectionGeneration;
@@ -53,7 +55,7 @@ public sealed class AttachmentWindow : Window
     private readonly Guid _writeSession = Guid.NewGuid();
     private readonly OrderedWriteGate _writeOrder = new();
     private sealed record PendingAttachmentWrite(SqlWritePreparedCommand Command, SqlServerAttachments.NewFile[] Files,
-        SqlWriteFeedCursor Cursor, SqlWriteExecutionResult? Result = null);
+        AttachmentReadbackOwner Owner, SqlWriteExecutionResult? Result = null);
     private PendingAttachmentWrite? _pendingWrite;
     private string _revision = "";
     private string _objectFolder = "";
@@ -63,7 +65,7 @@ public sealed class AttachmentWindow : Window
         !_archived && SqlSchemaCompatibility.IsWritablePilot(new SqlConnectionStringBuilder(_connectionString).InitialCatalog,
             new SqlConnectionStringBuilder(_connectionString).DataSource);
     private bool CanWrite => _scopedNonce is null ? CanWriteLegacy :
-        !_closed && !_loading && !_archived && _scopedBasis is not null && _pendingWrite is null;
+        !_closed && !_ownerRevoked && !_loading && !_archived && _scopedBasis is not null && _pendingWrite is null;
     private IReadOnlyList<AttachmentRow> _rows = Array.Empty<AttachmentRow>();
     private readonly DataGrid _grid = new()
     {
@@ -77,11 +79,12 @@ public sealed class AttachmentWindow : Window
         : this(connectionString, contractId, contractTitle, signedOnly, null) { }
 
     internal AttachmentWindow(string connectionString, long contractId, string contractTitle, bool signedOnly,
-        string? ownedSchema32Nonce)
+        string? ownedSchema32Nonce, long? expectedObjectId = null)
     {
         if (ownedSchema32Nonce is not null)
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, ownedSchema32Nonce);
         _scopedNonce = ownedSchema32Nonce;
+        _openedObjectId = expectedObjectId;
         _connectionString = connectionString;
         _contractId = contractId;
         _signedOnly = signedOnly;
@@ -134,8 +137,10 @@ public sealed class AttachmentWindow : Window
             var existing = new Button { Content = "Из прикреплённых…", Padding = LayoutSpacing.Get("LayoutCompactAttachmentPadding"), Margin = LayoutSpacing.Get("LayoutHeaderActionGap") };
             existing.Click += async (_, _) =>
             {
-                if (_loading || _pendingWrite is not null) return;
-                new AttachmentWindow(_connectionString, _contractId, Title, false, _scopedNonce) { Owner = this }.ShowDialog();
+                if (_ownerRevoked || _loading || _pendingWrite is not null ||
+                    (_scopedNonce is not null && _openedObjectId is null)) return;
+                new AttachmentWindow(_connectionString, _contractId, Title, false, _scopedNonce, _openedObjectId)
+                    { Owner = this }.ShowDialog();
                 await ReloadAsync(allowClose: true);
             };
             footer.Children.Add(existing);
@@ -220,7 +225,7 @@ public sealed class AttachmentWindow : Window
 
     private async Task ReloadAsync(bool allowClose = false)
     {
-        if (_closed || _readCancellation is not null) return;
+        if (_closed || _ownerRevoked || _readCancellation is not null) return;
         var pending = _pendingWrite;
         if (pending is { Result: null })
         {
@@ -262,8 +267,36 @@ public sealed class AttachmentWindow : Window
             if (_closed || token.IsCancellationRequested) return;
             // A confirmed old receipt cannot certify a different journal
             // generation, but it must not prevent a fresh standalone list.
-            var pendingContinuation = pending is null ||
-                snapshot.Scoped?.Cursor.IsCompletedContinuationOf(pending.Cursor) == true;
+            var relation = AttachmentReadbackOwner.Relation.SameHistory;
+            if (pending is not null)
+            {
+                var current = snapshot.Scoped ?? throw new InvalidOperationException("Нет полного снимка вложений.");
+                relation = pending.Owner.Classify(current.ContractId, current.ObjectId, current.Cursor);
+                if (relation == AttachmentReadbackOwner.Relation.OtherOwner)
+                {
+                    // SQL already confirmed the old intent. Do not publish a
+                    // replacement object into the still-open original window.
+                    SqlWriteReceipt.RequireConfirmed(_writeSession, pending.Command.Intent, pending.Result!);
+                    RevokeAttachmentOwner();
+                    _pendingWrite = null;
+                    MessageBox.Show(this, "Запись подтверждена для прежнего объекта. Закройте окно и откройте нужный объект заново. Повторная запись не выполнялась." +
+                        RetainedAttachmentPaths(pending), Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+            }
+            if (snapshot.Scoped is { } scopedOwner)
+            {
+                if (scopedOwner.ContractId != _contractId ||
+                    (_openedObjectId is long expected && expected != scopedOwner.ObjectId))
+                {
+                    RevokeAttachmentOwner();
+                    MessageBox.Show(this, "Владелец списка изменился. Откройте нужный объект заново.",
+                        Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                _openedObjectId ??= scopedOwner.ObjectId;
+            }
+            var pendingContinuation = relation == AttachmentReadbackOwner.Relation.SameHistory;
             var matches = pending is null || pendingContinuation && RequirePendingReadback(pending, snapshot.Scoped!);
             var selectionContinuation = _scopedNonce is null ||
                 snapshot.Scoped?.Cursor.IsCompletedContinuationOf(previousCursor) == true;
@@ -278,11 +311,11 @@ public sealed class AttachmentWindow : Window
             if (pending?.Result is not null) _pendingWrite = null;
             if (!pendingContinuation)
                 MessageBox.Show(this, "Операция подтверждена в прежней истории SQL. Загружен текущий список; не повторяйте запись автоматически." +
-                    (pending!.Files.Length == 0 ? "" : "\nКопии не удалялись:\n" +
-                        string.Join("\n", pending.Files.Select(file => file.Path))),
+                    RetainedAttachmentPaths(pending!),
                     Title, MessageBoxButton.OK, MessageBoxImage.Warning);
             else if (!matches)
-                MessageBox.Show(this, "Запись подтверждена журналом SQL. Список уже отличается от результата записи; показано текущее состояние. Повторная запись не выполнялась.",
+                MessageBox.Show(this, "Запись подтверждена журналом SQL. Список уже отличается от результата записи; показано текущее состояние. Повторная запись не выполнялась." +
+                    RetainedAttachmentPaths(pending!),
                     Title, MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (Exception ex)
@@ -301,6 +334,14 @@ public sealed class AttachmentWindow : Window
             _loading = false;
             if (!_closed) UpdateCommands();
         }
+    }
+
+    private void RevokeAttachmentOwner()
+    {
+        _ownerRevoked = true;
+        _scopedBasis = null;
+        _rows = Array.Empty<AttachmentRow>();
+        _grid.ItemsSource = _rows;
     }
 
     private static AttachmentRow ToRow(SqlServerAttachments.Entry item) => new()
@@ -610,7 +651,8 @@ public sealed class AttachmentWindow : Window
         var prepared = SqlWriteExecutor.Prepare(intent, adapter);
         var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_writeSession, original.Cursor.ProtocolEpoch,
             c => Task.FromResult(SqlWriteExecutor.ExecutePrepared(_connectionString, c))));
-        var pending = new PendingAttachmentWrite(prepared, files.ToArray(), original.Cursor);
+        var pending = new PendingAttachmentWrite(prepared, files.ToArray(),
+            new(original.ContractId, original.ObjectId, original.Cursor));
         _pendingWrite = pending;
         try
         {
@@ -642,6 +684,10 @@ public sealed class AttachmentWindow : Window
             throw new InvalidOperationException("Исход записи вложений не подтверждён. Используйте «Сверить запись…».", error);
         }
     }
+
+    private static string RetainedAttachmentPaths(PendingAttachmentWrite pending) =>
+        pending.Files.Length == 0 ? "" : "\nКопии не удалялись:\n" +
+            string.Join("\n", pending.Files.Select(file => file.Path));
 
     private static bool RequirePendingReadback(PendingAttachmentWrite pending, SqlServerAttachments.ScopedSnapshot current)
     {

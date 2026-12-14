@@ -9,7 +9,7 @@ internal static class SqlSchema32NoteWriterChecks
     internal static string[] Run(string cs, string nonce, int contract, long row, int otherContract, long otherRow,
         int signedContract, long signedRow, int percentContract, int structuralContract, long structuralRow, int reorderContract, long reorderRow,
         int ksContract,long ksRow,int signedKsContract,long signedKsRow,
-        long? noteObservationRow=null, Action<SqlR66NoteObservation.Evidence>? reportNoteObservation=null)
+        long? noteObservationRow=null, Action<SqlR66NoteObservation.Series>? reportNoteObservation=null)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce);
         using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
@@ -584,7 +584,7 @@ internal static class SqlSchema32NoteWriterChecks
         if(reportNoteObservation is not null)
         {
             var observationRow=noteObservationRow ?? throw new InvalidOperationException("Missing exact R66 fixture row.");
-            reportNoteObservation(SqlR66NoteObservation.Observe("scoped",()=>
+            reportNoteObservation(SqlR66NoteObservation.ObserveSeries("scoped",()=>
             {
                 var basis=Capture(observationRow);
                 return (basis,basis.OriginalNote.Value as string);

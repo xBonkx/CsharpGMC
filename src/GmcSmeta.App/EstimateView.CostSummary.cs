@@ -261,11 +261,7 @@ public partial class EstimateView
                     var scopedData = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connection, nonce, (conn, tx, ct) =>
                     {
                         var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
-                        var summary = SqlServerCostSummary.Summary(conn, contract, out var document, out _, ct,
-                            transaction: tx, rehearsalSchema: 32);
-                        if (document is null || document.Id != contract)
-                            throw new SqlWriteDependencyException("Документ сводной недоступен.");
-                        return (Data: summary, Cursor: cursor);
+                        return (Data: ReadScopedSummarySnapshot(conn, tx, contract, ct), Cursor: cursor);
                     }, token);
                     var scopedPrepared = PrepareSummaryProjection(scopedData.Data, options, token, cache);
                     return (Data: (CostSummaryData?)scopedData.Data, Revision: expected, Missing: (CostMissingPriceIndex?)scopedPrepared.Missing,
@@ -310,21 +306,8 @@ public partial class EstimateView
                 StartupTrace.Mark("embedded_summary_revision_hit");
                 return;
             }
-            using var bind = StartupTrace.Measure("embedded_summary_bind");
-            _summaryCellBaseline = snapshot.Baseline;
-            _summaryCellBaselineRevision = nonce is null ? snapshot.Revision : "";
-            _scopedSummaryCursor = snapshot.Cursor;
-            _scopedSummaryOwner = nonce is not null ? displayed : null;
-            _costSummaryData = snapshot.Data;
-            _summaryPreparedProjection = snapshot.Prepared;
-            _summaryMissingIndex = snapshot.Missing!;
-            _summaryLabels = snapshot.Labels!;
-            _summarySearchIndex = snapshot.Search!;
-            _summaryIndexedData = snapshot.Data;
-            if (SummaryExcelButton is not null) SummaryExcelButton.IsEnabled = _summaryExcelCancellation is null;
-            SummaryFillSystemFilter();
-            SummaryRebuild();
-            _summaryRevision = snapshot.Revision;
+            PublishLoadedSummary(snapshot.Data, snapshot.Prepared!, snapshot.Revision, snapshot.Baseline,
+                snapshot.Cursor, nonce is not null ? displayed : null);
         }
         catch (Exception) when (token.IsCancellationRequested)
         {
