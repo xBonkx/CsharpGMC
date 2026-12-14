@@ -324,15 +324,17 @@ public static partial class SqlServerKsPrintData
                 {
                     var extra = S(10);
                     if (!string.IsNullOrWhiteSpace(extra))
-                    try
                     {
-                        using var json=JsonDocument.Parse(extra);
-                        if(json.RootElement.ValueKind==JsonValueKind.Object &&
-                           json.RootElement.TryGetProperty("B",out var code) &&
-                           code.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
-                            workCode=code.ToString();
+                        try
+                        {
+                            using var json=JsonDocument.Parse(extra);
+                            if(json.RootElement.ValueKind==JsonValueKind.Object &&
+                               json.RootElement.TryGetProperty("B",out var code) &&
+                               code.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
+                                workCode=code.ToString();
+                        }
+                        catch(JsonException) { /* The original basis remains usable. */ }
                     }
-                    catch(JsonException) { /* The original basis remains usable. */ }
                 }
                 lines.Add(new Line(
                     Convert.ToInt64(r.GetValue(0),CultureInfo.InvariantCulture),
