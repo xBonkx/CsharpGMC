@@ -33,4 +33,36 @@ public static class SqlServerCompare
         token.ThrowIfCancellationRequested();
         return result;
     }
+
+    // Called on the dialog's existing read worker. Both documents are
+    // resolved inside a single admitted Snapshot; comparison itself is CPU
+    // work and must not extend the SQL transaction's lifetime.
+    internal static CompareResult CompareOwnedSchema32(string connectionString, string nonce,
+        int objectId, int idA, int idB, SqlWriteFeedCursor? displayed, CancellationToken token)
+    {
+        if (objectId <= 0 || idA <= 0 || idB <= 0 || idA == idB)
+            throw new ArgumentException("Two distinct documents of the displayed object are required.");
+        var documents = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connectionString, nonce, (conn, tx, ct) =>
+        {
+            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            // Do not compare a document moved to another object since the
+            // dialog's selection was populated. No global revision check.
+            using (var command = new SqlCommand(
+                "SELECT COUNT_BIG(*) FROM dbo.contracts WHERE object_id=@object AND id IN (@a,@b)", conn, tx))
+            {
+                command.Parameters.Add("@object", System.Data.SqlDbType.Int).Value = objectId;
+                command.Parameters.Add("@a", System.Data.SqlDbType.Int).Value = idA;
+                command.Parameters.Add("@b", System.Data.SqlDbType.Int).Value = idB;
+                using var cancel = SqlReadCancellation.Register(command, ct);
+                if (!Equals(command.ExecuteScalarAsync(ct).GetAwaiter().GetResult(), 2L))
+                    throw new InvalidOperationException("Состав документов изменился. Откройте сравнение заново.");
+            }
+            var a = EstimateReader.LoadSqlAsync(conn, idA, ct, tx, includeDiscount: true).GetAwaiter().GetResult();
+            var b = EstimateReader.LoadSqlAsync(conn, idB, ct, tx, includeDiscount: true).GetAwaiter().GetResult();
+            return (A: a, B: b);
+        }, token);
+        var result = DocumentCompare.CompareDocuments(documents.A, documents.B, token);
+        token.ThrowIfCancellationRequested();
+        return result;
+    }
 }
