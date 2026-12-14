@@ -83,6 +83,28 @@ public sealed class SqlServerTrashRestoreTests
     }
 
     [Fact]
+    public void PermanentTrashDeletionIsBoundToOneEntryAndExactSnapshot()
+    {
+        var epoch = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var entry = new SqlServerTrash.TrashEntry(17, "contract", "КП", "Объект", 0, null, "user");
+        var original = new SqlTrashForgetCommand.Original(entry, "snapshot", epoch);
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var command = SqlTrashForgetCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), session);
+        var same = SqlTrashForgetCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), session);
+        var different = SqlTrashForgetCommand.CreateOwnedSchema32(nonce,
+            original with { Entry = entry with { Id = 18 } }, Guid.NewGuid(), session);
+        var target = Assert.Single(command.Intent.Changes);
+        Assert.Equal(new SqlWriteTarget(SqlWriteEntity.Trash, 17, "snapshot"), target.Target);
+        Assert.Equal(SqlWriteValue.From("snapshot"), target.Expected);
+        Assert.Equal(SqlWriteValue.From(null), target.Desired);
+        Assert.True(command.PrepareScope(command.Intent).ConflictsWith(same.PrepareScope(same.Intent)));
+        Assert.False(command.PrepareScope(command.Intent).ConflictsWith(different.PrepareScope(different.Intent)));
+        Assert.Throws<ArgumentException>(() => SqlTrashForgetCommand.CreateOwnedSchema32(
+            "bad", original, Guid.NewGuid(), session));
+    }
+
+    [Fact]
     public void SnapshotCaptureOnlyOmitsKnownServerGeneratedRowVersion()
     {
         Assert.False(TrashRestoreSafety.ShouldStoreColumn("agreements", "row_version", new byte[8]));
