@@ -624,19 +624,22 @@ public static partial class SqlServerStages
         token.ThrowIfCancellationRequested();
         var maps = stages.Select(_ => new Dictionary<long, decimal>()).ToList();
         var formulas = stages.ToDictionary(s => s.Id, _ => new Dictionary<long, string>());
-        if (stages.Count > 0)
+        const string allocationsSql =
+            "SELECT sy.contract_id, p.stage_src, p.qty, p.formulas FROM dbo.positions p " +
+            "JOIN dbo.systems sy ON sy.id=p.system_id JOIN dbo.contracts c ON c.id=sy.contract_id " +
+            "WHERE c.stage_of=@full AND ISNULL(c.stage_rest,0)=0 " +
+            "AND p.stage_src IS NOT NULL AND p.parent_id IS NULL AND p.out_of_kp=0 " +
+            "ORDER BY sy.contract_id,p.id";
+        const string rootsSql =
+            "SELECT p.id, p.name, p.unit, p.qty, p.price, sy.id, sy.name " +
+            "FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
+            "WHERE sy.contract_id=@full AND p.parent_id IS NULL AND p.out_of_kp=0 " +
+            "ORDER BY sy.[order], sy.id, p.[order], p.id";
+
+        void ReadAllocations(IDataReader r)
         {
             var byId = stages.Select((stage, index) => (stage.Id, Index: index))
                 .ToDictionary(x => x.Id, x => maps[x.Index]);
-            using var read = new SqlCommand(
-                "SELECT sy.contract_id, p.stage_src, p.qty, p.formulas FROM dbo.positions p " +
-                "JOIN dbo.systems sy ON sy.id=p.system_id JOIN dbo.contracts c ON c.id=sy.contract_id " +
-                "WHERE c.stage_of=@full AND ISNULL(c.stage_rest,0)=0 " +
-                "AND p.stage_src IS NOT NULL AND p.parent_id IS NULL AND p.out_of_kp=0 " +
-                "ORDER BY sy.contract_id,p.id", conn, tx);
-            read.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
-            using var cancellation = SqlReadCancellation.Register(read, token);
-            using var r = SqlReadCancellation.ExecuteReader(read, token);
             while (r.Read())
             {
                 token.ThrowIfCancellationRequested();
@@ -657,17 +660,11 @@ public static partial class SqlServerStages
                 if (formula.Length > 0) formulas[stageId][srcId] = formula;
             }
         }
-        var projection = new StageDistributionProjection(stages, maps, formulas);
+
         var rows = new List<StageTableRow>();
-        using (var read = new SqlCommand(
-            "SELECT p.id, p.name, p.unit, p.qty, p.price, sy.id, sy.name " +
-            "FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "WHERE sy.contract_id=@full AND p.parent_id IS NULL AND p.out_of_kp=0 " +
-            "ORDER BY sy.[order], sy.id, p.[order], p.id", conn, tx))
+        void ReadRoots(IDataReader r)
         {
-            read.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
-            using var cancellation = SqlReadCancellation.Register(read, token);
-            using var r = SqlReadCancellation.ExecuteReader(read, token);
+            var projection = new StageDistributionProjection(stages, maps, formulas);
             while (r.Read())
             {
                 token.ThrowIfCancellationRequested();
@@ -682,6 +679,40 @@ public static partial class SqlServerStages
                     qty,
                     r.IsDBNull(4) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(4), CultureInfo.InvariantCulture))));
             }
+        }
+
+        void Read(string sql, Action<IDataReader> consume)
+        {
+            token.ThrowIfCancellationRequested();
+            using var read = new SqlCommand(sql, conn, tx);
+            read.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+            using var cancellation = SqlReadCancellation.Register(read, token);
+            using var reader = SqlReadCancellation.ExecuteReader(read, token);
+            consume(reader);
+            token.ThrowIfCancellationRequested();
+            if (reader.NextResult())
+                throw new InvalidOperationException("Неоднозначный пакет распределения этапов.");
+            token.ThrowIfCancellationRequested();
+        }
+
+        // Snapshot sees the same version across both SELECTs. Preserve
+        // separate executions for legacy and mutation transactions.
+        if (stages.Count > 0 && tx?.IsolationLevel == IsolationLevel.Snapshot)
+        {
+            Read(allocationsSql + ";\n" + rootsSql, r =>
+            {
+                ReadAllocations(r);
+                token.ThrowIfCancellationRequested();
+                if (!r.NextResult())
+                    throw new InvalidOperationException("Неполный пакет распределения этапов.");
+                token.ThrowIfCancellationRequested();
+                ReadRoots(r);
+            });
+        }
+        else
+        {
+            if (stages.Count > 0) Read(allocationsSql, ReadAllocations);
+            Read(rootsSql, ReadRoots);
         }
         token.ThrowIfCancellationRequested();
         if (requireCompleteMembership)
