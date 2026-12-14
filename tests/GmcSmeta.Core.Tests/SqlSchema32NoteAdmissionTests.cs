@@ -51,7 +51,7 @@ public sealed class SqlSchema32NoteAdmissionTests
     public void AdditionalTextFieldsAreOwnedOnlyAndUseExistingValidation()
     {
         Assert.Equal("note", SqlNoteWriteBaseline.RequireTextField("note", false));
-        foreach (var field in new[] { "cost_color", "basis" })
+        foreach (var field in new[] { "cost_color", "basis", "cost_note" })
         {
             Assert.Equal(field, SqlNoteWriteBaseline.RequireTextField(field, true));
             Assert.Throws<ArgumentException>(() => SqlNoteWriteBaseline.RequireTextField(field, false));
@@ -60,6 +60,8 @@ public sealed class SqlSchema32NoteAdmissionTests
         Assert.Throws<ArgumentException>(() => SqlNoteWriteBaseline.RequireTextField("cost_color]--", true));
         SqlServerCostOperations.RequireCostFormatting("cost_color", "#E8F0FE");
         SqlServerCostOperations.RequireCostFormatting("cost_color", "");
+        SqlServerCostOperations.RequireCostFormatting("cost_note", "Внутренняя пометка");
+        SqlServerCostOperations.RequireCostFormatting("cost_note", "");
         Assert.Throws<ArgumentException>(() => SqlServerCostOperations.RequireCostFormatting("cost_color", "#abc"));
         Assert.Equal(new string('x', 64), SqlServerDatabase.NormalizeBasis(" " + new string('x', 80) + " "));
         Assert.Equal("", SqlServerDatabase.NormalizeBasis("  "));
