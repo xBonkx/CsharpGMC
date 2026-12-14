@@ -349,6 +349,8 @@ public partial class EstimateView
             return;
         }
 
+        var contractId = _contractId;
+        var connectionString = _sqlConnectionString;
         var systemId = selected.Source.SystemId;
         var anchorDraft = selected.IsPendingInsert ? FindPendingInsert(selected.Id) : null;
         if (selected.IsPendingInsert && (anchorDraft is null || !CanUsePendingInsertAnchor(selected)))
@@ -389,7 +391,8 @@ public partial class EstimateView
             await previousInsert;
             await _writeLock.WaitReservedAsync(reservation);
             acquired = true;
-            if (_serverConflict || _cellSaveQueue.Blocked || _saveError is not null ||
+            if (!ActiveEstimateWriter() || _contractId != contractId || _sqlConnectionString != connectionString ||
+                _serverConflict || _cellSaveQueue.Blocked || _saveError is not null ||
                 !ReferenceEquals(snapshot, _estimate) || snapshot.Locked)
                 throw new InvalidOperationException("Серверная смета устарела, обнови её.");
             var realAfterId = anchorDraft is null ? afterId : ResolvePendingAnchor(anchorDraft);
@@ -401,11 +404,11 @@ public partial class EstimateView
             // the strict document CAS rejects an unproven structural change.
             var revision = _serverRevision;
             var baseline = MoveWriteBaseline(revision);
-            if (baseline is null || baseline.ContractId != _contractId)
+            if (baseline is null || baseline.ContractId != contractId)
                 throw new InvalidOperationException("Не подтверждён исходный снимок вставки. Обнови смету.");
             insertDispatched = true;
             var result = await Task.Run(() => SqlServerDatabase.AddPosition(
-                _sqlConnectionString, _contractId, systemId, realAfterId, realParentId, revision, baseline));
+                connectionString, contractId, systemId, realAfterId, realParentId, revision, baseline));
             insertReceiptReceived = true;
             if (!result.Saved)
                 throw new InvalidOperationException(result.Error ?? "Сервер отклонил вставку.");

@@ -156,7 +156,7 @@ public static partial class SqlServerExcelExistingUpdate
                 OR p.name<>e.old_name OR p.unit<>e.old_unit
                 OR ISNULL(p.note,N'')<>e.old_note
                 OR ISNULL(p.formulas,N'')<>e.old_formula
-                OR ISNULL(p.extra_json,N'')<>e.applied_extra
+                OR " + ExistingMetadataDiffers("e.applied_extra") + @"
                 OR ISNULL(p.source_row,-1)<>ISNULL(e.old_source_row,-1)
                 OR (e.area_role<>2 AND ISNULL(p.source_row,0)<=0 AND
                     ISNULL(p.extra_json,N'') NOT LIKE N'%""src""%')

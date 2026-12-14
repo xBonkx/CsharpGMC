@@ -115,6 +115,12 @@ public sealed class SpecificationUpdateEntrySourceTests
         var undo = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.Undo.cs"));
         Assert.Contains("WHERE q.position_id=e.id AND ", undo);
         Assert.Contains("ProtectedProcurement", undo);
+        Assert.Contains("DATALENGTH(ISNULL(p.extra_json,N''))<>DATALENGTH(", sql);
+        Assert.Contains("CONVERT(varbinary(max),ISNULL(p.extra_json,N''))<>CONVERT(varbinary(max),", sql);
+        Assert.Contains("ExistingMetadataDiffers(\"e.old_extra\")", sql);
+        Assert.Contains("ExistingMetadataDiffers(\"e.applied_extra\")", undo);
+        Assert.DoesNotContain("ISNULL(p.extra_json,N'')<>e.old_extra", sql);
+        Assert.DoesNotContain("ISNULL(p.extra_json,N'')<>e.applied_extra", undo);
         Assert.Contains("WHEN NOT MATCHED THEN INSERT", sql);
         Assert.DoesNotContain("DELETE FROM dbo.positions", sql);
         Assert.DoesNotContain("INSERT dbo.procurement", sql);

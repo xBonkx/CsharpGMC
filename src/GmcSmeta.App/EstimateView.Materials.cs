@@ -1458,7 +1458,12 @@ public partial class EstimateView
     /// <summary>Поставщик для выделенных строк (cost_view.set_supplier_selected).</summary>
     private async void MaterialsSupplier_Click(object sender, RoutedEventArgs e)
     {
-        if (!MaterialsSnapshotReady) return;
+        if (_scopedReadNonce is not null)
+        {
+            SetStatus("Изменение поставщика в Материалах пока не подключено к S-01.", true);
+            return;
+        }
+        if (!MaterialsSnapshotReady || MaterialsGrid is not { } grid) return;
         var ids = MaterialsSelectedIds();
         if (ids.Count == 0)
         {
@@ -1473,11 +1478,22 @@ public partial class EstimateView
         { Owner = Window.GetWindow(this) };
         dialog.EnableSupplierCompletion(_materialsById.Values.Select(p => p.Supplier), _sqlConnectionString);
         var selectedRevision = _materialsRevision;
+        var displayedData = _materialsData;
+        var displayedRows = _materialsVisibleRows;
+        var displayedMode = _materialsMode;
+        var displayedOrder = _materialsOrderVersion;
+        var selectedRows = GridSelectionScope.Rows(grid).OfType<MaterialsRow>().ToArray();
         _materialsBusy = true;
         try
         {
             if (dialog.ShowDialog() != true) return;
-            if (!CanContinueMaterialsWrite(selectedRevision) ||
+            if (_scopedReadNonce is not null || !CanContinueMaterialsWrite(selectedRevision) ||
+                !ReferenceEquals(grid, MaterialsGrid) ||
+                !ReferenceEquals(displayedData, _materialsData) ||
+                !ReferenceEquals(displayedRows, _materialsVisibleRows) ||
+                displayedMode != _materialsMode || displayedOrder != _materialsOrderVersion ||
+                !GridSelectionScope.Rows(grid).OfType<MaterialsRow>()
+                    .SequenceEqual(selectedRows, ReferenceEqualityComparer.Instance) ||
                 !MaterialsSelectedIds().OrderBy(id => id).SequenceEqual(ids.OrderBy(id => id)))
             {
                 SetStatus("Данные или выбор изменились. Повторите действие.", true);

@@ -252,6 +252,9 @@ internal static class SqlConcurrencyBaselineChecks
                 RowsPerDocument = rowsPerDocument, Documents = schema32Writer ? 8 : 2, AdditionalKsDocuments = schema32Writer ? 2 : 0, AdditionalKsRowsPerDocument = schema32Writer ? 1 : 0, SourceSha = Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_SHA") ?? "unspecified",
                 Scope = schema32Writer ? "Synthetic schema32-shaped direct fields, financial snapshots, SAFE SMR, section/position order and narrow linked KS-2 charges; not production schema32 or WPF acceptance" : schemaReview ? "Synthetic schema32 metadata and read-only note eligibility review; not actual migration or admission" : "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",
                 Metrics = metrics, Samples = sorted, NoteObservation=noteObservation,
+                NoteTraceContract = noteObservation is null ? null : "gmc-s01-serial-provider-handoff-v1",
+                NoteUnfinishedProviderPhases = noteObservation is null ? null : unfinishedProviderPhases
+                    .Where(key=>key.StartsWith("r66_note/"+noteObservation?.Mode+"/",StringComparison.Ordinal)).ToArray(),
                 NoteProviderEvidence=noteObservation is null ? null : SqlR66NoteObservation.SummarizeProvider(noteObservation,providerSamples,unfinishedProviderPhases),
                 ProviderSamples = providerSamples
             };

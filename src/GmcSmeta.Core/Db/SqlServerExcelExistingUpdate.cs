@@ -32,6 +32,12 @@ public sealed class ExcelExistingCommitUncertainException : Exception
 /// </summary>
 public static partial class SqlServerExcelExistingUpdate
 {
+    // extra_json is rewritten with the quantity. SQL collation equality can
+    // collapse case-only and trailing-space peer changes in this opaque payload.
+    private static string ExistingMetadataDiffers(string expected) =>
+        "(DATALENGTH(ISNULL(p.extra_json,N''))<>DATALENGTH(" + expected + ")" +
+        " OR CONVERT(varbinary(max),ISNULL(p.extra_json,N''))<>CONVERT(varbinary(max)," + expected + "))";
+
     // A supplier assignment alone is not an order. Only an uncommitted buy
     // plan is eligible; missing/unknown states and any purchase evidence block.
     // The identical predicate is used in preview, transaction and Undo.
@@ -312,7 +318,7 @@ public static partial class SqlServerExcelExistingUpdate
                     OR p.name<>e.old_name OR p.unit<>e.old_unit
                     OR ISNULL(p.note,N'')<>e.old_note
                     OR ISNULL(p.formulas,N'')<>e.old_formula
-                    OR ISNULL(p.extra_json,N'')<>e.old_extra
+                    OR " + ExistingMetadataDiffers("e.old_extra") + @"
                     OR ISNULL(p.source_row,-1)<>ISNULL(e.old_source_row,-1)
                     OR (e.area_role<>2 AND ISNULL(p.source_row,0)<=0 AND
                         ISNULL(p.extra_json,N'') NOT LIKE N'%""src""%')

@@ -86,6 +86,22 @@ class CoverageChecks(unittest.TestCase):
     def test_deferred_has_explicit_exclusion(self):
         self.assertEqual(coverage.rule_for(method("Db/Store", file="src/GmcSmeta.Core/Db/SqlServerPto.cs"))[3], "X-DEFERRED")
 
+    def test_empty_legal_agreement_owners_are_bounded(self):
+        for name, members in (
+            ("SqlEmptyObjectAgreementCreate", ("Apply", "VerifyCreated")),
+            ("SqlOwnedEmptyAgreementCreate", ("Apply", "Read", "ReadCreatedId")),
+        ):
+            file = f"src/GmcSmeta.Core/Db/{name}.cs"
+            for member in members:
+                with self.subTest(name=name, member=member):
+                    kind = "SqlWriteLiteralCandidate" if name.startswith("SqlOwned") and member == "Apply" else "ExecuteScalarOrReader"
+                    code, result = self.generate([method(f"{name}/{member}", kind, file=file)])
+                    self.assertEqual(code, 0)
+                    row = next(csv.DictReader(io.StringIO(result)))
+                    self.assertEqual((row["Family"], row["Assignment"]), ("cards", "33"))
+                    self.assertEqual(row["Kind"], "W" if kind == "SqlWriteLiteralCandidate" else "U")
+            self.assertEqual(self.generate([method(f"{name}/FutureWriter", "ExecuteNonQuery", file=file)]), (1, None))
+
     def test_multi_family_file_overrides(self):
         for owner, file, assignment in [
             ("Db/DeleteMovement", "src/GmcSmeta.Core/Db/SqlServerProcurement.cs", "28"),

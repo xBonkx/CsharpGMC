@@ -80,4 +80,22 @@ public sealed class StructuralKeyboardScopeSourceTests
         Assert.Contains("!ReferenceEquals(EstimateGrid.SelectedItem, selected)", route);
         Assert.Contains("_serverRevision != revision", route);
     }
+    [Fact]
+    public void QueuedPositionInsertRechecksOwnerAndUsesPinnedSqlTarget()
+    {
+        var source = Source("EstimateView.Sections.cs");
+        var entry = source.IndexOf("private async Task AddPositionAsync", StringComparison.Ordinal);
+        Assert.True(entry >= 0);
+        var wait = source.IndexOf("await _writeLock.WaitReservedAsync(reservation);", entry, StringComparison.Ordinal);
+        Assert.True(wait > entry);
+        var guard = source.IndexOf("if (!ActiveEstimateWriter() || _contractId != contractId || _sqlConnectionString != connectionString ||", wait, StringComparison.Ordinal);
+        Assert.True(guard > wait);
+        var write = source.IndexOf("SqlServerDatabase.AddPosition(", guard, StringComparison.Ordinal);
+        Assert.True(write > guard);
+        Assert.Contains("var contractId = _contractId;", source[entry..wait]);
+        Assert.Contains("var connectionString = _sqlConnectionString;", source[entry..wait]);
+        Assert.Contains("baseline.ContractId != contractId", source[guard..write]);
+        Assert.Contains("connectionString, contractId, systemId, realAfterId, realParentId", source[write..]);
+    }
+
 }
