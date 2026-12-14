@@ -43,5 +43,17 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("current.IsCompletedContinuationOf(pending.Cursor)", scoped);
         Assert.Contains("current.IsCompletedContinuationOf(previousHistory)", scoped);
         Assert.Contains("if(failure is null && !_loadFailed && !readbackContinuous)", scoped);
+        var write = scoped[scoped.IndexOf("private async Task RunScopedActWriteAsync", StringComparison.Ordinal)..];
+        Assert.Contains("var unknown=reconcileOnly;", write);
+        Assert.Contains("applied=receipt.Saved && !receipt.UnknownCommit", write);
+        Assert.Contains("receipt.Saved && !applied", write);
+        var confirmed = write.IndexOf("applied=true;", StringComparison.Ordinal);
+        Assert.True(confirmed >= 0);
+        var retireIntent = write.IndexOf("_scopedPending=null;", confirmed, StringComparison.Ordinal);
+        var history = write.IndexOf("_scopedUndo.RemoveAt", StringComparison.Ordinal);
+        Assert.True(retireIntent > confirmed && history > retireIntent);
+        Assert.Contains("if(applied)", write);
+        Assert.Contains("if(!unknown) _scopedPending=null;", write);
+        Assert.Contains("Запись подтверждена SQL. Не повторяйте ввод", write);
     }
 }
