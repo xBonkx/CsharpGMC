@@ -385,11 +385,11 @@ public static partial class SqlServerTrash
         Dictionary<string, List<Dictionary<string, object?>>> decoded,
         Dictionary<string, List<ColumnMeta>> columns)
     {
-        var systemIds = IdListIn(conn, tx,
-            "SELECT id FROM dbo.systems WHERE contract_id IN ({0}) ORDER BY id", [stageId]);
         Verify("contracts", DumpRows(conn, tx, "contracts", [stageId], "id"));
-        Verify("systems", DumpRows(conn, tx, "systems", [stageId], "contract_id"));
-        Verify("positions", DumpRows(conn, tx, "positions", systemIds, "system_id"));
+        var systems = DumpRows(conn, tx, "systems", [stageId], "contract_id");
+        Verify("systems", systems);
+        Verify("positions", DumpRows(conn, tx, "positions",
+            systems.Select(row => RequiredId(row, "id")).ToArray(), "system_id"));
 
         void Verify(string table, List<Dictionary<string, object?>> actual)
         {
