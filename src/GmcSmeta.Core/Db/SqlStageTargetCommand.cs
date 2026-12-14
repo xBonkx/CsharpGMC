@@ -154,7 +154,11 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
     // Keep SQL-native NULL and float values in the receipt and membership
     // proof. Rounded arithmetic is only used by the shared legacy calculator.
     internal static NativeMoney ReadNative(SqlConnection conn, SqlTransaction tx,
-        SqlStageRenameCommand.Original h, CancellationToken token, bool expectStage = true)
+        SqlStageRenameCommand.Original h, CancellationToken token, bool expectStage = true) =>
+        ReadNative(conn, tx, h.FullId, h.StageId, token, expectStage);
+
+    internal static NativeMoney ReadNative(SqlConnection conn, SqlTransaction tx,
+        long fullId, long stageId, CancellationToken token, bool expectStage = true)
     {
         using var cmd = new SqlCommand("""
             SELECT smr_mode,smr_amount,transport_amount,
@@ -174,8 +178,8 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
             FROM dbo.contracts s JOIN dbo.contracts f ON f.id=s.stage_of
             WHERE f.id=@full ORDER BY s.id;
             """, conn, tx);
-        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = h.FullId;
-        cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = h.StageId;
+        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+        cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         SqlWriteValue Text(int col) => SqlWriteValue.From(reader.IsDBNull(col) ? null : reader.GetString(col));
@@ -194,7 +198,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
             rows.Add(new(SqlInteger.ReadInt64(reader, 0), SqlFlag.Read(reader, 1), SqlFlag.Read(reader, 2),
                 reader.IsDBNull(3) ? null : reader.GetString(3), Number(4), Text(5), Number(6), Number(7), Number(8), Number(9)));
         }
-        if (reader.NextResult() || rows.Count(s => s.Id == h.StageId) != (expectStage ? 1 : 0))
+        if (reader.NextResult() || rows.Count(s => s.Id == stageId) != (expectStage ? 1 : 0))
             throw new SqlWriteDependencyException("Этап изменил принадлежность.");
         return new(mode, smr, transport, Array.AsReadOnly(rows.ToArray()), protectedDocuments);
     }

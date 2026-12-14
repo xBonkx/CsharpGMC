@@ -591,21 +591,61 @@ internal static class SqlSchema32StructuralChecks
         var deleteStage=DeleteStage(session);
         var deleteAck=Applied(deleteStage.Intent,deleteStage);
         var afterDelete=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
-        var trashRows=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        var trash=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             using var cmd=new SqlCommand("""
-                SELECT [rows] FROM dbo.trash WHERE kind=N'contract'
+                SELECT id,[rows] FROM dbo.trash WHERE kind=N'contract'
                 AND JSON_VALUE(data,'$.contracts[0].id')=CONVERT(nvarchar(32),@id)
                 """,conn,tx);
             cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=secondId;
-            return SqlReadCancellation.Scalar(cmd,ct);
+            using var reader=SqlReadCancellation.ExecuteReader(cmd,ct);
+            Check(reader.Read(),"Missing stage trash.");
+            var entry=(Id:SqlInteger.ReadInt64(reader,0),Rows:SqlInteger.ReadInt64(reader,1));
+            Check(!reader.Read(),"Ambiguous stage trash.");
+            return entry;
         },default));
         Check(deleteAck.Receipt?.Changes.Count==3 && afterDelete.Stages.Count==1 &&
             afterDelete.Stages[0].Id==createdId && afterDelete.Rows.Single().Rest==10m &&
-            SqlInteger.RequireInt64(trashRows)==2 &&
+            trash.Rows==2 &&
             SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,deleteStage.Intent).State==SqlWriteExecutionState.ConfirmedApplied,
             "Stage deletion, trash, remainder or journal not confirmed.");
         Pass("s1_schema32_stage_deletion_exact_trash_rest_and_stale_peer_guard");
+        SqlStageRestoreCommand RestoreStage(Guid owner)=>SqlStageRestoreCommand.CreateOwnedSchema32(nonce,
+            Await(SqlStageRestoreCommand.CaptureOwnedSchema32Async(cs,nonce,trash.Id)),Guid.NewGuid(),owner);
+        var disabledRestore=RestoreStage(session);
+        Check(Execute(disabledRestore.Intent,disabledRestore).State==SqlWriteExecutionState.Rejected,
+            "Disabled stage restore executed.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var enable=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=@kind AND enabled=0 AND protocol_version=2",conn,tx);
+            enable.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlStageRestoreCommand.FixtureKind;
+            Check(enable.ExecuteNonQuery()==1,"Missing stage restoration registration.");
+            tx.Commit();
+        }
+        var staleStageRestore=RestoreStage(session);
+        var occupyRest=Allocation(9m,null,peer);
+        Applied(occupyRest.Intent,occupyRest);
+        Check(Execute(staleStageRestore.Intent,staleStageRestore).State==SqlWriteExecutionState.Rejected,
+            "Stale stage restoration ignored a peer allocation.");
+        var overrunRestore=RestoreStage(session);
+        Check(Execute(overrunRestore.Intent,overrunRestore).State==SqlWriteExecutionState.Rejected,
+            "Stage restore consumed more than the available remainder.");
+        var releaseRest=Allocation(0m,null,peer);
+        Applied(releaseRest.Intent,releaseRest);
+        var restoreStage=RestoreStage(session);
+        var restoreStageAck=Applied(restoreStage.Intent,restoreStage);
+        var restoredStageId=Await(restoreStage.ReadConfirmedRestoredIdAsync(cs,session,restoreStageAck));
+        var afterStageRestore=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
+        Check(restoreStageAck.Receipt?.Changes.Count==2 && restoredStageId!=secondId &&
+            afterStageRestore.Stages.Count==2 && afterStageRestore.Stages[1].Id==restoredStageId &&
+            afterStageRestore.Rows.Single().PerStage.SequenceEqual(new[]{0m,2m}) &&
+            afterStageRestore.Rows.Single().Rest==8m &&
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,restoreStage.Intent).State==SqlWriteExecutionState.ConfirmedApplied,
+            "Stage restoration, new identity, remainder or journal not confirmed.");
+        Pass("s1_schema32_stage_restore_exact_snapshot_new_ids_and_overrun_rollback");
         var delayedAllocation=Allocation(2m,null,session);
         var delayedCreation=CreateStage(false,session);
         var delayedTransfer=Move(Transfer());

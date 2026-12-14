@@ -208,7 +208,7 @@ public static partial class SqlServerStages
         return SqlServerTrash.CaptureStageDeletionProof(conn, tx, stageId);
     }
 
-    private static void RequireScopedStageDeleteLinks(SqlConnection conn, SqlTransaction tx, long fullId, long stageId)
+    internal static void RequireScopedStageDeleteLinks(SqlConnection conn, SqlTransaction tx, long fullId, long stageId)
     {
         using var cmd = new SqlCommand("""
             DECLARE @systems TABLE(id bigint PRIMARY KEY);

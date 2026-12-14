@@ -115,20 +115,49 @@ public static partial class SqlServerTrash
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision);
 
-        // Python: lock_write (rev под UPDLOCK — уже сделано) + s.refresh(item).
-        string kind, title, objectName, payload;
-        using (var cmd = new SqlCommand(
-            "SELECT kind,title,object_name,data FROM dbo.trash WITH (UPDLOCK,HOLDLOCK) WHERE id=@id", conn, tx))
+        var restored = RestoreCore(conn, tx, trashId, ReadRestoreRecord(conn, tx, trashId, forWrite: true),
+            intoObjectId);
+        SqlServerWorkspace.BumpRevision(conn, tx);
+        try
         {
-            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = trashId;
-            using var r = cmd.ExecuteReader();
-            if (!r.Read()) throw new ArgumentException("Запись корзины не найдена.");
-            string Text(int i) => r.IsDBNull(i) ? "" : Convert.ToString(r.GetValue(i), CultureInfo.InvariantCulture) ?? "";
-            kind = Text(0);
-            title = Text(1);
-            objectName = Text(2);
-            payload = Text(3);
+            tx.Commit();
         }
+        catch (Exception error) when (error is SqlException or InvalidOperationException or TimeoutException)
+        {
+            // A network error can occur AFTER SQL Server has committed. Do not replay.
+            if (!RestoreReadbackConfirmed(connectionString, restored.Kind, restored.Id, trashId))
+                throw new TrashCommitUnknownException(error);
+        }
+        return restored;
+    }
+
+    internal sealed record RestoreRecord(string Kind, string Title, string ObjectName, string Payload, long Rows);
+
+    internal static RestoreRecord ReadRestoreRecord(SqlConnection conn, SqlTransaction tx, long trashId,
+        bool forWrite = false, CancellationToken token = default)
+    {
+        var hint = forWrite ? " WITH (UPDLOCK,HOLDLOCK)" : "";
+        using var cmd = new SqlCommand(
+            "SELECT kind,title,object_name,data,[rows] FROM dbo.trash" + hint + " WHERE id=@id", conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = trashId;
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var r = SqlReadCancellation.ExecuteReader(cmd, token);
+        if (!r.Read()) throw new SqlWriteDependencyException("Запись корзины не найдена.");
+        string Text(int i) => r.IsDBNull(i) ? "" : Convert.ToString(r.GetValue(i), CultureInfo.InvariantCulture) ?? "";
+        var record = new RestoreRecord(Text(0), Text(1), Text(2), Text(3),
+            r.IsDBNull(4) ? 0 : SqlInteger.ReadInt64(r, 4));
+        if (r.Read() || r.NextResult()) throw new InvalidDataException("Неоднозначная запись корзины.");
+        token.ThrowIfCancellationRequested();
+        return record;
+    }
+
+    // Same restore implementation for both transaction owners; scoped
+    // callers prove the exact trash record and parent before invoking it.
+    internal static RestoredItem RestoreCore(SqlConnection conn, SqlTransaction tx, long trashId,
+        RestoreRecord record, long? intoObjectId, Guid? scopedStageOperation = null)
+    {
+        var (kind, title, objectName, payload, _) = record;
+        var scoped = scopedStageOperation is not null;
         if (kind is not ("object" or "contract"))
             throw new InvalidOperationException($"Неизвестный тип записи корзины: {kind}");
         if (intoObjectId is long destination && (kind != "contract" || !Exists(conn, tx, "objects", destination)))
@@ -161,6 +190,17 @@ public static partial class SqlServerTrash
             ? Convert.ToInt64(parentLink, CultureInfo.InvariantCulture) : null;
         if (stageParent is long fullId)
             ValidateStageRestore(conn, tx, fullId, decoded, intoObjectId);
+        if (scoped)
+        {
+            if (stageParent is null || intoObjectId is null || record.Rows != decoded["positions"].Count)
+                throw new SqlWriteDependencyException("Восстановление вне подтверждённого этапа.");
+            foreach (var table in new[] { "contracts", "systems", "positions" })
+            {
+                var names = columns[table].Select(column => column.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (decoded[table].Any(row => !names.SetEquals(row.Keys)))
+                    throw new SqlWriteDependencyException("Состав полей снимка этапа не соответствует текущей схеме.");
+            }
+        }
 
         // trash.restore: одиночный документ остаётся на живом объекте; иначе — объект назначения
         // или новый объект с названием из записи корзины.
@@ -246,6 +286,12 @@ public static partial class SqlServerTrash
                     row["qty_formula"] = ActQuantityFormulas.RemapIds(text, maps["positions"]);
 
                 maps[table][oldId] = InsertRow(conn, tx, table, columns[table], row);
+                if (scoped)
+                {
+                    if (delayed.Count != 0)
+                        throw new SqlWriteDependencyException("Отложенные ссылки этапа не подтверждены.");
+                    row["id"] = maps[table][oldId];
+                }
                 if (delayed.Count > 0) pending.Add((table, oldId, delayed));
             }
         }
@@ -257,7 +303,7 @@ public static partial class SqlServerTrash
                     $"UPDATE dbo.[{table}] SET [{column}]=@ref WHERE id=@id", conn, tx);
                 cmd.Parameters.Add("@ref", SqlDbType.BigInt).Value = maps[target][oldRef];
                 cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = maps[table][oldId];
-                if (cmd.ExecuteNonQuery() != 1)
+                if (SqlDmlCount.Execute(cmd) != 1)
                     throw new DBConcurrencyException("Не восстановлена отложенная ссылка корзины.");
             }
 
@@ -270,35 +316,84 @@ public static partial class SqlServerTrash
 
         if (stageParent is long restoredParent)
         {
-            var (stages, rows) = SqlServerStages.StageTable(conn, restoredParent, tx);
             var restoredStageId = maps["contracts"].Values.Single();
+            if (scoped)
+            {
+                VerifyRestoredStageRows(conn, tx, restoredStageId, decoded, columns);
+                SqlServerStages.RequireScopedStageDeleteLinks(conn, tx, restoredParent, restoredStageId);
+            }
+            var (stages, rows) = scoped
+                ? ReadScopedDistribution()
+                : SqlServerStages.StageTable(conn, restoredParent, tx);
+            (List<SqlServerStages.StageInfo>, List<SqlServerStages.StageTableRow>) ReadScopedDistribution()
+            {
+                var distribution = SqlServerStages.ReadStageDistributionCore(conn, restoredParent, tx, default);
+                return (distribution.Stages, distribution.Rows);
+            }
             var stageIndex = stages.FindIndex(stage => stage.Id == restoredStageId);
             if (stageIndex < 0 || rows.Any(row => row.PerStage[stageIndex] > 0m && row.Rest < -0.000001m))
                 throw new InvalidOperationException("Объёмы этапа превышают текущий остаток полного КП.");
-            SqlServerStages.RefreshStageGroup(conn, tx, restoredParent);
+            SqlServerStages.RefreshStageGroup(conn, tx, restoredParent, verifyMoney: scoped);
         }
 
         using (var del = new SqlCommand("DELETE dbo.trash WHERE id=@id", conn, tx))
         {
             del.Parameters.Add("@id", SqlDbType.BigInt).Value = trashId;
-            if (del.ExecuteNonQuery() != 1)
+            if (SqlDmlCount.Execute(del) != 1)
                 throw new DBConcurrencyException("Запись корзины не удалена после восстановления.");
         }
 
         var restoredId = kind == "object" ? maps["objects"].Values.First() : maps["contracts"].Values.First();
-        Log(conn, tx, kind, restoredId, "restore", $"из корзины: {title}");
-        SqlServerWorkspace.BumpRevision(conn, tx);
-        try
-        {
-            tx.Commit();
-        }
-        catch (Exception error) when (error is SqlException or InvalidOperationException or TimeoutException)
-        {
-            // A network error can occur AFTER SQL Server has committed. Do not replay.
-            if (!RestoreReadbackConfirmed(connectionString, kind, restoredId, trashId))
-                throw new TrashCommitUnknownException(error);
-        }
+        Log(conn, tx, kind, restoredId, "restore", $"из корзины: {title}" +
+            (scopedStageOperation is Guid op ? $" | S1:{op:N}:trash:{trashId}" : ""));
         return new RestoredItem(kind, restoredId);
+    }
+
+    // The existing restore loop has already remapped every FK and area
+    // metadata field in decoded. Verify those exact persisted rows in three
+    // reads, including membership, before any derived remainder refresh.
+    private static void VerifyRestoredStageRows(SqlConnection conn, SqlTransaction tx, long stageId,
+        Dictionary<string, List<Dictionary<string, object?>>> decoded,
+        Dictionary<string, List<ColumnMeta>> columns)
+    {
+        var systemIds = IdListIn(conn, tx,
+            "SELECT id FROM dbo.systems WHERE contract_id IN ({0}) ORDER BY id", [stageId]);
+        Verify("contracts", DumpRows(conn, tx, "contracts", [stageId], "id"));
+        Verify("systems", DumpRows(conn, tx, "systems", [stageId], "contract_id"));
+        Verify("positions", DumpRows(conn, tx, "positions", systemIds, "system_id"));
+
+        void Verify(string table, List<Dictionary<string, object?>> actual)
+        {
+            var expected = decoded[table].ToDictionary(row => RequiredId(row, "id"));
+            if (actual.Count != expected.Count)
+                throw new InvalidDataException("Не подтверждён состав восстановленного этапа.");
+            var types = columns[table].ToDictionary(column => column.Name, column => column.DataType,
+                StringComparer.OrdinalIgnoreCase);
+            foreach (var row in actual)
+            {
+                if (!expected.Remove(RequiredId(row, "id"), out var wanted) || row.Count != wanted.Count)
+                    throw new InvalidDataException("Не подтверждена принадлежность восстановленной строки.");
+                foreach (var field in wanted)
+                {
+                    if (!row.TryGetValue(field.Key, out var saved))
+                        throw new InvalidDataException("Нет восстановленного поля: " + field.Key);
+                    var value = field.Value;
+                    if (value is not null && saved is not null && types[field.Key] is "float" or "real")
+                    {
+                        // SQL real uses a native single; the JSON decoder
+                        // represents it as double until binding the parameter.
+                        var same = types[field.Key] == "real"
+                            ? SqlWriteValue.From(Convert.ToSingle(saved, CultureInfo.InvariantCulture))
+                                .Equals(SqlWriteValue.From(Convert.ToSingle(value, CultureInfo.InvariantCulture)))
+                            : SqlWriteValue.From(Convert.ToDouble(saved, CultureInfo.InvariantCulture))
+                                .Equals(SqlWriteValue.From(Convert.ToDouble(value, CultureInfo.InvariantCulture)));
+                        if (same) continue;
+                    }
+                    else if (Equals(saved, value)) continue;
+                    throw new InvalidDataException("Не подтверждено восстановленное поле: " + table + "." + field.Key);
+                }
+            }
+        }
     }
 
     private static void ValidateStageRestore(SqlConnection conn, SqlTransaction tx, long fullId,
@@ -588,8 +683,9 @@ public static partial class SqlServerTrash
             throw new InvalidOperationException($"Пустая строка снимка для таблицы dbo.{table}.");
 
         using var insert = new SqlCommand(
-            $"INSERT dbo.[{table}] ({string.Join(", ", names)}) OUTPUT INSERTED.id " +
-            $"VALUES ({string.Join(", ", values)})", conn, tx);
+            "DECLARE @created TABLE(id bigint NOT NULL); " +
+            $"INSERT dbo.[{table}] ({string.Join(", ", names)}) OUTPUT INSERTED.id INTO @created " +
+            $"VALUES ({string.Join(", ", values)}); SELECT id FROM @created;", conn, tx);
         foreach (var (name, meta, value) in parameters)
             insert.Parameters.Add(name, SqlDbTypeFor(meta.DataType)).Value = value ?? DBNull.Value;
         return SqlInteger.RequireInt64(insert.ExecuteScalar());
@@ -633,7 +729,8 @@ public static partial class SqlServerTrash
             entity == "contract" ? id : DBNull.Value;
         cmd.Parameters.Add("@obj", SqlDbType.BigInt).Value = entity == "object" ? id
             : entity == "contract" ? ScalarObject(conn, tx, id) : DBNull.Value;
-        cmd.ExecuteNonQuery();
+        if (SqlDmlCount.Execute(cmd) != 1)
+            throw new DBConcurrencyException("Не подтверждён журнал восстановления.");
     }
 
     private static object ScalarObject(SqlConnection conn, SqlTransaction tx, long contractId)

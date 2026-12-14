@@ -1,0 +1,204 @@
+using System.Data;
+using System.Text.Json;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>Restore a reviewed ordinary stage using the existing trash
+/// remapping and transactional receipt. A restore is a lifecycle operation,
+/// not an inverse that resurrects the old IDs.</summary>
+internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
+{
+    internal const string FixtureKind = "fixture32_stage_restore";
+    internal string FixtureNonce { get; }
+    internal SqlWriteIntent Intent { get; }
+    public string Kind => FixtureKind;
+
+    internal sealed record Snapshot(long TrashId, long OldId, long FullId, long ObjectId, int Number,
+        string Name, string Mode, decimal Smr, decimal Transport, string Digest);
+    internal sealed record Original(Snapshot Snapshot, SqlStageCreationCommand.Original Group,
+        SqlStageTargetCommand.NativeMoney Money, IReadOnlyList<SqlServerStages.ParentMoneyPart> Parts,
+        string DistributionDigest);
+    private readonly Original original;
+    private readonly SqlWriteScopePlan scope;
+    private readonly bool refreshParent;
+    private readonly (decimal Smr, decimal Transport) expectedParent;
+
+    private SqlStageRestoreCommand(string nonce, Original original, Guid operation, Guid session)
+    {
+        if (!Guid.TryParseExact(nonce, "N", out _))
+            throw new ArgumentException("Exact owned fixture nonce required.");
+        FixtureNonce = nonce;
+        this.original = original;
+        var s = original.Snapshot;
+        var money = original.Money;
+        refreshParent = money.Stages.Any(stage => !stage.Rest && stage.Target.Value is not null);
+        expectedParent = SqlServerStages.TotalParentMoney(original.Parts.Append(new(s.OldId, s.Smr, s.Transport)));
+        var changes = new List<SqlWriteChange>
+        {
+            new(Target(s.OldId, "stage_restore_snapshot"), SqlWriteValue.From(s.Digest), SqlWriteValue.From(null)),
+            new(Target(s.OldId, "stage_restored"), SqlWriteValue.From(null), SqlWriteValue.From(operation.ToString("N")))
+        };
+        if (refreshParent)
+        {
+            changes.Add(new(Target(s.FullId, "smr_mode"), money.Mode, SqlWriteValue.From("sum")));
+            changes.Add(new(Target(s.FullId, "smr_amount"), money.Smr, SqlWriteValue.From((double)expectedParent.Smr)));
+            changes.Add(new(Target(s.FullId, "transport_amount"), money.Transport, SqlWriteValue.From((double)expectedParent.Transport)));
+        }
+        Intent = new(operation, session, FixtureKind, changes,
+            [new(Target(s.FullId, "stage_restore_original"), SqlWriteValue.From(SqlActSignatureCommand.Digest(original)))],
+            protocolEpoch: original.Group.Epoch);
+        var requests = new List<SqlWriteScopeRequest>
+        {
+            new(new(SqlWriteEntity.Object, s.ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Object, s.ObjectId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive)
+        };
+        foreach (var id in money.Stages.Select(stage => stage.Id).Append(s.FullId).Append(s.OldId))
+            requests.Add(new(new(SqlWriteEntity.Contract, id, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive));
+        foreach (var id in new[] { s.FullId, s.OldId })
+            foreach (var role in new[] { SqlWriteScopeRole.Identity, SqlWriteScopeRole.Membership,
+                SqlWriteScopeRole.Structure, SqlWriteScopeRole.Aggregate })
+                requests.Add(new(new(SqlWriteEntity.Contract, id, role), SqlWriteLockMode.Exclusive));
+        scope = new(requests.Concat(Intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
+    }
+
+    private static SqlWriteTarget Target(long id, string field) => new(SqlWriteEntity.Contract, id, field);
+
+    private static Original Read(SqlConnection conn, SqlTransaction tx, long trashId,
+        SqlServerTrash.RestoreRecord record, CancellationToken token = default)
+    {
+        if (record.Kind != "contract" || record.Payload.Length > 16 * 1024 * 1024)
+            throw new SqlWriteDependencyException("Запись корзины вне проверенной области восстановления этапов.");
+        using var doc = JsonDocument.Parse(record.Payload);
+        var root = doc.RootElement;
+        TrashRestoreSafety.ValidateSnapshot(root, record.Kind, allowStage: true);
+        var stage = root.GetProperty("contracts")[0];
+        if (!stage.TryGetProperty("stage_of", out var parent) || parent.ValueKind != JsonValueKind.Number ||
+            !stage.TryGetProperty("stage_sum", out var target) || target.ValueKind != JsonValueKind.Null)
+            throw new SqlWriteDependencyException("Подписанный этап или отдельный документ требуют другой операции.");
+        var snapshot = new Snapshot(trashId, stage.GetProperty("id").GetInt64(), parent.GetInt64(),
+            stage.GetProperty("object_id").GetInt64(), stage.GetProperty("stage_no").GetInt32(),
+            stage.GetProperty("name").GetString() ?? "", stage.GetProperty("smr_mode").GetString() ?? "",
+            Amount("smr_amount"), Amount("transport_amount"), SqlActSignatureCommand.Digest(record));
+        var group = SqlStageCreationCommand.Read(conn, tx, snapshot.FullId, false, token, validateCreation: false);
+        if (snapshot.OldId <= 0 || snapshot.Number <= 0 || snapshot.ObjectId != group.ObjectId ||
+            group.AgreementId is not null || group.Members.Any(m => m.Number == snapshot.Number))
+            throw new SqlWriteDependencyException("Исходное КП или номер восстанавливаемого этапа изменились.");
+        using (var old = new SqlCommand("SELECT id FROM dbo.contracts WHERE id=@old", conn, tx))
+        {
+            old.Parameters.Add("@old", SqlDbType.BigInt).Value = snapshot.OldId;
+            if (SqlReadCancellation.Scalar(old, token) is not null)
+                throw new SqlWriteDependencyException("Старый ID этапа уже занят.");
+        }
+        var money = SqlStageTargetCommand.ReadNative(conn, tx, snapshot.FullId, snapshot.OldId, token, expectStage: false);
+        if (money.HasProtectedDocuments || money.Stages.Any(s => !s.Rest && s.Target.Value is not null) &&
+            (snapshot.Mode != "sum" || money.Stages.Any(s => s.Rest && s.Mode.Value is not "sum")))
+            throw new SqlWriteDependencyException("Связанные КС или расчётный СМР подписанной группы требуют отдельной проверки.");
+        var parts = SqlServerStages.ReadParentMoneyParts(conn, tx, snapshot.FullId, force: true)
+            ?? Array.Empty<SqlServerStages.ParentMoneyPart>();
+        var distribution = SqlStageCreationCommand.ReadRestDigest(conn, tx, snapshot.FullId, token, includeExistingRest: true);
+        return new(snapshot, group, money, parts, distribution);
+
+        decimal Amount(string field) => stage.GetProperty(field).ValueKind == JsonValueKind.Null
+            ? 0m : Money.FromDouble(stage.GetProperty(field).GetDouble());
+    }
+
+    internal static Task<Original> CaptureOwnedSchema32Async(string cs, string nonce, long trashId,
+        CancellationToken token = default) => SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+        {
+            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
+            return Read(conn, tx, trashId, SqlServerTrash.ReadRestoreRecord(conn, tx, trashId, token: ct), ct);
+        }, token);
+
+    internal static SqlStageRestoreCommand CreateOwnedSchema32(string nonce, Original original, Guid operation, Guid session) =>
+        new(nonce, original, operation, session);
+
+    private string Marker => $" | S1:{Intent.OperationId:N}:trash:{original.Snapshot.TrashId}";
+
+    private long ReadRestoredId(SqlConnection conn, SqlTransaction tx, CancellationToken token = default)
+    {
+        var s = original.Snapshot;
+        using var cmd = new SqlCommand("""
+            SELECT TOP(2) c.id FROM dbo.change_log l JOIN dbo.contracts c ON c.id=l.entity_id
+            WHERE l.entity=N'contract' AND l.action=N'restore' AND l.contract_id=c.id AND c.stage_of=@full
+              AND c.object_id=@object AND c.stage_no=@number
+              AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker
+            """, conn, tx);
+        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = s.FullId;
+        cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = s.ObjectId;
+        cmd.Parameters.Add("@number", SqlDbType.Int).Value = s.Number;
+        cmd.Parameters.Add("@marker", SqlDbType.NVarChar, 100).Value = Marker;
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        if (!reader.Read()) throw new SqlWriteDependencyException("Нет подтверждённого ID восстановления.");
+        var id = SqlInteger.ReadInt64(reader, 0);
+        if (id <= 0 || id == s.OldId || reader.Read() || reader.NextResult())
+            throw new InvalidDataException("Неоднозначный ID восстановленного этапа.");
+        return id;
+    }
+
+    internal Task<long> ReadConfirmedRestoredIdAsync(string cs, Guid owner, SqlWriteExecutionResult result)
+    {
+        _ = SqlWriteReceipt.RequireConfirmed(owner, Intent, result);
+        return SqlFeedSnapshot.RunOwnedSchema32Async(cs, FixtureNonce, (conn, tx, ct) =>
+        {
+            if (SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct).ProtocolEpoch != Intent.ProtocolEpoch)
+                throw new SqlWriteDependencyException("Изменилось поколение протокола восстановления.");
+            return ReadRestoredId(conn, tx, ct);
+        }, default);
+    }
+
+    private void RequireIntent(SqlWriteIntent intent)
+    {
+        if (intent.RequestFingerprint != Intent.RequestFingerprint)
+            throw new ArgumentException("Exact stage restore intent required.");
+    }
+    public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
+    public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
+
+    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    {
+        RequireIntent(intent);
+        var s = original.Snapshot;
+        var record = SqlServerTrash.ReadRestoreRecord(conn, tx, s.TrashId, forWrite: true);
+        var current = Read(conn, tx, s.TrashId, record);
+        if (SqlActSignatureCommand.Digest(current) != SqlActSignatureCommand.Digest(original))
+            throw new SqlWriteDependencyException("Корзина или исходное распределение изменились после подтверждения.");
+        var restored = SqlServerTrash.RestoreCore(conn, tx, s.TrashId, record, s.ObjectId, intent.OperationId);
+        if (restored.Kind != "contract" || restored.Id != ReadRestoredId(conn, tx))
+            throw new InvalidDataException("Не подтверждён восстановленный этап.");
+        var group = SqlStageCreationCommand.Read(conn, tx, s.FullId, false, validateCreation: false);
+        var created = group.Members.Single(m => m.Id == restored.Id);
+        if (created.Number != s.Number || created.Name != s.Name || created.Rest || created.Locked || created.HasTarget ||
+            !group.Members.Where(m => m.Id != restored.Id).SequenceEqual(current.Group.Members))
+            throw new InvalidDataException("Восстановление изменило чужие этапы.");
+        var after = SqlStageTargetCommand.ReadNative(conn, tx, s.FullId, restored.Id, default);
+        var before = current.Money;
+        var remaining = after.Stages.Where(m => m.Id != restored.Id).ToArray();
+        if (after.HasProtectedDocuments || remaining.Length != before.Stages.Count ||
+            !after.Mode.Equals(refreshParent ? SqlWriteValue.From("sum") : before.Mode) ||
+            !after.Smr.Equals(refreshParent ? SqlWriteValue.From((double)expectedParent.Smr) : before.Smr) ||
+            !after.Transport.Equals(refreshParent ? SqlWriteValue.From((double)expectedParent.Transport) : before.Transport))
+            throw new InvalidDataException("Не подтверждены итоги после восстановления.");
+        for (var i = 0; i < remaining.Length; i++)
+        {
+            var expected = before.Stages[i];
+            var saved = remaining[i];
+            if (expected.Rest && !refreshParent)
+                expected = expected with { Smr = saved.Smr, Transport = saved.Transport, Pnr = saved.Pnr };
+            if (saved != expected)
+                throw new InvalidDataException("Изменены посторонние денежные данные при восстановлении.");
+        }
+        using var gone = new SqlCommand("SELECT id FROM dbo.trash WHERE id=@id", conn, tx);
+        gone.Parameters.Add("@id", SqlDbType.BigInt).Value = s.TrashId;
+        if (gone.ExecuteScalar() is not null) throw new InvalidDataException("Запись корзины не удалена.");
+        return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected,
+            c.Target.Field switch
+            {
+                "stage_restore_snapshot" => SqlWriteValue.From(null),
+                "stage_restored" => SqlWriteValue.From(intent.OperationId.ToString("N")),
+                "smr_mode" => after.Mode, "smr_amount" => after.Smr, "transport_amount" => after.Transport,
+                _ => throw new InvalidDataException("Unexpected stage restore receipt target.")
+            })));
+    }
+}
