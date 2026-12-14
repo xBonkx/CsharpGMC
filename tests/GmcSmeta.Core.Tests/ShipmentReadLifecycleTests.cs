@@ -39,7 +39,7 @@ public sealed class ShipmentReadLifecycleTests
         Assert.Contains("requestedId: _resumeShipmentId, reuseObject: true, requiredReadback: false", loader);
         Assert.Contains("token.IsCancellationRequested || generation != _loadGeneration", loader);
         Assert.Contains("SqlServerDatabase.RevisionAsync(conn, token)", loader);
-        Assert.Contains("SqlServerShipments.IssuableRows(conn, _objectId, token: token)", loader);
+        Assert.Contains("SqlServerShipments.IssuableRows(conn, _objectId, token: token, transaction: transaction)", loader);
         Assert.Contains("else CancelOrdinaryShipmentRead();", pane);
         Assert.Contains("await ReloadAsync(preserveStatus: true)", pane);
         Assert.Contains("if (attachment != _attachmentGeneration) ResumeShipmentReadIfNeeded();", pane);
@@ -52,5 +52,21 @@ public sealed class ShipmentReadLifecycleTests
         Assert.Contains("var documentTitles = obj.DocumentTitles;", loader);
         Assert.Contains("cached is not null && cached.Revision == revision", loader);
         Assert.Contains("UpdateSummary(snapshot.LineCount, snapshot.Counts);", pane);
+        var owned = loader[loader.IndexOf("private ShipmentSnapshot ReadScopedSnapshot", StringComparison.Ordinal)..
+            loader.IndexOf("private static ShipmentSnapshot BuildShipmentSnapshot", StringComparison.Ordinal)];
+        Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", owned);
+        Assert.Contains("CaptureOwnedProjectionCheckpoint(conn, tx, ct", owned);
+        Assert.Contains("checkpoint.Unchanged", owned);
+        Assert.Contains("checkpoint.Cursor.IsCompletedContinuationOf(displayed)", owned);
+        Assert.Contains("ReadObjectSnapshot(conn, \"\", false, ct, tx)", owned);
+        Assert.Contains("LinesOf(conn, current.Id, token: ct, transaction: tx)", owned);
+        Assert.Contains("DateTime.Today != day", owned);
+        Assert.DoesNotContain("SqlServerDatabase.Revision", owned);
+        Assert.True(owned.IndexOf("}, token);", StringComparison.Ordinal) <
+            owned.IndexOf("return BuildShipmentSnapshot", StringComparison.Ordinal));
+        Assert.Contains("var displayed = _objectSnapshot?.Cursor;", loader);
+        Assert.Contains("ReadScopedSnapshot(nonce, targetId, displayed, cached, token)", loader);
+        Assert.Contains("DocumentsOf(conn, _objectId, token, transaction)", loader);
+        Assert.Contains("if (!ReadAdmissionCurrent)", loader);
     }
 }
