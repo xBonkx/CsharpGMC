@@ -126,9 +126,10 @@ public partial class ProcurementPane
 
     private bool IsScopedOrderCurrent(SqlServerProcurement.ScopedBuySnapshot basis,
         ProcurementPreviewRow[] selected, Dictionary<SqlProcurementField, SqlProcurementFieldOriginal[]> originals,
-        int attachment, int generation) =>
+        int attachment, int generation, long selectionVersion) =>
         ReferenceEquals(basis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
-        generation == _reloadGeneration && TryGetScopedOrderOriginals(selected, out var current) &&
+        generation == _reloadGeneration && selectionVersion == _scopedBuySelectionVersion &&
+        TryGetScopedOrderOriginals(selected, out var current) &&
         originals.All(p => p.Value.SequenceEqual(current[p.Key]));
 
     private void SubmitScopedOrder(SqlServerProcurement.ScopedBuySnapshot basis,
@@ -153,11 +154,12 @@ public partial class ProcurementPane
         { SetStatus("Для заявки в цех требуется точный снимок всех выбранных строк закупки."); return; }
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
+        var selectionVersion = _scopedBuySelectionVersion;
         var prompt = new PromptDialog("Заявка в цех",
             $"Отдать в цех {selected.Length} позиций. Номер заявки (можно пусто):", "", allowDefault: false)
         { Owner = Window.GetWindow(this) };
         if (prompt.ShowDialog() != true) return;
-        if (!IsScopedOrderCurrent(basis, selected, originals, attachment, generation))
+        if (!IsScopedOrderCurrent(basis, selected, originals, attachment, generation, selectionVersion))
         { SetStatus("Выбор или данные изменились. Повторите заявку в цех."); return; }
         try
         {
@@ -174,9 +176,10 @@ public partial class ProcurementPane
         { SetStatus("Для заказа / оплаты требуется точный снимок всех выбранных строк закупки."); return; }
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
+        var selectionVersion = _scopedBuySelectionVersion;
         var dialog = new ProcurementOrderDialog(selected, ScopedSupplierNames(basis)) { Owner = Window.GetWindow(this) };
         if (dialog.ShowDialog() != true) return;
-        if (!IsScopedOrderCurrent(basis, selected, originals, attachment, generation))
+        if (!IsScopedOrderCurrent(basis, selected, originals, attachment, generation, selectionVersion))
         { SetStatus("Выбор или данные изменились. Повторите заказ / оплату."); return; }
         try
         {
