@@ -1836,6 +1836,11 @@ public partial class ActsEditorView : UserControl
             if (_signed) SetStatus("Акт подписан — сначала снимите отметку «Подписан»", true);
             return;
         }
+        if(_scopedReadNonce is not null)
+        {
+            await OpenScopedPropertiesAsync();
+            return;
+        }
         var target = CaptureActCommand();
         var details = _details;
         if (target is null || details is null) return;
@@ -1862,6 +1867,38 @@ public partial class ActsEditorView : UserControl
             if (IsCurrentActCommand(target)) SetStatus("Не удалось открыть свойства акта: " + ex.Message, true);
         }
         finally { _openingActProperties = false; }
+    }
+
+    private async Task OpenScopedPropertiesAsync()
+    {
+        var target=CaptureScopedReadTarget();
+        var native=_scopedInputs?.Properties;
+        var details=_details;
+        if(!ScopedPropertiesCanSubmit || target is null || native is null || details is null) return;
+        _openingActProperties=true;
+        try
+        {
+            SetStatus("Загрузка списка КС-3…");
+            var basis=await SqlActPropertiesCommand.CaptureOwnedSchema32Async(target.ConnectionString,
+                target.ScopedNonce!,target.ContractId,target.ActId,target.ScopedCursor);
+            bool StillCurrent()=>ScopedPropertiesCanSubmit && IsCurrentReadCommand(target) &&
+                ReferenceEquals(native,_scopedInputs?.Properties) && ReferenceEquals(details,_details);
+            if(!StillCurrent() || basis.Native!=native)
+            {
+                SetStatus("Свойства КС изменились. Обновите акт.",true);
+                return;
+            }
+            var accepted=KsActPropertiesDialog.Show(this,details,_isContract && _dsPerAct,basis.Scope);
+            if(accepted is not { } result || !StillCurrent()) return;
+            var command=await Task.Run(()=>SqlActPropertiesCommand.CreateOwnedSchema32(
+                target.ScopedNonce!,basis,result.Edit,Guid.NewGuid(),_scopedSession));
+            if(!StillCurrent()) return;
+            await BeginScopedActWrite(SqlWriteExecutor.Prepare(command.Intent,command),
+                "Свойства КС-2 № "+result.Edit.Number+
+                (result.Message.Length>0 ? " · "+result.Message : ""));
+        }
+        catch(Exception ex) { SetStatus("Свойства КС-2: "+ex.Message,true); }
+        finally { _openingActProperties=false; }
     }
 
     private async Task SavePropsAsync(ActCommandTarget target, SqlServerActs.ActDraftEdit edit, string message,

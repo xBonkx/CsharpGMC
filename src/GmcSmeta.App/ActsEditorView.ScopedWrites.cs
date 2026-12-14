@@ -18,7 +18,8 @@ public partial class ActsEditorView
         Dictionary<ActChargeKind,SqlActChargeOriginal> Charges,
         Dictionary<long,SqlActQuantityCommand.Original> Quantities,
         SqlActQuantityCommand.Original? FormulaGraph,SqlActQuantityCommand.FullRestOriginal? FullRest,
-        SqlActSignatureCommand.Original? Signature,SqlActSignatureCommand.Original? Deletion);
+        SqlActSignatureCommand.Original? Signature,SqlActSignatureCommand.Original? Deletion,
+        SqlActPropertiesCommand.Native? Properties);
     private bool _scopedEditable;
     private ScopedActInputs? _scopedInputs;
     private readonly Guid _scopedSession=Guid.NewGuid();
@@ -38,6 +39,7 @@ public partial class ActsEditorView
     private bool ScopedSignatureCanSubmit => ScopedCommandReady && _scopedInputs?.Signature is not null;
     private bool ScopedCreateCanSubmit => ScopedCommandReady && _scopedCreationEnabled;
     private bool ScopedDeleteCanSubmit => ScopedCanSubmit && _scopedInputs?.Deletion is not null;
+    private bool ScopedPropertiesCanSubmit => ScopedCanSubmit && _scopedInputs?.Properties is not null;
 
     private static ScopedActInputs ReadScopedActInputs(SqlConnection conn,SqlTransaction tx,int contractId,long actId,
         SqlServerActs.ActSheetData sheet,SqlServerActs.ActDetails details,ContractTotals totals,
@@ -122,7 +124,11 @@ public partial class ActsEditorView
         if(graph is not null && charges.Count>0)
             try { fullRest=SqlActQuantityCommand.CaptureFullRest(graph,totals,acts,charges.Values); }
             catch(SqlWriteDependencyException) { /* incomplete balance: do not enable full-rest */ }
-        return new(charges,quantities,graph,fullRest,signature,deletion);
+        SqlActPropertiesCommand.Native? properties=null;
+        if(!details.Signed && enabled.Contains(SqlActPropertiesCommand.FixtureKind))
+            try { properties=SqlActPropertiesCommand.ReadNative(conn,tx,contractId,actId,token); }
+            catch(SqlWriteDependencyException) { /* unsupported properties scope */ }
+        return new(charges,quantities,graph,fullRest,signature,deletion,properties);
     }
 
     private void ApplyScopedInputAccess()
@@ -131,11 +137,12 @@ public partial class ActsEditorView
         var admitted=_scopedEditable && _scopedPending is null && ScopedReadCursor is not null;
         var available=admitted && !_signed;
         SignedCheck.IsEnabled=admitted && _scopedInputs?.Signature is not null;
+        PropsButton.IsEnabled=available && _scopedInputs?.Properties is not null;
         foreach(var kind in Enum.GetValues<ActChargeKind>())
             ChargeEditor(kind).IsEnabled=available && _scopedInputs?.Charges.ContainsKey(kind)==true;
         CloseVolumesButton.IsEnabled=available && _scopedInputs?.Quantities.Count>0;
         WriteAccessText.Text=admitted && _scopedInputs is { } inputs &&
-            (inputs.Signature is not null || available && (inputs.Deletion is not null ||
+            (inputs.Signature is not null || available && (inputs.Deletion is not null || inputs.Properties is not null ||
                 inputs.Charges.Count>0 || inputs.Quantities.Count>0))
             ? "S-01: доступны проверенные операции. Ctrl+Z / Ctrl+Y — свои правки; статус подписи меняется отдельно."
             : "S-01: только просмотр. Неподдерживаемые операции отключены.";
@@ -300,6 +307,7 @@ public partial class ActsEditorView
         {
             SqlActChargeCommand charge => PrepareInverse(charge.CreateInverse(_scopedSession,step.Result,operation)),
             SqlActQuantityCommand quantity => PrepareInverse(quantity.CreateInverse(_scopedSession,step.Result,operation)),
+            SqlActPropertiesCommand properties => PrepareInverse(properties.CreateInverse(_scopedSession,step.Result,operation)),
             _ => throw new InvalidOperationException("Unsupported KS history command.")
         };
         return BeginScopedActWrite(prepared,redo ? "Повтор своей правки" : "Отмена своей правки",redo ? 1 : -1);
@@ -308,6 +316,7 @@ public partial class ActsEditorView
             SqlWriteExecutor.Prepare(adapter switch
             {
                 SqlActChargeCommand c=>c.Intent, SqlActQuantityCommand q=>q.Intent,
+                SqlActPropertiesCommand p=>p.Intent,
                 _=>throw new InvalidOperationException("Unsupported KS inverse.")
             },adapter);
     }
@@ -317,6 +326,7 @@ public partial class ActsEditorView
         var ready=command.Adapter switch
         {
             SqlActSignatureCommand=>ScopedSignatureCanSubmit,
+            SqlActPropertiesCommand=>ScopedPropertiesCanSubmit,
             SqlActLifecycleCommand lifecycle=>lifecycle.IsCreation ? ScopedCreateCanSubmit : ScopedDeleteCanSubmit,
             _=>ScopedCanSubmit
         };
@@ -382,7 +392,8 @@ public partial class ActsEditorView
                 failure=null;
                 // Signing is an explicit lifecycle barrier, not a cell undo.
                 // Reopen only through the confirmed checkbox, with fresh evidence.
-                if(pending.Command.Adapter is SqlActSignatureCommand or SqlActLifecycleCommand)
+                if(pending.Command.Adapter is SqlActSignatureCommand or SqlActLifecycleCommand or
+                    SqlActPropertiesCommand { IsStructural:true })
                 {
                     _scopedUndo.Clear(); _scopedRedo.Clear();
                     if(pending.Command.Adapter is SqlActLifecycleCommand lifecycle)

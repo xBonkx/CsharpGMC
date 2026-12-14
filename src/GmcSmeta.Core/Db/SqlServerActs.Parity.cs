@@ -244,9 +244,29 @@ public static partial class SqlServerActs
             if (SqlDmlCount.Execute(update) != 1)
                 return SqlServerDatabase.SaveResult.Fail("Акт изменён или удалён другим сотрудником.", rev);
         }
-        else using (var update=new SqlCommand(
+        else if(!ApplyDraftFields(conn,tx,actId,contractId,edit))
+            return SqlServerDatabase.SaveResult.Fail("Акт изменён или удалён другим сотрудником.",rev);
+        if (groupPlan is not null && edit.GroupTransfer is { } move)
+        {
+            try { SqlServerKsExplicitGroups.PersistDraftTransfer(conn, tx, contractId, actId, move, groupPlan); }
+            catch (InvalidOperationException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
+        }
+        LogDraftEdit(conn,tx,actId,contractId,edit);
+        var updated=SqlServerDatabase.BumpPositionRevision(conn,tx);
+        var receipt = QuantityDocumentReceipt(conn, tx, contractId, updated, documentBaseline);
+        // A failed/unknown COMMIT is deliberately propagated; the caller must reload, not retry blindly.
+        tx.Commit();
+        return receipt;
+    }
+
+    // Common SQL implementation; the properties dialog never writes amounts.
+    // The legacy full draft route preserves its existing financial behavior.
+    internal static bool ApplyDraftFields(SqlConnection conn,SqlTransaction tx,long actId,long contractId,
+        ActDraftEdit edit,bool propertiesOnly=false)
+    {
+        using (var update=new SqlCommand(
             "UPDATE dbo.acts SET number=@number,[date]=@date,period_from=@from,period_to=@to," +
-            "smr_amount=@smr,transport_amount=@tr,pnr_amount=@pnr,smr_by_system=@bySystem," +
+            (propertiesOnly ? "" : "smr_amount=@smr,transport_amount=@tr,pnr_amount=@pnr,smr_by_system=@bySystem,") +
             "ds_no=@dsNo,ds_date=@dsDate,ds_extra=@dsExtra " +
             "WHERE id=@id AND contract_id=@cid AND signed=0",conn,tx))
         {
@@ -254,23 +274,24 @@ public static partial class SqlServerActs
             update.Parameters.Add("@date",SqlDbType.Date).Value=edit.Date;
             update.Parameters.Add("@from",SqlDbType.Date).Value=edit.PeriodFrom;
             update.Parameters.Add("@to",SqlDbType.Date).Value=edit.PeriodTo;
-            update.Parameters.Add("@smr",SqlDbType.Float).Value=(double)edit.Smr;
-            update.Parameters.Add("@tr",SqlDbType.Float).Value=(double)edit.Transport;
-            update.Parameters.Add("@pnr",SqlDbType.Float).Value=(double)edit.Pnr;
-            update.Parameters.Add("@bySystem",SqlDbType.Bit).Value=edit.SmrBySystem;
+            if(!propertiesOnly)
+            {
+                update.Parameters.Add("@smr",SqlDbType.Float).Value=(double)edit.Smr;
+                update.Parameters.Add("@tr",SqlDbType.Float).Value=(double)edit.Transport;
+                update.Parameters.Add("@pnr",SqlDbType.Float).Value=(double)edit.Pnr;
+                update.Parameters.Add("@bySystem",SqlDbType.Bit).Value=edit.SmrBySystem;
+            }
             update.Parameters.Add("@dsNo",SqlDbType.NVarChar,32).Value=edit.DsNo ?? "";
             update.Parameters.Add("@dsDate",SqlDbType.NVarChar,16).Value=edit.DsDate ?? "";
             update.Parameters.Add("@dsExtra",SqlDbType.NVarChar,-1).Value=edit.DsExtra ?? "";
             update.Parameters.Add("@id",SqlDbType.BigInt).Value=actId;
             update.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
-            if (update.ExecuteNonQuery()!=1)
-                return SqlServerDatabase.SaveResult.Fail("Акт изменён или удалён другим сотрудником.",rev);
+            return SqlDmlCount.Execute(update)==1;
         }
-        if (groupPlan is not null && edit.GroupTransfer is { } move)
-        {
-            try { SqlServerKsExplicitGroups.PersistDraftTransfer(conn, tx, contractId, actId, move, groupPlan); }
-            catch (InvalidOperationException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
-        }
+    }
+
+    internal static void LogDraftEdit(SqlConnection conn,SqlTransaction tx,long actId,long contractId,ActDraftEdit edit)
+    {
         using (var log=new SqlCommand(
             "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
             "VALUES (@ts,@user,N'act',@id,N'edit',@details,@contract)",conn,tx))
@@ -281,13 +302,9 @@ public static partial class SqlServerActs
             log.Parameters.AddWithValue("@details",
                 $"КС-2 № {edit.Number}: дата/период, СМР={edit.Smr:0.00}, транспорт={edit.Transport:0.00}, ПНР={edit.Pnr:0.00}");
             log.Parameters.AddWithValue("@contract",contractId);
-            log.ExecuteNonQuery();
+            if(SqlDmlCount.Execute(log)!=1)
+                throw new InvalidDataException("Запись журнала свойств КС-2 не подтверждена.");
         }
-        var updated=SqlServerDatabase.BumpPositionRevision(conn,tx);
-        var receipt = QuantityDocumentReceipt(conn, tx, contractId, updated, documentBaseline);
-        // A failed/unknown COMMIT is deliberately propagated; the caller must reload, not retry blindly.
-        tx.Commit();
-        return receipt;
     }
 
     /// <summary>Allocate KS-2 SMR to systems as acts.smr_by_system() in Python.</summary>

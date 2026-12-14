@@ -8,7 +8,8 @@ internal static class SqlSchema32ActChargeChecks
         SqlActQuantityCommand QuantityConfirmed,SqlActQuantityCommand QuantityDelayed,
         SqlActSignatureCommand SignatureConfirmed,SqlActSignatureCommand SignatureDelayed,
         SqlActLifecycleCommand LifecycleConfirmed,SqlActLifecycleCommand LifecycleDelayed,
-        SqlKsGroupCommand GroupConfirmed,SqlKsGroupCommand GroupDelayed);
+        SqlKsGroupCommand GroupConfirmed,SqlKsGroupCommand GroupDelayed,
+        SqlActPropertiesCommand PropertiesConfirmed,SqlActPropertiesCommand PropertiesDelayed);
     internal static Result Run(string cs,string nonce,Guid session,Guid peer,int contract,int signedContract)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
@@ -1048,9 +1049,91 @@ internal static class SqlSchema32ActChargeChecks
             throw new Exception("Signed group mutation planned.");
         }
         catch(InvalidOperationException) { }
+        SqlActPropertiesCommand.Original PropertiesBasis()=>Await(
+            SqlActPropertiesCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],linked[2]));
+        SqlServerActs.ActDraftEdit Draft(SqlActPropertiesCommand.Original basis)
+        {
+            var n=basis.Native; var h=n.Identity;
+            // Financial values passed by the UI are deliberately not written.
+            return new(h.ActNumber,h.Date,h.From,h.To,0m,0m,0m,false,n.DsNo,n.DsDate,n.DsExtra);
+        }
+        SqlActPropertiesCommand Props(SqlActPropertiesCommand.Original basis,SqlServerActs.ActDraftEdit edit)=>
+            SqlActPropertiesCommand.CreateOwnedSchema32(nonce,basis,edit,Guid.NewGuid(),session);
+        SqlWriteExecutionResult PropsWrite(SqlActPropertiesCommand command)=>SqlWriteExecutor.Execute(cs,command.Intent,command);
+        var propsOriginal=PropertiesBasis();
+        var disabledProps=Props(propsOriginal,Draft(propsOriginal) with { DsExtra="S-01 properties" });
+        Check(PropsWrite(disabledProps).State==SqlWriteExecutionState.Rejected,"Disabled properties writer admitted.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var enable=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=@kind AND enabled=0 AND protocol_version=2",conn,tx);
+            enable.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlActPropertiesCommand.FixtureKind;
+            Check(enable.ExecuteNonQuery()==1,"Exact properties registration missing.");
+            tx.Commit();
+        }
+        var props=Props(propsOriginal,Draft(propsOriginal) with { DsExtra="S-01 properties" });
+        var staleProps=Props(propsOriginal,Draft(propsOriginal) with { DsExtra="peer stale" });
+        var propsPeerCharge=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,
+            linked[0],linked[2],SqlActChargeField.Pnr)),28m,peer);
+        var propsPeerAck=Applied(propsPeerCharge);
+        var unrelatedPropsPeer=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,
+            linked[1],linked[3],SqlActChargeField.Pnr)),29m,peer);
+        Check(!props.PrepareScope(props.Intent).ConflictsWith(unrelatedPropsPeer.PrepareScope(unrelatedPropsPeer.Intent)),
+            "DS text change locked the peer document.");
+        var propsAck=PropsWrite(props);
+        Check(SqlWriteReceipt.IsConfirmed(session,props.Intent,propsAck) && PropsWrite(props).AlreadyRecorded &&
+            PropertiesBasis().Native.DsExtra=="S-01 properties" &&
+            GroupBasis(linked[0]).Scope.Acts.Single(a=>a.Id==linked[2]).Pnr==28m &&
+            PropsWrite(staleProps).State==SqlWriteExecutionState.Rejected,"Properties overwrote a charge or admitted stale DS text.");
+        var propsUndo=props.CreateInverse(session,propsAck,Guid.NewGuid());
+        var propsUndoAck=PropsWrite(propsUndo);
+        Check(SqlWriteReceipt.IsConfirmed(session,propsUndo.Intent,propsUndoAck) &&
+            PropertiesBasis().Native.DsExtra==propsOriginal.Native.DsExtra &&
+            GroupBasis(linked[0]).Scope.Acts.Single(a=>a.Id==linked[2]).Pnr==28m,
+            "Properties inverse overwrote peer charge or failed.");
+        var propsRedo=propsUndo.CreateInverse(session,propsUndoAck,Guid.NewGuid());
+        var propsRedoAck=PropsWrite(propsRedo);
+        Check(SqlWriteReceipt.IsConfirmed(session,propsRedo.Intent,propsRedoAck) &&
+            PropertiesBasis().Native.DsExtra=="S-01 properties","Properties redo failed.");
+        var propsRestore=propsRedo.CreateInverse(session,propsRedoAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,propsRestore.Intent,PropsWrite(propsRestore)),"Properties restore failed.");
+        Applied(propsPeerCharge.CreateInverse(peer,propsPeerAck,Guid.NewGuid()));
+        var periodBasis=PropertiesBasis();
+        var periodEdit=Props(periodBasis,Draft(periodBasis) with { PeriodFrom=periodBasis.Native.Identity.From.AddDays(-1) });
+        var periodPeerAck=Applied(unrelatedPropsPeer);
+        Check(PropsWrite(periodEdit).State==SqlWriteExecutionState.Rejected &&
+            PropertiesBasis().Native.Identity.From==periodBasis.Native.Identity.From,
+            "Structural property confirmation ignored changed group totals.");
+        Applied(unrelatedPropsPeer.CreateInverse(peer,periodPeerAck,Guid.NewGuid()));
+        var freshPeriod=PropertiesBasis();
+        var periodChange=Props(freshPeriod,Draft(freshPeriod) with { PeriodFrom=freshPeriod.Native.Identity.From.AddDays(-1) });
+        Check(SqlWriteReceipt.IsConfirmed(session,periodChange.Intent,PropsWrite(periodChange)) &&
+            PropertiesBasis().Native.Identity.From==freshPeriod.Native.Identity.From.AddDays(-1),
+            "Native period edit not confirmed.");
+        var periodRestoreBasis=PropertiesBasis();
+        var periodRestore=Props(periodRestoreBasis,Draft(periodRestoreBasis) with { PeriodFrom=freshPeriod.Native.Identity.From });
+        Check(SqlWriteReceipt.IsConfirmed(session,periodRestore.Intent,PropsWrite(periodRestore)),"Period restore failed.");
+        var moveBasis=PropertiesBasis();
+        var moveProps=Props(moveBasis,Draft(moveBasis) with { Number="7.1",
+            GroupTransfer=new SqlServerActs.Ks3Transfer("1","7",true,today) });
+        var movePropsAck=PropsWrite(moveProps);
+        var movedProps=PropertiesBasis();
+        Check(SqlWriteReceipt.IsConfirmed(session,moveProps.Intent,movePropsAck) &&
+            movedProps.Native.Identity.ActNumber=="7.1" && movedProps.Native.Identity.ExplicitGroup=="7" &&
+            movePropsAck.Receipt!.Changes.Any(ch=>ch.Target.Field=="ks3_explicit"),
+            "Combined native properties/group move not atomic.");
+        var moveBack=Props(movedProps,Draft(movedProps) with { Number=propsOriginal.Native.Identity.ActNumber,
+            GroupTransfer=new SqlServerActs.Ks3Transfer("7","1",false) });
+        Check(SqlWriteReceipt.IsConfirmed(session,moveBack.Intent,PropsWrite(moveBack)),"Combined move restore failed.");
+        GroupApplied(GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Dissolve,"1",members,session));
+        var delayedPropsBasis=PropertiesBasis();
+        var delayedProps=Props(delayedPropsBasis,Draft(delayedPropsBasis) with { DsExtra="delayed properties" });
+        Pass("s1_schema32_act_properties_preserve_peer_charges_stale_header_combined_group_move");
         var groupDelayed=GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Order,"1",members,session);
         Pass("s1_schema32_ks_group_exact_order_deductions_rename_dissolve_merge_transfer_signed_peer_conflict_and_replay");
         return new(outcomes.ToArray(),redo,delayedCharge,qtyRedo,delayedQty,
-            sign,delayedSignature,create,delayedCreation,orderGroup,groupDelayed);
+            sign,delayedSignature,create,delayedCreation,orderGroup,groupDelayed,props,delayedProps);
     }
 }

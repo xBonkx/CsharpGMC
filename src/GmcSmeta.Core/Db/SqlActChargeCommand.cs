@@ -263,9 +263,11 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
     }
 
     // Shared legal/lifecycle fence for quantities and direct charges.
-    internal static IEnumerable<SqlWriteScopeRequest> SharedScopeRequests(SqlActChargeOriginal original)
+    internal static IEnumerable<SqlWriteScopeRequest> SharedScopeRequests(SqlActChargeOriginal original)=>
+        SharedScopeRequests(original.Identity,original.ActId);
+
+    internal static IEnumerable<SqlWriteScopeRequest> SharedScopeRequests(SqlActChargeOriginal.Scope s,long actId)
     {
-        var s=original.Identity;
         var requests=new SqlWriteScopeRequest[]
         {
             new(new(SqlWriteEntity.Object,s.ObjectId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
@@ -277,10 +279,10 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             new(new(SqlWriteEntity.Contract,s.ContractId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Contract,s.ContractId,SqlWriteScopeRole.Structure),SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Contract,s.ContractId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared),
-            new(new(SqlWriteEntity.Act,original.ActId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
-            new(new(SqlWriteEntity.Act,original.ActId,SqlWriteScopeRole.Structure),SqlWriteLockMode.Shared),
-            new(new(SqlWriteEntity.Act,original.ActId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
-            new(new(SqlWriteEntity.Act,original.ActId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared)
+            new(new(SqlWriteEntity.Act,actId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Act,actId,SqlWriteScopeRole.Structure),SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Act,actId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Act,actId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared)
         };
         return s.BaseContractId is long baseId ? requests.Concat(new SqlWriteScopeRequest[]
         {

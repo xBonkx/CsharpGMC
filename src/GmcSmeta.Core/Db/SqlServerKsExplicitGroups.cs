@@ -395,14 +395,13 @@ public static class SqlServerKsExplicitGroups
         KsExplicitGroups Proposed);
 
     internal static DraftTransferPlan PrepareDraftTransfer(SqlConnection conn, SqlTransaction tx,
-        long contractId, long actId, SqlServerActs.ActDraftEdit edit)
+        long contractId, long actId, SqlServerActs.ActDraftEdit edit,
+        int rehearsalSchema=31,SqlServerKsContractScope.Scope? currentScope=null)
     {
-        if (AgreementId(conn, tx, contractId) is not long agreementId)
+        var scope=currentScope ?? SqlServerKsContractScope.Read(conn,contractId,rehearsalSchema,
+            transaction:tx,requireOverview:true);
+        if(scope.SelectedDocumentId!=contractId || scope.LegalAgreementId is not long agreementId)
             throw new InvalidOperationException("Для привязки КС-3 нужен юридический договор.");
-        var scope = SqlServerKsContractScope.Read(conn, contractId, rehearsalSchema: 31, transaction: tx);
-        var ownership = SqlServerKsContractScope.ReadLegalOwnership(conn, scope, transaction: tx)
-            ?? throw new InvalidOperationException("Нет юридической привязки.");
-        KsLegalScopePolicy.RequireOverview(scope, ownership);
         if (!scope.Acts.Any(a => a.Id == actId && a.ContractId == contractId))
             throw new InvalidOperationException("КС-2 относится к другому документу.");
         var move = edit.GroupTransfer!;
@@ -415,21 +414,15 @@ public static class SqlServerKsExplicitGroups
     }
 
     internal static void PersistDraftTransfer(SqlConnection conn, SqlTransaction tx,
-        long contractId, long actId, SqlServerActs.Ks3Transfer move, DraftTransferPlan plan)
+        long contractId, long actId, SqlServerActs.Ks3Transfer move, DraftTransferPlan plan,int rehearsalSchema=31)
     {
         WriteLedger(conn, tx, plan.AgreementId, plan.Proposed);
-        var after = SqlServerKsContractScope.Read(conn, contractId, rehearsalSchema: 31, transaction: tx);
+        var after = SqlServerKsContractScope.Read(conn, contractId, rehearsalSchema: rehearsalSchema,
+            transaction: tx,requireOverview:true);
         if (!after.Acts.Any(a => a.Id == actId && a.ContractId == contractId &&
             KsWorkspaceProjection.GroupKey(a) == move.To))
             throw new InvalidOperationException("Привязка КС-3 не подтверждена.");
         KsExplicitGroups.RequireSignedHistoryUnchanged(plan.Before, after);
-        using var log = new SqlCommand("INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
-            "VALUES (@ts,@user,N'act',@id,N'ks3_group',@details,@doc)", conn, tx);
-        log.Parameters.AddWithValue("@ts", DateTime.Now);
-        log.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
-        log.Parameters.AddWithValue("@id", actId);
-        log.Parameters.AddWithValue("@doc", contractId);
-        log.Parameters.AddWithValue("@details", $"КС-2 ID {actId}: КС-3 № {move.From} → № {move.To}");
-        log.ExecuteNonQuery();
+        WriteGroupAudit(conn,tx,contractId,actId,"ks3_group",$"КС-2 ID {actId}: КС-3 № {move.From} → № {move.To}");
     }
 }

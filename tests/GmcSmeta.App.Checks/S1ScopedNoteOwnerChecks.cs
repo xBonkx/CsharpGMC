@@ -120,6 +120,7 @@ internal static class S1ScopedNoteOwnerChecks
                     var grid=(DataGrid)view.FindName("ActGrid");
                     Check(pnr.IsEnabled && !view.CanCreateAct && view.CanOfferCreateActFor(ksDocument) &&
                         view.FindName("SignedCheck") is CheckBox { IsEnabled:true } &&
+                        view.FindName("PropsButton") is Button { IsEnabled:true } &&
                         string.IsNullOrEmpty(view.ActsSnapshotRevision),"Scoped write binding exposed legacy actions.");
                     var oldPnr=view.ActsSnapshot.Single(a=>a.Id==selected.Id).Pnr;
                     pnr.Text=(oldPnr+1m).ToString(System.Globalization.CultureInfo.InvariantCulture);
