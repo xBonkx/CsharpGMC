@@ -59,8 +59,8 @@ internal static class SqlPlainPositionRead
             throw new InvalidOperationException("Active bounded schema32 fixture read required.");
         var template = WithSchema32Eligibility(CandidateSql).Replace("{{value}}", "p.[" + field + "]")
             .Replace("{{extra}}", field == "basis" ? ",(SELECT t.rules FROM dbo.tags t WHERE t.[key]=c.form)" : "")
-            .Replace("{{lockPredicate}}", "AND c.locked=0" +
-                (field is "cost_note" or "cost_color" ? " AND ISNULL(p.out_of_kp,0)=0" : ""));
+            .Replace("{{lockPredicate}}", field is "cost_note" or "cost_color"
+                ? "AND ISNULL(p.out_of_kp,0)=0" : "AND c.locked=0");
         var textBudget = budget ?? new SqlFeedProjectionBudget();
         return ReadCore(conn, tx, targets, template,
             (reader, contractId, positionId) =>
@@ -257,7 +257,8 @@ internal static class SqlPlainPositionRead
                 (includeCostNote ? (includeEstimateFields ? ",p.cost_note" : ",p.cost_note,p.cost_color") : ""))
             .Replace("{{lockPredicate}}", "AND ((requested.mask & 93)=0 OR c.locked=0) " +
                 "AND ((requested.mask & 96)=0 OR ISNULL(p.out_of_kp,0)=0)" +
-                (includeEstimateFields || includeCostNote ? " AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0" : ""));
+                (includeEstimateFields ? " AND c.locked=0" : "") +
+                (includeEstimateFields || includeCostNote ? " AND ISNULL(p.out_of_kp,0)=0" : ""));
         if (schema32Fixture) template = WithSchema32Eligibility(template);
         return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),
             template, project, targets.Select(t => (int)t.Fields).ToArray(), token);
