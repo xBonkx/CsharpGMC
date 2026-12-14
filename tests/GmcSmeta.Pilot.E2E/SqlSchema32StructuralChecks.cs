@@ -910,7 +910,7 @@ internal static class SqlSchema32StructuralChecks
         Pass("s1_schema32_trash_forget_exact_standalone_receipt_and_protected_snapshot");
         // Use the real trash capture on isolated synthetic rows rather than a
         // shortened hand-authored JSON; exact restore requires every column.
-        (long Trash,long Object,long Contract) SeedRestore(bool wholeObject,bool removeObject)
+        (long Trash,long Object,long Contract,long Agreement,long Company) SeedRestore(bool wholeObject,bool removeObject)
         {
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
             using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
@@ -921,11 +921,19 @@ internal static class SqlSchema32StructuralChecks
                 VALUES(N'S1 restore object',N'customer',N'',N'',N'object note',SYSUTCDATETIME(),N'',N'',
                     N'',N'',N'',N'',N'',N'',N'',N'Монтаж',0,N'',NULL,N'');
                 DECLARE @obj bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.companies(name) VALUES(N'S1 restore organization');
+                DECLARE @company bigint=CONVERT(bigint,SCOPE_IDENTITY()), @legal bigint=0;
+                IF @whole=1 BEGIN
+                    INSERT dbo.agreements(object_id,company_id,number,agreement_date,subject,contractor_full,works_start,works_end)
+                    VALUES(@obj,@company,N'S1-LEGAL',CONVERT(date,'20260115',112),N'Юридические реквизиты',N'Организация',
+                        CONVERT(date,'20260201',112),CONVERT(date,'20261201',112));
+                    SET @legal=CONVERT(bigint,SCOPE_IDENTITY());
+                END;
                 INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
                     source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
-                    pnr_amount,transport_note,locked,locked_by)
+                    pnr_amount,transport_note,locked,locked_by,company_id)
                 VALUES(@obj,N'kp',N'S1 standalone restore',N'',N'',N'',22,100,20,N'',N'',0,
-                    SYSUTCDATETIME(),N'sum',0,N'contract note',N'',0,N'',N'',10,N'',0,N'');
+                    SYSUTCDATETIME(),N'sum',0,N'contract note',N'',0,N'',N'',10,N'',0,N'',@company);
                 DECLARE @doc bigint=CONVERT(bigint,SCOPE_IDENTITY());
                 INSERT dbo.systems(contract_id,name,[order],heading,source_num)
                 VALUES(@doc,N'S1 restore system',0,N'',N'');
@@ -935,13 +943,15 @@ internal static class SqlSchema32StructuralChecks
                 DECLARE @root bigint=CONVERT(bigint,SCOPE_IDENTITY());
                 INSERT dbo.positions(system_id,parent_id,name,qty,price,work_price,[order])
                 VALUES(@sys,@root,N'S1 restore component',4,1,0,1);
-                SELECT @obj,@doc;
+                SELECT @obj,@doc,@legal,@company;
                 """,conn,tx);
-            long obj,doc;
+            seed.Parameters.Add("@whole",SqlDbType.Bit).Value=wholeObject;
+            long obj,doc,legal,company;
             using(var reader=seed.ExecuteReader())
             {
                 Check(reader.Read(),"Missing standalone restore fixture.");
                 obj=SqlInteger.ReadInt64(reader,0);doc=SqlInteger.ReadInt64(reader,1);
+                legal=SqlInteger.ReadInt64(reader,2);company=SqlInteger.ReadInt64(reader,3);
                 Check(!reader.Read()&&!reader.NextResult(),"Ambiguous standalone restore fixture.");
             }
             var trash=wholeObject ? SqlServerTrash.KeepObject(conn,tx,obj) : SqlServerTrash.KeepContract(conn,tx,doc,expectedObjectId:obj);
@@ -952,6 +962,10 @@ internal static class SqlSchema32StructuralChecks
                 IF @@ROWCOUNT<>1 THROW 51007,'Missing owned restore system',1;
                 DELETE dbo.contracts WHERE id=@doc;
                 IF @@ROWCOUNT<>1 THROW 51007,'Missing owned restore document',1;
+                IF @legal<>0 BEGIN
+                    DELETE dbo.agreements WHERE id=@legal AND object_id=@obj;
+                    IF @@ROWCOUNT<>1 THROW 51007,'Missing owned restore agreement',1;
+                END;
                 IF @remove=1 BEGIN
                     DELETE dbo.objects WHERE id=@obj;
                     IF @@ROWCOUNT<>1 THROW 51007,'Missing owned restore object',1;
@@ -960,9 +974,10 @@ internal static class SqlSchema32StructuralChecks
             delete.Parameters.Add("@doc",SqlDbType.BigInt).Value=doc;
             delete.Parameters.Add("@obj",SqlDbType.BigInt).Value=obj;
             delete.Parameters.Add("@remove",SqlDbType.Bit).Value=wholeObject||removeObject;
+            delete.Parameters.Add("@legal",SqlDbType.BigInt).Value=legal;
             delete.ExecuteNonQuery();
             tx.Commit();
-            return (trash,obj,doc);
+            return (trash,obj,doc,legal,company);
         }
         var standaloneFixture=SeedRestore(false,false);
         var objectFixture=SeedRestore(true,true);
@@ -994,6 +1009,12 @@ internal static class SqlSchema32StructuralChecks
             Execute(competingDiscard.Intent,competingDiscard).State==SqlWriteExecutionState.Rejected &&
             SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,standaloneRestore.Intent).State==SqlWriteExecutionState.ConfirmedApplied,
             "Standalone restore identity, competing writer or journal recovery failed.");
+        try
+        {
+            _=Forget(objectFixture.Trash,peer);
+            throw new Exception("Object with legal card admitted for permanent deletion.");
+        }
+        catch(InvalidOperationException) { }
         var objectRestore=RestoreStandalone(objectFixture.Trash,peer);
         var objectAck=Applied(objectRestore.Intent,objectRestore);
         var restoredObject=Await(objectRestore.ReadConfirmedRestoredIdAsync(cs,peer,objectAck));
@@ -1020,6 +1041,23 @@ internal static class SqlSchema32StructuralChecks
         },default));
         Check(restoredObject!=objectFixture.Object && verifiedStandalone==3,
             "Standalone restore lost destination or exact root/component relationships.");
+        var legalReadback=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT COUNT_BIG(*) FROM dbo.agreements a
+                JOIN dbo.contracts c ON c.object_id=a.object_id AND c.company_id=a.company_id
+                WHERE a.object_id=@object AND a.id<>@old AND a.company_id=@company AND c.agreement_id IS NULL
+                  AND a.number=N'S1-LEGAL' AND a.agreement_date=CONVERT(date,'20260115',112)
+                  AND a.subject=N'Юридические реквизиты' AND a.contractor_full=N'Организация'
+                  AND a.works_start=CONVERT(date,'20260201',112) AND a.works_end=CONVERT(date,'20261201',112)
+                  AND a.archived=0 AND DATALENGTH(a.row_version)=8
+                """,conn,tx);
+            cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=restoredObject;
+            cmd.Parameters.Add("@old",SqlDbType.BigInt).Value=objectFixture.Agreement;
+            cmd.Parameters.Add("@company",SqlDbType.BigInt).Value=objectFixture.Company;
+            return SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct));
+        },default));
+        Check(legalReadback==1,"Independent legal card, directory ID or restored dates were lost.");
         Pass("s1_schema32_trash_restore_standalone_object_kp_and_missing_destination");
         var delayedAllocation=Allocation(2m,null,session);
         var delayedCreation=CreateStage(false,session);
