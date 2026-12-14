@@ -1111,6 +1111,92 @@ internal static class SqlSchema32StructuralChecks
         },default));
         Check(derivedReadback==2,"Restore did not relink both derived documents exactly.");
         Pass("s1_schema32_trash_restore_standalone_object_kp_and_missing_destination");
+        // Attach the restored independent card to its own full KP, then run
+        // the same real scoped create/allocate/delete/restore route. Keep the
+        // ordinary-stage scenario above unchanged.
+        long legalParent, legalAgreement;
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlStageRestoreCommand.FixtureKind,creationParent);
+            using var cmd=new SqlCommand("""
+                DECLARE @agreement bigint=(SELECT id FROM dbo.agreements WHERE object_id=@object);
+                UPDATE dbo.contracts SET agreement_id=@agreement WHERE object_id=@object AND kind=N'kp';
+                IF @@ROWCOUNT<>1 THROW 51007,'Unexpected legal stage parent',1;
+                SELECT id,@agreement FROM dbo.contracts WHERE object_id=@object AND kind=N'kp';
+                """,conn,tx);
+            cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=restoredObject;
+            using(var reader=cmd.ExecuteReader())
+            {
+                Check(reader.Read(),"Missing legal stage parent.");
+                legalParent=SqlInteger.ReadInt64(reader,0);
+                legalAgreement=SqlInteger.ReadInt64(reader,1);
+                Check(!reader.Read()&&!reader.NextResult(),"Ambiguous legal stage parent.");
+            }
+            tx.Commit();
+        }
+        var legalCreate=SqlStageCreationCommand.CreateOwnedSchema32(nonce,
+            Await(SqlStageCreationCommand.CaptureOwnedSchema32Async(cs,nonce,legalParent,false)),Guid.NewGuid(),session);
+        var legalCreateAck=Applied(legalCreate.Intent,legalCreate);
+        var legalStage=Await(legalCreate.ReadConfirmedCreatedIdAsync(cs,session,legalCreateAck));
+        var legalDistribution=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,legalParent));
+        var legalSource=legalDistribution.Rows.Single().SrcId;
+        var legalAllocation=SqlStageAllocationCommand.CreateOwnedSchema32(nonce,
+            Await(SqlStageAllocationCommand.CaptureOwnedSchema32Async(cs,nonce,legalParent,legalStage,[legalSource])),
+            [new(legalStage,legalSource,3m,null)],Guid.NewGuid(),session);
+        Applied(legalAllocation.Intent,legalAllocation);
+        var legalDelete=SqlStageDeleteCommand.CreateOwnedSchema32(nonce,
+            Await(SqlStageDeleteCommand.CaptureOwnedSchema32Async(cs,nonce,legalParent,legalStage)),Guid.NewGuid(),session);
+        var legalMembership=new SqlWriteScopePlan([
+            new(new(SqlWriteEntity.Agreement,legalAgreement,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared)]);
+        Check(legalDelete.PrepareScope(legalDelete.Intent).ConflictsWith(legalMembership),
+            "Legal stage deletion missed agreement membership.");
+        Applied(legalDelete.Intent,legalDelete);
+        var legalTrash=Await(SqlServerTrash.ReadOwnedStageEntriesAsync(cs,nonce,legalParent,epoch)).Single();
+        SqlStageRestoreCommand RestoreLegal(Guid owner)=>SqlStageRestoreCommand.CreateOwnedSchema32(nonce,
+            Await(SqlStageRestoreCommand.CaptureOwnedEntryAsync(cs,nonce,legalTrash,legalParent,epoch)),Guid.NewGuid(),owner);
+        var staleLegal=RestoreLegal(session);
+        // A no-op card UPDATE still increments native rowversion. Its
+        // reviewed version must not be silently rebased at the next write.
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlStageRestoreCommand.FixtureKind,legalParent);
+            using var cmd=new SqlCommand("UPDATE dbo.agreements SET subject=subject WHERE id=@id",conn,tx);
+            cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=legalAgreement;
+            Check(SqlDmlCount.Execute(cmd)==1,"Missing legal card version drift.");
+            tx.Commit();
+        }
+        Check(Execute(staleLegal.Intent,staleLegal).State==SqlWriteExecutionState.Rejected,
+            "Legal stage restore silently rebased the card version.");
+        Check(Await(SqlServerTrash.ReadOwnedStageEntriesAsync(cs,nonce,legalParent,epoch)).Any(e=>e.Id==legalTrash.Id),
+            "Stale legal restore consumed its only snapshot.");
+        var legalRestore=RestoreLegal(peer);
+        Check(legalRestore.PrepareScope(legalRestore.Intent).ConflictsWith(legalMembership),
+            "Legal stage restore missed agreement membership.");
+        var legalRestoreAck=Applied(legalRestore.Intent,legalRestore);
+        var restoredLegalStage=Await(legalRestore.ReadConfirmedRestoredIdAsync(cs,peer,legalRestoreAck));
+        var legalRestoredDistribution=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,legalParent));
+        var legalStageLinks=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT COUNT_BIG(*) FROM dbo.contracts s
+                JOIN dbo.contracts f ON f.id=s.stage_of AND f.object_id=s.object_id
+                JOIN dbo.agreements a ON a.id=s.agreement_id AND a.id=f.agreement_id AND a.object_id=f.object_id
+                WHERE s.id=@stage AND f.id=@full AND a.id=@agreement AND a.archived=0
+                  AND a.subject=N'Юридические реквизиты' AND s.annex_number=N''
+                  AND s.company_id=f.company_id AND s.locked=0 AND s.stage_sum IS NULL;
+                """,conn,tx);
+            cmd.Parameters.Add("@stage",SqlDbType.BigInt).Value=restoredLegalStage;
+            cmd.Parameters.Add("@full",SqlDbType.BigInt).Value=legalParent;
+            cmd.Parameters.Add("@agreement",SqlDbType.BigInt).Value=legalAgreement;
+            return SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct));
+        },default));
+        Check(restoredLegalStage!=legalStage && legalStageLinks==1 &&
+            legalRestoredDistribution.Rows.Single().PerStage.Single()==3m &&
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,legalRestore.Intent).State==SqlWriteExecutionState.ConfirmedApplied,
+            "Legal stage restore lost membership, allocated quantities or journal evidence.");
+        Pass("s1_schema32_legal_stage_trash_restore_exact_agreement_and_stale_version");
         var delayedAllocation=Allocation(2m,null,session);
         var delayedCreation=CreateStage(false,session);
         var delayedTransfer=Move(Transfer());
