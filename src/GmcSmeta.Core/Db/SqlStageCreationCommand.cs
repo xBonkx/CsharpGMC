@@ -240,18 +240,7 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
                 .OrderBy(m => m.Id).SequenceEqual(current.Members) ||
             ReadCreatedId(conn, tx, original.FullId, intent.OperationId) != id)
             throw new InvalidDataException("Созданный этап не соответствует операции.");
-        if (original.Rest)
-        {
-            var (_, rows) = SqlServerStages.StageTable(conn, original.FullId, tx);
-            var expected = rows.Select(r => (r.SrcId, Qty: StageAllocationCommandPolicy.ComputedRest(r.Rest)))
-                .Where(r => r.Qty > 0m).OrderBy(r => r.SrcId).ToArray();
-            var actual = StageExistingRowReader.ReadStage(conn, tx, id);
-            if (actual.Count != expected.Length || expected.Any(r => !actual.TryGetValue(r.SrcId, out var a) ||
-                !StageAllocationCommandPolicy.MatchesQuantity(a.Quantity, r.Qty)))
-                throw new InvalidDataException("Не подтверждены количества созданного остатка.");
-        }
-        else if (StageExistingRowReader.ReadStage(conn, tx, id).Count != 0)
-            throw new InvalidDataException("Новый этап не пуст.");
+        SqlServerStages.VerifyCreatedStage(conn, tx, original.FullId, id, original.Rest);
         var change = intent.Changes.Single();
         return new(intent, [new(change.Target, change.Expected, change.Desired)]);
     }

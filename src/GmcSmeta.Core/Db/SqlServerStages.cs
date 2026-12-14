@@ -707,7 +707,7 @@ public static partial class SqlServerStages
         }
         else if (operation is not null)
             throw new SqlWriteDependencyException("Остаток уже создан. Обновите этапы.");
-        SyncRestCore(conn, tx, fullId, restId.Value);
+        SyncRestCore(conn, tx, fullId, restId.Value, verifyMoney: operation is not null);
         return restId.Value;
     }
 
@@ -955,7 +955,8 @@ public static partial class SqlServerStages
             SyncRestCore(conn, tx, fullId, restId);
     }
 
-    private static int SyncRestCore(SqlConnection conn, SqlTransaction tx, long fullId, long restId)
+    private static int SyncRestCore(SqlConnection conn, SqlTransaction tx, long fullId, long restId,
+        bool verifyMoney = false)
     {
         RequireRestNotUsedInActs(conn, tx, restId);
         var changed = 0;
@@ -1012,7 +1013,7 @@ public static partial class SqlServerStages
             }
         }
         if (changed > 0) DropEmptySystems(conn, tx, restId);
-        RefreshMoney(conn, tx, fullId, restId);
+        RefreshMoney(conn, tx, fullId, restId, verifyMoney);
         return changed;
     }
 

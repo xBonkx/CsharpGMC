@@ -313,8 +313,22 @@ internal static class SqlSchema32StructuralChecks
         Check(createdDistribution.Stages.Count==1 && createdDistribution.Stages[0].Id==createdId &&
             createdDistribution.Remaining?.Id==restId && createdDistribution.Remaining.Locked &&
             createdDistribution.Rows.Single().Rest==10m &&
-            createdDistribution.Totals.Single(t=>t.Id==restId).Materials==20m,
+            createdDistribution.Totals.Single(t=>t.Id==restId).Materials==20m &&
+            createdDistribution.Totals.Single(t=>t.Id==restId).Smr==100m &&
+            createdDistribution.Totals.Single(t=>t.Id==restId).Transport==20m &&
+            createdDistribution.Totals.Single(t=>t.Id==restId).Pnr==10m,
             "Created stage/rest membership or totals not confirmed.");
+        var component=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT p.qty FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                JOIN dbo.positions parent ON parent.id=p.parent_id
+                WHERE sy.contract_id=@rest AND p.name=N'S1 creation component' AND parent.name=N'S1 creation source'
+                """,conn,tx);
+            cmd.Parameters.Add("@rest",SqlDbType.BigInt).Value=restId;
+            return SqlReadCancellation.Scalar(cmd,ct);
+        },default));
+        Check(Equals(component,4d),"Created rest lost exact scaled component.");
         Check(Execute(staleRest.Intent,staleRest).State==SqlWriteExecutionState.Rejected,
             "Second computed rest accepted.");
         Check(Await(createRest.ReadConfirmedCreatedIdAsync(cs,session,

@@ -111,14 +111,15 @@ public static partial class SqlServerStages
 
     /// <summary>СМР/транспорт/ПНР этапа пропорционально материалам (stages.refresh_money);
     /// «по поз.» и «процент» считают сами; этап с «Суммой по договору» сохраняет свои суммы.</summary>
-    private static void RefreshMoney(SqlConnection conn, SqlTransaction tx, long fullId, long stageId) =>
-        RefreshMoneyForStages(conn, tx, fullId, [stageId]);
+    private static void RefreshMoney(SqlConnection conn, SqlTransaction tx, long fullId, long stageId,
+        bool verify = false) =>
+        RefreshMoneyForStages(conn, tx, fullId, [stageId], verify);
 
     // The full KP values/materials are invariant during this refresh: only
     // stage contract money and linked system amounts are written. No cache
     // survives the caller's transaction or any subsequent quantity change.
     private static void RefreshMoneyForStages(SqlConnection conn, SqlTransaction tx, long fullId,
-        IEnumerable<long> stageIds)
+        IEnumerable<long> stageIds, bool verify = false)
     {
         foreach (var ids in stageIds.Distinct().Chunk(250))
         {
@@ -155,9 +156,14 @@ public static partial class SqlServerStages
             var systemAmounts = fullMode == "systems"
                 ? ReadSystemMoneyForStages(conn, tx, fullId, eligible) : null;
             var pending = new List<SqlBatchCommand>(128);
+            var expected = verify ? new Dictionary<long, (double? Smr, double Transport, double Pnr)>() : null;
             foreach (var stageId in eligible)
             {
                 var share = StageMoneyAllocation.Share(fullMaterials, materials[stageId]);
+                var amounts = (Smr: updateSmr ? (double?)StageMoneyAllocation.Proportional(fullSmr, share) : null,
+                    Transport: (double)StageMoneyAllocation.Proportional(fullTransport, share),
+                    Pnr: (double)StageMoneyAllocation.Proportional(fullPnr, share));
+                expected?.Add(stageId, amounts);
                 // System-level refresh retains its original ordering relative to
                 // the contract update. Flush before the next system refresh.
                 if (fullMode == "systems")
@@ -168,19 +174,18 @@ public static partial class SqlServerStages
                 var update = new SqlBatchCommand(
                     "UPDATE dbo.contracts SET " + (updateSmr ? "smr_amount=@smr, " : "") +
                     "transport_amount=@tr, pnr_amount=@pnr WHERE id=@id2 AND stage_of=@full");
-                if (updateSmr)
-                    update.Parameters.Add("@smr", SqlDbType.Float).Value =
-                        (double)StageMoneyAllocation.Proportional(fullSmr, share);
-                update.Parameters.Add("@tr", SqlDbType.Float).Value =
-                    (double)StageMoneyAllocation.Proportional(fullTransport, share);
-                update.Parameters.Add("@pnr", SqlDbType.Float).Value =
-                    (double)StageMoneyAllocation.Proportional(fullPnr, share);
+                if (amounts.Smr is double smr)
+                    update.Parameters.Add("@smr", SqlDbType.Float).Value = smr;
+                update.Parameters.Add("@tr", SqlDbType.Float).Value = amounts.Transport;
+                update.Parameters.Add("@pnr", SqlDbType.Float).Value = amounts.Pnr;
                 update.Parameters.Add("@id2", SqlDbType.BigInt).Value = stageId;
                 update.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
                 pending.Add(update);
                 if (pending.Count == 128) FlushWrites();
             }
             FlushWrites();
+            if (expected is not null)
+                VerifyRefreshedStageMoney(conn, tx, expected, systemAmounts);
 
             void FlushWrites()
             {
@@ -190,6 +195,44 @@ public static partial class SqlServerStages
                 pending.Clear();
             }
         }
+    }
+
+    // Reuse the exact amounts already calculated for DML; no second money
+    // formula or material scan. Scoped creation requests this native readback.
+    private static void VerifyRefreshedStageMoney(SqlConnection conn, SqlTransaction tx,
+        Dictionary<long, (double? Smr, double Transport, double Pnr)> expected,
+        Dictionary<long, IReadOnlyDictionary<long, decimal>>? systems)
+    {
+        using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
+        var names = AddStageMoneyIds(cmd, expected.Keys.ToArray());
+        cmd.CommandText = "SELECT id,smr_amount,transport_amount,pnr_amount FROM dbo.contracts WHERE id IN (" +
+            names + ");" + (systems is null ? "" :
+                "SELECT contract_id,id,smr_amount FROM dbo.systems WHERE contract_id IN (" + names + ");");
+        using var reader = cmd.ExecuteReader();
+        bool Exact(int col, double value) => !reader.IsDBNull(col) &&
+            SqlWriteValue.From(reader.GetDouble(col)).Equals(SqlWriteValue.From(value));
+        var seen = new HashSet<long>();
+        while (reader.Read())
+        {
+            var id = SqlInteger.ReadInt64(reader, 0);
+            if (!seen.Add(id) || !expected.TryGetValue(id, out var a) ||
+                a.Smr is double smr && !Exact(1, smr) || !Exact(2, a.Transport) || !Exact(3, a.Pnr))
+                throw new InvalidDataException("Суммы этапа не подтверждены после пересчёта.");
+        }
+        if (seen.Count != expected.Count || reader.NextResult() != (systems is not null))
+            throw new InvalidDataException("Нет полного денежного результата этапов.");
+        if (systems is null) return;
+        var seenSystems = new HashSet<long>();
+        while (reader.Read())
+        {
+            var stage = SqlInteger.ReadInt64(reader, 0);
+            var system = SqlInteger.ReadInt64(reader, 1);
+            if (!seenSystems.Add(system) || !systems.TryGetValue(stage, out var amounts) ||
+                !amounts.TryGetValue(system, out var value) || !Exact(2, (double)value))
+                throw new InvalidDataException("СМР раздела этапа не подтверждены.");
+        }
+        if (seenSystems.Count != systems.Values.Sum(a => a.Count) || reader.NextResult())
+            throw new InvalidDataException("Нет полного результата СМР разделов.");
     }
 
     private static string AddStageMoneyIds(SqlCommand command, long[] ids)
