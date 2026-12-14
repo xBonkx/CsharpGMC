@@ -30,6 +30,8 @@ public static class SqlServerDirector
     public sealed record ReadSnapshot(IReadOnlyList<DirectorRow> Rows, string Revision, DateTime Day)
     {
         internal SqlWriteFeedCursor? Cursor { get; init; }
+        internal IReadOnlySet<string>? EnabledKinds { get; init; }
+        internal bool ReusePublished { get; init; }
     }
 
     public static IReadOnlyList<DirectorRow> DirectorRows(string connectionString, string mode) =>
@@ -73,15 +75,27 @@ public static class SqlServerDirector
     // Owned reads use the same financial projection, but every SQL phase shares
     // one admitted Snapshot. No legacy revision or fallback is consulted.
     internal static ReadSnapshot ReadOwned(string connectionString, string nonce, string mode,
-        SqlWriteFeedCursor? displayed, CancellationToken token) =>
+        SqlWriteFeedCursor? displayed, CancellationToken token, SqlWriteFeedCursor? cachedCursor = null,
+        IReadOnlySet<string>? cachedKinds = null, DateTime? cachedDay = null) =>
         SqlFeedSnapshot.RunOwnedSchema32OnWorker(connectionString, nonce, (conn, tx, ct) =>
         {
-            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
             var day = DateTime.Today;
-            var rows = ReadRows(conn, mode, day, ct, tx);
+            // Each mode owns its published cursor. Lost or oversized history
+            // requires a fresh projection in this same admitted Snapshot.
+            var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
+                probeCursor: cachedDay == day ? cachedCursor : null, probeKinds: cachedKinds);
+            if (displayed is not null)
+                SqlWorkspaceStartupAdmission.RequireEpoch(displayed.ProtocolEpoch, checkpoint.Cursor.ProtocolEpoch);
+            var reuse = checkpoint.Unchanged &&
+                (displayed is null || checkpoint.Cursor.IsCompletedContinuationOf(displayed));
+            var rows = reuse ? Array.Empty<DirectorRow>() : ReadRows(conn, mode, day, ct, tx);
             if (day != DateTime.Today)
                 throw new InvalidOperationException("Дата изменилась во время загрузки сводки.");
-            return new ReadSnapshot(rows, "", day) { Cursor = cursor };
+            return new ReadSnapshot(rows, "", day)
+            {
+                Cursor = checkpoint.Cursor, EnabledKinds = checkpoint.EnabledKinds,
+                ReusePublished = reuse
+            };
         }, token);
 
     private static IReadOnlyList<DirectorRow> ReadRows(SqlConnection conn, string mode,
