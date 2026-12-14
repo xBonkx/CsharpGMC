@@ -22,6 +22,7 @@ public partial class TrashWindow : Window
     private readonly Guid _scopedEpoch;
     internal SqlStageRestoreCommand.Original? ScopedSelection { get; private set; }
     internal SqlTrashForgetCommand.Original? ScopedForgetSelection { get; private set; }
+    internal SqlStandaloneTrashRestoreCommand.Original? ScopedStandaloneSelection { get; private set; }
     private string _revision = "";
     private bool _commitUncertain;
     private bool _mutationBusy;
@@ -121,7 +122,7 @@ public partial class TrashWindow : Window
         var ready = _canWrite && IsLoaded && _loadCancellation is null && !_mutationBusy &&
             !_commitUncertain && TrashGrid.SelectedItems.Count == 1;
         var row = ready ? TrashGrid.SelectedItem as Row : null;
-        RestoreButton.IsEnabled = row is not null && row.Entry.StageOf == _scopedFullId;
+        RestoreButton.IsEnabled = row is not null && (row.Entry.StageOf is null || row.Entry.StageOf == _scopedFullId);
         ForgetButton.IsEnabled = row is not null && row.Entry.StageOf is null;
     }
 
@@ -199,30 +200,38 @@ public partial class TrashWindow : Window
     {
         if (!_canWrite || !IsLoaded || _loadCancellation is not null || _mutationBusy || _commitUncertain ||
             TrashGrid.SelectedItems.Count != 1 || TrashGrid.SelectedItem is not Row row ||
-            (forget ? row.Entry.StageOf is not null : row.Entry.StageOf != _scopedFullId)) return;
+            (forget ? row.Entry.StageOf is not null : row.Entry.StageOf is long parent && parent != _scopedFullId)) return;
         using var cancellation = new CancellationTokenSource();
         _loadCancellation = cancellation;
         var token = cancellation.Token;
         RestoreButton.IsEnabled = ForgetButton.IsEnabled = false;
         TrashGrid.IsEnabled = false;
-        EmptyText.Text = forget ? "Проверка снимка корзины…" : "Проверка этапа и распределения…";
+        EmptyText.Text = forget || row.Entry.StageOf is null ? "Проверка снимка корзины…" : "Проверка этапа и распределения…";
         EmptyText.Visibility = Visibility.Visible;
         var reload = false;
         try
         {
             SqlStageRestoreCommand.Original? original = null;
             SqlTrashForgetCommand.Original? discard = null;
+            SqlStandaloneTrashRestoreCommand.Original? standalone = null;
             if (forget)
                 discard = await SqlTrashForgetCommand.CaptureOwnedEntryAsync(_connectionString, nonce,
+                    row.Entry, _scopedEpoch, token);
+            else if (row.Entry.StageOf is null)
+                standalone = await SqlStandaloneTrashRestoreCommand.CaptureOwnedEntryAsync(_connectionString, nonce,
                     row.Entry, _scopedEpoch, token);
             else
                 original = await SqlStageRestoreCommand.CaptureOwnedEntryAsync(_connectionString, nonce,
                     row.Entry, _scopedFullId, _scopedEpoch, token);
             if (token.IsCancellationRequested || !IsLoaded || !ReferenceEquals(TrashGrid.SelectedItem, row)) return;
-            var caption = forget ? "Удалить навсегда" : "Восстановление этапа";
+            var caption = forget ? "Удалить навсегда" : standalone is not null ? "Восстановление из корзины" : "Восстановление этапа";
             var details = forget
                 ? "Снимок будет удалён без возможности возврата. Связанные архивы и файлы проверяются на сервере."
-                : "Этап получит новый ID, распределение и остаток будут пересчитаны.";
+                : standalone is not null
+                    ? "Записи получат новые ID. Связи и защищённые данные проверяются на сервере." +
+                        (standalone.Entry.Kind == "contract" && !standalone.DestinationExists
+                            ? " Исходная карточка отсутствует, будет создана новая." : "")
+                    : "Этап получит новый ID, распределение и остаток будут пересчитаны.";
             if (MessageBox.Show(this,
                 $"{(forget ? "Удалить навсегда" : "Восстановить")} «{row.Title}»?\nКарточка: {row.ObjectName}. Позиций: {row.RowsText}.\n" +
                 details + " При изменении исходных данных операция будет отклонена.",
@@ -232,6 +241,7 @@ public partial class TrashWindow : Window
             {
                 ScopedSelection = original;
                 ScopedForgetSelection = discard;
+                ScopedStandaloneSelection = standalone;
             }
         }
         catch (Exception ex)
@@ -252,7 +262,7 @@ public partial class TrashWindow : Window
                 EmptyText.Visibility = Visibility.Collapsed;
             }
         }
-        if ((ScopedSelection is not null || ScopedForgetSelection is not null) && IsLoaded) DialogResult = true;
+        if ((ScopedSelection is not null || ScopedForgetSelection is not null || ScopedStandaloneSelection is not null) && IsLoaded) DialogResult = true;
         else if (reload && IsLoaded) await SafeReloadAsync();
     }
 
