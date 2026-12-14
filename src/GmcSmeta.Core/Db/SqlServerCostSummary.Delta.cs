@@ -40,7 +40,7 @@ public static partial class SqlServerCostSummary
             normalized = normalized with { Supplier = previous.Supplier };
         if ((fields & SqlPositionFeedFields.WorkCost) != 0)
             normalized = normalized with { UWcost = previous.UWcost, WCost = previous.WCost,
-                NowCost = previous.NowCost };
+                NowCost = previous.NowCost, MarkupCostOverride = previous.MarkupCostOverride };
         if ((fields & SqlPositionFeedFields.WorkSell) != 0)
             normalized = normalized with { UWsell = previous.UWsell, WSell = previous.WSell,
                 NowSell = previous.NowSell };

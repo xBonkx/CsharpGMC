@@ -23,6 +23,35 @@ public sealed class LettersWindowLifecycleTests
         Assert.Contains("ProtocolFootprintSql, conn, tx", save);
     }
 
+    [Fact]
+    public void LetterSavePublishesPreparedMetadataOnlyAfterCommit()
+    {
+        var original = new GmcSmeta.Core.Domain.LetterDocument { Number = "draft", Revision = 3 };
+        var pending = original.PrepareSave(appendRelease: true);
+        pending.Number = "allocated";
+        pending.AgreementId = 12;
+        pending.ContractLabel = "checked";
+        pending.Recipient = "legal recipient";
+        pending.Releases.Add("exports/confirmed");
+        pending.Revision = 4;
+        Assert.Equal("draft", original.Number);
+        Assert.Null(original.AgreementId);
+        Assert.Empty(original.Releases);
+        Assert.Equal(3L, original.Revision);
+
+        original.AcceptSaved(pending);
+        Assert.Equal("allocated", original.Number);
+        Assert.Equal(12L, original.AgreementId);
+        Assert.Equal("checked", original.ContractLabel);
+        Assert.Equal("legal recipient", original.Recipient);
+        Assert.Equal("exports/confirmed", Assert.Single(original.Releases));
+        Assert.Equal(4L, original.Revision);
+
+        var save = Source(Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerLetters.cs"));
+        AssertBefore(save, "private void SaveCore", "tx.Commit();", "original.AcceptSaved(document);");
+        AssertBefore(save, "using (var history", "CommitPreservingArchive(tx);", "original.AcceptSaved(document);");
+    }
+
     private static void AssertBefore(string source, string anchor, string first, string second)
     {
         var start = source.IndexOf(anchor, StringComparison.Ordinal);

@@ -217,8 +217,17 @@ public partial class EstimateView
         finally { if (_estimate is { } current) SetSmrControls(current); }
     }
 
-    private bool ScopedHistoryReady(bool undo) => _estimate is { } estimate &&
-        ScopedEstimateReady(estimate) && (undo ? _scopedUndo : _scopedRedo).Count > 0;
+    private bool ScopedHistoryReady(bool undo)
+    {
+        if (_estimate is not { Locked: false } estimate || !ScopedEstimateReady(estimate) ||
+            _scopedCursor is not { IsPartial: false } cursor) return false;
+        var steps = undo ? _scopedUndo : _scopedRedo;
+        if (steps.Count == 0) return false;
+        // Availability, keyboard execution and the asynchronous root history
+        // recheck must all use the same local owner and snapshot generation.
+        var source = steps[^1].Command.Intent;
+        return source.ClientSessionId == _scopedSession && source.ProtocolEpoch == cursor.ProtocolEpoch;
+    }
 
     private async Task ScopedUndoRedoAsync(bool undo)
     {

@@ -170,13 +170,13 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                     Target = snapshot.SectionFor(x.StageId, sourceSystem)
                 })
         };
-        var inPlaceSections = inputs.Where(x => x.Inline && !Removes(x) && row.Destination(x.StageId).Count != 0)
+        var inPlaceSections = inputs.Where(x => !Removes(x) && row.Destination(x.StageId).Count != 0)
             .Select(x =>
             {
                 var path = InPlaceSectionEvidence(snapshot, row, x);
                 return new { x.StageId, path.SourceSection, path.SourceParent, path.TargetSection, path.TargetParent };
             }).ToArray();
-        // Keep the existing request fingerprint for other allocation routes.
+        // Keep the existing request fingerprint for structural allocation routes.
         return inPlaceSections.Length == 0 ? SqlActSignatureCommand.Digest(existing) :
             SqlActSignatureCommand.Digest(new { Existing = existing, InPlaceSections = inPlaceSections });
     }
@@ -467,7 +467,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             foreach (var input in requested)
             {
                 var destination = saved.Destination(input.StageId);
-                if (input.Inline && !Removes(input) && before.Destination(input.StageId).Count != 0 &&
+                if (!Removes(input) && before.Destination(input.StageId).Count != 0 &&
                     InPlaceSectionEvidence(current, before, input) != InPlaceSectionEvidence(after, saved, input))
                     throw new InvalidDataException("Положение раздела изменилось при записи количества этапа.");
                 if (Removes(input) ? destination.Count != 0 : destination.Count != before.Source.Count)

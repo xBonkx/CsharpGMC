@@ -310,10 +310,11 @@ END;
         bool useAgreementRecipient = false) =>
         SaveCore(document, release, validateContext, useAgreementRecipient, preserveHistoricalContext: false);
 
-    private void SaveCore(LetterDocument document, LetterRelease? release, bool validateContext,
+    private void SaveCore(LetterDocument original, LetterRelease? release, bool validateContext,
         bool useAgreementRecipient, bool preserveHistoricalContext, LetterDocument? copySource = null)
     {
-        LettersRules.Validate(document);
+        LettersRules.Validate(original);
+        var document = original.PrepareSave(release is not null);
         using var conn = Open();
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         RequireLegacyWriteAdmission(conn, tx);
@@ -402,6 +403,7 @@ END;
             JsonSerializer.Serialize(existing, LettersRules.Json) == json && release is null)
         {
             tx.Commit();
+            original.AcceptSaved(document);
             return;
         }
         var rev = (existing?.Revision ?? 0) + 1;
@@ -496,6 +498,7 @@ END;
         }
         CommitPreservingArchive(tx);
         document.Revision = rev;
+        original.AcceptSaved(document);
     }
 
     public void MarkSent(LetterDocument document, string date, string channel, string destination, string releasePath)

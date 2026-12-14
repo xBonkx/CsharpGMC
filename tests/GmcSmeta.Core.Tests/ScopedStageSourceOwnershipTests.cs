@@ -10,7 +10,7 @@ public sealed class ScopedStageSourceOwnershipTests
         while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
-        var witness = source.IndexOf("var inPlaceSections = inputs.Where(x => x.Inline && !Removes(x)", StringComparison.Ordinal);
+        var witness = source.IndexOf("var inPlaceSections = inputs.Where(x => !Removes(x)", StringComparison.Ordinal);
         var dml = source.IndexOf("SqlServerStages.ApplyScopedAllocations(", StringComparison.Ordinal);
         var preDml = source.LastIndexOf("Evidence(current, current.Rows[i]", dml, StringComparison.Ordinal);
         var postDml = source.IndexOf("InPlaceSectionEvidence(current, before, input) != InPlaceSectionEvidence(after, saved, input)", dml, StringComparison.Ordinal);

@@ -32,8 +32,9 @@ public static partial class SqlServerCostSummary
     {
         return MapSummaryPreview(data, ids, row =>
         {
-            if (row.UWcost is null or 0m) return row;
-            var price = SqlServerCostOperations.PriceFromMarkup(row.UWcost.Value, percent);
+            var cost = row.MarkupCostOverride ?? row.UWcost;
+            if (cost is null or 0m) return row;
+            var price = SqlServerCostOperations.PriceFromMarkup(cost.Value, percent);
             if (price < 0m || price > NumberText.MaxNumber)
                 throw new ArgumentOutOfRangeException(nameof(percent), "Цена СМР вне допустимого диапазона.");
             return FinalizeRow(row with { MCost = row.ComponentCost, UWsell = price });
@@ -74,7 +75,7 @@ public static partial class SqlServerCostSummary
                 "qty" => raw with { Qty = number ?? throw new InvalidOperationException("Количество не может быть пустым.") },
                 "m_ucost" => raw with { Plan = number, UCost = EffectiveUnitCost(raw.FactPrice, number) },
                 "m_uprice" => raw with { UPrice = number ?? 0m },
-                "w_ucost" => raw with { UWcost = number },
+                "w_ucost" => raw with { UWcost = number, MarkupCostOverride = null },
                 "w_usell" => raw with { UWsell = number },
                 _ => throw new InvalidOperationException("Неизвестное поле сводной.")
             };

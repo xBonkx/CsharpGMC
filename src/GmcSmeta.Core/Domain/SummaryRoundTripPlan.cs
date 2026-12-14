@@ -48,7 +48,7 @@ public static class SummaryRoundTripPlan
                 row.Work != value.Work)
                 throw new System.Data.DBConcurrencyException("Строка сводной изменилась.");
             return row with { Qty = value.Qty, UPrice = value.UPrice, Plan = value.Plan,
-                UWcost = value.UWcost, UWsell = value.UWsell,
+                UWcost = value.UWcost, UWsell = value.UWsell, MarkupCostOverride = value.MarkupCostOverride,
                 UCost = row.Fact ? row.UCost : value.Plan };
         }).ToArray();
         return raw with { Summary = financial with { Rows = rows } };

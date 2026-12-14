@@ -11,6 +11,28 @@ internal enum SqlWorkspaceStartupProtocol
 /// <summary>Explicit startup admission; database names and failed reads never select another protocol.</summary>
 internal static class SqlWorkspaceStartupAdmission
 {
+    private const string OwnedLaunchPrefix = "--s01-owned";
+    private const string OwnedProbeSwitch = OwnedLaunchPrefix + "-startup-check";
+
+    // Reserve the owned selector namespace: invalid owned requests are never
+    // ordinary launches, regardless of argument position or other switches.
+    internal static bool IsOwnedLaunchRequested(string[] args) =>
+        args.Any(arg => arg.StartsWith(OwnedLaunchPrefix, StringComparison.OrdinalIgnoreCase));
+
+    internal static bool TryParseOwnedProbe(string[] args, out string? nonce, out Guid epoch)
+    {
+        nonce = null;
+        epoch = Guid.Empty;
+        if (args is not [var selector, var candidate, var expected] ||
+            !string.Equals(selector, OwnedProbeSwitch, StringComparison.OrdinalIgnoreCase) ||
+            !Guid.TryParseExact(candidate, "N", out _) ||
+            !Guid.TryParseExact(expected, "N", out var parsed) || parsed == Guid.Empty)
+            return false;
+        nonce = candidate;
+        epoch = parsed;
+        return true;
+    }
+
     internal static void RequireTarget(string connectionString, SqlWorkspaceStartupProtocol protocol,
         string? ownedNonce, Guid? expectedEpoch)
     {

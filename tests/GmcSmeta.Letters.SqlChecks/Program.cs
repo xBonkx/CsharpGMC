@@ -165,8 +165,22 @@ internal static class Program
             var duplicate = sql.Get(all[2].Id);
             duplicate.NumberAuto = false;
             duplicate.Number = "мой-123";
-            Expect<InvalidOperationException>(() => sql.Save(duplicate), "duplicate manual number");
-            Check(sql.Get(duplicate.Id).Number != duplicate.Number, "duplicate transaction did not roll back");
+            duplicate.Date = manual.Date;
+            var duplicateRevision = duplicate.Revision;
+            var duplicateReleases = duplicate.Releases.ToArray();
+            var rejectedRelease = new LetterRelease($"exports/{duplicate.Id:N}/rejected",
+                LettersRules.Fingerprint(duplicate), false, new string('b', 64));
+            var duplicateRejectedBySql = false;
+            try { sql.Save(duplicate, rejectedRelease); }
+            catch (InvalidOperationException ex) when (ex.InnerException is SqlException { Number: 2601 or 2627 })
+            { duplicateRejectedBySql = true; }
+            Check(duplicateRejectedBySql, "duplicate must fail at SQL after release staging");
+            var persistedDuplicate = sql.Get(duplicate.Id);
+            Check(persistedDuplicate.Number != duplicate.Number &&
+                  persistedDuplicate.Revision == duplicateRevision &&
+                  persistedDuplicate.Releases.SequenceEqual(duplicateReleases), "duplicate transaction did not roll back");
+            Check(duplicate.Revision == duplicateRevision && duplicate.Releases.SequenceEqual(duplicateReleases),
+                "rejected release leaked transaction-only metadata into the editor");
             passed++;
 
             var auto = sql.Get(all[3].Id);

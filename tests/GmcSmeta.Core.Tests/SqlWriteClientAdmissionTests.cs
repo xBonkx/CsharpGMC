@@ -99,6 +99,32 @@ public sealed class SqlWriteClientAdmissionTests
         Assert.Throws<InvalidOperationException>(() => SqlWriteProtocolFreeze.FreezeOwnedFixture(cs, nonce, Guid.NewGuid()));
     }
 
+    [Theory]
+    [InlineData("--s01-owned-startup-check", true)]
+    [InlineData("--S01-OWNED-STARTUP-CHECK", true)]
+    [InlineData("--s01-owned-startup-check=value", false)]
+    [InlineData("--s01-owned-startup-chek", false)]
+    [InlineData("--s01-owned", false)]
+    public void OwnedStartupIntentNeverFallsThroughOnMalformedSelector(string selector, bool valid)
+    {
+        const string nonce = "90abcdef1234567890abcdef12345678";
+        const string epochText = "00000000000000000000000000000001";
+        Assert.True(SqlWorkspaceStartupAdmission.IsOwnedLaunchRequested([selector]));
+        Assert.False(SqlWorkspaceStartupAdmission.IsOwnedLaunchRequested(["--demo", "--smoke-test"]));
+        Assert.Equal(valid, SqlWorkspaceStartupAdmission.TryParseOwnedProbe(
+            [selector, nonce, epochText], out var parsedNonce, out var epoch));
+        Assert.Equal(valid ? nonce : null, parsedNonce);
+        Assert.Equal(valid ? Guid.ParseExact(epochText, "N") : Guid.Empty, epoch);
+        Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedProbe(
+            ["--demo", selector, nonce, epochText], out _, out _));
+        Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedProbe(
+            [selector, nonce, epochText, "--demo"], out _, out _));
+        Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedProbe(
+            [selector, nonce, Guid.Empty.ToString("N")], out _, out _));
+        Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedProbe(
+            [selector, "not-a-nonce", epochText], out _, out _));
+    }
+
     [Fact]
     public void StartupAdmissionRequiresExplicitOwnedTargetAndNonemptyEpoch()
     {

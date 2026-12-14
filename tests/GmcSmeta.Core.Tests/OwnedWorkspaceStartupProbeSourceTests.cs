@@ -8,9 +8,10 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
         var startup = Source("StartupEntryPoint.cs");
         var gate = startup.IndexOf("return OwnedWorkspaceStartupProbe.Run(args);", StringComparison.Ordinal);
         Assert.True(gate >= 0);
+        Assert.True(gate < startup.IndexOf("DemoMode.IsRequested", StringComparison.Ordinal));
         Assert.True(startup.IndexOf("return RunApplication();", StringComparison.Ordinal) > gate);
         var probe = Source("OwnedWorkspaceStartupProbe.cs");
-        var parse = probe.IndexOf("args is not [Switch", StringComparison.Ordinal);
+        var parse = probe.IndexOf("SqlWorkspaceStartupAdmission.TryParseOwnedProbe", StringComparison.Ordinal);
         var admission = probe.IndexOf("SqlWorkspaceStartupAdmission.ReadOwnedSchema32Async", StringComparison.Ordinal);
         Assert.True(parse >= 0 && admission > parse);
         Assert.DoesNotContain("new MainWindow", probe);

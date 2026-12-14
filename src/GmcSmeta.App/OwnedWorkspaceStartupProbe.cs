@@ -5,16 +5,9 @@ namespace GmcSmeta.App;
 /// <summary>Explicit non-UI admission probe for an existing owned LocalDB fixture. Never opens a legacy workspace.</summary>
 internal static class OwnedWorkspaceStartupProbe
 {
-    internal const string Switch = "--s01-owned-startup-check";
-
-    internal static bool IsRequested(string[] args) =>
-        args.Any(arg => string.Equals(arg, Switch, StringComparison.OrdinalIgnoreCase));
-
     internal static int Run(string[] args)
     {
-        if (args is not [Switch, var nonce, var epochText] ||
-            !Guid.TryParseExact(nonce, "N", out _) ||
-            !Guid.TryParseExact(epochText, "N", out var epoch) || epoch == Guid.Empty)
+        if (!SqlWorkspaceStartupAdmission.TryParseOwnedProbe(args, out var nonce, out var epoch))
         {
             Console.Error.WriteLine("Expected --s01-owned-startup-check <owned-nonce-N> <protocol-epoch-N>.");
             return 2;
@@ -30,7 +23,7 @@ internal static class OwnedWorkspaceStartupProbe
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            _ = SqlWorkspaceStartupAdmission.ReadOwnedSchema32Async(connectionString, nonce, epoch,
+            _ = SqlWorkspaceStartupAdmission.ReadOwnedSchema32Async(connectionString, nonce!, epoch,
                 static (_, _, _, _) => true, timeout.Token).GetAwaiter().GetResult();
             Console.WriteLine("PASS owned_schema32_startup_admission");
             return 0;

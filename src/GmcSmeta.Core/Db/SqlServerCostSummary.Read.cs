@@ -60,6 +60,11 @@ public static partial class SqlServerCostSummary
         string Text(int i) => r.IsDBNull(i) ? "" : r.GetString(i);
         decimal? Dec(int i) => r.IsDBNull(i)
             ? null : Money.FromDouble(Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture));
+        var rawWorkCost = r.IsDBNull(7) ? null : r.GetValue(7);
+        // Keep both the displayed Money value and the writer's native conversion
+        // from one read of the same column.
+        var workCost = rawWorkCost is null ? null : (decimal?)Money.FromDouble(Convert.ToDouble(rawWorkCost, CultureInfo.InvariantCulture));
+        var markupCost = rawWorkCost is null ? null : (decimal?)Convert.ToDecimal(rawWorkCost, CultureInfo.InvariantCulture);
         return new CostSummaryRow(
             Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture),
             Convert.ToInt64(r.GetValue(1), CultureInfo.InvariantCulture),
@@ -70,12 +75,12 @@ public static partial class SqlServerCostSummary
             false, false, false, false,
             EffectiveUnitCost(Dec(11), Dec(6)),
             r.IsDBNull(5) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(5), CultureInfo.InvariantCulture)),
-            Dec(7), Dec(8),
+            workCost, Dec(8),
             !r.IsDBNull(11),
             r.IsDBNull(6) ? null : Money.FromDouble(Convert.ToDouble(r.GetValue(6), CultureInfo.InvariantCulture)),
             false,
             EstimateStatistics.IsWorkName(Text(2)), Text(14), Text(15),
-            Dec(11));
+            Dec(11)) { MarkupCostOverride = markupCost == workCost ? null : markupCost };
     }
 
     private static CostSummaryRow FoldSummaryComponent(CostSummaryRow owner, decimal qty, decimal cost) =>
