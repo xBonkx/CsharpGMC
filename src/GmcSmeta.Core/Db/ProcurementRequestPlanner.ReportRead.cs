@@ -62,11 +62,43 @@ public static partial class ProcurementRequestPlanner
         }
 
         var day = DateTime.Today;
+        var report = ReadReportProjection(conn, null, contractId, kind, query, day, token, revision);
+        token.ThrowIfCancellationRequested();
+        if (Revision() != revision || DateTime.Today != day)
+            throw new InvalidOperationException("Данные изменились во время подготовки отчёта. Повторите выгрузку.");
+        token.ThrowIfCancellationRequested();
+        return report;
+    }
+
+    // Only read-only reports use this entry; supplier request creation still
+    // needs its own scoped writer. Empty Revision never authorizes legacy DML.
+    internal static ReportSnapshot ReadOwnedReportOnWorker(string connectionString, string nonce,
+        int contractId, ReportKind kind, SqlWriteFeedCursor displayed, CancellationToken token = default)
+    {
+        if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
+        if (kind is not (ReportKind.Control or ReportKind.Shop) || displayed.IsPartial)
+            throw new ArgumentException("A read-only report and complete displayed cursor are required.");
+        token.ThrowIfCancellationRequested();
+        var day = DateTime.Today;
+        var query = ReportQuery(kind);
+        var report = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connectionString, nonce, (conn, tx, ct) =>
+        {
+            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            return ReadReportProjection(conn, tx, contractId, kind, query, day, ct, "");
+        }, token);
+        if (DateTime.Today != day)
+            throw new InvalidOperationException("Дата изменилась во время подготовки отчёта. Повторите выгрузку.");
+        return report;
+    }
+
+    private static ReportSnapshot ReadReportProjection(SqlConnection conn, SqlTransaction? transaction,
+        int contractId, ReportKind kind, string query, DateTime day, CancellationToken token, string revision)
+    {
         DocumentInfo document;
         IReadOnlyList<SqlServerProcurement.BuyRow> rows;
         var number = "";
         IReadOnlyDictionary<long, string> issues = new Dictionary<long, string>();
-        using (var cmd = new SqlCommand(query, conn))
+        using (var cmd = new SqlCommand(query, conn, transaction))
         {
             cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
             using var registration = SqlReadCancellation.Register(cmd, token);
@@ -86,9 +118,6 @@ public static partial class ProcurementRequestPlanner
             }
         }
 
-        token.ThrowIfCancellationRequested();
-        if (Revision() != revision || DateTime.Today != day)
-            throw new InvalidOperationException("Данные изменились во время подготовки отчёта. Повторите выгрузку.");
         token.ThrowIfCancellationRequested();
         return new ReportSnapshot(document, rows,
             kind == ReportKind.Supplier ? ChildPositionIds(rows) : new HashSet<long>(),
