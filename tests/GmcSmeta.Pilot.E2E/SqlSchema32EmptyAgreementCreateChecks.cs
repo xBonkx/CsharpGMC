@@ -23,25 +23,7 @@ internal static class SqlSchema32EmptyAgreementCreateChecks
             seed.Parameters.Add("@mutated",SqlDbType.NVarChar,255).Value=Mutated;
             Check(seed.ExecuteNonQuery()==3,"Agreement probe objects were not seeded.");
         }
-        // Fixture-only AFTER trigger deliberately duplicates the source of a
-        // generated-ID witness without mutating any live data. The normal
-        // application writer, not the test, must catch it and roll back.
-        using var poison=new SqlCommand("""
-            CREATE TRIGGER dbo.pilot_r42_duplicate_legal_marker ON dbo.change_log AFTER INSERT AS
-            BEGIN
-                SET NOCOUNT ON;
-                IF TRIGGER_NESTLEVEL(OBJECT_ID(N'dbo.pilot_r42_duplicate_legal_marker'))>1 RETURN;
-                INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
-                SELECT i.ts,i.[user],i.entity,i.entity_id,i.action,i.details,i.contract_id,i.object_id
-                FROM inserted i JOIN dbo.objects o ON o.id=i.object_id
-                WHERE o.name=N'S1 empty legal duplicate witness' AND i.entity=N'agreement' AND i.action=N'create';
-                UPDATE a SET subject=N'Trigger changed native subject'
-                FROM dbo.agreements a JOIN inserted i ON i.entity_id=a.id AND i.object_id=a.object_id
-                JOIN dbo.objects o ON o.id=i.object_id
-                WHERE o.name=N'S1 empty legal changed native row' AND i.entity=N'agreement' AND i.action=N'create';
-            END;
-            """,conn,tx);
-        poison.ExecuteNonQuery();
+
     }
 
     internal static string Run(string cs,string nonce,Guid session,Guid peer)
@@ -74,16 +56,12 @@ internal static class SqlSchema32EmptyAgreementCreateChecks
         try
         {
             var bad=Command(Bad);
-            var rejected=SqlWriteExecutor.Execute(cs,bad.Intent,bad);
-            Check(rejected.State==SqlWriteExecutionState.Rejected && rejected.ErrorType==nameof(InvalidDataException),
-                "Duplicate generated-ID witness did not cause an exact rollback.");
+            RefuseInjected<InvalidDataException>(bad,"Неоднозначная квитанция нового договора.");
             Check(Count(ids[Bad],bad.Intent.OperationId)==(0L,0L,0L),
                 "Rejected agreement leaked its row, marker or terminal journal.");
 
             var mutation=Command(Mutated);
-            var modified=SqlWriteExecutor.Execute(cs,mutation.Intent,mutation);
-            Check(modified.State==SqlWriteExecutionState.Rejected && modified.ErrorType==nameof(DBConcurrencyException),
-                "Marker trigger changed a native field without causing final-proof rollback.");
+            RefuseInjected<DBConcurrencyException>(mutation,"Записанные реквизиты или состав юридических договоров изменились.");
             Check(Count(ids[Mutated],mutation.Intent.OperationId)==(0L,0L,0L),
                 "Rejected native mutation leaked its row, marker or terminal journal.");
 
@@ -105,6 +83,40 @@ internal static class SqlSchema32EmptyAgreementCreateChecks
         }
         finally { SetEnabled(false); }
         return "s1_schema32_empty_legal_create_owned_id_replay_duplicate_witness_rollback";
+
+        void RefuseInjected<T>(SqlOwnedEmptyAgreementCreate adapter,string reason) where T:Exception
+        {
+            var prepared=SqlWriteExecutor.Prepare(adapter.Intent,adapter);
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prior=SqlWritePreparation.Read(conn,fault,prepared.ExecutionScope,prepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Agreement fault probe needs a new exact operation.");
+            // Inject only after normal admission. Roll back the trigger and all DML,
+            // so another owned operation never sees an extra installed guard.
+            using var poison=new SqlCommand("""
+                CREATE TRIGGER dbo.pilot_r42_duplicate_legal_marker ON dbo.change_log AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    IF TRIGGER_NESTLEVEL(OBJECT_ID(N'dbo.pilot_r42_duplicate_legal_marker'))>1 RETURN;
+                    INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
+                    SELECT i.ts,i.[user],i.entity,i.entity_id,i.action,i.details,i.contract_id,i.object_id
+                    FROM inserted i JOIN dbo.objects o ON o.id=i.object_id
+                    WHERE o.name=N'S1 empty legal duplicate witness' AND i.entity=N'agreement' AND i.action=N'create';
+                    UPDATE a SET subject=N'Trigger changed native subject'
+                    FROM dbo.agreements a JOIN inserted i ON i.entity_id=a.id AND i.object_id=a.object_id
+                    JOIN dbo.objects o ON o.id=i.object_id
+                    WHERE o.name=N'S1 empty legal changed native row' AND i.entity=N'agreement' AND i.action=N'create';
+                END;
+                """,conn,fault);
+            poison.ExecuteNonQuery();
+            var refused=false;
+            try { _=adapter.Apply(conn,fault,adapter.Intent); }
+            catch(T error) when(error.Message==reason) { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Injected native agreement mutation was not rejected by the adapter.");
+        }
 
         (long Agreements,long Audit,long Journal) Count(long objectId,Guid operation)=>
             Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>

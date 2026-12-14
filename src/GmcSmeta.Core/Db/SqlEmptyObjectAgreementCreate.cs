@@ -31,7 +31,7 @@ internal static class SqlEmptyObjectAgreementCreate
                 throw new SqlWriteDependencyException("В объекте уже есть документы или юридическая история.");
         }
         var v=SqlServerAgreements.Validate(raw);
-        return SqlServerAgreements.Save(conn,tx,v);
+        return SqlServerAgreements.Save(conn,tx,v,captureWithTrigger:true);
     }
 
     internal static Created VerifyCreated(SqlConnection conn,SqlTransaction tx,long objectId,long id,

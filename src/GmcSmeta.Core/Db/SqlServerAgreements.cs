@@ -121,7 +121,7 @@ public static class SqlServerAgreements
         return value with { Number = value.Number.Trim(), Date = Format(date), WorksEnd = Format(end) };
     }
 
-    internal static long Save(SqlConnection conn, SqlTransaction tx, Values raw)
+    internal static long Save(SqlConnection conn, SqlTransaction tx, Values raw, bool captureWithTrigger = false)
     {
         if (!Enabled(conn, tx)) throw new InvalidOperationException("Нужно согласованное расширение схемы договоров.");
         var v = Validate(raw);
@@ -131,14 +131,18 @@ public static class SqlServerAgreements
             company.Parameters.Add("@id", SqlDbType.BigInt).Value = v.CompanyId.Value;
             if (SqlInteger.RequireInt64(company.ExecuteScalar()) != 1) throw new ArgumentException("Подрядчик больше не существует.");
         }
-        using var cmd = new SqlCommand(v.Id == 0
+        var output = captureWithTrigger ? "OUTPUT INSERTED.id INTO @created " : "OUTPUT INSERTED.id ";
+        var writeSql = v.Id == 0
             ? "INSERT dbo.agreements(object_id,number,agreement_date,company_id,subject,works_start,works_end,customer_address," +
               "contractor_full,contractor_post,contractor_name,customer_full,cust_org,cust_post,cust_name,second_role,second_org,second_post,second_name,work_title) " +
-              "OUTPUT INSERTED.id VALUES(@object,@number,@date,@company,@subject,@start,@end,@address,@contractor,@post,@name,@customer,@custorg,@custpost,@custname,@role,@secondorg,@secondpost,@secondname,@work)"
+              output + "VALUES(@object,@number,@date,@company,@subject,@start,@end,@address,@contractor,@post,@name,@customer,@custorg,@custpost,@custname,@role,@secondorg,@secondpost,@secondname,@work)"
             : "UPDATE dbo.agreements SET number=@number,agreement_date=@date,company_id=@company,subject=@subject,works_start=@start,works_end=@end," +
               "customer_address=@address,contractor_full=@contractor,contractor_post=@post,contractor_name=@name,customer_full=@customer," +
               "cust_org=@custorg,cust_post=@custpost,cust_name=@custname,second_role=@role,second_org=@secondorg,second_post=@secondpost,second_name=@secondname,work_title=@work " +
-              "OUTPUT INSERTED.id WHERE id=@id AND object_id=@object AND archived=0", conn, tx);
+              output + "WHERE id=@id AND object_id=@object AND archived=0";
+        using var cmd = new SqlCommand(captureWithTrigger
+            ? "SET NOCOUNT ON; DECLARE @created table(id bigint NOT NULL); " + writeSql + "; SELECT id FROM @created;"
+            : writeSql, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = v.Id;
         cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = v.ObjectId;
         void Text(string key, string value) => cmd.Parameters.Add(key, SqlDbType.NVarChar, key == "@number" ? 200 : 2000).Value = value;

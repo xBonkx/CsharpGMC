@@ -54,6 +54,7 @@ internal static class SqlSchema32NoteWriterChecks
             Exec(SqlSchema32ReviewChecks.SyntheticShapeDdl, tx);
             filesFixture.SeedAgreements(conn,tx);
             SqlSchema32EmptyAgreementCreateChecks.SeedBeforeGuards(conn,tx,nonce);
+            SqlSchema32RootPositionInsertChecks.SeedBeforeGuards(conn,tx,nonce);
             // The other contract is deliberately linked. It must not be
             // admitted merely because its row has an otherwise valid identity.
             Exec("""
@@ -835,6 +836,7 @@ internal static class SqlSchema32NoteWriterChecks
         results.AddRange(sectionOrder.Outcomes);
         var positionOrder = SqlSchema32PositionOrderChecks.Run(cs,nonce,session,peer,reorderContract,reorderRow);
         results.AddRange(positionOrder.Outcomes);
+        results.Add(SqlSchema32RootPositionInsertChecks.Run(cs,nonce,session,peer));
         var ksCharge=SqlSchema32ActChargeChecks.Run(cs,nonce,session,peer,ksContract,signedKsContract);
         results.AddRange(ksCharge.Outcomes);
         var files = SqlSchema32FileChecks.Run(cs,nonce,session,peer,filesFixture);

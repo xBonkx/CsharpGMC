@@ -53,4 +53,15 @@ public sealed class SqlOwnedAgreementCreateModalSourceTests
         Assert.True(markup.IndexOf("x:Name=\"RecoverLegalCreateButton\"",StringComparison.Ordinal) >
             markup.IndexOf("</ScrollViewer>",StringComparison.Ordinal));
     }
+    [Fact]
+    public void OwnedAgreementCreationCapturesIdentityWithoutBareOutputAgainstGuardedTable()
+    {
+        var helper=Source("Db/SqlEmptyObjectAgreementCreate.cs","GmcSmeta.Core");
+        var save=Source("Db/SqlServerAgreements.cs","GmcSmeta.Core");
+        Assert.Contains("SqlServerAgreements.Save(conn,tx,v,captureWithTrigger:true)",helper);
+        Assert.Contains("OUTPUT INSERTED.id INTO @created ",save);
+        Assert.Contains("SELECT id FROM @created;",save);
+        Assert.Contains("bool captureWithTrigger = false",save);
+    }
+
 }
