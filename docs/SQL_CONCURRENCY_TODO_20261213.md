@@ -26,6 +26,8 @@
 
 14.12.2026 — R17: unsigned proportional stage money now uses the same transaction-local refresh plan and DML as legacy, including exact PNR and system amounts; confirms native original and recomputed desired values, rejects stale/protected state, leaves parent and siblings unchanged. The derived refresh is not undone to an inconsistent state. Existing structural Pilot covers stale derived values and recalculation without applying manual inputs. Normal UI R20 and runtime acceptance open; compile/SQL/WPF/performance not run, no DB/release.
 
+14.12.2026 — R17/R20: owned stage money dialog originals and the actual legacy presentation now share a single Snapshot, feed cursor and native ordered system values (including NULL). Displayed material and SMR/transport inputs are bound to the exact original digest. Target-only and money paths refuse even draft dependent acts or linked documents pending their financial proof; stale commands reject. Existing structural Pilot covers coherent display and a newly introduced draft KS. Regular EstimateView still uses the legacy owner; no activation, compile/SQL/WPF/performance run or DB/release.
+
 ## Результат для сотрудников
 
 Независимые изменения сохраняются без общего замка программы **и без замка всей сметы**. Разные сметы, разные строки одной сметы и независимые поля одной строки не получают ложных конфликтов и не выстраиваются в общую очередь. Одна ячейка и действительно связанные операции согласуются с проверкой исходных значений. Чужие изменения не теряются; конфликт одной команды не сбрасывает остальные независимые правки; Undo отменяет только собственные подтверждённые изменения.

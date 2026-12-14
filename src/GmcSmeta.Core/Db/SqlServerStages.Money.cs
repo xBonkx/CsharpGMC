@@ -20,6 +20,11 @@ public static partial class SqlServerStages
     }
 
     public sealed record StageSystemMoney(long Id, string Name, decimal Amount);
+    internal sealed record StageSystemMoneyOriginal(long Id, string Name, SqlWriteValue Amount)
+    {
+        internal StageSystemMoney Presentation => new(Id, Name,
+            Amount.Value is double value ? Money.FromDouble(value) : 0m);
+    }
 
     private static decimal Amount(SqlDataReader reader, int field) =>
         reader.IsDBNull(field) ? 0m :
@@ -44,6 +49,16 @@ public static partial class SqlServerStages
     public static StageMoneyInfo ReadStageMoney(SqlConnection conn, long stageId)
     {
         using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+        var result = ReadStageMoneyCore(conn, tx, stageId);
+        tx.Commit();
+        return result;
+    }
+
+    // Shared presentation, with the caller's Snapshot for scoped dialogs.
+    internal static StageMoneyInfo ReadStageMoneyCore(SqlConnection conn, SqlTransaction tx, long stageId,
+        CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
         long fullId;
         bool rest, locked;
         string name, mode;
@@ -54,6 +69,7 @@ public static partial class SqlServerStages
             "FROM dbo.contracts WHERE id=@stage", conn, tx))
         {
             read.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
+            using var cancellation = SqlReadCancellation.Register(read, token);
             using var r = read.ExecuteReader();
             if (!r.Read() || r.IsDBNull(0))
                 throw new InvalidOperationException("Этап больше не существует.");
@@ -76,7 +92,7 @@ public static partial class SqlServerStages
             if (mode == "pos") smr = Money.Round2(smr);
         }
         var signed = HasSignedStage(conn, tx, fullId);
-        tx.Commit();
+        token.ThrowIfCancellationRequested();
         return new StageMoneyInfo(stageId, fullId, name, mode,
             smr, transport, materials, target, signed, rest, locked);
     }
@@ -139,19 +155,29 @@ public static partial class SqlServerStages
 
     /// <summary>Read system amounts on the caller's guarded connection.</summary>
     public static IReadOnlyList<StageSystemMoney> ReadStageSystems(SqlConnection conn,
-        long stageId)
+        long stageId) =>
+        ReadNativeStageSystems(conn, null, stageId).Select(row => row.Presentation).ToArray();
+
+    // Preserve native NULL, names and the actual dialog ordering in one read.
+    internal static IReadOnlyList<StageSystemMoneyOriginal> ReadNativeStageSystems(SqlConnection conn,
+        SqlTransaction? tx, long stageId, CancellationToken token = default, int limit = int.MaxValue)
     {
-        var list = new List<StageSystemMoney>();
+        var list = new List<StageSystemMoneyOriginal>();
         using var cmd = new SqlCommand(
-            "SELECT id,name,ISNULL(smr_amount,0) FROM dbo.systems " +
-            "WHERE contract_id=@stage ORDER BY [order],id", conn);
+            "SELECT id,name,smr_amount FROM dbo.systems WHERE contract_id=@stage ORDER BY [order],id", conn, tx);
         cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
-        using var r = cmd.ExecuteReader();
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var r = SqlReadCancellation.ExecuteReader(cmd, token);
         while (r.Read())
-            list.Add(new StageSystemMoney(
-                Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture),
-                r.IsDBNull(1) ? "" : r.GetString(1), Amount(r, 2)));
-        return list;
+        {
+            token.ThrowIfCancellationRequested();
+            if (list.Count >= limit)
+                throw new SqlWriteDependencyException("Слишком много систем этапа.");
+            list.Add(new(SqlInteger.ReadInt64(r, 0), r.IsDBNull(1) ? "" : r.GetString(1),
+                SqlWriteValue.From(r.IsDBNull(2) ? null : (object)r.GetDouble(2))));
+        }
+        token.ThrowIfCancellationRequested();
+        return list.AsReadOnly();
     }
 
     public static void SaveStageSystems(string connectionString, long fullId, long stageId,

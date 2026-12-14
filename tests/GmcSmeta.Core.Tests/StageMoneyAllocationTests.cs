@@ -65,6 +65,12 @@ public sealed class StageMoneyAllocationTests
         var money = Source("SqlServerStages.Money.cs");
         Assert.Contains("ReadStageSmrMany(conn, tx, [(stageId, mode)])", money);
         Assert.Contains("if (mode == \"pos\") smr = Money.Round2(smr)", money);
+        Assert.Contains("ReadStageMoneyCore(conn, tx, stageId)", money);
+        Assert.Contains("ReadNativeStageSystems(conn, null, stageId)", money);
+        var scoped = Source("SqlStageTargetCommand.cs");
+        Assert.Contains("ReadStageMoneyCore(conn, tx, stageId, token)", scoped);
+        Assert.Contains("ReadNativeStageSystems(conn, tx, stageId, token", scoped);
+        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct)", scoped);
         foreach (var core in new[] { "SaveStageMoneyCore", "SaveStageSystemsCore" })
         {
             var start = money.IndexOf("internal static IReadOnlyList<ParentMoneyPart>? " + core, StringComparison.Ordinal);

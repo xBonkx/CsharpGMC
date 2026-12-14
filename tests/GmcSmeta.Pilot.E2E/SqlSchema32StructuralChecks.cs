@@ -280,8 +280,14 @@ internal static class SqlSchema32StructuralChecks
             cs,nonce,stages[1].Full,stages[1].Stage));
         SqlStageTargetCommand SetStageMoney(decimal smr,decimal transport,Guid owner)=>
             SqlStageTargetCommand.CreateMoneyOwnedSchema32(nonce,StageMoneyBasis(),smr,transport,null,Guid.NewGuid(),owner);
-        var explicitBasis=StageMoneyBasis();
-        var explicitMoney=SetStageMoney(41.25m,8.75m,session);
+        var dialogBasis=Await(SqlStageTargetCommand.CaptureOwnedDialogAsync(cs,nonce,stages[1].Full,stages[1].Stage));
+        Check(dialogBasis.Cursor.ProtocolEpoch==epoch && dialogBasis.CanSubmit &&
+            dialogBasis.Money.StageId==stages[1].Stage && dialogBasis.Money.Smr==20m &&
+            dialogBasis.Money.Transport==3m && dialogBasis.Money.Materials==6m &&
+            dialogBasis.Systems.Count==1 && dialogBasis.Systems[0].Name=="S1 stage system",
+            "Stage dialog did not use the exact scoped money snapshot.");
+        var explicitBasis=dialogBasis.Original;
+        var explicitMoney=SqlStageTargetCommand.CreateMoneyOwnedSchema32(nonce,explicitBasis,41.25m,8.75m,null,Guid.NewGuid(),session);
         var staleMoney=SetStageMoney(99m,99m,peer);
         var explicitAck=Applied(explicitMoney.Intent,explicitMoney);
         var explicitAfter=StageMoneyBasis();
@@ -324,6 +330,33 @@ internal static class SqlSchema32StructuralChecks
         Check(StageMoneyBasis().Finance!.Systems.All(s=>s.Amount.Equals(SqlWriteValue.From(23.75d))),
             "Own systems redo did not restore exact native amounts.");
         Pass("s1_schema32_stage_independent_money_and_systems_atomic_receipt");
+        var beforeAct=SetStageMoney(70m,5m,session);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var draftAct=new SqlCommand("""
+                INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed)
+                VALUES(@stage,N'S1 guard','20261214','20261201','20261214',0)
+                """,conn,tx);
+            draftAct.Parameters.Add("@stage",SqlDbType.BigInt).Value=stages[1].Stage;
+            Check(draftAct.ExecuteNonQuery()==1,"Missing owned draft guard fixture.");
+            tx.Commit();
+        }
+        var blockedDialog=Await(SqlStageTargetCommand.CaptureOwnedDialogAsync(cs,nonce,stages[1].Full,stages[1].Stage));
+        Check(!blockedDialog.CanSubmit && Execute(beforeAct.Intent,beforeAct).State==SqlWriteExecutionState.Rejected,
+            "A new dependent draft KS did not block the earlier money intent.");
+        try { _=StageTarget(1,222m,session); throw new Exception("Target with dependent draft KS admitted."); }
+        catch(SqlWriteDependencyException) { }
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var removeAct=new SqlCommand("DELETE dbo.acts WHERE contract_id=@stage AND number=N'S1 guard' AND signed=0",conn,tx);
+            removeAct.Parameters.Add("@stage",SqlDbType.BigInt).Value=stages[1].Stage;
+            Check(removeAct.ExecuteNonQuery()==1,"Missing owned draft guard cleanup.");
+            tx.Commit();
+        }
         var delayedTarget=StageTarget(1,222m,session);
         var creationParent=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {

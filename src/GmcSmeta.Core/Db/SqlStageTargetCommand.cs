@@ -17,9 +17,16 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
     internal sealed record StageMoney(long Id, bool Rest, bool Locked, string? Form,
         SqlWriteValue Target, SqlWriteValue Mode, SqlWriteValue Percent, SqlWriteValue Smr, SqlWriteValue Transport, SqlWriteValue Pnr);
     internal sealed record NativeMoney(SqlWriteValue Mode, SqlWriteValue Smr, SqlWriteValue Transport,
-        IReadOnlyList<StageMoney> Stages);
-    internal sealed record SystemAmount(long Id, SqlWriteValue Amount);
-    internal sealed record FinancialOriginal(IReadOnlyList<SystemAmount> Systems, bool HasProtectedDocuments);
+        IReadOnlyList<StageMoney> Stages, bool HasProtectedDocuments);
+    internal sealed record FinancialOriginal(IReadOnlyList<SqlServerStages.StageSystemMoneyOriginal> Systems,
+        SqlServerStages.StageMoneyInfo Display);
+    internal sealed record DialogOriginal(Original Original, SqlWriteFeedCursor Cursor)
+    {
+        internal SqlServerStages.StageMoneyInfo Money => Original.Finance!.Display;
+        internal IReadOnlyList<SqlServerStages.StageSystemMoney> Systems =>
+            Original.Finance!.Systems.Select(s => s.Presentation).ToArray();
+        internal bool CanSubmit => Money.CanEdit && !Original.Money.HasProtectedDocuments;
+    }
     internal sealed record Original(SqlStageRenameCommand.Original Identity, NativeMoney Money,
         decimal ParentSmr, decimal ParentTransport, string Digest,
         IReadOnlyList<SqlServerStages.ParentMoneyPart> Parts, FinancialOriginal? Finance,
@@ -45,6 +52,8 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         this.sum = sum;
         var h = original.Identity;
         var money = original.Money;
+        if (money.HasProtectedDocuments)
+            throw new SqlWriteDependencyException("У этапа или полного КП есть КС либо связанный документ. Сначала проверьте зависимые суммы.");
         refreshParent = sum is not null || money.Stages.Any(s => !s.Rest && s.Target.Value is not null);
         var stage = money.Stages.Single(s => s.Id == h.StageId);
         expectedStage = stage with { Target = SqlWriteValue.From(sum is null ? null : (object)(double)sum.Value) };
@@ -55,7 +64,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         };
         if (moneyEdit is not null || systemEdit is not null)
         {
-            if (original.Finance is not { HasProtectedDocuments: false } finance ||
+            if (original.Finance is not { } finance ||
                 moneyEdit is not null && systemEdit is not null || !refreshParent && systemEdit is not null)
                 throw new SqlWriteDependencyException("Самостоятельные суммы этапа или связанные документы вне проверенной области.");
             var part = original.Parts.Single(p => p.Id == h.StageId);
@@ -148,7 +157,11 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         SqlStageRenameCommand.Original h, CancellationToken token)
     {
         using var cmd = new SqlCommand("""
-            SELECT smr_mode,smr_amount,transport_amount FROM dbo.contracts WHERE id=@full;
+            SELECT smr_mode,smr_amount,transport_amount,
+                CASE WHEN EXISTS(SELECT 1 FROM dbo.acts WHERE contract_id IN (@full,@stage))
+                    OR EXISTS(SELECT 1 FROM dbo.contracts WHERE base_contract_id IN (@full,@stage))
+                    THEN 1 ELSE 0 END
+            FROM dbo.contracts WHERE id=@full;
             SELECT s.id,s.stage_rest,s.locked,s.form,s.stage_sum,s.smr_mode,s.smr_percent,s.smr_amount,s.transport_amount,s.pnr_amount,
                 CASE WHEN s.object_id=f.object_id AND s.kind=N'kp' AND s.base_contract_id IS NULL
                     AND (s.agreement_id=f.agreement_id OR (s.agreement_id IS NULL AND f.agreement_id IS NULL))
@@ -162,12 +175,14 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
             WHERE f.id=@full ORDER BY s.id;
             """, conn, tx);
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = h.FullId;
+        cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = h.StageId;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         SqlWriteValue Text(int col) => SqlWriteValue.From(reader.IsDBNull(col) ? null : reader.GetString(col));
         SqlWriteValue Number(int col) => SqlWriteValue.From(reader.IsDBNull(col) ? null : (object)reader.GetDouble(col));
         if (!reader.Read()) throw new SqlWriteDependencyException("Нет полного КП для расчёта суммы этапа.");
         var mode = Text(0); var smr = Number(1); var transport = Number(2);
+        var protectedDocuments = reader.GetInt32(3) != 0;
         if (reader.Read() || !reader.NextResult())
             throw new SqlWriteDependencyException("Неоднозначный состав полного КП.");
         var rows = new List<StageMoney>();
@@ -181,34 +196,16 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         }
         if (reader.NextResult() || rows.Count(s => s.Id == h.StageId) != 1)
             throw new SqlWriteDependencyException("Этап изменил принадлежность.");
-        return new(mode, smr, transport, Array.AsReadOnly(rows.ToArray()));
+        return new(mode, smr, transport, Array.AsReadOnly(rows.ToArray()), protectedDocuments);
     }
 
     private static FinancialOriginal ReadFinance(SqlConnection conn, SqlTransaction tx,
         long fullId, long stageId, CancellationToken token)
     {
-        using var cmd = new SqlCommand("""
-            SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.acts WHERE contract_id IN (@full,@stage) AND signed=1)
-                OR EXISTS(SELECT 1 FROM dbo.contracts WHERE base_contract_id IN (@full,@stage))
-                THEN 1 ELSE 0 END;
-            SELECT id,smr_amount FROM dbo.systems WHERE contract_id=@stage ORDER BY id;
-            """, conn, tx);
-        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
-        cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
-        using var cancellation = SqlReadCancellation.Register(cmd, token);
-        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
-        if (!reader.Read()) throw new InvalidDataException("Нет состава зависимых документов этапа.");
-        var protectedDocuments = reader.GetInt32(0) != 0;
-        if (reader.Read() || !reader.NextResult()) throw new InvalidDataException("Нет состава систем этапа.");
-        var systems = new List<SystemAmount>();
-        while (reader.Read())
-        {
-            token.ThrowIfCancellationRequested();
-            if (systems.Count >= 500) throw new SqlWriteDependencyException("Слишком много систем этапа.");
-            systems.Add(new(SqlInteger.ReadInt64(reader, 0), SqlWriteValue.From(reader.IsDBNull(1) ? null : (object)reader.GetDouble(1))));
-        }
-        if (reader.NextResult()) throw new InvalidDataException("Unexpected stage financial result.");
-        return new(systems.AsReadOnly(), protectedDocuments);
+        var display = SqlServerStages.ReadStageMoneyCore(conn, tx, stageId, token);
+        if (display.StageId != stageId || display.FullId != fullId)
+            throw new SqlWriteDependencyException("Этап изменил принадлежность.");
+        return new(SqlServerStages.ReadNativeStageSystems(conn, tx, stageId, token, limit: 500), display);
     }
 
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long fullId, long stageId,
@@ -247,6 +244,14 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
     internal static Task<Original> CaptureOwnedMoneyAsync(string cs, string nonce, long fullId, long stageId,
         CancellationToken token = default) => SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce,
         (conn, tx, ct) => Read(conn, tx, fullId, stageId, ct, includeMoney: true), token);
+
+    internal static Task<DialogOriginal> CaptureOwnedDialogAsync(string cs, string nonce, long fullId, long stageId,
+        CancellationToken token = default) => SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
+            var original = Read(conn, tx, fullId, stageId, ct, includeMoney: true);
+            return new DialogOriginal(original, cursor);
+        }, token);
 
     internal static SqlStageTargetCommand CreateMoneyOwnedSchema32(string nonce, Original original,
         decimal smr, decimal transport, decimal? sum, Guid operation, Guid session) =>
@@ -291,7 +296,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
             throw new InvalidDataException("Расчёт денежных итогов полного КП не подтверждён.");
         var after = ReadNative(conn, tx, h, default);
         var expectedRows = current.Money.Stages.Select(s => s.Id == h.StageId ? expectedStage : s);
-        if (!after.Stages.SequenceEqual(expectedRows) ||
+        if (after.HasProtectedDocuments || !after.Stages.SequenceEqual(expectedRows) ||
             !after.Mode.Equals(refreshParent ? SqlWriteValue.From("sum") : current.Money.Mode) ||
             !after.Smr.Equals(refreshParent ? SqlWriteValue.From((double)expectedParent.Smr) : current.Money.Smr) ||
             !after.Transport.Equals(refreshParent ? SqlWriteValue.From((double)expectedParent.Transport) : current.Money.Transport))
@@ -305,7 +310,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
             var amounts = systemEdit ?? proportional?.Systems;
             var expectedSystems = finance.Systems.Select(s => amounts is null ? s :
                 s with { Amount = SqlWriteValue.From((double)amounts[s.Id]) });
-            if (confirmed.HasProtectedDocuments || !confirmed.Systems.SequenceEqual(expectedSystems))
+            if (!confirmed.Systems.SequenceEqual(expectedSystems))
                 throw new InvalidDataException("Не подтверждены суммы систем или зависимые документы этапа.");
             savedSystems = confirmed.Systems.ToDictionary(s => s.Id, s => s.Amount);
         }
