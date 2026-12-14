@@ -62,7 +62,7 @@ public partial class ActsEditorView
         {
             // Bounded batches of native originals, not one SQL request per cell.
             // Ineligible batches are left read-only, never freshly based at commit.
-            foreach(var batch in sheet.Positions.Where(row=>row.LineId.HasValue && !row.OutOfKp && row.LineQty>0.000001m)
+            foreach(var batch in sheet.Positions.Where(row=>!row.OutOfKp)
                 .Select(row=>row.PositionId).Chunk(SqlServerActs.QuantityWriteBatchLimit))
             {
                 token.ThrowIfCancellationRequested();
@@ -85,6 +85,7 @@ public partial class ActsEditorView
         var available=_scopedEditable && _scopedPending is null && !_signed && ScopedReadCursor is not null;
         foreach(var kind in Enum.GetValues<ActChargeKind>())
             ChargeEditor(kind).IsEnabled=available && _scopedInputs?.Charges.ContainsKey(kind)==true;
+        CloseVolumesButton.IsEnabled=available && _scopedInputs?.Quantities.Count>0;
         WriteAccessText.Text=available && _scopedInputs is { } inputs &&
             (inputs.Charges.Count>0 || inputs.Quantities.Count>0)
             ? "S-01: доступные суммы и объёмы · Ctrl+Z / Ctrl+Y — свои правки. Остальные операции отключены."
@@ -140,9 +141,7 @@ public partial class ActsEditorView
             if(!string.IsNullOrEmpty(parsed.Formula))
                 throw new InvalidOperationException("S-01: формулы пока недоступны.");
             if(parsed.Quantity==row.NowValue) { box.Text=row.Now; DetachQuantityEditor(); return; }
-            var command=SqlActQuantityCommand.CreateOwnedSchema32(_scopedReadNonce!,basis,Guid.NewGuid(),_scopedSession,
-                new Dictionary<long,decimal>{{row.PositionId,parsed.Quantity}});
-            var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+            var prepared=PrepareScopedQuantities([(row.PositionId,parsed.Quantity)]);
             // WPF commits the old confirmed text, not an unacknowledged value.
             box.Text=row.Now;
             DetachQuantityEditor();
@@ -154,6 +153,36 @@ public partial class ActsEditorView
             e.Cancel=true;
             SetStatus("Объём не сохранён: "+ex.Message,true);
         }
+    }
+
+    private SqlWritePreparedCommand PrepareScopedQuantities(IReadOnlyList<(long PositionId,decimal Qty)> edits)
+    {
+        if(!ScopedCanSubmit || edits.Count==0 || edits.Count>SqlServerActs.QuantityWriteBatchLimit ||
+            edits.Select(edit=>edit.PositionId).Distinct().Count()!=edits.Count)
+            throw new InvalidOperationException("S-01: недопустимый размер или состав пакета; ничего не сохранено.");
+        var originals=edits.Select(edit=>_scopedInputs!.Quantities.TryGetValue(edit.PositionId,out var basis)
+            ? basis : throw new InvalidOperationException("S-01: пакет содержит неподдерживаемую строку; ничего не сохранено.")).ToArray();
+        var header=originals[0].Header;
+        if(originals.Any(b=>b.Header.Identity!=header.Identity || b.Header.ActId!=header.ActId))
+            throw new InvalidOperationException("S-01: исходные данные относятся к разным актам.");
+        var combined=new SqlActQuantityCommand.Original(header,originals.SelectMany(b=>b.Rows).ToArray(),
+            originals.SelectMany(b=>b.OtherLines).OrderBy(line=>line.LineId).ToArray());
+        var command=SqlActQuantityCommand.CreateOwnedSchema32(_scopedReadNonce!,combined,Guid.NewGuid(),_scopedSession,
+            edits.ToDictionary(edit=>edit.PositionId,edit=>edit.Qty),edits.Count>1 ? Guid.NewGuid() : null);
+        return SqlWriteExecutor.Prepare(command.Intent,command);
+    }
+
+    private async Task SaveScopedBatchAsync(List<(long PositionId,decimal Qty)> edits)
+    {
+        if(!ScopedCanSubmit || ScopedChargeHasPendingInput() ||
+            !GridEditInteraction.TryCommitEditor(ActGrid) || !ScopedCanSubmit) return;
+        if(edits.Count==0) { SetStatus("Нет объёмов для изменения."); return; }
+        try
+        {
+            var prepared=PrepareScopedQuantities(edits);
+            await BeginScopedActWrite(prepared,string.Join("\n",edits.Select(edit=>$"{edit.PositionId}: {edit.Qty}")));
+        }
+        catch(Exception ex) { ShowActBatchWarning(ex.Message); }
     }
 
     private void ResetScopedActHistory(Guid? epoch)

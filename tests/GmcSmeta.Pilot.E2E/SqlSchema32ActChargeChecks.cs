@@ -205,6 +205,35 @@ internal static class SqlSchema32ActChargeChecks
         var qtyRedone=Queue(qtyRedo);
         Check(Canonical()==qtyChanged,"Quantity redo failed.");
         Queue(qtyRedo.CreateInverse(session,qtyRedone,Guid.NewGuid()));
+        // One atomic group removes an existing line and inserts an ordinary
+        // missing line; inverse restores logical membership and exact prices.
+        var missing=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("SELECT p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=@cid AND p.name=N'S1 ordinary missing KS line'",conn,tx);
+            cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contract;
+            return Convert.ToInt64(cmd.ExecuteScalar());
+        },default));
+        var both=positions.Append(missing).ToArray();
+        SqlActQuantityCommand.Original CaptureBoth()=>Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,contract,act,both));
+        var structuralBasis=CaptureBoth();
+        Check(structuralBasis.Rows.Single(r=>r.PositionId==missing).Quantity.Value is null,"Absent line not captured.");
+        var structural=SqlActQuantityCommand.CreateOwnedSchema32(nonce,structuralBasis,Guid.NewGuid(),session,
+            new Dictionary<long,decimal>{{positions.Single(),0m},{missing,2m}},Guid.NewGuid());
+        var structuralAck=Queue(structural);
+        var structuralAfter=CaptureBoth();
+        Check(structuralAfter.Rows.Single(r=>r.PositionId==positions.Single()).Quantity.Value is null &&
+            Equals(structuralAfter.Rows.Single(r=>r.PositionId==missing).Quantity.Value,2d) &&
+            Canonical().Materials==35m && structuralAck.Receipt?.Changes.Count==2,
+            "Atomic membership replacement failed.");
+        var structuralUndo=structural.CreateInverse(session,structuralAck,Guid.NewGuid());
+        var structuralUndone=Queue(structuralUndo);
+        Check(CaptureBoth().Rows.SequenceEqual(structuralBasis.Rows) && Canonical()==qtyBaseline,
+            "Structural inverse did not restore exact logical membership and prices.");
+        var structuralRedo=structuralUndo.CreateInverse(session,structuralUndone,Guid.NewGuid());
+        var structuralRedone=Queue(structuralRedo);
+        Check(CaptureBoth().Rows.SequenceEqual(structuralAfter.Rows),"Structural redo failed.");
+        Queue(structuralRedo.CreateInverse(session,structuralRedone,Guid.NewGuid()));
+        Pass("s1_schema32_act_quantity_atomic_insert_delete_and_undo");
         queue.SealScopedAndDrainAsync().WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
         var fresh=Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,contract,act,positions));
         var staleQty=Quantity(fresh,0.75m,session);

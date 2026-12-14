@@ -135,7 +135,7 @@ internal static class SqlSchema32NoteWriterChecks
                         CONVERT(bit,CASE WHEN id=@signed THEN 1 ELSE 0 END)
                     FROM dbo.contracts WHERE id IN (@draft,@signed);
                 IF @@ROWCOUNT<>2 THROW 51007,'Incomplete KS act fixture',1;
-                UPDATE dbo.positions SET qty=10 WHERE id IN (@draftRow,@signedRow);
+                UPDATE dbo.positions SET qty=10,price=17.5,work_price=0 WHERE id IN (@draftRow,@signedRow);
                 IF @@ROWCOUNT<>2 THROW 51007,'Missing KS quantity limit seed',1;
                 INSERT dbo.act_lines(act_id,position_id,qty,price,work_price)
                     SELECT id,CASE WHEN contract_id=@signed THEN @signedRow ELSE @draftRow END,1,17.5,0
@@ -149,6 +149,9 @@ internal static class SqlSchema32NoteWriterChecks
                     SELECT id,@draftRow,CASE WHEN number=N'0' THEN 3 ELSE 2 END,17.5,0
                     FROM dbo.acts WHERE contract_id=@draft AND number IN (N'0',N'2');
                 IF @@ROWCOUNT<>2 THROW 51007,'Incomplete multi-act quantity fixture',1;
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
+                    SELECT system_id,N'S1 ordinary missing KS line',4,17.5,0,999 FROM dbo.positions WHERE id=@draftRow;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing ordinary unclosed line fixture',1;
                 """,conn,tx))
             {
                 ks.Parameters.Add("@draft",SqlDbType.BigInt).Value=ksContract;

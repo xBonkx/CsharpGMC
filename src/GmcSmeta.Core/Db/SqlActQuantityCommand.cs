@@ -4,20 +4,30 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-/// <summary>Exact existing positive KS-2 line quantities without formula,
-/// extra, structural or calculated SMR effects. Uses the ordinary batch
-/// mutation/audit, the common protocol and own inverse, not a second algorithm.</summary>
+/// <summary>Exact ordinary KS-2 logical line membership and quantity,
+/// including insertion/deletion without formulas or calculated SMR effects.
+/// Uses the ordinary batch mutation/audit and common protocol/inverse.
+/// The logical line key is (act,position), not the disposable identity of
+/// a row in act_lines. Only the reviewed leaf schema without inbound FKs
+/// and exactly reproducible line prices admits this route.</summary>
 internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind = "fixture32_act_quantity";
     internal string FixtureNonce { get; }
     internal SqlWriteIntent Intent { get; }
     public string Kind => FixtureKind;
-    internal sealed record Row(long LineId, long PositionId, long SystemId,
+    internal sealed record Row(long ActId, long PositionId, long SystemId,
         SqlWriteValue Quantity, SqlWriteValue Limit, SqlWriteValue Price, SqlWriteValue WorkPrice)
     {
-        internal SqlWriteTarget Target => new(SqlWriteEntity.ActLine, LineId, "qty");
+        // NULL means absent, not a persisted zero-quantity row. Prices are
+        // separate exact dependencies, also when the line does not exist.
+        internal SqlWriteTarget Target => LogicalQuantity(ActId,PositionId);
     }
+
+    private static SqlWriteTarget LogicalQuantity(long actId,long positionId) =>
+        new(SqlWriteEntity.Act,actId,"position_"+positionId.ToString(System.Globalization.CultureInfo.InvariantCulture)+"_qty");
+    private static decimal Amount(SqlWriteValue value) =>
+        value.Value is double number ? Money.FromDouble(number) : 0m;
 
     // Other acts' existing lines participate in the ordinary remaining-KP
     // calculation, irrespective of signature. Retain their exact identity
@@ -42,8 +52,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 new(new(SqlWriteEntity.System,row.SystemId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared),
                 new(new(SqlWriteEntity.Position,row.PositionId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
                 new(new(SqlWriteEntity.Position,row.PositionId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared),
-                new(new(SqlWriteEntity.Position,row.PositionId,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive),
-                new(new(SqlWriteEntity.ActLine,row.LineId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared)
+                new(new(SqlWriteEntity.Position,row.PositionId,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive)
             }))
             .Concat(intent.Expectations.Select(e => SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
             .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
@@ -73,6 +82,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // Reuse the complete legal identity, archive, signed, membership,
         // explicit KS-3 override exclusions of the charge writer. Other acts
         // are read below as exact remaining-quantity dependencies.
+        ids=Selection(ids);
         var header = SqlActChargeOriginal.Read(conn, tx, contractId, actId, SqlActChargeField.Pnr, token);
         if (header.Identity.SmrMode != "sum")
             throw new SqlWriteDependencyException("Quantity candidate requires independent sum-mode SMR.");
@@ -86,14 +96,18 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             return name;
         }).ToArray();
         cmd.CommandText = """
-            SELECT al.id,al.position_id,p.system_id,al.qty,p.qty,al.price,al.work_price
-            FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id
-            JOIN dbo.systems sy ON sy.id=p.system_id
-            WHERE al.act_id=@act AND sy.contract_id=@cid AND p.parent_id IS NULL
-              AND p.out_of_kp=0 AND p.stage_src IS NULL AND DATALENGTH(al.qty_formula)=0
+            SELECT al.id,p.id,p.system_id,al.qty,p.qty,p.price,ISNULL(p.work_price,0),
+                   al.price,al.work_price
+            FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+            LEFT JOIN dbo.act_lines al ON al.position_id=p.id AND al.act_id=@act
+            WHERE sy.contract_id=@cid AND p.parent_id IS NULL
+              AND p.out_of_kp=0 AND p.stage_src IS NULL
+              AND (al.id IS NULL OR DATALENGTH(al.qty_formula)=0)
               AND NOT EXISTS(SELECT 1 FROM dbo.act_lines f WHERE f.act_id=@act
                 AND (f.qty_formula IS NULL OR DATALENGTH(f.qty_formula)<>0))
-              AND al.position_id IN (
+              AND NOT EXISTS(SELECT 1 FROM sys.foreign_keys WHERE referenced_object_id=OBJECT_ID(N'dbo.act_lines'))
+              AND (SELECT COUNT(*) FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.act_lines'))=7
+              AND p.id IN (
             """ + string.Join(",",names) + ") ORDER BY al.position_id; " +
             "SELECT TOP (" + (MaxOtherLines + 1) + ") al.id,al.act_id,al.position_id,al.qty " +
             "FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id " +
@@ -105,15 +119,35 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         while(reader.Read())
         {
             token.ThrowIfCancellationRequested();
-            if (Enumerable.Range(3,4).Any(reader.IsDBNull))
-                throw new SqlWriteDependencyException("Exact native quantity evidence unavailable.");
-            var values = Enumerable.Range(3,4).Select(reader.GetDouble).ToArray();
-            if(values.Any(v=>!double.IsFinite(v) || Math.Abs(v)>1_000_000_000_000d) ||
-                values[0]<=0.000001d || values[1]<0 ||
-                !SqlWriteValue.From((double)Money.FromDouble(values[0])).Equals(SqlWriteValue.From(values[0])))
-                throw new SqlWriteDependencyException("Existing quantity is not exactly reversible within KP balance.");
-            rows.Add(new(SqlInteger.ReadInt64(reader,0),SqlInteger.ReadInt64(reader,1),SqlInteger.ReadInt64(reader,2),
-                SqlWriteValue.From(values[0]),SqlWriteValue.From(values[1]),SqlWriteValue.From(values[2]),SqlWriteValue.From(values[3])));
+            if (Enumerable.Range(4,3).Any(reader.IsDBNull))
+                throw new SqlWriteDependencyException("Exact native position evidence unavailable.");
+            var limit=Native(4);
+            var price=Native(5);
+            var work=Native(6);
+            if(Amount(limit)<0 || !Reversible(price) || !Reversible(work))
+                throw new SqlWriteDependencyException("Position prices cannot be restored exactly.");
+            var quantity=SqlWriteValue.From(null);
+            if(!reader.IsDBNull(0))
+            {
+                if(reader.IsDBNull(3)||reader.IsDBNull(7)||reader.IsDBNull(8))
+                    throw new SqlWriteDependencyException("Exact native line evidence unavailable.");
+                quantity=Native(3);
+                if(Amount(quantity)<=0.000001m || !Reversible(quantity) ||
+                    !Native(7).Equals(price) || !Native(8).Equals(work))
+                    throw new SqlWriteDependencyException("Existing line is not exactly reproducible at position prices.");
+            }
+            rows.Add(new(actId,SqlInteger.ReadInt64(reader,1),SqlInteger.ReadInt64(reader,2),
+                quantity,limit,price,work));
+
+            SqlWriteValue Native(int index)
+            {
+                var value=reader.GetDouble(index);
+                if(!double.IsFinite(value)||Math.Abs(value)>1_000_000_000_000d)
+                    throw new SqlWriteDependencyException("Native quantity or price outside reviewed bounds.");
+                return SqlWriteValue.From(value);
+            }
+            static bool Reversible(SqlWriteValue value)=>
+                SqlWriteValue.From((double)Amount(value)).Equals(value);
         }
         if(rows.Count!=ids.Length || !rows.Select(row=>row.PositionId).ToHashSet().SetEquals(ids) || !reader.NextResult())
             throw new SqlWriteDependencyException("Exact existing line selection unavailable.");
@@ -132,8 +166,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         if(reader.NextResult() || otherLines.Select(line=>(line.ActId,line.PositionId)).Distinct().Count()!=otherLines.Count)
             throw new SqlWriteDependencyException("Ambiguous other-act line membership.");
         var original=new Original(header,rows.ToArray(),otherLines.ToArray());
-        if(rows.Any(row=>ActQuantityPolicy.ExceedsKp(Money.FromDouble((double)row.Quantity.Value!),
-            Money.FromDouble((double)row.Limit.Value!),original.ClosedElsewhere(row.PositionId),0m)))
+        if(rows.Any(row=>ActQuantityPolicy.ExceedsKp(Amount(row.Quantity),
+            Amount(row.Limit),original.ClosedElsewhere(row.PositionId),0m)))
             throw new SqlWriteDependencyException("Existing quantity is above the remaining KP balance.");
         token.ThrowIfCancellationRequested();
         return original;
@@ -144,19 +178,16 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         foreach(var dependency in original.Header.Dependencies()) yield return dependency;
         foreach(var row in original.Rows)
         {
-            yield return new(new(SqlWriteEntity.ActLine,row.LineId,"act_id"),SqlWriteValue.From(original.Header.ActId));
-            yield return new(new(SqlWriteEntity.ActLine,row.LineId,"position_id"),SqlWriteValue.From(row.PositionId));
-            yield return new(new(SqlWriteEntity.ActLine,row.LineId,"qty_formula"),SqlWriteValue.From(""));
-            yield return new(new(SqlWriteEntity.ActLine,row.LineId,"price"),row.Price);
-            yield return new(new(SqlWriteEntity.ActLine,row.LineId,"work_price"),row.WorkPrice);
             yield return new(new(SqlWriteEntity.Position,row.PositionId,"system_id"),SqlWriteValue.From(row.SystemId));
             yield return new(new(SqlWriteEntity.Position,row.PositionId,"qty"),row.Limit);
+            yield return new(new(SqlWriteEntity.Position,row.PositionId,"price"),row.Price);
+            yield return new(new(SqlWriteEntity.Position,row.PositionId,"work_price"),row.WorkPrice);
         }
         foreach(var line in original.OtherLines)
         {
             yield return new(new(SqlWriteEntity.ActLine,line.LineId,"act_id"),SqlWriteValue.From(line.ActId));
             yield return new(new(SqlWriteEntity.ActLine,line.LineId,"position_id"),SqlWriteValue.From(line.PositionId));
-            yield return new(new(SqlWriteEntity.ActLine,line.LineId,"qty"),line.Quantity);
+            yield return new(LogicalQuantity(line.ActId,line.PositionId),line.Quantity);
         }
     }
 
@@ -175,12 +206,13 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var changes = original.Rows.Select(row=>
         {
             var qty=inputs[row.PositionId];
-            if(qty<=0.000001m || qty>1_000_000_000_000m ||
+            if(qty<0m || qty>1_000_000_000_000m ||
                 Money.FromDouble((double)qty)!=qty ||
-                ActQuantityPolicy.ExceedsKp(qty,Money.FromDouble((double)row.Limit.Value!),
+                ActQuantityPolicy.ExceedsKp(qty,Amount(row.Limit),
                     original.ClosedElsewhere(row.PositionId),0m))
-                throw new ArgumentOutOfRangeException(nameof(inputs),"Only exact existing positive quantities within KP balance are admitted.");
-            return new SqlWriteChange(row.Target,row.Quantity,SqlWriteValue.From((double)qty));
+                throw new ArgumentOutOfRangeException(nameof(inputs),"Only exact ordinary quantities within KP balance are admitted.");
+            return new SqlWriteChange(row.Target,row.Quantity,
+                SqlWriteValue.From(qty<=0.000001m ? null : (object)(double)qty));
         }).ToArray();
         return new(nonce,original,new(operation,session,FixtureKind,changes,
             Dependencies(original),atomicGroup,original.Header.Identity.Epoch));
@@ -219,14 +251,15 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             if(!change.Expected.Equals(row.Quantity))
                 throw new SqlWriteConflictException(new(change.Target,change.Expected,row.Quantity,change.Desired,Isolated:false));
             if(!change.Expected.Equals(change.Desired))
-                desired.Add((row.PositionId,Money.FromDouble((double)change.Desired.Value!)));
+                desired.Add((row.PositionId,Amount(change.Desired)));
         }
         if(desired.Count==0)
             return new(intent,current.Rows.Select(row=>new SqlWriteAppliedChange(row.Target,row.Quantity,row.Quantity)));
 
-        // No fallback, insert/delete, formula recalculation or positional SMR.
-        // The ordinary set-based batch updates the exact existing line IDs and
-        // applies the same KP balance policy; sum-mode SyncActWork is read-only.
+        // No fallback or formula/positional SMR effects. The ordinary batch
+        // inserts/deletes/updates the logical line, with exact current physical
+        // membership in its DML and the same balance policy. Re-read all logical
+        // rows (including absence) before the journal and commit.
         if(!SqlServerActs.TryApplyPlainQuantityBatch(conn,tx,header.ActId,header.Identity.ContractId,desired,allowSingle:true))
             throw new SqlWriteDependencyException("Ordinary quantity batch no longer eligible.");
         SqlServerActs.LogQuantityBatch(conn,tx,header.ActId,header.Identity.ContractId,desired.Count);

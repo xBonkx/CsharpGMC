@@ -136,6 +136,22 @@ internal static class S1ScopedNoteOwnerChecks
                     Wait(view.ApplyScopedHistoryAsync(false),"actual KS quantity undo");
                     Check(grid.Items.OfType<KsRowVm>().Single(r=>r.PositionId==row.PositionId&&!r.IsSection).NowValue==oldQty,
                         "Actual quantity undo failed.");
+                    // Same real cell handler supports ordinary absence and deletion.
+                    var missing=grid.Items.OfType<KsRowVm>().Single(r=>!r.IsSection && r.Name=="S1 ordinary missing KS line");
+                    grid.ScrollIntoView(missing,column);
+                    grid.UpdateLayout();
+                    grid.CurrentCell=new DataGridCellInfo(missing,column);
+                    Check(grid.BeginEdit(),"Missing ordinary KS row refused insertion.");
+                    var insertBox=column.GetCellContent(missing) as TextBox ??
+                        throw new InvalidOperationException("Insertion editor missing.");
+                    insertBox.Text="2";
+                    Check(grid.CommitEdit(DataGridEditingUnit.Row,true),"Ordinary KS insertion failed to submit.");
+                    Wait(view.ScopedWriteCompletion!,"actual KS insert");
+                    Check(grid.Items.OfType<KsRowVm>().Single(r=>r.PositionId==missing.PositionId&&!r.IsSection).InAct,
+                        "Inserted ordinary line not published.");
+                    Wait(view.ApplyScopedHistoryAsync(false),"actual KS insertion undo");
+                    Check(!grid.Items.OfType<KsRowVm>().Single(r=>r.PositionId==missing.PositionId&&!r.IsSection).InAct,
+                        "Insertion undo did not remove the ordinary line.");
                     view.SelectAct(acts.Single(a=>a.Number=="0").Id);
                     Program.PumpUntil(()=>view.ScopedReadCursor is not null,"signed scoped navigation");
                     Check(!pnr.IsEnabled && !view.CanCreateAct,"Signed act became editable.");

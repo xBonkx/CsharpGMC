@@ -1155,6 +1155,11 @@ public partial class ActsEditorView : UserControl
     /// <summary>«Закрыть выделенное» (acts.fill mode=rest): вписать весь остаток выделенных строк.</summary>
     private async void FillRest_Click(object sender, RoutedEventArgs e)
     {
+        if(_scopedReadNonce is not null)
+        {
+            await SaveScopedBatchAsync(KsBatchQuantities.FillRemaining(SelectedPositionStates()));
+            return;
+        }
         var current = Current;
         var target = CaptureMoreCommand(sender, selectionRequired: true);
         var sheet = _sheet;
@@ -1198,6 +1203,11 @@ public partial class ActsEditorView : UserControl
     /// <summary>«Убрать выделенное» (acts.clear): удалить выделенные строки из акта.</summary>
     private async void ClearSelected_Click(object sender, RoutedEventArgs e)
     {
+        if(_scopedReadNonce is not null)
+        {
+            await SaveScopedBatchAsync(KsBatchQuantities.Clear(SelectedPositionStates()));
+            return;
+        }
         var target = CaptureMoreCommand(sender, selectionRequired: true);
         var sheet = _sheet;
         var current = Current;
@@ -1296,6 +1306,15 @@ public partial class ActsEditorView : UserControl
     /// <summary>«Закрыть разделы…» — галочки по системам, весь остаток раздела в акт.</summary>
     private async void CloseSections_Click(object sender, RoutedEventArgs e)
     {
+        if(_scopedReadNonce is not null)
+        {
+            if(!ScopedCanSubmit || _sheet is not { } scopedSheet || Current is not { } scopedAct) return;
+            var plan=KsClosePlan.Sections(scopedSheet.Systems,scopedSheet.Positions);
+            var chosen=KsCloseSectionsDialog.Show(this,scopedAct.Number,plan.Options);
+            if(chosen is null || !ScopedCanSubmit || !ReferenceEquals(_sheet,scopedSheet)) return;
+            await SaveScopedBatchAsync(plan.EditsFor(chosen));
+            return;
+        }
         var target = CaptureMoreCommand(sender);
         var current = Current;
         var sheet = _sheet;
@@ -1911,8 +1930,10 @@ public partial class ActsEditorView : UserControl
         VorMenuItem.IsEnabled = ExportAllMenuItem.IsEnabled = ready && !_exportInProgress;
         DeleteActMenuItem.IsEnabled = editable;
         ExtraMenuItem.IsEnabled = IssuedMenuItem.IsEnabled = editable;
-        CloseSectionsMenuItem.IsEnabled = editable;
-        FillRestButton.IsEnabled = ClearButton.IsEnabled = editable && hasSelection;
+        var scopedBatch = ScopedCanSubmit && _scopedInputs?.Quantities.Count>0 && !ScopedChargeHasPendingInput();
+        CloseSectionsMenuItem.IsEnabled = editable || scopedBatch;
+        FillRestButton.IsEnabled = ClearButton.IsEnabled = editable && hasSelection ||
+            scopedBatch && GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().Any();
         RestAllMenuItem.IsEnabled = editable && !manualSections && _totals is not null;
         var adjustmentAvailable = ActDiscountMenuItem.Visibility == Visibility.Visible &&
             _details?.SupportsAdjustment == true;
