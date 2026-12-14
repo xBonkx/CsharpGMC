@@ -28,6 +28,8 @@
 
 14.12.2026 — R17/R20: owned stage money dialog originals and the actual legacy presentation now share a single Snapshot, feed cursor and native ordered system values (including NULL). Displayed material and SMR/transport inputs are bound to the exact original digest. Target-only and money paths refuse even draft dependent acts or linked documents pending their financial proof; stale commands reject. Existing structural Pilot covers coherent display and a newly introduced draft KS. Regular EstimateView still uses the legacy owner; no activation, compile/SQL/WPF/performance run or DB/release.
 
+14.12.2026 — R19 PARTIAL: owned stage deletion uses the existing validated trash snapshot and lifecycle DML, exact stage/member/financial evidence, guarded external row links and exact affected counts; verified remainder refresh and parent aggregate, transaction-local trash storage with trigger-safe OUTPUT INTO and exact persisted payload. Existing structural Pilot covers disabled admission, populated stage, peer rename stale rejection, derived remainder and journal reconciliation. Signed group with calculated non-sum remainder, legal links, regular UI and scoped trash restore remain open. No compile/SQL/WPF/performance run; no DB/release.
+
 ## Результат для сотрудников
 
 Независимые изменения сохраняются без общего замка программы **и без замка всей сметы**. Разные сметы, разные строки одной сметы и независимые поля одной строки не получают ложных конфликтов и не выстраиваются в общую очередь. Одна ячейка и действительно связанные операции согласуются с проверкой исходных значений. Чужие изменения не теряются; конфликт одной команды не сбрасывает остальные независимые правки; Undo отменяет только собственные подтверждённые изменения.

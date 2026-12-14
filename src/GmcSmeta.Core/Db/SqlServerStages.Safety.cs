@@ -198,6 +198,43 @@ public static partial class SqlServerStages
                 "У этапа есть ведомости выдачи. Удаление связанных строк запрещено.");
     }
 
+    // The existing trash validation protects restorable data. Also refuse
+    // external incoming row links before any cascading or SET NULL DML.
+    internal static SqlServerTrash.StageDeletionProof CaptureScopedStageDeletionProof(SqlConnection conn,
+        SqlTransaction tx, long fullId, long stageId)
+    {
+        RequireNoDependentDocuments(conn, tx, stageId);
+        RequireScopedStageDeleteLinks(conn, tx, fullId, stageId);
+        return SqlServerTrash.CaptureStageDeletionProof(conn, tx, stageId);
+    }
+
+    private static void RequireScopedStageDeleteLinks(SqlConnection conn, SqlTransaction tx, long fullId, long stageId)
+    {
+        using var cmd = new SqlCommand("""
+            DECLARE @systems TABLE(id bigint PRIMARY KEY);
+            INSERT @systems SELECT id FROM dbo.systems WHERE contract_id=@stage;
+            DECLARE @positions TABLE(id bigint PRIMARY KEY);
+            INSERT @positions SELECT p.id FROM dbo.positions p JOIN @systems s ON s.id=p.system_id;
+            SELECT CASE WHEN
+                EXISTS(SELECT 1 FROM dbo.systems s JOIN @systems own ON own.id=s.id
+                    LEFT JOIN dbo.systems src ON src.id=s.stage_sys_src
+                    WHERE s.stage_sys_src IS NOT NULL AND (src.id IS NULL OR src.contract_id<>@full))
+                OR EXISTS(SELECT 1 FROM dbo.positions p JOIN @positions own ON own.id=p.id
+                    LEFT JOIN dbo.positions src ON src.id=p.stage_src LEFT JOIN dbo.systems sy ON sy.id=src.system_id
+                    WHERE p.stage_src IS NOT NULL AND (src.id IS NULL OR sy.id IS NULL OR sy.contract_id<>@full))
+                OR EXISTS(SELECT 1 FROM dbo.systems s WHERE s.contract_id<>@stage
+                    AND (s.parent_id IN(SELECT id FROM @systems) OR s.stage_sys_src IN(SELECT id FROM @systems)))
+                OR EXISTS(SELECT 1 FROM dbo.positions p WHERE p.id NOT IN(SELECT id FROM @positions)
+                    AND (p.parent_id IN(SELECT id FROM @positions) OR p.stage_src IN(SELECT id FROM @positions)))
+                OR EXISTS(SELECT 1 FROM dbo.act_lines a JOIN @positions p ON p.id=a.position_id)
+                THEN 1 ELSE 0 END;
+            """, conn, tx);
+        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+        cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
+        if (SqlInteger.RequireInt32(cmd.ExecuteScalar()) != 0)
+            throw new SqlWriteDependencyException("У этапа есть внешние или некорректные связи строк. Удаление запрещено.");
+    }
+
     /// <summary>
     /// Computed rest is locked against direct edits, not against internal
     /// recomputation. If an act exists for it, do not mutate its row prices or

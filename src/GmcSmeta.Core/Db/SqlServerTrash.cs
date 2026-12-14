@@ -70,7 +70,24 @@ public static partial class SqlServerTrash
 
     /// <summary>Полная копия документа перед удалением (trash.keep_contract). Возвращает id записи корзины.</summary>
     public static long KeepContract(SqlConnection conn, SqlTransaction tx, long contractId, bool allowStage = false,
-        long? expectedObjectId = null, string? confirmedDiscard = null)
+        long? expectedObjectId = null, string? confirmedDiscard = null) =>
+        KeepContractCore(conn, tx, contractId, allowStage, expectedObjectId, confirmedDiscard, null);
+
+    internal sealed record StageDeletionProof(string Digest, int Systems, int Positions);
+
+    internal static StageDeletionProof CaptureStageDeletionProof(SqlConnection conn, SqlTransaction tx, long stageId) =>
+        StageProof(BuildContractDump(conn, tx, stageId, allowStage: true, expectedObjectId: null, checkExternal: false));
+
+    internal static long KeepStageContract(SqlConnection conn, SqlTransaction tx, long stageId, StageDeletionProof expected) =>
+        KeepContractCore(conn, tx, stageId, true, null, null, expected);
+
+    private static StageDeletionProof StageProof(Dictionary<string, object?> dump) =>
+        new(SqlActSignatureCommand.Digest(dump),
+            ((List<Dictionary<string, object?>>)dump["systems"]!).Count,
+            ((List<Dictionary<string, object?>>)dump["positions"]!).Count);
+
+    private static long KeepContractCore(SqlConnection conn, SqlTransaction tx, long contractId, bool allowStage,
+        long? expectedObjectId, string? confirmedDiscard, StageDeletionProof? stageProof)
     {
         string title, objectName;
         using (var cmd = new SqlCommand(
@@ -97,6 +114,8 @@ public static partial class SqlServerTrash
                 throw new InvalidOperationException("Состав удаляемых данных изменился. Повторите проверку.");
             dump = preview.Dump;
         }
+        if (stageProof is not null && StageProof(dump) != stageProof)
+            throw new SqlWriteDependencyException("Состав удаляемого этапа изменился после подтверждения.");
         return Store(conn, tx, "contract", title, objectName, dump);
     }
 
@@ -115,7 +134,7 @@ public static partial class SqlServerTrash
     }
 
     private static Dictionary<string, object?> BuildContractDump(SqlConnection conn, SqlTransaction tx,
-        long contractId, bool allowStage, long? expectedObjectId)
+        long contractId, bool allowStage, long? expectedObjectId, bool checkExternal = true)
     {
         if (!allowStage) SqlServerWorkspace.RequireDeletionScope(conn, tx, contractId, wholeObject: false,
             expectedObjectId: expectedObjectId);
@@ -124,7 +143,7 @@ public static partial class SqlServerTrash
         var snapshot = JsonSerializer.SerializeToElement(dump, JsonOptions);
         TrashRestoreSafety.ValidateSnapshot(snapshot, "contract", allowStage);
         ValidateCurrentKpSourceLinks(conn, tx, snapshot, restoring: false);
-        RequireNoExternalDependencies(conn, tx, snapshot);
+        if (checkExternal) RequireNoExternalDependencies(conn, tx, snapshot);
         return dump;
     }
 
@@ -179,8 +198,14 @@ public static partial class SqlServerTrash
         string objectName, Dictionary<string, object?> dump)
     {
         using var cmd = new SqlCommand(
-            "INSERT dbo.trash (kind,title,object_name,[rows],deleted_at,deleted_by,data) " +
-            "OUTPUT INSERTED.id VALUES (@kind,@title,@object,@rows,@at,@by,@data)", conn, tx);
+            """
+            DECLARE @created TABLE(id bigint NOT NULL);
+            INSERT dbo.trash (kind,title,object_name,[rows],deleted_at,deleted_by,data)
+            OUTPUT INSERTED.id INTO @created VALUES (@kind,@title,@object,@rows,@at,@by,@data);
+            SELECT t.id FROM dbo.trash t JOIN @created c ON c.id=t.id
+            WHERE t.kind=@kind AND t.[rows]=@rows
+                AND CONVERT(varbinary(max),t.data)=CONVERT(varbinary(max),@data);
+            """, conn, tx);
         cmd.Parameters.Add("@kind", SqlDbType.NVarChar, 16).Value = kind;
         cmd.Parameters.Add("@title", SqlDbType.NVarChar, -1).Value = title;
         cmd.Parameters.Add("@object", SqlDbType.NVarChar, -1).Value = objectName;

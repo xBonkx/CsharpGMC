@@ -560,6 +560,52 @@ internal static class SqlSchema32StructuralChecks
             Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent))
                 .Rows.Single().PerStage.SequenceEqual(new[]{0m,0m}),
             "Whole-stage clear did not preserve the linked-allocation boundary.");
+        // A populated stage must be removed with its exact restorable trash
+        // snapshot, while all derived remainder quantities return atomically.
+        var deleteAllocation=SqlStageAllocationCommand.CreateOwnedSchema32(nonce,
+            Await(SqlStageAllocationCommand.CaptureOwnedSchema32Async(cs,nonce,creationParent,secondId,[allocationSource])),
+            [new(secondId,allocationSource,2m)],Guid.NewGuid(),session);
+        Applied(deleteAllocation.Intent,deleteAllocation);
+        SqlStageDeleteCommand DeleteStage(Guid owner)=>SqlStageDeleteCommand.CreateOwnedSchema32(nonce,
+            Await(SqlStageDeleteCommand.CaptureOwnedSchema32Async(cs,nonce,creationParent,secondId)),Guid.NewGuid(),owner);
+        var disabledDelete=DeleteStage(session);
+        Check(Execute(disabledDelete.Intent,disabledDelete).State==SqlWriteExecutionState.Rejected,
+            "Disabled stage deletion executed.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var enable=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=@kind AND enabled=0 AND protocol_version=2",conn,tx);
+            enable.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlStageDeleteCommand.FixtureKind;
+            Check(enable.ExecuteNonQuery()==1,"Missing stage deletion registration.");
+            tx.Commit();
+        }
+        var staleDelete=DeleteStage(session);
+        var peerStageRename=SqlStageRenameCommand.CreateOwnedSchema32(nonce,
+            Await(SqlStageRenameCommand.CaptureOwnedSchema32Async(cs,nonce,creationParent,secondId)),
+            "Peer changed deletion target",Guid.NewGuid(),peer);
+        Applied(peerStageRename.Intent,peerStageRename);
+        Check(Execute(staleDelete.Intent,staleDelete).State==SqlWriteExecutionState.Rejected,
+            "Stale stage deletion removed a peer change.");
+        var deleteStage=DeleteStage(session);
+        var deleteAck=Applied(deleteStage.Intent,deleteStage);
+        var afterDelete=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
+        var trashRows=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT [rows] FROM dbo.trash WHERE kind=N'contract'
+                AND JSON_VALUE(data,'$.contracts[0].id')=CONVERT(nvarchar(32),@id)
+                """,conn,tx);
+            cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=secondId;
+            return SqlReadCancellation.Scalar(cmd,ct);
+        },default));
+        Check(deleteAck.Receipt?.Changes.Count==3 && afterDelete.Stages.Count==1 &&
+            afterDelete.Stages[0].Id==createdId && afterDelete.Rows.Single().Rest==10m &&
+            SqlInteger.RequireInt64(trashRows)==2 &&
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,deleteStage.Intent).State==SqlWriteExecutionState.ConfirmedApplied,
+            "Stage deletion, trash, remainder or journal not confirmed.");
+        Pass("s1_schema32_stage_deletion_exact_trash_rest_and_stale_peer_guard");
         var delayedAllocation=Allocation(2m,null,session);
         var delayedCreation=CreateStage(false,session);
         var delayedTransfer=Move(Transfer());

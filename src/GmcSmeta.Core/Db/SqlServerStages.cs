@@ -940,22 +940,38 @@ public static partial class SqlServerStages
         if ((expectedFullId is long expected && expected != fullId) ||
             (documentBaseline is not null && documentBaseline.ContractId != fullId))
             throw new DBConcurrencyException("Этап не принадлежит выбранному полному КП.");
-        RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Delete);
-        RequireNoDependentDocuments(conn, tx, stageId);
-        var info = DescribeContract(conn, tx, stageId);
-        SqlServerTrash.KeepContract(conn, tx, stageId, allowStage: true);
-        LogDelete(conn, tx, stageId, $"{info.ObjectName}: {info.Title}");
-        DeleteStageRows(conn, tx, stageId);
-        Execute(conn, tx, "DELETE FROM dbo.contracts WHERE id=@id", stageId);
-        RefreshStageGroup(conn, tx, fullId);
+        DeleteStageCore(conn, tx, fullId, stageId);
         SqlServerWorkspace.BumpRevision(conn, tx);
         tx.Commit();
     }
 
-    internal static void RefreshStageGroup(SqlConnection conn, SqlTransaction tx, long fullId)
+    internal static long DeleteStageCore(SqlConnection conn, SqlTransaction tx, long fullId, long stageId,
+        SqlServerTrash.StageDeletionProof? proof = null, Guid? operation = null)
+    {
+        RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Delete);
+        RequireNoDependentDocuments(conn, tx, stageId);
+        if (proof is not null) RequireScopedStageDeleteLinks(conn, tx, fullId, stageId);
+        var info = DescribeContract(conn, tx, stageId);
+        var trashId = proof is null ? SqlServerTrash.KeepContract(conn, tx, stageId, allowStage: true) :
+            SqlServerTrash.KeepStageContract(conn, tx, stageId, proof);
+        LogDelete(conn, tx, stageId, $"{info.ObjectName}: {info.Title}" +
+            (operation is Guid op ? $" | S1:{op:N}:trash:{trashId}" : ""));
+        DeleteStageRows(conn, tx, stageId, proof);
+        using (var delete = new SqlCommand("DELETE FROM dbo.contracts WHERE id=@id AND stage_of=@full", conn, tx))
+        {
+            delete.Parameters.Add("@id", SqlDbType.BigInt).Value = stageId;
+            delete.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+            if (SqlDmlCount.Execute(delete) != 1)
+                throw new DBConcurrencyException("Этап изменил принадлежность.");
+        }
+        RefreshStageGroup(conn, tx, fullId, verifyMoney: proof is not null);
+        return trashId;
+    }
+
+    internal static void RefreshStageGroup(SqlConnection conn, SqlTransaction tx, long fullId, bool verifyMoney = false)
     {
         if (RestDoc(conn, tx, fullId) is long restId)
-            SyncRestCore(conn, tx, fullId, restId);
+            SyncRestCore(conn, tx, fullId, restId, verifyMoney: verifyMoney);
         SyncParentMoney(conn, tx, fullId);
     }
 
@@ -1212,10 +1228,12 @@ public static partial class SqlServerStages
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         cmd.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = details;
         cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-        cmd.ExecuteNonQuery();
+        if (SqlDmlCount.Execute(cmd) != 1)
+            throw new DBConcurrencyException("Не подтверждён журнал удаления этапа.");
     }
 
-    private static void DeleteStageRows(SqlConnection conn, SqlTransaction tx, long stageId)
+    private static void DeleteStageRows(SqlConnection conn, SqlTransaction tx, long stageId,
+        SqlServerTrash.StageDeletionProof? proof = null)
     {
         // Зависимые строки этапа: как в Python delete_sql_document_tree — строки актов
         // раньше позиций (FK NO ACTION), дети раньше родителей.
@@ -1223,7 +1241,7 @@ public static partial class SqlServerStages
             "DELETE al FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id WHERE a.contract_id=@id", conn, tx))
         {
             actLines.Parameters.Add("@id", SqlDbType.BigInt).Value = stageId;
-            actLines.ExecuteNonQuery();
+            ExecuteDelete(actLines, 0);
         }
         foreach (var table in new[] { "procurement", "movements", "shipment_lines" })
             using (var delete = new SqlCommand(
@@ -1231,44 +1249,51 @@ public static partial class SqlServerStages
                 "JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=@id", conn, tx))
             {
                 delete.Parameters.Add("@id", SqlDbType.BigInt).Value = stageId;
-                delete.ExecuteNonQuery();
+                ExecuteDelete(delete, 0);
             }
         using (var positions = new SqlCommand(
             "DELETE p FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
             "WHERE sy.contract_id=@id", conn, tx))
         {
             positions.Parameters.Add("@id", SqlDbType.BigInt).Value = stageId;
-            positions.ExecuteNonQuery();
+            ExecuteDelete(positions, proof?.Positions ?? 0);
         }
         using (var systems = new SqlCommand(
             "DELETE FROM dbo.systems WHERE contract_id=@id", conn, tx))
         {
             systems.Parameters.Add("@id", SqlDbType.BigInt).Value = stageId;
-            systems.ExecuteNonQuery();
+            ExecuteDelete(systems, proof?.Systems ?? 0);
         }
         using (var actsHead = new SqlCommand(
             "DELETE FROM dbo.acts WHERE contract_id=@id", conn, tx))
         {
             actsHead.Parameters.Add("@id", SqlDbType.BigInt).Value = stageId;
-            actsHead.ExecuteNonQuery();
+            ExecuteDelete(actsHead, 0);
         }
         using (var smr = new SqlCommand(
             "DELETE FROM dbo.smr_costs WHERE contract_id=@id", conn, tx))
         {
             smr.Parameters.Add("@id", SqlDbType.BigInt).Value = stageId;
-            smr.ExecuteNonQuery();
+            ExecuteDelete(smr, 0);
         }
         using (var attachments = new SqlCommand(
             "DELETE FROM dbo.attachments WHERE contract_id=@id", conn, tx))
         {
             attachments.Parameters.Add("@id", SqlDbType.BigInt).Value = stageId;
-            attachments.ExecuteNonQuery();
+            ExecuteDelete(attachments, 0);
         }
         using (var specs = new SqlCommand(
             "DELETE FROM dbo.spec_revisions WHERE contract_id=@id", conn, tx))
         {
             specs.Parameters.Add("@id", SqlDbType.BigInt).Value = stageId;
-            specs.ExecuteNonQuery();
+            ExecuteDelete(specs, 0);
+        }
+
+        void ExecuteDelete(SqlCommand command, int expected)
+        {
+            if (proof is null) command.ExecuteNonQuery();
+            else if (SqlDmlCount.Execute(command) != expected)
+                throw new DBConcurrencyException("Состав удаляемых строк этапа изменился.");
         }
     }
 

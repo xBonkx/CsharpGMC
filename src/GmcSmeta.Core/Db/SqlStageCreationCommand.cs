@@ -130,7 +130,8 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
         return new(epoch, fullId, objectId, agreement, name, digest, members.AsReadOnly(), rest, restDigest);
     }
 
-    private static string ReadRestDigest(SqlConnection conn, SqlTransaction tx, long fullId, CancellationToken token)
+    internal static string ReadRestDigest(SqlConnection conn, SqlTransaction tx, long fullId, CancellationToken token,
+        bool includeExistingRest = false)
     {
         using var cmd = new SqlCommand("""
             SELECT s.id,s.stage_sum FROM dbo.contracts s WHERE s.stage_of=@full ORDER BY s.id;
@@ -153,8 +154,15 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
                 ORDER BY sy.contract_id,p.id;
             SELECT [key],rules FROM dbo.tags
                 WHERE [key]=(SELECT form FROM dbo.contracts WHERE id=@full) ORDER BY [key];
+            SELECT smr_mode,smr_amount,transport_amount,pnr_amount FROM dbo.contracts WHERE id=@full AND @existing=1;
+            SELECT sy.* FROM dbo.systems sy JOIN dbo.contracts s ON s.id=sy.contract_id
+                WHERE s.stage_of=@full AND s.stage_rest=1 AND @existing=1 ORDER BY sy.id;
+            SELECT p.* FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                JOIN dbo.contracts s ON s.id=sy.contract_id
+                WHERE s.stage_of=@full AND s.stage_rest=1 AND @existing=1 ORDER BY p.id;
             """, conn, tx);
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+        cmd.Parameters.Add("@existing", SqlDbType.Bit).Value = includeExistingRest;
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
         using var sha = System.Security.Cryptography.SHA256.Create();

@@ -1,0 +1,140 @@
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>Owned stage lifecycle deletion. The exact validated trash
+/// snapshot, existing row deletion, remainder refresh and receipt commit as
+/// one operation. Restoration remains a separate reviewed lifecycle action.</summary>
+internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
+{
+    internal const string FixtureKind = "fixture32_stage_delete";
+    internal string FixtureNonce { get; }
+    internal SqlWriteIntent Intent { get; }
+    public string Kind => FixtureKind;
+
+    internal sealed record Context(SqlStageTargetCommand.Original Financial,
+        SqlStageCreationCommand.Original Group, string? RestDigest);
+    internal sealed record Original(Context Context, SqlServerTrash.StageDeletionProof Proof);
+    private readonly Original original;
+    private readonly SqlWriteScopePlan scope;
+    private readonly bool refreshParent;
+    private readonly (decimal Smr, decimal Transport) expectedParent;
+
+    private SqlStageDeleteCommand(string nonce, Original original, Guid operation, Guid session)
+    {
+        if (!Guid.TryParseExact(nonce, "N", out _))
+            throw new ArgumentException("Exact owned fixture nonce required.");
+        FixtureNonce = nonce;
+        this.original = original;
+        var context = original.Context;
+        var h = context.Financial.Identity;
+        var money = context.Financial.Money;
+        refreshParent = money.Stages.Any(s => !s.Rest && s.Target.Value is not null);
+        expectedParent = SqlServerStages.TotalParentMoney(context.Financial.Parts.Where(p => p.Id != h.StageId));
+        var changes = new List<SqlWriteChange>
+        {
+            new(Target(h.StageId, "stage_exists"), SqlWriteValue.From(true), SqlWriteValue.From(false)),
+            new(Target(h.StageId, "stage_trash_snapshot"), SqlWriteValue.From(null), SqlWriteValue.From(original.Proof.Digest)),
+            new(Target(h.FullId, "stage_membership"), SqlWriteValue.From(Membership(money.Stages)),
+                SqlWriteValue.From(Membership(money.Stages.Where(s => s.Id != h.StageId))))
+        };
+        if (refreshParent)
+        {
+            changes.Add(new(Target(h.FullId, "smr_mode"), money.Mode, SqlWriteValue.From("sum")));
+            changes.Add(new(Target(h.FullId, "smr_amount"), money.Smr, SqlWriteValue.From((double)expectedParent.Smr)));
+            changes.Add(new(Target(h.FullId, "transport_amount"), money.Transport, SqlWriteValue.From((double)expectedParent.Transport)));
+        }
+        Intent = new(operation, session, FixtureKind, changes,
+            [new(Target(h.FullId, "stage_delete_snapshot"), SqlWriteValue.From(SqlActSignatureCommand.Digest(original)))],
+            protocolEpoch: h.Epoch);
+        var requests = SqlStageRenameCommand.IdentityScopes(h).ToList();
+        requests.Add(new(new(SqlWriteEntity.Object, h.ObjectId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive));
+        foreach (var id in money.Stages.Select(s => s.Id).Append(h.FullId))
+            requests.Add(new(new(SqlWriteEntity.Contract, id, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive));
+        foreach (var role in new[] { SqlWriteScopeRole.Membership, SqlWriteScopeRole.Structure, SqlWriteScopeRole.Aggregate })
+            requests.Add(new(new(SqlWriteEntity.Contract, h.FullId, role), SqlWriteLockMode.Exclusive));
+        foreach (var role in new[] { SqlWriteScopeRole.Identity, SqlWriteScopeRole.Membership, SqlWriteScopeRole.Structure })
+            requests.Add(new(new(SqlWriteEntity.Contract, h.StageId, role), SqlWriteLockMode.Exclusive));
+        scope = new(requests.Concat(Intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
+    }
+
+    private static SqlWriteTarget Target(long id, string field) => new(SqlWriteEntity.Contract, id, field);
+    private static string Membership(IEnumerable<SqlStageTargetCommand.StageMoney> stages) =>
+        SqlActSignatureCommand.Digest(stages.Select(s => s.Id).OrderBy(id => id).ToArray());
+
+    private static Context ReadContext(SqlConnection conn, SqlTransaction tx, long fullId, long stageId,
+        CancellationToken token = default)
+    {
+        var finance = SqlStageTargetCommand.Read(conn, tx, fullId, stageId, token);
+        var group = SqlStageCreationCommand.Read(conn, tx, fullId, false, token, validateCreation: false);
+        if (group.AgreementId is not null || finance.Money.HasProtectedDocuments)
+            throw new SqlWriteDependencyException("Этап связан с договором или КС; удаление требует отдельной проверки.");
+        var rest = finance.Money.Stages.SingleOrDefault(s => s.Rest);
+        if (rest is not null && finance.Money.Stages.Any(s => !s.Rest && s.Target.Value is not null) &&
+            rest.Mode.Value is not "sum")
+            throw new SqlWriteDependencyException("Пересчёт подписанного КП с расчётным СМР остатка ещё не подтверждён.");
+        var restDigest = rest is null ? null :
+            SqlStageCreationCommand.ReadRestDigest(conn, tx, fullId, token, includeExistingRest: true);
+        return new(finance, group, restDigest);
+    }
+
+    internal static Task<Original> CaptureOwnedSchema32Async(string cs, string nonce, long fullId, long stageId,
+        CancellationToken token = default) => SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+        {
+            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
+            var context = ReadContext(conn, tx, fullId, stageId, ct);
+            var proof = SqlServerStages.CaptureScopedStageDeletionProof(conn, tx, fullId, stageId);
+            ct.ThrowIfCancellationRequested();
+            return new Original(context, proof);
+        }, token);
+
+    internal static SqlStageDeleteCommand CreateOwnedSchema32(string nonce, Original original, Guid operation, Guid session) =>
+        new(nonce, original, operation, session);
+
+    private void RequireIntent(SqlWriteIntent intent)
+    {
+        if (intent.RequestFingerprint != Intent.RequestFingerprint)
+            throw new ArgumentException("Exact stage deletion intent required.");
+    }
+
+    public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
+    public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
+
+    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    {
+        RequireIntent(intent);
+        var h = original.Context.Financial.Identity;
+        var current = ReadContext(conn, tx, h.FullId, h.StageId);
+        if (SqlActSignatureCommand.Digest(current) != SqlActSignatureCommand.Digest(original.Context))
+            throw new SqlWriteDependencyException("Состав этапов или остатка изменился после подтверждения.");
+        var trash = SqlServerStages.DeleteStageCore(conn, tx, h.FullId, h.StageId, original.Proof, intent.OperationId);
+        if (trash <= 0) throw new InvalidDataException("Копия этапа в корзине не подтверждена.");
+        var after = SqlStageTargetCommand.ReadNative(conn, tx, h, default, expectStage: false);
+        var before = current.Financial.Money;
+        var remaining = before.Stages.Where(s => s.Id != h.StageId).ToArray();
+        if (after.HasProtectedDocuments || !after.Stages.Select(s => s.Id).SequenceEqual(remaining.Select(s => s.Id)) ||
+            !after.Mode.Equals(refreshParent ? SqlWriteValue.From("sum") : before.Mode) ||
+            !after.Smr.Equals(refreshParent ? SqlWriteValue.From((double)expectedParent.Smr) : before.Smr) ||
+            !after.Transport.Equals(refreshParent ? SqlWriteValue.From((double)expectedParent.Transport) : before.Transport))
+            throw new InvalidDataException("Удаление этапа или итоги полного КП не подтверждены.");
+        for (var i = 0; i < remaining.Length; i++)
+        {
+            var saved = after.Stages[i];
+            var expected = remaining[i];
+            // Only the verified derived remainder amounts may change.
+            if (expected.Rest && !refreshParent)
+                expected = expected with { Smr = saved.Smr, Transport = saved.Transport, Pnr = saved.Pnr };
+            if (saved != expected)
+                throw new InvalidDataException("Изменены посторонние денежные данные этапа.");
+        }
+        return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected,
+            c.Target.Field switch
+            {
+                "stage_exists" => SqlWriteValue.From(after.Stages.Any(s => s.Id == h.StageId)),
+                "stage_trash_snapshot" => SqlWriteValue.From(original.Proof.Digest),
+                "stage_membership" => SqlWriteValue.From(Membership(after.Stages)),
+                "smr_mode" => after.Mode, "smr_amount" => after.Smr, "transport_amount" => after.Transport,
+                _ => throw new InvalidDataException("Unexpected stage deletion receipt target.")
+            })));
+    }
+}
