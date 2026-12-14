@@ -121,7 +121,9 @@ public partial class ActsEditorView
         catch(Exception ex)
         {
             SetStatus("Сумма не сохранена: "+ex.Message,true);
-            // Retain entered text; it was not dispatched.
+            // Preserve invalid raw input before permitting a reload/navigation.
+            box.Text=Money.Format(ChargeValue(_details,kind));
+            ShowActRecoveryText(ChargeLabel(kind)+": "+raw+"\n"+ex.Message);
         }
     }
 
@@ -168,7 +170,8 @@ public partial class ActsEditorView
         if(_scopedReadNonce is null || Keyboard.Modifiers!=ModifierKeys.Control ||
             e.Key is not (Key.Z or Key.Y) || e.OriginalSource is TextBox) return;
         e.Handled=true;
-        _=ApplyScopedHistoryAsync(e.Key==Key.Y);
+        try { _=ApplyScopedHistoryAsync(e.Key==Key.Y); }
+        catch(Exception ex) { SetStatus("История S-01: "+ex.Message,true); }
     }
 
     internal Task ApplyScopedHistoryAsync(bool redo)

@@ -205,10 +205,11 @@ public partial class ActsEditorView : UserControl
 
     public void RefreshFromServer()
     {
-        if (_contractId == 0 || _building || ActWritePending || _actLoadRequired || ScopedChargeHasPendingInput()) return;
+        if (_contractId == 0 || _building || ActWritePending || _actLoadRequired) return;
+        if (ScopedChargeHasPendingInput()) return;
         if (_scopedPending is { } pending)
         {
-            _ = RunScopedActWriteAsync(pending,reconcileOnly:true);
+            ScopedWriteCompletion = RunScopedActWriteAsync(pending,reconcileOnly:true);
             return;
         }
         if (_sheet is not null && (!GridEditInteraction.TryCommitEditor(ActGrid) || ActWritePending)) return;
