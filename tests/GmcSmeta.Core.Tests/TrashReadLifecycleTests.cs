@@ -42,16 +42,20 @@ public sealed class TrashReadLifecycleTests
         Assert.Contains("BlockUncertainCommit()", source);
         Assert.Contains("ReadOwnedStageEntriesAsync", source);
         Assert.Contains("await SelectScopedStageAsync(nonce);", source);
-        Assert.Contains("if (_scopedNonce is not null) return; // no legacy fallback", source);
+        Assert.Contains("await SelectScopedStageAsync(nonce, forget: true);", source);
+        Assert.Contains("return; // no legacy fallback", source);
+        Assert.Contains("SqlTrashForgetCommand.CaptureOwnedEntryAsync", source);
         Assert.Contains("SqlStageRestoreCommand.CaptureOwnedEntryAsync", source);
         Assert.Contains("ScopedSelection = original;", source);
-        Assert.Contains("if (ScopedSelection is not null && IsLoaded) DialogResult = true;", source);
+        Assert.Contains("if ((ScopedSelection is not null || ScopedForgetSelection is not null) && IsLoaded) DialogResult = true;", source);
         var main = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MainWindow.xaml.cs"));
         Assert.Contains("PageHost.Content is EstimateView { ScopedNonce: not null } scoped", main);
         Assert.Contains("_ = scoped.OpenScopedStageTrashAsync();", main);
         var stages = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.ScopedStages.cs"));
         Assert.Contains("dialog.ScopedSelection is not { } original", stages);
         Assert.Contains("SqlStageRestoreCommand.CreateOwnedSchema32(nonce, original", stages);
+        Assert.Contains("SqlTrashForgetCommand.CreateOwnedSchema32(nonce, discard", stages);
+        Assert.Contains("await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(forget.Intent, forget)", stages);
         Assert.Contains("await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command)", stages);
         Assert.Contains("restoration.ReadReceiptValues(conn, tx, token)", stages);
     }
