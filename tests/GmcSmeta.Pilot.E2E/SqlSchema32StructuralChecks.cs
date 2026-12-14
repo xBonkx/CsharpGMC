@@ -908,6 +908,119 @@ internal static class SqlSchema32StructuralChecks
         Check(!remainingTrash.Any(e=>e.Id==discardId || e.Id==objectDiscardId) &&
             remainingTrash.Any(e=>e.Id==protectedId),"Permanent discard changed another protected snapshot.");
         Pass("s1_schema32_trash_forget_exact_standalone_receipt_and_protected_snapshot");
+        // Use the real trash capture on isolated synthetic rows rather than a
+        // shortened hand-authored JSON; exact restore requires every column.
+        (long Trash,long Object,long Contract) SeedRestore(bool wholeObject,bool removeObject)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            AdmitFixtureDrift(conn,tx,SqlStageRestoreCommand.FixtureKind,creationParent);
+            using var seed=new SqlCommand("""
+                INSERT dbo.objects(name,customer,address,folder,note,created_at,customer_full,site_full,
+                    cust_org,cust_post,cust_name,second_role,second_org,second_post,second_name,work_title,archived,form,archived_on,works_start)
+                VALUES(N'S1 restore object',N'customer',N'',N'',N'object note',SYSUTCDATETIME(),N'',N'',
+                    N'',N'',N'',N'',N'',N'',N'',N'Монтаж',0,N'',NULL,N'');
+                DECLARE @obj bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by)
+                VALUES(@obj,N'kp',N'S1 standalone restore',N'',N'',N'',22,100,20,N'',N'',0,
+                    SYSUTCDATETIME(),N'sum',0,N'contract note',N'',0,N'',N'',10,N'',0,N'');
+                DECLARE @doc bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                VALUES(@doc,N'S1 restore system',0,N'',N'');
+                DECLARE @sys bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
+                VALUES(@sys,N'S1 restore root',10,2,0,0);
+                DECLARE @root bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,parent_id,name,qty,price,work_price,[order])
+                VALUES(@sys,@root,N'S1 restore component',4,1,0,1);
+                SELECT @obj,@doc;
+                """,conn,tx);
+            long obj,doc;
+            using(var reader=seed.ExecuteReader())
+            {
+                Check(reader.Read(),"Missing standalone restore fixture.");
+                obj=SqlInteger.ReadInt64(reader,0);doc=SqlInteger.ReadInt64(reader,1);
+                Check(!reader.Read()&&!reader.NextResult(),"Ambiguous standalone restore fixture.");
+            }
+            var trash=wholeObject ? SqlServerTrash.KeepObject(conn,tx,obj) : SqlServerTrash.KeepContract(conn,tx,doc,expectedObjectId:obj);
+            using var delete=new SqlCommand("""
+                DELETE p FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=@doc;
+                IF @@ROWCOUNT<>2 THROW 51007,'Missing owned restore positions',1;
+                DELETE dbo.systems WHERE contract_id=@doc;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing owned restore system',1;
+                DELETE dbo.contracts WHERE id=@doc;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing owned restore document',1;
+                IF @remove=1 BEGIN
+                    DELETE dbo.objects WHERE id=@obj;
+                    IF @@ROWCOUNT<>1 THROW 51007,'Missing owned restore object',1;
+                END;
+                """,conn,tx);
+            delete.Parameters.Add("@doc",SqlDbType.BigInt).Value=doc;
+            delete.Parameters.Add("@obj",SqlDbType.BigInt).Value=obj;
+            delete.Parameters.Add("@remove",SqlDbType.Bit).Value=wholeObject||removeObject;
+            delete.ExecuteNonQuery();
+            tx.Commit();
+            return (trash,obj,doc);
+        }
+        var standaloneFixture=SeedRestore(false,false);
+        var objectFixture=SeedRestore(true,true);
+        var missingDestination=SeedRestore(false,true);
+        SqlStandaloneTrashRestoreCommand RestoreStandalone(long id,Guid owner)=>SqlStandaloneTrashRestoreCommand.CreateOwnedSchema32(
+            nonce,Await(SqlStandaloneTrashRestoreCommand.CaptureOwnedEntryAsync(cs,nonce,Shown(id),epoch)),Guid.NewGuid(),owner);
+        var disabledStandalone=RestoreStandalone(standaloneFixture.Trash,session);
+        Check(Execute(disabledStandalone.Intent,disabledStandalone).State==SqlWriteExecutionState.Rejected,
+            "Disabled standalone restore executed.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var enable=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=@kind AND enabled=0 AND protocol_version=2",conn,tx);
+            enable.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlStandaloneTrashRestoreCommand.FixtureKind;
+            Check(enable.ExecuteNonQuery()==1,"Missing standalone restore registration.");
+            tx.Commit();
+        }
+        var standaloneRestore=RestoreStandalone(standaloneFixture.Trash,session);
+        var duplicateRestore=RestoreStandalone(standaloneFixture.Trash,peer);
+        var competingDiscard=Forget(standaloneFixture.Trash,peer);
+        Check(standaloneRestore.PrepareScope(standaloneRestore.Intent).ConflictsWith(competingDiscard.PrepareScope(competingDiscard.Intent)),
+            "Restore and permanent discard did not fence the same trash record.");
+        var standaloneAck=Applied(standaloneRestore.Intent,standaloneRestore);
+        var restoredStandalone=Await(standaloneRestore.ReadConfirmedRestoredIdAsync(cs,session,standaloneAck));
+        Check(restoredStandalone!=standaloneFixture.Contract &&
+            Execute(duplicateRestore.Intent,duplicateRestore).State==SqlWriteExecutionState.Rejected &&
+            Execute(competingDiscard.Intent,competingDiscard).State==SqlWriteExecutionState.Rejected &&
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,standaloneRestore.Intent).State==SqlWriteExecutionState.ConfirmedApplied,
+            "Standalone restore identity, competing writer or journal recovery failed.");
+        var objectRestore=RestoreStandalone(objectFixture.Trash,peer);
+        var objectAck=Applied(objectRestore.Intent,objectRestore);
+        var restoredObject=Await(objectRestore.ReadConfirmedRestoredIdAsync(cs,peer,objectAck));
+        var replacementRestore=RestoreStandalone(missingDestination.Trash,session);
+        var replacementAck=Applied(replacementRestore.Intent,replacementRestore);
+        var replacementContract=Await(replacementRestore.ReadConfirmedRestoredIdAsync(cs,session,replacementAck));
+        var verifiedStandalone=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT COUNT_BIG(*) FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id
+                JOIN dbo.systems sy ON sy.contract_id=c.id JOIN dbo.positions root ON root.system_id=sy.id
+                JOIN dbo.positions child ON child.system_id=sy.id AND child.parent_id=root.id
+                WHERE ((c.id=@doc AND o.id=@originalObject) OR o.id=@restoredObject OR
+                       (c.id=@replacement AND o.id<>@missingObject))
+                  AND c.note=N'contract note' AND o.archived=0 AND root.name=N'S1 restore root'
+                  AND child.name=N'S1 restore component' AND root.qty=10 AND child.qty=4
+                """,conn,tx);
+            cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=restoredStandalone;
+            cmd.Parameters.Add("@originalObject",SqlDbType.BigInt).Value=standaloneFixture.Object;
+            cmd.Parameters.Add("@restoredObject",SqlDbType.BigInt).Value=restoredObject;
+            cmd.Parameters.Add("@replacement",SqlDbType.BigInt).Value=replacementContract;
+            cmd.Parameters.Add("@missingObject",SqlDbType.BigInt).Value=missingDestination.Object;
+            return SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct));
+        },default));
+        Check(restoredObject!=objectFixture.Object && verifiedStandalone==3,
+            "Standalone restore lost destination or exact root/component relationships.");
+        Pass("s1_schema32_trash_restore_standalone_object_kp_and_missing_destination");
         var delayedAllocation=Allocation(2m,null,session);
         var delayedCreation=CreateStage(false,session);
         var delayedTransfer=Move(Transfer());
