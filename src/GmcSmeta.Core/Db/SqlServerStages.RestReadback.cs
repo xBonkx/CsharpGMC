@@ -72,12 +72,29 @@ public static partial class SqlServerStages
                     row.Qty, StageAllocationCommandPolicy.ComputedRest(row.Rest));
                 if (reader.IsDBNull(5) || reader.IsDBNull(6) ||
                     !StageAllocationCommandPolicy.MatchesQuantity(Money.FromDouble(reader.GetDouble(6)), Money.FromDouble(want)) ||
-                    !string.IsNullOrEmpty(EstimateCellFormula.Read(reader.IsDBNull(7) ? "" : reader.GetString(7), "qty")))
+                    !RestComponentFormulaIsDerived(reader.IsDBNull(7) ? null : reader.GetString(7)))
                     needsRepair[source] = SqlInteger.ReadInt64(reader, 2);
             }
             if (!reader.NextResult() || reader.Read() || reader.NextResult())
                 throw new SqlWriteDependencyException("Неверная связь позиции или комплектующего остатка.");
             return needsRepair;
+        }
+    }
+
+    // Blank legacy payload has no formula; malformed JSON must not look like
+    // a valid derived value. Retain all other properties untouched here.
+    internal static bool RestComponentFormulaIsDerived(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return true;
+        try
+        {
+            using var json = System.Text.Json.JsonDocument.Parse(raw);
+            return json.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                !json.RootElement.TryGetProperty("qty", out _);
+        }
+        catch (System.Text.Json.JsonException error)
+        {
+            throw new InvalidDataException("Неверные формулы комплектующего остатка.", error);
         }
     }
 }

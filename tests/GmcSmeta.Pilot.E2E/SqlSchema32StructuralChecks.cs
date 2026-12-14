@@ -701,6 +701,74 @@ internal static class SqlSchema32StructuralChecks
             return SqlReadCancellation.Scalar(cmd,ct);
         },default));
         Check(Equals(repaired,2.8d),"Existing rest component was not repaired when root quantity stayed unchanged.");
+        // Malformed derived formulas must reject even if all displayed quantities
+        // were already correct. Use an owned-fixture drift, never a business bypass.
+        string? ReplaceRestFormula(string? value)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            AdmitFixtureDrift(conn,tx,SqlStageAllocationCommand.FixtureKind,creationParent);
+            using var patch=new SqlCommand("""
+                DECLARE @old TABLE(formulas nvarchar(max) NULL);
+                UPDATE p SET formulas=@f OUTPUT DELETED.formulas INTO @old
+                FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE sy.contract_id=@rest AND p.parent_id IS NOT NULL AND p.name=N'S1 creation component';
+                IF (SELECT COUNT(*) FROM @old)<>1 THROW 51000,N'Expected one synthetic rest child',1;
+                SELECT formulas FROM @old;
+                """,conn,tx);
+            patch.Parameters.Add("@rest",SqlDbType.BigInt).Value=restId;
+            patch.Parameters.Add("@f",SqlDbType.NVarChar,-1).Value=(object?)value??DBNull.Value;
+            var old=patch.ExecuteScalar() as string;
+            tx.Commit();
+            return old;
+        }
+        string AllocationRollbackEvidence()=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var snapshot=new SqlCommand("""
+                SELECT (SELECT c.id,c.smr_amount,c.transport_amount,c.pnr_amount
+                    FROM dbo.contracts c WHERE c.id IN(@full,@stage,@rest)
+                    ORDER BY c.id FOR JSON PATH, INCLUDE_NULL_VALUES) AS amounts,
+                    (SELECT p.id,p.qty,p.formulas,p.parent_id,p.stage_src
+                    FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                    WHERE sy.contract_id IN(@full,@stage,@rest)
+                    ORDER BY p.id FOR JSON PATH, INCLUDE_NULL_VALUES) AS positions,
+                    (SELECT COUNT_BIG(*) FROM dbo.change_log
+                    WHERE contract_id IN(@full,@stage,@rest)) AS audits;
+                """,conn,tx);
+            snapshot.Parameters.Add("@full",SqlDbType.BigInt).Value=creationParent;
+            snapshot.Parameters.Add("@stage",SqlDbType.BigInt).Value=createdId;
+            snapshot.Parameters.Add("@rest",SqlDbType.BigInt).Value=restId;
+            using var read=SqlReadCancellation.ExecuteReader(snapshot,ct);
+            if(!read.Read()) throw new InvalidDataException("Missing owned rollback evidence.");
+            return read.GetString(0)+"\n"+read.GetString(1)+"\n"+read.GetInt64(2).ToString(
+                System.Globalization.CultureInfo.InvariantCulture);
+        },default));
+        var preservedRestFormula=ReplaceRestFormula("{");
+        try
+        {
+            // Same quantity skips SetQtyCore for the rest: proves the new verifier.
+            ExpectMalformedRollback(3m,"=3+0",nameof(InvalidDataException));
+            // Changed quantity also reaches the old strict child normalizer:
+            // stage quantities/money are already being refreshed in this transaction.
+            ExpectMalformedRollback(4m,"=2+2",nameof(InvalidOperationException));
+
+            void ExpectMalformedRollback(decimal qty,string formula,string errorType)
+            {
+                var rejectedAllocation=Allocation(qty,formula,session);
+                var expectedRollback=AllocationRollbackEvidence();
+                var rejected=Execute(rejectedAllocation.Intent,rejectedAllocation);
+                Check(rejected.State==SqlWriteExecutionState.Rejected &&
+                    rejected.ErrorType==errorType && rejected.Receipt is null &&
+                    expectedRollback==AllocationRollbackEvidence(),
+                    "Malformed derived formula did not roll back allocation, money and audit together.");
+                Check(SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,rejectedAllocation.Intent).State==
+                    SqlWriteExecutionState.ConfirmedFenced &&
+                    expectedRollback==AllocationRollbackEvidence(),
+                    "Rejected allocation left an applied receipt or replayed DML.");
+            }
+        }
+        finally { ReplaceRestFormula(preservedRestFormula); }
+        Pass("s1_schema32_stage_bad_rest_formula_rolls_back_amounts_and_receipt");
         var editAllocation=Allocation(5m,"=2+3",session);
         var editAck=Applied(editAllocation.Intent,editAllocation);
         var inverseAllocation=editAllocation.CreateInverse(session,editAck,Guid.NewGuid());

@@ -1,5 +1,6 @@
 using System.Data;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 internal static class SqlSchema32ActChargeChecks
@@ -1667,12 +1668,24 @@ internal static class SqlSchema32ActChargeChecks
         ExtraApplied(extraRedo);
         var oldExtraOrder=ExtraBasis();
         var extraMove=SqlActExtraCommand.Move(nonce,oldExtraOrder,secondExtraId,0,extraId,true,Guid.NewGuid(),peer);
+        var competingMove=SqlActExtraCommand.Move(nonce,oldExtraOrder,secondExtraId,0,extraId,true,Guid.NewGuid(),session);
         var extraMoveAck=ExtraApplied(extraMove);
-        Check(ExtraBasis().Positions.Single(p=>p.Id==secondExtraId).Order<ExtraBasis().Positions.Single(p=>p.Id==extraId).Order,
-            "Extra movement did not apply exact order.");
+        var movedExtra=ExtraBasis();
+        Check(movedExtra.Positions.Single(p=>p.Id==secondExtraId).Order<movedExtra.Positions.Single(p=>p.Id==extraId).Order &&
+            movedExtra.Lines.SequenceEqual(oldExtraOrder.Lines),"Extra movement changed order or native line values incorrectly.");
+        Check(ExtraWrite(extraMove).AlreadyRecorded,"Replay of confirmed move did not return its existing receipt.");
+        Check(ExtraWrite(competingMove).State==SqlWriteExecutionState.Rejected &&
+            ExtraBasis().Positions.SequenceEqual(movedExtra.Positions) && ExtraBasis().Lines.SequenceEqual(movedExtra.Lines),
+            "A distinct stale move was accepted or altered peer data.");
         var moveUndo=extraMove.CreateInverse(peer,extraMoveAck,Guid.NewGuid());
-        ExtraApplied(moveUndo);
-        Check(ExtraBasis().Positions.SequenceEqual(oldExtraOrder.Positions),"Extra order undo lost original numbering.");
+        var moveUndoAck=ExtraApplied(moveUndo);
+        Check(ExtraBasis().Positions.SequenceEqual(oldExtraOrder.Positions) &&
+            ExtraBasis().Lines.SequenceEqual(oldExtraOrder.Lines),"Extra order undo lost original numbering or native line values.");
+        var moveRedo=moveUndo.CreateInverse(peer,moveUndoAck,Guid.NewGuid());
+        var moveRedoAck=ExtraApplied(moveRedo);
+        Check(ExtraBasis().Positions.SequenceEqual(movedExtra.Positions) &&
+            ExtraBasis().Lines.SequenceEqual(movedExtra.Lines),"Extra move redo did not restore the confirmed result.");
+        ExtraApplied(moveRedo.CreateInverse(peer,moveRedoAck,Guid.NewGuid()));
         var removeExtra=SqlActExtraCommand.Delete(nonce,ExtraBasis(),extraId,Guid.NewGuid(),session);
         var removeStale=SqlActExtraCommand.Delete(nonce,ExtraBasis(),extraId,Guid.NewGuid(),peer);
         ExtraApplied(removeExtra);
@@ -1700,6 +1713,58 @@ internal static class SqlSchema32ActChargeChecks
         Check(sharedBasis.Positions.Single(p=>p.Id==sharedId) is {Shared:true,CanonicalNew:false,Copyable:true} &&
             sharedBasis.PeerLines.Single(p=>p.Line.PositionId==sharedId).Signed,
             "Missing shared signed extra fixture.");
+        // Both views join the same global position order; a private drag must
+        // not renumber that shared row through the order-normalization batch.
+        int[] SharedOrders()=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT p.[order] FROM dbo.positions p JOIN dbo.act_lines l ON l.position_id=p.id
+                WHERE p.id=@position AND l.act_id IN (@draft,@signed) ORDER BY l.act_id;
+                """,conn,tx);
+            cmd.Parameters.Add("@position",SqlDbType.BigInt).Value=sharedId;
+            cmd.Parameters.Add("@draft",SqlDbType.BigInt).Value=extraActId;
+            cmd.Parameters.Add("@signed",SqlDbType.BigInt).Value=linked[4];
+            using var reader=cmd.ExecuteReader();
+            var actual=new List<int>();
+            while(reader.Read()) actual.Add(Convert.ToInt32(reader.GetValue(0)));
+            return actual.ToArray();
+        },default));
+        long CreateMovementProbe(string title)
+        {
+            var add=AddExtra(title,session);
+            return Await(add.ReadConfirmedCreatedIdAsync(cs,session,ExtraApplied(add)));
+        }
+        var firstPrivateMoveId=CreateMovementProbe("R03 private order A");
+        var secondPrivateMoveId=CreateMovementProbe("R03 private order B");
+        var sharedMoveBasis=ExtraBasis();
+        var sharedOrders=SharedOrders();
+        var roots=sharedMoveBasis.Positions.Where(p=>p.Root).OrderBy(p=>p.Order).ThenBy(p=>p.Id).ToArray();
+        var currentActPositionIds=sharedMoveBasis.Lines.Select(l=>l.PositionId).ToHashSet();
+        var orderInputs=roots.Select(p=>new KsExtraOrdering.Row(p.Id,p.Extra,currentActPositionIds.Contains(p.Id))).ToArray();
+        var sharedOrder=roots.Single(p=>p.Id==sharedId).Order;
+        Check(sharedOrders.SequenceEqual(new[]{sharedOrder,sharedOrder}),"Shared order not read in both acts.");
+        int SharedPlannedIndex(long moving,long anchor)=>KsExtraOrdering.Plan(orderInputs,moving,0,anchor,true)
+            .Select((id,index)=>(id,index)).Single(pair=>pair.id==sharedId).index;
+        Check(SharedPlannedIndex(firstPrivateMoveId,sharedId)!=sharedOrder &&
+            SharedPlannedIndex(secondPrivateMoveId,firstPrivateMoveId)==sharedOrder,
+            "Fixture must isolate changed versus untouched shared order.");
+        Refuse(()=>SqlActExtraCommand.Move(nonce,sharedMoveBasis,firstPrivateMoveId,0,sharedId,true,Guid.NewGuid(),session));
+        Check(SharedOrders().SequenceEqual(sharedOrders) && ExtraBasis().Digest==sharedMoveBasis.Digest,
+            "Refused private move changed the global order or act evidence.");
+        var safePrivateMove=SqlActExtraCommand.Move(nonce,sharedMoveBasis,secondPrivateMoveId,0,firstPrivateMoveId,true,Guid.NewGuid(),session);
+        var safePrivateMoveAck=ExtraApplied(safePrivateMove);
+        var privateMoveAfter=ExtraBasis();
+        Check(privateMoveAfter.Positions.Single(p=>p.Id==secondPrivateMoveId).Order<
+            privateMoveAfter.Positions.Single(p=>p.Id==firstPrivateMoveId).Order &&
+            SharedOrders().SequenceEqual(sharedOrders) && privateMoveAfter.PeerLines.SequenceEqual(sharedMoveBasis.PeerLines),
+            "Private move with untouched shared order was not isolated.");
+        ExtraApplied(safePrivateMove.CreateInverse(session,safePrivateMoveAck,Guid.NewGuid()));
+        Check(ExtraBasis().Digest==sharedMoveBasis.Digest,"Private move inverse did not restore exact state.");
+        ExtraApplied(SqlActExtraCommand.Delete(nonce,ExtraBasis(),secondPrivateMoveId,Guid.NewGuid(),session));
+        ExtraApplied(SqlActExtraCommand.Delete(nonce,ExtraBasis(),firstPrivateMoveId,Guid.NewGuid(),session));
+        sharedBasis=ExtraBasis();
+        Check(SharedOrders().SequenceEqual(sharedOrders),"Private probe cleanup changed shared order.");
+        Pass("s1_schema32_act_private_extra_move_fences_indirect_shared_order");
         // A shared aggregate must preserve a signed peer, including its
         // native quantity and prices, while the draft changes and undoes its own quantity.
         var sharedQty=SqlActExtraCommand.SetQuantity(nonce,sharedBasis,sharedId,4.125m,Guid.NewGuid(),session,"=3+1.125");

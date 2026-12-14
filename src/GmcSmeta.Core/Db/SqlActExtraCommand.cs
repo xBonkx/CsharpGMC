@@ -114,6 +114,10 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
                     throw new ArgumentException("Порядок вне исходного раздела.");
                 order=roots.Where(p=>planned.TryGetValue(p.Id,out var n) && p.Order!=n)
                     .ToDictionary(p=>p.Id,p=>planned[p.Id]);
+                // Legacy order DML updates every affected root, not just the dragged row.
+                // A shared root may move indirectly during a private row reorder.
+                if(roots.Any(root=>root.Shared && order.ContainsKey(root.Id)))
+                    throw new SqlWriteDependencyException("Перемещение изменит порядок доппозиции другого акта.");
                 if(order.Count==0 || order.Count>SqlWriteScopeLocks.MaxRequests-64)
                     throw new ArgumentException("Порядок вне допустимого пакета.");
                 foreach(var root in roots.Where(p=>order.ContainsKey(p.Id)))
