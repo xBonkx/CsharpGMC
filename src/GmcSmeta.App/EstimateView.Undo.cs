@@ -443,6 +443,8 @@ public partial class EstimateView
                 CanPasteScopedNumber(anchor, Field(cell.Column));
         if (_scopedReadNonce is not null && reorder)
             return _estimate is { } document && ScopedStructureReady(document, selection, reorder: true);
+        if (_scopedReadNonce is not null && key == Key.M)
+            return CanStartScopedPositionTransfer(selection);
         if (!CanAppendImport(_serverRevision)) return false;
 
         var single = selection.Length == 1 && ReferenceEquals(EstimateGrid.SelectedItem, anchor);

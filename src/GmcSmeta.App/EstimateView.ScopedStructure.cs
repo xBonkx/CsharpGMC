@@ -206,6 +206,8 @@ public partial class EstimateView
             }
             if (pending.Adapter is SqlRootPositionInsertCommand root)
                 return root.ReadReceiptValues(conn, tx, ct);
+            if (pending.Adapter is SqlPositionTransferCommand transfer)
+                return transfer.ReadReceiptValues(conn, tx, ct);
             if (pending.Adapter is SqlPositionOrderCommand or SqlPositionIndentCommand)
             {
                 var system = pending.Intent.Expectations.Where(e => e.Target.Entity == SqlWriteEntity.Position &&

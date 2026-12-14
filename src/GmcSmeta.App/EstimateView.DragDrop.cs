@@ -211,7 +211,7 @@ public partial class EstimateView
         if (!DragSelectionCurrent(selection)) return;
         var scopedSnapshot = _scopedReadNonce is not null ? _estimate : null;
         if (scopedSnapshot is not null &&
-            !ScopedStructureReady(scopedSnapshot, selection, reorder: true))
+            !ScopedStructureReady(scopedSnapshot, selection, reorder: true) && !CanStartScopedPositionTransfer(selection))
             return;
         var preview = scopedSnapshot is null && CanQueueMovePlacement ? _movePreview : null;
         var dragRevision = preview is null ? _serverRevision : _publishedEstimateRevision;
@@ -345,7 +345,9 @@ public partial class EstimateView
         // Python: drop on section header inserts immediately after header
         // (first row). On a component, normalise to its root.
         var targetSystem = (long)on.Source.SystemId;
-        if (data.ScopedSnapshot is not null || _inlineStagesOn || _doc.IsStage || data.Preview?.MoneyFromStages == true)
+        if (data.ScopedSnapshot is not null &&
+                !CanStartScopedPositionTransfer(EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray()) ||
+            _inlineStagesOn || _doc.IsStage || data.Preview?.MoneyFromStages == true)
         {
             // A large selected block must not scan the whole estimate per ID
             // on every DragOver. Use the existing snapshot index.
@@ -486,6 +488,11 @@ public partial class EstimateView
     {
         if (!DragPayloadCurrent(source) || !ReferenceEquals(snapshot, source.ScopedSnapshot)) return;
         var selected = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+        if (source.Kind == DragKind.Rows && selected.Any(row => row.Source.SystemId != destination.SystemId))
+        {
+            await MoveScopedPositionBlockAsync(source.Ids, destination.SystemId, destination.AfterId, selected);
+            return;
+        }
         if (!ScopedStructureReady(snapshot, selected, reorder: true)) return;
         EstimateMovePreview.ArrowStep? step;
         if (source.Kind == DragKind.Rows)

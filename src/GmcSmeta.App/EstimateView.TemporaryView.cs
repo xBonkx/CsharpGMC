@@ -236,7 +236,9 @@ public partial class EstimateView
                 canWrite && rootsOnly && selection.All(row => row.Source.SystemId == selected.Source.SystemId),
                 needsAnchor: false, glyph: "Layers");
             Add("Перенести в другую систему…", () => MoveSection_Click(this, new RoutedEventArgs()),
-                canWrite && positionsOnly && CanPlaceEstimateRows, "Ctrl+M", needsAnchor: false, glyph: "Layers");
+                _scopedReadNonce is not null ? CanStartScopedPositionTransfer(selection) : canWrite && positionsOnly && CanPlaceEstimateRows,
+                "Ctrl+M", needsAnchor: false, glyph: "Layers",
+                writeGuard: _scopedReadNonce is null ? null : () => CanStartScopedPositionTransfer(selection));
             if ((canWrite || _scopedReadNonce is not null) && CanStartPriceLike() && ordinaryAnchor && sameAnchor && !selected.IsSub &&
                 selected.Source.ParentPositionId is null && _estimate is { } snapshot)
             {

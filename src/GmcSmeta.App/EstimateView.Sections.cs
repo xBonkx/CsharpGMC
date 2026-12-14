@@ -968,6 +968,11 @@ public partial class EstimateView
     /// </summary>
     private async void MoveSection_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedReadNonce is not null)
+        {
+            await MoveScopedPositionsFromPickerAsync();
+            return;
+        }
         if (_estimate?.Locked != false) return;
         if (CanQueueContextMove)
         {
