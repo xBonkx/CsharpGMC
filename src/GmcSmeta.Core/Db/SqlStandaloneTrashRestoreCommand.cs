@@ -34,7 +34,7 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
             [new(snapshot, SqlWriteValue.From(original.Digest), SqlWriteValue.From(null)),
              new(restored, SqlWriteValue.From(null), SqlWriteValue.From(operation.ToString("N")))],
             [new(new(SqlWriteEntity.Trash, original.Entry.Id, "restore_original"),
-                SqlWriteValue.From(SqlActSignatureCommand.Digest(this.original)))], protocolEpoch: original.Epoch);
+                SqlWriteValue.From(Fingerprint(this.original)))], protocolEpoch: original.Epoch);
         var requests = new List<SqlWriteScopeRequest>
         {
             new(new(SqlWriteEntity.Trash, original.Entry.Id, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive),
@@ -54,6 +54,12 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
 
     internal static SqlStandaloneTrashRestoreCommand CreateOwnedSchema32(string nonce, Original original,
         Guid operation, Guid session) => new(nonce, original, operation, session);
+
+    private static string Fingerprint(Original value) => SqlActSignatureCommand.Digest(new
+    {
+        value.Entry.Id, value.Digest, value.Epoch, value.ObjectId, value.RootId,
+        value.DestinationExists, value.Contracts, value.Agreements, value.LinkedContracts
+    });
 
     private static Original Read(SqlConnection conn, SqlTransaction tx, SqlServerTrash.StageRestoreRecord record,
         Guid epoch, bool forWrite, CancellationToken token)
@@ -119,6 +125,7 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
             cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = original.ObjectId;
             cmd.Parameters.Add("@existing", SqlDbType.Bit).Value = original.DestinationExists;
         }
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         if (!reader.Read()) throw new SqlWriteDependencyException("Нет подтверждённого ID восстановления.");
         var id = SqlInteger.ReadInt64(reader, 0);
@@ -160,7 +167,7 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
         RequireIntent(intent);
         using var record = SqlServerTrash.ReadStageRestoreRecord(conn, tx, original.Entry.Id, forWrite: true, allowObject: true);
         var current = Read(conn, tx, record, original.Epoch, true, default);
-        if (SqlActSignatureCommand.Digest(current) != SqlActSignatureCommand.Digest(original))
+        if (Fingerprint(current) != Fingerprint(original))
             throw new SqlWriteDependencyException("Корзина или объект назначения изменились после подтверждения.");
         var restored = SqlServerTrash.RestoreCore(conn, tx, record,
             original.Entry.Kind == "contract" && original.DestinationExists ? original.ObjectId : null, intent.OperationId);
