@@ -121,7 +121,12 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("_cellRecovery.RecordFailure(recovery, unknown", scoped);
         Assert.Contains("else if (result.State == SqlWriteExecutionState.ConfirmedFenced)", scoped);
         Assert.Contains("await ReconcileScopedFinancialAsync(scopedNonce)", Source("EstimateView.xaml.cs"));
-        Assert.Contains("VerifyScopedFinancialReadback(loaded)", Source("EstimateView.xaml.cs"));
+        var reload = Source("EstimateView.xaml.cs");
+        Assert.Contains("loaded.ScopedCursor?.IsCompletedContinuationOf(_scopedCursor)", reload);
+        Assert.Contains("if (!scopedContinuation)", reload);
+        Assert.Contains("VerifyScopedFinancialReadback(loaded, scopedContinuation)", reload);
+        Assert.Contains("scopedContinuation && loaded.StageBurstReadback == true", scoped);
+        Assert.Contains("scopedContinuation && loaded.ScopedCursor?.ProtocolEpoch", scoped);
         Assert.Contains("pending.Receipt.Changes.All(Matches)", scoped);
         Assert.Contains("UndoManager.MaxSteps", scoped);
         Assert.Contains("await ApplyScopedArticleAsync(_scopedArticleOriginal", Source("EstimateView.Header.cs"));
