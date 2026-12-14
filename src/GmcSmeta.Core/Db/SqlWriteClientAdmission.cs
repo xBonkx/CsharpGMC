@@ -15,7 +15,9 @@ public static class SqlWriteClientAdmission
             WHERE s.name=N'dbo' AND (o.name IN (N'gmc_write_protocol',N'gmc_write_adapters',
                 N'gmc_write_guard_manifest',N'gmc_write_operations')
                 OR o.name LIKE N'gmc[_]v2[_]guard[_]%'))
-            THEN 1 ELSE 0 END;
+            THEN 1 WHEN
+        """ + " " + SqlWriteProtocolAdmission.MetadataVisiblePredicate + " " + """
+            THEN 0 ELSE -1 END;
         """;
 
     public static void RequireLegacyWorkspace(SqlConnection connection, CancellationToken token = default)
@@ -31,9 +33,14 @@ public static class SqlWriteClientAdmission
 
     internal static void RequireLegacyFootprint(object? value)
     {
-        if (value is not int flag || flag != 0)
+        if (value is int flag && flag == 0) return;
+        if (value is int present && present == 1)
             throw new InvalidOperationException("База содержит новый протокол S-1 или неполную установку. " +
                 "Обычный редактор пока не поддерживает этот режим. Автоматический откат запрещён.");
+        // SQL catalog rows are permission-filtered. An empty visible result
+        // without database metadata visibility is not proof of absence.
+        throw new InvalidOperationException("Не удалось подтвердить отсутствие протокола S-1. " +
+            "Проверьте права просмотра метаданных базы (VIEW DEFINITION). Открытие старого редактора запрещено.");
     }
 
     // Existing legacy admission has explicitly approved Cutover exceptions.
