@@ -28,23 +28,25 @@ public static class SqlWriteReceiptStore
 
     public static SqlWriteJournalResult Lookup(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
-        Validate(connection, transaction, intent);
-        using var command = Command(connection, transaction, intent);
-        command.CommandText = LookupSql;
-        using var reader = command.ExecuteReader();
+        using var command = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
+        AppendLookup(command, intent);
+        using var reader = command.ExecuteReader(CommandBehavior.SequentialAccess);
         var result = ReadLookup(reader, intent);
         if (reader.NextResult()) throw new InvalidDataException("Unexpected journal lookup result.");
         return result;
     }
 
     internal static string LookupSql => RequireOperationLock +
-        "SELECT client_session_id,request_hash,receipt_version,outcome,DATALENGTH(receipt),receipt " +
+        "SELECT client_session_id,request_hash,receipt_version,outcome,DATALENGTH(receipt)," +
+        // Retain the native length for strict validation, but never transfer an oversized LOB.
+        "CASE WHEN DATALENGTH(receipt) BETWEEN 1 AND @maxReceiptBytes THEN receipt END " +
         "FROM dbo.gmc_write_operations WHERE operation_id=@operation; ";
 
     internal static void AppendLookup(SqlCommand command, SqlWriteIntent intent)
     {
         Validate(command.Connection!, command.Transaction!, intent);
         AddOperationParameters(command, intent);
+        command.Parameters.Add("@maxReceiptBytes", SqlDbType.Int).Value = SqlWriteReceiptCodec.MaxPayloadBytes;
         command.CommandText += LookupSql;
     }
 
@@ -65,6 +67,7 @@ public static class SqlWriteReceiptStore
         if (outcome != 1 || reader.IsDBNull(4)) throw new InvalidDataException("Unknown operation outcome.");
         var length = reader.GetInt64(4);
         if (length is < 1 or > SqlWriteReceiptCodec.MaxPayloadBytes) throw new InvalidDataException("Invalid receipt payload length.");
+        if (reader.IsDBNull(5)) throw new InvalidDataException("Missing receipt payload.");
         var payload = new byte[checked((int)length)];
         if (reader.GetBytes(5, 0, payload, 0, payload.Length) != length) throw new EndOfStreamException("Truncated SQL receipt.");
         if (reader.Read()) throw new InvalidDataException("Duplicate terminal operation evidence.");
