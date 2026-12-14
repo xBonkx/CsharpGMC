@@ -107,6 +107,14 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("CreateOwnedSchema32(nonce, original", scoped);
         Assert.Contains("EnqueueScoped(prepared, _scopedOrder.Reserve())", scoped);
         Assert.Contains("ReconcileOwnedSchema32(connectionString, nonce, prepared.Intent)", scoped);
+        var dispatch = scoped[scoped.IndexOf("private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync", StringComparison.Ordinal)..];
+        Assert.Contains("unknown = receipt.UnknownCommit || execution?.State == SqlWriteExecutionState.Unconfirmed", dispatch);
+        Assert.DoesNotContain("unknown = receipt.UnknownCommit || execution is null", dispatch);
+        Assert.DoesNotContain("if (unknown || execution is null)", dispatch);
+        var retire = dispatch.IndexOf("await queue.SealScopedAndDrainAsync()", StringComparison.Ordinal);
+        var journal = dispatch.IndexOf("ReconcileOwnedSchema32(connectionString, nonce, prepared.Intent)", StringComparison.Ordinal);
+        Assert.True(retire >= 0 && journal > retire);
+        Assert.Contains("if (unknown)", dispatch[retire..journal]);
         Assert.Contains("SqlWriteReceipt.IsConfirmed(_scopedSession, prepared.Intent, execution)", scoped);
         Assert.Contains("await ReloadDocumentAsync();", scoped);
         Assert.Contains("ReferenceEquals(estimate, _estimate)", scoped);
