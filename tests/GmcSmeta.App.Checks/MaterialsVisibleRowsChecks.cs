@@ -281,9 +281,9 @@ internal static class MaterialsVisibleRowsChecks
     private static void CheckNested()
     {
         var supplier = new Row { IsSystemHeader = true, IsGroup = true, Name = "Север" };
-        var group = new Row { Parent = supplier, IsGroup = true, Name = "Труба", IsExpanded = false, SystemId = 1 };
-        var first = new Row { Parent = group, Name = "Труба", SystemId = 1 };
-        var second = new Row { Parent = group, Name = "Труба", SystemId = 2, NoCostFlag = true };
+        var group = new Row { Parent = supplier, IsGroup = true, Name = "Труба", IsExpanded = false, SystemId = 1, MemberIds = [11, 12] };
+        var first = new Row { Parent = group, Name = "Труба", SystemId = 1, PositionId = 11 };
+        var second = new Row { Parent = group, Name = "Труба", SystemId = 2, PositionId = 12, NoCostFlag = true };
         var section = new Row { IsSystemHeader = true, SystemId = 3 };
         var area = new Row { Parent = section, Name = "м²", SystemId = 3, IsExpanded = false };
         var child = new Row { Parent = area, Name = "Комплект", IsSub = true, SystemId = 3 };
@@ -303,6 +303,14 @@ internal static class MaterialsVisibleRowsChecks
         Equal(index.Filter("", true, false, 2), supplier, group);
         index.SetNestedExpanded(true);
         Equal(index.Filter("", true, false, 2), supplier, group, second);
+        // Filtering a group's children never changes the aggregate's write scope.
+        // Explicit child selection still edits only that child.
+        var groupSelection = new MaterialsSelectionRow(false, true, false, false, group.SystemId, 0, group.MemberIds);
+        var childSelection = new MaterialsSelectionRow(false, false, false, false, second.SystemId, second.PositionId, []);
+        if (!MaterialsEditPolicy.ClearIds("purchase_price", [groupSelection]).SequenceEqual(new long[] { 11, 12 }) ||
+            !MaterialsEditPolicy.ClearIds("purchase_price", [childSelection]).SequenceEqual(new long[] { 12 }) ||
+            !group.MemberIds.SequenceEqual(new long[] { 11, 12 }))
+            throw new Exception("Filtered material group changed full membership or explicit child scope.");
         Equal(index.Filter("", false, false, null), rows);
         Equal(index.Filter("", false, false, null, expanded: collapsed), supplier, group, section, area);
         using var cancellation = new System.Threading.CancellationTokenSource();
