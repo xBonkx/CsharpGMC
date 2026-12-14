@@ -78,7 +78,8 @@ public static partial class SqlServerTrash
     internal sealed record StageDeletionProof(string Digest, int Systems, int Positions);
 
     internal static StageDeletionProof CaptureStageDeletionProof(SqlConnection conn, SqlTransaction tx, long stageId) =>
-        StageProof(BuildContractDump(conn, tx, stageId, allowStage: true, expectedObjectId: null, checkExternal: false));
+        StageProof(BuildContractDump(conn, tx, stageId, allowStage: true, expectedObjectId: null,
+            checkExternal: false, allowStageAgreement: true));
 
     internal static long KeepStageContract(SqlConnection conn, SqlTransaction tx, long stageId, StageDeletionProof expected) =>
         KeepContractCore(conn, tx, stageId, true, null, null, expected);
@@ -106,7 +107,8 @@ public static partial class SqlServerTrash
 
         Dictionary<string, object?> dump;
         if (confirmedDiscard is null)
-            dump = BuildContractDump(conn, tx, contractId, allowStage, expectedObjectId);
+            dump = BuildContractDump(conn, tx, contractId, allowStage, expectedObjectId,
+                allowStageAgreement: stageProof is not null);
         else
         {
             if (allowStage || expectedObjectId is null)
@@ -134,14 +136,15 @@ public static partial class SqlServerTrash
     }
 
     private static Dictionary<string, object?> BuildContractDump(SqlConnection conn, SqlTransaction tx,
-        long contractId, bool allowStage, long? expectedObjectId, bool checkExternal = true)
+        long contractId, bool allowStage, long? expectedObjectId, bool checkExternal = true,
+        bool allowStageAgreement = false)
     {
         if (!allowStage) SqlServerWorkspace.RequireDeletionScope(conn, tx, contractId, wholeObject: false,
             expectedObjectId: expectedObjectId);
         var dump = DumpContracts(conn, tx, new List<long> { contractId });
         // Do not allow irreversible loss that the current restore cannot recover.
         var snapshot = JsonSerializer.SerializeToElement(dump, JsonOptions);
-        TrashRestoreSafety.ValidateSnapshot(snapshot, "contract", allowStage);
+        TrashRestoreSafety.ValidateSnapshot(snapshot, "contract", allowStage, allowStageAgreement);
         ValidateCurrentKpSourceLinks(conn, tx, snapshot, restoring: false);
         if (checkExternal) RequireNoExternalDependencies(conn, tx, snapshot);
         return dump;
