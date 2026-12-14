@@ -44,7 +44,7 @@ public partial class EstimateView
         SqlContractDiscountCommand.Original? DiscountOriginal = null,
         SqlTotalsArticleOriginal? ArticleOriginal = null, SqlSmrModeOriginal? ModeOriginal = null,
         IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? StructuralReadback = null, ScopedCells? Cells = null,
-        SqlSectionIdentity? StructureIdentity = null);
+        SqlSectionIdentity? StructureIdentity = null, Workspace.ScopedObjectNavigation? TrashNavigation = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -86,9 +86,15 @@ public partial class EstimateView
                 ? ReadScopedCells(conn, tx, nonce, _contractId, document, ct,
                     includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field is "cost_note" or "cost_color") == true,
                     includeSignedPurchase: pending?.Adapter is SqlPurchasePriceKeyCommand { Field: SqlPositionNumericField.PurchasePrice }) : null;
-            var structural = pending is null ? null : ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct);
+            (long ObjectId, long? DocumentId)? restoredIdentity = null;
+            var structural = pending is null ? null :
+                ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct, out restoredIdentity);
+            var trashNavigation = restoredIdentity is { } restored && structural is not null
+                ? Workspace.ReadScopedObjectNavigation(conn, tx, checked((int)restored.ObjectId),
+                    restored.DocumentId is long id ? checked((int)id) : null, cursor, ct)
+                : null;
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                null, null, metadata, null, null, cursor, discount, articles, mode, structural, cells, structureIdentity);
+                null, null, metadata, null, null, cursor, discount, articles, mode, structural, cells, structureIdentity, trashNavigation);
         }, token);
     }
 
