@@ -57,12 +57,12 @@ public partial class EstimateView
         try
         {
             if (_scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
-                _estimate is not { } estimate || !ScopedEstimateReady(estimate) || HasActiveEstimateEdit())
+                _estimate is not { } estimate || !ScopedEstimateReady(estimate) || !CanTransferDocument)
                 throw new SqlWriteDependencyException("Завершите текущие правки и сверку перед открытием корзины S-01.");
             var dialog = new TrashWindow(_sqlConnectionString, nonce, 0, cursor.ProtocolEpoch)
                 { Owner = Window.GetWindow(this) };
             if (dialog.ShowDialog() != true) return;
-            if (!ScopedEstimateReady(estimate) || HasActiveEstimateEdit() || cursor.ProtocolEpoch != _scopedCursor?.ProtocolEpoch)
+            if (!ScopedEstimateReady(estimate) || !CanTransferDocument || cursor.ProtocolEpoch != _scopedCursor?.ProtocolEpoch)
                 throw new SqlWriteDependencyException("Контекст КП изменился. Повторите выбор после обновления.");
             if (dialog.ScopedForgetSelection is { } discard)
             {
