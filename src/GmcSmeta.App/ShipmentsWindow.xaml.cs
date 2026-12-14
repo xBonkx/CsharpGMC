@@ -1,4 +1,5 @@
 using System.Windows;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
 
@@ -6,10 +7,11 @@ namespace GmcSmeta.App;
 public partial class ShipmentsWindow : Window
 {
     public ShipmentsWindow(string connectionString, int objectId, string objectName,
-        Func<bool>? legacyAdmission = null, string? scopedNonce = null, Func<bool>? scopedAdmission = null)
+        Func<bool>? legacyAdmission = null, string? scopedNonce = null, Func<bool>? scopedAdmission = null,
+        SqlWriteFeedCursor? displayed = null)
     {
         InitializeComponent();
         InlinePaneHost.Content = new ShipmentsPane(connectionString, objectId, objectName, legacyAdmission,
-            scopedNonce, scopedAdmission);
+            scopedNonce, scopedAdmission, displayed);
     }
 }

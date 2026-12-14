@@ -568,7 +568,7 @@ public partial class EstimateView : UserControl
                     {
                         using var timing = StartupTrace.Measure("estimate_lazy_procurement");
                         ContractProcurementHost.Content = _contractProcurementPane =
-                            new ProcurementPane(_sqlConnectionString, _contractId, _estimate.Title, _scopedReadNonce);
+                            new ProcurementPane(_sqlConnectionString, _contractId, _estimate.Title, _scopedReadNonce, _scopedCursor);
                     }
                     else if (was != page) _contractProcurementPane.RefreshOnTabReturn();
                     break;
@@ -579,7 +579,7 @@ public partial class EstimateView : UserControl
                         ContractShipmentsHost.Content = _contractShipmentsPane =
                             new ShipmentsPane(_sqlConnectionString, _objectId, _estimate.ObjectName,
                                 () => _scopedReadNonce is null && !_detached, _scopedReadNonce,
-                                () => _scopedReadNonce is not null && !_detached);
+                                () => _scopedReadNonce is not null && !_detached, _scopedCursor);
                     }
                     else if (was != page) _contractShipmentsPane.RefreshOnTabReturn();
                     break;

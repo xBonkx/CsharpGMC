@@ -189,11 +189,15 @@ public partial class ProcurementPane : UserControl
     public ProcurementPane(string connectionString, int contractId, string title)
         : this(connectionString, contractId, title, null) { }
 
-    internal ProcurementPane(string connectionString, int contractId, string title, string? scopedNonce)
+    private readonly SqlWriteFeedCursor? _scopedBuyLaunchCursor;
+
+    internal ProcurementPane(string connectionString, int contractId, string title, string? scopedNonce,
+        SqlWriteFeedCursor? displayed = null)
     {
         if (scopedNonce is not null)
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, scopedNonce);
         _scopedBuyNonce = scopedNonce;
+        _scopedBuyLaunchCursor = displayed;
         _connectionString = connectionString;
         _contractId = contractId;
         InitializeComponent();

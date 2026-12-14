@@ -59,6 +59,7 @@ public sealed class ShipmentReadLifecycleTests
         Assert.Contains("CaptureOwnedProjectionCheckpoint(conn, tx, ct", owned);
         Assert.Contains("checkpoint.Unchanged", owned);
         Assert.Contains("checkpoint.Cursor.IsCompletedContinuationOf(displayed)", owned);
+        Assert.Contains("!checkpoint.Cursor.IsCompletedContinuationOf(_scopedShipmentLaunchCursor)", owned);
         Assert.Contains("ReadObjectSnapshot(conn, \"\", false, ct, tx)", owned);
         Assert.Contains("LinesOf(conn, current.Id, token: ct, transaction: tx)", owned);
         Assert.Contains("DateTime.Today != day", owned);

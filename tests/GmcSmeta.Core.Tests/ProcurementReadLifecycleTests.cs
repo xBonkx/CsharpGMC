@@ -178,12 +178,14 @@ public sealed class ProcurementReadLifecycleTests
         Assert.NotNull(root);
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
         string Read(string name) => File.ReadAllText(Path.Combine(app, name));
-        Assert.Contains("new ProcurementPane(_sqlConnectionString, _contractId, _estimate.Title, _scopedReadNonce)", Read("EstimateView.xaml.cs"));
-        Assert.Contains("new ProcurementWindow(connection, doc.Id, doc.Title, nonce)", Read("MainWindow.SqlServer.cs"));
+        Assert.Contains("new ProcurementPane(_sqlConnectionString, _contractId, _estimate.Title, _scopedReadNonce, _scopedCursor)", Read("EstimateView.xaml.cs"));
+        Assert.Contains("new ProcurementWindow(connection, doc.Id, doc.Title, nonce, snapshot.Cursor)", Read("MainWindow.SqlServer.cs"));
         Assert.Contains("OpenOwnedTreeWorkspace(doc, \"procurement\")", Read("MainWindow.SqlServer.cs"));
         Assert.Contains("RunDocumentCommand(() => OpenProcurement(doc))", Read("MainWindow.xaml.cs"));
         Assert.Contains("DocumentFileRouteCurrent(route)", Read("MainWindow.SqlServer.cs"));
         Assert.Contains("ReadMovementHistoryOwnedSchema32Async", Read("ProcurementPane.Loading.cs"));
+        Assert.Contains("RequireBuyLaunchContinuation(refresh.Snapshot.Cursor)", Read("ProcurementPane.Loading.cs"));
+        Assert.Contains("displayed: _scopedBuyLaunchCursor", Read("ProcurementPane.Loading.cs"));
         Assert.Contains("HasPublishedBuySnapshot", Read("ProcurementPane.Filtering.cs"));
         var exports = Read("ProcurementPane.Exports.cs");
         Assert.Contains("ScopedBuyReportReady", exports);

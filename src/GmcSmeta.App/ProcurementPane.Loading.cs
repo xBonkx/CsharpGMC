@@ -12,6 +12,12 @@ namespace GmcSmeta.App;
 public partial class ProcurementPane
 {
     private CancellationTokenSource? _ordinaryReloadCancellation;
+
+    private void RequireBuyLaunchContinuation(SqlWriteFeedCursor cursor)
+    {
+        if (_scopedBuyLaunchCursor is not null && !cursor.IsCompletedContinuationOf(_scopedBuyLaunchCursor))
+            throw new SqlWriteDependencyException("Поколение журнала закупок изменилось. Требуется сверка S-01.");
+    }
     private CancellationTokenSource? _historyCancellation;
     private bool _historyNeedsResume;
     private DispatcherTimer? _scopedBuyPollTimer;
@@ -70,6 +76,7 @@ public partial class ProcurementPane
             var refresh = await SqlServerProcurement.RefreshBuySnapshotOwnedSchema32Async(
                 _connectionString, _scopedBuyNonce!, _contractId, basis, observed, token);
             if (!CanPublish()) return;
+            RequireBuyLaunchContinuation(refresh.Snapshot.Cursor);
             if (refresh.Delta is { Rows.Count: 0 })
             {
                 // No UI rows changed. Leave selection, details, filter and
@@ -86,7 +93,7 @@ public partial class ProcurementPane
                 // Incompatible local structure: fetch a full snapshot on the
                 // worker while editing remains available. Do not retry the same delta.
                 var full = await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(
-                    _connectionString, _scopedBuyNonce!, _contractId, token);
+                    _connectionString, _scopedBuyNonce!, _contractId, token, displayed: _scopedBuyLaunchCursor);
                 if (!CanPublish()) return;
                 if (!full.Cursor.IsCompletedContinuationOf(refresh.Snapshot.Cursor))
                 {
@@ -225,8 +232,9 @@ public partial class ProcurementPane
             var scoped = refresh?.Snapshot ?? (_scopedBuyNonce is { } nonce
                 ? pending is { Command.Adapter: SqlServerProcurement.OwnedExtraCreate creation, Result: { } confirmed }
                     ? await SqlServerProcurement.ReadOwnedExtraCreationAsync(_connectionString, nonce, _contractId, creation, confirmed, token)
-                    : await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(_connectionString, nonce, _contractId, token)
+                    : await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(_connectionString, nonce, _contractId, token, displayed: _scopedBuyLaunchCursor)
                 : null);
+            if (scoped is not null) RequireBuyLaunchContinuation(scoped.Cursor);
             if (refresh?.Delta is { } delta)
             {
                 if (token.IsCancellationRequested || generation != _reloadGeneration || !IsLoaded || !IsVisible) return false;
@@ -256,8 +264,9 @@ public partial class ProcurementPane
                 // A stale local row plan cannot accept even a valid server delta.
                 // Reuse the normal full publication path, without advancing cursor.
                 scoped = await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(
-                    _connectionString, _scopedBuyNonce!, _contractId, token);
+                    _connectionString, _scopedBuyNonce!, _contractId, token, displayed: _scopedBuyLaunchCursor);
             }
+            if (scoped is not null) RequireBuyLaunchContinuation(scoped.Cursor);
             var snapshot = _scopedBuyNonce is null
                 ? await Task.Run(() => SqlServerProcurement.ReadBuySnapshotIfChanged(_connectionString, _contractId,
                     cachedRevision, cachedDay, token, publishedCanWrite: cachedCanWrite, captureWriteBaseline: true), token)

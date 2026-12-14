@@ -180,6 +180,9 @@ public partial class ShipmentsPane
             var day = DateTime.Today;
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
                 probeCursor: cached?.Day == day ? cached.Cursor : null, probeKinds: cached?.EnabledKinds);
+            if (_scopedShipmentLaunchCursor is not null &&
+                !checkpoint.Cursor.IsCompletedContinuationOf(_scopedShipmentLaunchCursor))
+                throw new SqlWriteDependencyException("Поколение журнала выдачи изменилось. Требуется сверка S-01.");
             if (epoch is Guid expectedEpoch)
                 SqlWorkspaceStartupAdmission.RequireEpoch(expectedEpoch, checkpoint.Cursor.ProtocolEpoch);
             if (displayed is not null)

@@ -426,11 +426,11 @@ public partial class MainWindow
                     !Equals(DocumentMetadata(actualFull), DocumentMetadata(full)))))
                 throw new SqlWriteDependencyException("Документ или принадлежность этапа изменились. Обновите список.");
             if (workspace == "procurement")
-                new ProcurementWindow(connection, doc.Id, doc.Title, nonce) { Owner = this }.ShowDialog();
+                new ProcurementWindow(connection, doc.Id, doc.Title, nonce, snapshot.Cursor) { Owner = this }.ShowDialog();
             else if (workspace == "shipments")
                 new ShipmentsWindow(connection, doc.ObjectId, doc.Title,
                     () => false, nonce, () => nonce == ScopedShellNonce &&
-                        connection == _sqlConnectionString && !_startupClosed) { Owner = this }.Show();
+                        connection == _sqlConnectionString && !_startupClosed, snapshot.Cursor) { Owner = this }.Show();
             else
                 OpenEstimate(fullId ?? doc.Id, showStages: stages, showActs: !stages);
         }
