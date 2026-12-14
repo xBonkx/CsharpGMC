@@ -23,6 +23,24 @@ public sealed class ScopedSummaryFeedSourceTests
         Assert.DoesNotContain("SqlServerDatabase.Revision", summary);
     }
 
+    [Fact]
+    public void TabSwitchCancelsOnlyTheRetiredScopedOwnerEvenIfTheTimerKeepsRunning()
+    {
+        var feed = Source("EstimateView.ScopedFeed.cs");
+        var update = feed.IndexOf("private void UpdateScopedEstimatePolling()", StringComparison.Ordinal);
+        Assert.True(update >= 0);
+        var retired = feed.IndexOf("_scopedEstimatePollOwner is { IsVisible: false }", update, StringComparison.Ordinal);
+        Assert.True(retired > update);
+        var cancel = feed.IndexOf("_scopedEstimatePollCancellation?.Cancel();", retired, StringComparison.Ordinal);
+        Assert.True(cancel > retired);
+        var keepTimer = feed.IndexOf("_scopedEstimatePollTimer?.Start();", cancel, StringComparison.Ordinal);
+        Assert.True(update >= 0 && retired > update && cancel > retired && keepTimer > cancel);
+        Assert.Contains("if (!ReferenceEquals(_scopedEstimatePollCancellation, cancellation)) return;", feed);
+        Assert.Contains("BeginScopedEstimatePoll(EstimateTablePanel, cancellation);", feed);
+        Assert.Contains("BeginScopedEstimatePoll(SummaryPanel, cancellation);", Source("EstimateView.ScopedSummaryFeed.cs"));
+        Assert.Contains("BeginScopedEstimatePoll(MaterialsPanel, cancellation);", Source("EstimateView.ScopedMaterialsFeed.cs"));
+    }
+
     private static string Source(string name)
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

@@ -9,7 +9,7 @@ internal static class SqlSchema32NoteWriterChecks
     internal static string[] Run(string cs, string nonce, int contract, long row, int otherContract, long otherRow,
         int signedContract, long signedRow, int percentContract, int structuralContract, long structuralRow, int reorderContract, long reorderRow,
         int ksContract,long ksRow,int signedKsContract,long signedKsRow,
-        long? noteObservationRow=null, Action<SqlR66NoteObservation.Series>? reportNoteObservation=null)
+        long? noteObservationRow=null, Action<SqlR66NoteObservation.Series>? reportNoteObservation=null, Action<string?>? setNoteTracePhase=null)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce);
         using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
@@ -593,7 +593,7 @@ internal static class SqlSchema32NoteWriterChecks
                 var command=Make(basis,session,value);
                 var outcome=Execute(command);
                 return !outcome.AlreadyRecorded && SqlWriteReceipt.IsConfirmed(session,command.Intent,outcome);
-            },()=>Capture(observationRow).OriginalNote.Value as string));
+            },()=>Capture(observationRow).OriginalNote.Value as string,setNoteTracePhase));
         }
         var originals = SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(contract,row),(contract,row+1)]);
         var left = Make(originals[0],session,"schema32 left");

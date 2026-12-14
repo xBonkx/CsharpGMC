@@ -56,7 +56,7 @@ public partial class EstimateView
             !displayed.IsCompletedContinuationOf(owner))
             return;
         using var cancellation = new CancellationTokenSource();
-        _scopedEstimatePollCancellation = cancellation;
+        BeginScopedEstimatePoll(SummaryPanel, cancellation);
         var token = cancellation.Token;
         var connection = _sqlConnectionString;
         var version = _summaryLoadVersion;
@@ -110,8 +110,7 @@ public partial class EstimateView
         }
         finally
         {
-            if (ReferenceEquals(_scopedEstimatePollCancellation, cancellation))
-                _scopedEstimatePollCancellation = null;
+            EndScopedEstimatePoll(cancellation);
         }
     }
 }

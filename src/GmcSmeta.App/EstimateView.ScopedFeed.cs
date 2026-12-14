@@ -17,6 +17,7 @@ public partial class EstimateView
     private IReadOnlySet<string>? _summaryFeedKinds;
     private DispatcherTimer? _scopedEstimatePollTimer;
     private CancellationTokenSource? _scopedEstimatePollCancellation;
+    private FrameworkElement? _scopedEstimatePollOwner;
 
     private void InitializeScopedEstimateFeed()
     {
@@ -43,6 +44,10 @@ public partial class EstimateView
 
     private void UpdateScopedEstimatePolling()
     {
+        // A foreground tab replacement may leave the timer running.
+        // Retire only the previous feed owner, not current foreground loads.
+        if (_scopedEstimatePollOwner is { IsVisible: false })
+            _scopedEstimatePollCancellation?.Cancel();
         if (IsLoaded && IsVisible && (EstimateTablePanel.IsVisible || SummaryPanel.IsVisible || MaterialsPanel.IsVisible))
             _scopedEstimatePollTimer?.Start();
         else StopScopedEstimatePolling();
@@ -52,6 +57,19 @@ public partial class EstimateView
     {
         _scopedEstimatePollTimer?.Stop();
         _scopedEstimatePollCancellation?.Cancel();
+    }
+
+    private void BeginScopedEstimatePoll(FrameworkElement owner, CancellationTokenSource cancellation)
+    {
+        _scopedEstimatePollOwner = owner;
+        _scopedEstimatePollCancellation = cancellation;
+    }
+
+    private void EndScopedEstimatePoll(CancellationTokenSource cancellation)
+    {
+        if (!ReferenceEquals(_scopedEstimatePollCancellation, cancellation)) return;
+        _scopedEstimatePollCancellation = null;
+        _scopedEstimatePollOwner = null;
     }
 
     private bool CanPollScopedEstimate() => CanTransferDocument && ScopedEstimateFeedContextCurrent();
@@ -83,7 +101,7 @@ public partial class EstimateView
         }
         if (!CanPollScopedEstimate()) return;
         using var cancellation = new CancellationTokenSource();
-        _scopedEstimatePollCancellation = cancellation;
+        BeginScopedEstimatePoll(EstimateTablePanel, cancellation);
         var token = cancellation.Token;
         var document = _estimate;
         var displayed = _scopedCursor;
@@ -120,8 +138,7 @@ public partial class EstimateView
         }
         finally
         {
-            if (ReferenceEquals(_scopedEstimatePollCancellation, cancellation))
-                _scopedEstimatePollCancellation = null;
+            EndScopedEstimatePoll(cancellation);
         }
     }
 }

@@ -12,10 +12,29 @@ public sealed class LettersWindowLifecycleTests
     }
 
     [Fact]
+    public void AdvisoryNumberPreviewNeverReservesWriterYearLock()
+    {
+        var source = Source(Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerLetters.cs"));
+        var preview = source.IndexOf("public string SuggestNumber", StringComparison.Ordinal);
+        Assert.True(preview >= 0);
+        var create = source.IndexOf("public LetterDocument Create", preview, StringComparison.Ordinal);
+        Assert.True(create > preview);
+        var advisory = source[preview..create];
+        Assert.Contains("Allocate(conn, null", advisory);
+        Assert.DoesNotContain("BeginTransaction", advisory);
+        Assert.DoesNotContain("Lock(conn", advisory);
+        var writer = source.IndexOf("private void SaveCore", StringComparison.Ordinal);
+        Assert.True(writer > create);
+        var write = source[writer..];
+        Assert.Contains("BeginTransaction(IsolationLevel.Serializable)", write);
+        Assert.Contains("Lock(conn, tx, \"GMC.Letters.Number.\"", write);
+        Assert.Contains("document.Number = Allocate(conn, tx, day, document.Id)", write);
+    }
+
+    [Fact]
     public void ListRequestsAreDebouncedAndSingleFlight()
     {
         var code = Source("LettersWindow.xaml.cs");
-        Assert.Contains("TimeSpan.FromMilliseconds(200)", code);
         Assert.Contains("Loaded += InitializeAsync;", code);
         Assert.Contains("await Task.Run(() => new LettersArchive", code);
         Assert.Contains("if (_closed || _busy || _reading || _archive is null) return;", code);

@@ -80,6 +80,7 @@ public partial class MainWindow : Window
         StartupTrace.Mark("main_shell_setup_begin");
         Closing += (_, e) => { if (_peopleWorkspace is { } view && !view.TryLeave()) e.Cancel = true; };
         Closing += GuardShellTrashClose;
+        Closing += GuardOwnedObjectHeaderClose;
         Title = WindowTitle + " — C#" +
             (GmcSmeta.Core.Demo.DemoMode.Active ? " · ТЕСТОВЫЙ РЕЖИМ" : "");
         _navigationSearchTimer = GridSearchDebounce.Create(ApplyNavigationFilter,
@@ -458,6 +459,11 @@ public partial class MainWindow : Window
     }
     private void EditObjectProperties(int? id)
     {
+        if (ScopedShellNonce is { } nonce)
+        {
+            if (id is int objectId) _=OpenOwnedObjectHeaderAsync(objectId,nonce);
+            return; // owned shell never falls back to the legacy object writer
+        }
         try
         {
             EditSqlServerObjectProperties(id);

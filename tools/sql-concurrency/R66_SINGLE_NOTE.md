@@ -23,4 +23,13 @@ Pure self-check on a built Pilot, without database access:
 
     dotnet tests/GmcSmeta.Pilot.E2E/bin/Debug/net10.0/GmcSmeta.Pilot.E2E.dll --r66-observation-self-check
 
+When the opt-in emits a series, baseline.json also emits NoteProviderEvidence.
+SqlClient diagnostic events are attributed to exactly one edit and phase
+(source, write, readback). Commands, commits and errors are reported separately.
+Source and readback Snapshot commits are not counted as business commits.
+Complete=false means a positive command count in every phase and exactly one
+successful write COMMIT without sampled errors were not observed; it is not
+a failed business writer and the series must not be used as provider evidence.
+These are observed provider events, not network packets or concurrency proof.
+
 Do not feed this single observation to the paired comparator or claim concurrent clients.

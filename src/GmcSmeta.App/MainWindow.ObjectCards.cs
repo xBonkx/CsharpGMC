@@ -259,7 +259,9 @@ public partial class MainWindow
             ObjectMoreButton.Visibility = ObjectRenameButton.Visibility = ObjectCrumb.Visibility = Visibility.Visible;
         ObjectNewKpButton.IsEnabled = SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive;
         ObjectPropertiesButton.Content = mode == NavigationMode.Kp ? "Свойства" : "Реквизиты";
-        ObjectPropertiesButton.IsEnabled = SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive;
+        ObjectPropertiesButton.IsEnabled = SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive ||
+            ScopedShellNonce is not null && (_objectHeaderPending is not null ||
+                !o.Archived && mode == NavigationMode.Kp);
         ObjectMoreButton.IsEnabled = SqlWritesEnabled && (mode != NavigationMode.Archive || o.Archived);
         ObjectRenameButton.IsEnabled = SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive;
         ObjectTitle.TextWrapping = TextWrapping.Wrap;

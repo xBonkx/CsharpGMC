@@ -216,11 +216,6 @@ internal static class SqlSchema32ActChargeChecks
                 .Value.Equals(outsiderBeforeLinkedFault.MainPnr),
             "Linked charge fault and own inverse changed an outsider act.");
         Pass("s1_schema32_act_linked_native_fault_rollback_and_independent_peer");
-        // Separate legal annex control. The helper adds/removes only its own
-        // stage edge; no canonical linked fixture is changed.
-        SqlSchema32LinkedStageBoundaryChecks.Verify(cs,nonce,session);
-        Pass("s1_schema32_act_linked_legal_draft_stage_boundary");
-
         var undo=own.CreateInverse(session,ack,Guid.NewGuid());
         var undone=Applied(undo);
         var reverted=Canonical();
@@ -326,6 +321,11 @@ internal static class SqlSchema32ActChargeChecks
             Check(enable.ExecuteNonQuery()==1,"Exact KS quantity registration missing.");
             tx.Commit();
         }
+        // Separate legal annex control. The helper adds/removes only its own
+        // stage edge; no canonical linked fixture is changed.
+        SqlSchema32LinkedStageBoundaryChecks.Verify(cs,nonce,session);
+        Pass("s1_schema32_act_linked_legal_draft_stage_boundary");
+
         // Both legal documents now reuse the exact same quantity writer.
         // Capture independently, then prove no cross-document conflict or undo.
         var linkedRoots=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>

@@ -29,9 +29,17 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
             DECLARE @annex bigint=CONVERT(bigint,SCOPE_IDENTITY());
             INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed,pnr_amount)
                 VALUES(@annex,N'1.1','20261214','20261201','20261214',0,20);
-            SELECT @base,@annex,CONVERT(bigint,SCOPE_IDENTITY());
-            """, null, 3);
-        var (baseId,annex,act)=(setup[0],setup[1],setup[2]);
+            DECLARE @act bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                VALUES(@annex,N'Stage-fence quantity system',0,N'',N'');
+            DECLARE @sys bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
+                VALUES(@sys,N'Stage-fence quantity row',10,20,0,0);
+            DECLARE @pos bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.act_lines(act_id,position_id,qty,price,work_price) VALUES(@act,@pos,1,20,0);
+            SELECT @base,@annex,@act,@pos;
+            """, null, 4);
+        var (baseId,annex,act,position)=(setup[0],setup[1],setup[2],setup[3]);
         SqlActChargeOriginal Read(bool unstaged)=>
             SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
                 SqlActChargeOriginal.Read(conn,tx,annex,act,SqlActChargeField.Pnr,ct,requireUnstaged:unstaged),
@@ -45,6 +53,19 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
         var undo=write.CreateInverse(session,ack,Guid.NewGuid());
         if(!SqlWriteReceipt.IsConfirmed(session,undo.Intent,SqlWriteExecutor.Execute(cs,undo.Intent,undo)))
             throw new InvalidOperationException("Unstaged control inverse failed.");
+        SqlActQuantityCommand Quantity(decimal value)
+        {
+            var basis=SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,annex,act,[position])
+                .GetAwaiter().GetResult();
+            return SqlActQuantityCommand.CreateOwnedSchema32(nonce,basis,Guid.NewGuid(),session,
+                new Dictionary<long,decimal> { [position]=value });
+        }
+        var quantity=Quantity(2m);
+        var quantityAck=SqlWriteExecutor.Execute(cs,quantity.Intent,quantity);
+        var quantityUndo=quantity.CreateInverse(session,quantityAck,Guid.NewGuid());
+        if(!SqlWriteReceipt.IsConfirmed(session,quantityUndo.Intent,SqlWriteExecutor.Execute(cs,quantityUndo.Intent,quantityUndo)))
+            throw new InvalidOperationException("Legal linked quantity control did not restore its own value.");
+        var preStage=Quantity(3m);
         var stage=Fixture("""
             IF EXISTS (SELECT 1 FROM dbo.contracts WHERE stage_of=@annex OR stage_of=@base)
                 THROW 51007,'Unexpected pre-existing stage edge',1;
@@ -66,6 +87,27 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
             var staged=Read(false);
             if(staged.Identity!=original.Identity || !staged.Value.Equals(original.Value))
                 throw new InvalidOperationException("Only a stage edge may differ in the staged control.");
+            var rejected=SqlWriteExecutor.Execute(cs,preStage.Intent,preStage);
+            if(rejected.State!=SqlWriteExecutionState.Rejected || rejected.Receipt is not null ||
+                SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,preStage.Intent).State!=SqlWriteExecutionState.ConfirmedFenced)
+                throw new InvalidOperationException("Pre-stage quantity intent acquired a receipt after the stage boundary changed.");
+            var native=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            {
+                using var cmd=new SqlCommand("""
+                    SELECT al.qty FROM dbo.act_lines al
+                    JOIN dbo.acts a ON a.id=al.act_id
+                    WHERE a.contract_id=@doc AND al.act_id=@act AND al.position_id=@position;
+                    """,conn,tx);
+                cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=annex;
+                cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=act;
+                cmd.Parameters.Add("@position",SqlDbType.BigInt).Value=position;
+                using var reader=cmd.ExecuteReader();
+                if(!reader.Read()) throw new InvalidOperationException("Original quantity disappeared.");
+                var qty=reader.GetDouble(0);
+                if(reader.Read() || reader.NextResult()) throw new InvalidOperationException("Ambiguous native quantity.");
+                return qty;
+            },default).GetAwaiter().GetResult();
+            if(native!=1d) throw new InvalidOperationException("Rejected quantity changed the native act line.");
             var before=ReadDependentAmounts();
             const decimal stagedPnr=23.25m;
             var stageWrite=SqlActChargeCommand.CreateOwnedSchema32(nonce,staged,Guid.NewGuid(),session,stagedPnr);

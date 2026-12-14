@@ -153,6 +153,29 @@ internal static class Program
                 "date change did not allocate a new daily number");
             passed++;
 
+            // Advisory preview must not wait on another writer's year lock.
+            // No rows are locked by the holder; actual Save retains its exclusive gate.
+            using (var holder = new SqlConnection(connection))
+            {
+                holder.Open();
+                using var hold = holder.BeginTransaction();
+                try
+                {
+                    using var acquire = new SqlCommand(
+                        "DECLARE @r int; EXEC @r=sys.sp_getapplock @Resource=@name,@LockMode='Exclusive'," +
+                        "@LockOwner='Transaction',@LockTimeout=0; SELECT @r;", holder, hold);
+                    acquire.Parameters.AddWithValue("@name", "GMC.Letters.Number." + date.Year);
+                    Check(Convert.ToInt32(acquire.ExecuteScalar(), CultureInfo.InvariantCulture) >= 0,
+                        "second client did not obtain numbering lock");
+                    var suggested = Task.Run(() => sql.SuggestNumber(auto.Date, auto.Id))
+                        .WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+                    Check(suggested.StartsWith(date.ToString("dd.MM-", CultureInfo.InvariantCulture), StringComparison.Ordinal),
+                        "number preview failed without reserving the year");
+                }
+                finally { hold.Rollback(); }
+            }
+            passed++;
+
             var releaseDocument = sql.Get(primary.Id);
             var snapshot = LettersRules.Fingerprint(releaseDocument);
             var relPath = $"exports/{primary.Id:N}/sql-integration-test";

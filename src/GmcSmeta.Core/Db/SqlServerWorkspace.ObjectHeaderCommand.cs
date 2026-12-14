@@ -38,6 +38,70 @@ public static partial class SqlServerWorkspace
             return new Basis(cursor.ProtocolEpoch,id,Array.AsReadOnly(values),oldTag,newTag);
         },token);
 
+        internal sealed record DialogBasis(SqlWriteFeedCursor Cursor,long Id,IReadOnlyList<string?> Values,
+            IReadOnlyList<TagEvidence> Tags)
+        {
+            internal ObjectProperties Display => new(Values[0]??"",Values[1]??"",Values[2]??"",
+                Values[3]??"",Values[4]??"",Values[5]??"");
+            internal IReadOnlyList<ObjectTag> DisplayTags => Tags.Select(t=>
+                new ObjectTag(t.Key,t.Key.Length==0?"— обычный":t.Name??t.Key)).ToArray();
+
+            internal Basis SelectForm(string form)
+            {
+                if (Cursor.IsPartial || Values.Count!=Fields.Length)
+                    throw new SqlWriteDependencyException("Нужен полный исходный снимок карточки.");
+                TagEvidence Exact(string key) => Tags.SingleOrDefault(t=>StringComparer.Ordinal.Equals(t.Key,key))
+                    ?? throw new SqlWriteDependencyException("Типа объекта не было в исходном снимке.");
+                return new(Cursor.ProtocolEpoch,Id,Values,Exact(Values[5]??""),Exact(form));
+            }
+        }
+
+        // All displayed values and allowed tags are captured before user input.
+        // Never recapture the selected tag after the modal returns.
+        internal static Task<DialogBasis> CaptureDialogAsync(string cs,string nonce,long id,CancellationToken token=default) =>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            {
+                var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,null,null,null);
+                if (checkpoint.Cursor.IsPartial || !checkpoint.EnabledKinds.Contains(FixtureKind))
+                    throw new SqlWriteDependencyException("Изменение свойств объекта не допущено.");
+                var values=Read(conn,tx,id,false);
+                var tags=new List<TagEvidence> {new("",null,null)};
+                using var cmd=new SqlCommand("SELECT TOP (257) id,[key],name,rules FROM dbo.tags ORDER BY name,[key]",conn,tx);
+                using var cancel=SqlReadCancellation.Register(cmd,ct);
+                using var reader=SqlReadCancellation.ExecuteReader(cmd,ct);
+                var keys=new HashSet<string>(StringComparer.Ordinal) {""};
+                while (reader.Read())
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var tag=new TagEvidence(reader.GetString(1),reader.IsDBNull(2)?null:reader.GetString(2),
+                        reader.IsDBNull(3)?null:reader.GetString(3),SqlInteger.ReadInt64(reader,0));
+                    if(tags.Count>=257 || !ValidTag(tag) || !keys.Add(tag.Key))
+                        throw new SqlWriteDependencyException("Состав типов объекта не подтверждён.");
+                    tags.Add(tag);
+                }
+                var result=new DialogBasis(checkpoint.Cursor,id,Array.AsReadOnly(values),tags.AsReadOnly());
+                _=result.SelectForm(values[5]??"");
+                return result;
+            },token);
+
+        // Read authoritative values even if the kind was disabled after ACK.
+        // A superseded or discontinuous receipt must never be shown as current.
+        internal Task<bool> IsConfirmedCurrentAsync(string cs,SqlWriteFeedCursor originalCursor,
+            Guid session,SqlWriteExecutionResult result,CancellationToken token=default)
+        {
+            var receipt=SqlWriteReceipt.RequireConfirmed(session,Intent,result);
+            if (originalCursor.ProtocolEpoch!=original.Epoch || originalCursor.IsPartial)
+                throw new SqlWriteDependencyException("Изменился исходный снимок карточки.");
+            return SqlFeedSnapshot.RunOwnedSchema32Async(cs,FixtureNonce,(conn,tx,ct)=>
+            {
+                var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
+                if (!cursor.IsCompletedContinuationOf(originalCursor)) return false;
+                var values=Read(conn,tx,original.Id,false);
+                return Fields.Select((f,i)=>receipt.Changes.Single(c=>c.Target==Target(original.Id,f))
+                    .After.Equals(SqlWriteValue.From(values[i]))).All(x=>x);
+            },token);
+        }
+
         internal static SqlObjectHeaderCommand Create(string nonce,Basis basis,ObjectProperties input,
             Guid operation,Guid owner)
         {

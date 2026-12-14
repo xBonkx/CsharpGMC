@@ -226,7 +226,7 @@ END;
             item.Object.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
             item.Recipient.Contains(query, StringComparison.CurrentCultureIgnoreCase));
 
-    private static string Allocate(SqlConnection conn, SqlTransaction tx, DateTime date, Guid exclude)
+    private static string Allocate(SqlConnection conn, SqlTransaction? tx, DateTime date, Guid exclude)
     {
         var prefix = date.ToString("dd.MM-", CultureInfo.InvariantCulture);
         using var cmd = new SqlCommand(
@@ -246,11 +246,9 @@ END;
     {
         var day = LettersRules.ParseDate(date);
         using var conn = Open();
-        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        Lock(conn, tx, "GMC.Letters.Number." + day.Year);
-        var result = Allocate(conn, tx, day, exclude);
-        tx.Commit();
-        return result;
+        // This is a preview, not a reservation. SaveCore still allocates
+        // inside its serializable write transaction and per-year lock.
+        return Allocate(conn, null, day, exclude);
     }
 
     public LetterDocument Create(LetterDocument? source = null)
