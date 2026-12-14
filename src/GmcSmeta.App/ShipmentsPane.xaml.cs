@@ -135,10 +135,15 @@ public partial class ShipmentsPane : UserControl
         _shipmentGroups.Record((group.ContractId, group.SystemId), expander.IsExpanded);
     }
 
-    public ShipmentsPane(string connectionString, int objectId, string objectName)
+    private readonly Func<bool>? _legacyAdmission;
+    private bool LegacyAdmissionCurrent => _legacyAdmission?.Invoke() ?? true;
+
+    public ShipmentsPane(string connectionString, int objectId, string objectName,
+        Func<bool>? legacyAdmission = null)
     {
         _connectionString = connectionString;
         _objectId = objectId;
+        _legacyAdmission = legacyAdmission;
         InitializeComponent();
         CaptionText.Text = $"Выдача на объект: {objectName}";
         Loaded += (_, _) => ResumeShipmentReadIfNeeded();
@@ -164,9 +169,9 @@ public partial class ShipmentsPane : UserControl
 
     // Revision belongs to the displayed snapshot, never refresh it just before a write.
     private string ServerRevision() => _revision;
-    private bool CanStartWrite => IsLoaded && IsVisible && IsEnabled && !_building && !_quantityBusy &&
+    private bool CanStartWrite => LegacyAdmissionCurrent && IsLoaded && IsVisible && IsEnabled && !_building && !_quantityBusy &&
         !_needsReloadAfterAttach && !string.IsNullOrEmpty(_revision) && _snapshotCanWrite;
-    private bool CanStartRead => IsLoaded && IsVisible && IsEnabled && !_building && !_quantityBusy &&
+    private bool CanStartRead => LegacyAdmissionCurrent && IsLoaded && IsVisible && IsEnabled && !_building && !_quantityBusy &&
         !_needsReloadAfterAttach && !string.IsNullOrEmpty(_revision);
     internal bool HasCacheActivity => _quantityBusy || _building || HasHeaderDraft() ||
         GridEditInteraction.HasPendingEdit(LinesGrid);
@@ -343,13 +348,13 @@ public partial class ShipmentsPane : UserControl
 
     private async Task<bool> TryApplyChangedRowsAsync(IReadOnlyList<long> positionIds, string committedRevision)
     {
-        if (!IsLoaded || _needsReloadAfterAttach || positionIds.Count == 0 || positionIds.Count > SqlServerShipments.MaxIncrementalRows ||
+        if (!LegacyAdmissionCurrent || !IsLoaded || _needsReloadAfterAttach || positionIds.Count == 0 || positionIds.Count > SqlServerShipments.MaxIncrementalRows ||
             Current is not { } current || LinesGrid.ItemsSource is not ListCollectionView { IsEditingItem: false })
             return false;
         var attachment = _attachmentGeneration;
         var changes = await Task.Run(() => SqlServerShipments.ReadChangedRows(
             _connectionString, _objectId, current.Id, positionIds, committedRevision));
-        if (!IsLoaded || attachment != _attachmentGeneration || changes is null || Current?.Id != current.Id ||
+        if (!LegacyAdmissionCurrent || !IsLoaded || attachment != _attachmentGeneration || changes is null || Current?.Id != current.Id ||
             (changes.Shipment with { Lines = current.Lines }) != current) return false;
 
         // Full readback/clear invalidates the index. Delta readback only
@@ -804,7 +809,7 @@ public partial class ShipmentsPane : UserControl
         var attachment = _attachmentGeneration;
         var load = _loadGeneration;
         var editingFixed = _editingFixedId;
-        bool CurrentTarget() => IsLoaded && IsVisible && _quantityBusy && !_building && !_needsReloadAfterAttach &&
+        bool CurrentTarget() => LegacyAdmissionCurrent && IsLoaded && IsVisible && _quantityBusy && !_building && !_needsReloadAfterAttach &&
             attachment == _attachmentGeneration && load == _loadGeneration &&
             _shipmentId == captured.Id && Equals(Current, captured) &&
             _editingFixedId == editingFixed && _revision == revision && _snapshotCanWrite &&
@@ -842,7 +847,7 @@ public partial class ShipmentsPane : UserControl
             if (defer)
             {
                 await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.Background);
-                if (!IsLoaded || attachment != _attachmentGeneration) return;
+                if (!LegacyAdmissionCurrent || !IsLoaded || attachment != _attachmentGeneration) return;
                 if (!LinesGrid.CommitEdit(DataGridEditingUnit.Row, true))
                 {
                     reload = false;
@@ -850,7 +855,7 @@ public partial class ShipmentsPane : UserControl
                     return;
                 }
             }
-            if (!IsLoaded || !IsVisible || attachment != _attachmentGeneration) return;
+            if (!LegacyAdmissionCurrent || !IsLoaded || !IsVisible || attachment != _attachmentGeneration) return;
             IsEnabled = false;
             SetStatus("Сохранение…");
             var outcome = await operation();
@@ -901,7 +906,7 @@ public partial class ShipmentsPane : UserControl
             {
                 _building = false;
                 _quantityBusy = false;
-                IsEnabled = true;
+                IsEnabled = LegacyAdmissionCurrent;
                 // A reattach during the mandatory readback could not start a
                 // clean read while the operation owned the pane.
                 if (attachment != _attachmentGeneration) ResumeShipmentReadIfNeeded();
@@ -925,6 +930,7 @@ public partial class ShipmentsPane : UserControl
         var saved = await ContractDocumentSave.XlsxAsync(Window.GetWindow(this), name, () =>
         {
             using var conn = SqlServerDatabase.Open(_connectionString);
+            SqlWriteClientAdmission.RequireLegacyWorkspace(conn);
             var snapshot = SqlServerShipmentPrintData.Read(conn, _objectId, current.Id, revision);
             return ShipmentExcelForms.Create(snapshot);
         });
@@ -942,6 +948,7 @@ public partial class ShipmentsPane : UserControl
         var saved = await ContractDocumentSave.PdfAsync(Window.GetWindow(this), name, () =>
         {
             using var conn = SqlServerDatabase.Open(_connectionString);
+            SqlWriteClientAdmission.RequireLegacyWorkspace(conn);
             return ShipmentPdfForms.Create(SqlServerShipmentPrintData.Read(conn, _objectId, current.Id, revision));
         });
         if (saved) MarkShipmentExported(current.Id);

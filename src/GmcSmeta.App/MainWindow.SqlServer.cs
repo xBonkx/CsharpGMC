@@ -316,7 +316,9 @@ public partial class MainWindow
         {
             if (_serverConn is null || _sqlConnectionString is null) return;
             if (!CanOpenContractWorkspace(doc)) return;
-            new ShipmentsWindow(_sqlConnectionString, doc.ObjectId, doc.Title) { Owner = this }.Show();
+            if (ScopedShellNonce is not null) return;
+            new ShipmentsWindow(_sqlConnectionString, doc.ObjectId, doc.Title,
+                () => ScopedShellNonce is null) { Owner = this }.Show();
         }
         catch (Exception ex)
         {

@@ -154,6 +154,7 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
             }
             else
             {
+                RequireExactDeletionQuantity(p,line,original.PeerLines);
                 if(shared) changes.Add(new(Pos("qty"),SqlWriteValue.From(p.Qty),SqlWriteValue.From(p.RemainingQty)));
                 else changes.Add(new(Pos("extra_exists"),SqlWriteValue.From(true),SqlWriteValue.From(false)));
                 changes.Add(new(new(SqlWriteEntity.ActLine,line.Id,"extra_exists"),SqlWriteValue.From(true),SqlWriteValue.From(false)));
@@ -182,6 +183,28 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
     private static bool ExactQuantity(double value) =>
         double.IsFinite(value) && value>=0d && value<=(double)NumberText.MaxNumber &&
         (double)Money.FromDouble(value)==value;
+
+    // Deletion may publish a new position quantity even though every peer
+    // act line is left intact. Do not silently use the deletion to repair an
+    // inconsistent total or discard an unsupported formula/native quantity.
+    internal static void RequireExactDeletionQuantity(Position position,Line own,IReadOnlyList<PeerLine> peerLines)
+    {
+        if(position.Unsafe || own.PositionId!=position.Id || own.Qty<=0.000001d ||
+            !ExactQuantity(own.Qty) || !ActQuantityInput.MatchesIndependentFormula(own.Formula,own.Qty))
+            throw new SqlWriteDependencyException("Исходный объём удаляемой доппозиции не подтверждён.");
+        var peers=peerLines.Where(p=>p.Line.PositionId==position.Id).ToArray();
+        if(position.Shared!=(peers.Length!=0) ||
+            peers.Select(p=>p.ActId).Distinct().Count()!=peers.Length ||
+            peers.Any(p=>p.Line.Id==own.Id || !ExactQuantity(p.Line.Qty) ||
+                !ActQuantityInput.MatchesIndependentFormula(p.Line.Formula,p.Line.Qty)))
+            throw new SqlWriteDependencyException("Состав или объём чужих строк доппозиции не подтверждён.");
+        var remaining=peers.Sum(p=>Money.FromDouble(p.Line.Qty));
+        var before=remaining+Money.FromDouble(own.Qty);
+        if(before>NumberText.MaxNumber ||
+            !SqlWriteValue.From((double)before).Equals(SqlWriteValue.From(position.Qty)) ||
+            !SqlWriteValue.From((double)remaining).Equals(SqlWriteValue.From(position.RemainingQty)))
+            throw new SqlWriteDependencyException("Общий объём доппозиции не равен составу актов.");
+    }
 
     private static Position RequirePosition(Original original,long positionId)
     {

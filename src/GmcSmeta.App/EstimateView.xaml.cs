@@ -571,7 +571,8 @@ public partial class EstimateView : UserControl
                     {
                         using var timing = StartupTrace.Measure("estimate_lazy_shipments");
                         ContractShipmentsHost.Content = _contractShipmentsPane =
-                            new ShipmentsPane(_sqlConnectionString, _objectId, _estimate.ObjectName);
+                            new ShipmentsPane(_sqlConnectionString, _objectId, _estimate.ObjectName,
+                                () => _scopedReadNonce is null && !_detached);
                     }
                     else if (was != page) _contractShipmentsPane.RefreshOnTabReturn();
                     break;

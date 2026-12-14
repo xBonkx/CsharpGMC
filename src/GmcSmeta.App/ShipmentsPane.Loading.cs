@@ -20,7 +20,7 @@ public partial class ShipmentsPane
         _needsReloadAfterAttach = true;
         ++_loadGeneration;
         _building = false;
-        IsEnabled = true;
+        IsEnabled = LegacyAdmissionCurrent;
         cancellation.Cancel();
     }
 
@@ -48,6 +48,7 @@ public partial class ShipmentsPane
         using var conn = token.CanBeCanceled
             ? SqlServerDatabase.OpenAsync(_connectionString, token).GetAwaiter().GetResult()
             : SqlServerDatabase.Open(_connectionString);
+        SqlWriteClientAdmission.RequireLegacyWorkspace(conn, token);
         string Revision() => token.CanBeCanceled
             ? SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult()
             : SqlServerDatabase.Revision(conn);
@@ -136,6 +137,17 @@ public partial class ShipmentsPane
         bool reuseObject = false, bool allowUnchanged = false, bool requiredReadback = true)
     {
         if (!IsLoaded || _building) return;
+        if (!LegacyAdmissionCurrent)
+        {
+            _objectSnapshot = null;
+            _snapshotCanWrite = false;
+            _revision = "";
+            _shipmentSnapshotMayReuse = false;
+            NewShipmentButton.IsEnabled = false;
+            IsEnabled = false;
+            SetStatus("Выдача пока не поддерживается в этом режиме.");
+            return;
+        }
         var targetId = requestedId ?? _resumeShipmentId ?? _shipmentId;
         if (!requiredReadback && !IsVisible)
         {
@@ -172,6 +184,15 @@ public partial class ShipmentsPane
             StartupTrace.Mark("shipment_load_begin");
             var snapshot = await Task.Run(() => ReadSnapshot(targetId, editingFixedId, cached, reusableRevision, token), token);
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
+            if (!LegacyAdmissionCurrent)
+            {
+                _snapshotCanWrite = false;
+                _objectSnapshot = null;
+                NewShipmentButton.IsEnabled = false;
+                IsEnabled = false;
+                SetStatus("Выдача пока не поддерживается в этом режиме.");
+                return;
+            }
             if (snapshot is null)
             {
                 if (!CanReuseShipmentSnapshot(_objectSnapshot?.Revision, reusableRevision,
@@ -231,7 +252,7 @@ public partial class ShipmentsPane
             if (generation == _loadGeneration)
             {
                 _building = false;
-                if (!_quantityBusy) IsEnabled = true;
+                if (!_quantityBusy) IsEnabled = LegacyAdmissionCurrent;
             }
         }
     }

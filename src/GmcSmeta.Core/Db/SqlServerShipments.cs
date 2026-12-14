@@ -85,6 +85,7 @@ public static partial class SqlServerShipments
             positionIds.Count > MaxIncrementalRows || positionIds.Any(id => id <= 0) ||
             positionIds.Distinct().Count() != positionIds.Count) return null;
         using var conn = SqlServerDatabase.Open(connectionString);
+        SqlWriteClientAdmission.RequireLegacyWorkspace(conn);
         if (SqlServerDatabase.Revision(conn) != committedRevision) return null;
         var shipment = ShipmentsOf(conn, objectId, shipmentId).SingleOrDefault();
         if (shipment is null) return null;
