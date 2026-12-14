@@ -82,8 +82,23 @@ public sealed class ReferenceWriteSafetyTests
         Assert.Contains("FROM dbo.agreements WHERE company_id=c.id", read);
         Assert.Contains("SqlServerAgreements.Enabled(conn, tx)", write);
         var check = write.IndexOf("FROM dbo.agreements WITH (UPDLOCK,HOLDLOCK) WHERE company_id=@id", StringComparison.Ordinal);
-        var delete = write.IndexOf("DELETE dbo.companies WHERE id=@id", StringComparison.Ordinal);
+        var delete = write.IndexOf("DELETE dbo.companies OUTPUT DELETED.id INTO @removed WHERE id=@id", StringComparison.Ordinal);
         Assert.True(check >= 0 && delete > check);
+        Assert.Contains("ApplyCompanyDelete(conn,tx,id)", write);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.companies WHERE id=@id)", write);
+        var saveStart=write.IndexOf("internal static long ApplyCompanySave",StringComparison.Ordinal);
+        var saveEnd=write.IndexOf("public static void DeleteCompany",saveStart,StringComparison.Ordinal);
+        Assert.True(saveStart>=0 && saveEnd>saveStart);
+        var save=write[saveStart..saveEnd];
+        Assert.Contains("OUTPUT INSERTED.id INTO @changed",save);
+        Assert.Contains("DATALENGTH(c.",save);
+        Assert.Contains("CONVERT(varbinary(max),c.",save);
+        Assert.Contains("FROM dbo.companies c JOIN @changed a ON a.id=c.id",save);
+        Assert.Contains("c.vat_rate=@vat AND c.[order]=@order",save);
+        Assert.Contains("reader.Read() || reader.NextResult()",save);
+        Assert.DoesNotContain("CheckRevision",save);
+        Assert.DoesNotContain("BumpRevision",save);
+        Assert.Contains("ApplyCompanySave(conn, tx, company)",write);
     }
 
     [Fact]
