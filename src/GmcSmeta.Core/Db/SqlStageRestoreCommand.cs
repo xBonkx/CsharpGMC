@@ -113,9 +113,7 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
             if (rest is not null)
             {
                 var allocations = root.GetProperty("positions").EnumerateArray()
-                    .Where(p => p.GetProperty("parent_id").ValueKind == JsonValueKind.Null &&
-                        !SqlServerTrash.IsSnapshotFlagSet(p.GetProperty("out_of_kp")) &&
-                        p.GetProperty("stage_src").ValueKind != JsonValueKind.Null)
+                    .Where(p => IsIncludedRoot(p) && p.GetProperty("stage_src").ValueKind != JsonValueKind.Null)
                     .ToDictionary(p => p.GetProperty("stage_src").GetInt64(),
                         p => JsonAmount(p, "qty"));
                 var projected = SqlServerStages.ProjectLifecycleRestPart(conn, tx, snapshot.FullId, rest,
@@ -133,6 +131,16 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
             ? 0m : Money.FromDouble(stage.GetProperty(field).GetDouble());
     }
 
+    // Match the native parent-money WHERE parent_id IS NULL AND out_of_kp=0.
+    // Schema32 bit dumps are booleans; older reviewed JSON may use 0/1.
+    private static bool IsIncludedRoot(JsonElement row)
+    {
+        if (row.GetProperty("parent_id").ValueKind != JsonValueKind.Null) return false;
+        var outside = row.GetProperty("out_of_kp");
+        return outside.ValueKind == JsonValueKind.False ||
+            outside.ValueKind == JsonValueKind.Number && outside.TryGetInt64(out var value) && value == 0;
+    }
+
     private static double JsonNumber(JsonElement row, string field) =>
         row.GetProperty(field).ValueKind == JsonValueKind.Null ? 0d : row.GetProperty(field).GetDouble();
 
@@ -145,9 +153,7 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
             return StageMoneyAllocation.RoundParent(Money.FromDouble(root.GetProperty("systems").EnumerateArray()
                 .Sum(s => JsonNumber(s, "smr_amount"))));
         if (snapshot.Mode is not ("percent" or "pos")) return snapshot.Smr;
-        var roots = root.GetProperty("positions").EnumerateArray().Where(p =>
-            p.GetProperty("parent_id").ValueKind == JsonValueKind.Null &&
-            !SqlServerTrash.IsSnapshotFlagSet(p.GetProperty("out_of_kp")));
+        var roots = root.GetProperty("positions").EnumerateArray().Where(IsIncludedRoot);
         if (snapshot.Mode is "pos")
             return StageMoneyAllocation.RoundParent(Money.FromDouble(
                 roots.Sum(p => JsonNumber(p, "qty") * JsonNumber(p, "work_price"))));
