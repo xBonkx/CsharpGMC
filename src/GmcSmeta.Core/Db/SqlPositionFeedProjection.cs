@@ -36,13 +36,13 @@ internal static class SqlPositionFeedProjection
     internal sealed record Result(IReadOnlyList<SqlNoteWriteBaseline> Notes, IReadOnlyList<SqlPurchasePriceOriginal> Numbers);
     internal static Result Read(SqlConnection conn, SqlTransaction tx, long contractId,
         IReadOnlyList<(long Id, SqlPositionFeedFields Fields)> targets, CancellationToken token = default, SqlFeedProjectionBudget? budget = null,
-        bool schema32Fixture = false)
+        bool schema32Fixture = false, bool includeManualArea = false)
     {
         var notes = new List<SqlNoteWriteBaseline>();
         var numbers = new List<SqlPurchasePriceOriginal>();
         var textBudget = budget ?? new SqlFeedProjectionBudget();
         _ = SqlPlainPositionRead.ReadProjection(conn, tx,
-            targets.Select(t => (contractId, t.Id, t.Fields)).ToArray(), Project, token, schema32Fixture);
+            targets.Select(t => (contractId, t.Id, t.Fields)).ToArray(), Project, token, schema32Fixture, includeManualArea);
         return new(notes.AsReadOnly(), numbers.AsReadOnly());
 
         bool Project(SqlDataReader reader, long contract, long position)
@@ -53,7 +53,7 @@ internal static class SqlPositionFeedProjection
             textBudget.Charge(reader, 15);
             var identity = new SqlNoteWriteBaseline(reader, contract, position, schema32Fixture);
             if ((fields & SqlPositionFeedFields.Note) != 0) notes.Add(identity);
-            if ((fields & SqlPositionFeedFields.Numeric) == 0) return true;
+            if ((fields & SqlPositionFeedFields.Numeric) == 0 && !includeManualArea) return true;
             // Do not keep a potentially large note in the numeric command/history.
             identity = identity.WithConfirmedValue(SqlWriteValue.From(null));
             var map = SqlWriteValue.From(reader.IsDBNull(15) ? null : reader.GetString(15));
@@ -61,6 +61,9 @@ internal static class SqlPositionFeedProjection
                 if ((fields & group) != 0)
                     numbers.Add(new(identity, SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetDouble(ordinal)),
                         SqlPositionNumericPolicy.HasFormula(field) ? map : SqlWriteValue.From(null), field));
+            if (includeManualArea && SqlPurchasePriceOriginal.IsPlainManualArea(reader, 20, textBudget))
+                numbers.Add(new(identity, SqlWriteValue.From(reader.IsDBNull(19) ? null : reader.GetDouble(19)),
+                    SqlWriteValue.From(null), SqlPositionNumericField.ManualArea));
             return true;
         }
 

@@ -81,6 +81,26 @@ public sealed class SqlPositionNumericPolicyTests
     }
 
     [Fact]
+    public void ManualAreaUsesLegacyParserAndRetainsNullAndUnchangedNativeValues()
+    {
+        const SqlPositionNumericField field = SqlPositionNumericField.ManualArea;
+        var empty = SqlWriteValue.From(null);
+        Assert.Equal("area_manual", SqlPositionNumericPolicy.Column(field));
+        Assert.False(SqlPositionNumericPolicy.HasFormula(field));
+        Assert.True(SqlPositionNumericPolicy.RequiresUnsigned(field));
+        var parsed = SqlPositionNumericPolicy.Prepare(field, empty, empty, "2*1,5");
+        Assert.Equal(3d, parsed.Value.Value);
+        Assert.Null(parsed.Formula.Value);
+        Assert.Null(SqlPositionNumericPolicy.Prepare(field, parsed.Value, empty, "").Value.Value);
+        Assert.Equal(0d, SqlPositionNumericPolicy.Prepare(field, empty, empty, "0").Value.Value);
+        var native = SqlWriteValue.From(3d + 1e-10);
+        Assert.Same(native, SqlPositionNumericPolicy.Prepare(field, native, empty, "3").Value);
+        Assert.Throws<ArgumentException>(() => SqlPositionNumericPolicy.Prepare(field, empty, empty, "-1"));
+        Assert.Throws<ArgumentException>(() => SqlPositionNumericPolicy.Prepare(field, empty, empty, "1/0"));
+        Assert.Throws<ArgumentException>(() => SqlPositionNumericPolicy.Prepare(field, empty, SqlWriteValue.From("formula"), "1"));
+    }
+
+    [Fact]
     public void UnknownEnumDoesNotBecomeSqlIdentifier()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => SqlPositionNumericPolicy.Column((SqlPositionNumericField)999));

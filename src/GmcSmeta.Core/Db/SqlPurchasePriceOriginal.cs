@@ -32,6 +32,8 @@ public sealed class SqlPurchasePriceOriginal
             throw new ArgumentException("Exact markup cost requires a work-sell original.");
         MarkupCost = markupCost;
         _ = SqlPositionNumericPolicy.Column(field);
+        if (field == SqlPositionNumericField.ManualArea && !identity.Schema32Fixture)
+            throw new ArgumentException("Manual area requires an owned schema32 original.");
         Field = field;
         if (price.Value is not (null or double) || formulas.Value is not (null or string))
             throw new InvalidDataException("Purchase price requires SQL float and nvarchar originals.");
@@ -62,11 +64,20 @@ public sealed class SqlPurchasePriceOriginal
                 budget.ChargeIdentity(reader);
                 budget.Charge(length);
             }
+            if (field == SqlPositionNumericField.ManualArea &&
+                !IsPlainManualArea(reader, 13, budget!))
+                throw new SqlWriteDependencyException("Ручная площадь сводной строки недоступна.");
             return new(new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture),
                 SqlWriteValue.From(reader.IsDBNull(11) ? null : reader.GetDouble(11)),
                 SqlWriteValue.From(reader.IsDBNull(12) ? null : reader.GetString(12)), field,
                 includeMarkupCost ? SqlWriteValue.From(reader.IsDBNull(13) ? null : reader.GetDouble(13)) : null);
         }
+    }
+
+    internal static bool IsPlainManualArea(SqlDataReader reader, int extraOrdinal, SqlFeedProjectionBudget budget)
+    {
+        budget.Charge(reader, extraOrdinal);
+        return !GmcSmeta.Core.Domain.Area.IsSummary(reader.IsDBNull(extraOrdinal) ? null : reader.GetString(extraOrdinal));
     }
 
     public static SqlPurchasePriceOriginal ReadOriginal(string connectionString, long contractId, long positionId,

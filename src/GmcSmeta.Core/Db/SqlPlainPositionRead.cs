@@ -112,6 +112,8 @@ internal static class SqlPlainPositionRead
         SqlPositionNumericField numericField = SqlPositionNumericField.PurchasePrice, bool includeMarkupCost = false,
         bool schema32Fixture = false)
     {
+        if (numericField == SqlPositionNumericField.ManualArea && !schema32Fixture)
+            throw new ArgumentException("Manual area requires the reviewed owned schema32 route.");
         if (schema32Fixture && (field != SqlPlainPositionField.Numeric || includeMarkupCost))
             throw new ArgumentException("Only direct fixture32 numeric fields are admitted.");
         if (includeMarkupCost && (field != SqlPlainPositionField.Numeric || numericField != SqlPositionNumericField.WorkSell))
@@ -131,7 +133,8 @@ internal static class SqlPlainPositionRead
             SqlPlainPositionField.Numeric => CandidateSql.Replace("{{value}}", "CAST(NULL AS nvarchar(max))")
                 .Replace("{{extra}}", ",p.[" + SqlPositionNumericPolicy.Column(numericField) + "]," +
                     (SqlPositionNumericPolicy.HasFormula(numericField) ? "p.formulas" : "CAST(NULL AS nvarchar(max))") +
-                    (includeMarkupCost ? ",p.work_cost" : ""))
+                    (includeMarkupCost ? ",p.work_cost" : "") +
+                    (numericField == SqlPositionNumericField.ManualArea ? ",p.extra_json" : ""))
                 .Replace("{{lockPredicate}}", (SqlPositionNumericPolicy.RequiresUnsigned(numericField) ? "AND c.locked=0 " : "") +
                     (SqlPositionNumericPolicy.HasFormula(numericField) ? "" : "AND ISNULL(p.out_of_kp,0)=0")),
             _ => throw new ArgumentOutOfRangeException(nameof(field))
@@ -213,9 +216,13 @@ internal static class SqlPlainPositionRead
     // have changed. The raw JSON column is fetched at most once per requested row.
     internal static IReadOnlyList<T> ReadProjection<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId, SqlPositionFeedFields Fields)> targets,
-        Func<SqlDataReader, long, long, T> project, CancellationToken token = default, bool schema32Fixture = false)
+        Func<SqlDataReader, long, long, T> project, CancellationToken token = default, bool schema32Fixture = false,
+        bool includeManualArea = false)
     {
         token.ThrowIfCancellationRequested();
+        if (includeManualArea && (!schema32Fixture ||
+            targets.Any(t => (t.Fields & SqlPositionFeedFields.Note) == 0)))
+            throw new ArgumentException("Manual area requires an unsigned owned estimate projection.");
         if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
             targets.Any(t => t.Fields == 0 || (t.Fields & ~SqlPositionFeedFields.All) != 0))
             throw new ArgumentOutOfRangeException(nameof(targets));
@@ -231,9 +238,10 @@ internal static class SqlPlainPositionRead
                 ,CASE WHEN (requested.mask & 30)<>0 THEN p.formulas END,requested.mask
                 ,CASE WHEN (requested.mask & 32)<>0 THEN p.work_cost END
                 ,CASE WHEN (requested.mask & 64)<>0 THEN p.work_sell END
-                """)
+                """ + (includeManualArea ? ",p.area_manual,p.extra_json" : ""))
             .Replace("{{lockPredicate}}", "AND ((requested.mask & 93)=0 OR c.locked=0) " +
-                "AND ((requested.mask & 96)=0 OR ISNULL(p.out_of_kp,0)=0)");
+                "AND ((requested.mask & 96)=0 OR ISNULL(p.out_of_kp,0)=0)" +
+                (includeManualArea ? " AND ISNULL(p.out_of_kp,0)=0" : ""));
         if (schema32Fixture) template = WithSchema32Eligibility(template);
         return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),
             template, project, targets.Select(t => (int)t.Fields).ToArray(), token);

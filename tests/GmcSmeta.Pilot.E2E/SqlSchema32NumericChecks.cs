@@ -223,6 +223,33 @@ internal static class SqlSchema32NumericChecks
         Value(id,SqlPositionNumericField.Quantity,6,"=2*3");
         Pass("s1_schema32_six_numeric_fields_logical_formula_undo_redo_preserve_peer");
 
+        // Manual area uses the same scalar CAS and own receipt, with no
+        // physical formula-map write or parent/summary side effects.
+        var areaOriginal = Read(id, SqlPositionNumericField.ManualArea);
+        var areaCommand = Make(areaOriginal, "2*1,5");
+        var areaAck = Applied(areaCommand);
+        Value(id, SqlPositionNumericField.ManualArea, 3d);
+        var clearArea = Make(Read(id, SqlPositionNumericField.ManualArea), "");
+        var clearAreaAck = Applied(clearArea);
+        Check(Read(id, SqlPositionNumericField.ManualArea).Price.Value is null,
+            "Manual area clear must retain SQL NULL.");
+        var areaUndo = clearArea.CreateInverse(session,clearAreaAck,Guid.NewGuid());
+        var areaUndoAck = Applied(areaUndo);
+        Value(id, SqlPositionNumericField.ManualArea, 3d);
+        Applied(areaUndo.CreateInverse(session,areaUndoAck,Guid.NewGuid()));
+        Check(Read(id, SqlPositionNumericField.ManualArea).Price.Value is null,"Manual area redo failed.");
+        Applied(Make(Read(id,SqlPositionNumericField.ManualArea),"3"));
+        var staleArea = Make(Read(id,SqlPositionNumericField.ManualArea),"4");
+        var peerArea = Make(Read(id,SqlPositionNumericField.ManualArea),"5",peer);
+        var peerAreaAck = Applied(peerArea);
+        Check(Execute(staleArea).State==SqlWriteExecutionState.Rejected,"Manual area overwrote peer.");
+        Applied(peerArea.CreateInverse(peer,peerAreaAck,Guid.NewGuid()));
+        Applied(areaCommand.CreateInverse(session,areaAck,Guid.NewGuid()));
+        Check(Read(id,SqlPositionNumericField.ManualArea).Price.Equals(areaOriginal.Price),"Manual area exact original not restored.");
+        Value(id,SqlPositionNumericField.Quantity,6d,"=2*3");
+        Refuse<SqlWriteDependencyException>(()=>Read(signedRow,SqlPositionNumericField.ManualArea,signedContract));
+        Pass("s1_schema32_manual_area_native_null_history_and_peer_guard");
+
         // Mixed projection uses one shared physical formula map for the fields
         // it actually reads. Pending quantity must not block unrelated changes.
         var bootstrap=SqlPositionFeedBootstrap.CaptureOwnedSchema32Async(cs,nonce,contract,[id],

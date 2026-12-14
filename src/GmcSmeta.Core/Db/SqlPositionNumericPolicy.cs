@@ -1,7 +1,7 @@
 namespace GmcSmeta.Core.Db;
 
 /// <summary>Closed whitelist of numeric columns in the narrow plain-position protocol.</summary>
-public enum SqlPositionNumericField { PurchasePrice, Quantity, SalePrice, WorkPrice, WorkCost, WorkSell }
+public enum SqlPositionNumericField { PurchasePrice, Quantity, SalePrice, WorkPrice, WorkCost, WorkSell, ManualArea }
 
 internal static class SqlPositionNumericPolicy
 {
@@ -13,10 +13,11 @@ internal static class SqlPositionNumericPolicy
         SqlPositionNumericField.WorkPrice => "work_price",
         SqlPositionNumericField.WorkCost => "work_cost",
         SqlPositionNumericField.WorkSell => "work_sell",
+        SqlPositionNumericField.ManualArea => "area_manual",
         _ => throw new ArgumentOutOfRangeException(nameof(field))
     };
 
-    internal static bool HasFormula(SqlPositionNumericField field) => Column(field) is not ("work_cost" or "work_sell");
+    internal static bool HasFormula(SqlPositionNumericField field) => Column(field) is not ("work_cost" or "work_sell" or "area_manual");
     internal static string FormulaTarget(SqlPositionNumericField field) => HasFormula(field)
         ? "formula_" + Column(field) : throw new ArgumentException("Planning costs have no stored formula key.", nameof(field));
     internal static string Kind(SqlPositionNumericField field, bool history = false) =>
@@ -59,6 +60,17 @@ internal static class SqlPositionNumericPolicy
         if (original.Value is not (null or double)) throw new ArgumentException("SQL-native float original required.");
         if (!HasFormula(field))
         {
+            if (field == SqlPositionNumericField.ManualArea)
+            {
+                if (originalFormula.Value is not null ||
+                    !GmcSmeta.Core.Domain.AreaCellPresentation.TryParseManual(input, out var manual))
+                    throw new ArgumentException("Некорректная площадь м² на единицу.", nameof(input));
+                // Preserve the existing manual-area tolerance and native NULL.
+                var next = manual is decimal v ? (double?)v : null;
+                if (next is double area && original.Value is double previous &&
+                    Math.Abs(previous - area) <= 1e-9) return (original, originalFormula);
+                return (SqlWriteValue.From(next), originalFormula);
+            }
             // SaveSummaryCells accepts positive and negative planning amounts,
             // stores empty as SQL NULL, and does not persist formula text.
             if (originalFormula.Value is not null) throw new ArgumentException("Planning scalar has no formula.");

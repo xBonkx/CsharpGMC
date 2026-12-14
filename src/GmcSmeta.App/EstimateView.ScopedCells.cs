@@ -47,7 +47,7 @@ public partial class EstimateView
                 foreach (var batch in SqlFeedSnapshot.Batches(eligible, fields))
                 {
                     var projection = SqlPositionFeedProjection.Read(conn, tx, contractId,
-                        batch.Select(id => (id, fields)).ToArray(), token, budget, schema32Fixture: true);
+                        batch.Select(id => (id, fields)).ToArray(), token, budget, schema32Fixture: true, includeManualArea: true);
                     foreach (var note in projection.Notes) notes.Add(note.PositionId, note);
                     foreach (var number in SqlScopedNumericCell.FromProjection(projection.Numbers, token))
                         numbers.Add((number.PositionId, SqlPositionNumericPolicy.Column(number.Field)), number);
