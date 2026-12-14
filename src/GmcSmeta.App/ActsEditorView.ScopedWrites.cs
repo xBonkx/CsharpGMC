@@ -448,7 +448,8 @@ public partial class ActsEditorView
         _inSave=true;
         if(owner is not null) owner.Closing+=ScopedWriteClosing;
         string? failure=null;
-        var unknown=true;
+        var unknown=reconcileOnly;
+        var applied=false;
         try
         {
             // Let the real WPF cell finish committing before disabling it.
@@ -461,26 +462,36 @@ public partial class ActsEditorView
                 var epoch=pending.Command.Intent.ProtocolEpoch!.Value;
                 _scopedQueue ??=new ContractCellSaveQueue(new SqlWriteQueueMode(_scopedSession,epoch,
                     command=>Task.FromResult(SqlWriteExecutor.ExecutePrepared(cs,command))));
+                unknown=true; // the original intent may now reach SQL
                 var receipt=await _scopedQueue.EnqueueScoped(pending.Command,_scopedOrder.Reserve());
-                await _scopedQueue.WhenIdleAsync();
                 result=receipt.ScopedResult;
-                unknown=receipt.UnknownCommit;
-                if(!receipt.Saved)
+                applied=receipt.Saved && !receipt.UnknownCommit && result is not null &&
+                    SqlWriteReceipt.IsConfirmed(_scopedSession,pending.Command.Intent,result);
+                unknown=receipt.UnknownCommit || result?.State==SqlWriteExecutionState.Unconfirmed ||
+                    receipt.Saved && !applied;
+                if(!receipt.Saved || unknown)
                 {
                     await _scopedQueue.SealScopedAndDrainAsync();
                     _scopedQueue=null;
                     failure=receipt.Error;
                 }
+                else await _scopedQueue.WhenIdleAsync();
             }
             if(reconcileOnly || unknown)
             {
                 // Journal read/fence only. Never replay a possibly committed edit.
                 result=await Task.Run(()=>SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,pending.Command.Intent));
-                unknown=result.State is not (SqlWriteExecutionState.ConfirmedApplied or SqlWriteExecutionState.ConfirmedFenced);
+                unknown=result.State!=SqlWriteExecutionState.ConfirmedFenced &&
+                    !SqlWriteReceipt.IsConfirmed(_scopedSession,pending.Command.Intent,result);
             }
             if(result is not null && SqlWriteReceipt.IsConfirmed(_scopedSession,pending.Command.Intent,result))
             {
+                // Retire the exact intent before local history/selection work.
+                // A failed UI projection must not make a confirmed SQL write
+                // eligible for another reconciliation or another submission.
+                applied=true;
                 unknown=false;
+                _scopedPending=null;
                 failure=null;
                 // Signing is an explicit lifecycle barrier, not a cell undo.
                 // Reopen only through the confirmed checkbox, with fresh evidence.
@@ -526,7 +537,6 @@ public partial class ActsEditorView
                             failure="SQL подтвердил создание доппозиции; ID не прочитан. Не создавайте повторно: "+ex.Message;
                         }
                 }
-                _scopedPending=null;
             }
             else
             {
@@ -538,10 +548,21 @@ public partial class ActsEditorView
         }
         catch(Exception ex)
         {
-            // Even unexpected transport errors cannot be treated as a failed
-            // write. Keep the exact intent and allow only explicit reconciliation.
-            unknown=true;
-            failure=ex.Message;
+            // An error before submission is not an unknown COMMIT. An
+            // error after confirmed SQL is a local readback/history problem,
+            // not a failed save. Only unresolved dispatch retains the intent.
+            if(applied)
+            {
+                unknown=false;
+                _scopedPending=null;
+                _scopedUndo.Clear(); _scopedRedo.Clear();
+                failure="SQL подтвердил запись; требуется обновление данных, не повторяйте ввод: "+ex.Message;
+            }
+            else
+            {
+                if(!unknown) _scopedPending=null;
+                failure=ex.Message;
+            }
             if(_scopedQueue is { } queue) await queue.SealScopedAndDrainAsync();
             _scopedQueue=null;
         }
@@ -572,7 +593,8 @@ public partial class ActsEditorView
         SetStatus("S-01: "+failure,true);
         ShowActRecoveryText($"Договор ID {_contractId}, КС-2 ID {actId}\n"+
             $"Операция {pending.Command.Intent.OperationId:N}\n{failure}\n"+
-            (unknown ? "Не повторяйте ввод до сверки COMMIT.\n" : "Сравните с серверными данными перед повторным вводом.\n")+
+            (applied ? "Запись подтверждена SQL. Не повторяйте ввод; обновите данные.\n" :
+                unknown ? "Не повторяйте ввод до сверки COMMIT.\n" : "Сравните с серверными данными перед повторным вводом.\n")+
             pending.Input);
     }
 }
