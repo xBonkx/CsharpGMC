@@ -34,4 +34,54 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("!ConfirmCostTabRevision(expected, snapshot.revision)",code[guard..]);
         Assert.Contains("CacheReadOrWriteInProgress",Read("EstimateView.CostTabQueue.cs","GmcSmeta.App"));
     }
+    [Fact]
+    public void OwnedMaterialsReadUsesOneSnapshotAndNeverFallsThroughToLegacy()
+    {
+        var code=Read("EstimateView.Materials.cs","GmcSmeta.App");
+        var load=code.IndexOf("private async Task LoadMaterialsAsync(",StringComparison.Ordinal);
+        var scoped=code.IndexOf("if (_scopedReadNonce is { } nonce)",load,StringComparison.Ordinal);
+        var legacy=code.IndexOf("var snapshot = await Task.Run(",scoped,StringComparison.Ordinal);
+        Assert.True(load>=0 && scoped>load && legacy>scoped);
+        var branch=code[scoped..legacy];
+        Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async",branch);
+        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, owner)",branch);
+        Assert.Contains("MaterialsDataInSnapshot(conn, tx, contract, ct)",branch);
+        Assert.Contains("ReadScopedMaterialsNumbers(conn, tx, nonce, contract, data, cursor, ct)",branch);
+        Assert.Contains("!ReferenceEquals(owner, _scopedCursor)",branch);
+        Assert.Contains("HasGridEdit(MaterialsGrid)",branch);
+        Assert.Contains("_materialsCellBaseline = null",branch);
+        Assert.DoesNotContain("RevisionAsync",branch);
+        Assert.DoesNotContain("ReadCellWriteBaseline",branch);
+        var endSnapshot=branch.IndexOf("}, token);",StringComparison.Ordinal);
+        var projection=branch.IndexOf("PrepareMaterialsProjection(scoped.Data",StringComparison.Ordinal);
+        Assert.True(endSnapshot>=0 && projection>endSnapshot);
+        var db=Read("Db/SqlServerCostSummary.Materials.cs");
+        Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn, tx)",db);
+        Assert.Contains("new SqlCommand(MaterialsReadBatchSql, conn, tx)",db);
+    }
+
+    [Fact]
+    public void OwnedMaterialsNumericEditsUseDisplayedOriginalAndSharedQueueOnly()
+    {
+        var code=Read("EstimateView.Materials.cs","GmcSmeta.App");
+        var start=code.IndexOf("private bool CanEditScopedMaterialsCell(",StringComparison.Ordinal);
+        var end=code.IndexOf("private bool MaterialsWriteContextCurrent",start,StringComparison.Ordinal);
+        Assert.True(start>=0 && end>start);
+        var scoped=code[start..end];
+        Assert.Contains("ScopedEstimateReady(estimate)",scoped);
+        Assert.Contains("!row.IsGroup && !row.IsSub && !row.IsWork",scoped);
+        Assert.Contains("Equals(row.Source, source)",scoped);
+        Assert.Contains("cursor.ProtocolEpoch == owner.ProtocolEpoch",scoped);
+        Assert.Contains("SqlPlainPositionRead.ReviewSchema32NoteTargets",scoped);
+        Assert.Contains("SqlScopedNumericCell.FromProjection",scoped);
+        Assert.Contains("originals[(row.PositionId, field)]",scoped);
+        Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogical",scoped);
+        Assert.Contains("SubmitScopedCellAsync",scoped);
+        Assert.DoesNotContain("QueueMaterialsCells",scoped);
+        Assert.DoesNotContain("SaveSummaryCells",scoped);
+        Assert.Contains("!TrySubmitScopedMaterialsCell(scopedRow",code);
+        Assert.Contains("ActiveEstimateDeleteWriter() => _scopedReadNonce is null",
+            Read("EstimateView.CommandSelection.cs","GmcSmeta.App"));
+    }
+
 }
