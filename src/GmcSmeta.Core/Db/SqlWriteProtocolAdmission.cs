@@ -116,6 +116,7 @@ internal static class SqlWriteProtocolAdmission
         [SqlStageAllocationCommand.FixtureKind] = adapter => (adapter as SqlStageAllocationCommand)?.FixtureNonce,
         [SqlStageDeleteCommand.FixtureKind] = adapter => (adapter as SqlStageDeleteCommand)?.FixtureNonce,
         [SqlStageRestoreCommand.FixtureKind] = adapter => (adapter as SqlStageRestoreCommand)?.FixtureNonce,
+        [SqlTrashForgetCommand.FixtureKind] = adapter => (adapter as SqlTrashForgetCommand)?.FixtureNonce,
         [SqlAttachmentRegisterCommand.FixtureKind] = adapter => (adapter as SqlAttachmentRegisterCommand)?.FixtureNonce,
         [SqlAttachmentMetadataCommand.FixtureKind] = adapter => (adapter as SqlAttachmentMetadataCommand)?.FixtureNonce,
         [SqlAgreementPdfRegisterCommand.FixtureKind] = adapter => (adapter as SqlAgreementPdfRegisterCommand)?.FixtureNonce,
