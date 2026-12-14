@@ -5,7 +5,7 @@ using Microsoft.Data.SqlClient;
 namespace GmcSmeta.Core.Db;
 
 /// <summary>Exact complete bounded tree of an unsigned ordinary parent KP.
-/// Same-parent order only; existing stage copies are not rewritten.</summary>
+/// Existing stage copies are not rewritten. Reparenting has separate link guards.</summary>
 internal sealed class SqlSectionOrderOriginal
 {
     // Section order owns the entire contract structure. The exclusive
@@ -252,15 +252,24 @@ internal sealed class SqlSectionOrderOriginal
 
     internal SqlSectionOrderOriginal Advance(SqlWriteReceipt receipt)
     {
-        var orders=receipt.Changes.ToDictionary(c=>c.Target.Id,c=>checked(Convert.ToInt32(c.After.Value)));
-        return new(Identity,Entries.Select(e=>e with { Order=orders[e.Id] }));
+        var orders=receipt.Changes.Where(c=>c.Target.Field=="order")
+            .ToDictionary(c=>c.Target.Id,c=>checked(Convert.ToInt32(c.After.Value)));
+        var parents=receipt.Changes.Where(c=>c.Target.Field=="parent_id")
+            .ToDictionary(c=>c.Target.Id,c=>c.After.Value switch
+            {
+                null => (long?)null,
+                long id when id>0 => id,
+                _ => throw new InvalidDataException("Invalid confirmed section parent.")
+            });
+        return new(Identity,Entries.Select(e=>e with { Order=orders[e.Id],
+            ParentId=parents.TryGetValue(e.Id,out var parent)?parent:e.ParentId }));
     }
 }
 
 /// <summary>One atomic reorder of the exact full tree, with complete original
 /// membership/order proof under the common contract-local structure barrier.
-/// Only owned synthetic schema32; no insert, delete, reparent or legacy route.</summary>
-internal sealed class SqlSectionOrderCommand : ISqlWriteAdapter
+/// Only owned synthetic schema32; no insert, delete or legacy route.</summary>
+internal sealed partial class SqlSectionOrderCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind="fixture32_section_order";
     internal string FixtureNonce { get; }
@@ -316,6 +325,7 @@ internal sealed class SqlSectionOrderCommand : ISqlWriteAdapter
         RequireIntent(intent);
         var current=SqlSectionOrderOriginal.Read(conn,tx,original.ContractId);
         if(!original.SameScope(current)) throw new SqlWriteDependencyException("Section membership, parent or order changed.");
+        if(intent.Changes.Any(c=>c.Target.Field=="parent_id")) return ApplyReparent(conn,tx,intent);
         return SqlScopedOrderWrite.Apply(conn,tx,intent,SqlWriteEntity.System,original.ContractId,
             original.ContractId,original.Identity.ObjectId);
     }

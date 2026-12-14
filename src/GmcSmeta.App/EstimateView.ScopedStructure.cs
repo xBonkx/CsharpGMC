@@ -43,6 +43,9 @@ public partial class EstimateView
         !_flatTemporaryView && !_noPriceTemporaryView &&
         string.IsNullOrWhiteSpace(EstimateSearch.Text);
 
+    private bool ScopedSubsectionReparentReady => !_inlineStagesOn && _estimate?.MoneyFromStages == false &&
+        _scopedStructureIdentity is { Schema32Fixture: true, Kind: "kp", StageOf: null, AgreementId: null };
+
     private async Task RenameScopedSectionAsync()
     {
         if (_estimate is not { } snapshot || !GridEditInteraction.TryCommitEditor(EstimateGrid) ||
@@ -115,8 +118,25 @@ public partial class EstimateView
                 if (original.ProtocolEpoch != _scopedCursor?.ProtocolEpoch ||
                     !SqlSectionOrderOriginal.MatchesDisplayedTree(original.Entries, Sections(snapshot)))
                     throw new SqlWriteDependencyException("Порядок разделов изменился. Обновите смету.");
-                var command = SqlSectionOrderCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(),
-                    _scopedSession, Guid.NewGuid(), Sections(preview).Select(x => x.Id));
+                var parents = Sections(preview).ToDictionary(x => x.Id, x => x.ParentId);
+                var changedParents = original.Entries.Where(e => parents.GetValueOrDefault(e.Id) != e.ParentId).ToArray();
+                SqlSectionOrderCommand command;
+                if (changedParents.Length == 0)
+                    command = SqlSectionOrderCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(),
+                        _scopedSession, Guid.NewGuid(), Sections(preview).Select(x => x.Id));
+                else
+                {
+                    if (!ScopedSubsectionReparentReady || changedParents.Length != 1 ||
+                        changedParents[0].Id != row.Source.SystemId ||
+                        parents[row.Source.SystemId] is not long parent)
+                        throw new SqlWriteDependencyException("Перенос подраздела недоступен в текущем контексте S-01.");
+                    var siblings = Sections(preview).Where(e => e.ParentId == parent).Select(e => e.Id).ToArray();
+                    var at = Array.IndexOf(siblings, (long)row.Source.SystemId);
+                    if (at < 0) throw new SqlWriteDependencyException("Целевой подраздел отсутствует.");
+                    command = SqlSectionOrderCommand.CreateSubsectionMoveOwnedSchema32(nonce, original,
+                        Guid.NewGuid(), _scopedSession, Guid.NewGuid(), row.Source.SystemId, parent,
+                        at == 0 ? null : siblings[at - 1]);
+                }
                 prepared = SqlWriteExecutor.Prepare(command.Intent, command);
             }
             else
@@ -176,7 +196,14 @@ public partial class EstimateView
                 return new Dictionary<SqlWriteTarget, SqlWriteValue> { [target] = SqlWriteValue.From(original.Name) };
             }
             if (pending.Adapter is SqlSectionOrderCommand)
-                return Orders(SqlSectionOrderOriginal.Read(conn, tx, contractId, ct).Entries, SqlWriteEntity.System);
+            {
+                var entries = SqlSectionOrderOriginal.Read(conn, tx, contractId, ct).Entries;
+                var actual = entries.ToDictionary(e => new SqlWriteTarget(SqlWriteEntity.System, e.Id, "order"),
+                    e => SqlWriteValue.From(e.Order));
+                foreach (var entry in entries)
+                    actual.Add(new(SqlWriteEntity.System, entry.Id, "parent_id"), SqlWriteValue.From(entry.ParentId));
+                return actual;
+            }
             if (pending.Adapter is SqlRootPositionInsertCommand root)
                 return root.ReadReceiptValues(conn, tx, ct);
             if (pending.Adapter is SqlPositionOrderCommand or SqlPositionIndentCommand)

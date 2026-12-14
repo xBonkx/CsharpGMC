@@ -321,7 +321,7 @@ public partial class EstimateView
         if (data.Kind == DragKind.Subsection)
         {
             if (!sectionById.TryGetValue(draggingId, out var movingSection) ||
-                ((data.ScopedSnapshot is not null || _inlineStagesOn || _doc.IsStage || data.Preview?.MoneyFromStages == true) &&
+                ((data.ScopedSnapshot is not null && !ScopedSubsectionReparentReady || _inlineStagesOn || _doc.IsStage || data.Preview?.MoneyFromStages == true) &&
                     movingSection.ParentSystemId != rootSystemId))
                 return false;
             long? after = null;
@@ -502,9 +502,12 @@ public partial class EstimateView
                 source.Kind is not (DragKind.RootSystem or DragKind.Subsection)) return;
             step = EstimateMovePreview.TryPlanSectionPlacement(snapshot, source.Ids[0],
                 source.Kind == DragKind.Subsection ? destination.SystemId : null,
-                destination.AfterId, allowReparent: false);
+                destination.AfterId, allowReparent: ScopedSubsectionReparentReady);
         }
-        if (step is not null && !step.ChangesMoneyOwner)
+        // The preview is used only to describe the complete requested tree.
+        // Financial projections are published by the authoritative readback.
+        if (step is not null && (!step.ChangesMoneyOwner ||
+                source.Kind == DragKind.Subsection && ScopedSubsectionReparentReady))
             await ApplyScopedOrderAsync(snapshot, selected, step.Preview);
     }
 
