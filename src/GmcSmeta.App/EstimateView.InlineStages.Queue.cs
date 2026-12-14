@@ -10,14 +10,16 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private sealed record StageCellEdit(long StageId, SqlServerStages.StageTableRow Before,
-        StageQuantityPreview.Change Change, CellEditRecoveryLedger.Attempt Recovery);
+        StageQuantityPreview.Change Change, CellEditRecoveryLedger.Attempt Recovery,
+        IReadOnlyList<EstimateRow>? SourceGraph);
 
     // Dispatcher-owned, separate from the authoritative stage snapshot.
     // One ordered document reservation covers the entire accepted burst.
-    private sealed class StageEditSession(InlineStagesSnapshot snapshot, string? nonce)
+    private sealed class StageEditSession(InlineStagesSnapshot snapshot, string? nonce, EstimateDocument? document)
     {
         public InlineStagesSnapshot Snapshot { get; } = snapshot;
         public string? Nonce { get; } = nonce;
+        public EstimateDocument? Document { get; } = document;
         public string Revision { get; set; } = snapshot.Revision;
         public CellWriteBaseline? WriteBaseline { get; set; } = snapshot.WriteBaseline;
         public Dictionary<int, SqlServerStages.StageTableRow> Rows { get; } = new();
@@ -50,6 +52,7 @@ public partial class EstimateView
         ReferenceEquals(_inlineStagesData, session.Snapshot) &&
         (session.Nonce is { } nonce
             ? _scopedReadNonce == nonce && IsLoaded && IsVisible && IsEnabled && !_detached &&
+                _estimate is { Locked: false } && ReferenceEquals(session.Document, _estimate) &&
                 session.Snapshot.ScopedCursor is { } cursor && cursor.ProtocolEpoch == _scopedCursor?.ProtocolEpoch &&
                 _scopedUnresolved is null && _scopedQueue?.Blocked != true
             : _scopedReadNonce is null && ActiveEstimateDeleteWriter()) &&
@@ -74,16 +77,43 @@ public partial class EstimateView
             await confirmation.Task;
     }
 
-    private void AcceptStageCell(InlineStagesSnapshot snapshot, EditableEstimateRow row,
+    // The authoritative estimate is already ordered root then components.
+    // Retain only references to this touched graph, not another full snapshot.
+    private IReadOnlyList<EstimateRow>? FreezeStageSourceGraph(EditableEstimateRow selected)
+    {
+        if (_estimate is not { } estimate) return null;
+        var index = selected.Source.SortKey;
+        if (index < 0 || index >= estimate.Rows.Count) return null;
+        var root = estimate.Rows[index];
+        if (root.IsSystem || root.IsSub || root.OutOfKp || root.Id != selected.Id ||
+            root.ParentPositionId is not null || root.SystemId != selected.Source.SystemId) return null;
+        var result = new List<EstimateRow> { root };
+        for (var i = index + 1; i < estimate.Rows.Count; i++)
+        {
+            var child = estimate.Rows[i];
+            if (child.IsSystem || child.ParentPositionId != root.Id) break;
+            if (child.SystemId != root.SystemId) return null;
+            if (!child.OutOfKp) result.Add(child);
+        }
+        return result.AsReadOnly();
+    }
+
+    private bool AcceptStageCell(InlineStagesSnapshot snapshot, EditableEstimateRow row,
         int index, SqlServerStages.StageTableRow before, StageQuantityPreview.Change change, string input)
     {
-        var session = _stageEditSession ?? new StageEditSession(snapshot, _scopedReadNonce);
+        var graph = _scopedReadNonce is null ? null : FreezeStageSourceGraph(row);
+        if (_scopedReadNonce is not null && graph is null)
+        {
+            SetStatus("Исходная позиция изменилась. Обновите распределение.", true);
+            return false;
+        }
+        var session = _stageEditSession ?? new StageEditSession(snapshot, _scopedReadNonce, _estimate);
         var stage = snapshot.Stages[index];
         // Freeze original input and predecessor quantity/rest. Do not derive
         // expected values from a later snapshot or from formatted strings.
         var recovery = _cellRecovery.Begin(new long[] { change.Row.SrcId },
             $"stage_qty:{stage.Id}", input, $"{change.Row.Name} · этап «{ShortStageName(stage.Name)}»");
-        var edit = new StageCellEdit(stage.Id, before, change, recovery);
+        var edit = new StageCellEdit(stage.Id, before, change, recovery, graph);
         var start = !session.Running;
         var reservation = start && session.Nonce is null ? _writeLock.Reserve() : null;
         if (start)
@@ -140,6 +170,7 @@ public partial class EstimateView
             if (session.Nonce is not null) _ = DrainScopedStageCellsAsync(session);
             else _ = DrainStageCellsAsync(session, reservation!);
         }
+        return true;
     }
 
     private async Task DrainStageCellsAsync(StageEditSession session, OrderedWriteGate.Ticket reservation)

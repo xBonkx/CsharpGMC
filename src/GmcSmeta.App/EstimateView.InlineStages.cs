@@ -434,7 +434,8 @@ public partial class EstimateView
             !stage.Rest && !stage.Locked && stage.StageSum is null;
         bool CanOpen() => IsEnabled && _inlineStagesOn && !_detached && !_serverConflict &&
             (_scopedReadNonce is null || snapshot.ScopedCursor is { } stageCursor &&
-                stageCursor.ProtocolEpoch == _scopedCursor?.ProtocolEpoch && ScopedEstimateReady(_estimate!)) &&
+                stageCursor.ProtocolEpoch == _scopedCursor?.ProtocolEpoch &&
+                _estimate is { } estimate && ScopedEstimateReady(estimate)) &&
             !_inlineStagesLoading && !_inlineStageCommandBusy &&
             ReferenceEquals(snapshot, _inlineStagesData) && snapshot.Revision == _serverRevision &&
             !string.IsNullOrWhiteSpace(snapshot.Revision) &&
@@ -562,8 +563,7 @@ public partial class EstimateView
             return false;
         }
 
-        AcceptStageCell(snapshot, row, index, source, change, input);
-        return true;
+        return AcceptStageCell(snapshot, row, index, source, change, input);
     }
 
     private void InlineStagesFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)

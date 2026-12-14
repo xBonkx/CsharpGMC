@@ -296,7 +296,11 @@ public sealed class EstimateMutationGateCompletionSourceTests
         var scoped = Source("EstimateView.ScopedStages.cs");
         Assert.Contains("MatchesScopedAllocation(session.Snapshot, original, [edit.Before.SrcId], edit.Before)", scoped);
         Assert.Contains("await DispatchScopedEstimateAsync", scoped);
-        Assert.Contains("prior.Matches(original)", scoped);
+        Assert.Contains("prior.Matches(original, requireNativeIdentity: true)", scoped);
+        Assert.Contains("MatchesFrozenStageSource(edit, original)", scoped);
+        Assert.Contains("ReferenceEquals(session.Document, _estimate)", queue);
+        Assert.Contains("FreezeStageSourceGraph(row)", queue);
+        Assert.Contains("return AcceptStageCell(snapshot, row, index, source, change, input)", inline);
         Assert.Contains("RecordScopedFinancialHistory(prepared, outcome.Confirmed, 0, stageBurst: true)", scoped);
         Assert.Contains("StageBurst: true", scoped);
         Assert.Contains("session.Waiting.TryDequeue", scoped);

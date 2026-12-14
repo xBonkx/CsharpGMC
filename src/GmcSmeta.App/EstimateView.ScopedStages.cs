@@ -264,6 +264,17 @@ public partial class EstimateView
         catch (Exception ex) { SetStatus("Этапы: " + ex.Message, true); }
     }
 
+    private static bool MatchesFrozenStageSource(StageCellEdit edit, SqlStageAllocationCommand.Original original)
+    {
+        if (edit.SourceGraph is not { } shown || original.Rows.Count != 1) return false;
+        var native = original.Rows[0].Source;
+        if (native.Count != shown.Count) return false;
+        var byId = native.ToDictionary(n => n.Id);
+        return shown.All(row => byId.TryGetValue(row.Id, out var n) &&
+            n.ParentId == row.ParentPositionId && n.SystemId == row.SystemId &&
+            n.DisplayQuantity == row.Qty);
+    }
+
     // The existing StageEditSession owns the projected input and its frozen
     // predecessors. Only this drain prepares immutable commands; SQL itself
     // always runs through the same EstimateView ContractCellSaveQueue.
@@ -290,12 +301,13 @@ public partial class EstimateView
                 // capture is outstanding. Do not send until it has resolved.
                 await WaitForStageCellConfirmationAsync();
                 if (!StageCellContextCurrent(session) || original.Group.Epoch != epoch ||
-                    !MatchesScopedAllocation(session.Snapshot, original, [edit.Before.SrcId], edit.Before))
+                    !MatchesScopedAllocation(session.Snapshot, original, [edit.Before.SrcId], edit.Before) ||
+                    !MatchesFrozenStageSource(edit, original))
                     throw new SqlWriteDependencyException("Исходные количества или формулы изменились.");
                 // A repeated edit must also match its exact own native
                 // predecessor receipt, including components and NULLs.
                 if (_scopedStageReadbacks.TryGetValue((edit.StageId, edit.Before.SrcId), out var prior) &&
-                    !prior.Matches(original))
+                    !prior.Matches(original, requireNativeIdentity: true))
                     throw new SqlWriteDependencyException("Ранее подтверждённая строка этапа изменилась.");
                 var command = SqlStageAllocationCommand.CreateOwnedSchema32(nonce, original,
                     [new(edit.StageId, edit.Before.SrcId, edit.Change.Quantity, edit.Change.Formula)],

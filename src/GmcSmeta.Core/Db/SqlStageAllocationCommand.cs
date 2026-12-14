@@ -488,14 +488,18 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     }
 
     internal sealed record ReadbackCell(long StageId, long SourceId, IReadOnlyList<long> NativeSourceIds,
-        IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> Expected)
+        IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> Expected,
+        IReadOnlyDictionary<long, long>? DestinationIds)
     {
-        internal bool Matches(Original current)
+        internal bool Matches(Original current, bool requireNativeIdentity = false)
         {
             var row = current.Rows.SingleOrDefault(r => r.Id == SourceId);
             if (row is null || !row.Source.Select(n => n.Id).SequenceEqual(NativeSourceIds)) return false;
             var saved = row.Destination(StageId).ToDictionary(n => n.SourceId!.Value);
-            if (saved.Keys.Any(id => !NativeSourceIds.Contains(id))) return false;
+            if (saved.Keys.Any(id => !NativeSourceIds.Contains(id)) ||
+                (requireNativeIdentity && DestinationIds is null) ||
+                (DestinationIds is { } ids && (ids.Count != saved.Count ||
+                    ids.Any(p => !saved.TryGetValue(p.Key, out var node) || node.Id != p.Value)))) return false;
             var missing = SqlWriteValue.From(null);
             foreach (var id in NativeSourceIds)
             {
@@ -512,9 +516,14 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         if (inputs.Length != 1 || receipt.RequestFingerprint != Intent.RequestFingerprint)
             throw new InvalidOperationException("Требуется точная квитанция одной ячейки этапа.");
         var input = inputs[0];
+        // Normal COMMIT also retains the native post-DML identities. A
+        // journal-only receipt without that image can confirm the logical
+        // values, but cannot authorize a repeated edit against a new row ID.
+        var destinationIds = confirmedReadback?.Rows.Single(r => r.Id == input.SourceId)
+            .Destination(input.StageId).ToDictionary(n => n.SourceId!.Value, n => n.Id);
         return new(input.StageId, input.SourceId,
             original.Rows.Single(r => r.Id == input.SourceId).Source.Select(n => n.Id).ToArray(),
-            receipt.Changes.ToDictionary(c => c.Target, c => c.After));
+            receipt.Changes.ToDictionary(c => c.Target, c => c.After), destinationIds);
     }
 
     internal static bool VerifyReadbackCells(SqlConnection conn, SqlTransaction tx, long fullId,
@@ -525,14 +534,36 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         // receipt by the caller; all unrelated receipts remain in the proof.
         if (cells.Count > SqlWriteQueueMode.MaxPendingCommands) return false;
         foreach (var group in cells.GroupBy(c => c.SourceId)
-            .GroupBy(g => string.Join(",", g.Select(c => c.StageId).OrderBy(id => id))))
-        foreach (var batch in group.Chunk(32))
+            .Select(g => g.OrderBy(c => c.StageId).ToArray())
+            .GroupBy(g => string.Join(",", g.Select(c => c.StageId))))
         {
-            token.ThrowIfCancellationRequested();
-            var roots = batch.Select(g => g.Key).OrderBy(id => id).ToArray();
-            var stages = batch[0].Select(c => c.StageId).OrderBy(id => id).ToArray();
-            var current = Read(conn, tx, fullId, stages, roots, token);
-            if (batch.SelectMany(g => g).Any(cell => !cell.Matches(current))) return false;
+            var stages = group.First().Select(c => c.StageId).ToArray();
+            var roots = new List<long>();
+            var batch = new List<ReadbackCell>();
+            long budget = 0;
+            bool VerifyBatch()
+            {
+                token.ThrowIfCancellationRequested();
+                var current = Read(conn, tx, fullId, stages, roots.OrderBy(id => id).ToArray(), token);
+                return batch.All(cell => cell.Matches(current));
+            }
+            foreach (var row in group)
+            {
+                // Source + selected destination graph upper bound, plus all
+                // normal stage allocations (the group is bounded at 200).
+                // Typical 128-root input remains one read; unusually large
+                // graphs split before the existing 40000-node read budget.
+                var size = (long)row[0].NativeSourceIds.Count * (stages.Length + 1) + 200;
+                if (roots.Count > 0 && budget + size > 40000)
+                {
+                    if (!VerifyBatch()) return false;
+                    roots.Clear(); batch.Clear(); budget = 0;
+                }
+                roots.Add(row[0].SourceId);
+                batch.AddRange(row);
+                budget += size;
+            }
+            if (roots.Count > 0 && !VerifyBatch()) return false;
         }
         return true;
     }

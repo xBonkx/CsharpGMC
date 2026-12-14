@@ -594,13 +594,32 @@ internal static class SqlSchema32StructuralChecks
         var secondAck=Applied(secondStage.Intent,secondStage);
         var secondId=Await(secondStage.ReadConfirmedCreatedIdAsync(cs,peer,secondAck));
         var left=Allocation(3m,null,session);
-        Applied(left.Intent,left);
+        var leftAck=Applied(left.Intent,left);
+        var leftCell=left.DescribeSingleCellReadback(leftAck.Receipt!);
         SqlStageAllocationCommand.Original Selection(long[] targets)=>Await(
             SqlStageAllocationCommand.CaptureOwnedSelectionAsync(cs,nonce,creationParent,targets,[allocationSource]));
         var put=SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce,Selection([secondId]),
             StageBatchPlanner.Action.PutRemaining,secondId,Guid.NewGuid(),peer)
             ?? throw new InvalidOperationException("Missing positive remaining batch.");
-        Applied(put.Intent,put);
+        var putAck=Applied(put.Intent,put);
+        var rightCell=put.DescribeSingleCellReadback(putAck.Receipt!);
+        bool VerifyCells(params SqlStageAllocationCommand.ReadbackCell[] cells)=>Await(
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+                (conn,tx,ct)=>SqlStageAllocationCommand.VerifyReadbackCells(conn,tx,creationParent,cells,ct),default));
+        Check(VerifyCells(leftCell,rightCell),"Merged native proof lost one stage of the same source.");
+        var repeatedLeft=Allocation(3m,"=1+2",session);
+        var repeatedAck=Applied(repeatedLeft.Intent,repeatedLeft);
+        var repeatedCell=repeatedLeft.DescribeSingleCellReadback(repeatedAck.Receipt!);
+        Check(!VerifyCells(leftCell,rightCell) && VerifyCells(repeatedCell,rightCell),
+            "Latest own receipt must replace only the repeated cell; another stage stays in the proof.");
+        Check(!leftCell.Matches(Selection([createdId]),requireNativeIdentity:true) &&
+            repeatedCell.Matches(Selection([createdId]),requireNativeIdentity:true),
+            "Repeated input adopted a stale native predecessor.");
+        var undoRepeated=repeatedLeft.CreateInverse(session,repeatedAck,Guid.NewGuid());
+        var undoRepeatedAck=Applied(undoRepeated.Intent,undoRepeated);
+        Check(VerifyCells(undoRepeated.DescribeSingleCellReadback(undoRepeatedAck.Receipt!),rightCell),
+            "Own inverse failed merged proof or changed the other stage.");
+        Pass("s1_schema32_stage_burst_merged_native_receipts_repeated_cell_and_inverse");
         var fullAllocation=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
         Check(fullAllocation.Rows.Single().PerStage.SequenceEqual(new[]{3m,7m}) &&
             fullAllocation.Rows.Single().Rest==0m,"Batch transfer did not use remaining quantity.");
