@@ -7,7 +7,9 @@ public partial class MainWindow
 {
     internal bool TryOpenKsExportRequisites(string connection, SqlServerKsPrintData.Package package)
     {
-        if (_sqlConnectionString != connection || !SqlWritesEnabled ||
+        // The scoped PDF card cannot satisfy a request to edit missing export requisites.
+        if (PageHost.Content is EstimateView { ScopedNonce: not null } ||
+            _sqlConnectionString != connection || !SqlWritesEnabled ||
             _objects.FirstOrDefault(o => o.Id == package.Requisites.ObjectId && !o.Archived) is not { } target ||
             package.Report.Acts.FirstOrDefault() is not { } act) return false;
         // A legacy document ID is not a legal card ID. Only use the resolved
@@ -20,7 +22,16 @@ public partial class MainWindow
 
     private void OpenAgreementCard(ObjectRow target, long? legalId = null)
     {
-        if (_sqlConnectionString is not { } connection || !SqlWritesEnabled || target.Archived) return;
+        if (_sqlConnectionString is not { } connection || target.Archived) return;
+        var route = CaptureDocumentFileRoute(connection);
+        if (route is null || !DocumentFileRouteCurrent(route)) return;
+        if (route.Nonce is { } nonce)
+        {
+            if (!_objects.Any(current => Equals(current, target))) return;
+            AgreementCardView.ShowOwnedPdfCard(this, connection, nonce, target.Id, legalId);
+            return;
+        }
+        if (!SqlWritesEnabled) return;
         ActivateDocumentsWorkspace();
         EndPageRename();
         _selectedObject = target;

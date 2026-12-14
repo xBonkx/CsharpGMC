@@ -24,6 +24,12 @@ public partial class EstimateView
     private bool _scopedWritePending;
 
     internal string? ScopedNonce => _scopedReadNonce;
+
+    // A modal file owner may inherit only an explicitly admitted, live
+    // estimate binding. Do not select the protocol from a database name.
+    internal bool CanOpenOwnedFiles(string connection, string nonce) =>
+        _sqlConnectionString == connection && _scopedReadNonce == nonce &&
+        _scopedCursor is { IsPartial: false } && IsLoaded && !_detached && CanTransferDocument;
     internal SqlWriteFeedCursor? ScopedCursor => _scopedCursor;
     internal decimal? ScopedDiscountRate =>
         _scopedDiscountOriginal is { } original ? (decimal)original.Rate : null;

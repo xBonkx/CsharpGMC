@@ -89,8 +89,8 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("if (freshId != id)", source);
         Assert.Contains("RequireSameOpenEntry(expected, fresh.Entries)", source);
         var main = File.ReadAllText(Path.Combine(app, "MainWindow.xaml.cs"));
-        Assert.Contains("await AttachmentWindow.OpenSignedAsync(this, connection!, doc.Id, doc.Title, ValidTarget)", main);
-        Assert.Contains("await AttachmentWindow.OpenSignedAsync(this, connection, doc.Id, doc.Title, () =>", main);
+        Assert.Contains("await AttachmentWindow.OpenSignedAsync(this, route.Connection, doc.Id, doc.Title, ValidTarget, route.Nonce)", main);
+        Assert.Contains("await AttachmentWindow.OpenSignedAsync(this, route.Connection, doc.Id, doc.Title, () =>", main);
     }
 
 

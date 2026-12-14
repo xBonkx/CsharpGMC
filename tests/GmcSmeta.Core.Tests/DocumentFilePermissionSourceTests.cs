@@ -49,4 +49,26 @@ public sealed class DocumentFilePermissionSourceTests
         Assert.Contains("GmcsDocumentLink.Serialize(doc, obj.Name", code);
         Assert.DoesNotContain("_sqlConnectionString", code);
     }
+
+    [Fact]
+    public void DocumentFileMenusRetainExplicitOwnedModeAndRejectStaleOwner()
+    {
+        var main = Read("GmcSmeta.App", "MainWindow.xaml.cs");
+        Assert.Contains("private sealed record DocumentFileRoute", main);
+        Assert.Contains("owner.CanOpenOwnedFiles(connection, nonce)", main);
+        Assert.Contains("ReferenceEquals(PageHost.Content, owner)", main);
+        Assert.Contains("PageHost.Content is not EstimateView { ScopedNonce: not null }", main);
+        Assert.Contains("DocumentFileRouteCurrent(route)", main);
+        Assert.Contains("route.Nonce", main);
+        Assert.Contains("route?.Nonce is null && SqlWritesEnabled", main);
+        var estimate = Read("GmcSmeta.App", "EstimateView.ScopedDiscount.cs");
+        Assert.Contains("internal bool CanOpenOwnedFiles", estimate);
+        Assert.Contains("_scopedCursor is { IsPartial: false }", estimate);
+        Assert.Contains("IsLoaded && !_detached && CanTransferDocument", estimate);
+        var agreement = Read("GmcSmeta.App", "MainWindow.AgreementCard.cs");
+        Assert.Contains("CaptureDocumentFileRoute(connection)", agreement);
+        Assert.Contains("AgreementCardView.ShowOwnedPdfCard(this, connection, nonce, target.Id, legalId)", agreement);
+        Assert.Contains("PageHost.Content is EstimateView { ScopedNonce: not null }", agreement);
+        Assert.Contains("if (!SqlWritesEnabled) return;", agreement);
+    }
 }

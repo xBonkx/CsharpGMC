@@ -770,37 +770,60 @@ public partial class MainWindow : Window
         menu.IsOpen = true;
     }
 
+    private sealed record DocumentFileRoute(string Connection, EstimateView? ScopedOwner, string? Nonce);
+
+    private DocumentFileRoute? CaptureDocumentFileRoute(string connection)
+    {
+        if (connection != _sqlConnectionString) return null;
+        if (PageHost.Content is EstimateView { ScopedNonce: { } nonce } owner)
+            return owner.CanOpenOwnedFiles(connection, nonce) ? new(connection, owner, nonce) : null;
+        return new(connection, null, null);
+    }
+
+    private bool DocumentFileRouteCurrent(DocumentFileRoute route) =>
+        route.Connection == _sqlConnectionString &&
+        (route.ScopedOwner is { } owner
+            ? ReferenceEquals(PageHost.Content, owner) && owner.CanOpenOwnedFiles(route.Connection, route.Nonce!)
+            : PageHost.Content is not EstimateView { ScopedNonce: not null });
+
     private void AddDocumentFileMenu(ContextMenu menu, DocRow doc, Func<bool>? menuTarget = null)
     {
         var connection = _sqlConnectionString;
-        bool ValidTarget() => connection is not null && connection == _sqlConnectionString &&
+        var route = connection is null ? null : CaptureDocumentFileRoute(connection);
+        bool ValidTarget() => route is not null && DocumentFileRouteCurrent(route) &&
             menuTarget?.Invoke() != false &&
             _docs.Any(current => current.Id == doc.Id && Equals(current, doc));
         if (doc.Kind is "main" or "dop")
         {
             var signed = ContextMenuIcons.Create("Подписанный PDF", "Check");
+            signed.IsEnabled = route is not null;
             signed.Click += async (_, _) =>
             {
-                if (ValidTarget()) await AttachmentWindow.OpenSignedAsync(this, connection!, doc.Id, doc.Title, ValidTarget);
+                if (route is not null && ValidTarget())
+                    await AttachmentWindow.OpenSignedAsync(this, route.Connection, doc.Id, doc.Title, ValidTarget, route.Nonce);
             };
             menu.Items.Add(signed);
-            var select = new MenuItem { Header = "Добавить / выбрать PDF документа…" };
+            var select = new MenuItem { Header = "Добавить / выбрать PDF документа…", IsEnabled = route is not null };
             select.Click += (_, _) =>
             {
-                if (ValidTarget()) new AttachmentWindow(connection!, doc.Id, doc.Title, signedOnly: true)
-                    { Owner = this }.ShowDialog();
+                if (route is not null && ValidTarget())
+                    new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: true, ownedSchema32Nonce: route.Nonce)
+                        { Owner = this }.ShowDialog();
             };
             menu.Items.Add(select);
         }
         var attachments = ContextMenuIcons.Create("Файлы документа…", "Clip");
+        attachments.IsEnabled = route is not null;
         attachments.Click += (_, _) =>
         {
-            if (ValidTarget()) new AttachmentWindow(connection!, doc.Id, doc.Title) { Owner = this }.ShowDialog();
+            if (route is not null && ValidTarget())
+                new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: false, ownedSchema32Nonce: route.Nonce)
+                    { Owner = this }.ShowDialog();
         };
         menu.Items.Add(attachments);
         if (doc.Kind is "main" or "dop")
         {
-            var writableFiles = SqlWritesEnabled && !doc.IsStage && !doc.StageRest &&
+            var writableFiles = route is not null && route?.Nonce is null && SqlWritesEnabled && !doc.IsStage && !doc.StageRest &&
                 _objects.Any(o => o.Id == doc.ObjectId && !o.Archived);
             var letters = new MenuItem { Header = "Письма документа…", IsEnabled = writableFiles };
             letters.Click += (_, _) => { if (ValidTarget()) OpenContractDocuments(doc, false); };
@@ -819,7 +842,9 @@ public partial class MainWindow : Window
 
     private void OpenContractDocuments(DocRow target, bool pto)
     {
-        if (!SqlWritesEnabled || _sqlConnectionString is not { } connection ||
+        // The independent letter/PTO writers are not admitted by S-01.
+        if (PageHost.Content is EstimateView { ScopedNonce: not null } ||
+            !SqlWritesEnabled || _sqlConnectionString is not { } connection ||
             (pto && (!WorkspaceModules.PtoAvailable || !PtoUserSettings.Enabled))) return;
         var doc = _docs.FirstOrDefault(d => d.Id == target.Id && d.ObjectId == target.ObjectId &&
             d.Kind == target.Kind && (d.Kind is "main" or "dop"));
@@ -860,11 +885,12 @@ public partial class MainWindow : Window
     private async void CardSignedPdf_Click(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
-        if (CardFileTarget(sender) is { } doc && _sqlConnectionString is { } connection)
+        if (CardFileTarget(sender) is { } doc && _sqlConnectionString is { } connection &&
+            CaptureDocumentFileRoute(connection) is { } route)
         {
             var mode = CurrentMode;
-            await AttachmentWindow.OpenSignedAsync(this, connection, doc.Id, doc.Title, () =>
-                connection == _sqlConnectionString && mode == CurrentMode && CardDocumentCurrent(doc));
+            await AttachmentWindow.OpenSignedAsync(this, route.Connection, doc.Id, doc.Title, () =>
+                DocumentFileRouteCurrent(route) && mode == CurrentMode && CardDocumentCurrent(doc), route.Nonce);
         }
     }
 
@@ -872,7 +898,7 @@ public partial class MainWindow : Window
     {
         e.Handled = true;
         if (sender is not Button button || CardFileTarget(sender) is not { } doc ||
-            _sqlConnectionString is not { } connection) return;
+            _sqlConnectionString is not { } connection || CaptureDocumentFileRoute(connection) is not { } route) return;
         var menu = new ContextMenu { PlacementTarget = button,
             Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
         var mode = CurrentMode;
@@ -880,8 +906,9 @@ public partial class MainWindow : Window
         var select = new MenuItem { Header = "Добавить / выбрать подписанный PDF…" };
         select.Click += (_, _) =>
         {
-            if (button.IsLoaded && connection == _sqlConnectionString && mode == CurrentMode && CardDocumentCurrent(doc))
-                new AttachmentWindow(connection, doc.Id, doc.Title, signedOnly: true) { Owner = this }.ShowDialog();
+            if (button.IsLoaded && DocumentFileRouteCurrent(route) && mode == CurrentMode && CardDocumentCurrent(doc))
+                new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: true, ownedSchema32Nonce: route.Nonce)
+                    { Owner = this }.ShowDialog();
         };
         menu.Items.Add(select);
         menu.IsOpen = true;
@@ -890,8 +917,10 @@ public partial class MainWindow : Window
     private void CardFiles_Click(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
-        if (CardFileTarget(sender) is { } doc && _sqlConnectionString is { } connection)
-            new AttachmentWindow(connection, doc.Id, doc.Title) { Owner = this }.ShowDialog();
+        if (CardFileTarget(sender) is { } doc && _sqlConnectionString is { } connection &&
+            CaptureDocumentFileRoute(connection) is { } route && DocumentFileRouteCurrent(route))
+            new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: false, ownedSchema32Nonce: route.Nonce)
+                { Owner = this }.ShowDialog();
     }
 
     private void DocumentCard_Click(object sender, RoutedEventArgs e)
