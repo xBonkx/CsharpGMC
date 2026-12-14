@@ -116,6 +116,15 @@ public sealed class ReferenceWriteSafetyTests
         Assert.Contains("ApplyTagCreate",source);
         Assert.Contains("ApplyTagDelete",source);
         Assert.Contains("ReadTagObjects",source);
+        Assert.Contains("var boundedRead=!forWrite && expectedCount.HasValue;",source);
+        Assert.Contains("TOP (@limit)",source);
+        Assert.Contains("rows.Count==expectedCount.Value",source);
+        Assert.Contains("rows.Count!=expectedCount.Value",source);
+        Assert.Contains("expectedCount:confirmed?.Count",source);
+        Assert.Contains("!confirmed.SequenceEqual(expected)",source);
+        Assert.Contains("SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts",source);
+        Assert.Contains("displayed.Objects >= SqlWriteBinaryCodec.MaxItems",scoped);
+        Assert.Contains("checked((int)displayed.Objects)",scoped);
         Assert.Contains("OUTPUT DELETED.id,DELETED.form INTO @affected",source);
         Assert.Contains("actual != expected[index]",source);
         Assert.Contains("ReadCreatedTagId",source);
