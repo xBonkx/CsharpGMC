@@ -328,7 +328,7 @@ public static partial class SqlServerProcurement
 
     internal sealed record ScopedBuySnapshot(BuySnapshot Snapshot, SqlWriteFeedCursor Cursor,
         ImmutableDictionary<(long PositionId, SqlProcurementField Field), SqlProcurementFieldOriginal> Originals,
-        IReadOnlyList<SqlSupplierChoice>? Suppliers, int ContractId);
+        IReadOnlyList<SqlSupplierChoice>? Suppliers, int ContractId, bool WriteScope, bool ProjectionAdmitted);
 
     // All screen data and SQL-native editable originals originate in this
     // one read-only transaction. No legacy revision or complete undo image.
@@ -349,8 +349,9 @@ public static partial class SqlServerProcurement
         var originals = ImmutableDictionary.CreateBuilder<(long PositionId, SqlProcurementField Field), SqlProcurementFieldOriginal>();
         // Keep the full visible list, even if an adapter cannot edit its
         // linked/locked/extra rows. A large view never gets guessed originals.
-        if (snapshot.CanWrite && snapshot.Rows.Count <= SqlFeedSnapshot.MaxLargeRows &&
-            SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.ProcurementAll, ct))
+        var projectionAdmitted = snapshot.CanWrite && snapshot.Rows.Count <= SqlFeedSnapshot.MaxLargeRows &&
+            SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.ProcurementAll, ct);
+        if (projectionAdmitted)
         {
             var ids = snapshot.Rows.Where(row => !row.Work)
                 .Select(row => row.PositionId).ToArray();
@@ -374,7 +375,7 @@ public static partial class SqlServerProcurement
         if (day != DateTime.Today)
             throw new SqlWriteDependencyException("Дата изменилась во время загрузки закупок.");
         return new ScopedBuySnapshot(snapshot with { CanWrite = originals.Count != 0, Rows = snapshot.Rows.ToImmutableList() },
-            cursor, originals.ToImmutable(), suppliers, contractId);
+            cursor, originals.ToImmutable(), suppliers, contractId, snapshot.CanWrite, projectionAdmitted);
     }
 
     internal sealed record ScopedBuyDelta(IReadOnlyList<BuyRow> Rows,
@@ -444,21 +445,25 @@ public static partial class SqlServerProcurement
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
             ScopedBuyRefresh Full() => new(CaptureOwnedBuySnapshot(conn, tx, contractId, ct), null);
-            if (!basis.Snapshot.CanWrite || basis.Snapshot.Day != DateTime.Today ||
-                basis.Originals.Count == 0 || !observed.IsCompletedContinuationOf(basis.Cursor))
+            if (basis.Snapshot.Day != DateTime.Today || !observed.IsCompletedContinuationOf(basis.Cursor))
                 return Full();
             var page = SqlWriteNotificationFeed.ReadCompleteWindow(conn, tx, basis.Cursor, token: ct);
             if (!page.Cursor.IsCompletedContinuationOf(observed) ||
-                !TryPlanOwnedBuyFeed(basis, page, out var ids, ct) ||
-                !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.ProcurementAll, ct))
+                !TryPlanOwnedBuyFeed(basis, page, out var ids, ct))
                 return Full();
             // The database's updateability can change without a journal row.
             using (var scope = new SqlCommand(BuyWriteScope, conn, tx))
             {
                 scope.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
                 using var registration = SqlReadCancellation.Register(scope, ct);
-                if (!Equals(SqlReadCancellation.Scalar(scope, ct), 1)) return Full();
+                var rawScope = SqlReadCancellation.Scalar(scope, ct);
+                if (rawScope is not int scopeValue || (scopeValue == 1) != basis.WriteScope) return Full();
             }
+            var admitted = basis.WriteScope && basis.Snapshot.Rows.Count <= SqlFeedSnapshot.MaxLargeRows &&
+                SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.ProcurementAll, ct);
+            if (admitted != basis.ProjectionAdmitted ||
+                !admitted && !SqlFeedSnapshot.IsSchema32ReadAdmitted(conn, tx, ct))
+                return Full();
             var delta = ids.Length == 0 ? new ScopedBuyDelta([], [], page.Cursor) :
                 ReadOwnedBuyDelta(conn, tx, contractId, ids, page.Cursor, basis.Snapshot.Day, ct);
             if (delta is null || basis.Snapshot.Day != DateTime.Today) return Full();

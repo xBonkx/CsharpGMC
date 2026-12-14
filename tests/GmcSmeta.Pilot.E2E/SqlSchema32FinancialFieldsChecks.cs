@@ -86,6 +86,12 @@ internal static class SqlSchema32FinancialFieldsChecks
             .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
         Check(linkedScreen.Snapshot.Rows.Count>0 && linkedScreen.Originals.Count==0 && !linkedScreen.Snapshot.CanWrite,
             "Linked procurement view gained unsupported write originals.");
+        var linkedIdle=SqlServerProcurement.RefreshBuySnapshotOwnedSchema32Async(cs,nonce,linkedContract,
+            linkedScreen,linkedScreen.Cursor,default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        Check(linkedIdle.Delta is { Rows.Count:0 } &&
+            ReferenceEquals(linkedIdle.Snapshot.Snapshot.Rows,linkedScreen.Snapshot.Rows) &&
+            linkedIdle.Snapshot.Originals.Count==0 && !linkedIdle.Snapshot.Snapshot.CanWrite,
+            "Idle read-only procurement unnecessarily rebuilt its snapshot or gained write admission.");
         // Legal main and annex share a real agreement and a base relation.
         // Read exact native originals from the displayed full screen, then
         // change one document while a stale independent input exists on the other.

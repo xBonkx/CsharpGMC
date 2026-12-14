@@ -84,6 +84,15 @@ public sealed class ProcurementReadLifecycleTests
         Assert.True(projection >= 0 && guard > projection && publish > guard);
         Assert.Contains("if (accepted.Day != DateTime.Today)", loader);
         Assert.Contains("RefreshBuySnapshotOwnedSchema32Async", loader);
+        Assert.Contains("_scopedBuyPollTimer?.Stop();", loader);
+        Assert.Contains("_scopedBuyPollCancellation?.Cancel();", loader);
+        Assert.Contains("if (_scopedBuyPollCancellation is not null || !CanPollScopedBuy()) return;", loader);
+        Assert.Contains("!GridEditInteraction.HasPendingEdit(BuyGrid) && !HasUnsubmittedBuyDetails()", loader);
+        Assert.Contains("ReferenceEquals(basis, _scopedBuySnapshot)", loader);
+        Assert.Contains("if (!CanPublish()) return;", loader);
+        Assert.Contains("if (refresh.Delta is { Rows.Count: 0 })", loader);
+        Assert.Contains("prefetched: refresh", loader);
+        Assert.Contains("var refresh = prefetched ??", loader);
         Assert.Contains("TryPrepareBuyFeedReplacements(delta, out var replacements)", loader);
         Assert.Contains("if (delta.Rows.Count != 0)", loader);
         Assert.Contains("TryPrepareBuyReplacements(delta.Rows, delta.Rows.Count", loader);
@@ -140,6 +149,9 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("TryPlanOwnedBuyFeed(basis, page, out var ids, ct)", scoped);
         Assert.Contains("next with { Cursor = page.Cursor }", scoped);
         Assert.Contains("CaptureOwnedBuySnapshot(conn, tx, contractId, ct)", scoped);
+        Assert.Contains("(scopeValue == 1) != basis.WriteScope", scoped);
+        Assert.Contains("admitted != basis.ProjectionAdmitted", scoped);
+        Assert.DoesNotContain("if (!basis.Snapshot.CanWrite", scoped);
         Assert.Contains("SqlProcurementFeedProjection.CaptureEligibleOwned", scoped);
         Assert.Contains("SqlFeedSnapshot.MaxLargeRows", scoped);
         Assert.DoesNotContain("SqlServerDatabase.Revision", scoped);

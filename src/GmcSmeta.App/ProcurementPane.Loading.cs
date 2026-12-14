@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows;
 using System.Windows.Data;
+using System.Windows.Threading;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 
@@ -12,6 +14,90 @@ public partial class ProcurementPane
     private CancellationTokenSource? _ordinaryReloadCancellation;
     private CancellationTokenSource? _historyCancellation;
     private bool _historyNeedsResume;
+    private DispatcherTimer? _scopedBuyPollTimer;
+    private CancellationTokenSource? _scopedBuyPollCancellation;
+
+    // Poll cadence, not a save delay. No SQL or timer on the legacy route;
+    // a hidden/detached control cannot retain a live DispatcherTimer.
+    private void StartScopedBuyPolling()
+    {
+        if (_scopedBuyNonce is null || !IsLoaded || !IsVisible) return;
+        if (_scopedBuyPollTimer is null)
+        {
+            _scopedBuyPollTimer = new DispatcherTimer(DispatcherPriority.Background)
+            {
+                Interval = TimeSpan.FromSeconds(10)
+            };
+            _scopedBuyPollTimer.Tick += PollScopedBuyAsync;
+        }
+        _scopedBuyPollTimer.Start();
+    }
+
+    private bool CanPollScopedBuy() =>
+        _scopedBuyNonce is not null && IsLoaded && IsVisible && IsEnabled &&
+        Window.GetWindow(this) is { IsActive: true } &&
+        !_batchBusy && !_buyFilterPending && !_categoryRefreshPending &&
+        _pendingScopedBuy is null && _ordinaryReloadCancellation is null &&
+        _buyEditSnapshot is null && _buyCellSession is null && _historyCancellation is null &&
+        !GridEditInteraction.HasPendingEdit(BuyGrid) && !HasUnsubmittedBuyDetails();
+
+    private bool HasUnsubmittedBuyDetails() =>
+        _detailTarget is { } row && ReplacementDetail is not null &&
+        (ReplacementDetail.Text != row.Replacement || ResponsibleDetail.Text != row.Responsible ||
+            (DirectDetail.IsChecked == true) != row.DirectToSite);
+
+    private async void PollScopedBuyAsync(object? sender, EventArgs e)
+    {
+        if (_scopedBuyPollCancellation is not null || !CanPollScopedBuy()) return;
+        using var cancellation = new CancellationTokenSource();
+        _scopedBuyPollCancellation = cancellation;
+        var token = cancellation.Token;
+        var generation = _reloadGeneration;
+        var attachment = _attachmentGeneration;
+        var basis = _scopedBuySnapshot;
+        bool CanPublish() => !token.IsCancellationRequested && CanPollScopedBuy() &&
+            generation == _reloadGeneration && attachment == _attachmentGeneration &&
+            ReferenceEquals(basis, _scopedBuySnapshot);
+        try
+        {
+            if (basis is null || _needsReloadAfterAttach || _scopedBuyHistoryCursor is not { } observed)
+            {
+                await TryReloadAsync(requiredReadback: false);
+                return;
+            }
+            // Do not disable editors or clear the published basis while SQL
+            // reads. If input starts during the await, discard the result.
+            var refresh = await SqlServerProcurement.RefreshBuySnapshotOwnedSchema32Async(
+                _connectionString, _scopedBuyNonce!, _contractId, basis, observed, token);
+            if (!CanPublish()) return;
+            if (refresh.Delta is { Rows.Count: 0 })
+            {
+                // No UI rows changed. Leave selection, details, filter and
+                // movement history alone, and advance only the proven cursor.
+                _scopedBuySnapshot = refresh.Snapshot;
+                _scopedBuyHistoryCursor = refresh.Snapshot.Cursor;
+                return;
+            }
+            // Existing full/sparse publication path owns all control updates.
+            // No second SQL read unless the local row plan cannot accept delta.
+            await ReloadAsync(preserveStatus: true, requiredReadback: false, prefetched: refresh);
+        }
+        catch (Exception ex)
+        {
+            if (!CanPublish()) return;
+            // Keep the visible rows; never authorize edits from an unverified
+            // baseline after a failed idle read. Next idle tick reboots it.
+            _scopedBuySnapshot = null;
+            _needsReloadAfterAttach = true;
+            UpdateScopedBuyGrid();
+            SetStatus("Закупки: не удалось проверить изменения. " + ex.Message);
+        }
+        finally
+        {
+            if (ReferenceEquals(_scopedBuyPollCancellation, cancellation))
+                _scopedBuyPollCancellation = null;
+        }
+    }
 
     private void CancelOrdinaryBuyReload()
     {
@@ -32,6 +118,8 @@ public partial class ProcurementPane
 
     private void SuspendBuyReads()
     {
+        _scopedBuyPollTimer?.Stop();
+        _scopedBuyPollCancellation?.Cancel();
         CancelBuyFilter();
         if (_ordinaryReloadCancellation is not null)
         {
@@ -44,6 +132,7 @@ public partial class ProcurementPane
 
     private void ResumeVisibleBuyReads()
     {
+        StartScopedBuyPolling();
         if (!IsLoaded || !IsVisible || _batchBusy || _ordinaryReloadCancellation is not null ||
             GridEditInteraction.HasPendingEdit(BuyGrid)) return;
         if (_needsReloadAfterAttach)
@@ -57,9 +146,10 @@ public partial class ProcurementPane
 
     // Default remains non-cancellable for every existing post-write caller.
     private async Task<bool> ReloadAsync(bool preserveStatus = false, bool allowUnchanged = false,
-        bool requiredReadback = true)
+        bool requiredReadback = true, SqlServerProcurement.ScopedBuyRefresh? prefetched = null)
     {
         if (!IsLoaded || _pendingScopedBuy is { Result: null }) return false;
+        if (prefetched is null) _scopedBuyPollCancellation?.Cancel();
         var pending = _pendingScopedBuy;
         if (!requiredReadback && !IsVisible)
         {
@@ -96,10 +186,10 @@ public partial class ProcurementPane
         try
         {
             using var readTiming = StartupTrace.MeasureElapsed("procurement_snapshot_read");
-            var refresh = _scopedBuyNonce is { } refreshNonce && cachedScoped is not null && observed is not null
+            var refresh = prefetched ?? (_scopedBuyNonce is { } refreshNonce && cachedScoped is not null && observed is not null
                 ? await SqlServerProcurement.RefreshBuySnapshotOwnedSchema32Async(_connectionString, refreshNonce,
                     _contractId, cachedScoped, observed, token)
-                : null;
+                : null);
             var scoped = refresh?.Snapshot ?? (_scopedBuyNonce is { } nonce
                 ? await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(_connectionString, nonce, _contractId, token)
                 : null);
