@@ -14,7 +14,7 @@ internal sealed class SqlSectionOrderOriginal
     // thousands of redundant descendant locks. Full native tree proof and
     // the set-based CAS still cover every row; the receipt remains bounded.
     internal const int MaxSections = EstimateDragPlan.MaxPositions;
-    internal sealed record Entry(long Id, long? ParentId, int Order, long? StageSource=null);
+    internal sealed record Entry(long Id, long? ParentId, int Order, long? StageSource=null, bool? Outside=null);
     internal SqlSectionIdentity Identity { get; }
     internal IReadOnlyList<Entry> Entries { get; }
     internal long ContractId => Identity.ContractId;

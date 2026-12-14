@@ -14,7 +14,7 @@ public partial class EstimateView
         if (!ScopedStructureContextReady(snapshot) ||
             !CommandSelectionCurrent(selection, allowAreaSummary: reorder)) return false;
         if (!reorder) return selection.Count == 1 && selection[0].IsSystem;
-        if (selection.Count == 0 || !selection[0].IsSystem && _scopedArticleOriginal is null) return false;
+        if (selection.Count == 0) return false;
         return ScopedOrderViewReady &&
             (selection.Count == 1 || selection.All(row => !row.IsSystem && !row.IsSub &&
                 row.Source.SystemId == selection[0].Source.SystemId));
@@ -116,7 +116,7 @@ public partial class EstimateView
                 if (!snapshot.Rows.Where(r => !r.IsSystem && r.SystemId != systemId).Select(r => r.Id)
                     .SequenceEqual(preview.Rows.Where(r => !r.IsSystem && r.SystemId != systemId).Select(r => r.Id)))
                     throw new SqlWriteDependencyException("Перенос между системами пока недоступен в S-01.");
-                var original = SqlPositionOrderOriginal.FromDisplayed(_scopedArticleOriginal!, snapshot, systemId);
+                var original = SqlPositionOrderOriginal.FromDisplayed(_scopedStructureIdentity!, snapshot, systemId);
                 if (original.ProtocolEpoch != _scopedCursor?.ProtocolEpoch ||
                     !SqlSectionOrderOriginal.MatchesDisplayedTree(original.Entries, Positions(snapshot, systemId), SqlPositionOrderOriginal.MaxPositions))
                     throw new SqlWriteDependencyException("Порядок позиций изменился. Обновите смету.");

@@ -135,11 +135,11 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("SqlSectionRenameOriginal.FromDisplayed(_scopedStructureIdentity!, snapshot", structure);
         Assert.Contains("SqlSectionOrderOriginal.FromDisplayed(_scopedStructureIdentity!, snapshot)", structure);
         Assert.Contains("structureIdentity = SqlSectionOrderOriginal.ReadOwnedIdentity", scoped);
-        Assert.Contains("!selection[0].IsSystem && _scopedArticleOriginal is null", structure);
+        Assert.DoesNotContain("!selection[0].IsSystem && _scopedArticleOriginal is null", structure);
         Assert.DoesNotContain("SqlSectionRenameOriginal.CaptureOwnedSchema32Async", structure);
         Assert.DoesNotContain("SqlSectionOrderOriginal.CaptureOwnedSchema32Async", structure);
         Assert.Contains("SqlPositionOrderCommand.CreateOwnedSchema32", structure);
-        Assert.Contains("SqlPositionOrderOriginal.FromDisplayed(_scopedArticleOriginal!, snapshot, systemId)", structure);
+        Assert.Contains("SqlPositionOrderOriginal.FromDisplayed(_scopedStructureIdentity!, snapshot, systemId)", structure);
         Assert.DoesNotContain("SqlPositionOrderOriginal.CaptureOwnedSchema32Async", structure);
         var drag = Source("EstimateView.DragDrop.cs");
         Assert.Contains("await DropScopedOrderAsync(snapshot, source, destination)", drag);

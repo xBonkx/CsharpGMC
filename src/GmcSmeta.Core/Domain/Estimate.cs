@@ -78,7 +78,7 @@ public sealed record EstimateDocument(
     // Native values are retained only for an authoritative scoped-editor snapshot.
     internal IReadOnlyDictionary<int, int?>? NativeSectionOrders { get; init; }
     internal IReadOnlyDictionary<int, long?>? NativeSectionSources { get; init; }
-    internal IReadOnlyDictionary<int, (int SystemId, int? ParentId, int? Order)>? NativePositionOrders { get; init; }
+    internal IReadOnlyDictionary<int, (int SystemId, int? ParentId, int? Order, long? StageSource, bool? Outside)>? NativePositionOrders { get; init; }
     // Print uses case-insensitive r4, unlike the editor's legacy numbering.
     public bool PrintManualNumbering { get; init; }
     // Этап подготовки КП (kp_workflow.PHASES эталона): volumes / prices / review / ready / sent.
@@ -195,9 +195,11 @@ public static partial class EstimateReader
         public decimal Price;
         public decimal? PurchasePrice;
         public bool OutOfKp;
+        public bool OutOfKpWasNull;
         public string Note = "";
         public int Order;
         public bool OrderWasNull;
+        public long? StageSource;
         public decimal? WorkPrice;
         public double? AreaManual;
         public string Basis = "";
@@ -238,7 +240,8 @@ public static partial class EstimateReader
         using var cmd = CreateLoadCommand(conn, contractId, includeDiscount);
         if (captureNativeSectionOrders)
             cmd.CommandText = cmd.CommandText.Replace("smr_amount, source_num FROM systems",
-                "smr_amount, source_num, stage_sys_src FROM systems", StringComparison.Ordinal);
+                "smr_amount, source_num, stage_sys_src FROM systems", StringComparison.Ordinal)
+                .Replace("p.cost_color FROM positions", "p.cost_color, p.stage_src FROM positions", StringComparison.Ordinal);
         cmd.Transaction = transaction;
         using var r = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
         if (!await r.ReadAsync(token).ConfigureAwait(false))
@@ -414,7 +417,8 @@ public static partial class EstimateReader
             NativeSectionSources = captureNativeSectionOrders
                 ? systems.ToDictionary(s => s.Id, s => s.StageSource) : null,
             NativePositionOrders = captureNativeSectionOrders
-                ? positions.ToDictionary(p => p.Id, p => (p.SystemId, p.ParentId, p.OrderWasNull ? (int?)null : p.Order)) : null,
+                ? positions.ToDictionary(p => p.Id, p => (p.SystemId, p.ParentId,
+                    p.OrderWasNull ? (int?)null : p.Order, p.StageSource, p.OutOfKpWasNull ? (bool?)null : p.OutOfKp)) : null,
             Statistics = Statistics(totals, positions),
             KpPhase = head.KpPhase,
             SupportsFinalDiscount=DiscountPolicy.SupportsDiscount(vatTop,rules.Has(head.Form,"ks_dns"),head.Form,head.ObjectName),
@@ -536,6 +540,7 @@ public static partial class EstimateReader
         Price = Dec(r, 7),
         PurchasePrice = r.IsDBNull(8) ? null : Dec(r, 8),
         OutOfKp = !r.IsDBNull(9) && Convert.ToBoolean(r.GetValue(9)),
+        OutOfKpWasNull = r.IsDBNull(9),
         Note = Str(r, 10),
         Order = r.IsDBNull(11) ? 0 : SqlInteger.ReadInt32(r, 11),
         OrderWasNull = r.IsDBNull(11),
@@ -545,6 +550,7 @@ public static partial class EstimateReader
         ExtraJson = Str(r, 15),
         Formulas = Str(r, 16),
         CostColor = Str(r, 17),
+        StageSource = r.FieldCount > 18 && !r.IsDBNull(18) ? SqlInteger.ReadInt64(r, 18) : null,
     };
 
     private static string Title(string kindTitle, string number, string date, string name)

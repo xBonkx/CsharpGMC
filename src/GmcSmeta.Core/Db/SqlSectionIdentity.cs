@@ -67,12 +67,13 @@ internal sealed record SqlSectionIdentity(long ContractId,long ObjectId,Guid Pro
         }
     }
 
-    internal IEnumerable<SqlWriteScopeRequest> IdentityScopes()
+    internal IEnumerable<SqlWriteScopeRequest> IdentityScopes(bool exclusiveContract=true)
     {
         yield return new(new(SqlWriteEntity.Object,ObjectId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared);
         yield return new(new(SqlWriteEntity.Object,ObjectId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared);
         foreach(var role in new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Structure,SqlWriteScopeRole.Membership})
-            yield return new(new(SqlWriteEntity.Contract,ContractId,role),SqlWriteLockMode.Exclusive);
+            yield return new(new(SqlWriteEntity.Contract,ContractId,role),
+                exclusiveContract ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared);
         if(AgreementId is long agreement)
             foreach(var role in new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Identity,SqlWriteScopeRole.Membership})
                 yield return new(new(SqlWriteEntity.Agreement,agreement,role),SqlWriteLockMode.Shared);

@@ -37,7 +37,7 @@ internal static class SqlSchema32PositionOrderChecks
         {
             var document=EstimateReader.LoadSqlAsync(conn,contract,ct,tx,includeDiscount:true,captureNativeSectionOrders:true)
                 .GetAwaiter().GetResult();
-            var identity=SqlTotalsArticleOriginal.Read(conn,tx,contract,ct,schema32Fixture:true);
+            var identity=SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,contract,ct);
             return SqlPositionOrderOriginal.FromDisplayed(identity,document,checked((int)system));
         },default));
         Check(displayed.SameScope(original),"Displayed position order lost native SQL values or membership.");
@@ -164,6 +164,113 @@ internal static class SqlSchema32PositionOrderChecks
         }
         Check(Capture().Entries.SequenceEqual(before),"Maximum reorder fixture changed existing positions.");
         Pass("s1_schema32_position_order_maximum_tree_atomic_receipt_and_inverse");
+
+        // Existing procurement identity does not move or change price/quantity.
+        // Same-system native order changes are independent of these rows.
+        long procurementId;
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var seed=new SqlCommand("INSERT dbo.procurement(position_id,stage) VALUES(@id,N'plan'); SELECT CONVERT(bigint,SCOPE_IDENTITY());",conn,tx);
+            seed.Parameters.Add("@id",SqlDbType.BigInt).Value=roots[1].Id;
+            procurementId=Convert.ToInt64(seed.ExecuteScalar());
+            tx.Commit();
+        }
+        string ProcurementEvidence()=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("SELECT * FROM dbo.procurement WHERE id=@id FOR JSON PATH,INCLUDE_NULL_VALUES",conn,tx);
+            cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=procurementId;
+            return (string)cmd.ExecuteScalar()!;
+        },default));
+        var procurementBefore=ProcurementEvidence();
+        var withProcurement=Make(Capture(),reordered);
+        var procAck=Applied(withProcurement);
+        Check(ProcurementEvidence()==procurementBefore,"Position reorder modified procurement.");
+        Applied(withProcurement.CreateInverse(session,procAck,Guid.NewGuid()));
+        Check(ProcurementEvidence()==procurementBefore,"Position order history modified procurement.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var remove=new SqlCommand("DELETE dbo.procurement WHERE id=@id AND position_id=@position",conn,tx);
+            remove.Parameters.Add("@id",SqlDbType.BigInt).Value=procurementId;
+            remove.Parameters.Add("@position",SqlDbType.BigInt).Value=roots[1].Id;
+            Check(remove.ExecuteNonQuery()==1,"Missing procurement cleanup.");
+            tx.Commit();
+        }
+
+        // Reuse the already seeded parent/stages and linked legal main with
+        // a draft act; compare untouched child/peer documents and act lines.
+        (int Document,long System) Find(string name)=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("SELECT TOP(1) c.id,sy.id FROM dbo.contracts c JOIN dbo.systems sy ON sy.contract_id=c.id WHERE c.name=@name ORDER BY sy.id",conn,tx);
+            cmd.Parameters.Add("@name",SqlDbType.NVarChar,128).Value=name;
+            using var reader=cmd.ExecuteReader();
+            Check(reader.Read(),"Missing linked order fixture.");
+            return (checked((int)SqlInteger.ReadInt64(reader,0)),SqlInteger.ReadInt64(reader,1));
+        },default));
+        string RelatedEvidence(int doc)=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT (SELECT c.* FROM dbo.contracts c WHERE c.stage_of=@doc OR c.base_contract_id=@doc ORDER BY c.id FOR JSON PATH,INCLUDE_NULL_VALUES) documents,
+                    (SELECT p.* FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id JOIN dbo.contracts c ON c.id=sy.contract_id
+                     WHERE c.stage_of=@doc OR c.base_contract_id=@doc ORDER BY p.id FOR JSON PATH,INCLUDE_NULL_VALUES) linked_positions,
+                    (SELECT a.* FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
+                     WHERE c.id=@doc OR c.stage_of=@doc OR c.base_contract_id=@doc ORDER BY a.id FOR JSON PATH,INCLUDE_NULL_VALUES) acts,
+                    (SELECT al.* FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id JOIN dbo.contracts c ON c.id=a.contract_id
+                     WHERE c.id=@doc OR c.stage_of=@doc OR c.base_contract_id=@doc ORDER BY al.id FOR JSON PATH,INCLUDE_NULL_VALUES) lines
+                FOR JSON PATH,INCLUDE_NULL_VALUES;
+                """,conn,tx);
+            cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=doc;
+            return (string)cmd.ExecuteScalar()!;
+        },default));
+        foreach(var name in new[]{"S1 stage parent","S1 linked KS main"})
+        {
+            var linked=Find(name);
+            var linkedTag="S1 linked position order "+Guid.NewGuid().ToString("N");
+            using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+            using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+                using var seed=new SqlCommand("INSERT dbo.positions(system_id,name,[order]) VALUES(@system,@tag,5000)",conn,tx);
+                seed.Parameters.Add("@system",SqlDbType.BigInt).Value=linked.System;
+                seed.Parameters.Add("@tag",SqlDbType.NVarChar,64).Value=linkedTag;
+                Check(seed.ExecuteNonQuery()==1,"Missing linked order second root.");
+                tx.Commit();
+            }
+            var basis=Await(SqlPositionOrderOriginal.CaptureOwnedSchema32Async(cs,nonce,linked.Document,linked.System));
+            var evidence=RelatedEvidence(linked.Document);
+            var childrenOf=basis.Entries.ToLookup(e=>e.ParentId);
+            var desired=childrenOf[null].OrderByDescending(e=>e.Order).ThenByDescending(e=>e.Id)
+                .SelectMany(root=>new[]{root}.Concat(childrenOf[root.Id].OrderBy(e=>e.Order).ThenBy(e=>e.Id)))
+                .Select(e=>e.Id).ToArray();
+            var linkedOrder=Make(basis,desired);
+            var linkedAck=Applied(linkedOrder);
+            Check(RelatedEvidence(linked.Document)==evidence,"Position order changed child allocation or legal act.");
+            Applied(linkedOrder.CreateInverse(session,linkedAck,Guid.NewGuid()));
+            Check(RelatedEvidence(linked.Document)==evidence &&
+                Await(SqlPositionOrderOriginal.CaptureOwnedSchema32Async(cs,nonce,linked.Document,linked.System)).Entries.SequenceEqual(basis.Entries),
+                "Linked position inverse changed dependent data or lost native order.");
+            using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+            using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+                using var remove=new SqlCommand("DELETE dbo.positions WHERE system_id=@system AND name=@tag",conn,tx);
+                remove.Parameters.Add("@system",SqlDbType.BigInt).Value=linked.System;
+                remove.Parameters.Add("@tag",SqlDbType.NVarChar,64).Value=linkedTag;
+                Check(remove.ExecuteNonQuery()==1,"Missing linked order cleanup.");
+                tx.Commit();
+            }
+        }
+        var protectedAnnex=Find("S1 linked KS annex");
+        try
+        {
+            _=Await(SqlPositionOrderOriginal.CaptureOwnedSchema32Async(cs,nonce,protectedAnnex.Document,protectedAnnex.System));
+            throw new Exception("Signed act live order was admitted.");
+        }
+        catch(SqlWriteDependencyException) { }
+        Pass("s1_schema32_position_order_linked_stage_legal_draft_procurement_and_signed_guard");
         return new(outcomes.ToArray(),redo,Make(Capture(),reordered));
     }
 }
