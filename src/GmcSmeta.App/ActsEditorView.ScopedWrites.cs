@@ -19,7 +19,7 @@ public partial class ActsEditorView
         Dictionary<long,SqlActQuantityCommand.Original> Quantities,
         SqlActQuantityCommand.Original? FormulaGraph,SqlActQuantityCommand.FullRestOriginal? FullRest,
         SqlActSignatureCommand.Original? Signature,SqlActSignatureCommand.Original? Deletion,
-        SqlActPropertiesCommand.Native? Properties);
+        SqlActPropertiesCommand.Native? Properties,SqlActAdjustmentCommand.Original? Adjustment);
     private bool _scopedEditable;
     private ScopedActInputs? _scopedInputs;
     private readonly Guid _scopedSession=Guid.NewGuid();
@@ -40,6 +40,7 @@ public partial class ActsEditorView
     private bool ScopedCreateCanSubmit => ScopedCommandReady && _scopedCreationEnabled;
     private bool ScopedDeleteCanSubmit => ScopedCanSubmit && _scopedInputs?.Deletion is not null;
     private bool ScopedPropertiesCanSubmit => ScopedCanSubmit && _scopedInputs?.Properties is not null;
+    private bool ScopedAdjustmentCanSubmit => ScopedCanSubmit && _scopedInputs?.Adjustment is not null;
 
     private static ScopedActInputs ReadScopedActInputs(SqlConnection conn,SqlTransaction tx,int contractId,long actId,
         SqlServerActs.ActSheetData sheet,SqlServerActs.ActDetails details,ContractTotals totals,
@@ -128,7 +129,12 @@ public partial class ActsEditorView
         if(!details.Signed && enabled.Contains(SqlActPropertiesCommand.FixtureKind))
             try { properties=SqlActPropertiesCommand.ReadNative(conn,tx,contractId,actId,token); }
             catch(SqlWriteDependencyException) { /* unsupported properties scope */ }
-        return new(charges,quantities,graph,fullRest,signature,deletion,properties);
+        SqlActAdjustmentCommand.Original? adjustment=null;
+        if(!details.Signed && details.SupportsAdjustment && enabled.Contains(SqlActAdjustmentCommand.FixtureKind))
+            try { adjustment=SqlActAdjustmentCommand.FromProjection(conn,tx,contractId,actId,
+                acts.Single(a=>a.Id==actId),details,sheet,token); }
+            catch(SqlWriteDependencyException) { /* unsupported financial shape */ }
+        return new(charges,quantities,graph,fullRest,signature,deletion,properties,adjustment);
     }
 
     private void ApplyScopedInputAccess()
@@ -138,11 +144,14 @@ public partial class ActsEditorView
         var available=admitted && !_signed;
         SignedCheck.IsEnabled=admitted && _scopedInputs?.Signature is not null;
         PropsButton.IsEnabled=available && _scopedInputs?.Properties is not null;
+        ActDiscountMenuItem.Visibility=SectionAmountsMenuItem.Visibility=
+            _scopedInputs?.Adjustment is not null ? Visibility.Visible : Visibility.Collapsed;
+        ActDiscountMenuItem.IsEnabled=SectionAmountsMenuItem.IsEnabled=available && _scopedInputs?.Adjustment is not null;
         foreach(var kind in Enum.GetValues<ActChargeKind>())
             ChargeEditor(kind).IsEnabled=available && _scopedInputs?.Charges.ContainsKey(kind)==true;
         CloseVolumesButton.IsEnabled=available && _scopedInputs?.Quantities.Count>0;
         WriteAccessText.Text=admitted && _scopedInputs is { } inputs &&
-            (inputs.Signature is not null || available && (inputs.Deletion is not null || inputs.Properties is not null ||
+            (inputs.Signature is not null || available && (inputs.Deletion is not null || inputs.Properties is not null || inputs.Adjustment is not null ||
                 inputs.Charges.Count>0 || inputs.Quantities.Count>0))
             ? "S-01: доступны проверенные операции. Ctrl+Z / Ctrl+Y — свои правки; статус подписи меняется отдельно."
             : "S-01: только просмотр. Неподдерживаемые операции отключены.";
@@ -327,6 +336,7 @@ public partial class ActsEditorView
         {
             SqlActSignatureCommand=>ScopedSignatureCanSubmit,
             SqlActPropertiesCommand=>ScopedPropertiesCanSubmit,
+            SqlActAdjustmentCommand=>ScopedAdjustmentCanSubmit,
             SqlActLifecycleCommand lifecycle=>lifecycle.IsCreation ? ScopedCreateCanSubmit : ScopedDeleteCanSubmit,
             _=>ScopedCanSubmit
         };
@@ -393,7 +403,7 @@ public partial class ActsEditorView
                 // Signing is an explicit lifecycle barrier, not a cell undo.
                 // Reopen only through the confirmed checkbox, with fresh evidence.
                 if(pending.Command.Adapter is SqlActSignatureCommand or SqlActLifecycleCommand or
-                    SqlActPropertiesCommand { IsStructural:true })
+                    SqlActPropertiesCommand { IsStructural:true } or SqlActAdjustmentCommand)
                 {
                     _scopedUndo.Clear(); _scopedRedo.Clear();
                     if(pending.Command.Adapter is SqlActLifecycleCommand lifecycle)

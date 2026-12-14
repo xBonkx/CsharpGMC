@@ -14,11 +14,11 @@ public static partial class SqlServerActs
         KsSectionEditPolicy.Limits Remaining,KsActAllocation.SectionAmounts Current,
         KsActAllocation.SectionAmounts Suggested);
 
-    // Both preview and save get the complete input set within the same serializable
-    // transaction holding meta.rev. The test connection is deliberately inaccessible
-    // to normal WPF writers. No data is read from a different contract.
-    private static Schema31Sections ReadSchema31Sections(SqlConnection conn,SqlTransaction tx,
-        long actId,string rev)
+    // Both writers get the same complete financial input. Legacy callers
+    // hold meta.rev; scoped callers use an owned Snapshot or the exclusive
+    // document state fence. No data is read from a different contract.
+    internal static Schema31Sections ReadSchema31Sections(SqlConnection conn,SqlTransaction tx,
+        long actId,string rev,bool scoped=false)
     {
         long contractId;
         string mode,form,name,rules,json;
@@ -37,7 +37,8 @@ public static partial class SqlServerActs
                 c.smr_mode,c.form,o.name,t.rules,
                 a.smr_amount,a.transport_amount,a.smr_by_system,a.section_amounts_json,
                 c.smr_amount,c.transport_amount,c.smr_percent
-            FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK)
+            FROM dbo.acts a
+            """+(scoped?" ":" WITH (UPDLOCK,HOLDLOCK) ")+"""
             JOIN dbo.contracts c ON c.id=a.contract_id
             JOIN dbo.objects o ON o.id=c.object_id
             LEFT JOIN dbo.tags t ON t.[key]=c.form WHERE a.id=@id
@@ -100,10 +101,14 @@ public static partial class SqlServerActs
             JOIN dbo.positions p ON p.id=al.position_id
             JOIN dbo.systems sy ON sy.id=p.system_id
             WHERE a.contract_id=@cid AND sy.contract_id=@cid
+              AND (a.id=@id OR (@systems=1 AND a.smr_by_system=1 AND
+                    (a.section_amounts_json IS NULL OR DATALENGTH(a.section_amounts_json)=0)))
             ORDER BY al.act_id,al.id
             """,conn,tx))
         {
             cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
+            cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=actId;
+            cmd.Parameters.Add("@systems",SqlDbType.Bit).Value=mode=="systems";
             using var r=cmd.ExecuteReader();
             while(r.Read())
             {
@@ -195,14 +200,25 @@ public static partial class SqlServerActs
 
         if(!snapshot.Supported)
             return SqlServerDatabase.SaveResult.Fail("Ручная разбивка не поддерживается этой формой КС.",rev);
-        var perPosition=snapshot.SmrMode=="pos";
         KsSectionEditPolicy.Validated validated;
-        try
-        {
-            validated=KsSectionEditPolicy.Validate(amounts,snapshot.Systems.Select(s=>s.Id).ToHashSet(),
-                perPosition,snapshot.Remaining.Smr,snapshot.Remaining.Transport,snapshot.Remaining.BySystem);
-        }
+        try { validated=ValidateSections(snapshot,amounts); }
         catch(ArgumentException ex) {return SqlServerDatabase.SaveResult.Fail(ex.Message,rev);}
+        if(!ApplySections(conn,tx,snapshot,validated))
+            return SqlServerDatabase.SaveResult.Fail("Акт изменён или удалён.",rev);
+        var updated=SqlServerDatabase.BumpPositionRevision(conn,tx);
+        tx.Commit(); // do not retry an unknown COMMIT outcome
+        return new SqlServerDatabase.SaveResult(true,null,updated);
+    }
+
+    internal static KsSectionEditPolicy.Validated ValidateSections(Schema31Sections snapshot,KsActAllocation.SectionAmounts amounts)=>
+        KsSectionEditPolicy.Validate(amounts,snapshot.Systems.Select(s=>s.Id).ToHashSet(),
+            snapshot.SmrMode=="pos",snapshot.Remaining.Smr,snapshot.Remaining.Transport,snapshot.Remaining.BySystem);
+
+    internal static bool ApplySections(SqlConnection conn,SqlTransaction tx,Schema31Sections snapshot,
+        KsSectionEditPolicy.Validated validated)
+    {
+        var actId=snapshot.ActId;
+        var perPosition=snapshot.SmrMode=="pos";
         using(var cmd=new SqlCommand("""
             UPDATE dbo.acts SET
                 smr_amount=CASE WHEN @pos=1 THEN smr_amount ELSE @smr END,
@@ -217,8 +233,7 @@ public static partial class SqlServerActs
             cmd.Parameters.Add("@json",SqlDbType.NVarChar,-1).Value=validated.Json;
             cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=actId;
             cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=snapshot.ContractId;
-            if(cmd.ExecuteNonQuery()!=1)
-                return SqlServerDatabase.SaveResult.Fail("Акт изменён или удалён.",rev);
+            if(SqlDmlCount.Execute(cmd)!=1) return false;
         }
         using(var log=new SqlCommand("""
             INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id)
@@ -231,10 +246,8 @@ public static partial class SqlServerActs
             log.Parameters.Add("@cid",SqlDbType.BigInt).Value=snapshot.ContractId;
             log.Parameters.Add("@details",SqlDbType.NVarChar,-1).Value=
                 $"Разбивка КС: {snapshot.SavedJson} → {validated.Json}";
-            log.ExecuteNonQuery();
+            if(SqlDmlCount.Execute(log)!=1) throw new InvalidDataException("Журнал разбивки КС не подтверждён.");
         }
-        var updated=SqlServerDatabase.BumpPositionRevision(conn,tx);
-        tx.Commit(); // do not retry an unknown COMMIT outcome
-        return new SqlServerDatabase.SaveResult(true,null,updated);
+        return true;
     }
 }

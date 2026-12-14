@@ -9,7 +9,8 @@ internal static class SqlSchema32ActChargeChecks
         SqlActSignatureCommand SignatureConfirmed,SqlActSignatureCommand SignatureDelayed,
         SqlActLifecycleCommand LifecycleConfirmed,SqlActLifecycleCommand LifecycleDelayed,
         SqlKsGroupCommand GroupConfirmed,SqlKsGroupCommand GroupDelayed,
-        SqlActPropertiesCommand PropertiesConfirmed,SqlActPropertiesCommand PropertiesDelayed);
+        SqlActPropertiesCommand PropertiesConfirmed,SqlActPropertiesCommand PropertiesDelayed,
+        SqlActAdjustmentCommand AdjustmentConfirmed,SqlActAdjustmentCommand AdjustmentDelayed);
     internal static Result Run(string cs,string nonce,Guid session,Guid peer,int contract,int signedContract)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
@@ -1132,8 +1133,75 @@ internal static class SqlSchema32ActChargeChecks
         var delayedProps=Props(delayedPropsBasis,Draft(delayedPropsBasis) with { DsExtra="delayed properties" });
         Pass("s1_schema32_act_properties_preserve_peer_charges_stale_header_combined_group_move");
         var groupDelayed=GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Order,"1",members,session);
+        SqlActAdjustmentCommand.Original AdjustmentBasis()=>Await(
+            SqlActAdjustmentCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3]));
+        SqlActAdjustmentCommand Adjustment(SqlActAdjustmentCommand.Original basis,string mode,decimal? value)=>
+            SqlActAdjustmentCommand.Discount(nonce,basis,mode,value,Guid.NewGuid(),session);
+        SqlWriteExecutionResult Adjust(SqlActAdjustmentCommand command)=>SqlWriteExecutor.Execute(cs,command.Intent,command);
+        var adjustOriginal=AdjustmentBasis();
+        var disabledAdjust=Adjustment(adjustOriginal,"percent",10m);
+        Check(Adjust(disabledAdjust).State==SqlWriteExecutionState.Rejected,"Disabled adjustment admitted.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var enable=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=@kind AND enabled=0 AND protocol_version=2",conn,tx);
+            enable.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlActAdjustmentCommand.FixtureKind;
+            Check(enable.ExecuteNonQuery()==1,"Exact adjustment registration missing.");
+            tx.Commit();
+        }
+        var staleAdjust=Adjustment(adjustOriginal,"percent",10m);
+        var adjustPeer=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3],SqlActChargeField.Pnr)),31m,peer);
+        var adjustPeerAck=Applied(adjustPeer);
+        Check(Adjust(staleAdjust).State==SqlWriteExecutionState.Rejected,"Stale discount overwrote peer evidence.");
+        Applied(adjustPeer.CreateInverse(peer,adjustPeerAck,Guid.NewGuid()));
+        var adjust=Adjustment(AdjustmentBasis(),"percent",10m);
+        var adjustAck=Adjust(adjust);
+        Check(SqlWriteReceipt.IsConfirmed(session,adjust.Intent,adjustAck) && Adjust(adjust).AlreadyRecorded &&
+            AdjustmentBasis().Values is { Override:true,Percent:10d,Cents:-1 },"Discount receipt or readback failed.");
+        var manual=Adjustment(AdjustmentBasis(),"total",123.45m);
+        Check(SqlWriteReceipt.IsConfirmed(session,manual.Intent,Adjust(manual)) &&
+            AdjustmentBasis().Values.Cents==12345 &&
+            GroupBasis(linked[1]).Scope.Acts.Single(a=>a.Id==linked[3]).Total==123.45m,"Manual total not canonical.");
+        var reset=Adjustment(AdjustmentBasis(),"contract",null);
+        Check(SqlWriteReceipt.IsConfirmed(session,reset.Intent,Adjust(reset)) &&
+            AdjustmentBasis().Values==adjustOriginal.Values,"Discount reset failed.");
+        var sectionBasis=Await(SqlActAdjustmentCommand.CaptureSectionsAsync(cs,nonce,linked[1],linked[3]));
+        var sectionId=sectionBasis.Sections.Systems.First().Id;
+        var sectionAmounts=new GmcSmeta.Core.Domain.KsActAllocation.SectionAmounts(
+            new Dictionary<long,decimal>{{sectionId,1m}},new Dictionary<long,decimal>{{sectionId,1m}});
+        var staleSection=SqlActAdjustmentCommand.Sections(nonce,sectionBasis,sectionAmounts,Guid.NewGuid(),session);
+        var sectionPeer=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,
+            linked[1],linked[3],SqlActChargeField.Pnr)),32m,peer);
+        var sectionPeerAck=Applied(sectionPeer);
+        Check(Adjust(staleSection).State==SqlWriteExecutionState.Rejected &&
+            AdjustmentBasis().Values.Json==sectionBasis.Basis.Values.Json,
+            "Stale section confirmation admitted.");
+        Applied(sectionPeer.CreateInverse(peer,sectionPeerAck,Guid.NewGuid()));
+        var freshSectionBasis=Await(SqlActAdjustmentCommand.CaptureSectionsAsync(cs,nonce,linked[1],linked[3]));
+        var sectionEdit=SqlActAdjustmentCommand.Sections(nonce,freshSectionBasis,sectionAmounts,Guid.NewGuid(),session);
+        var sectionAck=Adjust(sectionEdit);
+        Check(SqlWriteReceipt.IsConfirmed(session,sectionEdit.Intent,sectionAck) &&
+            AdjustmentBasis().Values is { Smr:1d,Transport:1d,BySystem:true } &&
+            Adjust(sectionEdit).AlreadyRecorded,"Section allocation not atomic.");
+        var sectionReadback=Await(SqlActAdjustmentCommand.CaptureSectionsAsync(cs,nonce,linked[1],linked[3]));
+        Check(sectionReadback.Sections.Current.Smr.GetValueOrDefault(sectionId)==1m &&
+            sectionReadback.Sections.Current.Transport.GetValueOrDefault(sectionId)==1m,
+            "Persisted section allocation did not match the canonical preview.");
+        try
+        {
+            _=SqlActAdjustmentCommand.Sections(nonce,sectionReadback,
+                new GmcSmeta.Core.Domain.KsActAllocation.SectionAmounts(
+                    new Dictionary<long,decimal>{{sectionId,1_000_000m}},new Dictionary<long,decimal>()),
+                Guid.NewGuid(),session);
+            throw new InvalidOperationException("Section overrun admitted.");
+        }
+        catch(ArgumentException) { }
+        var adjustedDelayed=Adjustment(AdjustmentBasis(),"total",1m);
+        Pass("s1_schema32_act_adjustments_discount_manual_total_reset_sections_and_peer_conflict");
         Pass("s1_schema32_ks_group_exact_order_deductions_rename_dissolve_merge_transfer_signed_peer_conflict_and_replay");
         return new(outcomes.ToArray(),redo,delayedCharge,qtyRedo,delayedQty,
-            sign,delayedSignature,create,delayedCreation,orderGroup,groupDelayed,props,delayedProps);
+            sign,delayedSignature,create,delayedCreation,orderGroup,groupDelayed,props,delayedProps,adjust,adjustedDelayed);
     }
 }

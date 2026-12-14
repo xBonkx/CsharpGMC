@@ -1992,6 +1992,7 @@ public partial class ActsEditorView : UserControl
                 GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray());
             DeleteActMenuItem.Tag=PreSignMenuItem.Tag=ExportActMenuItem.Tag=VorMenuItem.Tag=ExportAllMenuItem.Tag=scopedSnapshot;
             FillRestButton.Tag=ClearButton.Tag=CloseSectionsMenuItem.Tag=RestAllMenuItem.Tag=scopedSnapshot;
+            ActDiscountMenuItem.Tag=SectionAmountsMenuItem.Tag=scopedSnapshot;
         }
         PreSignMenuItem.IsEnabled = exportReady && !_exportInProgress;
         ExportActMenuItem.IsEnabled = exportReady && !_exportInProgress;
@@ -2007,7 +2008,8 @@ public partial class ActsEditorView : UserControl
         var adjustmentAvailable = ActDiscountMenuItem.Visibility == Visibility.Visible &&
             _details?.SupportsAdjustment == true;
         ActDiscountMenuItem.IsEnabled = SectionAmountsMenuItem.IsEnabled =
-            editable && adjustmentAvailable && _totals is not null;
+            editable && adjustmentAvailable && _totals is not null ||
+            ScopedAdjustmentCanSubmit && scopedExport is not null;
     }
 
     private void HeaderMore_Click(object sender, RoutedEventArgs e) => OpenMenu(sender);

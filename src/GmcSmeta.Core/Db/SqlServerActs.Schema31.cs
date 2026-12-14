@@ -106,6 +106,17 @@ public static partial class SqlServerActs
             return SqlServerDatabase.SaveResult.Fail("В акте есть чужие, дочерние или повторяющиеся позиции. Изменение запрещено.", rev);
 
         if (old == proposed) return new SqlServerDatabase.SaveResult(true,null,rev);
+        if(!ApplyDiscount(conn,tx,actId,contractId,old,proposed))
+            return SqlServerDatabase.SaveResult.Fail("Акт изменён или удалён.",rev);
+        var updated=SqlServerDatabase.BumpPositionRevision(conn,tx);
+        tx.Commit(); // unknown outcome must propagate, never automatically retry
+        return new SqlServerDatabase.SaveResult(true,null,updated);
+    }
+
+    internal static bool ApplyDiscount(SqlConnection conn,SqlTransaction tx,long actId,long contractId,
+        DiscountPolicy.ActDiscount old,DiscountPolicy.ActDiscount proposed)
+    {
+        if(old==proposed) return true;
         using (var update = new SqlCommand("""
             UPDATE dbo.acts SET discount_override=@override,manual_total_cents=@cents,discount_percent=@percent
             WHERE id=@id AND contract_id=@cid AND signed=0
@@ -116,8 +127,7 @@ public static partial class SqlServerActs
             update.Parameters.Add("@percent",SqlDbType.Float).Value=(double)proposed.Percent;
             update.Parameters.Add("@id",SqlDbType.BigInt).Value=actId;
             update.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
-            if (update.ExecuteNonQuery()!=1)
-                return SqlServerDatabase.SaveResult.Fail("Акт изменён или удалён.",rev);
+            if (SqlDmlCount.Execute(update)!=1) return false;
         }
         using (var log = new SqlCommand("""
             INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id)
@@ -130,10 +140,8 @@ public static partial class SqlServerActs
             log.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
             log.Parameters.Add("@details",SqlDbType.NVarChar,-1).Value=
                 $"Корректировка КС: {old.Percent}% / {old.ManualTotalCents} коп. → {proposed.Percent}% / {proposed.ManualTotalCents} коп.";
-            log.ExecuteNonQuery();
+            if(SqlDmlCount.Execute(log)!=1) throw new InvalidDataException("Журнал корректировки КС не подтверждён.");
         }
-        var updated=SqlServerDatabase.BumpPositionRevision(conn,tx);
-        tx.Commit(); // unknown outcome must propagate, never automatically retry
-        return new SqlServerDatabase.SaveResult(true,null,updated);
+        return true;
     }
 }

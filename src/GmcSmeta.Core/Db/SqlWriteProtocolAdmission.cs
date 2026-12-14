@@ -107,6 +107,7 @@ internal static class SqlWriteProtocolAdmission
         [SqlActLifecycleCommand.FixtureKind] = adapter => (adapter as SqlActLifecycleCommand)?.FixtureNonce,
         [SqlKsGroupCommand.FixtureKind] = adapter => (adapter as SqlKsGroupCommand)?.FixtureNonce,
         [SqlActPropertiesCommand.FixtureKind] = adapter => (adapter as SqlActPropertiesCommand)?.FixtureNonce,
+        [SqlActAdjustmentCommand.FixtureKind] = adapter => (adapter as SqlActAdjustmentCommand)?.FixtureNonce,
     };
 
     internal static IEnumerable<string> Fixture32Kinds => Fixture32.Keys;

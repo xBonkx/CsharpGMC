@@ -18,8 +18,8 @@ public sealed class ActAdditionalMutationScopeTests
     [InlineData("SqlServerActs.Extras.cs", "public static SqlServerDatabase.SaveResult MoveExtraLine(", "UPDATE dbo.positions", "row.ContractId")]
     [InlineData("SqlServerActs.Extras.cs", "public static SqlServerDatabase.SaveResult DeleteExtraLine(", "DELETE FROM dbo.act_lines", "row.ContractId")]
     [InlineData("SqlServerActs.Parity.cs", "public static SqlServerDatabase.SaveResult SaveDraft(", "UPDATE dbo.acts SET", "contractId")]
-    [InlineData("SqlServerActs.Schema31.cs", "private static SqlServerDatabase.SaveResult SaveDiscountCore(", "UPDATE dbo.acts SET", "contractId")]
-    [InlineData("SqlServerActs.Schema31Sections.cs", "private static SqlServerDatabase.SaveResult SaveSectionsCore(", "UPDATE dbo.acts SET", "snapshot.ContractId")]
+    [InlineData("SqlServerActs.Schema31.cs", "private static SqlServerDatabase.SaveResult SaveDiscountCore(", "if(!ApplyDiscount(", "contractId")]
+    [InlineData("SqlServerActs.Schema31Sections.cs", "private static SqlServerDatabase.SaveResult SaveSectionsCore(", "if(!ApplySections(", "snapshot.ContractId")]
     public void GuardRunsWithinRevisionTransactionBeforeFirstWrite(
         string file, string methodMarker, string writeMarker, string scope)
     {

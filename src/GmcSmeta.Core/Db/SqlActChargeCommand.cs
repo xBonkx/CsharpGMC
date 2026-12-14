@@ -77,7 +77,8 @@ internal sealed class SqlActChargeOriginal
             LEFT JOIN dbo.contracts b ON b.id=c.base_contract_id
             CROSS JOIN dbo.gmc_write_protocol pm
         """;
-    internal const string DocumentEligibility = """
+    internal const string DocumentEligibility = LegalDocumentEligibility + " AND c.discount_percent=0 ";
+    private const string LegalDocumentEligibility = """
          AND pm.id=1 AND pm.protocol_version=2 AND o.archived=0 AND g.archived=0
               AND DATALENGTH(c.number)>0 AND c.form=N''
               AND (c.company_id=g.company_id OR (c.company_id IS NULL AND g.company_id IS NULL))
@@ -95,7 +96,6 @@ internal sealed class SqlActChargeOriginal
                   WHERE d.stage_of=c.id OR d.stage_of=b.id))
               AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
                   WHERE ml.document_id=c.id AND ml.agreement_id<>c.agreement_id)
-              AND c.discount_percent=0
               AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key] IN
                  (N'ks3_initial_net:v1:'+CONVERT(nvarchar(32),g.id),
                   N'ks3_optional_deductions:v1:'+CONVERT(nvarchar(32),g.id),
@@ -105,16 +105,19 @@ internal sealed class SqlActChargeOriginal
         """;
 
     internal static SqlActChargeOriginal Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
-        SqlActChargeField field,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false) =>
-        ReadGroup(conn,tx,contractId,actId,[field],token,requireUnstaged,expectedSigned).Single();
+        SqlActChargeField field,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false,
+        bool adjustmentOnly=false) =>
+        ReadGroup(conn,tx,contractId,actId,[field],token,requireUnstaged,expectedSigned,adjustmentOnly:adjustmentOnly).Single();
 
     internal static SqlActChargeOriginal[] ReadGroup(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
         IEnumerable<SqlActChargeField> fields,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false,
-        SqlActChargeOriginal? currentInTransaction=null)
+        SqlActChargeOriginal? currentInTransaction=null,bool adjustmentOnly=false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         if(actId<=0) throw new ArgumentOutOfRangeException(nameof(actId));
         var selection=RequireFields(fields);
+        if(adjustmentOnly && (selection.Length!=1 || selection[0]!=SqlActChargeField.Pnr))
+            throw new ArgumentException("Adjustment-only legal header must not admit charge edits.");
         using var cmd=new SqlCommand("""
             SELECT pm.epoch,c.object_id,c.agreement_id,CONVERT(varchar(16),g.row_version,2),
                    c.number,c.form,a.number,a.[date],a.period_from,a.period_to,
@@ -125,12 +128,12 @@ internal sealed class SqlActChargeOriginal
             """ + " " + DocumentJoins + " " + """
             WHERE a.id=@act AND c.id=@cid
               AND a.signed=@signed
-            """ + " " + DocumentEligibility + " " + """
+            """ + " " + (adjustmentOnly?LegalDocumentEligibility:DocumentEligibility) + " " + """
               AND a.[date] IS NOT NULL AND a.period_from IS NOT NULL AND a.period_to IS NOT NULL
               AND a.period_from<=a.period_to AND a.period_to<=a.[date] AND DATALENGTH(a.number)>0
-              AND a.discount_override=0 AND a.manual_total_cents=-1
-              AND DATALENGTH(a.section_amounts_json)=0 AND a.gross_adjustment_cents=0 AND a.smr_by_system=0
-              AND a.discount_percent=0
+              AND a.gross_adjustment_cents=0
+              AND (@adjustment=1 OR (a.discount_override=0 AND a.manual_total_cents=-1
+                  AND DATALENGTH(a.section_amounts_json)=0 AND a.smr_by_system=0 AND a.discount_percent=0))
               AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id
                   WHERE al.act_id=a.id AND (p.out_of_kp<>0 OR p.stage_src IS NOT NULL))
               AND NOT (
@@ -140,6 +143,7 @@ internal sealed class SqlActChargeOriginal
         cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
         cmd.Parameters.Add("@unstaged",SqlDbType.Bit).Value=requireUnstaged;
         cmd.Parameters.Add("@signed",SqlDbType.Bit).Value=expectedSigned;
+        cmd.Parameters.Add("@adjustment",SqlDbType.Bit).Value=adjustmentOnly;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         var result=new SqlActChargeOriginal[selection.Length];
         string? ledger;
