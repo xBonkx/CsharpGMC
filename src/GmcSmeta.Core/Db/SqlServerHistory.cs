@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Globalization;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -61,11 +62,9 @@ public static class SqlServerHistory
         return SqlFeedSnapshot.RunOwnedSchema32OnWorker(connectionString, nonce, (conn, tx, ct) =>
         {
             _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
-            var scope = contractId is long id ? ContractScope(conn, id, ct, tx) : null;
-            var entries = contractId.HasValue && scope is null
-                ? Array.Empty<HistoryEntry>()
-                : List(conn, contractId, limit, ct, tx);
-            return new HistorySnapshot(scope, entries);
+            return contractId is long id
+                ? ReadDocumentProjection(conn, tx, id, limit, ct)
+                : new HistorySnapshot(null, List(conn, null, limit, ct, tx));
         }, token);
     }
 
@@ -91,18 +90,51 @@ public static class SqlServerHistory
         return ContractScope(conn, contractId, token);
     }
 
+    private const string ScopeSql =
+        "SELECT c.kind,c.number,c.[date],c.name,o.name FROM dbo.contracts c " +
+        "JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@contractId";
+
+    private static HistorySnapshot ReadDocumentProjection(SqlConnection conn, SqlTransaction tx,
+        long contractId, int limit, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        // The heading and log belong to the same Snapshot. Skip the log for
+        // a missing document, as in the original two-command route.
+        using var cmd = new SqlCommand(ScopeSql + "; IF @@ROWCOUNT = 0 RETURN; " + ListSql,
+            conn, tx) { CommandTimeout = 20 };
+        AddListParameters(cmd, contractId, limit);
+        using var registration = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        var scope = reader.Read() ? ReadScope(reader) : null;
+        token.ThrowIfCancellationRequested();
+        IReadOnlyList<HistoryEntry> entries = Array.Empty<HistoryEntry>();
+        if (scope is not null)
+        {
+            if (!reader.NextResult())
+                throw new InvalidDataException("Нет журнала в ответе SQL.");
+            entries = ReadEntries(reader, token);
+        }
+        if (reader.NextResult())
+            throw new InvalidDataException("Лишний результат SQL журнала.");
+        token.ThrowIfCancellationRequested();
+        return new HistorySnapshot(scope, entries);
+    }
+
     private static HistoryScope? ContractScope(SqlConnection conn, long contractId, CancellationToken token,
         SqlTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
-        using var cmd = new SqlCommand(
-            "SELECT c.kind,c.number,c.[date],c.name,o.name FROM dbo.contracts c " +
-            "JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id", conn, transaction) { CommandTimeout = 20 };
-        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+        using var cmd = new SqlCommand(ScopeSql, conn, transaction) { CommandTimeout = 20 };
+        cmd.Parameters.Add("@contractId", SqlDbType.BigInt).Value = contractId;
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
         if (!r.Read()) { token.ThrowIfCancellationRequested(); return null; }
         token.ThrowIfCancellationRequested();
+        return ReadScope(r);
+    }
+
+    private static HistoryScope ReadScope(DbDataReader r)
+    {
         string Text(int i) => r.IsDBNull(i) ? "" : Convert.ToString(r.GetValue(i), CultureInfo.InvariantCulture) ?? "";
         return new HistoryScope(
             Documents.ContractTitleText(Text(0), Text(1), Text(2), Text(3)), Text(4));
@@ -123,24 +155,35 @@ public static class SqlServerHistory
         return List(conn, contractId, limit, token);
     }
 
-    private static IReadOnlyList<HistoryEntry> List(SqlConnection conn, long? contractId,
-        int limit, CancellationToken token, SqlTransaction? transaction = null)
-    {
-        token.ThrowIfCancellationRequested();
-        using var cmd = new SqlCommand(
+    private const string ListSql =
             "SELECT TOP (@limit) id,ts,[user],entity,entity_id,action,details,contract_id,object_id " +
             "FROM dbo.change_log " +
             "WHERE @contractId IS NULL " +
             "   OR contract_id=@contractId " +
             "   OR (contract_id IS NULL AND object_id=" +
             "       (SELECT object_id FROM dbo.contracts WHERE id=@contractId)) " +
-            "ORDER BY id DESC", conn, transaction) { CommandTimeout = 20 };
+            "ORDER BY id DESC";
+
+    private static void AddListParameters(SqlCommand cmd, long? contractId, int limit)
+    {
         cmd.Parameters.Add("@limit", SqlDbType.Int).Value = limit;
         cmd.Parameters.Add("@contractId", SqlDbType.BigInt).Value =
             contractId is long id ? id : DBNull.Value;
+    }
 
+    private static IReadOnlyList<HistoryEntry> List(SqlConnection conn, long? contractId,
+        int limit, CancellationToken token, SqlTransaction? transaction = null)
+    {
+        token.ThrowIfCancellationRequested();
+        using var cmd = new SqlCommand(ListSql, conn, transaction) { CommandTimeout = 20 };
+        AddListParameters(cmd, contractId, limit);
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
+        return ReadEntries(r, token);
+    }
+
+    private static IReadOnlyList<HistoryEntry> ReadEntries(DbDataReader r, CancellationToken token)
+    {
         var rows = new List<HistoryEntry>();
         while (r.Read())
         {

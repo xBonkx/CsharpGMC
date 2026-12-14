@@ -64,8 +64,17 @@ public sealed class HistoryReadLifecycleTests
         var owned = source[source.IndexOf("internal static HistorySnapshot ReadOwnedSchema32OnWorker", StringComparison.Ordinal)..end];
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", owned);
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", owned);
-        Assert.Contains("ContractScope(conn, id, ct, tx)", owned);
-        Assert.Contains("List(conn, contractId, limit, ct, tx)", owned);
+        Assert.Contains("ReadDocumentProjection(conn, tx, id, limit, ct)", owned);
+        Assert.Contains("List(conn, null, limit, ct, tx)", owned);
+        var projection = source[source.IndexOf("private static HistorySnapshot ReadDocumentProjection", StringComparison.Ordinal)..
+            source.IndexOf("private static HistoryScope? ContractScope(SqlConnection", StringComparison.Ordinal)];
+        Assert.Contains("ScopeSql + \"; IF @@ROWCOUNT = 0 RETURN; \" + ListSql", projection);
+        Assert.Contains("AddListParameters(cmd, contractId, limit)", projection);
+        Assert.Contains("reader.Read() ? ReadScope(reader) : null", projection);
+        Assert.Contains("entries = ReadEntries(reader, token)", projection);
+        Assert.Contains("if (!reader.NextResult())", projection);
+        Assert.Contains("if (reader.NextResult())", projection);
+        Assert.Equal(1, projection.Split("SqlReadCancellation.ExecuteReader", StringSplitOptions.None).Length - 1);
         Assert.DoesNotContain("Revision(", owned);
         Assert.Equal(2, source.Split("conn, transaction) { CommandTimeout = 20 }").Length - 1);
     }
