@@ -198,7 +198,12 @@ public static partial class SqlServerTrash
         // Runs under the existing SERIALIZABLE/meta.rev transaction, before INSERT.
         TrashRestoreSafety.ValidateSnapshot(snapshot.RootElement, kind, allowStage: true);
         ValidateCurrentKpSourceLinks(conn, tx, snapshot.RootElement, restoring: true);
-        RequireNoExternalDependencies(conn, tx, snapshot.RootElement);
+        var verifiedReferences = RequireNoExternalDependencies(conn, tx, snapshot.RootElement);
+        // Only transaction-local, exact keys. The directory preflight retains
+        // read protection until commit; stage sources are fenced by the
+        // existing stage group scope (legacy uses SERIALIZABLE).
+        bool ReferenceExists(string table, long id) =>
+            verifiedReferences.Contains((table, id)) || Exists(conn, tx, table, id);
 
         var legalEnabled = SqlServerAgreements.Enabled(conn, tx);
         TrashRestoreSafety.ValidateLegalSchema(snapshot.RootElement, legalEnabled);
@@ -217,7 +222,7 @@ public static partial class SqlServerTrash
         long? stageParent = kind == "contract" && decoded["contracts"][0].GetValueOrDefault("stage_of") is object parentLink
             ? Convert.ToInt64(parentLink, CultureInfo.InvariantCulture) : null;
         if (stageParent is long fullId)
-            ValidateStageRestore(conn, tx, fullId, decoded, intoObjectId);
+            ValidateStageRestore(conn, tx, fullId, decoded, intoObjectId, verifiedReferences);
         if (scoped)
         {
             if (stageParent is null || intoObjectId is null || record.Rows != decoded["positions"].Count)
@@ -283,7 +288,7 @@ public static partial class SqlServerTrash
                     if (!maps.TryGetValue(target, out var targetMap) || !copied.TryGetValue(target, out var targetIds))
                         throw new InvalidOperationException("Недоступная таблица ссылки корзины: " + target);
                     var link = TrashRestoreSafety.ResolveForeignKey(oldForeignId, targetMap, targetIds,
-                        Nullable(columns[table], column), id => Exists(conn, tx, target, id), column);
+                        Nullable(columns[table], column), id => ReferenceExists(target, id), column);
                     row[column] = link.Value;
                     if (link.Deferred)
                         delayed[column] = (target, oldForeignId);
@@ -304,7 +309,7 @@ public static partial class SqlServerTrash
                 })
                 {
                     if (row.TryGetValue(column, out var value) && value is not null &&
-                        !Exists(conn, tx, target, Convert.ToInt64(value, CultureInfo.InvariantCulture)))
+                        !ReferenceExists(target, Convert.ToInt64(value, CultureInfo.InvariantCulture)))
                     {
                         throw new InvalidOperationException("Внешняя ссылка корзины отсутствует: " + column);
                     }
@@ -426,7 +431,8 @@ public static partial class SqlServerTrash
     }
 
     private static void ValidateStageRestore(SqlConnection conn, SqlTransaction tx, long fullId,
-        Dictionary<string, List<Dictionary<string, object?>>> rows, long? destination)
+        Dictionary<string, List<Dictionary<string, object?>>> rows, long? destination,
+        HashSet<(string Table, long Id)> verifiedReferences)
     {
         var contract = rows["contracts"].Single();
         var objectId = RequiredId(contract, "object_id");
@@ -445,6 +451,7 @@ public static partial class SqlServerTrash
                 throw new InvalidOperationException("Исходное КП недоступно или номер этапа уже занят.");
         }
 
+        verifiedReferences.Add(("contracts", fullId));
         var sourceSystems = new HashSet<long>();
         var sourcePositions = new HashSet<long>();
         using (var sources = new SqlCommand("""
@@ -455,21 +462,23 @@ public static partial class SqlServerTrash
             sources.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
             using var reader = sources.ExecuteReader();
             while (reader.Read()) sourceSystems.Add(Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture));
-            reader.NextResult();
+            if (!reader.NextResult()) throw new InvalidDataException("Нет состава исходных позиций этапа.");
             while (reader.Read()) sourcePositions.Add(Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture));
+            if (reader.NextResult()) throw new InvalidDataException("Неоднозначный состав исходного КП.");
         }
-        bool LinkMissing(Dictionary<string, object?> row, string column, HashSet<long> valid) =>
-            row.GetValueOrDefault(column) is object id &&
-            !valid.Contains(Convert.ToInt64(id, CultureInfo.InvariantCulture));
-        bool ExternalMissing(Dictionary<string, object?> row, string column, string table) =>
-            row.GetValueOrDefault(column) is object id &&
-            !Exists(conn, tx, table, Convert.ToInt64(id, CultureInfo.InvariantCulture));
-        if (ExternalMissing(contract, "company_id", "companies") ||
-            rows["systems"].Any(row => LinkMissing(row, "stage_sys_src", sourceSystems)) ||
-            rows["positions"].Any(row => LinkMissing(row, "stage_src", sourcePositions) ||
-                ExternalMissing(row, "catalog_item_id", "catalog_items") ||
-                ExternalMissing(row, "supplier_id", "suppliers")))
-            throw new InvalidOperationException("Исходные разделы, позиции или справочники этапа изменились.");
+        foreach (var row in rows["systems"])
+            VerifySource(row, "stage_sys_src", "systems", sourceSystems);
+        foreach (var row in rows["positions"])
+            VerifySource(row, "stage_src", "positions", sourcePositions);
+
+        void VerifySource(Dictionary<string, object?> row, string column, string table, HashSet<long> valid)
+        {
+            if (row.GetValueOrDefault(column) is not object id) return;
+            var key = Convert.ToInt64(id, CultureInfo.InvariantCulture);
+            if (!valid.Contains(key))
+                throw new InvalidOperationException("Исходные разделы или позиции этапа изменились.");
+            verifiedReferences.Add((table, key));
+        }
     }
 
     /// <summary>Удалить навсегда одну запись из корзины (данные были удалены раньше).</summary>
