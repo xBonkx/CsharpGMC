@@ -71,6 +71,56 @@ public sealed class SqlWriteReceiptTests
     }
 
     [Fact]
+    public void UnreadableTerminalIdentityDoesNotProveRejection()
+    {
+        var intent = Intent("old", "new");
+        using var rows = new System.Data.DataTable();
+        rows.Columns.Add("session", typeof(Guid));
+        rows.Columns.Add("hash", typeof(byte[]));
+        rows.Columns.Add("version", typeof(int));
+        rows.Columns.Add("outcome", typeof(byte));
+        rows.Columns.Add("length", typeof(long));
+        rows.Columns.Add("receipt", typeof(byte[]));
+        var hash = Convert.FromHexString(intent.RequestFingerprint);
+        var observed = false;
+        void Observe() => observed = true;
+        using (var missing = rows.CreateDataReader())
+            Assert.Equal(SqlWriteJournalState.NotRecorded, SqlWriteReceiptStore.ReadLookup(missing, intent, Observe).State);
+        Assert.False(observed);
+
+        foreach (var identity in new (object Session, object Hash)[]
+        {
+            (DBNull.Value, hash),
+            (intent.ClientSessionId, DBNull.Value),
+            (Guid.NewGuid(), hash),
+            (intent.ClientSessionId, new byte[32])
+        })
+        {
+            rows.Clear();
+            rows.Rows.Add(identity.Session, identity.Hash, 1, (byte)2, DBNull.Value, DBNull.Value);
+            observed = false;
+            using var reader = rows.CreateDataReader();
+            if (identity.Session == DBNull.Value || identity.Hash == DBNull.Value)
+            {
+                Assert.Throws<InvalidCastException>(() => SqlWriteReceiptStore.ReadLookup(reader, intent, Observe));
+                Assert.True(observed);
+            }
+            else
+            {
+                Assert.Throws<InvalidDataException>(() => SqlWriteReceiptStore.ReadLookup(reader, intent, Observe));
+                Assert.False(observed);
+            }
+        }
+
+        rows.Clear();
+        rows.Rows.Add(intent.ClientSessionId, hash, 1, (byte)2, DBNull.Value, DBNull.Value);
+        observed = false;
+        using var fenced = rows.CreateDataReader();
+        Assert.Equal(SqlWriteJournalState.Fenced, SqlWriteReceiptStore.ReadLookup(fenced, intent, Observe).State);
+        Assert.True(observed);
+    }
+
+    [Fact]
     public void MutationCannotChangeExistingReceiptAndOperationLockComesFirst()
     {
         var intent = Intent("old", "new");
