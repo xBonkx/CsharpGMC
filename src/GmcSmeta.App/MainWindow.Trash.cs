@@ -1,0 +1,166 @@
+using System.ComponentModel;
+using System.Windows;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.App;
+
+public partial class MainWindow
+{
+    // When no estimate is open, the shell owns the same modal selection,
+    // immutable intent, FIFO worker and native lifecycle readback. This is
+    // an explicit inherited owned binding, not a new startup admission.
+    private readonly Guid _shellTrashSession = Guid.NewGuid();
+    private readonly OrderedWriteGate _shellTrashOrder = new();
+    private sealed record ShellTrashPending(SqlWritePreparedCommand Command, SqlWriteExecutionResult? Confirmed = null);
+    private ShellTrashPending? _shellTrashPending;
+    private bool _shellTrashBusy;
+
+    private void GuardShellTrashClose(object? sender, CancelEventArgs e)
+    {
+        if (_shellTrashBusy) { e.Cancel = true; return; }
+        if (_shellTrashPending is { } pending && MessageBox.Show(this,
+            "Результат операции корзины ещё не сверён. ID: " + pending.Command.Intent.OperationId +
+            ". Повторять операцию нельзя. Закрыть программу без сверки?",
+            "Корзина", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+            e.Cancel = true;
+    }
+
+    private async Task OpenOwnedShellTrashAsync(string nonce)
+    {
+        if (_shellTrashBusy || _startupClosed || _sqlConnectionString is not { } connection ||
+            ScopedShellNonce != nonce) return;
+        _shellTrashBusy = true;
+        var enabled = RootLayout.IsEnabled;
+        var source = PageHost.Content;
+        var generation = _estimateOpenGeneration;
+        try
+        {
+            if (_shellTrashPending is null)
+            {
+                if (source is EstimateView editing && !editing.CanTransferDocument)
+                    throw new InvalidOperationException("Завершите текущие правки и сверку.");
+                var cursor = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce,
+                    (conn, tx, ct) => SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct), default);
+                if (_startupClosed || ScopedShellNonce != nonce || generation != _estimateOpenGeneration ||
+                    !ReferenceEquals(source, PageHost.Content)) return;
+                var dialog = new TrashWindow(connection, nonce, 0, cursor.ProtocolEpoch) { Owner = this };
+                if (dialog.ShowDialog() != true) return;
+                if (_startupClosed || ScopedShellNonce != nonce || generation != _estimateOpenGeneration ||
+                    !ReferenceEquals(source, PageHost.Content))
+                    throw new InvalidOperationException("Контекст корзины изменился.");
+                var operation = Guid.NewGuid();
+                SqlWritePreparedCommand prepared;
+                if (dialog.ScopedForgetSelection is { } discard)
+                {
+                    var command = SqlTrashForgetCommand.CreateOwnedSchema32(nonce, discard, operation, _shellTrashSession);
+                    prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+                }
+                else if (dialog.ScopedStandaloneSelection is { } standalone)
+                {
+                    var command = SqlStandaloneTrashRestoreCommand.CreateOwnedSchema32(nonce, standalone, operation, _shellTrashSession);
+                    prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+                }
+                else if (dialog.ScopedSelection is { } stage)
+                {
+                    var command = SqlStageRestoreCommand.CreateOwnedSchema32(nonce, stage, operation, _shellTrashSession);
+                    prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+                }
+                else return;
+                if (prepared.Intent.ProtocolEpoch != cursor.ProtocolEpoch)
+                    throw new SqlWriteDependencyException("Изменилось поколение протокола корзины.");
+                if (_estimateCache.Any(pair => TrashAffectsContract(prepared.Adapter, pair.Key) &&
+                    !pair.Value.CanTransferDocument))
+                    throw new InvalidOperationException("Затронутый документ содержит незавершённые локальные операции.");
+
+                RootLayout.IsEnabled = false;
+                StatusText.Text = "Корзина: сохранение…";
+                var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_shellTrashSession, cursor.ProtocolEpoch,
+                    command => Task.FromResult(SqlWriteExecutor.ExecutePrepared(connection, command))));
+                _shellTrashPending = new(prepared);
+                ContractCellSaveQueue.Receipt ack;
+                try { ack = await queue.EnqueueScoped(prepared, _shellTrashOrder.Reserve()); }
+                finally { await queue.SealScopedAndDrainAsync(); }
+                var result = ack.ScopedResult;
+                if (!ack.UnknownCommit && (!ack.Saved && result is null ||
+                    result?.State is SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced))
+                {
+                    _shellTrashPending = null;
+                    throw new InvalidOperationException(ack.Error ?? "Операция корзины отклонена.");
+                }
+                if (result is not null && SqlWriteReceipt.IsConfirmed(_shellTrashSession, prepared.Intent, result))
+                    _shellTrashPending = new(prepared, result);
+            }
+
+            RootLayout.IsEnabled = false;
+            StatusText.Text = "Корзина: сверка записи…";
+            var pending = _shellTrashPending!;
+            var confirmed = pending.Confirmed ?? await Task.Run(() =>
+                SqlWriteExecutor.ReconcileOwnedSchema32(connection, nonce, pending.Command.Intent));
+            if (confirmed.State == SqlWriteExecutionState.ConfirmedFenced)
+            {
+                _shellTrashPending = null;
+                throw new InvalidOperationException("Операция не выполнена, повторная отправка запрещена.");
+            }
+            var receipt = SqlWriteReceipt.RequireConfirmed(_shellTrashSession, pending.Command.Intent, confirmed);
+            _shellTrashPending = pending with { Confirmed = confirmed };
+            Workspace.ScopedObjectNavigation? restored;
+            try
+            {
+                restored = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+                {
+                    var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
+                    if (cursor.ProtocolEpoch != pending.Command.Intent.ProtocolEpoch)
+                        throw new SqlWriteDependencyException("Изменилось поколение протокола корзины.");
+                    var values = SqlServerTrash.ReadScopedLifecycleReceipt(conn, tx, pending.Command.Adapter, ct, out var identity);
+                    if (values is null || !receipt.Changes.All(c => values.TryGetValue(c.Target, out var value) && c.After.Equals(value)))
+                        throw new SqlWriteDependencyException("Текущие данные отличаются от квитанции.");
+                    return identity is { } target
+                        ? Workspace.ReadScopedObjectNavigation(conn, tx, checked((int)target.ObjectId),
+                            target.DocumentId is long id ? checked((int)id) : null, cursor, ct)
+                        : null;
+                }, default);
+            }
+            catch (Exception ex) when (ex is SqlWriteDependencyException or OverflowException or FormatException)
+            {
+                _shellTrashPending = null; // confirmed own COMMIT, never replay
+                NotifyScopedTrashCaches(pending.Command.Adapter);
+                StatusText.Text = "Операция подтверждена журналом, но результат изменился: " + ex.Message;
+                return;
+            }
+            _shellTrashPending = null;
+            NotifyScopedTrashCaches(pending.Command.Adapter);
+            RootLayout.IsEnabled = enabled;
+            if (!_startupClosed && ScopedShellNonce == nonce && generation == _estimateOpenGeneration &&
+                ReferenceEquals(source, PageHost.Content))
+            {
+                if (restored is not null) PublishScopedTrashNavigation(nonce, restored);
+                else StatusText.Text = "Запись корзины удалена и сверена с SQL Server.";
+            }
+        }
+        catch (Exception ex)
+        {
+            LogError(ex);
+            if (!_startupClosed)
+                StatusText.Text = "Корзина: " + ex.Message + (_shellTrashPending is not null
+                    ? " · Повторите сверку через корзину или F5, не повторяйте запись." : "");
+        }
+        finally
+        {
+            _shellTrashBusy = false;
+            if (!_startupClosed) RootLayout.IsEnabled = enabled;
+        }
+    }
+
+    private static bool TrashAffectsContract(ISqlWriteAdapter adapter, long id) =>
+        adapter is SqlStageRestoreCommand stage && stage.AffectsLiveContract(id) ||
+        adapter is SqlStandaloneTrashRestoreCommand standalone && standalone.AffectsLiveContract(id);
+
+    private void NotifyScopedTrashCaches(ISqlWriteAdapter adapter)
+    {
+        foreach (var pair in _estimateCache)
+            if (TrashAffectsContract(adapter, pair.Key))
+                pair.Value.OnScopedTrashLifecycleConfirmed();
+    }
+}
