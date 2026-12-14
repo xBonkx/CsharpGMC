@@ -187,7 +187,13 @@ public partial class ProcurementPane : UserControl
         };
 
     public ProcurementPane(string connectionString, int contractId, string title)
+        : this(connectionString, contractId, title, null) { }
+
+    internal ProcurementPane(string connectionString, int contractId, string title, string? scopedNonce)
     {
+        if (scopedNonce is not null)
+            SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, scopedNonce);
+        _scopedBuyNonce = scopedNonce;
         _connectionString = connectionString;
         _contractId = contractId;
         InitializeComponent();
@@ -207,6 +213,7 @@ public partial class ProcurementPane : UserControl
             SuspendBuyReads();
             ++_buyViewportGeneration;
             _revision = _historyRevision = "";
+            _scopedBuySnapshot = null;
             _snapshotCanWrite = false;
             _buySnapshotMayReuse = false;
             _categoryDispatchQueued = false;
@@ -216,10 +223,10 @@ public partial class ProcurementPane : UserControl
 
     // Only the revision of the successfully applied screen snapshot can authorize a write.
     private bool _snapshotCanWrite;
-    private bool CanStartReadOperation => IsLoaded && IsVisible && IsEnabled && !_batchBusy && !_buyFilterPending &&
+    private bool CanStartReadOperation => _scopedBuyNonce is null && IsLoaded && IsVisible && IsEnabled && !_batchBusy && !_buyFilterPending &&
         !_needsReloadAfterAttach && _snapshotDay == DateTime.Today && !string.IsNullOrWhiteSpace(_revision);
     private bool CanStartOperation => CanStartReadOperation && _snapshotCanWrite;
-    internal bool HasCacheActivity => _batchBusy ||
+    internal bool HasCacheActivity => _batchBusy || _pendingScopedBuy is not null ||
         GridEditInteraction.HasPendingEdit(BuyGrid);
 
     private sealed class OperationLease : IDisposable
@@ -799,6 +806,11 @@ public partial class ProcurementPane : UserControl
     private async void ProcurementRefresh_Click(object sender, RoutedEventArgs e)
     {
         if (_batchBusy || GridEditInteraction.HasPendingEdit(BuyGrid)) return;
+        if (_pendingScopedBuy is not null)
+        {
+            await RecoverScopedBuyAsync();
+            return;
+        }
         try
         {
             if (await ReloadAsync(requiredReadback: false))
@@ -821,24 +833,32 @@ public partial class ProcurementPane : UserControl
     };
 
     private sealed record BuyEditSnapshot(ProcurementPreviewRow Row, DataGridColumn Column, string Field,
-        string Revision, int Attachment, int Generation, string Text, decimal? Cost, DateTime? Due, string Stage);
+        string Revision, int Attachment, int Generation, string Text, decimal? Cost, DateTime? Due, string Stage,
+        SqlProcurementFieldOriginal? ScopedOriginal = null);
     private BuyEditSnapshot? _buyEditSnapshot;
 
     private void BuyGrid_PreparingCellForEdit(object sender, DataGridPreparingCellForEditEventArgs e)
     {
         _buyEditorElement = e.EditingElement;
-        if (Field(e.Column) == "supplier") SupplierCompletion.Attach(e.EditingElement, _allRows.Select(r => r.Supplier), _connectionString);
+        if (_scopedBuyNonce is null && Field(e.Column) == "supplier") SupplierCompletion.Attach(e.EditingElement, _allRows.Select(r => r.Supplier), _connectionString);
         GridEditInteraction.FocusTextEditor(BuyGrid, e);
     }
 
     private void BuyGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
         _buyEditSnapshot = null;
-        if (!(CanStartOperation || CanEditQueuedBuyCells) ||
+        if (!(CanStartOperation || CanEditQueuedBuyCells || CanStartScopedBuyCell) ||
             e.Row.Item is not ProcurementPreviewRow row || !CurrentBuyingRow(row) || row.SnapshotRow is null)
         { e.Cancel = true; return; }
         var field = Field(e.Column);
         if (field is null) { e.Cancel = true; return; }
+        SqlProcurementFieldOriginal? scopedOriginal = null;
+        if (_scopedBuyNonce is not null && !TryGetScopedBuyOriginal(row, field, out scopedOriginal))
+        {
+            e.Cancel = true;
+            SetStatus("S-01: эта строка или поле пока доступны только для чтения.");
+            return;
+        }
         _buySnapshotMayReuse = false;
         var original = field switch
         {
@@ -849,7 +869,7 @@ public partial class ProcurementPane : UserControl
             _ => ""
         };
         _buyEditSnapshot = new BuyEditSnapshot(row, e.Column, field, _revision,
-            _attachmentGeneration, _reloadGeneration, original.Trim(), row.CostValue, row.DueOn?.Date, row.Stage);
+            _attachmentGeneration, _reloadGeneration, original.Trim(), row.CostValue, row.DueOn?.Date, row.Stage, scopedOriginal);
     }
 
     private static T? FindVisualChild<T>(DependencyObject root) where T : DependencyObject
@@ -874,7 +894,7 @@ public partial class ProcurementPane : UserControl
         if (e.Row.Item is not ProcurementPreviewRow row) return;
         var field = Field(e.Column);
         if (field is null) return;
-        if (!(CanStartOperation || CanEditQueuedBuyCells) || _buyEditSnapshot is not { } original ||
+        if (!(CanStartOperation || CanEditQueuedBuyCells || CanStartScopedBuyCell) || _buyEditSnapshot is not { } original ||
             !ReferenceEquals(original.Row, row) || !ReferenceEquals(original.Column, e.Column) ||
             original.Field != field || original.Revision != _revision ||
             original.Attachment != _attachmentGeneration || original.Generation != _reloadGeneration ||
@@ -937,6 +957,19 @@ public partial class ProcurementPane : UserControl
         };
         if (unchanged)
         {
+            _buyEditSnapshot = null;
+            _buyEditorElement = null;
+            return;
+        }
+        if (_scopedBuyNonce is not null)
+        {
+            if (original.ScopedOriginal is not { } exact ||
+                !TryGetScopedBuyOriginal(row, field, out var current) || !ReferenceEquals(exact, current) ||
+                !TrySubmitScopedBuyCell(exact, input))
+            {
+                e.Cancel = true;
+                return;
+            }
             _buyEditSnapshot = null;
             _buyEditorElement = null;
             return;

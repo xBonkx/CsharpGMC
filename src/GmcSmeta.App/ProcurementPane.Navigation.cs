@@ -201,8 +201,8 @@ public partial class ProcurementPane
         menu.Items.Add(new Separator());
         MenuAction(menu, "Заказ / оплата…", Guard(ProcurementOrder_Click), "File", shortcut: "F4", enabled: canWrite && ids.Count > 0);
         MenuAction(menu, "Загрузить контроль оборудования из Excel…", Guard(ImportPlan_Click), "Upload", enabled: canWrite);
-        MenuAction(menu, "Сохранить в Excel / PDF…", ProcurementExport_Click, "Download");
-        MenuAction(menu, "Обновить", ProcurementRefresh_Click, "Refresh");
+        MenuAction(menu, "Сохранить в Excel / PDF…", ProcurementExport_Click, "Download", enabled: _scopedBuyNonce is null);
+        MenuAction(menu, _pendingScopedBuy is null ? "Обновить" : "Сверить запись закупок", ProcurementRefresh_Click, "Refresh");
         menu.Items.Add(new Separator());
         MenuChoice(menu, "Только незакрытые", _openOnly, () => { _openOnly = !_openOnly; RequestBuyFilter(); });
         MenuChoice(menu, "Без закупочной цены", _missingCost, () => { _missingCost = !_missingCost; RequestBuyFilter(); });

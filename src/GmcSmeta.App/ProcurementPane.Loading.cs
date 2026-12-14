@@ -59,7 +59,8 @@ public partial class ProcurementPane
     private async Task<bool> ReloadAsync(bool preserveStatus = false, bool allowUnchanged = false,
         bool requiredReadback = true)
     {
-        if (!IsLoaded) return false;
+        if (!IsLoaded || _pendingScopedBuy is { Result: null }) return false;
+        var pending = _pendingScopedBuy;
         if (!requiredReadback && !IsVisible)
         {
             _needsReloadAfterAttach = true;
@@ -84,19 +85,27 @@ public partial class ProcurementPane
         var cachedCanWrite = _snapshotCanWrite;
         _revision = "";
         _historyRevision = "";
+        _scopedBuySnapshot = null;
+        if (_scopedBuyNonce is not null) BuyGrid.IsReadOnly = true;
         _buySnapshotMayReuse = false;
         UpdateHistoryButtons();
         try
         {
             using var readTiming = StartupTrace.MeasureElapsed("procurement_snapshot_read");
-            var snapshot = await Task.Run(() =>
-                SqlServerProcurement.ReadBuySnapshotIfChanged(_connectionString, _contractId,
-                    cachedRevision, cachedDay, token, publishedCanWrite: cachedCanWrite, captureWriteBaseline: true), token);
+            var scoped = _scopedBuyNonce is { } nonce
+                ? await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(_connectionString, nonce, _contractId, token,
+                    displayed: pending?.Cursor)
+                : null;
+            var snapshot = _scopedBuyNonce is null
+                ? await Task.Run(() => SqlServerProcurement.ReadBuySnapshotIfChanged(_connectionString, _contractId,
+                    cachedRevision, cachedDay, token, publishedCanWrite: cachedCanWrite, captureWriteBaseline: true), token)
+                : scoped!.Snapshot;
             if (token.IsCancellationRequested || generation != _reloadGeneration || !IsLoaded) return false;
             if (GridEditInteraction.HasPendingEdit(BuyGrid))
                 throw new InvalidOperationException("Завершите редактирование строки и обновите закупки.");
             if (snapshot is null)
             {
+                if (_scopedBuyNonce is not null) throw new InvalidOperationException("Нет снимка S-01.");
                 // A midnight rollover during the await invalidates due-date flags.
                 // No write is allowed while _revision is empty.
                 if (_batchBusy || _needsReloadAfterAttach || cachedDay != DateTime.Today)
@@ -128,11 +137,13 @@ public partial class ProcurementPane
                 throw new InvalidOperationException("Дата изменилась во время загрузки. Обновите закупки.");
             if (GridEditInteraction.HasPendingEdit(BuyGrid))
                 throw new InvalidOperationException("Завершите редактирование строки и обновите закупки.");
+            var matches = pending is null || RequireScopedBuyReadback(pending, scoped
+                ?? throw new InvalidOperationException("Нет нового снимка S-01."));
             using var bindTiming = StartupTrace.Measure("procurement_snapshot_bind");
             _applyingBuySnapshot = true;
             try
             {
-                _snapshotCanWrite = accepted.CanWrite;
+                _snapshotCanWrite = _scopedBuyNonce is null && accepted.CanWrite;
                 BuyGrid.IsReadOnly = !_snapshotCanWrite;
                 _allRows = items;
                 _buyRowIndex = null;
@@ -144,13 +155,24 @@ public partial class ProcurementPane
                 _revision = accepted.Revision;
                 _buyWriteBaseline = accepted.WriteBaseline;
                 _buyWriteBaselineRevision = accepted.Revision;
-                _buySnapshotMayReuse = true;
+                _buySnapshotMayReuse = _scopedBuyNonce is null;
                 _needsReloadAfterAttach = false;
+                _scopedBuySnapshot = scoped;
             }
             finally { _applyingBuySnapshot = false; }
             bindTiming?.Dispose();
+            if (pending?.Result is not null)
+            {
+                ClearScopedBuyPending();
+                SetStatus(matches ? "Запись закупок подтверждена SQL и перечитыванием." :
+                    "Запись подтверждена. Список уже изменён; показано текущее состояние без повторной записи.");
+            }
+            else if (!preserveStatus)
+                FooterText.Text = scoped is null ? "" : scoped.Originals.Count == 0
+                    ? "S-01: просмотр; запись для этого состава ещё не допущена."
+                    : "S-01: доступны проверенные поля существующих строк.";
+            UpdateScopedBuyGrid();
             if (MovementHistoryExpander?.IsExpanded == true) _ = LoadSelectedMovementHistoryAsync();
-            if (!preserveStatus) FooterText.Text = "";
             return true;
         }
         catch (Exception) when (!requiredReadback &&
@@ -197,7 +219,7 @@ public partial class ProcurementPane
 
     private async Task LoadSelectedMovementHistoryAsync()
     {
-        if (_buyCellSession is not null || !IsLoaded || !IsVisible || MovementHistoryExpander?.IsExpanded != true ||
+        if (_buyCellSession is not null || _pendingScopedBuy is not null || !IsLoaded || !IsVisible || MovementHistoryExpander?.IsExpanded != true ||
             MovementHistoryGrid is null || MovementDetailsText is null) return;
         CancelMovementHistory();
         _historyNeedsResume = false;

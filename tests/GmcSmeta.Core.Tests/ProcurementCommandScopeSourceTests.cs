@@ -23,11 +23,11 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("MessageBoxImage.Warning, MessageBoxResult.No", ui);
         Assert.Contains("CurrentHistoryTarget(row, movement, operation.Revision)", ui);
         var load = Source("GmcSmeta.App/ProcurementPane.Loading.cs");
-        Assert.Contains("_snapshotCanWrite = accepted.CanWrite;", load);
+        Assert.Contains("_snapshotCanWrite = _scopedBuyNonce is null && accepted.CanWrite;", load);
         Assert.Contains("BuyGrid.IsReadOnly = !_snapshotCanWrite;", load);
         var sql = Source("GmcSmeta.Core/Db/SqlServerProcurement.cs");
-        Assert.Contains("SystemChoicesQuery + \";\\n\" + writeScope", sql);
-        Assert.Contains("var canWrite = editable && SqlSchemaCompatibility.IsWritablePilot", sql);
+        Assert.Contains("SystemChoicesQuery + \";\\n\" + BuyWriteScope", sql);
+        Assert.Contains("var canWrite = snapshot.CanWrite && SqlSchemaCompatibility.IsWritablePilot", sql);
         Assert.Contains("CanWrite = canWrite, WriteBaseline = baseline", sql);
         Assert.Contains("captureWriteBaseline: true", load);
     }
@@ -66,5 +66,32 @@ public sealed class ProcurementCommandScopeSourceTests
         var extra = Source("GmcSmeta.Core/Db/SqlServerProcurement.Extras.cs");
         Assert.Contains(".SequenceEqual(expectedRoots.OrderBy(id => id))", extra);
         Assert.Contains("IsolationLevel.Serializable", extra);
+    }
+
+    [Fact]
+    public void OwnedProcurementGridUsesDisplayedOriginalAndConfirmedFifoWithoutLegacyFallback()
+    {
+        var pane = Source("GmcSmeta.App/ProcurementPane.xaml.cs");
+        var load = Source("GmcSmeta.App/ProcurementPane.Loading.cs");
+        var owner = Source("GmcSmeta.App/ProcurementPane.ScopedCells.cs");
+        Assert.Contains("SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, scopedNonce)", pane);
+        Assert.Contains("CanStartReadOperation => _scopedBuyNonce is null", pane);
+        Assert.Contains("TrySubmitScopedBuyCell(exact, input)", pane);
+        Assert.Contains("await RecoverScopedBuyAsync()", pane);
+        Assert.Contains("SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async", load);
+        Assert.Contains("displayed: pending?.Cursor", load);
+        Assert.Contains("RequireScopedBuyReadback(pending, scoped", load);
+        Assert.Contains("_pendingScopedBuy is { Result: null }", load);
+        Assert.Contains("_scopedBuySnapshot = scoped;", load);
+        Assert.Contains("ClearScopedBuyPending();", load);
+        Assert.Contains("await queue.EnqueueScoped(pending.Command, _scopedBuyOrder.Reserve())", owner);
+        Assert.Contains("await queue.SealScopedAndDrainAsync()", owner);
+        Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32", owner);
+        Assert.Contains("pending.Result", owner);
+        Assert.Contains("command.AdvanceConfirmed(_scopedBuySession", owner);
+        Assert.Contains("SameEvidence", owner);
+        Assert.Contains("_pendingScopedBuy is not null) e.Cancel = true;", owner);
+        Assert.DoesNotContain("SqlServerDatabase.Revision", owner);
+        Assert.DoesNotContain("LockRevision", owner);
     }
 }

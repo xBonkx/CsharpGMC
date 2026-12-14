@@ -37,8 +37,8 @@ public sealed class ProcurementShipmentPermissionCacheSourceTests
     public void ProcurementPublishesPermissionBeforeRebindingRows()
     {
         var loader = Source("GmcSmeta.App/ProcurementPane.Loading.cs");
-        Assert.True(loader.IndexOf("_snapshotCanWrite = accepted.CanWrite;", StringComparison.Ordinal) >= 0);
-        var permission = loader.IndexOf("_snapshotCanWrite = accepted.CanWrite;", StringComparison.Ordinal);
+        Assert.True(loader.IndexOf("_snapshotCanWrite = _scopedBuyNonce is null && accepted.CanWrite;", StringComparison.Ordinal) >= 0);
+        var permission = loader.IndexOf("_snapshotCanWrite = _scopedBuyNonce is null && accepted.CanWrite;", StringComparison.Ordinal);
         var readOnly = loader.IndexOf("BuyGrid.IsReadOnly = !_snapshotCanWrite;", permission, StringComparison.Ordinal);
         var bind = loader.IndexOf("_allRows = items;", permission, StringComparison.Ordinal);
         Assert.True(permission >= 0 && readOnly > permission && bind > readOnly);

@@ -110,7 +110,7 @@ public partial class ProcurementPane
         if (BuyGrid is null || ProcurementSearchBox is null || ProcurementSupplierFilter is null ||
             _rebuildingScopeFilters) return;
         _categoryRefreshPending = true;
-        if (!IsLoaded || !IsVisible || _batchBusy || string.IsNullOrEmpty(_revision) ||
+        if (!IsLoaded || !IsVisible || _batchBusy || !HasPublishedBuySnapshot ||
             GridEditInteraction.HasPendingEdit(BuyGrid)) return;
 
         CancelBuyFilter();
@@ -119,6 +119,7 @@ public partial class ProcurementPane
         var attachment = _attachmentGeneration;
         var reload = _reloadGeneration;
         var revision = _revision;
+        var scoped = _scopedBuySnapshot;
         var liveRows = _allRows;
         var filter = CurrentBuyFilter();
         var systems = new HashSet<long>(_selectedSystemIds);
@@ -129,7 +130,7 @@ public partial class ProcurementPane
             var snapshot = liveRows.Select(row => row.CopyForFilter()).ToArray();
             var plan = await Task.Run(() => BuildBuyFilterPlan(snapshot, filter, systems, token), token);
             if (!request.IsCurrent || attachment != _attachmentGeneration ||
-                reload != _reloadGeneration || revision != _revision || !IsLoaded || !IsVisible ||
+                reload != _reloadGeneration || revision != _revision || !ReferenceEquals(scoped, _scopedBuySnapshot) || !IsLoaded || !IsVisible ||
                 _batchBusy || !ReferenceEquals(liveRows, _allRows) || filter != CurrentBuyFilter() ||
                 GridEditInteraction.HasPendingEdit(BuyGrid)) return;
             PublishBuyFilterPlan(plan, filter);
@@ -141,7 +142,7 @@ public partial class ProcurementPane
         catch (Exception ex)
         {
             if (request.IsCurrent && attachment == _attachmentGeneration &&
-                reload == _reloadGeneration && revision == _revision &&
+                reload == _reloadGeneration && revision == _revision && ReferenceEquals(scoped, _scopedBuySnapshot) &&
                 IsLoaded && IsVisible && ReferenceEquals(liveRows, _allRows) &&
                 filter == CurrentBuyFilter())
                 SetStatus("Ошибка фильтра закупок: " + ex.Message);
