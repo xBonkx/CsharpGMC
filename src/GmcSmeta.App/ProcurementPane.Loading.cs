@@ -145,6 +145,7 @@ public partial class ProcurementPane
 
     private void SuspendBuyReads()
     {
+        InvalidateBuyReportVisit();
         _scopedBuyPollTimer?.Stop();
         _scopedBuyPollCancellation?.Cancel();
         CancelBuyFilter();
