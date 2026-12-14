@@ -67,9 +67,11 @@ public sealed class ActMenuSourceTests
         Assert.Contains("IsVisible && IsCurrentActCommand(menuTarget)", code);
         Assert.Contains("DeleteActMenuItem.IsEnabled = editable;", code);
         Assert.Contains("ExtraMenuItem.IsEnabled = IssuedMenuItem.IsEnabled = editable;", code);
-        Assert.Contains("RestAllMenuItem.IsEnabled = editable && !manualSections && _totals is not null;", code);
-        Assert.Contains("FillRestButton.IsEnabled = ClearButton.IsEnabled = editable && hasSelection;", code);
-        Assert.Contains("ExportActMenuItem.IsEnabled = ready && !_exportInProgress;", code);
+        Assert.Contains("RestAllMenuItem.IsEnabled = editable && !manualSections && _totals is not null ||", code);
+        Assert.Contains("FillRestButton.IsEnabled = ClearButton.IsEnabled = editable && hasSelection ||", code);
+        Assert.Contains("ExportActMenuItem.IsEnabled = exportReady && !_exportInProgress;", code);
+        Assert.Contains("PreSignMenuItem.IsEnabled = exportReady && !_exportInProgress;", code);
+        Assert.Contains("FillRestButton.Tag=ClearButton.Tag=CloseSectionsMenuItem.Tag=RestAllMenuItem.Tag=scopedSnapshot;", code);
         Assert.DoesNotContain("ExportGroupMenuItem", code);
         Assert.DoesNotContain(document.Descendants(wpf + "MenuItem"), e => (string?)e.Attribute("Click") == "ExportGroup_Click");
         var tree = File.ReadAllText(Path.Combine(app, "AllContractActsWindow.ActCommands.cs"));
@@ -102,13 +104,16 @@ public sealed class ActMenuSourceTests
         Assert.Contains("!ReferenceEquals(sheet, _sheet)", code);
         var export = Read("GmcSmeta.App/ActsEditorView.Export.cs");
         Assert.Contains("OpenGroupReport(KsWorkspaceProjection.GroupKey(current), target.Revision, current.Id)", export);
-        Assert.Contains("var target = CaptureMoreCommand(sender);", export);
+        Assert.Contains("var target = CaptureReadCommand(sender);", export);
+        Assert.Contains("SequenceEqual(snapshot.Selection)", export);
         foreach (var handler in new[] { "FillRest_Click", "ClearSelected_Click", "CloseSections_Click" })
         {
             var start = code.IndexOf("private async void " + handler, StringComparison.Ordinal);
             Assert.True(start >= 0);
             var next = code.IndexOf("var target = CaptureMoreCommand(sender", start, StringComparison.Ordinal);
-            Assert.InRange(next - start, 1, 200);
+            Assert.InRange(next - start, 1, 1600);
+            var scopedGuard=code.IndexOf("CaptureReadCommand(sender",start,StringComparison.Ordinal);
+            Assert.True(scopedGuard>start && scopedGuard<next);
         }
         Assert.Contains("audit.Revision != target.Revision", Read("GmcSmeta.App/ActsEditorView.PreSign.cs"));
         Assert.Contains("before != expectedRevision", Read("GmcSmeta.Core/Db/SqlServerKsPrintData.cs"));

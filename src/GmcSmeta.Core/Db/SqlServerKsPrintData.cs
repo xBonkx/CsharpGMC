@@ -55,7 +55,7 @@ public static partial class SqlServerKsPrintData
             if (expectedRevision is not null && (string.IsNullOrWhiteSpace(before) || before != expectedRevision))
                 throw new InvalidOperationException("КС изменились. Обновите акт перед выгрузкой.");
             var scope = SqlServerKsContractScope.Read(conn, contractId, token: token);
-            var package = ReadPackage(conn, contractId, scope, KsGroupReport.Calculate(scope, groupKey), groupReport: true, token: token);
+            var package = ReadGroupCore(conn,contractId,scope,groupKey,token);
             if (!string.IsNullOrWhiteSpace(before) && before == SqlReadCancellation.Revision(conn, token))
                 return package;
         }
@@ -72,11 +72,7 @@ public static partial class SqlServerKsPrintData
         if (before != expectedRevision)
             throw new InvalidOperationException("КС изменились. Обновите список.");
         var scope = SqlServerKsContractScope.Read(conn, contractId, token: token);
-        var ownership = SqlServerKsContractScope.ReadLegalOwnership(conn, scope, token);
-        if (ownership is not null) KsLegalScopePolicy.RequireOverview(scope, ownership);
-        var preview = KsSelectedGroupPreview.Create(scope, selectedActIds, groupKey);
-        var package = ReadPackage(conn, contractId, preview, KsGroupReport.Calculate(preview, groupKey),
-            groupReport: true, token: token);
+        var package=ReadGroupCore(conn,contractId,scope,groupKey,token,selectedActIds:selectedActIds);
         if (before != SqlReadCancellation.Revision(conn, token))
             throw new InvalidOperationException("КС изменились во время подготовки объединения.");
         return package;
@@ -127,6 +123,35 @@ public static partial class SqlServerKsPrintData
         return packages;
     }
 
+    private static Package ReadGroupCore(SqlConnection conn,long contractId,
+        SqlServerKsContractScope.Scope scope,string groupKey,CancellationToken token,
+        SqlTransaction? transaction=null,IReadOnlyList<long>? selectedActIds=null)
+    {
+        if(selectedActIds is not null)
+        {
+            var ownership=SqlServerKsContractScope.ReadLegalOwnership(conn,scope,token,transaction);
+            if(ownership is not null) KsLegalScopePolicy.RequireOverview(scope,ownership);
+            scope=KsSelectedGroupPreview.Create(scope,selectedActIds,groupKey);
+        }
+        return ReadPackage(conn,contractId,scope,KsGroupReport.Calculate(scope,groupKey),
+            groupReport:true,token:token,transaction:transaction);
+    }
+
+    // Saved groups and draft previews share exactly the old grouping, legal
+    // checks and renderer; the preview never writes group metadata.
+    internal static Task<Package> ReadOwnedGroupAsync(string cs,string nonce,SqlWriteFeedCursor displayed,
+        long contractId,string groupKey,IReadOnlyList<long>? selectedActIds=null,CancellationToken token=default)
+    {
+        ArgumentNullException.ThrowIfNull(displayed);
+        var selected=selectedActIds?.ToArray();
+        return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            _=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
+            var scope=SqlServerKsContractScope.Read(conn,contractId,32,ct,tx);
+            return ReadGroupCore(conn,contractId,scope,groupKey,ct,tx,selected);
+        },token);
+    }
+
     private static Package ReadSingleCore(SqlConnection conn,long contractId,long actId,
         SqlServerKsContractScope.Scope scope,CancellationToken token,SqlTransaction? transaction=null)
     {
@@ -150,10 +175,10 @@ public static partial class SqlServerKsPrintData
     // The displayed act identity/date are required to keep the chosen file
     // name and target meaningful; all export amounts come from this snapshot.
     internal static Task<Package> ReadOwnedActAsync(string cs,string nonce,SqlWriteFeedCursor displayed,
-        long contractId,long actId,string number,DateTime date,bool single,CancellationToken token=default) =>
+        long contractId,long actId,string number,DateTime date,bool single,CancellationToken token=default,bool forceGroup=false) =>
         ReadOwnedAsync(cs,nonce,displayed,contractId,actId,number,date,(conn,tx,scope,ct)=>
             single ? ReadSingleCore(conn,contractId,actId,scope,ct,tx) :
-                ReadForActCore(conn,contractId,actId,scope,ct,transaction:tx),token);
+                ReadForActCore(conn,contractId,actId,scope,ct,forceGroup,tx),token);
 
     internal static Task<IReadOnlyList<Package>> ReadOwnedAllAsync(string cs,string nonce,SqlWriteFeedCursor displayed,
         long contractId,long actId,string number,DateTime date,CancellationToken token=default) =>
@@ -168,12 +193,7 @@ public static partial class SqlServerKsPrintData
         ArgumentNullException.ThrowIfNull(displayed);
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
-            var current=SqlWriteNotificationFeed.CaptureCursor(conn,tx,ct,requireCompleteGuardCoverage:true);
-            if(displayed.IsPartial || current.ProtocolEpoch!=displayed.ProtocolEpoch ||
-                current.TrackingStartVersion!=displayed.TrackingStartVersion ||
-                current.JournalTableObjectId!=displayed.JournalTableObjectId || current.Version<displayed.Version ||
-                !SqlFeedSnapshot.IsSchema32ReadAdmitted(conn,tx,ct))
-                throw new InvalidOperationException("S-01: обновите КС перед выгрузкой.");
+            _=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
             var scope=SqlServerKsContractScope.Read(conn,contractId,32,ct,tx);
             var act=scope.Acts.SingleOrDefault(a=>a.Id==actId && a.ContractId==contractId);
             if(act is null || act.Number!=number || act.Date!=date)

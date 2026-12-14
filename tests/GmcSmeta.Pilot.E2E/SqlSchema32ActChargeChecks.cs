@@ -505,8 +505,24 @@ internal static class SqlSchema32ActChargeChecks
             throw new Exception("Stale export identity admitted.");
         }
         catch(InvalidOperationException) { }
+        var groupKey=GmcSmeta.Core.Domain.KsWorkspaceProjection.GroupKey(printAct);
+        var group=Await(SqlServerKsPrintData.ReadOwnedGroupAsync(cs,nonce,view.cursor,contract,groupKey));
+        var memberGroup=Await(SqlServerKsPrintData.ReadOwnedActAsync(cs,nonce,view.cursor,contract,act,
+            printAct.Number,printAct.Date,single:false,forceGroup:true));
+        Check(group.Report.Key==groupKey && group.Report.Acts.Any(a=>a.Id==act) &&
+            memberGroup.Report.PeriodGross==group.Report.PeriodGross &&
+            memberGroup.Lines.SequenceEqual(group.Lines),
+            "Scoped saved-group and member-based print differ.");
+        try
+        {
+            _=Await(SqlServerKsPrintData.ReadOwnedGroupAsync(cs,nonce,view.cursor,contract,"999",
+                [act,earlierSigned]));
+            throw new Exception("Signed group preview admitted.");
+        }
+        catch(InvalidOperationException) { }
         Applied(unrelated.CreateInverse(peer,unrelatedAck,Guid.NewGuid()));
         Pass("s1_schema32_ks_print_vor_all_shared_snapshot_and_exact_target");
+        Pass("s1_schema32_ks_saved_group_member_read_and_signed_preview_guard");
         return new(outcomes.ToArray(),redo,Make(Capture(SqlActChargeField.Pnr),55m),qtyRedo,delayedQty);
     }
 }

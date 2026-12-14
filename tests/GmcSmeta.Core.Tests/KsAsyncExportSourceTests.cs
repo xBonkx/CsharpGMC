@@ -17,7 +17,7 @@ public sealed class KsAsyncExportSourceTests
         Assert.Contains("SqlServerKsPrintData.ReadOwnedActAsync", export);
         Assert.Contains("SqlServerKsPrintData.ReadOwnedAllAsync", export);
         Assert.Contains("allowFill:target.ScopedNonce is null", export);
-        Assert.Contains("IsCurrentExportCommand(target)", export);
+        Assert.Contains("IsCurrentReadCommand(target)", export);
         Assert.Contains("await Task.Run(() => ExportFilePublication.Stage(destination,", export);
         Assert.Contains("phases = render(snapshot, stream, token);", export);
         Assert.Contains("token.ThrowIfCancellationRequested();", export);
@@ -42,6 +42,9 @@ public sealed class KsAsyncExportSourceTests
         Assert.Contains("private async void Pdf_Click(", code);
         Assert.Contains("private async void Vor_Click(", code);
         Assert.Contains("KsCustomerForms.Create(p)", code);
+        Assert.Contains("await _scopedRead(token)", code);
+        Assert.Contains("!IsScopedReadOnly && !_closed", code);
+        Assert.Contains("allowFill:!IsScopedReadOnly", code);
         Assert.Contains("KsPdfForms.Create(p)", code);
         Assert.Contains("KsVorForms.Create(p, act.Id)", code);
         Assert.Contains("_vorMenuAct = SelectedReportAct();", code);
@@ -84,6 +87,8 @@ public sealed class KsAsyncExportSourceTests
         Assert.Contains("SqlServerKsRequisites.Read(conn, contractId, token, transaction)", package);
         Assert.Contains("SqlServerAgreements.ReadEnabled(conn, objectId, transaction, token)", package);
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async", package);
+        Assert.Contains("SqlFeedSnapshot.CaptureSchema32ReadCursor", package);
+        Assert.Contains("ReadGroupCore(conn,contractId,scope,groupKey", package);
         Assert.Contains("KsLegalRequisites.RequirePrintAgreement(scope, report, legalSources, groupReport)", package);
     }
 

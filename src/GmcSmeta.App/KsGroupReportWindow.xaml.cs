@@ -20,6 +20,8 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     private readonly string? _expectedRevision;
     private readonly long[]? _selectedActIds;
     private readonly long? _memberActId;
+    private readonly Func<CancellationToken,Task<SqlServerKsPrintData.Package>>? _scopedRead;
+    internal bool IsScopedReadOnly => _scopedRead is not null;
     private string DraftPrefix => _selectedActIds is null ? "" : "Черновик · ";
     private SqlServerKsPrintData.Package? _package;
     private bool _exportInProgress;
@@ -37,7 +39,26 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
 
     public KsGroupReportWindow(string connectionString, long contractId, string groupKey, string? expectedRevision = null,
         IReadOnlyList<long>? selectedActIds = null, long? memberActId = null)
+        : this(connectionString,contractId,groupKey,expectedRevision,selectedActIds,memberActId,null) { }
+
+    internal static KsGroupReportWindow CreateOwnedSchema32(string cs,string nonce,SqlWriteFeedCursor cursor,
+        long contractId,string key,IReadOnlyList<long>? selectedActIds=null,SqlServerActs.ActInfo? member=null)
     {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
+        if(member is not null && (selectedActIds is not null || member.ContractId!=contractId))
+            throw new ArgumentException("Exact scoped group target required.");
+        var selected=selectedActIds?.ToArray();
+        return new(cs,contractId,key,null,selected,member?.Id,token=>member is not null
+            ? SqlServerKsPrintData.ReadOwnedActAsync(cs,nonce,cursor,contractId,member.Id,
+                member.Number,member.Date,single:false,token:token,forceGroup:true)
+            : SqlServerKsPrintData.ReadOwnedGroupAsync(cs,nonce,cursor,contractId,key,selected,token));
+    }
+
+    private KsGroupReportWindow(string connectionString,long contractId,string groupKey,string? expectedRevision,
+        IReadOnlyList<long>? selectedActIds,long? memberActId,
+        Func<CancellationToken,Task<SqlServerKsPrintData.Package>>? scopedRead)
+    {
+        _scopedRead=scopedRead;
         _connectionString=connectionString;
         _contractId=contractId;
         _groupKey=groupKey;
@@ -59,7 +80,8 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         try
         {
             var token = _lifetime.Token;
-            var package=await Task.Run(() => _memberActId is long id
+            var package=_scopedRead is not null ? await _scopedRead(token) :
+                await Task.Run(() => _memberActId is long id
                 ? SqlServerKsPrintData.ReadForAct(_connectionString, _contractId, id,
                     _expectedRevision ?? "", token, forceGroup: true)
                 : _selectedActIds is null ? SqlServerKsPrintData.Read(
@@ -171,7 +193,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     private void UpdateCardCommands()
     {
         if (GroupActionsButton is null) return;
-        GroupActionsButton.IsEnabled = !_closed && !_exportInProgress && IsSavedGroup &&
+        GroupActionsButton.IsEnabled = !IsScopedReadOnly && !_closed && !_exportInProgress && IsSavedGroup &&
             _package is not null && !string.IsNullOrWhiteSpace(_expectedRevision);
     }
 
@@ -194,7 +216,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     private void ActGrid_DoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (e.ChangedButton != MouseButton.Left || _closed || _exportInProgress ||
-            !IsSavedGroup || _package is not { } package ||
+            IsScopedReadOnly || !IsSavedGroup || _package is not { } package ||
             e.OriginalSource is not DependencyObject source) return;
         // A double-click on the header, scrollbar or empty space must not
         // open the previously selected act. Resolve the actual clicked cell.
@@ -210,7 +232,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
 
     private void GroupActions_Click(object sender, RoutedEventArgs e)
     {
-        if (!_closed && !_exportInProgress && IsSavedGroup && _package is not null)
+        if (!IsScopedReadOnly && !_closed && !_exportInProgress && IsSavedGroup && _package is not null)
             GroupActionsRequested?.Invoke(this, GroupActionsButton);
     }
 
@@ -241,7 +263,8 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         {
             if (printPackage is not null && !KsExportRequisitesDialog.Confirm(this, _connectionString,
                 new[] { printPackage }, () => !_closed && IsLoaded && IsVisible &&
-                    !token.IsCancellationRequested && ReferenceEquals(printPackage, _package)))
+                    !token.IsCancellationRequested && ReferenceEquals(printPackage, _package),
+                allowFill:!IsScopedReadOnly))
             {
                 if (!_closed) StatusText.Text = "Экспорт отменён. После заполнения реквизитов повторите выгрузку.";
                 return;

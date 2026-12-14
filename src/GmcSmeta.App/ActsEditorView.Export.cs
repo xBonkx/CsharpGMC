@@ -20,7 +20,7 @@ public partial class ActsEditorView
     private CancellationTokenSource? _actExportCancellation;
 
     // Separate read-only target. Never hand a scoped target to a legacy writer.
-    private ActCommandTarget? CaptureScopedExportTarget()
+    private ActCommandTarget? CaptureScopedReadTarget()
     {
         if(_scopedReadNonce is not { } nonce || ScopedReadCursor is not { } cursor ||
             Current is not { } act || !IsLoaded || _building || _loadingAct || _loadFailed ||
@@ -31,16 +31,17 @@ public partial class ActsEditorView
             ActNumber:act.Number,ActDate:act.Date);
     }
 
-    private bool IsCurrentExportCommand(ActCommandTarget target) =>
+    private bool IsCurrentReadCommand(ActCommandTarget target) =>
         target.ScopedNonce is null ? IsCurrentActCommand(target) :
-            CaptureScopedExportTarget()==target;
+            CaptureScopedReadTarget()==target;
 
-    private ActCommandTarget? CaptureExportCommand(object sender)
+    private ActCommandTarget? CaptureReadCommand(object sender,bool selectionRequired=false)
     {
-        if(_scopedReadNonce is null) return CaptureMoreCommand(sender);
-        var target=CaptureScopedExportTarget();
+        if(_scopedReadNonce is null) return CaptureMoreCommand(sender,selectionRequired);
+        var target=CaptureScopedReadTarget();
         if(sender is MenuItem item && (!item.IsEnabled || item.Tag is not ActMoreSnapshot snapshot ||
-            target!=snapshot.Target || !ReferenceEquals(snapshot.Sheet,_sheet))) return null;
+            target!=snapshot.Target || !ReferenceEquals(snapshot.Sheet,_sheet) ||
+            selectionRequired && !GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(snapshot.Selection))) return null;
         return target;
     }
 
@@ -56,7 +57,7 @@ public partial class ActsEditorView
     /// <summary>«Сохранить КС-2 и КС-3» — Excel (форма заказчика) или PDF этого акта.</summary>
     private async void ExportAct_Click(object sender, RoutedEventArgs e)
     {
-        var target = CaptureExportCommand(sender);
+        var target = CaptureReadCommand(sender);
         var act = Current;
         if (_exportInProgress || target is null || act is null) return;
         var dlg = new Microsoft.Win32.SaveFileDialog
@@ -81,7 +82,7 @@ public partial class ActsEditorView
     /// <summary>«Ведомость объёмов работ (ВОР) по этому акту…».</summary>
     private async void ExportVor_Click(object sender, RoutedEventArgs e)
     {
-        var target = CaptureExportCommand(sender);
+        var target = CaptureReadCommand(sender);
         var act = Current;
         if (_exportInProgress || target is null || act is null) return;
         var dlg = new Microsoft.Win32.SaveFileDialog
@@ -103,7 +104,7 @@ public partial class ActsEditorView
     /// <summary>All acts of this document, in one workbook (Python export_all).</summary>
     private async void ExportAll_Click(object sender, RoutedEventArgs e)
     {
-        var target = CaptureExportCommand(sender);
+        var target = CaptureReadCommand(sender);
         if (_exportInProgress || target is null) return;
         var dlg = new Microsoft.Win32.SaveFileDialog
         {
@@ -138,7 +139,7 @@ public partial class ActsEditorView
     {
         if (_exportInProgress) return;
         // The SaveFileDialog pumps the dispatcher; reject the target captured before it.
-        if (!IsVisible || !IsCurrentExportCommand(target))
+        if (!IsVisible || !IsCurrentReadCommand(target))
         {
             SetStatus("Акт или данные изменились. Повторите экспорт.", true);
             return;
@@ -157,7 +158,7 @@ public partial class ActsEditorView
             token.ThrowIfCancellationRequested();
             if (!IsSameView()) throw new OperationCanceledException();
             if(target.ScopedNonce is null) RequireCurrentActCommand(target);
-            else if(!IsCurrentExportCommand(target)) throw new OperationCanceledException();
+            else if(!IsCurrentReadCommand(target)) throw new OperationCanceledException();
         }
 
         ExportFilePublication.PreparedExport? prepared = null;
@@ -179,7 +180,7 @@ public partial class ActsEditorView
                     _ => throw new InvalidOperationException("Не найден снимок реквизитов КС.")
                 };
                 if (!KsExportRequisitesDialog.Confirm(this, target.ConnectionString, packages,
-                    () => IsSameView() && !token.IsCancellationRequested && IsCurrentExportCommand(target),
+                    () => IsSameView() && !token.IsCancellationRequested && IsCurrentReadCommand(target),
                     allowFill:target.ScopedNonce is null))
                 {
                     if (IsSameView()) SetStatus("Экспорт отменён. После заполнения реквизитов повторите выгрузку.");
@@ -205,7 +206,7 @@ public partial class ActsEditorView
             timings.Restart();
             await Task.Run(prepared.Publish);
             System.Diagnostics.Trace.WriteLine($"KS export: SQL={sqlMs}ms; build={phases.BuildMs}ms; save={phases.SaveMs}ms; render+stage={renderMs}ms; publish={timings.ElapsedMilliseconds}ms");
-            if (IsSameView() && IsCurrentExportCommand(target))
+            if (IsSameView() && IsCurrentReadCommand(target))
                 SetStatus("Сохранено: " + Path.GetFileName(destination));
         }
         catch (OperationCanceledException)
@@ -231,9 +232,18 @@ public partial class ActsEditorView
     /// <summary>«Общая КС-3 на несколько КС-2 (№1.1 + №1.2 → КС-3 №1)…».</summary>
     private void ExportGroup_Click(object sender, RoutedEventArgs e)
     {
-        var target = CaptureMoreCommand(sender);
+        var target = CaptureReadCommand(sender);
         var current = Current;
         if (target is null || current is null || _exportInProgress) return;
+        if(target.ScopedNonce is not null)
+        {
+            if(GroupReportRequested is not { } open) return;
+            var report=KsGroupReportWindow.CreateOwnedSchema32(target.ConnectionString,target.ScopedNonce,
+                target.ScopedCursor!,target.ContractId,KsWorkspaceProjection.GroupKey(current),member:current);
+            try { open(this,report); }
+            catch(Exception ex) { report.Dispose(); SetStatus("Ошибка расчёта КС-3: "+ex.Message,true); }
+            return;
+        }
         OpenGroupReport(KsWorkspaceProjection.GroupKey(current), target.Revision, current.Id);
     }
 

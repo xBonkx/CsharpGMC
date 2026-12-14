@@ -92,6 +92,23 @@ internal static class S1ScopedNoteOwnerChecks
                         view.FindName("SignedCheck") is CheckBox { IsEnabled:false } &&
                         view.FindName("PnrInput") is TextBox { IsEnabled:false },
                         "Actual KS view did not publish coherent read-only scoped data.");
+                    // Reuse the actual KS-3 control and its existing export
+                    // commands; no legacy group mutation is enabled.
+                    using(var report=KsGroupReportWindow.CreateOwnedSchema32(cs,nonce,view.ScopedReadCursor!,
+                        ksDocument,GmcSmeta.Core.Domain.KsWorkspaceProjection.GroupKey(selected),member:selected))
+                    {
+                        var reportHost=new Window { Content=report,Width=900,Height=600,ShowActivated=false,ShowInTaskbar=false };
+                        reportHost.Show();
+                        try
+                        {
+                            Program.PumpUntil(()=>report.FindName("ActGrid") is DataGrid { Items.Count:>0 } &&
+                                report.FindName("ExportButton") is Button { IsEnabled:true },"actual scoped KS-3 group");
+                            Check(report.IsScopedReadOnly && report.FindName("GroupActionsButton") is Button { IsEnabled:false } &&
+                                ((DataGrid)report.FindName("ActGrid")).Items.OfType<SqlServerActs.ActInfo>().Any(a=>a.Id==selected.Id),
+                                "Scoped group report used a legacy command or wrong act.");
+                        }
+                        finally { reportHost.Close(); }
+                    }
                     view.SelectAct(acts.Single(a=>a.Number=="0").Id);
                     Program.PumpUntil(()=>view.ScopedReadCursor is not null,"actual KS scoped navigation");
                     Check(view.SelectedActId==acts.Single(a=>a.Number=="0").Id &&

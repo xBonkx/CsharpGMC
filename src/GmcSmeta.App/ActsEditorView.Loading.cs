@@ -154,12 +154,10 @@ public partial class ActsEditorView
     }
 
     private static Task<ActLoadSnapshot> ReadOwnedActSnapshotAsync(string cs,string nonce,int contractId,
-        long requestedId,bool exactRequested,bool editable,CancellationToken token) =>
+        long requestedId,bool exactRequested,bool editable,CancellationToken token,SqlWriteFeedCursor? displayed=null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
-            var cursor=SqlWriteNotificationFeed.CaptureCursor(conn,tx,ct,requireCompleteGuardCoverage:true);
-            if(!SqlFeedSnapshot.IsSchema32ReadAdmitted(conn,tx,ct))
-                throw new InvalidOperationException("S-01: недоступен согласованный снимок КС.");
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
             var acts=SqlServerActs.ActsOfVersion(conn,contractId,tx,32,ct);
             var id=ResolveRequestedAct(acts,requestedId,exactRequested);
             var (totals,rules)=Totals.ReadOneWithRules(conn,contractId,ct,tx,32);

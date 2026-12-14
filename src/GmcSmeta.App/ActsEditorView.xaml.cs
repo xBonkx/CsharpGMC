@@ -1159,6 +1159,7 @@ public partial class ActsEditorView : UserControl
     {
         if(_scopedReadNonce is not null)
         {
+            if(CaptureReadCommand(sender,selectionRequired:true) is null) return;
             await SaveScopedBatchAsync(KsBatchQuantities.FillRemaining(SelectedPositionStates()));
             return;
         }
@@ -1207,6 +1208,7 @@ public partial class ActsEditorView : UserControl
     {
         if(_scopedReadNonce is not null)
         {
+            if(CaptureReadCommand(sender,selectionRequired:true) is null) return;
             await SaveScopedBatchAsync(KsBatchQuantities.Clear(SelectedPositionStates()));
             return;
         }
@@ -1275,6 +1277,7 @@ public partial class ActsEditorView : UserControl
     {
         if(_scopedReadNonce is not null)
         {
+            if(CaptureReadCommand(sender) is null) return;
             await FillScopedAllRestAsync();
             return;
         }
@@ -1315,10 +1318,12 @@ public partial class ActsEditorView : UserControl
     {
         if(_scopedReadNonce is not null)
         {
-            if(!ScopedCanSubmit || _sheet is not { } scopedSheet || Current is not { } scopedAct) return;
+            if(CaptureReadCommand(sender) is not { } scopedTarget || !ScopedCanSubmit ||
+                _sheet is not { } scopedSheet || Current is not { } scopedAct) return;
             var plan=KsClosePlan.Sections(scopedSheet.Systems,scopedSheet.Positions);
             var chosen=KsCloseSectionsDialog.Show(this,scopedAct.Number,plan.Options);
-            if(chosen is null || !ScopedCanSubmit || !ReferenceEquals(_sheet,scopedSheet)) return;
+            if(chosen is null || !ScopedCanSubmit || !IsCurrentReadCommand(scopedTarget) ||
+                !ReferenceEquals(_sheet,scopedSheet)) return;
             await SaveScopedBatchAsync(plan.EditsFor(chosen));
             return;
         }
@@ -1932,14 +1937,16 @@ public partial class ActsEditorView : UserControl
         var unsigned = ready && current is { Signed: false };
         var editable = unsigned && !_contractLocked;
         var manualSections = !string.IsNullOrEmpty(_details?.SectionAmountsJson);
-        PreSignMenuItem.IsEnabled = ready;
-        var scopedExport=CaptureScopedExportTarget();
+        var scopedExport=CaptureScopedReadTarget();
         var exportReady=ready || IsVisible && scopedExport is not null && _sheet is not null;
         if(scopedExport is not null && _sheet is not null)
         {
-            var exportSnapshot=new ActMoreSnapshot(scopedExport,_sheet,[]);
-            ExportActMenuItem.Tag=VorMenuItem.Tag=ExportAllMenuItem.Tag=exportSnapshot;
+            var scopedSnapshot=new ActMoreSnapshot(scopedExport,_sheet,
+                GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray());
+            PreSignMenuItem.Tag=ExportActMenuItem.Tag=VorMenuItem.Tag=ExportAllMenuItem.Tag=scopedSnapshot;
+            FillRestButton.Tag=ClearButton.Tag=CloseSectionsMenuItem.Tag=RestAllMenuItem.Tag=scopedSnapshot;
         }
+        PreSignMenuItem.IsEnabled = exportReady && !_exportInProgress;
         ExportActMenuItem.IsEnabled = exportReady && !_exportInProgress;
         VorMenuItem.IsEnabled = ExportAllMenuItem.IsEnabled = exportReady && !_exportInProgress;
         DeleteActMenuItem.IsEnabled = editable;

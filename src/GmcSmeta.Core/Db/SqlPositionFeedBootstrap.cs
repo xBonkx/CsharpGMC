@@ -96,6 +96,21 @@ internal static class SqlFeedSnapshot
     internal static bool IsSchema32ReadAdmitted(SqlConnection conn, SqlTransaction tx, CancellationToken token) =>
         CheckSchema32Admission(conn, tx, 0, token);
 
+    // Common guard for full read-only views. The displayed cursor identifies
+    // the protocol/tracking generation, not a global lock on later commits.
+    internal static SqlWriteFeedCursor CaptureSchema32ReadCursor(SqlConnection conn,SqlTransaction tx,
+        CancellationToken token,SqlWriteFeedCursor? displayed=null)
+    {
+        var current=SqlWriteNotificationFeed.CaptureCursor(conn,tx,token,requireCompleteGuardCoverage:true);
+        if((displayed is not null && (displayed.IsPartial ||
+            current.ProtocolEpoch!=displayed.ProtocolEpoch ||
+            current.TrackingStartVersion!=displayed.TrackingStartVersion ||
+            current.JournalTableObjectId!=displayed.JournalTableObjectId ||
+            current.Version<displayed.Version)) || !IsSchema32ReadAdmitted(conn,tx,token))
+            throw new InvalidOperationException("S-01: недоступен согласованный снимок. Обновите данные.");
+        return current;
+    }
+
     private static bool CheckSchema32Admission(SqlConnection conn, SqlTransaction tx,
         SqlPositionFeedFields fields, CancellationToken token)
     {

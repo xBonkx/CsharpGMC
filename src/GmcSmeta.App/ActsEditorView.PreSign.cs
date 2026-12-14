@@ -38,6 +38,18 @@ public partial class ActsEditorView
         });
     }
 
+    // Audit the same authoritative projection as the scoped editor, with
+    // no editable originals or legacy revision. This grants no signing right.
+    private static async Task<KsPreSignAudit.Report> ReadScopedPreSignAuditAsync(ActCommandTarget target)
+    {
+        var snapshot=await ReadOwnedActSnapshotAsync(target.ConnectionString,target.ScopedNonce!,
+            target.ContractId,target.ActId,true,false,default,target.ScopedCursor).ConfigureAwait(false);
+        var act=snapshot.Acts.Single(a=>a.Id==target.ActId);
+        if(act.Number!=target.ActNumber || act.Date!=target.ActDate || snapshot.Sheet is null)
+            throw new InvalidOperationException("Акт изменился. Обновите КС-2 перед проверкой.");
+        return KsPreSignAudit.Check(snapshot.Sheet.Positions);
+    }
+
     private void RevertSignedCheck()
     {
         var previous = _building;
@@ -48,24 +60,31 @@ public partial class ActsEditorView
 
     private async void PreSignCheck_Click(object sender, RoutedEventArgs e)
     {
-        var target = CaptureMoreCommand(sender);
+        var target = CaptureReadCommand(sender);
         if (target is null) return;
         try
         {
-            var audit = await ReadPreSignAuditAsync(target.ActId, target.ContractId, target.Revision, target.WriteBaseline);
-            if (!IsCurrentActCommand(target)) return;
-            if (audit.Revision != target.Revision)
-                throw new InvalidOperationException("Акт изменился. Обновите КС перед проверкой.");
-            MessageBox.Show(Window.GetWindow(this), audit.Report.Format(),
+            KsPreSignAudit.Report report;
+            if(target.ScopedNonce is not null)
+                report=await ReadScopedPreSignAuditAsync(target);
+            else
+            {
+                var audit=await ReadPreSignAuditAsync(target.ActId,target.ContractId,target.Revision,target.WriteBaseline);
+                if(audit.Revision!=target.Revision)
+                    throw new InvalidOperationException("Акт изменился. Обновите КС перед проверкой.");
+                report=audit.Report;
+            }
+            if (!IsVisible || !IsCurrentReadCommand(target)) return;
+            MessageBox.Show(Window.GetWindow(this), report.Format(),
                 "ГМЦ-Смета — проверка КС-2", MessageBoxButton.OK,
-                audit.Report.HasWarnings ? MessageBoxImage.Warning : MessageBoxImage.Information);
-            SetStatus(audit.Report.HasWarnings
-                ? $"Проверка КС-2: {audit.Report.Issues.Count} замечаний. Акт не изменён."
+                report.HasWarnings ? MessageBoxImage.Warning : MessageBoxImage.Information);
+            SetStatus(report.HasWarnings
+                ? $"Проверка КС-2: {report.Issues.Count} замечаний. Акт не изменён."
                 : "Проверка КС-2: замечаний не обнаружено. Акт не изменён.");
         }
         catch (Exception ex)
         {
-            if (!IsCurrentActCommand(target)) return;
+            if (!IsVisible || !IsCurrentReadCommand(target)) return;
             SetStatus("Не удалось проверить КС-2: " + ex.Message, true);
             MessageBox.Show(Window.GetWindow(this),
                 "Проверка КС-2 не завершена. Никаких изменений не выполнено.\n" + ex.Message,
