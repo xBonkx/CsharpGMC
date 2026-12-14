@@ -101,6 +101,17 @@ public sealed class ReferenceWriteSafetyTests
         Assert.Contains("SqlWriteReceipt Apply",scoped);
         Assert.DoesNotContain("CheckRevision",scoped);
         Assert.DoesNotContain("BumpRevision",scoped);
+        var ui = Source("GmcSmeta.App/WorkspaceReferenceWindows.cs");
+        ui = ui[ui.IndexOf("public sealed class TagsWindow",StringComparison.Ordinal)..];
+        Assert.Contains("SqlTagUpdateCommand.CaptureOwnedSchema32Async",ui);
+        Assert.Contains("SqlTagUpdateCommand.Create(nonce",ui);
+        Assert.Contains("queue.EnqueueScoped(prepared, _tagOrder.Reserve())",ui);
+        Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32",ui);
+        Assert.Contains("pending.Command.RequireReadback(fresh, result)",ui);
+        Assert.Contains("_pendingTag is not null) { e.Cancel = true; return; }",ui);
+        Assert.Contains("if (_scopedNonce is not null) return;",ui);
+        Assert.True(ui.IndexOf("pending.Command.RequireReadback(fresh, result)",StringComparison.Ordinal) <
+            ui.IndexOf("PublishTagRows(fresh.Rows",StringComparison.Ordinal));
     }
 
     [Fact]

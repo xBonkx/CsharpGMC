@@ -374,6 +374,14 @@ public sealed class CompanyWindow : Window
 public sealed class TagsWindow : Window
 {
     private readonly string _connectionString;
+    private readonly string? _scopedNonce;
+    private SqlTagUpdateCommand.Snapshot? _scopedBasis;
+    private readonly Guid _tagSession = Guid.NewGuid();
+    private readonly OrderedWriteGate _tagOrder = new();
+    private sealed record PendingTag(SqlTagUpdateCommand Command, SqlWriteExecutionResult? Confirmed = null);
+    private PendingTag? _pendingTag;
+    private readonly Button _saveButton;
+    private readonly Button _refreshButton;
     private readonly ListBox _list = new() { Width = 230, DisplayMemberPath = "Name" };
     private readonly TextBox _name = new() { MinHeight = 32 };
     private readonly TextBox _note = new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
@@ -399,8 +407,13 @@ public sealed class TagsWindow : Window
         ("round_rows", "Округлять строки до копеек (Excel)")
     ];
 
-    public TagsWindow(string connectionString)
+    public TagsWindow(string connectionString) : this(connectionString, null) { }
+
+    internal TagsWindow(string connectionString, string? ownedSchema32Nonce)
     {
+        if (ownedSchema32Nonce is not null)
+            SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, ownedSchema32Nonce);
+        _scopedNonce = ownedSchema32Nonce;
         _connectionString = connectionString;
         Title = "Теги заказчиков"; Width = 830; Height = 560;
         MinWidth = 700; MinHeight = 480; WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -414,9 +427,9 @@ public sealed class TagsWindow : Window
             "Тег задаёт правила формы заказчика. На объекте он применяется к новым документам; уже созданные не меняются.");
         DockPanel.SetDock(hint, Dock.Top); root.Children.Add(hint);
 
-        var buttons = WorkspaceWindowUi.Buttons(
-            WorkspaceWindowUi.Button("Сохранить", async (_, _) => await SaveAsync()),
-            WorkspaceWindowUi.Button("Обновить", async (_, _) => await LoadAsync()),
+        _saveButton = WorkspaceWindowUi.Button("Сохранить", async (_, _) => await SaveAsync());
+        _refreshButton = WorkspaceWindowUi.Button("Обновить", async (_, _) => await LoadAsync());
+        var buttons = WorkspaceWindowUi.Buttons(_saveButton, _refreshButton,
             WorkspaceWindowUi.Button("Закрыть", (_, _) => Close()));
         buttons.Margin = LayoutSpacing.Get("LayoutDialogFieldTopGap");
         DockPanel.SetDock(buttons, Dock.Bottom); root.Children.Add(buttons);
@@ -428,6 +441,7 @@ public sealed class TagsWindow : Window
         var manage = WorkspaceWindowUi.Buttons(
             WorkspaceWindowUi.Button("Новый тег", (_, _) => New()),
             WorkspaceWindowUi.Button("Удалить", async (_, _) => await DeleteAsync()));
+        if (_scopedNonce is not null) manage.IsEnabled = false;
         DockPanel.SetDock(manage, Dock.Bottom); left.Children.Add(manage);
         left.Children.Add(_list);
 
@@ -458,7 +472,7 @@ public sealed class TagsWindow : Window
 
         _list.SelectionChanged += (_, _) =>
         {
-            if (_loading || _operation.IsBusy || _list.SelectedItem is not SqlServerWorkspaceNavigation.TagEntry tag) return;
+            if (_loading || _operation.IsBusy || _pendingTag is not null || _list.SelectedItem is not SqlServerWorkspaceNavigation.TagEntry tag) return;
             if (_dirty)
             {
                 MessageBox.Show(this, "Сначала сохраните изменения тега или нажмите «Обновить».",
@@ -472,6 +486,7 @@ public sealed class TagsWindow : Window
         };
         Closing += (_, e) =>
         {
+            if (_pendingTag is not null) { e.Cancel = true; return; }
             if (_operation.IsBusy && _readCancellation is null) { e.Cancel = true; return; }
             if (_dirty && MessageBox.Show(this, "Закрыть без сохранения изменений тега?",
                 Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
@@ -483,6 +498,7 @@ public sealed class TagsWindow : Window
             _readCancellation?.Cancel();
         };
         Loaded += async (_, _) => await LoadAsync();
+        UpdateScopedControls();
     }
 
     private async Task LoadAsync(long? selectId = null)
@@ -490,6 +506,13 @@ public sealed class TagsWindow : Window
         if (_closed) return;
         using var operation = _operation.TryEnter(this);
         if (operation is null) return;
+        if (_pendingTag is { } pending)
+        {
+            try { await ResolveScopedTagAsync(pending); }
+            catch (Exception ex) { WorkspaceWindowUi.Error(this, ex, "Сверка записи тега"); }
+            finally { UpdateScopedControls(); }
+            return;
+        }
         using var cancellation = new CancellationTokenSource();
         _readCancellation = cancellation;
         try { await LoadCoreAsync(selectId, cancellation.Token); }
@@ -504,8 +527,17 @@ public sealed class TagsWindow : Window
                 Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         }
         _revision = "";
+        _scopedBasis = null;
         try
         {
+            if (_scopedNonce is { } nonce)
+            {
+                var scoped = await SqlTagUpdateCommand.CaptureOwnedSchema32Async(_connectionString, nonce, token);
+                if (_closed || token.IsCancellationRequested) return;
+                _scopedBasis = scoped;
+                PublishTagRows(scoped.Rows, "", selectId);
+                return;
+            }
             var tuple = await Task.Run(() =>
             {
                 SqlServerWorkspace.RequirePilotDatabase(_connectionString);
@@ -524,21 +556,48 @@ public sealed class TagsWindow : Window
                 return (Rows: rows, Revision: before);
             }, token);
             if (_closed || token.IsCancellationRequested) return;
-            _loading = true;
-            _dirty = false;
-            _tags = tuple.Rows; _revision = tuple.Revision;
-            _list.ItemsSource = _tags;
-            _list.SelectedItem = _tags.FirstOrDefault(t => t.Id == (selectId ?? _editingId)) ??
-                _tags.FirstOrDefault();
-            _loading = false;
-            if (_list.SelectedItem is SqlServerWorkspaceNavigation.TagEntry selected) Show(selected);
-            else New();
+            PublishTagRows(tuple.Rows, tuple.Revision, selectId);
         }
         catch (Exception ex)
         {
-            _loading = false; _revision = "";
+            _loading = false; _revision = ""; _scopedBasis = null;
             if (!_closed && !token.IsCancellationRequested) WorkspaceWindowUi.Error(this, ex, "Теги");
         }
+        finally { UpdateScopedControls(); }
+    }
+
+    private void PublishTagRows(IReadOnlyList<SqlServerWorkspaceNavigation.TagEntry> rows, string revision, long? selectId)
+    {
+        _loading = true;
+        _dirty = false;
+        _tags = rows; _revision = revision;
+        _list.ItemsSource = _tags;
+        _list.SelectedItem = _tags.FirstOrDefault(t => t.Id == (selectId ?? _editingId)) ??
+            _tags.FirstOrDefault();
+        _loading = false;
+        if (_list.SelectedItem is SqlServerWorkspaceNavigation.TagEntry selected) Show(selected);
+        else if (_scopedNonce is null) New();
+        else
+        {
+            _loading = true;
+            _editingId = 0; _name.Clear(); _note.Clear();
+            foreach (var check in _rules.Values) check.IsChecked = false;
+            _usage.Text = "Нет существующих тегов. Создание в тестовом режиме пока недоступно.";
+            _loading = false;
+        }
+        UpdateScopedControls();
+    }
+
+    private void UpdateScopedControls()
+    {
+        if (_scopedNonce is null || _closed) return;
+        var pending = _pendingTag is not null;
+        var editable = !pending && _scopedBasis is not null && _editingId > 0;
+        _saveButton.IsEnabled = editable;
+        _refreshButton.Content = pending ? "Сверить запись…" : "Обновить";
+        _list.IsEnabled = !pending && _scopedBasis is not null;
+        _name.IsReadOnly = _note.IsReadOnly = !editable;
+        foreach (var check in _rules.Values) check.IsEnabled = editable;
     }
 
     private void Show(SqlServerWorkspaceNavigation.TagEntry tag)
@@ -552,10 +611,12 @@ public sealed class TagsWindow : Window
         _usage.Text = $"Документов с тегом: {tag.Documents}; объектов: {tag.Objects}";
         _dirty = false;
         _loading = false;
+        UpdateScopedControls();
     }
 
     private void New()
     {
+        if (_scopedNonce is not null) return;
         if (_dirty)
         {
             MessageBox.Show(this, "Сначала сохраните изменения или нажмите «Обновить».",
@@ -583,6 +644,14 @@ public sealed class TagsWindow : Window
             old?.Documents ?? 0, old?.Objects ?? 0);
         try
         {
+            if (_scopedNonce is { } nonce)
+            {
+                if (old is null || _scopedBasis is not { } basis)
+                    throw new InvalidOperationException("Нет исходного тега S-01.");
+                var command = SqlTagUpdateCommand.Create(nonce, basis.Cursor, old, entry, Guid.NewGuid(), _tagSession);
+                await SaveScopedTagAsync(command, basis.Cursor);
+                return;
+            }
             var saved = await Task.Run(() =>
                 SqlServerWorkspaceReferenceWrites.SaveTag(_connectionString, entry, revision));
             _dirty = false;
@@ -592,13 +661,67 @@ public sealed class TagsWindow : Window
         catch (Exception ex)
         {
             _revision = "";
+            if (_pendingTag is null) _scopedBasis = null;
             WorkspaceWindowUi.Error(this, new InvalidOperationException(ex.Message +
-                "\nЗапись не подтверждена. Перед повтором обновите список и проверьте данные.", ex), "Сохранение тега");
+                (_pendingTag is not null ? "\nИспользуйте «Сверить запись…»; введённые данные сохранены на экране." :
+                "\nЗапись не подтверждена. Перед повтором обновите список и проверьте данные."), ex), "Сохранение тега");
         }
+        finally { UpdateScopedControls(); }
+    }
+
+    private async Task SaveScopedTagAsync(SqlTagUpdateCommand command, SqlWriteFeedCursor cursor)
+    {
+        var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+        var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_tagSession, cursor.ProtocolEpoch,
+            c => Task.FromResult(SqlWriteExecutor.ExecutePrepared(_connectionString,c))));
+        _pendingTag = new(command);
+        UpdateScopedControls();
+        ContractCellSaveQueue.Receipt ack;
+        try { ack = await queue.EnqueueScoped(prepared, _tagOrder.Reserve()); }
+        finally { await queue.SealScopedAndDrainAsync(); }
+        var result = ack.ScopedResult;
+        if (!ack.Saved && !ack.UnknownCommit && result is null)
+        {
+            _pendingTag = null;
+            throw new InvalidOperationException(ack.Error ?? "Запись не отправлена.");
+        }
+        if (!ack.UnknownCommit && result is not null && result.State is
+            (SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced))
+        {
+            _pendingTag = null;
+            throw new InvalidOperationException(ack.Error ?? "Запись отклонена.");
+        }
+        if (result is not null && SqlWriteReceipt.IsConfirmed(_tagSession, command.Intent, result))
+            _pendingTag = new(command,result);
+        await ResolveScopedTagAsync(_pendingTag!);
+    }
+
+    private async Task ResolveScopedTagAsync(PendingTag pending)
+    {
+        var nonce = _scopedNonce ?? throw new InvalidOperationException("Нет допуска S-01.");
+        var result = pending.Confirmed ?? await Task.Run(() =>
+            SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString, nonce, pending.Command.Intent));
+        if (result.State == SqlWriteExecutionState.ConfirmedFenced)
+        {
+            _pendingTag = null;
+            _scopedBasis = null;
+            throw new InvalidOperationException("Запись не выполнена. Введённые данные оставлены на экране.");
+        }
+        SqlWriteReceipt.RequireConfirmed(_tagSession,pending.Command.Intent,result);
+        // Keep the confirmed receipt until readback succeeds. Refresh retries
+        // only the read, never submits the command again.
+        _pendingTag = pending with { Confirmed = result };
+        var fresh = await SqlTagUpdateCommand.CaptureOwnedSchema32Async(_connectionString,nonce);
+        pending.Command.RequireReadback(fresh, result);
+        _scopedBasis = fresh;
+        PublishTagRows(fresh.Rows, "", pending.Command.Intent.Changes[0].Target.Id);
+        _pendingTag = null;
     }
 
     private bool RequireRevision()
     {
+        if (_scopedNonce is not null)
+            return _pendingTag is null && _scopedBasis is not null && _editingId > 0;
         if (!string.IsNullOrWhiteSpace(_revision)) return true;
         MessageBox.Show(this, "Сначала обновите список и проверьте состояние записи на сервере.", Title);
         return false;
@@ -606,6 +729,7 @@ public sealed class TagsWindow : Window
 
     private async Task DeleteAsync()
     {
+        if (_scopedNonce is not null) return;
         using var operation = _operation.TryEnter(this);
         if (operation is null || !RequireRevision()) return;
         var revision = _revision;

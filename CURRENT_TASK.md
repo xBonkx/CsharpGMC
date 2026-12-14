@@ -1,3 +1,5 @@
+14.12.2026 — R43 PARTIAL: штатное окно тегов — owned редактирование, FIFO, journal recovery и точный readback; [доказательства](docs/S1_REMAINING_STEPS_20261214.md). Создание/удаление, компании/поставщики, общий startup/feed и стенд открыты.
+
 14.12.2026 — R43 PARTIAL: общий exact SQL writer существующих тегов, native Snapshot, receipt/readback; [доказательства](docs/S1_REMAINING_STEPS_20261214.md). UI, создание/удаление и прочие справочники открыты.
 
 14.12.2026 — R47 PARTIAL: scoped прямое открытие PDF и точечная проверка выбранного файла перед ShellExecute; [доказательства](docs/S1_REMAINING_STEPS_20261214.md). Общий startup/feed и стенд открыты.
