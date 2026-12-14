@@ -147,6 +147,8 @@ public partial class EstimateView
         {
             if (IsScopedStageCommand(pending.Adapter))
                 return ReadScopedStageReceipt(conn, tx, contractId, pending, ct);
+            if (pending.Adapter is SqlTrashForgetCommand forget)
+                return forget.ReadReceiptValues(conn, tx, ct);
             if (pending.Adapter is SqlSectionRenameCommand)
             {
                 var target = pending.Intent.Changes.Single().Target;
