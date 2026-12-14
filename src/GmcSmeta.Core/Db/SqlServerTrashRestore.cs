@@ -257,7 +257,7 @@ public static partial class SqlServerTrash
     }
 
     internal static RestoredItem RestoreCore(SqlConnection conn, SqlTransaction tx, StageRestoreRecord record,
-        long intoObjectId, Guid scopedStageOperation) =>
+        long? intoObjectId, Guid scopedStageOperation) =>
         RestoreCore(conn, tx, record.Entry.Id, record.Entry.Kind, record.Entry.Title, record.Entry.ObjectName,
             record.Entry.Rows, record.Document.RootElement, intoObjectId, scopedStageOperation);
 
@@ -305,13 +305,13 @@ public static partial class SqlServerTrash
             ValidateStageRestore(conn, tx, fullId, decoded, intoObjectId, verifiedReferences);
         if (scoped)
         {
-            if (stageParent is null || intoObjectId is null || rowCount != decoded["positions"].Count)
-                throw new SqlWriteDependencyException("Восстановление вне подтверждённого этапа.");
-            foreach (var table in new[] { "contracts", "systems", "positions" })
+            if ((stageParent is not null && intoObjectId is null) || rowCount != decoded["positions"].Count)
+                throw new SqlWriteDependencyException("Восстановление вне подтверждённого состава.");
+            foreach (var table in restoreOrder)
             {
                 var names = columns[table].Select(column => column.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 if (decoded[table].Any(row => !names.SetEquals(row.Keys)))
-                    throw new SqlWriteDependencyException("Состав полей снимка этапа не соответствует текущей схеме.");
+                    throw new SqlWriteDependencyException("Состав полей снимка корзины не соответствует текущей схеме.");
             }
         }
 
@@ -402,8 +402,9 @@ public static partial class SqlServerTrash
                 if (scoped)
                 {
                     if (delayed.Count != 0)
-                        throw new SqlWriteDependencyException("Отложенные ссылки этапа не подтверждены.");
-                    row["id"] = maps[table][oldId];
+                        throw new SqlWriteDependencyException("Отложенные ссылки корзины не подтверждены.");
+                    row["id"] = JsonToSql(JsonSerializer.SerializeToElement(maps[table][oldId]),
+                        columns[table].Single(column => column.Name == "id").DataType);
                 }
                 if (delayed.Count > 0) pending.Add((table, oldId, delayed));
             }
@@ -427,12 +428,14 @@ public static partial class SqlServerTrash
         Relink(conn, tx, root, "price_links", "price_history", "contract_id", maps["contracts"]);
         Relink(conn, tx, root, "metal_links", "metal_entries", "object_id", maps["objects"]);
 
+        var restoredId = kind == "object" ? maps["objects"].Values.Single() : maps["contracts"].Values.Single();
+        if (scoped)
+            VerifyRestoredRows(conn, tx, kind, restoredId, decoded, columns);
         if (stageParent is long restoredParent)
         {
             var restoredStageId = maps["contracts"].Values.Single();
             if (scoped)
             {
-                VerifyRestoredStageRows(conn, tx, restoredStageId, decoded, columns);
                 SqlServerStages.RequireScopedStageDeleteLinks(conn, tx, restoredParent, restoredStageId);
             }
             var (stages, rows) = scoped
@@ -457,21 +460,26 @@ public static partial class SqlServerTrash
                 throw new DBConcurrencyException("Запись корзины не удалена после восстановления.");
         }
 
-        var restoredId = kind == "object" ? maps["objects"].Values.First() : maps["contracts"].Values.First();
         Log(conn, tx, kind, restoredId, "restore", $"из корзины: {title}" +
             (scopedStageOperation is Guid op ? $" | S1:{op:N}:trash:{trashId}" : ""));
         return new RestoredItem(kind, restoredId);
     }
 
-    // The existing restore loop has already remapped every FK and area
-    // metadata field in decoded. Verify those exact persisted rows in three
-    // reads, including membership, before any derived remainder refresh.
-    private static void VerifyRestoredStageRows(SqlConnection conn, SqlTransaction tx, long stageId,
+    // Verify the exact remapped rows and their membership, before any
+    // stage remainder refresh. Object restore also verifies legal cards.
+    private static void VerifyRestoredRows(SqlConnection conn, SqlTransaction tx, string kind, long restoredId,
         Dictionary<string, List<Dictionary<string, object?>>> decoded,
         Dictionary<string, List<ColumnMeta>> columns)
     {
-        Verify("contracts", DumpRows(conn, tx, "contracts", [stageId], "id"));
-        var systems = DumpRows(conn, tx, "systems", [stageId], "contract_id");
+        if (kind == "object")
+        {
+            Verify("objects", DumpRows(conn, tx, "objects", [restoredId], "id"));
+            if (decoded.ContainsKey("agreements"))
+                Verify("agreements", DumpRows(conn, tx, "agreements", [restoredId], "object_id"));
+        }
+        var contracts = DumpRows(conn, tx, "contracts", [restoredId], kind == "object" ? "object_id" : "id");
+        Verify("contracts", contracts);
+        var systems = DumpRows(conn, tx, "systems", contracts.Select(row => RequiredId(row, "id")).ToArray(), "contract_id");
         Verify("systems", systems);
         Verify("positions", DumpRows(conn, tx, "positions",
             systems.Select(row => RequiredId(row, "id")).ToArray(), "system_id"));
@@ -502,6 +510,10 @@ public static partial class SqlServerTrash
                             : SqlWriteValue.From(Convert.ToDouble(saved, CultureInfo.InvariantCulture))
                                 .Equals(SqlWriteValue.From(Convert.ToDouble(value, CultureInfo.InvariantCulture)));
                         if (same) continue;
+                    }
+                    else if (value is not null && saved is not null && types[field.Key] is "bigint" or "int" or "smallint" or "tinyint")
+                    {
+                        if (Convert.ToInt64(saved, CultureInfo.InvariantCulture) == Convert.ToInt64(value, CultureInfo.InvariantCulture)) continue;
                     }
                     else if (Equals(saved, value)) continue;
                     throw new InvalidDataException("Не подтверждено восстановленное поле: " + table + "." + field.Key);
@@ -635,13 +647,15 @@ public static partial class SqlServerTrash
         // SQLAlchemy defaults применяются на клиенте: заполняем все NOT NULL колонки явно
         // (как SqlServerWorkspace.CreateObject); журнал не пишется — Python его не делает.
         using var cmd = new SqlCommand(
-            @"INSERT dbo.objects
+            @"DECLARE @created TABLE(id bigint NOT NULL);
+              INSERT dbo.objects
               (name,customer,address,folder,note,created_at,customer_full,site_full,
                cust_org,cust_post,cust_name,second_role,second_org,second_post,second_name,
                work_title,archived,form,archived_on,works_start)
-              OUTPUT INSERTED.id
+              OUTPUT INSERTED.id INTO @created
               VALUES (@name,N'',N'',N'',N'',SYSDATETIME(),N'',N'',
-                      N'',N'',N'',N'',N'',N'',N'',N'Монтаж системы вентиляции',0,N'',NULL,N'')",
+                      N'',N'',N'',N'',N'',N'',N'',N'Монтаж системы вентиляции',0,N'',NULL,N'');
+              SELECT id FROM @created;",
             conn, tx);
         cmd.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = name;
         return SqlInteger.RequireInt64(cmd.ExecuteScalar());
