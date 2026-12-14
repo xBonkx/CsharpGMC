@@ -1285,6 +1285,13 @@ public partial class MainWindow : Window
     /// </summary>
     private void OpenTrash()
     {
+        if (PageHost.Content is EstimateView { ScopedNonce: not null } scoped)
+        {
+            // The scoped estimate owns the FIFO, epoch and readback. Never
+            // open the legacy trash writer from that workspace.
+            _ = scoped.OpenScopedStageTrashAsync();
+            return;
+        }
         if (_serverConn is null || _sqlConnectionString is null) return;
         try
         {
