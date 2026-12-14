@@ -15,12 +15,12 @@ internal sealed class SqlSectionOrderOriginal
     // the set-based CAS still cover every row; the receipt remains bounded.
     internal const int MaxSections = 2500;
     internal sealed record Entry(long Id, long? ParentId, int Order);
-    internal SqlTotalsArticleOriginal Identity { get; }
+    internal SqlSectionIdentity Identity { get; }
     internal IReadOnlyList<Entry> Entries { get; }
     internal long ContractId => Identity.ContractId;
     internal Guid ProtocolEpoch => Identity.ProtocolEpoch;
 
-    private SqlSectionOrderOriginal(SqlTotalsArticleOriginal identity, IEnumerable<Entry> entries)
+    private SqlSectionOrderOriginal(SqlSectionIdentity identity, IEnumerable<Entry> entries)
     {
         Identity = identity;
         Entries = Array.AsReadOnly(entries.OrderBy(e => e.Id).ToArray());
@@ -29,10 +29,10 @@ internal sealed class SqlSectionOrderOriginal
 
     // Use the authoritative displayed Snapshot, not a later read that could
     // silently adopt a peer's native ordering while retaining visible siblings.
-    internal static SqlSectionOrderOriginal FromDisplayed(SqlTotalsArticleOriginal identity, EstimateDocument document)
+    internal static SqlSectionOrderOriginal FromDisplayed(SqlSectionIdentity identity, EstimateDocument document)
     {
         if (!identity.Schema32Fixture || identity.ContractId != document.ContractId || document.Locked ||
-            !identity.Locked.Equals(SqlWriteValue.From(false)) || document.NativeSectionOrders is not { } native ||
+            identity.Locked || document.NativeSectionOrders is not { } native ||
             native.Count is < 2 or > MaxSections)
             throw new SqlWriteDependencyException("Exact displayed section tree is unavailable.");
         var displayed = document.Rows.Where(r => r.IsSystem).ToArray();
@@ -100,7 +100,7 @@ internal sealed class SqlSectionOrderOriginal
     // Admit that same operation in an ordinary parent group; keep the legal,
     // archived and foreign-link exclusions. Never pass this structural-only
     // identity to a financial or position writer.
-    internal static readonly string OwnedIdentitySql = SqlPlainPositionRead.WithSchema32Eligibility(
+    private static readonly string OrdinaryIdentitySql = SqlPlainPositionRead.WithSchema32Eligibility(
         SqlTotalsArticleOriginal.OriginalSql.Replace(
             "AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id);",
             """
@@ -130,7 +130,42 @@ internal sealed class SqlSectionOrderOriginal
                   WHERE d.stage_of=c.id);
             """,StringComparison.Ordinal));
 
-    internal static SqlTotalsArticleOriginal ReadOwnedIdentity(SqlConnection conn,SqlTransaction tx,long contractId,
+    // Project the same exact structural fields for legal and ordinary
+    // documents. The legal branch reuses the established main/dop identity
+    // predicates, without admitting signed acts or any cross-document lines.
+    private const string SectionProjection = """
+        SELECT pm.epoch,c.object_id,c.form,c.kind,c.company_id,c.agreement_id,c.base_contract_id,c.annex_number,
+        """;
+    internal static readonly string OwnedIdentitySql = CreateOwnedIdentitySql();
+
+    private static string CreateOwnedIdentitySql()
+    {
+        const string from = "FROM dbo.contracts c JOIN dbo.objects o";
+        var index=OrdinaryIdentitySql.IndexOf(from,StringComparison.Ordinal);
+        if(index<0) throw new InvalidOperationException("Exact ordinary identity projection required.");
+        return SectionProjection+
+            " CAST(NULL AS varchar(16)),c.number,CAST(NULL AS nvarchar(64)),c.locked "+
+            OrdinaryIdentitySql[index..].TrimEnd().TrimEnd(';')+" UNION ALL "+
+            SectionProjection+" CONVERT(varchar(16),g.row_version,2),c.number,b.number,c.locked FROM dbo.contracts c "+
+            SqlActChargeOriginal.DocumentJoins+" WHERE c.id=@id AND ("+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+") "+
+            SqlActChargeOriginal.DocumentEligibility.Replace("@unstaged","1",StringComparison.Ordinal)+" "+"""
+              AND NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id AND a.signed<>0)
+              AND NOT EXISTS(SELECT 1 FROM dbo.systems sy WHERE sy.contract_id=c.id AND (
+                  sy.stage_sys_src IS NOT NULL
+                  OR EXISTS(SELECT 1 FROM dbo.systems linked WHERE linked.stage_sys_src=sy.id)
+                  OR EXISTS(SELECT 1 FROM dbo.systems child WHERE child.parent_id=sy.id AND child.contract_id<>c.id)))
+              AND NOT EXISTS(SELECT 1 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                  WHERE sy.contract_id=c.id AND (p.stage_src IS NOT NULL
+                      OR EXISTS(SELECT 1 FROM dbo.positions linked WHERE linked.stage_src=p.id)
+                      OR EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
+                          WHERE al.position_id=p.id AND (a.contract_id<>c.id OR a.signed<>0))))
+              AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
+                  JOIN dbo.positions p ON p.id=al.position_id JOIN dbo.systems sy ON sy.id=p.system_id
+                  WHERE a.contract_id=c.id AND sy.contract_id<>c.id);
+            """;
+    }
+
+    internal static SqlSectionIdentity ReadOwnedIdentity(SqlConnection conn,SqlTransaction tx,long contractId,
         CancellationToken token=default)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
@@ -138,8 +173,8 @@ internal sealed class SqlSectionOrderOriginal
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token);
-        var identity=SqlTotalsArticleOriginal.ReadCurrentResult(reader,contractId,token,true);
-        if (!identity.Locked.Equals(SqlWriteValue.From(false)) || reader.NextResult())
+        var identity=SqlSectionIdentity.ReadOwned(reader,contractId,token);
+        if (identity.Locked || reader.NextResult())
             throw new SqlWriteDependencyException("Signed or ineligible section document.");
         return identity;
     }
@@ -157,8 +192,8 @@ internal sealed class SqlSectionOrderOriginal
         cmd.Parameters.Add("@limit",SqlDbType.Int).Value=MaxSections+1;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token);
-        var identity=SqlTotalsArticleOriginal.ReadCurrentResult(reader,contractId,token,true);
-        if (!identity.Locked.Equals(SqlWriteValue.From(false)) || !reader.NextResult())
+        var identity=SqlSectionIdentity.ReadOwned(reader,contractId,token);
+        if (identity.Locked || !reader.NextResult())
             throw new SqlWriteDependencyException("Signed or ineligible section tree.");
         var entries=new List<Entry>(MaxSections);
         while(reader.Read())
@@ -175,7 +210,7 @@ internal sealed class SqlSectionOrderOriginal
 
     internal IEnumerable<SqlWriteExpectation> Dependencies()
     {
-        foreach(var dependency in Identity.Dependencies([])) yield return dependency;
+        foreach(var dependency in Identity.Dependencies()) yield return dependency;
         yield return new(new(SqlWriteEntity.Contract,ContractId,"locked"),SqlWriteValue.From(false));
         foreach(var entry in Entries)
         {
@@ -185,7 +220,7 @@ internal sealed class SqlSectionOrderOriginal
         }
     }
 
-    internal bool SameScope(SqlSectionOrderOriginal other) => Identity.SameIdentity(other.Identity) &&
+    internal bool SameScope(SqlSectionOrderOriginal other) => Identity==other.Identity &&
         Entries.SequenceEqual(other.Entries);
 
     internal SqlSectionOrderOriginal Advance(SqlWriteReceipt receipt)
@@ -210,9 +245,7 @@ internal sealed class SqlSectionOrderCommand : ISqlWriteAdapter
     private SqlSectionOrderCommand(string nonce,SqlSectionOrderOriginal original,SqlWriteIntent intent)
     {
         FixtureNonce=nonce; this.original=original; Intent=intent;
-        scope=new(original.Identity.IdentityScopes().Select(s=>
-            s.Key==new SqlWriteScopeKey(SqlWriteEntity.Object,original.Identity.ObjectId,SqlWriteScopeRole.State)
-                ? s : s with { Mode=SqlWriteLockMode.Exclusive })
+        scope=new(original.Identity.IdentityScopes()
             // Rename, position order, system SMR, cell and stage/act writers
             // take at least one of these contract scopes. A future adapter
             // touching this document must respect the same parent fence.

@@ -11,7 +11,8 @@ public partial class EstimateView
     private string? _scopedReadNonce;
     private SqlWriteFeedCursor? _scopedCursor;
     private SqlContractDiscountCommand.Original? _scopedDiscountOriginal;
-    private SqlTotalsArticleOriginal? _scopedArticleOriginal, _scopedTotalsGridOriginal, _scopedStructureIdentity;
+    private SqlTotalsArticleOriginal? _scopedArticleOriginal, _scopedTotalsGridOriginal;
+    private SqlSectionIdentity? _scopedStructureIdentity;
     private SqlSmrModeOriginal? _scopedModeOriginal;
     private readonly List<(SqlWritePreparedCommand Command, SqlWriteExecutionResult Result)> _scopedUndo = new(), _scopedRedo = new();
     private (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt)? _scopedConfirmedReadback;
@@ -37,7 +38,7 @@ public partial class EstimateView
         SqlContractDiscountCommand.Original? DiscountOriginal = null,
         SqlTotalsArticleOriginal? ArticleOriginal = null, SqlSmrModeOriginal? ModeOriginal = null,
         IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? StructuralReadback = null, ScopedCells? Cells = null,
-        SqlTotalsArticleOriginal? StructureIdentity = null);
+        SqlSectionIdentity? StructureIdentity = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -68,10 +69,11 @@ public partial class EstimateView
                     try { articles = SqlTotalsArticleOriginal.Read(conn, tx, _contractId, ct, schema32Fixture: true); }
                     catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
             }
-            // A staged parent can rename/reorder its own sections, but its
-            // structural identity must not grant access to ordinary money/cell writers.
-            var structureIdentity = articles;
-            if (structureIdentity is null && metadata.Kind == "kp" && !metadata.IsStage && !metadata.StageRest && !document.Locked)
+            // Section identity is independent of financial eligibility and
+            // is captured in this same displayed Snapshot, including legal
+            // contracts and their draft acts; never grant a money writer.
+            SqlSectionIdentity? structureIdentity = null;
+            if ((metadata.Kind is "kp" or "main" or "dop") && !metadata.IsStage && !metadata.StageRest && !document.Locked)
                 try { structureIdentity = SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, _contractId, ct); }
                 catch (SqlWriteDependencyException) { /* unsupported groups stay read-only */ }
             var cells = metadata.Kind == "kp" && !metadata.IsStage && !metadata.StageRest

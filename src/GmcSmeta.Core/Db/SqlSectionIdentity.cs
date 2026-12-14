@@ -1,0 +1,73 @@
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>Structural-only document identity. Legal and ordinary documents
+/// share the order/rename DML but never acquire a financial writer from it.</summary>
+internal sealed record SqlSectionIdentity(long ContractId,long ObjectId,Guid ProtocolEpoch,string Form,
+    string Kind,long? CompanyId,long? AgreementId,long? BaseContractId,string AnnexNumber,
+    string? AgreementVersion,string? Number,string? BaseNumber,bool Locked,bool Schema32Fixture)
+{
+    internal static SqlSectionIdentity FromLegacy(SqlTotalsArticleOriginal original) =>
+        new(original.ContractId,original.ObjectId,original.ProtocolEpoch,(string)original.Form.Value!,
+            "kp",null,null,null,"",null,null,null,
+            !original.Locked.Equals(SqlWriteValue.From(false)),false);
+
+    internal static SqlSectionIdentity ReadOwned(SqlDataReader reader,long contractId,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if(!reader.Read()) throw new SqlWriteDependencyException("Document is missing, protected or outside section scope.");
+        long? Id(int i)=>reader.IsDBNull(i)?null:SqlInteger.ReadInt64(reader,i);
+        string? Text(int i)=>reader.IsDBNull(i)?null:reader.GetString(i);
+        var result=new SqlSectionIdentity(contractId,SqlInteger.ReadInt64(reader,1),reader.GetGuid(0),
+            reader.GetString(2),reader.GetString(3),Id(4),Id(5),Id(6),reader.GetString(7),
+            Text(8),Text(9),Text(10),SqlFlag.Read(reader,11),true);
+        if(reader.Read()) throw new InvalidDataException("Ambiguous section document identity.");
+        token.ThrowIfCancellationRequested();
+        return result;
+    }
+
+    internal IEnumerable<SqlWriteExpectation> Dependencies()
+    {
+        SqlWriteExpectation Contract(string field,object? value)=>new(new(SqlWriteEntity.Contract,ContractId,field),SqlWriteValue.From(value));
+        yield return Contract("object_id",ObjectId);
+        yield return Contract("kind",Kind);
+        yield return Contract("form",Form);
+        yield return Contract("company_id",CompanyId);
+        yield return Contract("base_contract_id",BaseContractId);
+        yield return Contract("stage_of",null);
+        yield return Contract("stage_rest",false);
+        yield return Contract("kp_archived",false);
+        yield return new(new(SqlWriteEntity.Object,ObjectId,"archived"),SqlWriteValue.From(false));
+        if(!Schema32Fixture) yield break;
+        yield return Contract("agreement_id",AgreementId);
+        yield return Contract("annex_number",AnnexNumber);
+        yield return Contract("number",Number);
+        if(AgreementId is long agreement)
+        {
+            yield return new(new(SqlWriteEntity.Agreement,agreement,"archived"),SqlWriteValue.From(false));
+            yield return new(new(SqlWriteEntity.Agreement,agreement,"row_version"),SqlWriteValue.From(AgreementVersion));
+        }
+        else yield return Contract("agreement_mapping_present",false);
+        if(BaseContractId is long parent)
+        {
+            yield return new(new(SqlWriteEntity.Contract,parent,"object_id"),SqlWriteValue.From(ObjectId));
+            yield return new(new(SqlWriteEntity.Contract,parent,"agreement_id"),SqlWriteValue.From(AgreementId));
+            yield return new(new(SqlWriteEntity.Contract,parent,"number"),SqlWriteValue.From(BaseNumber));
+        }
+    }
+
+    internal IEnumerable<SqlWriteScopeRequest> IdentityScopes()
+    {
+        yield return new(new(SqlWriteEntity.Object,ObjectId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared);
+        yield return new(new(SqlWriteEntity.Object,ObjectId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared);
+        foreach(var role in new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Structure,SqlWriteScopeRole.Membership})
+            yield return new(new(SqlWriteEntity.Contract,ContractId,role),SqlWriteLockMode.Exclusive);
+        if(AgreementId is long agreement)
+            foreach(var role in new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Identity,SqlWriteScopeRole.Membership})
+                yield return new(new(SqlWriteEntity.Agreement,agreement,role),SqlWriteLockMode.Shared);
+        if(BaseContractId is long parent)
+            foreach(var role in new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Structure,SqlWriteScopeRole.Membership,SqlWriteScopeRole.Identity})
+                yield return new(new(SqlWriteEntity.Contract,parent,role),SqlWriteLockMode.Shared);
+    }
+}

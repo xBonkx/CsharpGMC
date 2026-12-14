@@ -58,7 +58,7 @@ internal static class SqlSchema32SectionOrderChecks
         {
             var document=EstimateReader.LoadSqlAsync(conn,contract,ct,tx,includeDiscount:true,captureNativeSectionOrders:true)
                 .GetAwaiter().GetResult();
-            var identity=SqlTotalsArticleOriginal.Read(conn,tx,contract,ct,schema32Fixture:true);
+            var identity=SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,contract,ct);
             return (Document:document, Order:SqlSectionOrderOriginal.FromDisplayed(identity,document), Identity:identity);
         },default));
         Check(displayed.Order.Entries.SequenceEqual(original.Entries),"Displayed native order mismatch.");
@@ -281,6 +281,100 @@ internal static class SqlSchema32SectionOrderChecks
             tx.Commit();
         }
         Pass("s1_schema32_parent_section_rename_order_history_preserve_linked_stage_rows");
+        // Exercise the same native UI originals for a legal main document
+        // with a draft KS line, then restore the isolated fixture identity.
+        var ordinary=Capture();
+        long agreement;
+        long draftAct;
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var seed=new SqlCommand("""
+                INSERT dbo.agreements(object_id,number) SELECT object_id,number FROM dbo.contracts WHERE id=@doc;
+                DECLARE @agreement bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                UPDATE dbo.contracts SET kind=N'main',form=N'',agreement_id=@agreement WHERE id=@doc;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing legal section fixture',1;
+                INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed)
+                    VALUES(@doc,N'S1 section draft','20261214','20261201','20261214',0);
+                DECLARE @act bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.act_lines(act_id,position_id,qty,price,work_price) VALUES(@act,@row,1,17.5,0);
+                SELECT @agreement,@act;
+                """,conn,tx);
+            seed.Parameters.Add("@doc",SqlDbType.BigInt).Value=contract;
+            seed.Parameters.Add("@row",SqlDbType.BigInt).Value=row;
+            using(var reader=seed.ExecuteReader())
+            {
+                Check(reader.Read(),"Missing legal identity fixture.");
+                agreement=SqlInteger.ReadInt64(reader,0);
+                draftAct=SqlInteger.ReadInt64(reader,1);
+            }
+            tx.Commit();
+        }
+        string ActEvidence()=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT (SELECT a.*, (SELECT al.* FROM dbo.act_lines al WHERE al.act_id=a.id
+                    ORDER BY al.id FOR JSON PATH,INCLUDE_NULL_VALUES) lines
+                    FROM dbo.acts a WHERE a.id=@act FOR JSON PATH,INCLUDE_NULL_VALUES);
+                """,conn,tx);
+            cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=draftAct;
+            return (string)SqlReadCancellation.Scalar(cmd,ct)!;
+        },default));
+        var actEvidence=ActEvidence();
+        var legal=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var document=EstimateReader.LoadSqlAsync(conn,contract,ct,tx,includeDiscount:true,captureNativeSectionOrders:true)
+                .GetAwaiter().GetResult();
+            var identity=SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,contract,ct);
+            return (Document:document,Identity:identity,Order:SqlSectionOrderOriginal.FromDisplayed(identity,document));
+        },default));
+        Check(legal.Identity.AgreementId==agreement && legal.Identity.Kind=="main","Legal identity missing.");
+        var legalRename=SqlSectionRenameCommand.CreateOwnedSchema32(nonce,
+            SqlSectionRenameOriginal.FromDisplayed(legal.Identity,legal.Document,checked((int)roots[0].Id)),
+            Guid.NewGuid(),session,"S1 legal section");
+        var legalRenameAck=SqlWriteExecutor.Execute(cs,legalRename.Intent,legalRename);
+        Check(SqlWriteReceipt.IsConfirmed(session,legalRename.Intent,legalRenameAck),"Legal rename failed.");
+        var legalOrder=Make(legal.Order,reordered);
+        var legalAck=Applied(legalOrder);
+        Check(Capture().Entries.OrderBy(e=>e.Order).Select(e=>e.Id).SequenceEqual(reordered) &&
+            ActEvidence()==actEvidence,"Legal order changed draft act or did not reorder.");
+        Applied(legalOrder.CreateInverse(session,legalAck,Guid.NewGuid()));
+        var legalUndo=legalRename.CreateInverse(session,legalRenameAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,legalUndo.Intent,SqlWriteExecutor.Execute(cs,legalUndo.Intent,legalUndo))
+            && Capture().Entries.SequenceEqual(ordinary.Entries) && ActEvidence()==actEvidence,
+            "Legal inverse changed draft act or lost order.");
+        var signedStale=Make(Capture(),reordered);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var sign=new SqlCommand("UPDATE dbo.acts SET signed=1 WHERE id=@act",conn,tx);
+            sign.Parameters.Add("@act",SqlDbType.BigInt).Value=draftAct;
+            Check(sign.ExecuteNonQuery()==1,"Missing signed guard fixture.");
+            tx.Commit();
+        }
+        Refuse<SqlWriteDependencyException>(()=>Capture());
+        Check(Execute(signedStale).State==SqlWriteExecutionState.Rejected,"Order accepted after act signature.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var cleanup=new SqlCommand("""
+                DELETE dbo.act_lines WHERE act_id=@act;
+                DELETE dbo.acts WHERE id=@act;
+                UPDATE dbo.contracts SET kind=N'kp',form=@form,agreement_id=NULL WHERE id=@doc;
+                DELETE dbo.agreements WHERE id=@agreement;
+                """,conn,tx);
+            cleanup.Parameters.Add("@act",SqlDbType.BigInt).Value=draftAct;
+            cleanup.Parameters.Add("@doc",SqlDbType.BigInt).Value=contract;
+            cleanup.Parameters.Add("@form",SqlDbType.NVarChar,32).Value=ordinary.Identity.Form;
+            cleanup.Parameters.Add("@agreement",SqlDbType.BigInt).Value=agreement;
+            cleanup.ExecuteNonQuery();
+            tx.Commit();
+        }
+        Check(Capture().Entries.SequenceEqual(ordinary.Entries),"Legal fixture cleanup changed ordinary order.");
+        Pass("s1_schema32_legal_section_rename_order_draft_act_preservation_signed_guard");
         return new(outcomes.ToArray(),redo,Make(Capture(),reordered));
     }
 }

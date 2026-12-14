@@ -8,7 +8,7 @@ namespace GmcSmeta.Core.Db;
 /// schema28 KP. A rename is not permission to move, insert or delete a section.</summary>
 public sealed class SqlSectionRenameOriginal
 {
-    internal SqlTotalsArticleOriginal Identity { get; }
+    internal SqlSectionIdentity Identity { get; }
     public long ContractId => Identity.ContractId;
     public Guid ProtocolEpoch => Identity.ProtocolEpoch;
     public long SystemId { get; }
@@ -16,14 +16,14 @@ public sealed class SqlSectionRenameOriginal
     public int Order { get; }
     public string Name { get; }
 
-    private SqlSectionRenameOriginal(SqlTotalsArticleOriginal identity, long systemId, long? parentId, int order, string name)
+    private SqlSectionRenameOriginal(SqlSectionIdentity identity, long systemId, long? parentId, int order, string name)
     { Identity = identity; SystemId = systemId; ParentId = parentId; Order = order; Name = name; }
 
-    internal static SqlSectionRenameOriginal FromDisplayed(SqlTotalsArticleOriginal identity,
+    internal static SqlSectionRenameOriginal FromDisplayed(SqlSectionIdentity identity,
         EstimateDocument document, int systemId)
     {
         if (!identity.Schema32Fixture || identity.ContractId != document.ContractId || document.Locked ||
-            !identity.Locked.Equals(SqlWriteValue.From(false)) || document.NativeSectionOrders is not { } native ||
+            identity.Locked || document.NativeSectionOrders is not { } native ||
             !native.TryGetValue(systemId, out var order) || order is null)
             throw new SqlWriteDependencyException("Exact displayed section original is unavailable.");
         var row = document.Rows.SingleOrDefault(r => r.IsSystem && r.SystemId == systemId);
@@ -62,8 +62,9 @@ public sealed class SqlSectionRenameOriginal
         cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = systemId;
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
-        var identity = SqlTotalsArticleOriginal.ReadCurrentResult(reader, contractId, token, schema32Fixture);
-        if (!identity.Locked.Equals(SqlWriteValue.From(false)))
+        var identity = schema32Fixture ? SqlSectionIdentity.ReadOwned(reader,contractId,token) :
+            SqlSectionIdentity.FromLegacy(SqlTotalsArticleOriginal.ReadCurrentResult(reader,contractId,token));
+        if (identity.Locked)
             throw new SqlWriteDependencyException("Signed estimate cannot rename a section.");
         if (!reader.NextResult() || !reader.Read() || reader.IsDBNull(1) || reader.IsDBNull(2))
             throw new SqlWriteDependencyException("Section is missing, linked or outside the narrow rename scope.");
@@ -94,7 +95,7 @@ public sealed class SqlSectionRenameOriginal
 
     internal IEnumerable<SqlWriteExpectation> Dependencies()
     {
-        foreach (var e in Identity.Dependencies([])) yield return e;
+        foreach (var e in Identity.Dependencies()) yield return e;
         yield return new(new(SqlWriteEntity.Contract, ContractId, "locked"), SqlWriteValue.From(false));
         yield return new(new(SqlWriteEntity.System, SystemId, "contract_id"), SqlWriteValue.From(ContractId));
         yield return new(new(SqlWriteEntity.System, SystemId, "parent_id"), SqlWriteValue.From(ParentId));
@@ -103,7 +104,7 @@ public sealed class SqlSectionRenameOriginal
     }
 
     internal bool SameScope(SqlSectionRenameOriginal current) =>
-        Identity.SameIdentity(current.Identity) && SystemId == current.SystemId &&
+        Identity==current.Identity && SystemId == current.SystemId &&
         ParentId == current.ParentId && Order == current.Order;
 
     internal SqlSectionRenameOriginal WithName(string name) =>
@@ -129,9 +130,7 @@ public sealed class SqlSectionRenameCommand : ISqlWriteAdapter
         FixtureNonce = fixtureNonce;
         this.original = original;
         Intent = intent;
-        scope = new(original.Identity.IdentityScopes().Select(s =>
-            s.Key == new SqlWriteScopeKey(SqlWriteEntity.Object, original.Identity.ObjectId, SqlWriteScopeRole.State)
-                ? s : s with { Mode = SqlWriteLockMode.Exclusive })
+        scope = new(original.Identity.IdentityScopes()
             .Concat([
                 new(new(SqlWriteEntity.System, original.SystemId, SqlWriteScopeRole.Structure), SqlWriteLockMode.Exclusive),
                 new(new(SqlWriteEntity.System, original.SystemId, SqlWriteScopeRole.Identity), SqlWriteLockMode.Exclusive)])
