@@ -95,24 +95,29 @@ public static class SqlServerAgreementFiles
         AgreementPdfIntegrity.RequirePdfPath(sourceFile);
         var original=Path.GetFileName(sourceFile);
         if (original.Length > 255) throw new ArgumentException("Слишком длинное имя PDF (до 255 символов).");
-        using var conn=SqlServerDatabase.Open(connection);
-        var before=SqlServerDatabase.Revision(conn);
-        if (string.IsNullOrWhiteSpace(before) || before != expectedRevision)
-            throw new InvalidOperationException("Карточка изменилась. Откройте её заново.");
         long objectId;
-        using(var owner=new SqlCommand(
-            "SELECT a.object_id FROM dbo.agreements a JOIN dbo.objects o ON o.id=a.object_id " +
-            "WHERE a.id=@id AND a.archived=0 AND o.archived=0",conn))
+        string objectFolder;
+        // Release the preflight connection before touching the filesystem.
+        // The original revision and folder are checked again in the write transaction.
+        using(var conn=SqlServerDatabase.Open(connection))
         {
-            owner.Parameters.Add("@id",SqlDbType.BigInt).Value=agreementId;
-            objectId=SqlInteger.RequireInt64(owner.ExecuteScalar()??throw new InvalidOperationException("Договор не найден."));
+            var before=SqlServerDatabase.Revision(conn);
+            if (string.IsNullOrWhiteSpace(before) || before != expectedRevision)
+                throw new InvalidOperationException("Карточка изменилась. Откройте её заново.");
+            using(var owner=new SqlCommand(
+                "SELECT a.object_id FROM dbo.agreements a JOIN dbo.objects o ON o.id=a.object_id " +
+                "WHERE a.id=@id AND a.archived=0 AND o.archived=0",conn))
+            {
+                owner.Parameters.Add("@id",SqlDbType.BigInt).Value=agreementId;
+                objectId=SqlInteger.RequireInt64(owner.ExecuteScalar()??throw new InvalidOperationException("Договор не найден."));
+            }
+            objectFolder=SqlServerWorkspace.ReadObject(conn,objectId).Folder;
         }
-        var properties=SqlServerWorkspace.ReadObject(conn,objectId);
-        if(!GmcSmeta.Core.Demo.DemoMode.Active && (string.IsNullOrWhiteSpace(properties.Folder) || !Path.IsPathFullyQualified(properties.Folder)))
+        if(!GmcSmeta.Core.Demo.DemoMode.Active && (string.IsNullOrWhiteSpace(objectFolder) || !Path.IsPathFullyQualified(objectFolder)))
             throw new InvalidOperationException("Сначала укажите абсолютную папку документов объекта (локальную или UNC).");
         var folder=GmcSmeta.Core.Demo.DemoMode.Active
             ? DemoSignedFolder(GmcSmeta.Core.Demo.DemoMode.ProfileRoot,agreementId)
-            : Path.GetFullPath(Path.Combine(properties.Folder,"Договоры",agreementId.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            : Path.GetFullPath(Path.Combine(objectFolder,"Договоры",agreementId.ToString(System.Globalization.CultureInfo.InvariantCulture)));
         var destination=GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(folder,Guid.NewGuid().ToString("N")+".pdf"));
         if(destination.Length>2000) throw new ArgumentException("Слишком длинный путь PDF (до 2000 символов).");
         GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder);
@@ -130,13 +135,16 @@ public static class SqlServerAgreementFiles
                 output.Position=0;
                 hash=AgreementPdfIntegrity.ReadHash(output);
             }
+            // Both the transaction and its connection must be disposed inside
+            // the unknown-COMMIT boundary: provider cleanup can also fail.
+            using var conn=SqlServerDatabase.Open(connection);
             using var tx=conn.BeginTransaction(IsolationLevel.Serializable);
             SqlServerWorkspace.CheckRevision(conn,tx,expectedRevision);
             using(var check=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.agreements a WITH(UPDLOCK,HOLDLOCK) JOIN dbo.objects o WITH(UPDLOCK,HOLDLOCK) ON o.id=a.object_id WHERE a.id=@id AND a.object_id=@object AND a.archived=0 AND o.archived=0 AND o.folder=@folder",conn,tx))
             {
                 check.Parameters.Add("@id",SqlDbType.BigInt).Value=agreementId;
                 check.Parameters.Add("@object",SqlDbType.BigInt).Value=objectId;
-                check.Parameters.Add("@folder",SqlDbType.NVarChar,-1).Value=properties.Folder;
+                check.Parameters.Add("@folder",SqlDbType.NVarChar,-1).Value=objectFolder;
                 if(SqlInteger.RequireInt64(check.ExecuteScalar())!=1)throw new InvalidOperationException("Договор, объект или папка изменились. Откройте карточку заново.");
             }
             using(var duplicate=new SqlCommand(

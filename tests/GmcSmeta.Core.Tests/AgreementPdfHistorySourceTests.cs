@@ -58,6 +58,22 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("DemoMode.ProfilePath(path);",agreement);
         Assert.Contains("DemoMode.ProfilePath(destination)",agreement);
         Assert.Contains("DemoSignedFolder(",agreement);
+        var registration=agreement[agreement.IndexOf("public static void AddSignedPdf",StringComparison.Ordinal)..]
+            .Replace("\r\n","\n");
+        Assert.Contains("using(var conn=SqlServerDatabase.Open(connection))",registration);
+        Assert.Contains("objectFolder=SqlServerWorkspace.ReadObject(conn,objectId).Folder;\n        }",registration);
+        Assert.True(registration.IndexOf("objectFolder=SqlServerWorkspace.ReadObject",StringComparison.Ordinal) <
+            registration.IndexOf("input.CopyTo(output);",StringComparison.Ordinal));
+        Assert.Contains("using var conn=SqlServerDatabase.Open(connection);\n            using var tx=conn.BeginTransaction",registration);
+        Assert.True(registration.IndexOf("input.CopyTo(output);",StringComparison.Ordinal) <
+            registration.IndexOf("using var conn=SqlServerDatabase.Open(connection);",StringComparison.Ordinal));
+        Assert.True(registration.IndexOf("using var conn=SqlServerDatabase.Open(connection);",StringComparison.Ordinal) <
+            registration.IndexOf("catch(Exception error)",StringComparison.Ordinal));
+        Assert.Contains("SqlServerWorkspace.CheckRevision(conn,tx,expectedRevision);",registration);
+        Assert.Contains("check.Parameters.Add(\"@folder\",SqlDbType.NVarChar,-1).Value=objectFolder;",registration);
+        Assert.Contains("commitAttempted=true;\n            tx.Commit();",registration);
+        Assert.True(registration.IndexOf("if(commitAttempted)",StringComparison.Ordinal) <
+            registration.IndexOf("if(ownedFile)",StringComparison.Ordinal));
         var docx=ReadSource("src/GmcSmeta.App/DocxTemplateParity.cs");
         Assert.Contains("DemoMode.ProfilePath(candidate)",docx);
         var backup=ReadSource("src/GmcSmeta.Core/Db/BackupPilotPackage.cs");
