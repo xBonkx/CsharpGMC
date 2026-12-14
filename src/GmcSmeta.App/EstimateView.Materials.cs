@@ -1228,7 +1228,11 @@ public partial class EstimateView
         if (sender is not Button button) return;
         var ids = MaterialsColorIds();
         bool Ready() => _scopedReadNonce is null ? MaterialsCellReady : ScopedMaterialsSelection("cost_color", ids) is not null;
-        if (!Ready()) return;
+        if (!Ready())
+        {
+            if (_scopedReadNonce is not null) SetStatus("Цвет недоступен: проверьте выделение и исходные значения S-01.", true);
+            return;
+        }
         if (ids.Length == 0)
         {
             SetStatus("Выделите строки для изменения цвета.", true);
@@ -1238,7 +1242,9 @@ public partial class EstimateView
         var contractId = _contractId;
         var connection = _sqlConnectionString;
         var selection = GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray();
-        bool CanExecute() => Ready() && !_detached && contractId == _contractId &&
+        var originalCells = _scopedMaterialsCells;
+        bool CanExecute() => Ready() && (_scopedReadNonce is null || ReferenceEquals(originalCells, _scopedMaterialsCells)) &&
+            !_detached && contractId == _contractId &&
             connection == _sqlConnectionString && revision == _materialsRevision &&
             ContextMenuTarget.MenuScopeCurrent<MaterialsRow>(MaterialsGrid, selection, null) &&
             MaterialsColorIds().SequenceEqual(ids);
@@ -1284,7 +1290,9 @@ public partial class EstimateView
         var contractId = _contractId;
         var revision = _materialsRevision;
         var connection = _sqlConnectionString;
-        bool CanExecute() => (scoped ? _scopedReadNonce is not null : MaterialsSnapshotReady) && !_detached && contractId == _contractId && revision == _materialsRevision &&
+        var originalCells = _scopedMaterialsCells;
+        bool CanExecute() => (scoped ? _scopedReadNonce is not null && ReferenceEquals(originalCells, _scopedMaterialsCells) :
+            _scopedReadNonce is null && MaterialsSnapshotReady) && !_detached && contractId == _contractId && revision == _materialsRevision &&
             connection == _sqlConnectionString &&
             ContextMenuTarget.MenuScopeCurrent(MaterialsGrid, selection, hit) &&
             MaterialsSelectedIds().OrderBy(id => id).SequenceEqual(selectedIds);
@@ -1508,6 +1516,7 @@ public partial class EstimateView
         {
             if (ScopedMaterialsSelection("cost_color", ids) is { } selection)
                 await SubmitScopedMaterialsSelectionAsync("cost_color", ids, color, selection, "Цвет материалов");
+            else SetStatus("Выбор или данные изменились. Повторите действие.", true);
             return;
         }
         if (!MaterialsCellReady || ids.Length == 0) return;
