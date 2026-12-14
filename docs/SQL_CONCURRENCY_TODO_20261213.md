@@ -36,6 +36,8 @@
 
 14.12.2026 — R02/R03/R04 PARTIAL: ordinary draft extra-line add/edit/delete now reuse transaction-local legacy cores in one owned adapter, exact section/act originals, native readback and operation-bound created ID, exact audit and DML counts, positional SMR via existing calculation. Shared rows, external references, formula graphs/manual totals/sections and broader legal/stage forms remain guarded; move/history/UI and runtime acceptance open. No compile/SQL/WPF/performance run; no DB/release.
 
+14.12.2026 — R02/R03/R04 follow-up: exact add receipt binds all input values and checks canonical defaults, quantity/price use original decimal inputs. Scoped and legacy extra ordering share the same KsExtraOrdering planner and bounded DML; exact original sparse order and native edit inverses use own confirmed readback. Existing Pilot covers disabled/signed guard, creation replay, two-session stale conflicts, edit/undo/redo, order/undo, deletion and cleanup. Shared copy-on-write, formula/section/manual/staged cases, non-extra adapters on acts containing extras, regular UI and actual acceptance remain open. No compile/SQL/WPF/performance run; no DB/release.
+
 ## Результат для сотрудников
 
 Независимые изменения сохраняются без общего замка программы **и без замка всей сметы**. Разные сметы, разные строки одной сметы и независимые поля одной строки не получают ложных конфликтов и не выстраиваются в общую очередь. Одна ячейка и действительно связанные операции согласуются с проверкой исходных значений. Чужие изменения не теряются; конфликт одной команды не сбрасывает остальные независимые правки; Undo отменяет только собственные подтверждённые изменения.

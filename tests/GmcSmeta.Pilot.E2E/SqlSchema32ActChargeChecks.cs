@@ -1311,6 +1311,80 @@ internal static class SqlSchema32ActChargeChecks
         var allocatedUnsign=Signature(Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3])),false);
         Check(SqlWriteReceipt.IsConfirmed(session,allocatedUnsign.Intent,ExecuteSignature(allocatedUnsign)),
             "Allocated act could not be reopened.");
+        var extraAct=Create(Creation(linked[1]),session);
+        var extraActAck=Lifecycle(extraAct);
+        Check(SqlWriteReceipt.IsConfirmed(session,extraAct.Intent,extraActAck),"Extra draft creation failed.");
+        var extraActId=Await(extraAct.ReadConfirmedCreatedIdAsync(cs,session,extraActAck));
+        SqlActExtraCommand.Original ExtraBasis()=>Await(SqlActExtraCommand.CaptureOwnedSchema32Async(
+            cs,nonce,linked[1],extraActId,sectionId));
+        SqlActExtraCommand AddExtra(string title,Guid owner)=>SqlActExtraCommand.Add(nonce,ExtraBasis(),
+            title,"шт",2m,10.5m,Guid.NewGuid(),owner);
+        SqlWriteExecutionResult ExtraWrite(SqlActExtraCommand cmd)=>SqlWriteExecutor.Execute(cs,cmd.Intent,cmd);
+        SqlWriteExecutionResult ExtraApplied(SqlActExtraCommand cmd)
+        {
+            var result=ExtraWrite(cmd);
+            Check(SqlWriteReceipt.IsConfirmed(cmd.Intent.ClientSessionId,cmd.Intent,result),
+                "KS extra failed: "+result.ErrorType+"/"+result.SqlErrorNumber);
+            return result;
+        }
+        var extraDisabled=AddExtra("Disabled extra",session);
+        Check(ExtraWrite(extraDisabled).State==SqlWriteExecutionState.Rejected,"Disabled extra admitted.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var enable=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=@kind AND enabled=0 AND protocol_version=2",conn,tx);
+            enable.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlActExtraCommand.FixtureKind;
+            Check(enable.ExecuteNonQuery()==1,"Missing extra adapter registration.");
+            tx.Commit();
+        }
+        Refuse(()=>Await(SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[4],sectionId)));
+        var emptyExtra=ExtraBasis();
+        var addExtra=AddExtra("S1 extra A",session);
+        var addStale=AddExtra("Stale extra",peer);
+        var addExtraAck=ExtraApplied(addExtra);
+        var extraId=Await(addExtra.ReadConfirmedCreatedIdAsync(cs,session,addExtraAck));
+        Check(ExtraWrite(addExtra).AlreadyRecorded &&
+            ExtraWrite(addStale).State==SqlWriteExecutionState.Rejected &&
+            ExtraBasis().Positions.Single(p=>p.Id==extraId).Qty==2d,
+            "Extra create identity, replay or stale guard failed.");
+        var secondExtra=AddExtra("S1 extra B",peer);
+        var secondExtraAck=ExtraApplied(secondExtra);
+        var secondExtraId=Await(secondExtra.ReadConfirmedCreatedIdAsync(cs,peer,secondExtraAck));
+        SqlActExtraCommand EditExtra(string title,decimal price,Guid owner)=>SqlActExtraCommand.Edit(nonce,ExtraBasis(),
+            extraId,title,"шт",price,Guid.NewGuid(),owner);
+        var editExtra=EditExtra("S1 edited",23.75m,session);
+        var staleExtra=EditExtra("S1 stale edit",99m,peer);
+        var editExtraAck=ExtraApplied(editExtra);
+        Check(ExtraWrite(staleExtra).State==SqlWriteExecutionState.Rejected &&
+            ExtraBasis().Lines.Single(l=>l.PositionId==extraId).Price==23.75d,
+            "Extra edit price or stale guard failed.");
+        var extraUndo=editExtra.CreateInverse(session,editExtraAck,Guid.NewGuid());
+        var extraUndoAck=ExtraApplied(extraUndo);
+        Check(ExtraBasis().Positions.Single(p=>p.Id==extraId).Name=="S1 extra A","Own extra undo failed.");
+        var extraRedo=extraUndo.CreateInverse(session,extraUndoAck,Guid.NewGuid());
+        ExtraApplied(extraRedo);
+        var oldExtraOrder=ExtraBasis();
+        var extraMove=SqlActExtraCommand.Move(nonce,oldExtraOrder,secondExtraId,0,extraId,true,Guid.NewGuid(),peer);
+        var extraMoveAck=ExtraApplied(extraMove);
+        Check(ExtraBasis().Positions.Single(p=>p.Id==secondExtraId).Order<ExtraBasis().Positions.Single(p=>p.Id==extraId).Order,
+            "Extra movement did not apply exact order.");
+        var moveUndo=extraMove.CreateInverse(peer,extraMoveAck,Guid.NewGuid());
+        ExtraApplied(moveUndo);
+        Check(ExtraBasis().Positions.SequenceEqual(oldExtraOrder.Positions),"Extra order undo lost original numbering.");
+        var removeExtra=SqlActExtraCommand.Delete(nonce,ExtraBasis(),extraId,Guid.NewGuid(),session);
+        var removeStale=SqlActExtraCommand.Delete(nonce,ExtraBasis(),extraId,Guid.NewGuid(),peer);
+        ExtraApplied(removeExtra);
+        Check(ExtraWrite(removeStale).State==SqlWriteExecutionState.Rejected,"Stale extra deletion applied.");
+        ExtraApplied(SqlActExtraCommand.Delete(nonce,ExtraBasis(),secondExtraId,Guid.NewGuid(),peer));
+        var clearedExtra=ExtraBasis();
+        Check(clearedExtra.Positions.SequenceEqual(emptyExtra.Positions) && clearedExtra.Lines.SequenceEqual(emptyExtra.Lines)
+            && clearedExtra.Smr==emptyExtra.Smr,"Extra lifecycle changed other rows or SMR.");
+        var deleteExtraAct=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,
+            Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId)),Guid.NewGuid(),session);
+        Check(SqlWriteReceipt.IsConfirmed(session,deleteExtraAct.Intent,Lifecycle(deleteExtraAct)),"Extra draft cleanup failed.");
+        Pass("s1_schema32_act_extra_add_edit_order_delete_own_inverse_and_stale_peer");
         var adjustedDelayed=Adjustment(AdjustmentBasis(),"total",1m);
         var delayedRate=ContractRate(ContractRateBasis(),5m);
         Pass("s1_schema32_contract_discount_inheritance_protected_acts_exact_receipts_and_adjusted_editors");

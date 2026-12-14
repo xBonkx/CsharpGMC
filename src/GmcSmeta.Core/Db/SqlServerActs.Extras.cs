@@ -262,21 +262,42 @@ public static partial class SqlServerActs
         catch(InvalidOperationException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message,rev); }
         if(roots.Select(r=>r.Id).SequenceEqual(ordered))
             return QuantityDocumentReceipt(conn, tx, row.ContractId, rev, documentBaseline);
-        for(int i=0;i<ordered.Count;i++)
-        {
-            using var update=new SqlCommand(
-                "UPDATE dbo.positions SET [order]=@n WHERE id=@id AND system_id=@sys",conn,tx);
-            update.Parameters.Add("@n",SqlDbType.Int).Value=i;
-            update.Parameters.Add("@id",SqlDbType.BigInt).Value=ordered[i];
-            update.Parameters.Add("@sys",SqlDbType.BigInt).Value=row.SystemId;
-            if(update.ExecuteNonQuery()!=1)
-                throw new DBConcurrencyException("При перемещении пропала позиция.");
-        }
-        LogExtra(conn,tx,actId,row.ContractId,"line",$"Позиция {positionId}: изменение порядка в КС-2");
+        WriteExtraOrder(conn,tx,actId,row,positionId,ordered.Select((id,i)=>(id,i)));
         var updated=SqlServerDatabase.BumpPositionRevision(conn,tx);
         var receipt = QuantityDocumentReceipt(conn, tx, row.ContractId, updated, documentBaseline);
         tx.Commit();
         return receipt;
+    }
+
+    internal static void MoveExtraLineCore(SqlConnection conn,SqlTransaction tx,long contractId,
+        long actId,long positionId,long systemId,IEnumerable<(long Id,int Order)> changes)
+    {
+        var row=RequireExtraCore(conn,tx,actId,positionId,contractId);
+        if(row.SystemId!=systemId || SharedExtra(conn,tx,actId,positionId))
+            throw new SqlWriteDependencyException("Позиция используется в другом акте или разделе.");
+        WriteExtraOrder(conn,tx,actId,row,positionId,changes);
+    }
+
+    private static void WriteExtraOrder(SqlConnection conn,SqlTransaction tx,long actId,ExtraContext row,
+        long positionId,IEnumerable<(long Id,int Order)> changes)
+    {
+        // Use the same exact DML for legacy renumbering and scoped changes.
+        foreach(var part in changes.Chunk(128))
+        {
+            var commands=new List<SqlBatchCommand>(part.Length);
+            foreach(var (id,order) in part)
+            {
+                var update=new SqlBatchCommand(
+                    "UPDATE dbo.positions SET [order]=@n WHERE id=@id AND system_id=@sys AND parent_id IS NULL");
+                update.Parameters.Add("@n",SqlDbType.Int).Value=order;
+                update.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
+                update.Parameters.Add("@sys",SqlDbType.BigInt).Value=row.SystemId;
+                commands.Add(update);
+            }
+            if(SqlDmlCount.ExecuteBatch(conn,tx,commands).Any(n=>n!=1))
+                throw new DBConcurrencyException("При перемещении пропала позиция.");
+        }
+        LogExtra(conn,tx,actId,row.ContractId,"line",$"Позиция {positionId}: изменение порядка в КС-2");
     }
 
     public static SqlServerDatabase.SaveResult DeleteExtraLine(string connectionString,
