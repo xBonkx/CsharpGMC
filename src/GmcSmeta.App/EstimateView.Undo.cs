@@ -439,6 +439,8 @@ public partial class EstimateView
         if (_scopedReadNonce is not null && key == Key.V && modifiers == ModifierKeys.Control)
             return selection.Length == 1 && ReferenceEquals(EstimateGrid.SelectedItem, anchor) &&
                 CanPasteScopedNumber(anchor, Field(cell.Column));
+        if (_scopedReadNonce is not null && reorder)
+            return _estimate is { } document && ScopedStructureReady(document, selection, reorder: true);
         if (!CanAppendImport(_serverRevision)) return false;
 
         var single = selection.Length == 1 && ReferenceEquals(EstimateGrid.SelectedItem, anchor);

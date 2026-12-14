@@ -337,7 +337,7 @@ public partial class EstimateView
         _scopedWritePending = true;
         var pending = Interlocked.Increment(ref _pendingWrites);
         InvalidateSparseReadback(); // structural financial edit: full reload
-        if (_inlineStagesOn && IsScopedStageCommand(prepared.Adapter))
+        if (_inlineStagesOn && (IsScopedStageCommand(prepared.Adapter) || prepared.Adapter is SqlPositionOrderCommand))
         {
             _stageReadbackRequired = true;
             RefreshInlineStagesSelectionButtons();

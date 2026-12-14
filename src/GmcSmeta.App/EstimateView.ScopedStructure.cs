@@ -11,20 +11,31 @@ public partial class EstimateView
     // The existing real-selection and document-order rules apply to both routes.
     private bool ScopedStructureReady(EstimateDocument snapshot, IReadOnlyList<EditableEstimateRow> selection, bool reorder)
     {
-        if (!ScopedStructureContextReady(snapshot) ||
+        if (!ScopedStructureContextReady(snapshot, allowInlineOrder: reorder &&
+                selection.Count > 0 && !selection[0].IsSystem) ||
             !CommandSelectionCurrent(selection, allowAreaSummary: reorder)) return false;
         if (!reorder) return selection.Count == 1 && selection[0].IsSystem;
         if (selection.Count == 0) return false;
         return ScopedOrderViewReady &&
-            (selection.Count == 1 || selection.All(row => !row.IsSystem && !row.IsSub &&
+            (selection.Count == 1 || selection.All(row => !row.IsSystem &&
                 row.Source.SystemId == selection[0].Source.SystemId));
     }
 
-    private bool ScopedStructureContextReady(EstimateDocument snapshot) =>
+    private bool ScopedStructureContextReady(EstimateDocument snapshot, bool allowInlineOrder = false) =>
         _scopedStructureIdentity is { } original && original.ContractId == _contractId &&
         original.ProtocolEpoch == _scopedCursor?.ProtocolEpoch &&
         !snapshot.Locked && ScopedEstimateReady(snapshot) && EstimateWriteStateCurrent() &&
-        _visibleEstimateMode == "estimate" && !_inlineStagesOn && !HasActiveEstimateEdit();
+        _visibleEstimateMode == "estimate" && !HasActiveEstimateEdit() &&
+        (!_inlineStagesOn || allowInlineOrder && ScopedInlinePositionOrderReady);
+
+    // Reordering preserves parent/source identity and allocations. The same
+    // full unfiltered, settled stage projection required by the legacy route
+    // is required here, additionally pinned to the owned scoped epoch.
+    private bool ScopedInlinePositionOrderReady =>
+        _inlineStagesFilter == StageAllocationPresentation.All &&
+        !_inlineStagesLoading && !_inlineStageCommandBusy && _stageEditSession is null &&
+        _inlineStagesData is { } data && data.ScopedCursor is { } cursor &&
+        cursor.ProtocolEpoch == _scopedCursor?.ProtocolEpoch && data.Revision == _serverRevision;
 
     private bool ScopedOrderViewReady =>
         _temporarySort == EstimateViewProjection.DocumentOrder &&

@@ -145,6 +145,14 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("await DropScopedOrderAsync(snapshot, source, destination)", drag);
         Assert.Contains("allowCrossSystem: false", drag);
         Assert.Contains("await ApplyScopedOrderAsync(snapshot, selected, step.Preview)", drag);
+        Assert.Contains("allowInlineOrder: data.Kind == DragKind.Rows", drag);
+        Assert.Contains("!selected.Select(r => (long)(r.Source.ParentPositionId ?? r.Id)).ToHashSet().SetEquals(source.Ids)", drag);
+        Assert.DoesNotContain("selection.Any(r => r.IsSub)", drag);
+        Assert.Contains("ScopedInlinePositionOrderReady", structure);
+        Assert.Contains("_inlineStagesFilter == StageAllocationPresentation.All", structure);
+        Assert.Contains("_stageEditSession is null", structure);
+        Assert.Contains("data.ScopedCursor is { } cursor", structure);
+        Assert.Contains("IsScopedStageCommand(prepared.Adapter) || prepared.Adapter is SqlPositionOrderCommand", scoped);
         Assert.Contains("SqlSectionRenameCommand.CreateOwnedSchema32", structure);
         Assert.Contains("SqlSectionOrderCommand.CreateOwnedSchema32", structure);
         Assert.Contains("await SubmitScopedEstimateAsync", structure);

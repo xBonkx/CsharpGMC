@@ -246,6 +246,9 @@ public sealed class EstimateKeyboardRouteSourceTests
         Assert.Contains("ContextMenuTarget.KeyboardCell(EstimateGrid)", policy);
         Assert.Contains("!CommandSelectionCurrent(selection, allowAreaSummary: reorder)", policy);
         Assert.Contains("!CanAppendImport(_serverRevision)", policy);
+        var scopedOrder = policy.IndexOf("if (_scopedReadNonce is not null && reorder)", StringComparison.Ordinal);
+        Assert.True(scopedOrder >= 0 && scopedOrder < policy.IndexOf("!CanAppendImport(_serverRevision)", StringComparison.Ordinal));
+        Assert.Contains("ScopedStructureReady(document, selection, reorder: true)", policy);
         Assert.Contains("Key.Delete => single || positionsOnly", policy);
         Assert.Contains("Key.Up or Key.Down when modifiers == ModifierKeys.Alt", policy);
         Assert.Contains("CanReorderEstimateRows && (single || positionsOnly && IsDragPilot())", policy);

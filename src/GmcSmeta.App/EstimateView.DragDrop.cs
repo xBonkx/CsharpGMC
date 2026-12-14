@@ -56,7 +56,7 @@ public partial class EstimateView
 
     private bool CanDragEstimate => _isKp && IsDragPilot() && !IsMovePickerPinned &&
         (_scopedReadNonce is not null
-            ? _estimate is { } snapshot && ScopedStructureContextReady(snapshot) && ScopedOrderViewReady
+            ? _estimate is { } snapshot && ScopedStructureContextReady(snapshot, allowInlineOrder: true) && ScopedOrderViewReady
             : CanReorderEstimateRows || CanQueueMovePlacement);
 
     private IReadOnlyList<EditableEstimateRow> DragRows => _movePreviewIndex?.Rows ?? _rows;
@@ -83,7 +83,7 @@ public partial class EstimateView
         (_scopedReadNonce is not null
             ? data.ScopedSnapshot is { } snapshot && data.Preview is null &&
                 data.ScopedEpoch == _scopedCursor?.ProtocolEpoch &&
-                ScopedStructureContextReady(snapshot) && ScopedOrderViewReady
+                ScopedStructureContextReady(snapshot, allowInlineOrder: data.Kind == DragKind.Rows) && ScopedOrderViewReady
             : data.ScopedSnapshot is null && (data.Preview is null
                 ? CanReorderEstimateRows && data.Revision == _serverRevision
                 : CanQueueMovePlacement && ReferenceEquals(data.Preview, _movePreview) &&
@@ -211,7 +211,7 @@ public partial class EstimateView
         if (!DragSelectionCurrent(selection)) return;
         var scopedSnapshot = _scopedReadNonce is not null ? _estimate : null;
         if (scopedSnapshot is not null &&
-            (!ScopedStructureReady(scopedSnapshot, selection, reorder: true) || selection.Any(r => r.IsSub)))
+            !ScopedStructureReady(scopedSnapshot, selection, reorder: true))
             return;
         var preview = scopedSnapshot is null && CanQueueMovePlacement ? _movePreview : null;
         var dragRevision = preview is null ? _serverRevision : _publishedEstimateRevision;
@@ -490,8 +490,8 @@ public partial class EstimateView
         EstimateMovePreview.ArrowStep? step;
         if (source.Kind == DragKind.Rows)
         {
-            if (selected.Any(r => r.IsSystem || r.IsSub || r.Source.SystemId != destination.SystemId) ||
-                !selected.Select(r => (long)r.Id).ToHashSet().SetEquals(source.Ids)) return;
+            if (selected.Any(r => r.IsSystem || r.Source.SystemId != destination.SystemId) ||
+                !selected.Select(r => (long)(r.Source.ParentPositionId ?? r.Id)).ToHashSet().SetEquals(source.Ids)) return;
             step = EstimateMovePreview.TryPlanPositionPlacement(snapshot, source.Ids,
                 destination.SystemId, destination.AfterId, allowCrossSystem: false);
         }
