@@ -61,5 +61,20 @@ public sealed class TrashReadLifecycleTests
         Assert.Contains("await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(forget.Intent, forget)", stages);
         Assert.Contains("await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command)", stages);
         Assert.Contains("restoration.ReadReceiptValues(conn, tx, token)", stages);
+        var scoped = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.ScopedDiscount.cs"));
+        Assert.Contains("ReadScopedObjectNavigation", scoped);
+        var view = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.xaml.cs"));
+        Assert.Contains("main.PublishScopedTrashNavigation(this, restoredNavigation)", view);
+        var navigation = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MainWindow.SqlServer.cs"));
+        var start = navigation.IndexOf("internal void PublishScopedTrashNavigation(", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var end = navigation.IndexOf("private long _stageNavigationRequest", start, StringComparison.Ordinal);
+        var route = navigation[start..end];
+        Assert.Contains("new EstimateView(_serverConn, restored, connection, nonce)", route);
+        Assert.Contains("ReferenceEquals(PageHost.Content, source)", route);
+        Assert.Contains("source.ScopedCursor", route);
+        Assert.DoesNotContain("ReloadAndSelect(", route);
+        Assert.DoesNotContain("SqlServerDatabase.Revision(", route);
+        Assert.DoesNotContain("OpenEstimate(", route);
     }
 }
