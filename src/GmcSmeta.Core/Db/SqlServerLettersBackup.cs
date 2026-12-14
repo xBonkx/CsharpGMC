@@ -11,10 +11,14 @@ public static class SqlServerLettersBackup
     public sealed record HistoryRecord(Guid LetterId, long Revision, string PayloadJson, DateTime SavedUtc);
     public sealed record ReleaseRecord(Guid LetterId, string Path, string Fingerprint, string ManifestSha256, bool Combined);
 
-    public sealed record ArchiveSnapshot(IReadOnlyList<LetterDocument> Letters, IReadOnlyList<HistoryRecord> History);
+    public sealed record ArchiveSnapshot(IReadOnlyList<LetterDocument> Letters, IReadOnlyList<HistoryRecord> History,
+        IReadOnlyList<ReleaseRecord> Releases);
 
     private const string HistorySql =
         "SELECT letter_id,revision,payload_json,saved_utc FROM dbo.gmc_letter_history ORDER BY letter_id,revision,id";
+
+    private const string ReleaseSql =
+        "SELECT letter_id,relative_path,fingerprint,manifest_sha256,combined FROM dbo.gmc_letter_releases ORDER BY letter_id,id";
 
     private static SqlConnection OpenArchive(string connectionString)
     {
@@ -59,15 +63,19 @@ public static class SqlServerLettersBackup
         using var tx = conn.BeginTransaction(state == 1 ? IsolationLevel.Snapshot : IsolationLevel.Serializable);
         IReadOnlyList<LetterDocument> letters;
         IReadOnlyList<HistoryRecord> history;
-        using (var cmd = new SqlCommand(SqlServerLetters.ListSql + "; " + HistorySql, conn, tx))
+        var releases = new List<ReleaseRecord>();
+        using (var cmd = new SqlCommand(SqlServerLetters.ListSql + "; " + HistorySql + "; " + ReleaseSql, conn, tx))
         using (var r = cmd.ExecuteReader())
         {
             letters = SqlServerLetters.ReadList(r);
             if (!r.NextResult()) throw new InvalidDataException("Отсутствует история писем в снимке.");
             history = ReadHistory(r);
+            if (!r.NextResult()) throw new InvalidDataException("Отсутствует опись выпусков в снимке.");
+            while (r.Read())
+                releases.Add(new ReleaseRecord(r.GetGuid(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetBoolean(4)));
         }
         tx.Commit();
-        return new ArchiveSnapshot(letters, history);
+        return new ArchiveSnapshot(letters, history, releases);
     }
 
     public static void Restore(string connectionString, IReadOnlyList<LetterDocument> letters,
