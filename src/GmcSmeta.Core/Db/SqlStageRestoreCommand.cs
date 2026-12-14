@@ -15,7 +15,7 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
     public string Kind => FixtureKind;
 
     internal sealed record Snapshot(long TrashId, long OldId, long FullId, long ObjectId, int Number,
-        string Name, string Mode, decimal Smr, decimal Transport, string Digest);
+        string Name, string Mode, decimal Smr, decimal Transport, string Digest, long? AgreementId);
     internal sealed record Original(Snapshot Snapshot, SqlStageCreationCommand.Original Group,
         SqlStageTargetCommand.NativeMoney Money, IReadOnlyList<SqlServerStages.ParentMoneyPart> Parts,
         string DistributionDigest);
@@ -56,6 +56,10 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
             new(new(SqlWriteEntity.Object, s.ObjectId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive),
             new(new(SqlWriteEntity.Trash, s.TrashId, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive)
         };
+        if (s.AgreementId is long agreement)
+            foreach (var role in new[] { SqlWriteScopeRole.State, SqlWriteScopeRole.Identity, SqlWriteScopeRole.Membership })
+                requests.Add(new(new(SqlWriteEntity.Agreement, agreement, role),
+                    role == SqlWriteScopeRole.Membership ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared));
         foreach (var id in money.Stages.Select(stage => stage.Id).Append(s.FullId).Append(s.OldId))
             requests.Add(new(new(SqlWriteEntity.Contract, id, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive));
         foreach (var id in new[] { s.FullId, s.OldId })
@@ -71,7 +75,7 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
         SqlServerTrash.StageRestoreRecord record, CancellationToken token = default)
     {
         var root = record.Document.RootElement;
-        TrashRestoreSafety.ValidateSnapshot(root, record.Entry.Kind, allowStage: true);
+        TrashRestoreSafety.ValidateSnapshot(root, record.Entry.Kind, allowStage: true, allowStageAgreement: true);
         var stage = root.GetProperty("contracts")[0];
         if (!stage.TryGetProperty("stage_of", out var parent) || parent.ValueKind != JsonValueKind.Number ||
             !stage.TryGetProperty("stage_sum", out var target) || target.ValueKind != JsonValueKind.Null)
@@ -79,10 +83,12 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
         var snapshot = new Snapshot(trashId, stage.GetProperty("id").GetInt64(), parent.GetInt64(),
             stage.GetProperty("object_id").GetInt64(), stage.GetProperty("stage_no").GetInt32(),
             stage.GetProperty("name").GetString() ?? "", stage.GetProperty("smr_mode").GetString() ?? "",
-            Amount("smr_amount"), Amount("transport_amount"), record.Digest);
+            Amount("smr_amount"), Amount("transport_amount"), record.Digest,
+            stage.TryGetProperty("agreement_id", out var agreement) && agreement.ValueKind != JsonValueKind.Null
+                ? agreement.GetInt64() : null);
         var group = SqlStageCreationCommand.Read(conn, tx, snapshot.FullId, false, token, validateCreation: false);
         if (snapshot.OldId <= 0 || snapshot.Number <= 0 || snapshot.ObjectId != group.ObjectId ||
-            group.AgreementId is not null || group.Members.Any(m => m.Number == snapshot.Number))
+            group.AgreementId != snapshot.AgreementId || group.Members.Any(m => m.Number == snapshot.Number))
             throw new SqlWriteDependencyException("Исходное КП или номер восстанавливаемого этапа изменились.");
         using (var old = new SqlCommand("SELECT id FROM dbo.contracts WHERE id=@old", conn, tx))
         {
@@ -139,6 +145,12 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
             SELECT TOP(2) c.id FROM dbo.change_log l JOIN dbo.contracts c ON c.id=l.entity_id
             WHERE l.entity=N'contract' AND l.action=N'restore' AND l.contract_id=c.id AND c.stage_of=@full
               AND c.object_id=@object AND c.stage_no=@number
+              AND (c.agreement_id=@agreement OR (c.agreement_id IS NULL AND @agreement IS NULL))
+              AND EXISTS(SELECT 1 FROM dbo.contracts f JOIN dbo.objects o ON o.id=f.object_id
+                  LEFT JOIN dbo.agreements g ON g.id=f.agreement_id AND g.object_id=f.object_id
+                  WHERE f.id=c.stage_of AND f.object_id=c.object_id AND o.archived=0
+                    AND (f.agreement_id=c.agreement_id OR (f.agreement_id IS NULL AND c.agreement_id IS NULL))
+                    AND (f.agreement_id IS NULL OR (g.id IS NOT NULL AND g.archived=0)))
               AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker
               AND NOT EXISTS(SELECT 1 FROM dbo.trash WHERE id=@trash)
             """, conn, tx);
@@ -146,6 +158,7 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = s.FullId;
         cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = s.ObjectId;
         cmd.Parameters.Add("@number", SqlDbType.Int).Value = s.Number;
+        cmd.Parameters.Add("@agreement", SqlDbType.BigInt).Value = (object?)s.AgreementId ?? DBNull.Value;
         cmd.Parameters.Add("@marker", SqlDbType.NVarChar, 100).Value = Marker;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
