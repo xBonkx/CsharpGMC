@@ -18,12 +18,21 @@ public sealed record SourceInventory(MethodInventory[] Methods, FileDiagnostic[]
 /// </summary>
 public static class Inventory
 {
-    private static readonly Regex SqlWrite = new(
-        @"\b(?:INSERT\s+(?:INTO\s+)?|UPDATE\s+|DELETE\s+(?:FROM\s+)?|MERGE\s+(?:INTO\s+)?|TRUNCATE\s+TABLE\s+)(?<table>(?:\[?dbo\]?\.)?\[?[A-Za-z_][A-Za-z_0-9]*\]?)",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private const RegexOptions SqlOptions = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+    private const string Identifier = @"(?:\[[#@]?[A-Za-z_][A-Za-z_0-9]*\]|[#@]?[A-Za-z_][A-Za-z_0-9]*)";
+    private const string Target = @"(?<table>(?:" + Identifier + @"\s*\.\s*){0,3}" + Identifier + @")(?![A-Za-z_0-9]|\s*\.)";
+    private const string DmlVerb = @"\b(?:INSERT\s+(?:INTO\s+)?|UPDATE\s+|DELETE\s+(?:FROM\s+)?|MERGE\s+(?:INTO\s+)?|TRUNCATE\s+TABLE\s+|BULK\s+INSERT\s+)";
+    private static readonly Regex SqlWrite = new(DmlVerb + Target, SqlOptions);
+    private static readonly Regex SqlInto = new(@"\b(?:SELECT|OUTPUT)\b[^;]*?\bINTO\s+" + Target, SqlOptions);
+    private static readonly Regex DynamicWrite = new(
+        DmlVerb + @"(?:" + Identifier + @"\s*\.\s*){0,3}\s*\?|\b(?:SELECT|OUTPUT)\b[^;]*?\bINTO\s+(?:" + Identifier + @"\s*\.\s*){0,3}\s*\?",
+        SqlOptions);
     private static readonly Regex SqlDdl = new(
-        @"\b(?:CREATE|ALTER|DROP)\s+(?:TABLE|INDEX|PROCEDURE|TRIGGER|VIEW|DATABASE|SCHEMA)\b",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        @"\b(?:(?:CREATE(?:\s+OR\s+ALTER)?|ALTER|DROP)\s+(?:TABLE|INDEX|PROC(?:EDURE)?|TRIGGER|VIEW|DATABASE|SCHEMA|FUNCTION|SEQUENCE|SYNONYM|USER|ROLE)|(?:ENABLE|DISABLE)\s+TRIGGER)\b",
+        SqlOptions);
+    private static readonly Regex SqlExecution = new(
+        @"\bEXEC(?:UTE)?(?:\s*\(|\s+[@\[\w])|\bsp_executesql\b|\b(?:GRANT|DENY|REVOKE)\s+\w+",
+        SqlOptions);
     private static readonly Regex RawRevisionLock = new(
         @"\bmeta\b[\s\S]*\bUPDLOCK\b[\s\S]*\brev\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -65,7 +74,8 @@ public static class Inventory
                 Add(call, "RevisionHelper", name);
             else if (name is "Execute" or "ExecuteAsync" or "ExecuteSqlRaw" or "ExecuteSqlRawAsync" or
                      "ExecuteUpdate" or "ExecuteUpdateAsync" or "ExecuteDelete" or "ExecuteDeleteAsync" or
-                     "SaveChanges" or "SaveChangesAsync")
+                     "ExecuteSql" or "ExecuteSqlAsync" or "ExecuteSqlInterpolated" or "ExecuteSqlInterpolatedAsync" or
+                     "ExecuteSqlCommand" or "ExecuteSqlCommandAsync" or "SaveChanges" or "SaveChangesAsync")
                 Add(call, "GenericExecutionCandidate", name);
             if (name == "CreateCommand") Add(call, "CommandFactoryCandidate", name);
         }
@@ -92,20 +102,19 @@ public static class Inventory
 
         void InspectSql(SyntaxNode site, string text)
         {
-            var matches = SqlWrite.Matches(text);
-            if (matches.Count > 0)
+            var matches = SqlWrite.Matches(text).Cast<Match>().Concat(SqlInto.Matches(text).Cast<Match>()).ToArray();
+            if (matches.Length > 0)
             {
                 Add(site, "SqlWriteLiteralCandidate", "DML");
                 var owner = Owner(site, root);
                 if (!tables.TryGetValue(owner, out var direct)) tables[owner] = direct = [];
                 foreach (Match match in matches)
-                    direct.Add(match.Groups["table"].Value.Replace("[", "").Replace("]", ""));
+                    direct.Add(Regex.Replace(match.Groups["table"].Value.Replace("[", "").Replace("]", ""), @"\s+", ""));
             }
-            // Dynamic identifiers may prevent table extraction; retain an explicit candidate.
-            else if (Regex.IsMatch(text, @"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|MERGE\s+INTO|TRUNCATE\s+TABLE)\s+\?",
-                         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
-                Add(site, "DynamicSqlWriteCandidate", "DML");
+            // A batch can contain both static and dynamic targets; do not hide the latter.
+            if (DynamicWrite.IsMatch(text)) Add(site, "DynamicSqlWriteCandidate", "DML");
             if (SqlDdl.IsMatch(text)) Add(site, "SchemaLiteralCandidate", "DDL");
+            if (SqlExecution.IsMatch(text)) Add(site, "SqlExecutionCandidate", "EXEC/permissions");
             if (RawRevisionLock.IsMatch(text)) Add(site, "RawRevisionLockCandidate", "meta.rev");
         }
 
@@ -121,6 +130,10 @@ public static class Inventory
         }).OrderBy(m => m.Line).ToArray();
         return new SourceInventory(methods, diagnostics.OrderBy(d => d.Line).ToArray());
     }
+
+    internal static bool IsScriptCandidate(string line) =>
+        SqlWrite.IsMatch(line) || SqlInto.IsMatch(line) || SqlDdl.IsMatch(line) || SqlExecution.IsMatch(line) ||
+        Regex.IsMatch(line, @"\b(?:sqlcmd|Invoke-Sqlcmd|Invoke-DbaQuery|ExecuteNonQuery|SqlBulkCopy|WriteToServer|pyodbc|pymssql|bcp|sqlpackage)\b", SqlOptions);
 
     private static SyntaxNode Owner(SyntaxNode node, SyntaxNode root) =>
         node.Ancestors().FirstOrDefault(n => n is BaseMethodDeclarationSyntax or
