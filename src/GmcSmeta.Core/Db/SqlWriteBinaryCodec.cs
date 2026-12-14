@@ -47,8 +47,16 @@ internal static class SqlWriteBinaryCodec
         Text(writer, target.Field);
     }
 
-    internal static SqlWriteTarget Target(BinaryReader reader) =>
-        new((SqlWriteEntity)reader.ReadInt32(), reader.ReadInt64(), Text(reader, 64));
+    internal static SqlWriteTarget Target(BinaryReader reader)
+    {
+        var entity = (SqlWriteEntity)reader.ReadInt32();
+        var id = reader.ReadInt64();
+        var field = Text(reader, 64);
+        var target = new SqlWriteTarget(entity, id, field);
+        if (!string.Equals(field, target.Field, StringComparison.Ordinal))
+            throw new InvalidDataException("Noncanonical target field encoding.");
+        return target;
+    }
 
     internal static void Text(BinaryWriter writer, string text)
     {
@@ -117,7 +125,7 @@ internal static class SqlWriteBinaryCodec
             4 => reader.ReadInt16(),
             5 => reader.ReadInt32(),
             6 => reader.ReadInt64(),
-            7 => decimal.Parse(Text(reader), NumberStyles.Float, CultureInfo.InvariantCulture),
+            7 => ReadDecimal(reader),
             8 => BitConverter.Int64BitsToDouble(reader.ReadInt64()),
             9 => BitConverter.Int32BitsToSingle(reader.ReadInt32()),
             10 => DateTime.FromBinary(reader.ReadInt64()),
@@ -126,6 +134,17 @@ internal static class SqlWriteBinaryCodec
             _ => throw new InvalidDataException("Unknown scalar encoding.")
         };
         return SqlWriteValue.From(value);
+    }
+
+    private static decimal ReadDecimal(BinaryReader reader)
+    {
+        // G29 emits at most 29 significant digits plus sign, point and exponent.
+        // Parsing alone may silently round excess precision or accept aliases.
+        var text = Text(reader, 40);
+        if (!decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ||
+            !string.Equals(text, value.ToString("G29", CultureInfo.InvariantCulture), StringComparison.Ordinal))
+            throw new InvalidDataException("Noncanonical decimal scalar encoding.");
+        return value;
     }
 
     internal static byte[] Bytes(BinaryReader reader, int count)
