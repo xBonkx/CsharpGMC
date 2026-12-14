@@ -522,9 +522,16 @@ public sealed class LettersArchive
                         fingerprint, Convert.ToHexString(SHA256.HashData(manifestBytes)).ToLowerInvariant(), combined));
                 }
             }
-            if (expectedReceipts is not null &&
-                (expectedReceipts.Count != releases.Count || !expectedReceipts.ToHashSet().SetEquals(releases)))
-                throw new InvalidDataException("Файлы выпусков не совпадают с SQL-описью резервной копии.");
+            if (expectedReceipts is not null)
+            {
+                static SqlServerLettersBackup.ReleaseRecord NormalizeHash(SqlServerLettersBackup.ReleaseRecord receipt) =>
+                    receipt with { ManifestSha256 = receipt.ManifestSha256.ToLowerInvariant() };
+                var receiptSet = expectedReceipts.Select(NormalizeHash).ToHashSet();
+                if (receiptSet.Count != expectedReceipts.Count || receiptSet.Count != releases.Count ||
+                    !receiptSet.SetEquals(releases.Select(NormalizeHash)))
+                    throw new InvalidDataException("Файлы выпусков не совпадают с SQL-описью резервной копии.");
+                releases = expectedReceipts; // restore the captured SQL values, not reconstructed receipts
+            }
             GmcSmeta.Core.Demo.DemoMode.ProfilePath(staging);
             GmcSmeta.Core.Demo.DemoMode.ProfilePath(destination);
             Directory.Move(staging, destination);
