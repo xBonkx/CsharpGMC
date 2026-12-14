@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using GmcSmeta.Core;
@@ -56,11 +57,16 @@ public partial class EstimateView
     private CostTotalsData? _costTotalsData;
     private CostSummaryData? _totalsSourceSummary;
     private string _totalsRevision = "";
+    private SqlWriteFeedCursor? _totalsFeedOwner, _totalsFeedObserved;
+    private IReadOnlySet<string>? _totalsFeedKinds;
+    private int _totalsFeedVisit;
+    private readonly SemaphoreSlim _totalsReadGate = new(1, 1);
     private bool TotalsSnapshotReady => _visibleEstimateMode == "totals" &&
         !_totalsLoading && !_serverConflict &&
         !string.IsNullOrWhiteSpace(_totalsRevision) && _totalsRevision == _serverRevision &&
         (_scopedReadNonce is not null
-            ? _estimate is { } estimate && ScopedEstimateReady(estimate) && _scopedTotalsGridOriginal is not null
+            ? _estimate is { } estimate && ScopedEstimateReady(estimate) && _scopedTotalsGridOriginal is not null &&
+                ReferenceEquals(_totalsFeedOwner, _scopedCursor)
             : ActiveEstimateWriter() && CostTabCanQueue("totals"));
     private bool _totalsLoading;
     private int _totalsLoadVersion;
@@ -121,6 +127,8 @@ public partial class EstimateView
         SupersedeTotalsRead();
         _costTotalsData = null;
         _scopedTotalsGridOriginal = null;
+        _totalsFeedOwner = _totalsFeedObserved = null;
+        _totalsFeedKinds = null;
         _totalsSourceSummary = null;
         _totalsRevision = "";
         SyncTotalsEditAvailability();
@@ -134,6 +142,8 @@ public partial class EstimateView
         // Refreshes and cache checks must not instantiate an unopened tab.
         if (TotalsView is null && _visibleEstimateMode != "totals") return;
         if (HasGridEdit(TotalsGrid)) return;
+        if (ReferenceEquals(_scopedEstimatePollOwner, TotalsPanel))
+            _scopedEstimatePollCancellation?.Cancel();
         var expected = _serverRevision;
         var contract = _contractId;
         var connection = _sqlConnectionString;
@@ -165,13 +175,12 @@ public partial class EstimateView
             {
                 if (!ScopedContextCurrent() || displayed is null) return;
                 _scopedTotalsGridOriginal = null;
-                var financial = await SqlServerCostTotals.CaptureOwnedTotalsAsync(connection, nonce, contract, displayed, token);
+                await _totalsReadGate.WaitAsync(token);
+                SqlServerCostTotals.OwnedTotals financial;
+                try { financial = await SqlServerCostTotals.CaptureOwnedTotalsAsync(connection, nonce, contract, displayed, token); }
+                finally { _totalsReadGate.Release(); }
                 if (!ScopedContextCurrent() || !financial.Cursor.IsCompletedContinuationOf(displayed)) return;
-                _scopedTotalsGridOriginal = financial.Original;
-                _costTotalsData = financial.Totals;
-                _totalsSourceSummary = null;
-                TotalsShow(preserveRows: true);
-                _totalsRevision = expected; // local publication generation, not a SQL CAS
+                PublishScopedTotals(financial, displayed, expected);
                 return;
             }
             var result = await Task.Run(async () =>
@@ -221,6 +230,83 @@ public partial class EstimateView
                 SyncTotalsEditAvailability();
             }
         }
+    }
+
+    private void PublishScopedTotals(SqlServerCostTotals.OwnedTotals financial, SqlWriteFeedCursor owner, string revision)
+    {
+        _scopedTotalsGridOriginal = financial.Original;
+        _costTotalsData = financial.Totals;
+        _totalsSourceSummary = null;
+        _totalsFeedOwner = owner;
+        _totalsFeedObserved = financial.Cursor;
+        _totalsFeedKinds = financial.EnabledKinds;
+        TotalsShow(preserveRows: true);
+        _totalsRevision = revision; // local publication generation, not a SQL CAS
+        SyncTotalsEditAvailability();
+    }
+
+    private bool CanPollScopedTotals() =>
+        _scopedReadNonce is not null && _estimate is { } estimate && ScopedEstimateReady(estimate) &&
+        TotalsPanel.IsVisible && _visibleEstimateMode == "totals" && Window.GetWindow(this) is { IsActive: true } &&
+        !_reloadAfterAttach && !_reloadTimer.IsEnabled && CanTransferDocument && !_totalsLoading &&
+        _costTabSavingMode is null && !_totalsProjection.IsPending && TotalsGrid is { } grid && !HasGridEdit(grid) &&
+        !System.Windows.Interop.ComponentDispatcher.IsThreadModal && Mouse.LeftButton == MouseButtonState.Released &&
+        !(Keyboard.FocusedElement is TextBox input && IsInside(input, this));
+
+    private async Task PollScopedTotalsAsync()
+    {
+        if (!CanPollScopedTotals() || _scopedCursor is not { IsPartial: false } owner ||
+            _scopedReadNonce is not { } nonce || _costTotalsData is not { } previous) return;
+        using var cancellation = new CancellationTokenSource();
+        BeginScopedEstimatePoll(TotalsPanel, cancellation);
+        var token = cancellation.Token;
+        var connection = _sqlConnectionString;
+        var contract = _contractId;
+        var version = _totalsLoadVersion;
+        var visit = _totalsFeedVisit;
+        var revision = _serverRevision;
+        var original = _scopedTotalsGridOriginal;
+        var observed = _totalsFeedObserved;
+        var canReuse = _totalsRevision == revision && ReferenceEquals(owner, _totalsFeedOwner) &&
+            observed?.IsCompletedContinuationOf(owner) == true;
+        bool Current() => !token.IsCancellationRequested && CanPollScopedTotals() &&
+            _contractId == contract && _sqlConnectionString == connection && _scopedReadNonce == nonce &&
+            _totalsLoadVersion == version && _totalsFeedVisit == visit && _serverRevision == revision &&
+            ReferenceEquals(owner, _scopedCursor) && ReferenceEquals(previous, _costTotalsData) &&
+            ReferenceEquals(original, _scopedTotalsGridOriginal) && ReferenceEquals(observed, _totalsFeedObserved);
+        try
+        {
+            await _totalsReadGate.WaitAsync(token);
+            (SqlFeedSnapshot.OwnedProjectionCheckpoint Checkpoint, SqlServerCostTotals.OwnedTotals? Data) result;
+            try
+            {
+                result = await SqlServerCostTotals.PollOwnedTotalsAsync(connection, nonce, contract, owner,
+                    canReuse ? observed : null, canReuse ? _totalsFeedKinds : null, token);
+            }
+            finally { _totalsReadGate.Release(); }
+            if (!Current()) return;
+            if (!result.Checkpoint.Cursor.IsCompletedContinuationOf(owner))
+                throw new InvalidOperationException("Изменилось поколение S-01. Повторно откройте документ.");
+            if (result.Data is { } financial)
+                PublishScopedTotals(financial, owner, revision);
+            else
+            {
+                // A proven unchanged window only advances observation. Keep the
+                // actual write original and the existing grid row instances.
+                _totalsFeedObserved = result.Checkpoint.Cursor;
+                _totalsFeedKinds = result.Checkpoint.EnabledKinds;
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (!Current()) return;
+            _totalsRevision = "";
+            _scopedTotalsGridOriginal = null;
+            SyncTotalsEditAvailability();
+            SetStatus("Итоги: не удалось проверить изменения — " + ex.Message, true);
+        }
+        finally { EndScopedEstimatePoll(cancellation); }
     }
 
     // ------------------------------------------------------------------ show
