@@ -1227,8 +1227,13 @@ public partial class MainWindow : Window
                 menu.Items.Add(copy);
                 if (!compactKp)
                 {
-                    var stages = ContextMenuIcons.Create("Этапы (разбивка)…", "Stage", activeWrite);
-                    stages.Click += (_, _) => RunDocumentWrite(() => OpenStages(doc));
+                    var scopedStages = ScopedShellNonce is not null && parent is { Archived: false };
+                    var stages = ContextMenuIcons.Create("Этапы (разбивка)…", "Stage", activeWrite || scopedStages);
+                    stages.Click += (_, _) =>
+                    {
+                        if (scopedStages) RunDocumentCommand(() => OpenStages(doc));
+                        else RunDocumentWrite(() => OpenStages(doc));
+                    };
                     menu.Items.Add(stages);
                 }
             }
@@ -1291,9 +1296,15 @@ public partial class MainWindow : Window
                 doc.Kind is ("main" or "dop") && !doc.IsStage && !doc.StageRest)
             {
                 menu.Items.Add(new Separator());
+                var procurement = ContextMenuIcons.Create("Закупки (контроль оборудования)…", "List");
+                procurement.Click += (_, _) => RunDocumentCommand(() => OpenProcurement(doc));
+                menu.Items.Add(procurement);
                 var shipping = ContextMenuIcons.Create("Выдача на объект…", "Upload");
                 shipping.Click += (_, _) => RunDocumentCommand(() => OpenShipments(doc));
                 menu.Items.Add(shipping);
+                var acts = ContextMenuIcons.Create("КС-2 (акты)…", "File");
+                acts.Click += (_, _) => RunDocumentCommand(() => OpenActs(doc));
+                menu.Items.Add(acts);
             }
             menu.Items.Add(new Separator());
             if (!doc.IsKpArchived) AddDocumentFileMenu(menu, doc, ValidDocumentTarget);
