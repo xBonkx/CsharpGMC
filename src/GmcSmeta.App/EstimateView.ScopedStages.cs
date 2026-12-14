@@ -49,7 +49,31 @@ public partial class EstimateView
         InlineStageParentEditable(snapshot);
 
     private static bool IsScopedStageCommand(ISqlWriteAdapter adapter) =>
-        adapter is SqlStageCreationCommand or SqlStageRenameCommand or SqlStageAllocationCommand or SqlStageTargetCommand or SqlStageDeleteCommand;
+        adapter is SqlStageCreationCommand or SqlStageRenameCommand or SqlStageAllocationCommand or SqlStageTargetCommand
+            or SqlStageDeleteCommand or SqlStageRestoreCommand;
+
+    internal async Task OpenScopedStageTrashAsync()
+    {
+        try
+        {
+            if (_scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
+                _estimate is not { } estimate || !ScopedEstimateReady(estimate) || estimate.Locked ||
+                _doc.Kind != "kp" || _doc.IsStage || _doc.StageRest || HasActiveEstimateEdit())
+                throw new SqlWriteDependencyException("В S-01 откройте свободное полное КП без незавершённых правок.");
+            var dialog = new TrashWindow(_sqlConnectionString, nonce, _contractId, cursor.ProtocolEpoch)
+                { Owner = Window.GetWindow(this) };
+            if (dialog.ShowDialog() != true || dialog.ScopedSelection is not { } original) return;
+            if (!ScopedEstimateReady(estimate) || HasActiveEstimateEdit() || original.Snapshot.FullId != _contractId ||
+                original.Snapshot.ObjectId != _objectId || original.Group.Epoch != _scopedCursor?.ProtocolEpoch ||
+                (_inlineStagesOn && (_inlineStagesData is not { } stages || !ScopedStageReady(stages) ||
+                    !MatchesScopedStageMembers(stages, original.Group))))
+                throw new SqlWriteDependencyException("Контекст КП или распределение изменились. Повторите выбор после обновления.");
+            var command = SqlStageRestoreCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), _scopedSession);
+            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
+                "Восстановление этапа", "stage_restored", original.Snapshot.Name);
+        }
+        catch (Exception ex) { SetStatus("Корзина этапов: " + ex.Message, true); }
+    }
 
     private bool CanReverseScopedStage(SqlWritePreparedCommand prepared, SqlWriteExecutionResult result)
     {
@@ -275,6 +299,7 @@ public partial class EstimateView
         if (pending.Adapter is SqlStageAllocationCommand allocation) return allocation.ReadReceiptValues(conn, tx, token);
         if (pending.Adapter is SqlStageTargetCommand money) return money.ReadReceiptValues(conn, tx, token);
         if (pending.Adapter is SqlStageDeleteCommand deletion) return deletion.ReadReceiptValues(conn, tx, token);
+        if (pending.Adapter is SqlStageRestoreCommand restoration) return restoration.ReadReceiptValues(conn, tx, token);
         var change = pending.Intent.Changes.Single();
         if (pending.Adapter is SqlStageRenameCommand)
         {
