@@ -35,6 +35,30 @@ public static partial class SqlServerTrash
 
     public sealed record RestoredItem(string Kind, long Id);
 
+    // Both estimate and shell owners consume the exact same native receipt
+    // projection. No guessed restored IDs or duplicate journal lookups.
+    internal static IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadScopedLifecycleReceipt(
+        SqlConnection conn, SqlTransaction tx, ISqlWriteAdapter adapter, CancellationToken token,
+        out (long ObjectId, long? DocumentId)? restoredIdentity)
+    {
+        restoredIdentity = null;
+        switch (adapter)
+        {
+            case SqlStageRestoreCommand stageRestore:
+                var stageValues = stageRestore.ReadReceiptValues(conn, tx, token, out var restoredId);
+                restoredIdentity = (stageRestore.ObjectId, restoredId);
+                return stageValues;
+            case SqlStandaloneTrashRestoreCommand restore:
+                var values = restore.ReadReceiptValues(conn, tx, token, out var objectId, out var documentId);
+                restoredIdentity = (objectId, documentId);
+                return values;
+            case SqlTrashForgetCommand forget:
+                return forget.ReadReceiptValues(conn, tx, token);
+            default:
+                return null;
+        }
+    }
+
     // Порядок следует trash.ORDER: родительские таблицы вставляются раньше дочерних.
     private static readonly string[] RestoreOrder =
     {
