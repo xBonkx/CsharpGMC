@@ -47,7 +47,8 @@ public sealed class TrashReadLifecycleTests
         Assert.Contains("SqlTrashForgetCommand.CaptureOwnedEntryAsync", source);
         Assert.Contains("SqlStageRestoreCommand.CaptureOwnedEntryAsync", source);
         Assert.Contains("ScopedSelection = original;", source);
-        Assert.Contains("if ((ScopedSelection is not null || ScopedForgetSelection is not null) && IsLoaded) DialogResult = true;", source);
+        Assert.Contains("SqlStandaloneTrashRestoreCommand.CaptureOwnedEntryAsync", source);
+        Assert.Contains("if ((ScopedSelection is not null || ScopedForgetSelection is not null || ScopedStandaloneSelection is not null) && IsLoaded) DialogResult = true;", source);
         var main = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MainWindow.xaml.cs"));
         Assert.Contains("PageHost.Content is EstimateView { ScopedNonce: not null } scoped", main);
         Assert.Contains("_ = scoped.OpenScopedStageTrashAsync();", main);
