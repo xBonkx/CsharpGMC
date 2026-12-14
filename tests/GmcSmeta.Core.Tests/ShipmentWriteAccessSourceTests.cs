@@ -65,8 +65,8 @@ public sealed class ShipmentWriteAccessSourceTests
         var read = Source("GmcSmeta.App/ShipmentsPane.Loading.cs");
         Assert.True(read.IndexOf("RequireLegacyWorkspace(conn, token)", StringComparison.Ordinal) <
             read.IndexOf("string Revision()", StringComparison.Ordinal));
-        var background = read.IndexOf("await Task.Run(() => nonce is null", StringComparison.Ordinal);
-        var publish = read.IndexOf("_snapshotCanWrite = snapshot.Object.CanWrite;", background, StringComparison.Ordinal);
+        var background = read.IndexOf("var snapshot = nonce is null", StringComparison.Ordinal);
+        var publish = read.IndexOf("PublishShipmentSnapshot(snapshot, gridState, targetId);", background, StringComparison.Ordinal);
         Assert.Contains("if (!ReadAdmissionCurrent)", read[background..publish]);
         var incremental = Source("GmcSmeta.Core/Db/SqlServerShipments.cs");
         var deltaStart = incremental.IndexOf("public static ShipmentChanges? ReadChangedRows(", StringComparison.Ordinal);
