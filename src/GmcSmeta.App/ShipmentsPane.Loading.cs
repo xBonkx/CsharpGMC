@@ -20,7 +20,7 @@ public partial class ShipmentsPane
         _needsReloadAfterAttach = true;
         ++_loadGeneration;
         _building = false;
-        IsEnabled = LegacyAdmissionCurrent;
+        IsEnabled = ReadAdmissionCurrent;
         cancellation.Cancel();
     }
 
@@ -34,7 +34,7 @@ public partial class ShipmentsPane
         List<SqlServerShipments.ShipmentInfo> Shipments,
         List<SqlServerShipments.ShipmentDocument> Documents,
         List<SqlServerShipments.IssuableRow> Candidates,
-        IReadOnlyDictionary<long, string> DocumentTitles);
+        IReadOnlyDictionary<long, string> DocumentTitles, SqlWriteFeedCursor? Cursor = null);
 
     private sealed record ShipmentSnapshot(ObjectSnapshot Object, long ShipmentId,
         List<ShipmentPreviewRow> Rows, int LineCount, ShipmentSummaryCounts Counts);
@@ -70,64 +70,88 @@ public partial class ShipmentsPane
             var obj = cacheMatches ? cached! : ReadObjectSnapshot(conn, revision, canWrite, token);
             var current = obj.Shipments.FirstOrDefault(s => s.Id == requestedId) ??
                 obj.Shipments.LastOrDefault();
-            var rows = new List<ShipmentPreviewRow>(current is null ? 0 : obj.Candidates.Count);
-            var lineCount = 0;
-            if (current is not null)
-            {
-                var lines = SqlServerShipments.LinesOf(conn, current.Id, token: token);
-                lineCount = lines.Count;
-                var byId = lines.ToDictionary(l => l.PositionId);
-                // Track only actual historical line IDs, not every candidate.
-                var unmatched = byId.Keys.ToHashSet();
-                var documentTitles = obj.DocumentTitles;
-                var multipleDocs = obj.Documents.Count > 1;
-                var editable = obj.CanWrite && (!current.Fixed || current.Id == editingFixedId);
-                foreach (var row in obj.Candidates)
-                {
-                    token.ThrowIfCancellationRequested();
-                    if (byId.TryGetValue(row.PositionId, out var line))
-                        unmatched.Remove(row.PositionId);
-                    var label = row.SystemName + (multipleDocs && documentTitles.TryGetValue(row.ContractId, out var title)
-                        ? $" · {title}" : "");
-                    rows.Add(BuildPreviewRow(row, line, current, editable, label));
-                }
-                // Historical lines remain visible even if the current
-                // issuable query no longer contains their positions.
-                if (unmatched.Count > 0)
-                {
-                    foreach (var line in lines.Where(l => unmatched.Contains(l.PositionId)))
-                    {
-                        token.ThrowIfCancellationRequested();
-                        rows.Add(new ShipmentPreviewRow
-                        {
-                            ContractId = line.ContractId, PositionId = line.PositionId, Name = line.Name, Unit = line.Unit,
-                            SystemLabel = "Прочие строки ведомости", ByEstimate = Num(line.QtyByKp),
-                            Qty = Num(line.Qty), IssuedTotal = Num(line.Issued - (current.Fixed ? line.Qty : 0m)),
-                            InShipment = true, CanChange = false,
-                        });
-                    }
-                }
-            }
-            var counts = CountShipmentRows(rows, token);
-            token.ThrowIfCancellationRequested();
+            var lines = current is null ? new List<SqlServerShipments.ShipmentLineRow>() :
+                SqlServerShipments.LinesOf(conn, current.Id, token: token);
+            var projection = BuildShipmentSnapshot(obj, current, lines, editingFixedId, token);
             var confirmed = Revision();
             token.ThrowIfCancellationRequested();
             if (confirmed == revision)
-                return new ShipmentSnapshot(obj, current?.Id ?? 0, rows, lineCount, counts);
+                return projection;
             cached = null; // retry once, including all object-level data
         }
         throw new InvalidOperationException("Данные выдачи изменились при чтении. Обновите ведомости.");
     }
 
-    private ObjectSnapshot ReadObjectSnapshot(Microsoft.Data.SqlClient.SqlConnection conn, string revision,
-        bool canWrite, CancellationToken token)
+    private ShipmentSnapshot ReadScopedSnapshot(string nonce, long requestedId, SqlWriteFeedCursor? displayed,
+        CancellationToken token)
     {
-        var shipments = SqlServerShipments.ShipmentsOf(conn, _objectId, token: token);
+        var data = SqlFeedSnapshot.RunOwnedSchema32OnWorker(_connectionString, nonce, (conn, tx, ct) =>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            var obj = ReadObjectSnapshot(conn, "", false, ct, tx) with { Cursor = cursor };
+            var current = obj.Shipments.FirstOrDefault(s => s.Id == requestedId) ?? obj.Shipments.LastOrDefault();
+            var lines = current is null ? new List<SqlServerShipments.ShipmentLineRow>() :
+                SqlServerShipments.LinesOf(conn, current.Id, token: ct, transaction: tx);
+            return (Object: obj, Current: current, Lines: lines);
+        }, token);
+        return BuildShipmentSnapshot(data.Object, data.Current, data.Lines, 0, token);
+    }
+
+    private static ShipmentSnapshot BuildShipmentSnapshot(ObjectSnapshot obj,
+        SqlServerShipments.ShipmentInfo? current, List<SqlServerShipments.ShipmentLineRow> lines,
+        long editingFixedId, CancellationToken token)
+    {
+    var rows = new List<ShipmentPreviewRow>(current is null ? 0 : obj.Candidates.Count);
+    var lineCount = 0;
+    if (current is not null)
+    {
+                lineCount = lines.Count;
+        var byId = lines.ToDictionary(l => l.PositionId);
+        // Track only actual historical line IDs, not every candidate.
+        var unmatched = byId.Keys.ToHashSet();
+        var documentTitles = obj.DocumentTitles;
+        var multipleDocs = obj.Documents.Count > 1;
+        var editable = obj.CanWrite && (!current.Fixed || current.Id == editingFixedId);
+        foreach (var row in obj.Candidates)
+        {
+            token.ThrowIfCancellationRequested();
+            if (byId.TryGetValue(row.PositionId, out var line))
+                unmatched.Remove(row.PositionId);
+            var label = row.SystemName + (multipleDocs && documentTitles.TryGetValue(row.ContractId, out var title)
+                ? $" · {title}" : "");
+            rows.Add(BuildPreviewRow(row, line, current, editable, label));
+        }
+        // Historical lines remain visible even if the current
+        // issuable query no longer contains their positions.
+        if (unmatched.Count > 0)
+        {
+            foreach (var line in lines.Where(l => unmatched.Contains(l.PositionId)))
+            {
+                token.ThrowIfCancellationRequested();
+                rows.Add(new ShipmentPreviewRow
+                {
+                    ContractId = line.ContractId, PositionId = line.PositionId, Name = line.Name, Unit = line.Unit,
+                    SystemLabel = "Прочие строки ведомости", ByEstimate = Num(line.QtyByKp),
+                    Qty = Num(line.Qty), IssuedTotal = Num(line.Issued - (current.Fixed ? line.Qty : 0m)),
+                    InShipment = true, CanChange = false,
+                });
+            }
+        }
+    }
+    var counts = CountShipmentRows(rows, token);
+    token.ThrowIfCancellationRequested();
+        return new ShipmentSnapshot(obj, current?.Id ?? 0, rows, lineCount, counts);
+    }
+
+    private ObjectSnapshot ReadObjectSnapshot(Microsoft.Data.SqlClient.SqlConnection conn, string revision,
+        bool canWrite, CancellationToken token, Microsoft.Data.SqlClient.SqlTransaction? transaction = null)
+    {
+        var shipments = SqlServerShipments.ShipmentsOf(conn, _objectId, token: token, transaction: transaction);
         // Avoid scanning the entire object when no shipment exists yet.
         var documents = shipments.Count == 0 ? new List<SqlServerShipments.ShipmentDocument>() :
-            SqlServerShipments.DocumentsOf(conn, _objectId, token);
+            SqlServerShipments.DocumentsOf(conn, _objectId, token, transaction);
         var candidates = shipments.Count == 0 ? new List<SqlServerShipments.IssuableRow>() :
-            SqlServerShipments.IssuableRows(conn, _objectId, token: token);
+            SqlServerShipments.IssuableRows(conn, _objectId, token: token, transaction: transaction);
         token.ThrowIfCancellationRequested();
         return new ObjectSnapshot(revision, canWrite, shipments, documents, candidates,
             documents.ToDictionary(d => d.Id, d => d.Title));
@@ -137,7 +161,7 @@ public partial class ShipmentsPane
         bool reuseObject = false, bool allowUnchanged = false, bool requiredReadback = true)
     {
         if (!IsLoaded || _building) return;
-        if (!LegacyAdmissionCurrent)
+        if (!ReadAdmissionCurrent)
         {
             _objectSnapshot = null;
             _snapshotCanWrite = false;
@@ -163,10 +187,12 @@ public partial class ShipmentsPane
         var token = cancellation?.Token ?? CancellationToken.None;
         var generation = ++_loadGeneration;
         var previousMessage = FooterText.Text;
-        var gridState = targetId == _shipmentId && _revision.Length > 0 ? CaptureGridState() : null;
+        var gridState = targetId == _shipmentId && HasPublishedShipment ? CaptureGridState() : null;
+        var nonce = _scopedNonce;
+        var displayed = _objectSnapshot?.Cursor;
         var editingFixedId = _editingFixedId;
         var cached = reuseObject || allowUnchanged ? _objectSnapshot : null;
-        var reusableRevision = allowUnchanged && CanReuseShipmentSnapshot(
+        var reusableRevision = nonce is null && allowUnchanged && CanReuseShipmentSnapshot(
             _objectSnapshot?.Revision, _revision, _revision, _shipmentId, targetId,
             !_shipmentSnapshotMayReuse || _needsReloadAfterAttach || _quantityBusy ||
             editingFixedId != 0 || (Current?.Id ?? 0) != _shipmentId || HasHeaderDraft() ||
@@ -182,9 +208,11 @@ public partial class ShipmentsPane
         try
         {
             StartupTrace.Mark("shipment_load_begin");
-            var snapshot = await Task.Run(() => ReadSnapshot(targetId, editingFixedId, cached, reusableRevision, token), token);
+            var snapshot = await Task.Run(() => nonce is null
+                ? ReadSnapshot(targetId, editingFixedId, cached, reusableRevision, token)
+                : ReadScopedSnapshot(nonce, targetId, displayed, token), token);
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
-            if (!LegacyAdmissionCurrent)
+            if (!ReadAdmissionCurrent)
             {
                 _snapshotCanWrite = false;
                 _objectSnapshot = null;
@@ -252,7 +280,7 @@ public partial class ShipmentsPane
             if (generation == _loadGeneration)
             {
                 _building = false;
-                if (!_quantityBusy) IsEnabled = LegacyAdmissionCurrent;
+                if (!_quantityBusy) IsEnabled = ReadAdmissionCurrent;
             }
         }
     }
