@@ -137,6 +137,15 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.True(bump >= eventStart && bump < coalesce);
         Assert.Contains("selectionVersion != _scopedBuySelectionVersion", owner);
         Assert.Contains("!originals.SequenceEqual(current)", owner);
+        var requests = Source("GmcSmeta.App/ProcurementPane.Requests.cs");
+        Assert.Contains("selectionVersion == _scopedBuySelectionVersion", requests);
+        Assert.Equal(2, requests.Split("var selectionVersion = _scopedBuySelectionVersion;", StringSplitOptions.None).Length - 1);
+        Assert.Equal(2, requests.Split("IsScopedOrderCurrent(basis, selected, originals, attachment, generation, selectionVersion)", StringSplitOptions.None).Length - 1);
+        var loading = Source("GmcSmeta.App/ProcurementPane.Loading.cs");
+        var suspend = loading.IndexOf("private void SuspendBuyReads()", StringComparison.Ordinal);
+        var invalidation = loading.IndexOf("if (_scopedBuyNonce is not null) ++_scopedBuySelectionVersion;", suspend, StringComparison.Ordinal);
+        var stop = loading.IndexOf("_scopedBuyPollTimer?.Stop();", suspend, StringComparison.Ordinal);
+        Assert.True(suspend >= 0 && invalidation > suspend && invalidation < stop);
     }
 
     [Fact]
