@@ -148,7 +148,7 @@ public partial class EstimateView
     private long[]? ScopedMaterialsTargets(MaterialsRow row, string field)
     {
         if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
-            (estimate.Locked && field != "purchase_price") ||
+            (estimate.Locked && field is not ("purchase_price" or "cost_note" or "cost_color")) ||
             _visibleEstimateMode != "materials" || _materialsLoading || _materialsBusy ||
             _materialsSearchDirty || _materialsViewProjection.IsPending ||
             _materialsRevision != _serverRevision || _materialsData is not { } data ||
@@ -276,7 +276,7 @@ public partial class EstimateView
             data.Positions.Where(p => p.ParentId is null && !p.Work && !p.IsAreaSummary).Select(p => p.Id),
             data.Locked ? SqlPositionFeedFields.PurchasePrice :
                 SqlPositionFeedFields.Quantity | SqlPositionFeedFields.SalePrice | SqlPositionFeedFields.PurchasePrice,
-            token, includeCostNote: !data.Locked, expectedEpoch: cursor.ProtocolEpoch);
+            token, includeCostNote: true, expectedEpoch: cursor.ProtocolEpoch);
 
     private bool MaterialsWriteContextCurrent => ActiveEstimateWriter() &&
         _visibleEstimateMode == "materials" && !_cellSaveQueue.Blocked &&
