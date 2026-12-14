@@ -186,12 +186,6 @@ public static partial class SqlServerCostSummary
             }
         }
 
-        // This list has not been published or shared. Replace its entries by
-        // index, retaining the public pure projection for borrowed collections.
-        token.ThrowIfCancellationRequested();
-        using (StartupTrace.Measure("cost_summary_financial_projection"))
-            FinalizePrivateSummaryRows(rows, token);
-
         var extra = new List<(string, decimal, decimal, string)>();
         using var smrTiming = StartupTrace.Measure("cost_smr_expense_projection");
         decimal other = 0m;
@@ -230,6 +224,12 @@ public static partial class SqlServerCostSummary
         token.ThrowIfCancellationRequested();
         r.Close();
         readTiming?.Dispose();
+        token.ThrowIfCancellationRequested();
+        // This list has not been published or shared. Replace its entries by
+        // index, retaining the public pure projection for borrowed collections.
+        // Consume and close the reader before the CPU-only finalization.
+        using (StartupTrace.Measure("cost_summary_financial_projection"))
+            FinalizePrivateSummaryRows(rows, token);
         token.ThrowIfCancellationRequested();
         rules = new TagRules();
         using var totalsTiming = StartupTrace.Measure("cost_summary_contract_totals");
