@@ -15,7 +15,8 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
     public string Kind => FixtureKind;
 
     internal sealed record Context(SqlStageTargetCommand.Original Financial,
-        SqlStageCreationCommand.Original Group, string? RestDigest);
+        SqlStageCreationCommand.Original Group, string? RestDigest,
+        decimal ParentSmrAfter, decimal ParentTransportAfter);
     internal sealed record Original(Context Context, SqlServerTrash.StageDeletionProof Proof);
     private readonly Original original;
     private readonly SqlWriteScopePlan scope;
@@ -32,7 +33,7 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
         var h = context.Financial.Identity;
         var money = context.Financial.Money;
         refreshParent = money.Stages.Any(s => !s.Rest && s.Target.Value is not null);
-        expectedParent = SqlServerStages.TotalParentMoney(context.Financial.Parts.Where(p => p.Id != h.StageId));
+        expectedParent = (context.ParentSmrAfter, context.ParentTransportAfter);
         var changes = new List<SqlWriteChange>
         {
             new(Target(h.StageId, "stage_exists"), SqlWriteValue.From(true), SqlWriteValue.From(false)),
@@ -77,12 +78,17 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
         if (group.AgreementId != finance.Identity.AgreementId || finance.Money.HasProtectedDocuments)
             throw new SqlWriteDependencyException("Юридическая принадлежность этапа изменилась или существуют защищённые КС/документы.");
         var rest = finance.Money.Stages.SingleOrDefault(s => s.Rest);
-        if (rest is not null && finance.Money.Stages.Any(s => !s.Rest && s.Target.Value is not null) &&
-            rest.Mode.Value is not "sum")
-            throw new SqlWriteDependencyException("Пересчёт подписанного КП с расчётным СМР остатка ещё не подтверждён.");
+        var parts = finance.Parts.Where(p => p.Id != stageId);
+        if (rest is not null && finance.Money.Stages.Any(s => !s.Rest && s.Target.Value is not null))
+        {
+            var projected = SqlServerStages.ProjectLifecycleRestPart(conn, tx, fullId, rest,
+                finance.Parts.Single(p => p.Id == rest.Id), stageId, null, token);
+            parts = parts.Select(p => p.Id == rest.Id ? projected : p);
+        }
+        var expected = SqlServerStages.TotalParentMoney(parts);
         var restDigest = rest is null ? null :
             SqlStageCreationCommand.ReadRestDigest(conn, tx, fullId, token, includeExistingRest: true);
-        return new(finance, group, restDigest);
+        return new(finance, group, restDigest, expected.Smr, expected.Transport);
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs, string nonce, long fullId, long stageId,
