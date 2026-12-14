@@ -57,7 +57,8 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
             new(new(SqlWriteEntity.Trash, s.TrashId, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive)
         };
         if (s.AgreementId is long agreement)
-            foreach (var role in new[] { SqlWriteScopeRole.State, SqlWriteScopeRole.Identity, SqlWriteScopeRole.Membership })
+            foreach (var role in new[] { SqlWriteScopeRole.State, SqlWriteScopeRole.Identity, SqlWriteScopeRole.Membership,
+                SqlWriteScopeRole.Aggregate })
                 requests.Add(new(new(SqlWriteEntity.Agreement, agreement, role),
                     role == SqlWriteScopeRole.Membership ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared));
         foreach (var id in money.Stages.Select(stage => stage.Id).Append(s.FullId).Append(s.OldId))
