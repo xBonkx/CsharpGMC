@@ -37,6 +37,27 @@ public sealed class KsContractScopeTests
         Assert.Equal("A-123", SqlServerKsContractScope.EffectiveNumber(Ds, all));
         Assert.Equal(new long[] {1,2},
             SqlServerKsContractScope.ResolveDocuments(2,all).Select(x=>x.Id));
+        // Bulk resolution must match the standalone number policy, even for
+        // repeated main numbers, foreign base IDs, and missing base documents.
+        var duplicateNumber = Other with { Number = " A-123 " };
+        var foreign = Main with { Id = 90, ObjectId = 99, Number = "foreign" };
+        var large = Enumerable.Range(100, 2500).Select(id => Ds with
+        {
+            Id = id,
+            Number = id.ToString(),
+            BaseContractId = (id % 4) switch
+            {
+                0 => Main.Id,
+                1 => duplicateNumber.Id,
+                2 => foreign.Id,
+                _ => null
+            }
+        }).Concat(new[] { Main, Ds, duplicateNumber, foreign }).ToArray();
+        var expected = large.Where(d => d.ObjectId == Main.ObjectId &&
+                SqlServerKsContractScope.EffectiveNumber(d, large) == Main.Number)
+            .OrderBy(d => d.Id).ToArray();
+        Assert.Equal(expected, SqlServerKsContractScope.ResolveDocuments(Main.Id, large));
+        Assert.Equal(2503, expected.Length);
     }
 
     [Fact]
