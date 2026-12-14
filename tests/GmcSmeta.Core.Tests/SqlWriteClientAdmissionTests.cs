@@ -14,6 +14,12 @@ public sealed class SqlWriteClientAdmissionTests
         foreach (var name in new[] { "gmc_write_protocol", "gmc_write_adapters",
             "gmc_write_guard_manifest", "gmc_write_operations", "gmc[_]v2[_]guard[_]%" })
             Assert.Contains(name, SqlWriteClientAdmission.ProtocolFootprintSql);
+        Assert.Contains(SqlWriteProtocolAdmission.MetadataVisiblePredicate, SqlWriteClientAdmission.ProtocolFootprintSql);
+        Assert.Contains("THEN 0 ELSE -1 END", SqlWriteClientAdmission.ProtocolFootprintSql);
+        Assert.Contains("VIEW DEFINITION", Assert.Throws<InvalidOperationException>(() =>
+            SqlWriteClientAdmission.RequireLegacyFootprint(-1)).Message);
+        Assert.Contains("неполную установку", Assert.Throws<InvalidOperationException>(() =>
+            SqlWriteClientAdmission.RequireLegacyFootprint(1)).Message);
     }
 
     [Theory]
