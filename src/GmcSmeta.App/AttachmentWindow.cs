@@ -161,7 +161,7 @@ public sealed class AttachmentWindow : Window
         StyleButton(del, "Trash");
         WorkspaceWindowUi.StyleButton(close);
         _commands.Add((add, () => CanWrite));
-        _commands.Add((open, () => !_loading && _grid.SelectedItems.Count == 1));
+        _commands.Add((open, () => !_loading && _pendingWrite is null && _grid.SelectedItems.Count == 1));
         _commands.Add((del, () => CanWrite && !_signedOnly && _grid.SelectedItems.Count > 0));
         DockPanel.SetDock(footer, Dock.Bottom); root.Children.Add(footer);
 
@@ -279,7 +279,7 @@ public sealed class AttachmentWindow : Window
     };
 
     internal static async Task OpenSignedAsync(Window owner, string connectionString, long contractId,
-        string title, Func<bool> validTarget)
+        string title, Func<bool> validTarget, string? ownedSchema32Nonce = null)
     {
         if (!owner.IsLoaded || !validTarget() || !DirectOpenOwners.Add(owner)) return;
         using var cancellation = new CancellationTokenSource();
@@ -289,21 +289,37 @@ public sealed class AttachmentWindow : Window
         bool CanPublish() => !token.IsCancellationRequested && owner.IsLoaded && validTarget();
         try
         {
-            var row = await Task.Run(() =>
+            var row = await Task.Run(async () =>
             {
-                var entries = SqlServerAttachments.Read(connectionString, contractId, token).Entries;
+                var original = ownedSchema32Nonce is { } nonce
+                    ? await SqlServerAttachments.CaptureOpenSelectionOwnedSchema32Async(connectionString, nonce,
+                        contractId, null, null, true, token)
+                    : null;
+                var entries = original?.Entries ?? SqlServerAttachments.Read(connectionString, contractId, token).Entries;
                 var id = SignedPdfSelection.DirectId(entries.Select(entry =>
                     new SignedPdfSelection.Entry(entry.Id, entry.Role, entry.IsPrimary)));
                 if (id is null) return null;
-                var selected = ToRow(entries.Single(entry => entry.Id == id));
+                var expected = entries.Single(entry => entry.Id == id);
+                var selected = ToRow(expected);
                 ValidateOpenFile(selected, signedOnly: true);
                 token.ThrowIfCancellationRequested();
+                if (original is not null && ownedSchema32Nonce is { } readNonce)
+                {
+                    var fresh = await SqlServerAttachments.CaptureOpenSelectionOwnedSchema32Async(connectionString, readNonce,
+                        contractId, original, null, true, token);
+                    var freshId = SignedPdfSelection.DirectId(fresh.Entries.Select(entry =>
+                        new SignedPdfSelection.Entry(entry.Id, entry.Role, entry.IsPrimary)));
+                    if (freshId != id)
+                        throw new SqlWriteDependencyException("Основной PDF изменился. Откройте список заново.");
+                    RequireSameOpenEntry(expected, fresh.Entries);
+                }
                 return selected;
             }, token);
             if (!CanPublish()) return;
             if (row is null)
             {
-                new AttachmentWindow(connectionString, contractId, title, signedOnly: true) { Owner = owner }.ShowDialog();
+                new AttachmentWindow(connectionString, contractId, title, signedOnly: true, ownedSchema32Nonce: ownedSchema32Nonce)
+                    { Owner = owner }.ShowDialog();
                 return;
             }
             LaunchFile(row);
@@ -317,6 +333,13 @@ public sealed class AttachmentWindow : Window
             owner.Closed -= closed;
             DirectOpenOwners.Remove(owner);
         }
+    }
+
+    private static void RequireSameOpenEntry(SqlServerAttachments.Entry expected,
+        IReadOnlyList<SqlServerAttachments.Entry> current)
+    {
+        if (current.SingleOrDefault(entry => entry.Id == expected.Id) != expected)
+            throw new SqlWriteDependencyException("Вложение изменилось или удалено. Обновите список.");
     }
 
     private static void ValidateOpenFile(AttachmentRow row, bool signedOnly)
@@ -340,7 +363,7 @@ public sealed class AttachmentWindow : Window
     private void AttachmentMenu_Opening(object sender, ContextMenuEventArgs e)
     {
         e.Handled = true;
-        if (_loading || ContextMenuTarget.SelectRow<AttachmentRow>(_grid, e) is not { } row) return;
+        if (_loading || _pendingWrite is not null || ContextMenuTarget.SelectRow<AttachmentRow>(_grid, e) is not { } row) return;
         var menu = new ContextMenu { PlacementTarget = _grid,
             Placement = e.CursorLeft < 0 && e.CursorTop < 0
                 ? System.Windows.Controls.Primitives.PlacementMode.Bottom
@@ -608,7 +631,9 @@ public sealed class AttachmentWindow : Window
 
     private async Task OpenSelectedAsync()
     {
-        if (_loading || _closed || _grid.SelectedItems.Count != 1 || _grid.SelectedItem is not AttachmentRow row) return;
+        if (_loading || _closed || _pendingWrite is not null || _grid.SelectedItems.Count != 1 || _grid.SelectedItem is not AttachmentRow row) return;
+        var original = _scopedBasis;
+        if (_scopedNonce is not null && original is null) return;
         using var cancellation = new CancellationTokenSource();
         _openCancellation = cancellation;
         var token = cancellation.Token;
@@ -620,6 +645,14 @@ public sealed class AttachmentWindow : Window
         try
         {
             await Task.Run(() => ValidateOpenFile(row, _signedOnly), token);
+            if (!CanPublish()) return;
+            if (_scopedNonce is { } nonce && original is not null)
+            {
+                var expected = original.Entries.Single(entry => entry.Id == row.Id);
+                var fresh = await SqlServerAttachments.CaptureOpenSelectionOwnedSchema32Async(_connectionString, nonce,
+                    _contractId, original, row.Id, _signedOnly, token);
+                RequireSameOpenEntry(expected, fresh.Entries);
+            }
             if (CanPublish()) LaunchFile(row);
         }
         catch (Exception ex)

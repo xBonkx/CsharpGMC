@@ -26,6 +26,26 @@ public static class SqlServerAttachments
             return new ScopedSnapshot(contractId, context.ObjectId, context.Folder, context.Archived, entries, cursor);
         }, token);
 
+    // Narrow, read-only projection used before launching a selected file.
+    // Direct signed-open rechecks the signed set; a selected row reads only its ID.
+    // No transaction spans external filesystem I/O.
+    internal static Task<ScopedSnapshot> CaptureOpenSelectionOwnedSchema32Async(string cs, string nonce,
+        long contractId, ScopedSnapshot? original, long? entryId, bool signedOnly,
+        CancellationToken token = default)
+    {
+        if (contractId <= 0 || entryId is <= 0 || (entryId is null && !signedOnly) ||
+            (original is not null && original.ContractId != contractId))
+            throw new ArgumentException("Некорректная область открытия вложения.");
+        return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, original?.Cursor);
+            var (context, entries) = ReadProjection(conn, tx, contractId, ct, entryId, signedOnly);
+            if (original is not null && original.ObjectId != context.ObjectId)
+                throw new SqlWriteDependencyException("Владелец документа изменился.");
+            return new ScopedSnapshot(contractId, context.ObjectId, context.Folder, context.Archived, entries, cursor);
+        }, token);
+    }
+
     public static Snapshot Read(string connectionString, long contractId, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
@@ -45,15 +65,19 @@ public static class SqlServerAttachments
     }
 
     private static ((string Folder, bool Archived, long ObjectId) Context, IReadOnlyList<Entry> Entries)
-        ReadProjection(SqlConnection conn, SqlTransaction? tx, long contractId, CancellationToken token)
+        ReadProjection(SqlConnection conn, SqlTransaction? tx, long contractId, CancellationToken token,
+            long? entryId = null, bool signedOnly = false)
     {
         (string Folder, bool Archived, long ObjectId) context;
         var entries = new List<Entry>();
         using (var cmd = new SqlCommand(
             ContextSql("") + "; " +
-            EntrySelect(legacy: tx is null) + " WHERE contract_id=@c ORDER BY added_at,id", conn, tx))
+            EntrySelect(legacy: tx is null) + " WHERE contract_id=@c" +
+            (entryId.HasValue ? " AND id=@entry" : "") +
+            (signedOnly ? " AND role=N'signed_contract'" : "") + " ORDER BY added_at,id", conn, tx))
         {
             cmd.Parameters.Add("@c", SqlDbType.BigInt).Value = contractId;
+            if (entryId is long selected) cmd.Parameters.Add("@entry", SqlDbType.BigInt).Value = selected;
             using var registration = SqlReadCancellation.Register(cmd, token);
             using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
             if (!reader.Read()) throw new InvalidOperationException("Документ не найден.");

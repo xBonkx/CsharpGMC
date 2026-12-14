@@ -1,3 +1,5 @@
+14.12.2026 — R47 PARTIAL: scoped прямое открытие PDF и точечная проверка выбранного файла перед ShellExecute; [доказательства](docs/S1_REMAINING_STEPS_20261214.md). Общий startup/feed и стенд открыты.
+
 14.12.2026 — R47 PARTIAL: карточка соглашения — owned PDF FIFO, точный readback, recovery и открытие; [доказательства](docs/S1_REMAINING_STEPS_20261214.md). Обычный startup/R41/feed и стенд открыты.
 
 14.12.2026 — R47 PARTIAL: scoped история PDF соглашений и проверка выбранной версии без meta.rev/удержания SQL при SHA-256; [доказательства](docs/S1_REMAINING_STEPS_20261214.md). Карточка/owner и стенд открыты.
