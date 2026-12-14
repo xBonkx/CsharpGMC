@@ -146,6 +146,38 @@ internal static class SqlWriteJournalChecks
             finally { tx.Rollback(); }
         }
         Pass("snapshot_journal_lookup_rejected_before_stale_absence");
+
+        // Deliberately malformed synthetic terminal rows, not business writes.
+        // Generate the oversized LOB on the server to exercise the native length
+        // guard without allocating or uploading it in the test client.
+        foreach (var size in new[] { 0, SqlWriteReceiptCodec.MaxPayloadBytes + 1 })
+        {
+            var corrupt = Intent("pending note", "malformed evidence");
+            using var tx = observer.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteScopeLocks.Acquire(observer, tx, Plan(corrupt), 0);
+            using (var insert = new SqlCommand("""
+                INSERT dbo.gmc_write_operations
+                  (operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,notification)
+                VALUES(@id,@session,@hash,@version,1,
+                  CONVERT(varbinary(max),REPLICATE(CONVERT(varchar(max),'x'),@length)),0x01);
+                """, observer, tx))
+            {
+                insert.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = corrupt.OperationId;
+                insert.Parameters.Add("@session", SqlDbType.UniqueIdentifier).Value = corrupt.ClientSessionId;
+                insert.Parameters.Add("@hash", SqlDbType.Binary, 32).Value = Convert.FromHexString(corrupt.RequestFingerprint);
+                insert.Parameters.Add("@version", SqlDbType.Int).Value = SqlWriteReceiptCodec.Version;
+                insert.Parameters.Add("@length", SqlDbType.Int).Value = size;
+                insert.ExecuteNonQuery();
+            }
+            try
+            {
+                SqlWriteReceiptStore.Lookup(observer, tx, corrupt);
+                throw new InvalidOperationException("Malformed terminal receipt was accepted.");
+            }
+            catch (InvalidDataException ex) when (ex.Message == "Invalid receipt payload length.") { }
+            finally { tx.Rollback(); }
+        }
+        Pass("journal_rejects_empty_and_oversized_receipt_before_client_payload_allocation");
         return results.ToArray();
     }
 
