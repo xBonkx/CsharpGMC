@@ -26,7 +26,7 @@ public static partial class SqlServerStages
             Amount.Value is double value ? Money.FromDouble(value) : 0m);
     }
 
-    private static decimal Amount(SqlDataReader reader, int field) =>
+    private static decimal Amount(System.Data.Common.DbDataReader reader, int field) =>
         reader.IsDBNull(field) ? 0m :
         Money.FromDouble(Convert.ToDouble(reader.GetValue(field), CultureInfo.InvariantCulture));
 

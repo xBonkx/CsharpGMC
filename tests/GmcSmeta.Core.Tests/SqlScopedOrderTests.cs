@@ -91,7 +91,7 @@ public sealed class SqlScopedOrderTests
         Assert.Throws<ArgumentOutOfRangeException>(()=>SqlActChargeOriginal.Column((SqlActChargeField)99));
         const string cs="Server=localhost;Database=GmcSmetaPilot_Synthetic;Integrated Security=True";
         const string nonce="abcdef0123456789abcdef0123456789";
-        Assert.Throws<InvalidOperationException>(()=>SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,7,1,SqlActChargeField.Pnr));
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,7,1,SqlActChargeField.Pnr); });
     }
 
     [Fact]
@@ -99,7 +99,7 @@ public sealed class SqlScopedOrderTests
     {
         const string cs="Server=localhost;Database=GmcSmetaPilot_Synthetic;Integrated Security=True";
         const string nonce="abcdef0123456789abcdef0123456789";
-        Assert.Throws<InvalidOperationException>(()=>SqlSectionOrderOriginal.CaptureOwnedSchema32Async(cs,nonce,7));
-        Assert.Throws<InvalidOperationException>(()=>SqlPositionOrderOriginal.CaptureOwnedSchema32Async(cs,nonce,7,1));
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlSectionOrderOriginal.CaptureOwnedSchema32Async(cs,nonce,7); });
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlPositionOrderOriginal.CaptureOwnedSchema32Async(cs,nonce,7,1); });
     }
 }

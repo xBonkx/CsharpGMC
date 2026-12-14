@@ -23,11 +23,11 @@ public sealed class SqlNoteFeedReadbackTests
         Assert.Equal(SqlNoteFeedRefreshState.Ready, plan.State);
         Assert.Equal(new long[] { 1, 2 }, plan.Positions);
         Assert.Empty(SqlNoteFeedReadback.Plan(ticket, Page(ticket, [Note(100)])).Positions);
-        var trash = SqlNoteFeedReadback.Plan(ticket, Page(ticket, [new(SqlWriteEntity.Trash, 17, "snapshot")]));
+        var trash = SqlNoteFeedReadback.Plan(ticket, Page(ticket, new SqlWriteTarget[] { new(SqlWriteEntity.Trash, 17, "snapshot") }));
         Assert.Equal(SqlNoteFeedRefreshState.Ready, trash.State);
         Assert.Empty(trash.Targets);
         Assert.Equal(SqlNoteFeedRefreshState.RequiresResync,
-            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [new(SqlWriteEntity.Trash, 17, "unknown")])).State);
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, new SqlWriteTarget[] { new(SqlWriteEntity.Trash, 17, "unknown") })).State);
     }
 
     [Fact]
@@ -95,7 +95,7 @@ public sealed class SqlNoteFeedReadbackTests
         var ticket = gate.TryBegin()!;
         // Same numeric ID as a displayed position is still a different entity.
         var unrelatedNote = SqlNoteFeedReadback.Plan(ticket,
-            Page(ticket, [new(SqlWriteEntity.Procurement, 1, "note")]));
+            Page(ticket, new SqlWriteTarget[] { new(SqlWriteEntity.Procurement, 1, "note") }));
         Assert.Equal(SqlNoteFeedRefreshState.Ready, unrelatedNote.State);
         Assert.Empty(unrelatedNote.Targets);
         Assert.Empty(unrelatedNote.ProcurementTargets);
@@ -765,7 +765,11 @@ public sealed class SqlNoteFeedReadbackTests
     {
         var old = SqlWriteValue.From("old");
         return new(Guid.NewGuid(), Guid.NewGuid(), "test_procurement",
-            fields.Select(field => new SqlWriteChange(new(SqlWriteEntity.Procurement, procurement, field), old, old)),
+            fields.Select(field =>
+            {
+                var original = field == "position_id" ? SqlWriteValue.From(row) : old;
+                return new SqlWriteChange(new(SqlWriteEntity.Procurement, procurement, field), original, original);
+            }),
             [new(new(SqlWriteEntity.Position, row, "system_id"), SqlWriteValue.From(11L)),
              new(new(SqlWriteEntity.System, 11, "contract_id"), SqlWriteValue.From(contract)),
              new(new(SqlWriteEntity.Position, row, "procurement_id"), SqlWriteValue.From(procurement)),
@@ -781,13 +785,13 @@ public sealed class SqlNoteFeedReadbackTests
             [(91L, 1L), (92L, 2L)]), cursor);
         using var protection = gate.AcquireIntentPending(ProcurementIntent(cursor, 7, 1, 91, "order_ref", "stage"));
         var ticket = gate.TryBegin()!;
-        Assert.Contains((1L, SqlPositionFeedFields.OrderRef), ticket.Pending);
-        Assert.Contains((1L, SqlPositionFeedFields.ProcurementStage), ticket.Pending);
+        Assert.Contains(ticket.Pending, pending => pending == (1L, SqlPositionFeedFields.OrderRef));
+        Assert.Contains(ticket.Pending, pending => pending == (1L, SqlPositionFeedFields.ProcurementStage));
         Assert.Equal(2, ticket.Pending.Count);
         Assert.Equal(SqlNoteFeedRefreshState.DeferredPendingInput,
-            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [new(SqlWriteEntity.Procurement, 91, "stage")])).State);
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, new SqlWriteTarget[] { new(SqlWriteEntity.Procurement, 91, "stage") })).State);
         Assert.Equal(SqlNoteFeedRefreshState.Ready,
-            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [new(SqlWriteEntity.Procurement, 92, "stage")])).State);
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, new SqlWriteTarget[] { new(SqlWriteEntity.Procurement, 92, "stage") })).State);
         Assert.Throws<InvalidOperationException>(() => gate.AcquireIntentPending(ProcurementIntent(cursor, 7, 2, 91, "note")));
         Assert.Throws<InvalidOperationException>(() => gate.AcquireIntentPending(ProcurementIntent(cursor, 8, 1, 91, "note")));
         Assert.Throws<InvalidOperationException>(() => gate.AcquireIntentPending(ProcurementIntent(cursor, 7, 1, 91, "position_id")));
@@ -808,10 +812,10 @@ public sealed class SqlNoteFeedReadbackTests
         using var articleProtection = gate.AcquireIntentPending(article);
         using var supplier = gate.AcquireIntentPending(ProcurementIntent(cursor, 7, 7, 91, "supplier_id", "source"));
         var ticket = gate.TryBegin()!;
-        Assert.Contains((7L, SqlPositionFeedFields.PnrCost), ticket.Pending);
-        Assert.Contains((7L, SqlPositionFeedFields.Supplier), ticket.Pending);
-        Assert.Contains((7L, SqlPositionFeedFields.Quantity), ticket.Pending);
-        Assert.DoesNotContain((7L, SqlPositionFeedFields.ProcurementStage), ticket.Pending);
+        Assert.Contains(ticket.Pending, pending => pending == (7L, SqlPositionFeedFields.PnrCost));
+        Assert.Contains(ticket.Pending, pending => pending == (7L, SqlPositionFeedFields.Supplier));
+        Assert.Contains(ticket.Pending, pending => pending == (7L, SqlPositionFeedFields.Quantity));
+        Assert.DoesNotContain(ticket.Pending, pending => pending == (7L, SqlPositionFeedFields.ProcurementStage));
         Assert.Throws<InvalidOperationException>(() => gate.AcquireIntentPending(ProcurementIntent(cursor, 7, 7, 91, "order_ref")));
         Assert.Throws<InvalidOperationException>(() => gate.AcquireIntentPending(PositionIntent(cursor, 7, (7, "note"))));
         supplier.Dispose();
@@ -830,10 +834,10 @@ public sealed class SqlNoteFeedReadbackTests
             protocolEpoch: cursor.ProtocolEpoch);
         using var protection = gate.AcquireIntentPending(withCost);
         var ticket = gate.TryBegin()!;
-        Assert.Contains((1L, SqlPositionFeedFields.WorkCost), ticket.Pending);
-        Assert.Contains((1L, SqlPositionFeedFields.WorkSell), ticket.Pending);
+        Assert.Contains(ticket.Pending, pending => pending == (1L, SqlPositionFeedFields.WorkCost));
+        Assert.Contains(ticket.Pending, pending => pending == (1L, SqlPositionFeedFields.WorkSell));
         Assert.Equal(SqlNoteFeedRefreshState.DeferredPendingInput,
-            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [new(SqlWriteEntity.Position, 1, "work_cost")])).State);
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, new SqlWriteTarget[] { new(SqlWriteEntity.Position, 1, "work_cost") })).State);
         var incomplete = new SqlNoteFeedPublicationGate(new(7, [1], SqlPositionFeedFields.WorkSell), cursor);
         Assert.Throws<InvalidOperationException>(() => incomplete.AcquireIntentPending(withCost));
         Assert.Empty(incomplete.TryBegin()!.Pending);
@@ -865,16 +869,16 @@ public sealed class SqlNoteFeedReadbackTests
             {
                 DataSource = dataSource, InitialCatalog = database, IntegratedSecurity = integrated
             }.ConnectionString;
-        Assert.Throws<InvalidOperationException>(() => SqlPositionFeedBootstrap.CaptureOwnedNotesAsync(
-            Cs("localhost", catalog), nonce, 7, [1], default));
-        Assert.Throws<InvalidOperationException>(() => SqlPositionFeedBootstrap.CaptureOwnedNotesAsync(
-            Cs(server, "GmcSmetaPilot_other"), nonce, 7, [1], default));
-        Assert.Throws<InvalidOperationException>(() => SqlPositionFeedBootstrap.CaptureOwnedNotesAsync(
-            Cs(server, catalog), "invalid", 7, [1], default));
-        Assert.Throws<InvalidOperationException>(() => SqlPositionFeedBootstrap.CaptureOwnedNotesAsync(
-            Cs(server, catalog, false), nonce, 7, [1], default));
-        Assert.Throws<ArgumentException>(() => SqlPositionFeedBootstrap.CaptureOwnedNotesAsync(
-            Cs(server, catalog), nonce, 7, [], default));
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlPositionFeedBootstrap.CaptureOwnedNotesAsync(
+            Cs("localhost", catalog), nonce, 7, [1], default); });
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlPositionFeedBootstrap.CaptureOwnedNotesAsync(
+            Cs(server, "GmcSmetaPilot_other"), nonce, 7, [1], default); });
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlPositionFeedBootstrap.CaptureOwnedNotesAsync(
+            Cs(server, catalog), "invalid", 7, [1], default); });
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlPositionFeedBootstrap.CaptureOwnedNotesAsync(
+            Cs(server, catalog, false), nonce, 7, [1], default); });
+        Assert.Throws<ArgumentException>(() => { _ = SqlPositionFeedBootstrap.CaptureOwnedNotesAsync(
+            Cs(server, catalog), nonce, 7, [], default); });
     }
 
     [Fact]

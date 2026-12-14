@@ -1268,18 +1268,18 @@ public partial class EstimateView : UserControl
                 if (identityChanged)
                     SetStatus("Тип или принадлежность документа изменились. Нажмите F5 для повторного открытия.", true);
                 // The cache entry was initially added before its rows arrived.
-                if (Window.GetWindow(this) is MainWindow main)
+                if (Window.GetWindow(this) is MainWindow metadataOwner)
                 {
                     if (!identityChanged && !_detached)
                     {
                         // A newer shell snapshot must not be overwritten by
                         // an older restore-navigation projection.
-                        if (ReferenceEquals(main, navigationOwner) &&
-                            main.ScopedTrashNavigationGeneration == navigationGeneration)
+                        if (ReferenceEquals(metadataOwner, navigationOwner) &&
+                            metadataOwner.ScopedTrashNavigationGeneration == navigationGeneration)
                             restoredNavigation = loaded.TrashNavigation;
-                        main.PublishEstimateMetadata(this, metadata);
+                        metadataOwner.PublishEstimateMetadata(this, metadata);
                     }
-                    main.ScheduleEstimateCacheTrim();
+                    metadataOwner.ScheduleEstimateCacheTrim();
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)

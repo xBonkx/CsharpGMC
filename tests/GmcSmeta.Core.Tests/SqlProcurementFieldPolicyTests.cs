@@ -106,8 +106,8 @@ public sealed class SqlProcurementFieldPolicyTests
     {
         const string cs="Server=localhost;Database=GmcSmetaPilot_Synthetic;Integrated Security=True";
         const string nonce="abcdef0123456789abcdef0123456789";
-        Assert.Throws<InvalidOperationException>(()=>SqlSupplierChoice.CaptureOwnedSchema32Async(cs,nonce,42));
-        Assert.Throws<ArgumentOutOfRangeException>(()=>SqlSupplierChoice.CaptureOwnedSchema32Async(cs,nonce,0));
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlSupplierChoice.CaptureOwnedSchema32Async(cs,nonce,42); });
+        Assert.Throws<ArgumentOutOfRangeException>(() => { _ = SqlSupplierChoice.CaptureOwnedSchema32Async(cs,nonce,0); });
     }
 
     [Fact]

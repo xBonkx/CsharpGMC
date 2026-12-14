@@ -58,7 +58,7 @@ public sealed class SqlFinancialArticleSnapshotTests
     {
         const string cs="Server=localhost;Database=GmcSmetaPilot_Synthetic;Integrated Security=True";
         const string nonce="abcdef0123456789abcdef0123456789";
-        Assert.Throws<InvalidOperationException>(()=>SqlOwnedFinancialCells.CaptureAsync(cs,nonce,7,[1L],SqlPositionFeedFields.Numeric,default));
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlOwnedFinancialCells.CaptureAsync(cs,nonce,7,[1L],SqlPositionFeedFields.Numeric,default); });
     }
 
     [Fact]
@@ -71,10 +71,10 @@ public sealed class SqlFinancialArticleSnapshotTests
         {
             while(true) yield return ++visited;
         }
-        Assert.Throws<ArgumentException>(()=>SqlOwnedFinancialCells.CaptureAsync(cs,nonce,7,TooMany(),SqlPositionFeedFields.Numeric,default));
+        Assert.Throws<ArgumentException>(() => { _ = SqlOwnedFinancialCells.CaptureAsync(cs,nonce,7,TooMany(),SqlPositionFeedFields.Numeric,default); });
         Assert.Equal(33,visited);
-        Assert.Throws<ArgumentException>(()=>SqlOwnedFinancialCells.CaptureAsync(cs,nonce,7,[1L,1L],SqlPositionFeedFields.Numeric,default));
-        Assert.Throws<ArgumentException>(()=>SqlOwnedFinancialCells.CaptureAsync(cs,nonce,7,[1L],SqlPositionFeedFields.Note,default));
+        Assert.Throws<ArgumentException>(() => { _ = SqlOwnedFinancialCells.CaptureAsync(cs,nonce,7,[1L,1L],SqlPositionFeedFields.Numeric,default); });
+        Assert.Throws<ArgumentException>(() => { _ = SqlOwnedFinancialCells.CaptureAsync(cs,nonce,7,[1L],SqlPositionFeedFields.Note,default); });
     }
 
     [Fact]
@@ -286,8 +286,8 @@ public sealed class SqlFinancialArticleSnapshotTests
     {
         const string cs = "Server=localhost;Database=GmcSmetaPilot_Synthetic;Integrated Security=True";
         const string nonce = "abcdef0123456789abcdef0123456789";
-        Assert.Throws<InvalidOperationException>(() => SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async(cs,nonce,7));
-        Assert.Throws<ArgumentOutOfRangeException>(() => SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async(cs,nonce,0));
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async(cs,nonce,7); });
+        Assert.Throws<ArgumentOutOfRangeException>(() => { _ = SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async(cs,nonce,0); });
     }
 
     [Fact]

@@ -135,9 +135,9 @@ public sealed class ProcurementReadLifecycleTests
     [Fact]
     public void OwnedProcurementSnapshotUsesSharedProjectionAndNeverFabricatesRevision()
     {
-        Assert.Throws<InvalidOperationException>(() => SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(
             "Server=localhost;Database=GmcSmetaPilot_Test;Integrated Security=True",
-            "abcdef0123456789abcdef0123456789", 7));
+            "abcdef0123456789abcdef0123456789", 7); });
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerProcurement.cs")))
             root = root.Parent;
