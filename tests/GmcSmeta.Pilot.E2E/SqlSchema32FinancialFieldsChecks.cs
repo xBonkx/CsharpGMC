@@ -179,6 +179,38 @@ internal static class SqlSchema32FinancialFieldsChecks
         Check(broken is { HistoryDiscontinuity:true } && broken.Rows.Count==0 && broken.Originals.Count==0,
             "Sparse ACK did not report journal discontinuity.");
         Refuse<InvalidOperationException>(()=>SqlServerProcurement.MergeOwnedBuyDelta(deltaBasis,broken!));
+        // The ordinary tab-return reader consumes the ENTIRE window after
+        // a sparse own ACK. In particular it must not skip the peer's row.
+        var refreshed=SqlServerProcurement.RefreshBuySnapshotOwnedSchema32Async(cs,nonce,contract,
+            deltaMerged,delta.ObservedCursor,default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        Check(refreshed.Delta is not null && refreshed.Delta.Rows.Any(r=>r.PositionId==id+1) &&
+            refreshed.Snapshot.Cursor.IsCompletedContinuationOf(delta.ObservedCursor) &&
+            Equals(refreshed.Snapshot.Originals[(id+1,SqlProcurementField.Note)].Value.Value,"peer delta"),
+            "Complete procurement feed skipped the peer row after sparse ACK.");
+        var noChange=SqlServerProcurement.RefreshBuySnapshotOwnedSchema32Async(cs,nonce,contract,
+            refreshed.Snapshot,refreshed.Snapshot.Cursor,default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        Check(noChange.Delta is { Rows.Count:0 } &&
+            ReferenceEquals(noChange.Snapshot.Snapshot.Rows,refreshed.Snapshot.Snapshot.Rows) &&
+            ReferenceEquals(noChange.Snapshot.Originals,refreshed.Snapshot.Originals),
+            "Empty window reread/replaced the procurement projection.");
+        SaveP(Proc(P(legal[1].Position,SqlProcurementField.Note,legal[1].Document),"peer annex feed",peer));
+        var unrelated=SqlServerProcurement.RefreshBuySnapshotOwnedSchema32Async(cs,nonce,contract,
+            noChange.Snapshot,noChange.Snapshot.Cursor,default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        Check(unrelated.Delta is { Rows.Count:0 } &&
+            unrelated.Snapshot.Cursor.Version>noChange.Snapshot.Cursor.Version &&
+            ReferenceEquals(unrelated.Snapshot.Originals,noChange.Snapshot.Originals),
+            "A different contract's existing procurement note forced a full read.");
+        var rebuilt=SqlServerProcurement.RefreshBuySnapshotOwnedSchema32Async(cs,nonce,contract,
+            unrelated.Snapshot,wrongGeneration,default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        Check(rebuilt.Delta is null && rebuilt.Snapshot.Cursor.ProtocolEpoch==epoch &&
+            rebuilt.Snapshot.Originals[(id+1,SqlProcurementField.Note)].SameEvidence(P(id+1,SqlProcurementField.Note)),
+            "A discontinuous observed cursor failed to force a new full snapshot.");
+        var nextCursor=new SqlWriteFeedCursor(epoch,rebuilt.Snapshot.Cursor.Version+1,
+            rebuilt.Snapshot.Cursor.TrackingStartVersion,rebuilt.Snapshot.Cursor.JournalTableObjectId);
+        var structuralPage=new SqlWriteFeedPage(nextCursor,[new SqlWriteNotification(Guid.NewGuid(),peer,epoch,
+            new string('A',64),nextCursor.Version,[new(SqlWriteEntity.Position,id,"system_id")])]);
+        Check(!SqlServerProcurement.TryPlanOwnedBuyFeed(rebuilt.Snapshot,structuralPage,out _),
+            "Structural change was silently skipped by the procurement feed.");
         Pass("s1_schema32_procurement_sparse_ack_retains_unaffected_original_and_cursor");
 
         var order=Proc(P(id,SqlProcurementField.OrderRef),"A-10");

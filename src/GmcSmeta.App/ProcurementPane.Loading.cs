@@ -83,6 +83,10 @@ public partial class ProcurementPane
             ? _revision : "";
         var cachedDay = _snapshotDay;
         var cachedCanWrite = _snapshotCanWrite;
+        var cachedScoped = allowUnchanged && !requiredReadback && !_batchBusy && pending is null &&
+            !_needsReloadAfterAttach && _snapshotDay == DateTime.Today &&
+            !GridEditInteraction.HasPendingEdit(BuyGrid) ? _scopedBuySnapshot : null;
+        var observed = _scopedBuyHistoryCursor;
         _revision = "";
         _historyRevision = "";
         _scopedBuySnapshot = null;
@@ -92,9 +96,39 @@ public partial class ProcurementPane
         try
         {
             using var readTiming = StartupTrace.MeasureElapsed("procurement_snapshot_read");
-            var scoped = _scopedBuyNonce is { } nonce
-                ? await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(_connectionString, nonce, _contractId, token)
+            var refresh = _scopedBuyNonce is { } refreshNonce && cachedScoped is not null && observed is not null
+                ? await SqlServerProcurement.RefreshBuySnapshotOwnedSchema32Async(_connectionString, refreshNonce,
+                    _contractId, cachedScoped, observed, token)
                 : null;
+            var scoped = refresh?.Snapshot ?? (_scopedBuyNonce is { } nonce
+                ? await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(_connectionString, nonce, _contractId, token)
+                : null);
+            if (refresh?.Delta is { } delta)
+            {
+                if (token.IsCancellationRequested || generation != _reloadGeneration || !IsLoaded || !IsVisible) return false;
+                if (GridEditInteraction.HasPendingEdit(BuyGrid) || _pendingScopedBuy is not null)
+                    throw new InvalidOperationException("Завершите редактирование строки и обновите закупки.");
+                if (scoped!.Snapshot.Day == DateTime.Today && !_needsReloadAfterAttach &&
+                    TryPrepareBuyFeedReplacements(delta, out var replacements))
+                {
+                    _applyingBuySnapshot = true;
+                    try
+                    {
+                        if (replacements.Count != 0) PublishBuyReplacements(replacements);
+                        _scopedBuySnapshot = scoped;
+                        _scopedBuyHistoryCursor = scoped.Cursor;
+                    }
+                    finally { _applyingBuySnapshot = false; }
+                    if (_categoryRefreshPending) RequestBuyFilter();
+                    if (MovementHistoryExpander?.IsExpanded == true) _ = LoadSelectedMovementHistoryAsync();
+                    StartupTrace.Sample("procurement_scoped_feed_rows", replacements.Count, _allRows.Count);
+                    return true;
+                }
+                // A stale local row plan cannot accept even a valid server delta.
+                // Reuse the normal full publication path, without advancing cursor.
+                scoped = await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(
+                    _connectionString, _scopedBuyNonce!, _contractId, token);
+            }
             var snapshot = _scopedBuyNonce is null
                 ? await Task.Run(() => SqlServerProcurement.ReadBuySnapshotIfChanged(_connectionString, _contractId,
                     cachedRevision, cachedDay, token, publishedCanWrite: cachedCanWrite, captureWriteBaseline: true), token)
@@ -199,6 +233,16 @@ public partial class ProcurementPane
                 if (generation == _reloadGeneration && IsLoaded) UpdateScopedBuyGrid();
             }
         }
+    }
+
+    private bool TryPrepareBuyFeedReplacements(SqlServerProcurement.ScopedBuyDelta delta,
+        out List<(int Index, ProcurementPreviewRow Row)> replacements)
+    {
+        if (delta.Rows.Count != 0)
+            return TryPrepareBuyReplacements(delta.Rows, delta.Rows.Count, out replacements);
+        // No affected rows: don't allocate or scan the row index.
+        replacements = new();
+        return true;
     }
 
     // Only plain, unbound rows are created on the worker. All collection

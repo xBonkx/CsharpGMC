@@ -83,6 +83,12 @@ public sealed class ProcurementReadLifecycleTests
         var publish = loader.IndexOf("_allRows = items;", StringComparison.Ordinal);
         Assert.True(projection >= 0 && guard > projection && publish > guard);
         Assert.Contains("if (accepted.Day != DateTime.Today)", loader);
+        Assert.Contains("RefreshBuySnapshotOwnedSchema32Async", loader);
+        Assert.Contains("TryPrepareBuyFeedReplacements(delta, out var replacements)", loader);
+        Assert.Contains("if (delta.Rows.Count != 0)", loader);
+        Assert.Contains("TryPrepareBuyReplacements(delta.Rows, delta.Rows.Count", loader);
+        Assert.Contains("if (replacements.Count != 0) PublishBuyReplacements(replacements);", loader);
+        Assert.Contains("_scopedBuyHistoryCursor = scoped.Cursor;", loader);
         var delay = loader.IndexOf("await Task.Delay(150, token)", StringComparison.Ordinal);
         var historySql = loader.IndexOf("SqlServerDatabase.OpenAsync(_connectionString, token)", delay, StringComparison.Ordinal);
         Assert.True(delay >= 0 && historySql > delay);
@@ -129,7 +135,11 @@ public sealed class ProcurementReadLifecycleTests
             sql.IndexOf("private static BuySnapshot ReadBuyProjection", StringComparison.Ordinal)];
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async", scoped);
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", scoped);
-        Assert.Contains("ReadBuyProjection(conn, tx, contractId, day, ct)", scoped);
+        Assert.Contains("ReadBuyProjection(conn, tx, contractId, day, ct, includeProcurementIdentity: true)", scoped);
+        Assert.Contains("ReadCompleteWindow(conn, tx, basis.Cursor, token: ct)", scoped);
+        Assert.Contains("TryPlanOwnedBuyFeed(basis, page, out var ids, ct)", scoped);
+        Assert.Contains("next with { Cursor = page.Cursor }", scoped);
+        Assert.Contains("CaptureOwnedBuySnapshot(conn, tx, contractId, ct)", scoped);
         Assert.Contains("SqlProcurementFeedProjection.CaptureEligibleOwned", scoped);
         Assert.Contains("SqlFeedSnapshot.MaxLargeRows", scoped);
         Assert.DoesNotContain("SqlServerDatabase.Revision", scoped);
