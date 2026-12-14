@@ -128,7 +128,7 @@ public partial class ActsEditorView : UserControl
         RememberActViewport();
         var sameDocument = _contractId == contractId && _connectionString == connectionString &&
             _scopedReadNonce == scopedReadNonce && _scopedEditable == scopedEditable;
-        if(!sameDocument) ResetScopedActHistory(null);
+        if(!sameDocument) ResetScopedActHistory();
         _scopedReadNonce = scopedReadNonce;
         _scopedEditable = scopedEditable;
         _scopedInputs = null;

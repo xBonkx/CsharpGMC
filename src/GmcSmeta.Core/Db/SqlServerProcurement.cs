@@ -369,7 +369,7 @@ public static partial class SqlServerProcurement
     }
 
     internal sealed record ScopedBuyDelta(IReadOnlyList<BuyRow> Rows,
-        IReadOnlyList<SqlProcurementFieldOriginal> Originals);
+        IReadOnlyList<SqlProcurementFieldOriginal> Originals, SqlWriteFeedCursor ObservedCursor);
 
     // Check exact displayed generation; do NOT advance the full-list feed
     // cursor after reading only our affected rows.
@@ -382,8 +382,9 @@ public static partial class SqlServerProcurement
         var ids = positionIds.ToArray();
         return SqlFeedSnapshot.RunOwnedSchema32Async<ScopedBuyDelta?>(cs, nonce, (conn, tx, ct) =>
         {
-            var current = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
-            if (!SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.ProcurementAll, ct))
+            var current = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
+            if (!current.IsCompletedContinuationOf(displayed) ||
+                !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.ProcurementAll, ct))
                 return null;
             IReadOnlyList<BuyRow> rows;
             using (var read = new SqlCommand(BuyRowsQuery(ids.Length), conn, tx))
@@ -406,7 +407,7 @@ public static partial class SqlServerProcurement
                     !originals.Any(o => o.PositionId == id && SqlProcurementFeedProjection.ProjectionGroup(o.Field) == group))))
                 return null;
             ct.ThrowIfCancellationRequested();
-            return day == DateTime.Today ? new ScopedBuyDelta(rows, originals) : null;
+            return day == DateTime.Today ? new ScopedBuyDelta(rows, originals, current) : null;
         }, token);
     }
 

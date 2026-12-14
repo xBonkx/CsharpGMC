@@ -93,8 +93,7 @@ public partial class ProcurementPane
         {
             using var readTiming = StartupTrace.MeasureElapsed("procurement_snapshot_read");
             var scoped = _scopedBuyNonce is { } nonce
-                ? await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(_connectionString, nonce, _contractId, token,
-                    displayed: pending?.Cursor)
+                ? await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(_connectionString, nonce, _contractId, token)
                 : null;
             var snapshot = _scopedBuyNonce is null
                 ? await Task.Run(() => SqlServerProcurement.ReadBuySnapshotIfChanged(_connectionString, _contractId,
@@ -137,8 +136,12 @@ public partial class ProcurementPane
                 throw new InvalidOperationException("Дата изменилась во время загрузки. Обновите закупки.");
             if (GridEditInteraction.HasPendingEdit(BuyGrid))
                 throw new InvalidOperationException("Завершите редактирование строки и обновите закупки.");
-            var matches = pending is null || RequireScopedBuyReadback(pending, scoped
-                ?? throw new InvalidOperationException("Нет нового снимка S-01."));
+            // A standalone full Snapshot may reinitialize after a journal break.
+            // An old confirmed receipt is never evidence for the new history.
+            var scopedContinuation = scoped?.Cursor.IsCompletedContinuationOf(_scopedBuyHistoryCursor) == true;
+            var pendingContinuation = pending is null || scopedContinuation &&
+                scoped!.Cursor.IsCompletedContinuationOf(pending.Cursor);
+            var matches = pending is null || pendingContinuation && RequireScopedBuyReadback(pending, scoped!);
             using var bindTiming = StartupTrace.Measure("procurement_snapshot_bind");
             _applyingBuySnapshot = true;
             try
@@ -157,15 +160,22 @@ public partial class ProcurementPane
                 _buyWriteBaselineRevision = accepted.Revision;
                 _buySnapshotMayReuse = _scopedBuyNonce is null;
                 _needsReloadAfterAttach = false;
+                if (scoped is not null && !scopedContinuation)
+                {
+                    _scopedBuyUndo.Clear();
+                    _scopedBuyRedo.Clear();
+                }
                 _scopedBuySnapshot = scoped;
+                _scopedBuyHistoryCursor = scoped?.Cursor;
             }
             finally { _applyingBuySnapshot = false; }
             bindTiming?.Dispose();
             if (pending?.Result is not null)
             {
-                RecordScopedBuyHistory(pending);
+                if (pendingContinuation) RecordScopedBuyHistory(pending);
                 ClearScopedBuyPending();
-                SetStatus(matches ? "Запись закупок подтверждена SQL и перечитыванием." :
+                SetStatus(!pendingContinuation ? "SQL подтвердил запись в прежней истории. Загружены текущие закупки; не повторяйте запись автоматически." :
+                    matches ? "Запись закупок подтверждена SQL и перечитыванием." :
                     "Запись подтверждена. Список уже изменён; показано текущее состояние без повторной записи.");
             }
             else if (!preserveStatus)

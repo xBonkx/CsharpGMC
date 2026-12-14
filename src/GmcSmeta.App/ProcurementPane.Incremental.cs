@@ -264,7 +264,7 @@ public partial class ProcurementPane
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
         var delta = await SqlServerProcurement.ReadBuyDeltaOwnedSchema32Async(_connectionString, nonce,
-            _contractId, ids, pending.Cursor, _snapshotDay);
+            _contractId, ids, _scopedBuyHistoryCursor ?? pending.Cursor, _snapshotDay);
         if (!IsLoaded || attachment != _attachmentGeneration || generation != _reloadGeneration ||
             !ReferenceEquals(basis, _scopedBuySnapshot) || !ReferenceEquals(pending, _pendingScopedBuy) ||
             _snapshotDay != DateTime.Today || delta is null ||
@@ -277,6 +277,7 @@ public partial class ProcurementPane
         {
             PublishBuyReplacements(replacements);
             _scopedBuySnapshot = merged;
+            _scopedBuyHistoryCursor = delta.ObservedCursor;
         }
         catch
         {

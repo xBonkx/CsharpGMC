@@ -296,15 +296,17 @@ public partial class ActsEditorView
             _building = true;
             ClearActSheetState();
             _acts = loaded.Acts;
-            if(scopedNonce is not null && (_actId!=loaded.ActId ||
-                _scopedHistoryEpoch!=loaded.ScopedCursor?.ProtocolEpoch))
-                ResetScopedActHistory(loaded.ScopedCursor?.ProtocolEpoch);
+            if(scopedNonce is not null && (_scopedHistoryActId!=loaded.ActId ||
+                loaded.ScopedCursor?.IsCompletedContinuationOf(_scopedHistoryCursor)!=true))
+                ResetScopedActHistory();
             _actId = loaded.ActId;
             _exactOverviewActId = null;
             _actsRevision = loaded.Revision;
             _revision = loaded.Revision;
             ApplyActSnapshot(loaded);
             ScopedReadCursor = loaded.ScopedCursor;
+            _scopedHistoryCursor = loaded.ScopedCursor;
+            _scopedHistoryActId = loaded.ActId;
             _scopedInputs = loaded.ScopedInputs;
             _scopedCreationEnabled=loaded.ScopedCreationEnabled;
             ApplyScopedInputAccess();

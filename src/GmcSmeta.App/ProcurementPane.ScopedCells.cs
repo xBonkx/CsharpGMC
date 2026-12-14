@@ -8,6 +8,9 @@ public partial class ProcurementPane
 {
     private readonly string? _scopedBuyNonce;
     private SqlServerProcurement.ScopedBuySnapshot? _scopedBuySnapshot;
+    // Keep only the last observed watermark across detach/failed refresh;
+    // the full projection cursor must not advance after a sparse ACK.
+    private SqlWriteFeedCursor? _scopedBuyHistoryCursor;
     private readonly Guid _scopedBuySession = Guid.NewGuid();
     private readonly OrderedWriteGate _scopedBuyOrder = new();
     private sealed record ScopedBuyPending(SqlWritePreparedCommand Command, SqlWriteFeedCursor Cursor,

@@ -23,12 +23,13 @@ public partial class ActsEditorView
     private bool _scopedEditable;
     private ScopedActInputs? _scopedInputs;
     private readonly Guid _scopedSession=Guid.NewGuid();
-    private Guid? _scopedHistoryEpoch;
+    private SqlWriteFeedCursor? _scopedHistoryCursor;
+    private long _scopedHistoryActId;
     private ContractCellSaveQueue? _scopedQueue;
     private readonly OrderedWriteGate _scopedOrder=new();
     private sealed record ScopedHistory(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result);
     private readonly List<ScopedHistory> _scopedUndo=new(), _scopedRedo=new();
-    private sealed record ScopedPending(SqlWritePreparedCommand Command,string Input,int Direction);
+    private sealed record ScopedPending(SqlWritePreparedCommand Command,string Input,int Direction,SqlWriteFeedCursor Cursor);
     private ScopedPending? _scopedPending;
     internal Task? ScopedWriteCompletion { get; private set; }
 
@@ -363,12 +364,13 @@ public partial class ActsEditorView
         catch(Exception ex) { ShowActBatchWarning(ex.Message); }
     }
 
-    private void ResetScopedActHistory(Guid? epoch)
+    private void ResetScopedActHistory()
     {
         if(_scopedQueue is { } queue) _=queue.SealScopedAndDrainAsync();
         _scopedQueue=null;
         _scopedUndo.Clear(); _scopedRedo.Clear();
-        _scopedHistoryEpoch=epoch;
+        _scopedHistoryCursor=null;
+        _scopedHistoryActId=0;
     }
 
     private void ScopedActHistoryKeyDown(object sender,KeyEventArgs e)
@@ -422,7 +424,7 @@ public partial class ActsEditorView
             command.Intent.ProtocolEpoch!=ScopedReadCursor!.ProtocolEpoch ||
             command.Intent.ClientSessionId!=_scopedSession)
             throw new InvalidOperationException("Контекст S-01 изменился. Обновите КС.");
-        var pending=new ScopedPending(command,input,direction);
+        var pending=new ScopedPending(command,input,direction,ScopedReadCursor!);
         _scopedPending=pending;
         return ScopedWriteCompletion=RunScopedActWriteAsync(pending,reconcileOnly:false);
     }
@@ -439,6 +441,7 @@ public partial class ActsEditorView
         if(!ReferenceEquals(_scopedPending,pending) || _inSave || _scopedReadNonce is not { } nonce) return;
         var cs=_connectionString;
         var actId=_actId;
+        var previousHistory=_scopedHistoryCursor;
         var reloadId=actId;
         long selectPosition=0;
         var owner=Window.GetWindow(this);
@@ -503,7 +506,8 @@ public partial class ActsEditorView
                         }
                     }
                 }
-                else if(result.Receipt!.Changes.Any(change=>!change.Before.Equals(change.After)))
+                else if(_scopedHistoryActId==actId && previousHistory?.IsCompletedContinuationOf(pending.Cursor)==true &&
+                    result.Receipt!.Changes.Any(change=>!change.Before.Equals(change.After)))
                 {
                     if(pending.Direction<0) _scopedUndo.RemoveAt(_scopedUndo.Count-1);
                     else if(pending.Direction>0) _scopedRedo.RemoveAt(_scopedRedo.Count-1);
@@ -549,7 +553,11 @@ public partial class ActsEditorView
         // The authoritative Snapshot replaces the display only after the
         // physical queue drains. Unknown outcomes keep the editor locked.
         await ReloadAsync(reloadId,reuseList:false,requiredReadback:true);
-        if(selectPosition>0 && !_loadFailed && _actId==actId && _connectionString==cs &&
+        var readbackContinuous=ScopedReadCursor is { } current && current.IsCompletedContinuationOf(pending.Cursor) &&
+            current.IsCompletedContinuationOf(previousHistory);
+        if(failure is null && !_loadFailed && !readbackContinuous)
+            failure="SQL подтвердил операцию в прежней истории. Загружено текущее состояние; не повторяйте запись автоматически.";
+        if(selectPosition>0 && readbackContinuous && !_loadFailed && _actId==actId && _connectionString==cs &&
             _rows?.FirstOrDefault(row=>!row.IsSection && row.PositionId==selectPosition && row.InAct) is { } restored)
         {
             GridSelectionScope.SelectRows(ActGrid,new[]{restored});
