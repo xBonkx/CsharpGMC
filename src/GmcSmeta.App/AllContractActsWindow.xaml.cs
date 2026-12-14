@@ -127,8 +127,10 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             }
             else if (!CanRead) CancelOverviewRead();
         };
+
         Unloaded += (_, _) =>
         {
+            StopScopedOverviewPolling();
             if (!_mutating) _readCancellation?.Cancel();
         };
     }
@@ -136,27 +138,41 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     public void Dispose()
     {
         if (_closed || _scopedNonce is not null && IsMutating) return;
+
         CloseGroupReport();
         _closed = true;
+        StopScopedOverviewPolling();
         _requestVersion++;
         _readLifetime.Cancel();
         _readLifetime.Dispose();
     }
 
+
     internal void CancelOverviewRead()
     {
+        StopScopedOverviewPolling();
         if (!_mutating) _readCancellation?.Cancel();
     }
 
     internal void RequestRefresh(string? revision = null, bool force = false)
     {
+
         if (!_initialized || _closed || !IsLoaded || !CanRead) return;
+        StartScopedOverviewPolling();
         if(_pendingScopedGroup is not null && !_mutating && !_loading)
         {
             if(force) _=RecoverScopedGroupAsync();
             return;
         }
+
         if (!force && !string.IsNullOrEmpty(revision) && _scope?.Revision == revision) return;
+        if (_scopedOverviewPollCancellation is not null && !_loading && !_mutating)
+        {
+            _refreshRequested = true;
+            _forceRefreshRequested |= force;
+            _scopedOverviewPollCancellation.Cancel();
+            return;
+        }
         if (_loading || _mutating)
         {
             // Loaded/visibility notifications can arrive in the same dispatch.
@@ -168,7 +184,13 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         }
         force |= _forceRefreshRequested;
         _forceRefreshRequested = false;
+
         _refreshRequested = false;
+        if (!force && _scopedNonce is not null && _scope is not null)
+        {
+            _ = PollScopedOverviewAsync();
+            return;
+        }
         _ = RefreshActsAsync(allowRevisionHit: !force);
     }
 
@@ -215,9 +237,12 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         RequestRefresh(force: _forceRefreshRequested);
     }
 
-    private async Task RefreshActsAsync(bool allowRevisionHit = true)
+
+    private async Task RefreshActsAsync(bool allowRevisionHit = true, OverviewLoad? prefetched = null)
     {
         if (!_initialized || _closed || _loading) return;
+        if (prefetched is null) _scopedOverviewPollCancellation?.Cancel();
+        else if (!CanPollScopedOverview() || prefetched.Groups is null) return;
         var version = ++_requestVersion;
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_readLifetime.Token);
         _readCancellation = cancellation;
@@ -230,34 +255,29 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         OverviewStatus.Text = "Загружаю акты из SQL Server…";
         try
         {
-            var (scope, groups, views, basis, cursor, editable) = await Task.Run(async () =>
+
+            var loaded = prefetched ?? await Task.Run(async () =>
             {
                 if(_scopedNonce is { } nonce)
-                {
-                    var owned=await SqlKsGroupCommand.CaptureOverviewOwnedSchema32Async(_connectionString,nonce,_contractId,token)
-                        .ConfigureAwait(false);
-                    var ownedScope=owned.Basis.Scope;
-                    return (ownedScope,(IReadOnlyList<KsWorkspaceProjection.Ks3Group>?)KsWorkspaceProjection.Build(ownedScope.Acts),
-                        (Dictionary<long,Ks2RowVm>?)ownedScope.Acts.ToDictionary(a=>a.Id,a=>new Ks2RowVm(a)),
-                        (SqlKsGroupCommand.Original?)owned.Basis,(SqlWriteFeedCursor?)owned.Cursor,owned.Editable);
-                }
+                    return await ReadScopedOverviewAsync(nonce,token).ConfigureAwait(false);
                 if (cachedScope is not null && !string.IsNullOrWhiteSpace(cachedScope.Revision))
                 {
                     using var conn = SqlServerDatabase.OpenAsync(_connectionString, token).GetAwaiter().GetResult();
                     var observed = SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult();
                     token.ThrowIfCancellationRequested();
                     if (KsReadRevisionPolicy.IsStable(cachedScope.Revision, observed))
-                        return (cachedScope, (IReadOnlyList<KsWorkspaceProjection.Ks3Group>?)null,
-                            (Dictionary<long, Ks2RowVm>?)null,(SqlKsGroupCommand.Original?)null,(SqlWriteFeedCursor?)null,false);
+
+                        return new OverviewLoad(cachedScope,null,null,null,null,false,null);
                 }
                 var snapshot = SqlServerKsContractScope.ReadOverview(_connectionString, _contractId, token);
                 var grouped = KsWorkspaceProjection.Build(snapshot.Acts);
                 var rows = snapshot.Acts.ToDictionary(a => a.Id, a => new Ks2RowVm(a));
                 token.ThrowIfCancellationRequested();
-                return (snapshot, (IReadOnlyList<KsWorkspaceProjection.Ks3Group>?)grouped,
-                    (Dictionary<long, Ks2RowVm>?)rows,(SqlKsGroupCommand.Original?)null,(SqlWriteFeedCursor?)null,false);
+
+                return new OverviewLoad(snapshot,grouped,rows,null,null,false,null);
             }, token);
             if (token.IsCancellationRequested || _closed || version != _requestVersion) return;
+            var (scope,groups,views,basis,cursor,editable,kinds) = loaded;
             if (ReferenceEquals(scope, cachedScope) && groups is null)
             {
                 // The exact scoped snapshot and all existing view models remain valid.
@@ -268,7 +288,9 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 return;
             }
             _scope = scope;
+
             _scopedBasis=basis; _scopedCursor=cursor; _scopedGroupEnabled=editable;
+            _scopedOverviewFeedCursor=cursor; _scopedOverviewFeedKinds=kinds;
             var acts = scope.Acts;
             _acts = acts;
             _groups = groups!;
@@ -292,7 +314,9 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 // A failed refresh can indicate a changed legal mapping. Never
                 // keep showing the previous scope as if it were still valid.
                 _scope = null;
+
                 _scopedBasis=null; _scopedCursor=null; _scopedGroupEnabled=false;
+                _scopedOverviewFeedCursor=null; _scopedOverviewFeedKinds=null;
                 _acts = Array.Empty<SqlServerActs.ActInfo>();
                 _groups = Array.Empty<KsWorkspaceProjection.Ks3Group>();
                 _rowViews.Clear();

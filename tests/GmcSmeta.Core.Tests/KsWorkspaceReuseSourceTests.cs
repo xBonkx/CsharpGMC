@@ -42,6 +42,17 @@ public sealed class KsWorkspaceReuseSourceTests
         Assert.Contains("completed = true;", tree[hit..replace]);
         Assert.Contains("return;", tree[hit..replace]);
         Assert.Contains("token.IsCancellationRequested || _closed || version != _requestVersion", tree);
+        Assert.Contains("if (!force && _scopedNonce is not null && _scope is not null)", tree);
+        Assert.Contains("var loaded = prefetched ?? await Task.Run", tree);
+        Assert.Contains("StopScopedOverviewPolling();", tree);
+        var feed = Source("AllContractActsWindow.ScopedFeed.cs");
+        Assert.Contains("CanNavigate?.Invoke() != false", feed);
+        Assert.Contains("selection == _selectionVersion", feed);
+        Assert.Contains("ReferenceEquals(basis, _scopedBasis)", feed);
+        Assert.Contains("if (!Current()) return;", feed);
+        Assert.Contains("if (loaded.Groups is null)", feed);
+        Assert.Contains("prefetched: loaded", feed);
+        Assert.Contains("ReplayRefreshRequest();", feed);
 
         var scoped = Source("AllContractActsWindow.ScopedWrites.cs");
         var refused = scoped.IndexOf("else if(!ack.Saved && result is null)", StringComparison.Ordinal);

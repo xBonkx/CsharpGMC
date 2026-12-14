@@ -93,15 +93,20 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
             return Read(conn,tx,document,ct);
         },token);
 
-    internal static Task<(Original Basis,SqlWriteFeedCursor Cursor,bool Editable)> CaptureOverviewOwnedSchema32Async(
-        string cs,string nonce,long document,CancellationToken token=default)=>
+
+    internal static Task<(Original Basis,SqlWriteFeedCursor Cursor,bool Editable,IReadOnlySet<string> EnabledKinds,
+        bool ReusePublished)> CaptureOverviewOwnedSchema32Async(
+        string cs,string nonce,long document,CancellationToken token=default,
+        Original? previous=null,SqlWriteFeedCursor? probeCursor=null,IReadOnlySet<string>? probeKinds=null)=>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
-            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
-            var basis=Read(conn,tx,document,ct);
-            using var cmd=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2 AND enabled=1",conn,tx);
-            cmd.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=FixtureKind;
-            return (basis,cursor,SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct))==1);
+            var mayReuse=previous is not null && previous.Scope.SelectedDocumentId==document &&
+                previous.Epoch==probeCursor?.ProtocolEpoch;
+            var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,
+                probeCursor:mayReuse ? probeCursor : null,probeKinds:probeKinds);
+            var basis=checkpoint.Unchanged ? previous! : Read(conn,tx,document,ct);
+            return (basis,checkpoint.Cursor,checkpoint.EnabledKinds.Contains(FixtureKind),
+                checkpoint.EnabledKinds,checkpoint.Unchanged);
         },token);
 
     internal static SqlKsGroupCommand CreateOwnedSchema32(string nonce,Original original,
