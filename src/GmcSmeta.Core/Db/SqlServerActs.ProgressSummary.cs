@@ -93,6 +93,17 @@ public static partial class SqlServerActs
 
         var qtyByAct = new Dictionary<(long Pid, long ActId), decimal>();
         var sumByAct = new Dictionary<(long Pid, long ActId), decimal>();
+        // Under Snapshot, the root/non-extra membership already read above
+        // is authoritative for the whole projection. No aggregate or movement
+        // read is needed when no KP rows can be rendered. Keep the legacy SQL
+        // aggregation unchanged (including native float SUM semantics).
+        if (transaction?.IsolationLevel == IsolationLevel.Snapshot && positions.Count == 0)
+            return KsProgressProjection.Summary(acts, systemRows, positions, qtyByAct, sumByAct,
+                new Dictionary<long, decimal>(), numManual, token);
+
+        // Extra/component/foreign positions are not consumed by Summary;
+        // keep the existing SQL SUM and conversion order for visible rows.
+        var visibleIds = positions.Select(p => p.Id).ToHashSet();
         using (var read = new SqlCommand(
             "SELECT al.position_id, al.act_id, SUM(al.qty), SUM(al.qty*al.price) FROM dbo.act_lines al " +
             "JOIN dbo.acts a ON a.id=al.act_id WHERE a.contract_id=@cid " +
@@ -109,6 +120,8 @@ public static partial class SqlServerActs
                 var key = (
                     Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture),
                     Convert.ToInt64(r.GetValue(1), CultureInfo.InvariantCulture));
+                if (!visibleIds.Contains(key.Item1))
+                    continue;
                 qtyByAct[key] = D(2);
                 sumByAct[key] = D(3);
             }
@@ -167,8 +180,10 @@ public static partial class SqlServerActs
                 var pid = Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture);
                 if (!groups.TryGetValue(pid, out var list))
                     groups[pid] = list = new List<(long, decimal, decimal, decimal)>();
-                list.Add((Convert.ToInt64(r.GetValue(1), CultureInfo.InvariantCulture), D(2), D(3),
-                    decimal.Round(D(2) * D(3), 2)));
+                var actId = Convert.ToInt64(r.GetValue(1), CultureInfo.InvariantCulture);
+                var qty = D(2);
+                var price = D(3);
+                list.Add((actId, qty, price, decimal.Round(qty * price, 2)));
             }
         }
 
