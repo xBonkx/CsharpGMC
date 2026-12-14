@@ -44,7 +44,8 @@ public partial class EstimateView
         SqlContractDiscountCommand.Original? DiscountOriginal = null,
         SqlTotalsArticleOriginal? ArticleOriginal = null, SqlSmrModeOriginal? ModeOriginal = null,
         IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? StructuralReadback = null, ScopedCells? Cells = null,
-        SqlSectionIdentity? StructureIdentity = null, Workspace.ScopedObjectNavigation? TrashNavigation = null);
+        SqlSectionIdentity? StructureIdentity = null, Workspace.ScopedObjectNavigation? TrashNavigation = null,
+        string? TrashNavigationError = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -89,12 +90,25 @@ public partial class EstimateView
             (long ObjectId, long? DocumentId)? restoredIdentity = null;
             var structural = pending is null ? null :
                 ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct, out restoredIdentity);
-            var trashNavigation = restoredIdentity is { } restored && structural is not null
-                ? Workspace.ReadScopedObjectNavigation(conn, tx, checked((int)restored.ObjectId),
-                    restored.DocumentId is long id ? checked((int)id) : null, cursor, ct)
-                : null;
+            Workspace.ScopedObjectNavigation? trashNavigation = null;
+            string? trashNavigationError = null;
+            if (restoredIdentity is { } restored && structural is not null)
+            {
+                try
+                {
+                    trashNavigation = Workspace.ReadScopedObjectNavigation(conn, tx, checked((int)restored.ObjectId),
+                        restored.DocumentId is long id ? checked((int)id) : null, cursor, ct);
+                }
+                catch (Exception ex) when (ex is SqlWriteDependencyException or OverflowException or FormatException)
+                {
+                    // A navigation projection is not part of COMMIT proof.
+                    // Do not turn a verified write into an unknown save.
+                    trashNavigationError = ex.Message;
+                }
+            }
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                null, null, metadata, null, null, cursor, discount, articles, mode, structural, cells, structureIdentity, trashNavigation);
+                null, null, metadata, null, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
+                trashNavigation, trashNavigationError);
         }, token);
     }
 
