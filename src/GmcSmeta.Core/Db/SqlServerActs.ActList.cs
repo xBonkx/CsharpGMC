@@ -10,8 +10,8 @@ public static partial class SqlServerActs
     /// <summary>
     /// Acts of a document with FULL gross totals matching Python Act.total:
     /// material lines, SMR, transport, PNR, VAT-on-top and adjustment.
-    /// Uses three sequential readers, including inside an existing transaction.
-    /// No per-act round trips and no nested DataReaders.
+    /// Uses sequential readers, including inside an existing transaction.
+    /// No per-act round trips, retained material line lists or nested DataReaders.
     /// </summary>
     public static List<ActInfo> ActsOf(SqlConnection conn, long contractId, SqlTransaction? transaction = null,
         CancellationToken token = default)
@@ -26,8 +26,8 @@ public static partial class SqlServerActs
         SqlTransaction? transaction,int schemaVersion, CancellationToken token = default) =>
         ReadActsOfVersion(conn, new[] { contractId }, transaction, schemaVersion, token);
 
-    // Keep multi-document reads bounded: the raw act lines are materialized
-    // by the established financial calculator. No arbitrary cross-object
+    // Keep multi-document reads bounded and stream material totals per act.
+    // No arbitrary cross-object
     // selection: the caller supplies the IDs resolved by the legal scope.
     internal const int ActDocumentBatchSize = 32;
 
@@ -40,29 +40,23 @@ public static partial class SqlServerActs
             throw new ArgumentException("Недопустимый список документов КС.");
         var schema = rehearsalSchema ?? (SqlSchemaCompatibility.HasPreviewColumns(conn) ? 31 : 28);
         var result = new List<ActInfo>();
+        // In a Snapshot all batches see exactly the same rule rows. Read them
+        // only once; retain the existing per-batch behavior for legacy reads.
+        var rules = transaction?.IsolationLevel == IsolationLevel.Snapshot
+            ? ReadActRules(conn, transaction, token) : null;
         foreach (var batch in contractIds.Chunk(ActDocumentBatchSize))
         {
             token.ThrowIfCancellationRequested();
-            result.AddRange(ReadActsOfVersion(conn, batch, transaction, schema, token));
+            result.AddRange(ReadActsOfVersion(conn, batch, transaction, schema, token, rules));
         }
         token.ThrowIfCancellationRequested();
         return result;
     }
 
-    private static List<ActInfo> ReadActsOfVersion(SqlConnection conn, IReadOnlyList<long> contractIds,
-        SqlTransaction? transaction, int schemaVersion, CancellationToken token)
+    private static Dictionary<string, string> ReadActRules(SqlConnection conn, SqlTransaction? transaction,
+        CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (contractIds.Count is < 1 or > ActDocumentBatchSize)
-            throw new ArgumentOutOfRangeException(nameof(contractIds));
-        var names = contractIds.Count == 1 ? new[] { "@id" } :
-            contractIds.Select((_, i) => "@id" + i.ToString(CultureInfo.InvariantCulture)).ToArray();
-        var predicate = names.Length == 1 ? "=@id" : " IN (" + string.Join(",", names) + ")";
-        void Bind(SqlCommand command)
-        {
-            for (var i = 0; i < names.Length; i++)
-                command.Parameters.Add(names[i], SqlDbType.BigInt).Value = contractIds[i];
-        }
         var ruleJson = new Dictionary<string, string>(StringComparer.Ordinal);
         using (var rules = new SqlCommand("SELECT [key],rules FROM dbo.tags", conn, transaction))
         {
@@ -75,6 +69,26 @@ public static partial class SqlServerActs
                     ruleJson[reader.GetString(0)] = reader.IsDBNull(1) ? "" : reader.GetString(1);
             }
         }
+
+        return ruleJson;
+    }
+
+    private static List<ActInfo> ReadActsOfVersion(SqlConnection conn, IReadOnlyList<long> contractIds,
+        SqlTransaction? transaction, int schemaVersion, CancellationToken token,
+        Dictionary<string, string>? ruleJson = null)
+    {
+        token.ThrowIfCancellationRequested();
+        if (contractIds.Count is < 1 or > ActDocumentBatchSize)
+            throw new ArgumentOutOfRangeException(nameof(contractIds));
+        var names = contractIds.Count == 1 ? new[] { "@id" } :
+            contractIds.Select((_, i) => "@id" + i.ToString(CultureInfo.InvariantCulture)).ToArray();
+        var predicate = names.Length == 1 ? "=@id" : " IN (" + string.Join(",", names) + ")";
+        void Bind(SqlCommand command)
+        {
+            for (var i = 0; i < names.Length; i++)
+                command.Parameters.Add(names[i], SqlDbType.BigInt).Value = contractIds[i];
+        }
+        ruleJson ??= ReadActRules(conn, transaction, token);
 
         _ = SqlMigrationPlan.Script(schemaVersion,schemaVersion);
         var raw = new List<(long Id, string Number, DateTime Date, DateTime? Start, DateTime? End,
@@ -122,7 +136,15 @@ public static partial class SqlServerActs
             }
         }
 
-        var lines = new Dictionary<long, List<(decimal Quantity, decimal Price)>>();
+        // Keep rule decisions and totals per act, not material rows per act.
+        // Each act receives its lines in the same reader order as before.
+        var materials = new Dictionary<long, KsFinancialPolicy.MaterialAccumulator>(raw.Count);
+        foreach (var a in raw)
+        {
+            token.ThrowIfCancellationRequested();
+            materials.Add(a.Id, new(a.Exact,
+                KsFinancialPolicy.HasRule(ruleJson.GetValueOrDefault(a.Form), "round_rows")));
+        }
         using (var command = new SqlCommand(
             "SELECT al.act_id,al.qty,al.price FROM dbo.act_lines al " +
             "JOIN dbo.acts a ON a.id=al.act_id WHERE a.contract_id" + predicate, conn, transaction))
@@ -140,9 +162,11 @@ public static partial class SqlServerActs
                 var price = r.IsDBNull(2) ? 0m : decimal.Parse(
                     Convert.ToDouble(r.GetValue(2), CultureInfo.InvariantCulture).ToString("R", CultureInfo.InvariantCulture),
                     NumberStyles.Float, CultureInfo.InvariantCulture);
-                if (!lines.TryGetValue(id, out var list))
-                    lines[id] = list = new List<(decimal Quantity, decimal Price)>();
-                list.Add((qty, price));
+                if (materials.TryGetValue(id, out var accumulator))
+                {
+                    accumulator.Add(qty, price);
+                    materials[id] = accumulator;
+                }
             }
         }
 
@@ -150,16 +174,13 @@ public static partial class SqlServerActs
         foreach (var a in raw)
         {
             token.ThrowIfCancellationRequested();
-            var values = lines.GetValueOrDefault(a.Id) ?? new List<(decimal Quantity, decimal Price)>();
+            var material = materials[a.Id];
             var json = ruleJson.GetValueOrDefault(a.Form);
             var vatTop = KsFinancialPolicy.HasRule(json, "vat_top") || a.Form == "dns";
-            var rowsExact = a.Exact;
-            var mat = KsFinancialPolicy.Materials(values, rowsExact,
-                KsFinancialPolicy.HasRule(json, "round_rows"));
-            var sum = KsFinancialPolicy.Calculate(mat, a.Smr, a.Transport, a.Pnr,
+            var sum = KsFinancialPolicy.Calculate(material.Total, a.Smr, a.Transport, a.Pnr,
                 a.VatRate, vatTop, a.Adjustment, a.Discount, a.ManualTotal);
             acts.Add(new ActInfo(a.Id, a.Number, a.Date, a.Start, a.End,
-                a.Signed, values.Count, sum.Gross,
+                a.Signed, material.Count, sum.Gross,
                 a.ContractId, "", sum.Ks3Net, sum.Vat, sum.Materials,
                 sum.Smr, sum.Transport, sum.Pnr, a.VatRate, vatTop, a.Adjustment,
                 a.Exact, KsFinancialPolicy.HasRule(json, "round_rows"),
