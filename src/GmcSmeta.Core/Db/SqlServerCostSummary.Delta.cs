@@ -71,14 +71,15 @@ public static partial class SqlServerCostSummary
             token.ThrowIfCancellationRequested();
             if (!fields.ContainsKey(row.Id) || !byId.TryAdd(row.Id, row)) return null;
         }
-        var remaining = fields.Keys.ToHashSet();
+        var targets = fields.Keys.ToHashSet();
         var valid = true;
         var delta = 0;
-        var next = MapSummaryPreview(baseline, remaining.ToHashSet(), previous =>
+        var next = MapSummaryPreview(baseline, targets, previous =>
         {
             token.ThrowIfCancellationRequested();
-            var row = byId[previous.Id];
-            if (!remaining.Remove(previous.Id) || !CanPatchPlanningRow(previous, row, fields[previous.Id]))
+            // The private dictionary is also the outstanding membership proof.
+            // Removing once detects repeated baseline IDs without a second set.
+            if (!byId.Remove(previous.Id, out var row) || !CanPatchPlanningRow(previous, row, fields[previous.Id]))
             {
                 valid = false;
                 return previous;
@@ -86,7 +87,7 @@ public static partial class SqlServerCostSummary
             delta += (row.NoCost ? 1 : 0) - (previous.NoCost ? 1 : 0);
             return row == previous ? previous : row;
         });
-        if (!valid || remaining.Count != 0) return null;
+        if (!valid || byId.Count != 0) return null;
         missingCostDelta = delta;
         return next;
     }
