@@ -315,11 +315,17 @@ public partial class MainWindow
         try
         {
             if (_serverConn is null || _sqlConnectionString is null) return;
-            if (!CanOpenContractWorkspace(doc)) return;
             var connection = _sqlConnectionString;
             var route = CaptureDocumentFileRoute(connection);
             if (route is null || !DocumentFileRouteCurrent(route)) return;
             var nonce = route.Nonce;
+            if (nonce is null)
+            {
+                if (!CanOpenContractWorkspace(doc)) return;
+            }
+            else if (doc.Kind is not ("main" or "dop") || doc.IsStage || doc.StageRest ||
+                !DocumentLocallyCurrent(doc) || !CanStartDocumentMutation(doc) ||
+                !_objects.Any(o => o.Id == doc.ObjectId && !o.Archived)) return;
             new ShipmentsWindow(connection, doc.ObjectId, doc.Title,
                 () => ScopedShellNonce is null && connection == _sqlConnectionString && !_startupClosed,
                 nonce, () => nonce is not null && nonce == ScopedShellNonce &&
