@@ -48,6 +48,27 @@ public sealed class SqlSchema32NoteAdmissionTests
     }
 
     [Fact]
+    public void AdditionalTextFieldsAreOwnedOnlyAndUseExistingValidation()
+    {
+        Assert.Equal("note", SqlNoteWriteBaseline.RequireTextField("note", false));
+        foreach (var field in new[] { "cost_color", "basis" })
+        {
+            Assert.Equal(field, SqlNoteWriteBaseline.RequireTextField(field, true));
+            Assert.Throws<ArgumentException>(() => SqlNoteWriteBaseline.RequireTextField(field, false));
+        }
+        Assert.Throws<ArgumentException>(() => SqlNoteWriteBaseline.RequireTextField("name", true));
+        Assert.Throws<ArgumentException>(() => SqlNoteWriteBaseline.RequireTextField("cost_color]--", true));
+        SqlServerCostOperations.RequireCostFormatting("cost_color", "#E8F0FE");
+        SqlServerCostOperations.RequireCostFormatting("cost_color", "");
+        Assert.Throws<ArgumentException>(() => SqlServerCostOperations.RequireCostFormatting("cost_color", "#abc"));
+        Assert.Equal(new string('x', 64), SqlServerDatabase.NormalizeBasis(" " + new string('x', 80) + " "));
+        Assert.Equal("", SqlServerDatabase.NormalizeBasis("  "));
+        Assert.True(SqlServerDatabase.BasisRule("{\"basis\":true}"));
+        Assert.False(SqlServerDatabase.BasisRule("{\"basis\":false}"));
+        Assert.False(SqlServerDatabase.BasisRule("{bad"));
+    }
+
+    [Fact]
     public void LogicalNumericGroupRequiresExplicitIdentityAndBoundsBeforeSql()
     {
         var op=Guid.NewGuid();

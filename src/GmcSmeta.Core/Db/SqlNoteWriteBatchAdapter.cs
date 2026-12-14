@@ -11,6 +11,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     private readonly SqlNoteWriteBaseline[] originals;
     public string Kind { get; }
     private readonly bool exactHistory;
+    private readonly string field;
     // The adapter and intent are immutable. Reuse only a successfully checked exact
     // instance; a weak reference cannot extend the lifetime of a queued request.
     private WeakReference<SqlWriteIntent>? verifiedIntent;
@@ -27,6 +28,9 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
             throw new ArgumentException("One to 32 distinct note originals in one protocol epoch required.", nameof(originals));
         if (this.originals.Any(o => o.Schema32Fixture != (kind == SqlSchema32NoteCommand.CommandKind)))
             throw new ArgumentException("Schema32 fixture originals require the dedicated note kind.", nameof(originals));
+        field = this.originals[0].Field;
+        if (this.originals.Any(o => o.Field != field))
+            throw new ArgumentException("A text group requires one exact field.");
         Array.Sort(this.originals, (a, b) => a.PositionId.CompareTo(b.PositionId));
         Kind = kind;
         this.exactHistory = exactHistory;
@@ -45,7 +49,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     private SqlWriteIntent CreateExactIntent(Guid operationId, Guid clientSessionId,
         IReadOnlyDictionary<long, SqlWriteValue> desired, Guid? atomicGroupId) =>
         new(operationId, clientSessionId, Kind,
-            originals.Select(o => new SqlWriteChange(new(SqlWriteEntity.Position, o.PositionId, "note"), o.OriginalNote, desired[o.PositionId])),
+            originals.Select(o => new SqlWriteChange(new(SqlWriteEntity.Position, o.PositionId, field), o.OriginalNote, desired[o.PositionId])),
             originals.SelectMany(o => o.Dependencies()), atomicGroupId, originals[0].ProtocolEpoch);
 
     public IReadOnlyList<SqlNoteWriteBaseline> AdvanceConfirmed(SqlWriteIntent intent, SqlWriteExecutionResult result)
@@ -71,7 +75,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         if (Volatile.Read(ref verifiedIntent) is { } known &&
             known.TryGetTarget(out var checkedIntent) && ReferenceEquals(checkedIntent, intent)) return;
         if (intent.Changes.Count != originals.Length || intent.Changes.Any(c =>
-            c.Target.Entity != SqlWriteEntity.Position || c.Target.Field != "note" || c.Desired.Value is not (null or string)))
+            c.Target.Entity != SqlWriteEntity.Position || c.Target.Field != field || c.Desired.Value is not (null or string)))
             throw new ArgumentException("Exact note group required.", nameof(intent));
         if (originals.Any(o => !intent.Changes.Any(c => c.Target.Id == o.PositionId)))
             throw new ArgumentException("Exact note target set required.", nameof(intent));
@@ -94,7 +98,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
 
     private static IEnumerable<SqlWriteScopeRequest> DomainScopes(SqlNoteWriteBaseline original) =>
         SqlPlainPositionRead.IdentityScopes(original).Append(
-            SqlPlainPositionRead.FieldScope(new(SqlWriteEntity.Position, original.PositionId, "note"), SqlWriteLockMode.Exclusive));
+            SqlPlainPositionRead.FieldScope(new(SqlWriteEntity.Position, original.PositionId, original.Field), SqlWriteLockMode.Exclusive));
 
     public void Validate(Microsoft.Data.SqlClient.SqlConnection connection, Microsoft.Data.SqlClient.SqlTransaction transaction,
         SqlWriteIntent intent)
@@ -102,7 +106,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         RequireIntent(intent);
         var targets = originals.Select(o => (o.ContractId, o.PositionId)).ToArray();
         var current = originals[0].Schema32Fixture
-            ? SqlPlainPositionRead.ReadSchema32Notes(connection, transaction, targets)
+            ? SqlPlainPositionRead.ReadSchema32Notes(connection, transaction, targets, field: field)
             : SqlNoteWriteBaseline.ReadCurrentMany(connection, transaction, targets);
         // Check the whole group's dependencies before classifying a field conflict as isolated.
         for (var index = 0; index < originals.Length; index++)

@@ -73,7 +73,10 @@ public sealed class EstimateEditorPolicyTests
         Assert.True(scoped >= 0 && scoped < grid.IndexOf("QueueGroupSave(row, field, input)", StringComparison.Ordinal));
         var owner = Source("EstimateView.ScopedCells.cs");
         Assert.Contains("SqlPositionFeedProjection.Read", owner);
-        Assert.Contains("includeManualArea: true", owner);
+        Assert.Contains("includeEstimateFields: true", owner);
+        Assert.Contains("originals.AdditionalText[(row.Id, field)]", owner);
+        Assert.Contains("SqlSchema32NoteCommand.CreateGroup", owner);
+        Assert.Contains("await SaveScopedColorAsync(snapshot, ids, color)", Source("EstimateView.TemporaryView.cs"));
         Assert.Contains("originals.Numbers.ContainsKey((row.Id, field))", owner);
         Assert.Contains("SqlSchema32NoteCommand.Create", owner);
         Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogical", owner);

@@ -456,10 +456,16 @@ public partial class EstimateView
         bool Current() => !_detached && !_doc.IsStage && ReferenceEquals(snapshot, _estimate) &&
             contract == _contractId && connection == _sqlConnectionString && revision == _serverRevision &&
             selectionCurrent() && EstimateColorIds(snapshot, selection).SequenceEqual(ids);
-        bool CanApply() => ids.Length > 0 && Current() && CanAppendImport(revision);
+        bool CanApply() => ids.Length > 0 && Current() &&
+            (_scopedReadNonce is not null ? ScopedColorReady(snapshot, ids) : CanAppendImport(revision));
         FillRowColorItems(items, async color =>
         {
             if (!CanApply()) return;
+            if (_scopedReadNonce is not null)
+            {
+                await SaveScopedColorAsync(snapshot, ids, color);
+                return;
+            }
             var baseline = _cellWriteBaselineRevision == revision &&
                 _cellWriteBaseline?.ContractId == contract ? _cellWriteBaseline : null;
             if (baseline is null)
@@ -481,7 +487,8 @@ public partial class EstimateView
     private void EstimateColor_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button || _estimate is not { } snapshot || _doc.IsStage ||
-            !CanAppendImport(_serverRevision) || GridEditInteraction.HasActiveCellEditor(EstimateGrid)) return;
+            !(_scopedReadNonce is not null ? ScopedEstimateReady(snapshot) : CanAppendImport(_serverRevision)) ||
+            GridEditInteraction.HasActiveCellEditor(EstimateGrid)) return;
         var revision = _serverRevision;
         var selection = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
         if (EstimateColorIds(snapshot, selection).Length == 0)

@@ -8,7 +8,8 @@ public partial class EstimateView
 {
     private sealed record ScopedCells(
         IReadOnlyDictionary<long, SqlNoteWriteBaseline> Notes,
-        IReadOnlyDictionary<(long Id, string Field), SqlScopedNumericCell> Numbers)
+        IReadOnlyDictionary<(long Id, string Field), SqlScopedNumericCell> Numbers,
+        IReadOnlyDictionary<(long Id, string Field), SqlNoteWriteBaseline> AdditionalText)
     {
         internal bool Matches(SqlWriteAppliedChange change)
         {
@@ -16,6 +17,9 @@ public partial class EstimateView
             if (target.Entity != SqlWriteEntity.Position) return false;
             if (target.Field == "note")
                 return Notes.TryGetValue(target.Id, out var note) && change.After.Equals(note.OriginalNote);
+            if (target.Field is "cost_color" or "basis")
+                return AdditionalText.TryGetValue((target.Id, target.Field), out var text) &&
+                    change.After.Equals(text.OriginalNote);
             var formula = target.Field.StartsWith("formula_", StringComparison.Ordinal);
             return Numbers.TryGetValue((target.Id, formula ? target.Field[8..] : target.Field), out var number) &&
                 change.After.Equals(formula ? number.FormulaEvidence : number.Value);
@@ -37,6 +41,7 @@ public partial class EstimateView
             !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, fields, token)) return null;
         var notes = new Dictionary<long, SqlNoteWriteBaseline>();
         var numbers = new Dictionary<(long, string), SqlScopedNumericCell>();
+        var additionalText = new Dictionary<(long, string), SqlNoteWriteBaseline>();
         var budget = new SqlFeedProjectionBudget();
         try
         {
@@ -47,15 +52,16 @@ public partial class EstimateView
                 foreach (var batch in SqlFeedSnapshot.Batches(eligible, fields))
                 {
                     var projection = SqlPositionFeedProjection.Read(conn, tx, contractId,
-                        batch.Select(id => (id, fields)).ToArray(), token, budget, schema32Fixture: true, includeManualArea: true);
+                        batch.Select(id => (id, fields)).ToArray(), token, budget, schema32Fixture: true, includeEstimateFields: true);
                     foreach (var note in projection.Notes) notes.Add(note.PositionId, note);
+                    foreach (var text in projection.AdditionalText) additionalText.Add((text.PositionId, text.Field), text);
                     foreach (var number in SqlScopedNumericCell.FromProjection(projection.Numbers, token))
                         numbers.Add((number.PositionId, SqlPositionNumericPolicy.Column(number.Field)), number);
                 }
             }
         }
         catch (SqlWriteDependencyException) { return null; } // no partial publication
-        return new(notes, numbers);
+        return new(notes, numbers, additionalText);
     }
 
     private bool CanEditScopedCell(EditableEstimateRow row, string? field)
@@ -71,7 +77,9 @@ public partial class EstimateView
             return field is ("price" or "purchase_price" or "work_price") &&
                 row.GroupMemberIds.Count <= SqlPurchasePriceWriteCommand.MaxPositions &&
                 row.GroupMemberIds.All(id => originals.Numbers.ContainsKey((id, field)));
-        return field == "note" ? originals.Notes.ContainsKey(row.Id) : originals.Numbers.ContainsKey((row.Id, field));
+        return field == "note" ? originals.Notes.ContainsKey(row.Id) :
+            field == "basis" ? originals.AdditionalText.ContainsKey((row.Id, field)) :
+            originals.Numbers.ContainsKey((row.Id, field));
     }
 
     private bool CanPasteScopedNumber(EditableEstimateRow row, string? field) =>
@@ -125,9 +133,10 @@ public partial class EstimateView
             if (EstimateEditorPolicy.IsMixedPricePlaceholder(row.IsGroup, field, input)) return true;
             var ids = row.IsGroup ? row.GroupMemberIds.ToArray() : new[] { (long)row.Id };
             SqlWritePreparedCommand prepared;
-            if (field == "note")
+            if (field is "note" or "basis")
             {
-                var command = SqlSchema32NoteCommand.Create(nonce, originals.Notes[row.Id], Guid.NewGuid(), _scopedSession, input);
+                var original = field == "note" ? originals.Notes[row.Id] : originals.AdditionalText[(row.Id, field)];
+                var command = SqlSchema32NoteCommand.Create(nonce, original, Guid.NewGuid(), _scopedSession, input);
                 prepared = SqlWriteExecutor.Prepare(command.Intent, command);
             }
             else
@@ -139,6 +148,29 @@ public partial class EstimateView
             return true;
         }
         catch (Exception ex) { SetStatus(ex.Message, true); return false; }
+    }
+
+    private bool ScopedColorReady(EstimateDocument snapshot, IReadOnlyList<long> ids) =>
+        !snapshot.Locked && ScopedEstimateReady(snapshot) && _visibleEstimateMode == "estimate" &&
+        !_inlineStagesOn && _scopedCells is { } originals &&
+        ids.Count is >= 1 and <= SqlNoteWriteBatchAdapter.MaxPositions &&
+        ids.All(id => originals.AdditionalText.ContainsKey((id, "cost_color")));
+
+    private async Task SaveScopedColorAsync(EstimateDocument snapshot, IReadOnlyList<long> ids, string color)
+    {
+        try
+        {
+            if (!ScopedColorReady(snapshot, ids) || _scopedReadNonce is not { } nonce || _scopedCells is not { } originals)
+                throw new SqlWriteDependencyException("Недоступен точный пакет цвета S-01.");
+            var rows = ids.Select(id => originals.AdditionalText[(id, "cost_color")]).ToArray();
+            var operation = Guid.NewGuid();
+            var command = rows.Length == 1
+                ? SqlSchema32NoteCommand.Create(nonce, rows[0], operation, _scopedSession, color)
+                : SqlSchema32NoteCommand.CreateGroup(nonce, rows, operation, _scopedSession,
+                    ids.ToDictionary(id => id, _ => color), Guid.NewGuid());
+            await SubmitScopedCellAsync(SqlWriteExecutor.Prepare(command.Intent, command), ids, "Цвет строк", "cost_color", color);
+        }
+        catch (Exception ex) { SetStatus(ex.Message, true); }
     }
 
     private async Task SubmitScopedCellAsync(SqlWritePreparedCommand prepared, IReadOnlyList<long> ids, string name, string field, string input)

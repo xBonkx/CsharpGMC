@@ -7,10 +7,10 @@ namespace GmcSmeta.Core.Db;
 /// <summary>One bounded set-based DML/audit batch; exact actual values for every target, including no-ops.</summary>
 internal static class SqlNoteWriteSql
 {
-    private const string ExactBefore = """
-        ((p.note COLLATE Latin1_General_100_BIN2=r.before_value COLLATE Latin1_General_100_BIN2
-          AND DATALENGTH(p.note)=DATALENGTH(r.before_value))
-         OR (p.note IS NULL AND r.before_value IS NULL))
+    private static string ExactBefore(string field) => $"""
+        ((p.[{field}] COLLATE Latin1_General_100_BIN2=r.before_value COLLATE Latin1_General_100_BIN2
+          AND DATALENGTH(p.[{field}])=DATALENGTH(r.before_value))
+         OR (p.[{field}] IS NULL AND r.before_value IS NULL))
         """;
 
     internal static SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction,
@@ -18,6 +18,7 @@ internal static class SqlNoteWriteSql
     {
         if (originals.Count is < 1 or > SqlNoteWriteBatchAdapter.MaxPositions || originals.Count != intent.Changes.Count)
             throw new ArgumentException("Exact bounded note group required.");
+        var field = SqlNoteWriteBaseline.RequireTextField(originals[0].Field, originals[0].Schema32Fixture);
         using var command = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
         var sql = new StringBuilder("""
             SET NOCOUNT ON;
@@ -31,7 +32,7 @@ internal static class SqlNoteWriteSql
         {
             var original = originals[index];
             var change = intent.Changes[index];
-            if (change.Target.Id != original.PositionId || change.Target.Entity != SqlWriteEntity.Position || change.Target.Field != "note")
+            if (change.Target.Id != original.PositionId || change.Target.Entity != SqlWriteEntity.Position || change.Target.Field != field || original.Field != field)
                 throw new InvalidOperationException("Note group target order mismatch.");
             var suffix = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var id = "@id" + suffix;
@@ -52,7 +53,7 @@ internal static class SqlNoteWriteSql
                 command.Parameters.Add("@contract" + suffix, SqlDbType.BigInt).Value = original.ContractId;
                 command.Parameters.Add("@object" + suffix, SqlDbType.BigInt).Value = original.ObjectId;
                 command.Parameters.Add("@details" + suffix, SqlDbType.NVarChar, -1).Value =
-                    $"{original.ContractName} / {original.SystemName} / {original.Name.Value}: note: «{change.Expected.Value ?? ""}» → «{change.Desired.Value ?? ""}»";
+                    $"{original.ContractName} / {original.SystemName} / {original.Name.Value}: {field}: «{change.Expected.Value ?? ""}» → «{change.Desired.Value ?? ""}»";
             }
             else sql.Append("NULL,NULL,NULL)");
         }
@@ -60,20 +61,20 @@ internal static class SqlNoteWriteSql
         // Skip empty business DML entirely: a statement with zero affected rows can still fire a trigger.
         if (changedCount > 0)
         {
-            sql.Append("""
-                UPDATE p SET note=r.after_value
-                OUTPUT inserted.id,deleted.note,inserted.note INTO @actual
+            sql.Append($"""
+                UPDATE p SET [{field}]=r.after_value
+                OUTPUT inserted.id,deleted.[{field}],inserted.[{field}] INTO @actual
                 FROM dbo.positions p JOIN @requested r ON r.id=p.id WHERE r.changed=1 AND
-                """).Append(' ').Append(ExactBefore).AppendLine(";");
+                """).Append(' ').Append(ExactBefore(field)).AppendLine(";");
             sql.AppendLine("IF @@ROWCOUNT<>@changed_count THROW 51007,'Guarded note target changed',1;");
             command.Parameters.Add("@changed_count", SqlDbType.Int).Value = changedCount;
         }
         if (changedCount < originals.Count)
         {
-            sql.Append("""
-                INSERT @actual SELECT p.id,p.note,p.note FROM dbo.positions p
+            sql.Append($"""
+                INSERT @actual SELECT p.id,p.[{field}],p.[{field}] FROM dbo.positions p
                 JOIN @requested r ON r.id=p.id WHERE r.changed=0 AND
-                """).Append(' ').Append(ExactBefore).AppendLine(";");
+                """).Append(' ').Append(ExactBefore(field)).AppendLine(";");
         }
         // Both actual sets must be complete before any business audit is inserted.
         sql.AppendLine("IF (SELECT COUNT(*) FROM @actual)<>@expected_count THROW 51007,'Guarded note target changed',1;");
@@ -97,7 +98,7 @@ internal static class SqlNoteWriteSql
         IEnumerable<SqlWriteAppliedChange> Actual()
         {
             while (reader.Read())
-                yield return new(new(SqlWriteEntity.Position, reader.GetInt64(0), "note"),
+                yield return new(new(SqlWriteEntity.Position, reader.GetInt64(0), field),
                     SqlWriteValue.From(reader.IsDBNull(1) ? null : reader.GetValue(1)),
                     SqlWriteValue.From(reader.IsDBNull(2) ? null : reader.GetValue(2)));
             if (reader.NextResult()) throw new InvalidDataException("Unexpected guarded note mutation result.");

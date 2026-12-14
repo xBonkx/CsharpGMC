@@ -25,13 +25,14 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
     }
 
     internal static IReadOnlyList<SqlNoteWriteBaseline> CaptureOwned(string cs, string nonce,
-        IEnumerable<(long ContractId, long PositionId)> targets)
+        IEnumerable<(long ContractId, long PositionId)> targets, string field = "note")
     {
+        field = SqlNoteWriteBaseline.RequireTextField(field, schema32Fixture: true);
         var requested = SqlNoteWriteBaseline.BoundedTargets(targets);
         using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
         using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
         SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
-        var notes = SqlPlainPositionRead.ReadSchema32Notes(conn, tx, requested);
+        var notes = SqlPlainPositionRead.ReadSchema32Notes(conn, tx, requested, field: field);
         tx.Commit();
         return notes;
     }
@@ -71,7 +72,10 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
     {
         if (!Guid.TryParseExact(nonce, "N", out _) || atomicGroupId == Guid.Empty)
             throw new InvalidOperationException("Exact fixture nonce and atomic group required.");
-        var adapter = new SqlNoteWriteBatchAdapter(originals, CommandKind);
+        var bounded = originals.Take(SqlNoteWriteBatchAdapter.MaxPositions + 1).ToArray();
+        if (bounded.Any(o => o is null || o.Field != "note"))
+            throw new ArgumentException("Mixed note parts require actual note originals.");
+        var adapter = new SqlNoteWriteBatchAdapter(bounded, CommandKind);
         return new(nonce, adapter, adapter.CreateIntent(operation, session, inputs, atomicGroupId));
     }
 

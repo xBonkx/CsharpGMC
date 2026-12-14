@@ -20,9 +20,7 @@ public static partial class SqlServerDatabase
         if (positionId <= 0 || expectedContractId is <= 0 || field is not ("area_manual" or "basis"))
             return SaveResult.Fail("Недопустимая позиция или специальное поле.", expectedRevision);
         input ??= "";
-        var trimmed = input.Trim();
-        if (field == "basis" && trimmed.Length > 64)
-            trimmed = trimmed[..64]; // Python update_position(... basis=text[:64]).
+        var trimmed = field == "basis" ? NormalizeBasis(input) : input.Trim();
         decimal? manual = null;
         if (field == "area_manual" &&
             !AreaCellPresentation.TryParseManual(input, out manual))
@@ -141,7 +139,13 @@ public static partial class SqlServerDatabase
         return saved;
     }
 
-    private static bool BasisRule(string? json)
+    internal static string NormalizeBasis(string input)
+    {
+        var trimmed = input.Trim();
+        return trimmed.Length > 64 ? trimmed[..64] : trimmed;
+    }
+
+    internal static bool BasisRule(string? json)
     {
         if (string.IsNullOrWhiteSpace(json)) return false;
         try

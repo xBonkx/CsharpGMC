@@ -492,6 +492,41 @@ internal static class SqlSchema32NoteWriterChecks
         Check(Equals(Scalar("SELECT note FROM dbo.positions WHERE id=@row"),"schema32 left"),"Authoritative note changed.");
         Pass("s1_schema32_note_overlap_ack_reconciliation_and_fence_preserve_meta_rev");
 
+        // Explicit displayed colour selection shares note CAS and history,
+        // but never owns or changes the actual note field.
+        var colorIds = new[] { row, row+1 };
+        SqlNoteWriteBaseline[] Colors() => SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
+            colorIds.Select(id=>((long)contract,id)),field:"cost_color").ToArray();
+        var originalColors = Colors();
+        SqlSchema32NoteCommand ColorGroup(SqlNoteWriteBaseline[] originals, string color) =>
+            SqlSchema32NoteCommand.CreateGroup(nonce,originals,Guid.NewGuid(),session,
+                colorIds.ToDictionary(id=>id,_=>color),Guid.NewGuid());
+        var paint = ColorGroup(originalColors,"#E8F0FE");
+        var paintAck = Execute(paint);
+        Check(SqlWriteReceipt.IsConfirmed(session,paint.Intent,paintAck) &&
+            Colors().All(o=>Equals(o.OriginalNote.Value,"#E8F0FE")),"Atomic color group failed.");
+        var clear = ColorGroup(Colors(),"");
+        var clearAck = Execute(clear);
+        Check(SqlWriteReceipt.IsConfirmed(session,clear.Intent,clearAck) &&
+            Colors().All(o=>Equals(o.OriginalNote.Value,"")),"Color clear failed.");
+        var undoClear = clear.CreateInverse(session,clearAck,Guid.NewGuid());
+        var undoClearAck = Execute(undoClear);
+        Check(SqlWriteReceipt.IsConfirmed(session,undoClear.Intent,undoClearAck),"Color Undo failed.");
+        var staleColor = ColorGroup(Colors(),"#FFFF00");
+        var foreignColor = SqlSchema32NoteCommand.Create(nonce,Colors()[1],Guid.NewGuid(),peer,"#ABCDEF");
+        var foreignAck = Execute(foreignColor);
+        Check(SqlWriteReceipt.IsConfirmed(peer,foreignColor.Intent,foreignAck) &&
+            Execute(staleColor).State==SqlWriteExecutionState.Rejected &&
+            Equals(Colors()[0].OriginalNote.Value,"#E8F0FE"),"Color conflict did not roll back whole group.");
+        var undoForeign = foreignColor.CreateInverse(peer,foreignAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(peer,undoForeign.Intent,Execute(undoForeign)),"Foreign color Undo failed.");
+        var undoPaint = paint.CreateInverse(session,paintAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,undoPaint.Intent,Execute(undoPaint)) &&
+            Colors().Select(o=>o.OriginalNote).SequenceEqual(originalColors.Select(o=>o.OriginalNote)) &&
+            Equals(Capture(row).OriginalNote.Value,"schema32 left") && SqlServerDatabase.Revision(conn)==rev,
+            "Color inverse did not preserve original SQL values, note or revision.");
+        Pass("s1_schema32_color_atomic_clear_history_peer_guard");
+
         // A 32-row atomic group and exact local history through the same
         // existing FIFO. Separate rows used by the earlier checks remain intact.
         var groupTargets = Enumerable.Range(20,32).Select(i => ((long)contract,row+i)).ToArray();

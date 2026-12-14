@@ -348,15 +348,20 @@ WHERE sy.contract_id=@id AND p.purchase_price IS NULL
             r.IsDBNull(2) ? "" : r.GetString(2));
     }
 
-    public static BatchResult SetCostFormatting(string connectionString, int contractId,
-        IReadOnlyList<long> ids, string field, string value, string expectedRevision,
-        CellWriteBaseline? documentBaseline = null)
+    internal static void RequireCostFormatting(string field, string value)
     {
         if (field is not ("cost_color" or "cost_note"))
             throw new ArgumentException("Разрешены только цвет и внутренние пометки.", nameof(field));
         if (field == "cost_color" && value.Length != 0 &&
             (!System.Text.RegularExpressions.Regex.IsMatch(value, "^#[0-9A-Fa-f]{6}$")))
             throw new ArgumentException("Цвет должен иметь вид #RRGGBB.");
+    }
+
+    public static BatchResult SetCostFormatting(string connectionString, int contractId,
+        IReadOnlyList<long> ids, string field, string value, string expectedRevision,
+        CellWriteBaseline? documentBaseline = null)
+    {
+        RequireCostFormatting(field, value);
         if (ids.Count == 0) return new BatchResult(0, 0, expectedRevision);
         using var conn = OpenWrite(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);

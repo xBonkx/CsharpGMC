@@ -18,6 +18,7 @@ public sealed class SqlNoteWriteBaseline
     public long SystemId { get; }
     public long ObjectId { get; }
     public SqlWriteValue OriginalNote { get; }
+    internal string Field { get; }
     internal SqlWriteValue Name { get; }
     internal SqlWriteValue Unit { get; }
     internal SqlWriteValue CatalogId { get; }
@@ -25,8 +26,14 @@ public sealed class SqlNoteWriteBaseline
     internal string ContractName { get; }
     internal string SystemName { get; }
 
-    internal SqlNoteWriteBaseline(SqlDataReader reader, long contractId, long positionId, bool schema32Fixture = false)
+    internal static string RequireTextField(string field, bool schema32Fixture) =>
+        field == "note" || schema32Fixture && field is ("cost_color" or "basis")
+            ? field : throw new ArgumentException("Unsupported scoped text field.", nameof(field));
+
+    internal SqlNoteWriteBaseline(SqlDataReader reader, long contractId, long positionId, bool schema32Fixture = false,
+        string field = "note", int valueOrdinal = 6)
     {
+        Field = RequireTextField(field, schema32Fixture);
         Schema32Fixture = schema32Fixture;
         ProtocolEpoch = reader.GetGuid(0);
         ContractId = contractId;
@@ -36,7 +43,7 @@ public sealed class SqlNoteWriteBaseline
         Name = Value(reader, 3);
         Unit = Value(reader, 4);
         CatalogId = SqlWriteValue.From(reader.IsDBNull(5) ? null : SqlInteger.ReadInt64(reader, 5));
-        OriginalNote = Value(reader, 6);
+        OriginalNote = Value(reader, valueOrdinal);
         ContractName = reader.IsDBNull(7) ? "" : reader.GetString(7);
         SystemName = reader.IsDBNull(8) ? "" : reader.GetString(8);
         Form = Value(reader, 9);
@@ -45,6 +52,7 @@ public sealed class SqlNoteWriteBaseline
     private SqlNoteWriteBaseline(SqlNoteWriteBaseline original, SqlWriteValue after)
     {
         Schema32Fixture = original.Schema32Fixture;
+        Field = original.Field;
         ProtocolEpoch = original.ProtocolEpoch; ContractId = original.ContractId; PositionId = original.PositionId;
         SystemId = original.SystemId; ObjectId = original.ObjectId; Name = original.Name; Unit = original.Unit;
         CatalogId = original.CatalogId; Form = original.Form; ContractName = original.ContractName; SystemName = original.SystemName; OriginalNote = after;
@@ -109,6 +117,16 @@ public sealed class SqlNoteWriteBaseline
     internal SqlWriteValue DesiredFromInput(string input)
     {
         ArgumentNullException.ThrowIfNull(input);
+        if (Field == "cost_color")
+        {
+            SqlServerCostOperations.RequireCostFormatting("cost_color", input);
+            return SqlWriteValue.From(input);
+        }
+        if (Field == "basis")
+        {
+            var basis = SqlServerDatabase.NormalizeBasis(input);
+            return OriginalNote.Value is null && basis.Length == 0 ? OriginalNote : SqlWriteValue.From(basis);
+        }
         var problem = SqlServerDatabase.ValidateCellInput("note", input, out _, out var trimmed, out _);
         if (problem is not null) throw new ArgumentException(problem, nameof(input));
         // Preserve the existing no-op semantics of an empty edit over a SQL NULL note.
