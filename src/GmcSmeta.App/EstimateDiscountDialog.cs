@@ -21,9 +21,11 @@ internal sealed class EstimateDiscountDialog : Window
     private bool _onTotal;
     public EstimateDiscountInput.Preview? Result {get;private set;}
 
-    public EstimateDiscountDialog(EstimateDiscountInput.State state)
+    public EstimateDiscountDialog(EstimateDiscountInput.State state, bool totalOnly=false)
     {
         _state=state;
+        if(totalOnly&&!state.SupportsTotal)
+            throw new ArgumentException("The total-only discount mode requires a supported total.", nameof(state));
         _preview.SetResourceReference(TextBlock.FontSizeProperty, "UiMoneyInputSize");
         Title="Скидка на всю смету";Width=590;MinWidth=360;SizeToContent=SizeToContent.Height;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;ResizeMode=ResizeMode.CanResize;
@@ -39,7 +41,7 @@ internal sealed class EstimateDiscountDialog : Window
         heading.SetResourceReference(FrameworkElement.MarginProperty,"LayoutDialogIntroGap");
         root.Children.Add(heading);
         if(state.SupportsTotal)_mode.Items.Add("На итог — отдельной строкой");
-        _mode.Items.Add("На расценки — изменить цены позиций");
+        if(!totalOnly)_mode.Items.Add("На расценки — изменить цены позиций");
         root.Children.Add(_mode);
         _description.SetResourceReference(FrameworkElement.MarginProperty,"LayoutDialogListGap");root.Children.Add(_description);
         void Field(string caption,TextBox box)

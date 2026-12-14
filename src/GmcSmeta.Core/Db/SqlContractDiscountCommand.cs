@@ -147,6 +147,12 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
             return Read(conn,tx,contract,ct);
         },token);
 
+    // Capture the exact discount original in the caller's owned Snapshot. The
+    // display and this original share one transaction/cursor, so a later write
+    // can be rejected if the document changed while the dialog was open.
+    internal static Original CaptureInSnapshot(SqlConnection conn,SqlTransaction tx,long contract,
+        CancellationToken token=default)=>Read(conn,tx,contract,token);
+
     internal static SqlContractDiscountCommand CreateOwnedSchema32(string nonce,Original original,decimal percent,
         Guid operation,Guid session)=>new(nonce,original,percent,operation,session);
 

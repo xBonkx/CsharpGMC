@@ -97,6 +97,27 @@ public sealed class EstimateDocumentActionsSourceTests
     }
 
     [Fact]
+    public void ScopedContractDiscountUsesOneOwnedSnapshotFifoAndReadback()
+    {
+        var scoped = Source("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async", scoped);
+        Assert.Contains("SqlFeedSnapshot.CaptureSchema32ReadCursor", scoped);
+        Assert.Contains("SqlContractDiscountCommand.CaptureInSnapshot", scoped);
+        Assert.Contains("includeDiscount: true", scoped);
+        Assert.Contains("CreateOwnedSchema32(nonce, original", scoped);
+        Assert.Contains("EnqueueScoped(prepared, _scopedOrder.Reserve())", scoped);
+        Assert.Contains("ReconcileOwnedSchema32(connectionString, nonce, prepared.Intent)", scoped);
+        Assert.Contains("SqlWriteReceipt.IsConfirmed(_scopedSession, prepared.Intent, execution)", scoped);
+        Assert.Contains("await ReloadDocumentAsync();", scoped);
+        Assert.Contains("ReferenceEquals(estimate, _estimate)", scoped);
+        var cells = Source("EstimateView.Cells.cs");
+        Assert.Contains("var scoped=_scopedReadNonce is not null;", cells);
+        Assert.Contains("await ApplyScopedDiscountAsync(estimate,result,targetConnection,targetContract);", cells);
+        Assert.Contains("totalOnly:scoped", cells);
+        Assert.Contains("SaveContractDiscount(targetConnection,targetContract,result.Percent,baselineRevision)", cells);
+    }
+
+    [Fact]
     public void LegacyDocumentCommandsKeepPublishedRevisionAcrossEntryPoints()
     {
         var header = Source("EstimateView.Header.cs");

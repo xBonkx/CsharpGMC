@@ -199,11 +199,11 @@ public static partial class EstimateReader
         public string CostColor = "";
     }
 
-    public static EstimateDocument Load(DbConnection conn, int contractId)
+    public static EstimateDocument Load(DbConnection conn, int contractId, bool? includeDiscount = null)
     {
         // Один RTT на документ: реквизиты, правила тегов, системы и позиции
         // идут одним батчем. Итоги считаются из этих же строк.
-        using var cmd = CreateLoadCommand(conn, contractId);
+        using var cmd = CreateLoadCommand(conn, contractId, includeDiscount);
         using var r = cmd.ExecuteReader();
         var head = ReadHead(r)
                    ?? throw new InvalidOperationException($"нет документа {contractId}");
@@ -222,12 +222,12 @@ public static partial class EstimateReader
 
     public static async Task<EstimateDocument> LoadSqlAsync(
         Microsoft.Data.SqlClient.SqlConnection conn, int contractId, CancellationToken token,
-        Microsoft.Data.SqlClient.SqlTransaction? transaction = null)
+        Microsoft.Data.SqlClient.SqlTransaction? transaction = null, bool? includeDiscount = null)
     {
         token.ThrowIfCancellationRequested();
         using var sqlTiming = GmcSmeta.Core.StartupTrace.MeasureElapsed("estimate_sql_batch");
         GmcSmeta.Core.StartupTrace.Mark("estimate_sql_batch_begin");
-        using var cmd = CreateLoadCommand(conn, contractId);
+        using var cmd = CreateLoadCommand(conn, contractId, includeDiscount);
         cmd.Transaction = transaction;
         using var r = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
         if (!await r.ReadAsync(token).ConfigureAwait(false))
@@ -253,10 +253,10 @@ public static partial class EstimateReader
         return BuildDocument(contractId, head, rules, systems, positions, token);
     }
 
-    private static DbCommand CreateLoadCommand(DbConnection conn, int contractId)
+    private static DbCommand CreateLoadCommand(DbConnection conn, int contractId, bool? includeDiscount = null)
     {
         var cmd = conn.CreateCommand();
-        cmd.CommandText = WithDiscountColumn(conn, BatchSql);
+        cmd.CommandText = WithDiscountColumn(conn, BatchSql, includeDiscount);
         if (conn is Microsoft.Data.SqlClient.SqlConnection)
             cmd.CommandText = cmd.CommandText.Replace("FROM contracts c JOIN objects",
                 ", CASE WHEN c.stage_of IS NULL AND EXISTS (SELECT 1 FROM contracts st " +
@@ -271,8 +271,8 @@ public static partial class EstimateReader
         return cmd;
     }
 
-    private static string WithDiscountColumn(DbConnection conn, string sql) =>
-        SqlSchemaCompatibility.HasPreviewColumns(conn)
+    private static string WithDiscountColumn(DbConnection conn, string sql, bool? includeDiscount = null) =>
+        includeDiscount ?? SqlSchemaCompatibility.HasPreviewColumns(conn)
             ? sql.Replace("c.declared_total ", "c.declared_total, c.discount_percent ", StringComparison.Ordinal)
             : sql;
 

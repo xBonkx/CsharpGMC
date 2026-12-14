@@ -136,20 +136,38 @@ public partial class EstimateView
     private async void Discount_Click(object sender, RoutedEventArgs e)
     {
         if (_estimate is not {Locked:false} estimate) return;
-        if (_doc.IsStage || !CanChangeHeader(estimate, _serverRevision, false))
+        var scoped=_scopedReadNonce is not null;
+        var scopedReady=scoped && ScopedDiscountReady(estimate) && estimate.SupportsFinalDiscount;
+        if (scoped)
+        {
+            if (!scopedReady)
+            { SetStatus("Скидка недоступна: обновите смету.",true); return; }
+        }
+        else if (_doc.IsStage || !CanChangeHeader(estimate, _serverRevision, false))
         { SetStatus("Сначала завершите сохранение и обновите смету.",true); return; }
         var totals=estimate.Totals;
         var baselineRevision=_serverRevision;
         var targetConnection=_sqlConnectionString;
         var targetContract=_contractId;
         bool SameTarget() => _sqlConnectionString==targetConnection && _contractId==targetContract;
+        var canApply=scoped
+            ? scopedReady
+            : SqlSchemaCompatibility.Schema31WritesAllowed(_sqlConnectionString)&&estimate.SupportsFinalDiscount&&!_doc.IsStage;
         var dialog=new EstimateDiscountDialog(new(
             totals.Total+totals.DiscountAmount,totals.Total,totals.Materials,totals.Smr,
-            estimate.SmrMode=="percent",totals.DiscountPercent,
-            SqlSchemaCompatibility.Schema31WritesAllowed(_sqlConnectionString)&&estimate.SupportsFinalDiscount&&!_doc.IsStage))
+            estimate.SmrMode=="percent",totals.DiscountPercent,canApply), totalOnly:scoped)
             {Owner=Window.GetWindow(this)};
         if(dialog.ShowDialog()!=true||dialog.Result is not {Changed:true} result)return;
-        if(!SameTarget() || !CanChangeHeader(estimate, baselineRevision, false))
+        if(!SameTarget())
+        { SetStatus("Смета изменилась. Откройте окно скидки заново.",true);return; }
+        if (scoped)
+        {
+            if (!result.OnTotal)
+            { SetStatus("В режиме S-01 доступна только скидка на итог.",true); return; }
+            await ApplyScopedDiscountAsync(estimate,result,targetConnection,targetContract);
+            return;
+        }
+        if(!CanChangeHeader(estimate, baselineRevision, false))
         { SetStatus("Смета изменилась. Откройте окно скидки заново.",true);return; }
         _reloadTimer.Stop();
         AttachSaveCloseGuard();

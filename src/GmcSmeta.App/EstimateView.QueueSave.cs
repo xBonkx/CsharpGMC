@@ -215,7 +215,8 @@ public partial class EstimateView
     private void SaveHost_Closing(object? sender, CancelEventArgs e)
     {
         var disposition = EstimateEditorPolicy.CloseDisposition(Volatile.Read(ref _pendingWrites),
-            _cellSaveQueue.PendingCount, _cellSaveQueue.Blocked, _saveAwaitingReadback,
+            _cellSaveQueue.PendingCount + ScopedQueuePending,
+            _cellSaveQueue.Blocked || ScopedQueueBlocked, _saveAwaitingReadback,
             _saveError is not null, _serverConflict);
         if (disposition == EstimateEditorPolicy.CloseAction.Wait)
         {

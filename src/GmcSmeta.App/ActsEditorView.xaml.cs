@@ -1327,11 +1327,11 @@ public partial class ActsEditorView : UserControl
         {
             if(CaptureReadCommand(sender) is not { } scopedTarget || !ScopedCanSubmit ||
                 _sheet is not { } scopedSheet || Current is not { } scopedAct) return;
-            var plan=KsClosePlan.Sections(scopedSheet.Systems,scopedSheet.Positions);
-            var chosen=KsCloseSectionsDialog.Show(this,scopedAct.Number,plan.Options);
+            var scopedPlan=KsClosePlan.Sections(scopedSheet.Systems,scopedSheet.Positions);
+            var chosen=KsCloseSectionsDialog.Show(this,scopedAct.Number,scopedPlan.Options);
             if(chosen is null || !ScopedCanSubmit || !IsCurrentReadCommand(scopedTarget) ||
                 !ReferenceEquals(_sheet,scopedSheet)) return;
-            await SaveScopedBatchAsync(plan.EditsFor(chosen));
+            await SaveScopedBatchAsync(scopedPlan.EditsFor(chosen));
             return;
         }
         var target = CaptureMoreCommand(sender);

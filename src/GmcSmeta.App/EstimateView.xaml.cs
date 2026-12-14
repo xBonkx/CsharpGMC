@@ -29,10 +29,11 @@ public partial class EstimateView : UserControl
     /// <summary>Текущая серверная ревизия сметы (для кэша документов).</summary>
     public string ServerRevision => _serverRevision;
     internal bool CacheReadOrWriteInProgress => _refreshing || _reloadCancellation is not null || Volatile.Read(ref _pendingWrites) > 0 ||
-        _cellSaveQueue.PendingCount > 0;
+        _cellSaveQueue.PendingCount > 0 || ScopedQueuePending > 0;
     internal bool HasUnsettledCacheWrites => _deletePreview is not null || _moveReadbackPending ||
         _bulkInsertPreview is not null || _stageReadbackRequired || Volatile.Read(ref _pendingWrites) > 0 ||
-        _cellSaveQueue.PendingCount > 0 || _cellSaveQueue.Blocked || _saveAwaitingReadback || _saveError is not null;
+        _cellSaveQueue.PendingCount > 0 || _cellSaveQueue.Blocked || ScopedQueueBlocked ||
+        _saveAwaitingReadback || _saveError is not null;
     // Eviction is stricter than ordinary estimate revision validation: nested
     // editors can own independent operations and uncommitted input.
     internal bool NestedCacheAsyncInProgress => _summaryBusy || _costTabSavingMode is not null || _materialsBusy ||
@@ -121,6 +122,11 @@ public partial class EstimateView : UserControl
 
     // SQL Server is the single supported storage backend for the C# editor.
     public EstimateView(DbConnection conn, DocRow doc, string sqlConnectionString)
+        : this(conn, doc, sqlConnectionString, null) { }
+
+    // Explicit isolated S-01 binding. The ordinary constructor keeps the
+    // legacy reader/writer; this route never falls back to it.
+    internal EstimateView(DbConnection conn, DocRow doc, string sqlConnectionString, string? scopedNonce)
     {
         _contractId = doc.Id;
         _objectId = doc.ObjectId;
@@ -130,6 +136,11 @@ public partial class EstimateView : UserControl
         _sqlConnectionString = !string.IsNullOrWhiteSpace(sqlConnectionString)
             ? sqlConnectionString
             : throw new InvalidOperationException("Для редактора требуется SQL Server.");
+        if (scopedNonce is not null)
+        {
+            SqlWriteClientAdmission.RequireOwnedFixtureTarget(_sqlConnectionString, scopedNonce);
+            _scopedReadNonce = scopedNonce;
+        }
         // Opening an estimate must not perform synchronous network I/O on WPF's
         // dispatcher thread. Revision and data arrive together in the async loader.
         _serverRevision = "";
@@ -961,8 +972,13 @@ public partial class EstimateView : UserControl
                 ? _publishedEstimateRevision : "";
             try
             {
+                var scopedNonce = _scopedReadNonce;
                 var loaded = await Task.Run(async () =>
                 {
+                    // Explicit owned route: no legacy connection, revision or
+                    // writer is opened beside the scoped protocol fixture.
+                    if (scopedNonce is not null)
+                        return await ReadOwnedEstimateSnapshotAsync(scopedNonce, token).ConfigureAwait(false);
                     StartupTrace.Mark("estimate_sql_slot_wait_begin");
                     using (StartupTrace.MeasureElapsed("estimate_sql_slot_wait"))
                         await ReloadSqlSlots.WaitAsync(token).ConfigureAwait(false);
@@ -996,9 +1012,7 @@ public partial class EstimateView : UserControl
                                 throw new InvalidOperationException("SQL Server не подтвердил ревизию сметы.");
                             if (attempt == 0 && EstimateReloadGate.CanReusePublishedRevision(
                                 reusableRevision, localRevisionAtStart, before, needUndoCheckpoint))
-                                return (Estimate: (EstimateDocument?)null, Revision: before,
-                                    Undo: (UndoSnapshot?)null, SpecHead: (SpecRevisionHead?)null, Metadata: (DocRow?)null, StageParent: (DocRow?)null,
-                                    CellBaseline: (CellWriteBaseline?)null);
+                                return new EstimateLoad(null, before, null, null, null, null, null);
                             // PERF-014 sparse readback: only confirmed single-cell
                             // edits take the narrow path; the drain happens once per
                             // read so a retry never builds on a partially stale base.
@@ -1059,9 +1073,8 @@ public partial class EstimateView : UserControl
                                 // It is read-only and ends before UI publication.
                                 if (snapshotTx is not null)
                                     await snapshotTx.CommitAsync(token).ConfigureAwait(false);
-                                return (Estimate: (EstimateDocument?)document, Revision: after,
-                                    Undo: checkpoint, SpecHead: specHead, Metadata: (DocRow?)metadata, StageParent: stageParent,
-                                    CellBaseline: cellBaseline);
+                                return new EstimateLoad(document, after, checkpoint, specHead,
+                                    metadata, stageParent, cellBaseline);
                             }
                         }
                         throw new InvalidOperationException(
@@ -1123,11 +1136,18 @@ public partial class EstimateView : UserControl
                     return;
                 }
 
+                if (loaded.ScopedCursor is not null)
+                {
+                    _scopedCursor = loaded.ScopedCursor;
+                    _scopedDiscountOriginal = loaded.DiscountOriginal;
+                    ResetScopedQueue();
+                }
                 // A remote revision must never become a new local Undo step.
                 // Local writes update _serverRevision before queuing a reload;
                 // a different observed revision belongs to another writer.
-                var foreignRevision = EstimateUndoRevisionPolicy.IsForeignRevision(
-                    _serverRevision, loaded.Revision);
+                // The scoped cursor is its own feed identity, not a legacy revision.
+                var foreignRevision = _scopedReadNonce is null &&
+                    EstimateUndoRevisionPolicy.IsForeignRevision(_serverRevision, loaded.Revision);
                 var recordedCellReceipts = ApplyCellUndoReceipts();
                 if (foreignRevision || recordedCellReceipts)
                 {
@@ -1154,7 +1174,8 @@ public partial class EstimateView : UserControl
                 StartupTrace.Mark("estimate_publish_end");
                 // A confirmed readback replaces any optimistic, unconfirmed cells.
                 // It is now safe to unblock the queue; discarded edits are NOT replayed.
-                if (_cellSaveQueue.Blocked)
+                // A scoped queue is replaced after a failure and never resumed in place.
+                if (_scopedReadNonce is null && _cellSaveQueue.Blocked)
                     _cellSaveQueue.ResumeAfterReadback();
                 // A reload can reconcile a dirty checkpoint, but cannot prove
                 // authorship or create an Undo step.
@@ -1198,7 +1219,8 @@ public partial class EstimateView : UserControl
                 ScheduleCellRecoveryReport();
                 UpdateUndoButtons();
                 if (EstimateEditorPolicy.CloseDisposition(Volatile.Read(ref _pendingWrites),
-                        _cellSaveQueue.PendingCount, _cellSaveQueue.Blocked, _saveAwaitingReadback,
+                        _cellSaveQueue.PendingCount + ScopedQueuePending,
+                        _cellSaveQueue.Blocked || ScopedQueueBlocked, _saveAwaitingReadback,
                         _saveError is not null, _serverConflict) == EstimateEditorPolicy.CloseAction.Allow)
                     DetachSaveCloseGuard();
                 if (identityChanged)
@@ -1469,8 +1491,11 @@ public partial class EstimateView : UserControl
         if (e.WidthChanged || e.HeightChanged) LayoutTotalsCards();
     }
 
-    private void EstimateView_Unloaded(object sender, RoutedEventArgs e) =>
+    private void EstimateView_Unloaded(object sender, RoutedEventArgs e)
+    {
+        ResetScopedQueue();
         SaveEstimateUiSettings();
+    }
 
     private void RestoreEstimateUiSettings()
     {
