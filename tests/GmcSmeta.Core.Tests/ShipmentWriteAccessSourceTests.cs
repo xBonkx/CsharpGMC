@@ -41,13 +41,17 @@ public sealed class ShipmentWriteAccessSourceTests
         var shell = Source("GmcSmeta.App/MainWindow.SqlServer.cs");
         var modal = shell.IndexOf("new ShipmentsWindow(", StringComparison.Ordinal);
         Assert.True(modal >= 0);
-        Assert.Contains("if (ScopedShellNonce is not null) return;",
-            shell[shell.LastIndexOf("private void OpenShipments(", modal, StringComparison.Ordinal)..modal]);
+        var route = shell[shell.LastIndexOf("private void OpenShipments(", modal, StringComparison.Ordinal)..modal];
+        Assert.Contains("CaptureDocumentFileRoute(connection)", route);
+        Assert.Contains("DocumentFileRouteCurrent(route)", route);
+        Assert.Contains("var nonce = route.Nonce;", route);
         Assert.Contains("() => ScopedShellNonce is null", shell[modal..]);
         Assert.Contains("() => _scopedReadNonce is null && !_detached", Source("GmcSmeta.App/EstimateView.xaml.cs"));
         var pane = Source("GmcSmeta.App/ShipmentsPane.xaml.cs");
         Assert.Contains("private bool CanStartWrite => LegacyAdmissionCurrent", pane);
-        Assert.Contains("private bool CanStartRead => LegacyAdmissionCurrent", pane);
+        Assert.Contains("private bool LegacyAdmissionCurrent => _scopedNonce is null", pane);
+        Assert.Contains("private bool CanStartRead => ReadAdmissionCurrent", pane);
+        Assert.Contains("private bool HasPublishedShipment => _scopedNonce is null", pane);
         Assert.Contains("bool CurrentTarget() => LegacyAdmissionCurrent", pane);
         var deferred = pane.IndexOf("Dispatcher.Yield(DispatcherPriority.Background)", StringComparison.Ordinal);
         var commit = pane.IndexOf("LinesGrid.CommitEdit(DataGridEditingUnit.Row", deferred, StringComparison.Ordinal);
@@ -55,15 +59,15 @@ public sealed class ShipmentWriteAccessSourceTests
         var read = Source("GmcSmeta.App/ShipmentsPane.Loading.cs");
         Assert.True(read.IndexOf("RequireLegacyWorkspace(conn, token)", StringComparison.Ordinal) <
             read.IndexOf("string Revision()", StringComparison.Ordinal));
-        var background = read.IndexOf("await Task.Run(() => ReadSnapshot", StringComparison.Ordinal);
+        var background = read.IndexOf("await Task.Run(() => nonce is null", StringComparison.Ordinal);
         var publish = read.IndexOf("_snapshotCanWrite = snapshot.Object.CanWrite;", background, StringComparison.Ordinal);
-        Assert.Contains("if (!LegacyAdmissionCurrent)", read[background..publish]);
+        Assert.Contains("if (!ReadAdmissionCurrent)", read[background..publish]);
         var incremental = Source("GmcSmeta.Core/Db/SqlServerShipments.cs");
         var deltaStart = incremental.IndexOf("public static ShipmentChanges? ReadChangedRows(", StringComparison.Ordinal);
         var deltaGuard = incremental.IndexOf("RequireLegacyWorkspace(conn)", deltaStart, StringComparison.Ordinal);
         var deltaRevision = incremental.IndexOf("SqlServerDatabase.Revision(conn)", deltaStart, StringComparison.Ordinal);
         Assert.True(deltaStart >= 0 && deltaGuard > deltaStart && deltaRevision > deltaGuard);
-        var readPermission = pane.IndexOf("private bool CanStartRead => LegacyAdmissionCurrent", StringComparison.Ordinal);
+        var readPermission = pane.IndexOf("private bool CanStartRead => ReadAdmissionCurrent", StringComparison.Ordinal);
         var endReadPermission = pane.IndexOf(";", readPermission, StringComparison.Ordinal);
         Assert.DoesNotContain("_snapshotCanWrite", pane[readPermission..endReadPermission]);
     }
