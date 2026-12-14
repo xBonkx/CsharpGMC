@@ -20,6 +20,19 @@ public sealed class ScopedSummaryFeedSourceTests
         Assert.Contains("PublishLoadedSummary(snapshot.Data, snapshot.Prepared!", Source("EstimateView.CostSummary.cs"));
         Assert.Equal(1, summary.Split("RunOwnedSchema32Async", StringSplitOptions.None).Length - 1);
         Assert.DoesNotContain("LoadCostSummaryAsync", summary);
+        Assert.Contains("!_summaryProjection.IsPending", summary);
+        Assert.Contains("!_summaryCellWorkerActive && _summaryDeferredRows is null", summary);
+        Assert.Contains("ReferenceEquals(previous, _costSummaryData)", summary);
+        Assert.Contains("ReferenceEquals(_summaryIndexedData, previous)", summary);
+        Assert.Contains("ReferenceEquals(_summaryPublishedAmounts?.Data, previous)", summary);
+        Assert.Contains("SqlServerCostSummary.TryReuseEqualReadback(previous, data, token)", summary);
+        var equalBranch = summary[summary.IndexOf("if (prepared is null)", StringComparison.Ordinal)..
+            summary.IndexOf("else PublishLoadedSummary(data, prepared", StringComparison.Ordinal)];
+        Assert.Contains("PublishSummaryEvidence(revision, null, result.Checkpoint.Cursor, owner);", equalBranch);
+        Assert.Contains("SummaryUpdateTransferButton();", equalBranch);
+        Assert.DoesNotContain("SummaryRebuild", equalBranch);
+        Assert.Contains("_scopedSummaryCursor = cursor;", summary);
+        Assert.Contains("_scopedSummaryOwner = owner;", summary);
         Assert.DoesNotContain("SqlServerDatabase.Revision", summary);
     }
 
