@@ -1061,6 +1061,28 @@ internal static class SqlSchema32StructuralChecks
         var replacementRestore=RestoreStandalone(missingDestination.Trash,session);
         var replacementAck=Applied(replacementRestore.Intent,replacementRestore);
         var replacementContract=Await(replacementRestore.ReadConfirmedRestoredIdAsync(cs,session,replacementAck));
+        // Read receipt and navigation from the same authoritative Snapshot,
+        // including a replacement object whose ID did not exist in the intent.
+        GmcSmeta.Core.Domain.Workspace.ScopedObjectNavigation Navigation(SqlStandaloneTrashRestoreCommand command,
+            SqlWriteExecutionResult ack)=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
+            var values=command.ReadReceiptValues(conn,tx,ct,out var objectId,out var documentId);
+            Check(ack.Receipt!.Changes.All(c=>values.TryGetValue(c.Target,out var value)&&value.Equals(c.After)),
+                "Restored navigation was not tied to exact receipt.");
+            return GmcSmeta.Core.Domain.Workspace.ReadScopedObjectNavigation(conn,tx,checked((int)objectId),
+                documentId is long id ? checked((int)id) : null,cursor,ct);
+        },default));
+        var standaloneNav=Navigation(standaloneRestore,standaloneAck);
+        var objectNav=Navigation(objectRestore,objectAck);
+        var replacementNav=Navigation(replacementRestore,replacementAck);
+        Check(standaloneNav.Object.Id==standaloneFixture.Object && standaloneNav.RestoredDocumentId==restoredStandalone &&
+            standaloneNav.Documents.Count==3 && standaloneNav.Documents.All(d=>d.ObjectId==standaloneNav.Object.Id) &&
+            objectNav.Object.Id==restoredObject && objectNav.RestoredDocumentId is null && objectNav.Documents.Count==1 &&
+            replacementNav.Object.Id!=missingDestination.Object && replacementNav.RestoredDocumentId==replacementContract &&
+            replacementNav.Documents.Single().Id==replacementContract &&
+            replacementNav.Documents.Single().Materials==20m,
+            "Restored navigation lost exact object/document membership or totals.");
         var verifiedStandalone=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             using var cmd=new SqlCommand("""
@@ -1176,6 +1198,17 @@ internal static class SqlSchema32StructuralChecks
             "Legal stage restore missed agreement membership.");
         var legalRestoreAck=Applied(legalRestore.Intent,legalRestore);
         var restoredLegalStage=Await(legalRestore.ReadConfirmedRestoredIdAsync(cs,peer,legalRestoreAck));
+        var stageNav=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
+            var values=legalRestore.ReadReceiptValues(conn,tx,ct,out var id);
+            Check(legalRestoreAck.Receipt!.Changes.All(c=>values.TryGetValue(c.Target,out var value)&&value.Equals(c.After)),
+                "Legal stage navigation lost receipt evidence.");
+            return GmcSmeta.Core.Domain.Workspace.ReadScopedObjectNavigation(conn,tx,checked((int)legalRestore.ObjectId),
+                checked((int)id),cursor,ct);
+        },default));
+        Check(stageNav.RestoredDocumentId==restoredLegalStage && stageNav.Documents.Single(d=>d.Id==restoredLegalStage).StageOf==legalParent,
+            "Restored legal stage missing from authoritative navigation.");
         var legalRestoredDistribution=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,legalParent));
         var legalStageLinks=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
