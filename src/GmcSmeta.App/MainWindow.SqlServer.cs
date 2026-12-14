@@ -315,18 +315,15 @@ public partial class MainWindow
             var connection = _sqlConnectionString;
             var route = CaptureDocumentFileRoute(connection);
             if (route is null || !DocumentFileRouteCurrent(route)) return;
-            var nonce = route.Nonce;
-            if (nonce is null)
+            if (route.Nonce is not null)
             {
-                if (!CanOpenContractWorkspace(doc)) return;
+                OpenOwnedTreeWorkspace(doc, "shipments");
+                return;
             }
-            else if (doc.Kind is not ("main" or "dop") || doc.IsStage || doc.StageRest ||
-                !DocumentLocallyCurrent(doc) || !CanStartDocumentMutation(doc) ||
-                !_objects.Any(o => o.Id == doc.ObjectId && !o.Archived)) return;
+            if (!CanOpenContractWorkspace(doc)) return;
             new ShipmentsWindow(connection, doc.ObjectId, doc.Title,
-                () => ScopedShellNonce is null && connection == _sqlConnectionString && !_startupClosed,
-                nonce, () => nonce is not null && nonce == ScopedShellNonce &&
-                    connection == _sqlConnectionString && !_startupClosed) { Owner = this }.Show();
+                () => ScopedShellNonce is null && connection == _sqlConnectionString && !_startupClosed)
+                { Owner = this }.Show();
         }
         catch (Exception ex)
         {
@@ -369,7 +366,7 @@ public partial class MainWindow
             _objects.FirstOrDefault(o => o.Id == doc.ObjectId && !o.Archived) is not { } parent) return;
         var stages = workspace == "stages";
         if (stages ? doc.Kind != "kp" :
-            workspace is not ("acts" or "procurement") || doc.Kind is not ("main" or "dop") ||
+            workspace is not ("acts" or "procurement" or "shipments") || doc.Kind is not ("main" or "dop") ||
             doc.IsStage || doc.StageRest) return;
         var fullId = stages ? doc.StageOf ?? doc.Id : (int?)null;
         var full = fullId is int id ? _docs.FirstOrDefault(d => d.Id == id && d.ObjectId == doc.ObjectId &&
@@ -379,6 +376,8 @@ public partial class MainWindow
         var mode = CurrentMode;
         var page = PageHost.Content;
         bool Current() => DocumentFileRouteCurrent(route) && CurrentMode == mode &&
+            IsEnabled && RootLayout.IsEnabled && !System.Windows.Interop.ComponentDispatcher.IsThreadModal &&
+            ObjectRenameBox.Visibility != Visibility.Visible &&
             ReferenceEquals(page, PageHost.Content) && DocumentLocallyCurrent(doc) &&
             CanStartDocumentMutation(doc) && _objects.Any(o => Equals(o, parent)) &&
             (full is null || DocumentLocallyCurrent(full) && CanStartDocumentMutation(full)) &&
@@ -396,6 +395,10 @@ public partial class MainWindow
                 throw new SqlWriteDependencyException("Документ или принадлежность этапа изменились. Обновите список.");
             if (workspace == "procurement")
                 new ProcurementWindow(connection, doc.Id, doc.Title, nonce) { Owner = this }.ShowDialog();
+            else if (workspace == "shipments")
+                new ShipmentsWindow(connection, doc.ObjectId, doc.Title,
+                    () => false, nonce, () => nonce == ScopedShellNonce &&
+                        connection == _sqlConnectionString && !_startupClosed) { Owner = this }.Show();
             else
                 OpenEstimate(fullId ?? doc.Id, showStages: stages, showActs: !stages);
         }
