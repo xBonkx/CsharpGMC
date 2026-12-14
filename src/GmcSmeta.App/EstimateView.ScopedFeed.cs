@@ -40,6 +40,11 @@ public partial class EstimateView
             ++_materialsFeedVisit;
             UpdateScopedEstimatePolling();
         };
+        TotalsPanel.IsVisibleChanged += (_, _) =>
+        {
+            ++_totalsFeedVisit;
+            UpdateScopedEstimatePolling();
+        };
     }
 
     private void UpdateScopedEstimatePolling()
@@ -48,7 +53,7 @@ public partial class EstimateView
         // Retire only the previous feed owner, not current foreground loads.
         if (_scopedEstimatePollOwner is { IsVisible: false })
             _scopedEstimatePollCancellation?.Cancel();
-        if (IsLoaded && IsVisible && (EstimateTablePanel.IsVisible || SummaryPanel.IsVisible || MaterialsPanel.IsVisible))
+        if (IsLoaded && IsVisible && (EstimateTablePanel.IsVisible || SummaryPanel.IsVisible || MaterialsPanel.IsVisible || TotalsPanel.IsVisible))
             _scopedEstimatePollTimer?.Start();
         else StopScopedEstimatePolling();
     }
@@ -97,6 +102,11 @@ public partial class EstimateView
         if (_visibleEstimateMode == "materials")
         {
             await PollScopedMaterialsAsync();
+            return;
+        }
+        if (_visibleEstimateMode == "totals")
+        {
+            await PollScopedTotalsAsync();
             return;
         }
         if (!CanPollScopedEstimate()) return;
