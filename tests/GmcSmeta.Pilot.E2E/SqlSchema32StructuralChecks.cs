@@ -290,6 +290,10 @@ internal static class SqlSchema32StructuralChecks
         var explicitMoney=SqlStageTargetCommand.CreateMoneyOwnedSchema32(nonce,explicitBasis,41.25m,8.75m,null,Guid.NewGuid(),session);
         var staleMoney=SetStageMoney(99m,99m,peer);
         var explicitAck=Applied(explicitMoney.Intent,explicitMoney);
+        var moneyReadback=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>explicitMoney.ReadReceiptValues(conn,tx,ct),default));
+        Check(explicitAck.Receipt!.Changes.All(c=>moneyReadback.TryGetValue(c.Target,out var value) && value.Equals(c.After)),
+            "Native stage money readback differs from confirmed receipt.");
         var explicitAfter=StageMoneyBasis();
         var savedMoney=explicitAfter.Money.Stages.Single(s=>s.Id==stages[1].Stage);
         Check(explicitAck.Receipt?.Changes.Count==7 &&
@@ -569,6 +573,10 @@ internal static class SqlSchema32StructuralChecks
             StageBatchPlanner.Action.ReturnSelected,null,Guid.NewGuid(),peer)
             ?? throw new InvalidOperationException("Missing stale return batch.");
         var returnAck=Applied(returning.Intent,returning);
+        var returnReadback=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>returning.ReadReceiptValues(conn,tx,ct),default));
+        Check(returnAck.Receipt!.Changes.All(c=>returnReadback.TryGetValue(c.Target,out var value) && value.Equals(c.After)),
+            "Native stage batch readback differs from confirmed receipt.");
         var returned=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
         Check(returnAck.Receipt?.Changes.Count==8 && returned.Rows.Single().PerStage.SequenceEqual(new[]{0m,0m}) &&
             returned.Rows.Single().Rest==10m && returned.Totals.Single(t=>t.Id==restId).Smr==100m,
@@ -628,6 +636,10 @@ internal static class SqlSchema32StructuralChecks
             "Stale stage deletion removed a peer change.");
         var deleteStage=DeleteStage(session);
         var deleteAck=Applied(deleteStage.Intent,deleteStage);
+        var deleteReadback=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>deleteStage.ReadReceiptValues(conn,tx,ct),default));
+        Check(deleteAck.Receipt!.Changes.All(c=>deleteReadback.TryGetValue(c.Target,out var value) && value.Equals(c.After)),
+            "Stage deletion readback did not confirm the exact operation trash and parent values.");
         var afterDelete=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
         var trash=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {

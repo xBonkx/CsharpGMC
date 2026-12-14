@@ -23,7 +23,7 @@ public partial class EstimateView
         Dictionary<long, decimal> DocumentTotals, string Revision,
         ILookup<long, long> SourcesBySystem, StageAllocationPresentation.Metrics Metrics,
         string? FullMutationProblem, IReadOnlyList<decimal> AllocationAmounts,
-        CellWriteBaseline? WriteBaseline = null);
+        CellWriteBaseline? WriteBaseline = null, SqlWriteFeedCursor? ScopedCursor = null);
 
     private bool _inlineStagesOn;
     private bool _requestInlineStages;
@@ -155,7 +155,9 @@ public partial class EstimateView
         InlineStagesSummary.Text = "Читаю распределение из SQL Server…";
         try
         {
-            var data = await Task.Run(async () =>
+            var data = _scopedReadNonce is { } nonce
+                ? await ReadScopedInlineStagesAsync(nonce, token)
+                : await Task.Run(async () =>
             {
                 await _inlineStagesReadGate.WaitAsync(token).ConfigureAwait(false);
                 try
@@ -430,7 +432,7 @@ public partial class EstimateView
         var name = stage.Rest ? "Остаток" : ShortStageName(stage.Name);
         bool Writable() => BulkStageAllowed && ReferenceEquals(snapshot, _inlineStagesData) &&
             !stage.Rest && !stage.Locked && stage.StageSum is null;
-        bool CanOpen() => IsEnabled && _inlineStagesOn && !_detached && !_serverConflict &&
+        bool CanOpen() => _scopedReadNonce is null && IsEnabled && _inlineStagesOn && !_detached && !_serverConflict &&
             !_inlineStagesLoading && !_inlineStageCommandBusy &&
             ReferenceEquals(snapshot, _inlineStagesData) && snapshot.Revision == _serverRevision &&
             !string.IsNullOrWhiteSpace(snapshot.Revision) &&
@@ -558,7 +560,10 @@ public partial class EstimateView
             return false;
         }
 
-        AcceptStageCell(snapshot, row, index, change, input);
+        if (_scopedReadNonce is not null)
+            _ = CommitScopedStageCellAsync(snapshot, source, stage.Id, change, input);
+        else
+            AcceptStageCell(snapshot, row, index, change, input);
         return true;
     }
 

@@ -198,7 +198,7 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
     internal static SqlStageCreationCommand CreateOwnedSchema32(string nonce, Original original,
         Guid operation, Guid session) => new(nonce, original, operation, session);
 
-    private static long ReadCreatedId(SqlConnection conn, SqlTransaction tx, long fullId, Guid operation)
+    internal static long ReadCreatedId(SqlConnection conn, SqlTransaction tx, long fullId, Guid operation)
     {
         using var cmd = new SqlCommand("""
             SELECT TOP(2) l.entity_id FROM dbo.change_log l

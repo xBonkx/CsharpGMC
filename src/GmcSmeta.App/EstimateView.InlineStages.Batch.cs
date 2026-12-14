@@ -30,7 +30,8 @@ public partial class EstimateView
 
     private bool BulkStageAllowed =>
         _inlineStagesData is { } snapshot && !_inlineStageCommandBusy &&
-        !HasUnsettledCacheWrites && InlineStageWriteContextCurrent(snapshot);
+        !HasUnsettledCacheWrites && (_scopedReadNonce is null
+            ? InlineStageWriteContextCurrent(snapshot) : ScopedStageReady(snapshot));
 
     private InlineStagesSnapshot? _selectionButtonsSnapshot;
 
@@ -243,6 +244,11 @@ public partial class EstimateView
             !SelectedStageSourceIds().SequenceEqual(selected))
         {
             SetStatus("Распределение или выделение изменилось. Повтори команду.", true);
+            return;
+        }
+        if (_scopedReadNonce is not null)
+        {
+            await RunScopedStageBatchAsync(data, action, stageId, selected);
             return;
         }
         var rev = data.Revision;

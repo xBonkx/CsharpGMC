@@ -334,6 +334,31 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         return receipt;
     }
 
+    internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(
+        SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    {
+        var h = original.Identity;
+        // A newly confirmed target can lock the stage; do not use the
+        // pre-edit eligibility reader to confirm the successful write.
+        var current = ReadNative(conn, tx, h, token);
+        var stage = current.Stages.Single(s => s.Id == h.StageId);
+        var systems = Intent.Changes.Any(c => c.Target.Entity == SqlWriteEntity.System)
+            ? SqlServerStages.ReadNativeStageSystems(conn, tx, h.StageId, token, limit: 500)
+                .ToDictionary(s => s.Id, s => s.Amount) : null;
+        return Intent.Changes.ToDictionary(c => c.Target, c => c.Target.Entity == SqlWriteEntity.System
+            ? systems!.GetValueOrDefault(c.Target.Id) ?? throw new SqlWriteDependencyException("Система этапа исчезла.")
+            : c.Target.Id == h.StageId ? c.Target.Field switch
+            {
+                "stage_sum" => stage.Target, "smr_mode" => stage.Mode, "smr_amount" => stage.Smr,
+                "transport_amount" => stage.Transport, "pnr_amount" => stage.Pnr,
+                _ => throw new InvalidDataException("Unexpected stage receipt target.")
+            } : c.Target.Field switch
+            {
+                "smr_mode" => current.Mode, "smr_amount" => current.Smr, "transport_amount" => current.Transport,
+                _ => throw new InvalidDataException("Unexpected parent receipt target.")
+            });
+    }
+
     internal SqlStageTargetCommand CreateInverse(Guid owner, SqlWriteExecutionResult result, Guid operation)
     {
         var inverse = SqlWriteUndoStep.FromConfirmed(owner, Intent, result).CreateInverse(operation, FixtureKind);

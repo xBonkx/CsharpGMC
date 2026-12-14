@@ -140,6 +140,22 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("await MoveScopedSectionToAnchorAsync()", Source("EstimateView.SectionOrder.cs"));
         Assert.Contains("ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct)", scoped);
         Assert.Contains("positions.CreateInverse(_scopedSession", scoped);
+        var stages = Source("EstimateView.ScopedStages.cs");
+        Assert.Contains("CaptureOwnedStageDistributionAsync", stages);
+        Assert.Contains("SqlStageAllocationCommand.CreateOwnedSchema32", stages);
+        Assert.Contains("SqlStageAllocationCommand.CreateBatchOwnedSchema32", stages);
+        Assert.Contains("SqlStageAllocationCommand.CreateClearOwnedSchema32", stages);
+        Assert.Contains("SqlStageTargetCommand.CaptureOwnedDialogAsync", stages);
+        Assert.Contains("SqlStageCreationCommand.CreateOwnedSchema32", stages);
+        Assert.Contains("SqlStageRenameCommand.CreateOwnedSchema32", stages);
+        Assert.Contains("SqlStageDeleteCommand.CreateOwnedSchema32", stages);
+        Assert.Contains("deletion.ReadReceiptValues", stages);
+        Assert.Contains("!(_scopedReadNonce is not null && _inlineStageColumns.Contains(e.Column))", cells);
+        Assert.Contains("await SubmitScopedEstimateAsync", stages);
+        Assert.Contains("MatchesScopedAllocation", stages);
+        Assert.Contains("allocation.ReadReceiptValues", stages);
+        Assert.Contains("money.ReadReceiptValues", stages);
+        Assert.Contains("if (_scopedReadNonce is not null || !CanRunInlineStageCommand(snapshot))", Source("EstimateView.InlineStages.Commands.cs"));
         Assert.Contains("SaveContractDiscount(targetConnection,targetContract,result.Percent,baselineRevision)", cells);
     }
 

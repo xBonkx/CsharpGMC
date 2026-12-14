@@ -1266,7 +1266,11 @@ public partial class EstimateView : UserControl
             if (ReferenceEquals(_reloadCancellation, cancellation))
             {
                 _reloadCancellation = null;
-                if (_scopedReadNonce is not null) UpdateUndoButtons();
+                if (_scopedReadNonce is not null)
+                {
+                    UpdateUndoButtons();
+                    if (_inlineStagesOn) RefreshInlineStagesSelectionButtons();
+                }
             }
             if (acquired) _reloadLock.Release();
         }

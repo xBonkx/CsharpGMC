@@ -18,15 +18,21 @@ public partial class EstimateView
     private async void InlineNewStage_Click(object sender, RoutedEventArgs e)
     {
         if (_inlineStagesData is { } snapshot)
-            await RunInlineStageCommandAsync(snapshot, "Этап создан", () =>
+        {
+            if (_scopedReadNonce is not null) await CreateScopedStageAsync(snapshot, rest: false);
+            else await RunInlineStageCommandAsync(snapshot, "Этап создан", () =>
                 SqlServerStages.CreateStage(_sqlConnectionString, _contractId, snapshot.Revision, snapshot.WriteBaseline));
+        }
     }
 
     private async void InlineCreateRest_Click(object sender, RoutedEventArgs e)
     {
         if (_inlineStagesData is { Rest: null } snapshot && snapshot.Stages.Count > 0)
-            await RunInlineStageCommandAsync(snapshot, "Документ «Остаток» создан", () =>
+        {
+            if (_scopedReadNonce is not null) await CreateScopedStageAsync(snapshot, rest: true);
+            else await RunInlineStageCommandAsync(snapshot, "Документ «Остаток» создан", () =>
                 SqlServerStages.CreateRest(_sqlConnectionString, _contractId, snapshot.Revision, snapshot.WriteBaseline));
+        }
     }
 
     private bool CanRunInlineStageCommand(InlineStagesSnapshot snapshot) =>
@@ -39,6 +45,11 @@ public partial class EstimateView
         var stage = snapshot.Stages.FirstOrDefault(s => s.Id == id) ??
             (snapshot.Rest?.Id == id ? snapshot.Rest : null);
         if (stage is null || stage.Rest || stage.Locked || stage.StageSum is not null) return;
+        if (_scopedReadNonce is not null)
+        {
+            await InvokeScopedStageActionAsync(stage, action, snapshot);
+            return;
+        }
         var revision = snapshot.Revision;
         var owner = Window.GetWindow(this);
         try
@@ -130,7 +141,7 @@ public partial class EstimateView
 
     private async Task RunInlineStageCommandAsync(InlineStagesSnapshot snapshot, string success, Action write)
     {
-        if (!CanRunInlineStageCommand(snapshot))
+        if (_scopedReadNonce is not null || !CanRunInlineStageCommand(snapshot))
         {
             SetStatus("Распределение изменилось или редактирование не завершено. Повторите команду.", true);
             return;

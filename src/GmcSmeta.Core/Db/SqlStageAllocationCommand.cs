@@ -217,7 +217,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         return edits.Length == 0 ? null : new(nonce, original, edits, operation, session);
     }
 
-    private static Original Read(SqlConnection conn, SqlTransaction tx, long fullId,
+    internal static Original Read(SqlConnection conn, SqlTransaction tx, long fullId,
         IReadOnlyList<long> requestedStages, IReadOnlyList<long>? selected, CancellationToken token = default)
     {
         var group = SqlStageCreationCommand.Read(conn, tx, fullId, false, token, validateCreation: false);
@@ -455,6 +455,36 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         // confirmed receipt. Never substitute a later database snapshot.
         confirmedReadback = after;
         return receipt;
+    }
+
+    // The full transaction receipt includes native root and component values.
+    // Read the same selected graph after publication, not formatted grid text.
+    internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(
+        SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    {
+        var current = Read(conn, tx, original.Group.FullId, original.TargetStages,
+            original.WholeDocument ? null : original.Rows.Select(r => r.Id).ToArray(), token);
+        var rows = current.Rows.ToDictionary(r => r.Id);
+        var before = original.Rows.ToDictionary(r => r.Id);
+        var values = new Dictionary<SqlWriteTarget, SqlWriteValue>();
+        var missing = SqlWriteValue.From(null);
+        foreach (var input in inputs)
+        {
+            if (!rows.TryGetValue(input.SourceId, out var row))
+                throw new SqlWriteDependencyException("Исходная позиция больше не существует.");
+            var saved = row.Destination(input.StageId).ToDictionary(n => n.SourceId!.Value);
+            var sourceIds = row.Source.Select(n => n.Id).ToHashSet();
+            if (!row.Source.Select(n => n.Id).SequenceEqual(before[input.SourceId].Source.Select(n => n.Id)) ||
+                saved.Keys.Any(id => !sourceIds.Contains(id)))
+                throw new SqlWriteDependencyException("Состав комплектующих изменился после записи.");
+            foreach (var node in before[input.SourceId].Source)
+            {
+                saved.TryGetValue(node.Id, out var actual);
+                values.Add(Target(input.StageId, node.Id, "qty"), actual?.Quantity ?? missing);
+                values.Add(Target(input.StageId, node.Id, "formulas"), actual?.Formulas ?? missing);
+            }
+        }
+        return values;
     }
 
     internal SqlStageAllocationCommand CreateInverse(Guid owner, SqlWriteExecutionResult result, Guid operation)

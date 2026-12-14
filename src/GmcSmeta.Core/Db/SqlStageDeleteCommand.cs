@@ -1,3 +1,7 @@
+using System.Data;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -90,6 +94,47 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
 
     internal static SqlStageDeleteCommand CreateOwnedSchema32(string nonce, Original original, Guid operation, Guid session) =>
         new(nonce, original, operation, session);
+
+    internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(
+        SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    {
+        var h = original.Context.Financial.Identity;
+        // The operation marker identifies the exact committed trash entry,
+        // never the latest deletion of a similarly named stage.
+        var marker = $" | S1:{Intent.OperationId:N}:trash:";
+        long trashId;
+        using (var cmd = new SqlCommand("""
+            SELECT TOP(2) details FROM dbo.change_log
+            WHERE entity=N'contract' AND entity_id=@stage AND action=N'delete'
+              AND CHARINDEX(@marker,details)>0;
+            """, conn, tx))
+        {
+            cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = h.StageId;
+            cmd.Parameters.Add("@marker", SqlDbType.NVarChar, 64).Value = marker;
+            using var cancel = SqlReadCancellation.Register(cmd, token);
+            using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+            if (!reader.Read() || reader.IsDBNull(0))
+                throw new SqlWriteDependencyException("Не найдена запись удаления этапа.");
+            var details = reader.GetString(0);
+            var index = details.LastIndexOf(marker, StringComparison.Ordinal);
+            if (index < 0 || !long.TryParse(details[(index + marker.Length)..], NumberStyles.None,
+                CultureInfo.InvariantCulture, out trashId) || trashId <= 0 || reader.Read() || reader.NextResult())
+                throw new SqlWriteDependencyException("Неоднозначная запись корзины этапа.");
+        }
+        var trash = SqlServerTrash.ReadRestoreRecord(conn, tx, trashId, token: token);
+        var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(trash.Payload)));
+        if (trash.Kind != "contract" || trash.Rows != original.Proof.Positions || digest != original.Proof.Digest)
+            throw new SqlWriteDependencyException("Снимок удалённого этапа в корзине изменился.");
+        var after = SqlStageTargetCommand.ReadNative(conn, tx, h, token, expectStage: false);
+        return Intent.Changes.ToDictionary(c => c.Target, c => c.Target.Field switch
+        {
+            "stage_exists" => SqlWriteValue.From(after.Stages.Any(s => s.Id == h.StageId)),
+            "stage_trash_snapshot" => SqlWriteValue.From(digest),
+            "stage_membership" => SqlWriteValue.From(Membership(after.Stages)),
+            "smr_mode" => after.Mode, "smr_amount" => after.Smr, "transport_amount" => after.Transport,
+            _ => throw new InvalidDataException("Unexpected stage deletion receipt target.")
+        });
+    }
 
     private void RequireIntent(SqlWriteIntent intent)
     {

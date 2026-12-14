@@ -146,6 +146,9 @@ public partial class EstimateView
                 SqlSectionRenameCommand rename => PrepareInverse(rename.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlSectionOrderCommand sections => PrepareInverse(sections.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlPositionOrderCommand positions => PrepareInverse(positions.CreateInverse(_scopedSession, previous.Result, operation)),
+                SqlStageRenameCommand stageName => PrepareInverse(stageName.CreateInverse(_scopedSession, previous.Result, operation)),
+                SqlStageAllocationCommand allocation => PrepareInverse(allocation.CreateInverse(_scopedSession, previous.Result, operation)),
+                SqlStageTargetCommand money => PrepareInverse(money.CreateInverse(_scopedSession, previous.Result, operation)),
                 _ => throw new InvalidOperationException("Операция необратима.")
             };
             await SubmitScopedEstimateAsync(prepared, undo ? "Отмена" : "Повтор",
@@ -161,6 +164,9 @@ public partial class EstimateView
             SqlSectionRenameCommand rename => SqlWriteExecutor.Prepare(rename.Intent, rename),
             SqlSectionOrderCommand sections => SqlWriteExecutor.Prepare(sections.Intent, sections),
             SqlPositionOrderCommand positions => SqlWriteExecutor.Prepare(positions.Intent, positions),
+            SqlStageRenameCommand stageName => SqlWriteExecutor.Prepare(stageName.Intent, stageName),
+            SqlStageAllocationCommand allocation => SqlWriteExecutor.Prepare(allocation.Intent, allocation),
+            SqlStageTargetCommand money => SqlWriteExecutor.Prepare(money.Intent, money),
             _ => throw new InvalidOperationException()
         };
     }
@@ -179,7 +185,8 @@ public partial class EstimateView
         {
             _scopedRedo.Clear();
             if (prepared.Adapter is SqlTotalsArticleCommand or SqlSmrModeCommand or
-                SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand)
+                SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlStageRenameCommand ||
+                CanReverseScopedStage(prepared, confirmed))
                 Append(_scopedUndo);
             else _scopedUndo.Clear(); // explicit irreversible financial barrier
         }
@@ -268,6 +275,11 @@ public partial class EstimateView
         _scopedWritePending = true;
         var pending = Interlocked.Increment(ref _pendingWrites);
         InvalidateSparseReadback(); // structural financial edit: full reload
+        if (_inlineStagesOn && IsScopedStageCommand(prepared.Adapter))
+        {
+            _stageReadbackRequired = true;
+            RefreshInlineStagesSelectionButtons();
+        }
         SetStatus($"Сохранение… ({pending})", false);
 
         string? failure = null;
@@ -352,7 +364,8 @@ public partial class EstimateView
                 return discount.Acts.Any(act => act.Id == change.Target.Id &&
                     change.After.Equals(SqlWriteValue.From(act.Rate)));
             }
-            if (pending.Command.Adapter is SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand)
+            if (pending.Command.Adapter is SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand ||
+                IsScopedStageCommand(pending.Command.Adapter))
                 return loaded.StructuralReadback is { } native &&
                     native.TryGetValue(change.Target, out var value) && change.After.Equals(value);
             if (loaded.ArticleOriginal is not { } articles || articles.ContractId != _contractId ||

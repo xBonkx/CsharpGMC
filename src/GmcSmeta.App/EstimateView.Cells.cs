@@ -62,7 +62,10 @@ public partial class EstimateView
         // Require a full reconciliation before taking the tab cache shortcut.
         // Owned virtual drafts already require a full structural readback.
         // Invalidating the frozen revision here would reject their own insert.
-        if (e.Row.Item is not EditableEstimateRow { IsPendingInsert: true })
+        // Scoped stage cells use a one-way template and exact immutable
+        // allocation originals. They cannot invalidate their own admission.
+        if (e.Row.Item is not EditableEstimateRow { IsPendingInsert: true } &&
+            !(_scopedReadNonce is not null && _inlineStageColumns.Contains(e.Column)))
             _publishedEstimateRevision = "";
         // Every editable cell, including the Name/Price template columns,
         // must focus the actual TextBox on the first edit activation.
