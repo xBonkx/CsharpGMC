@@ -157,23 +157,10 @@ public partial class EstimateView
         restoredIdentity = null;
         try
         {
-            if (pending.Adapter is SqlStageRestoreCommand stageRestore)
-            {
-                var values = stageRestore.ReadReceiptValues(conn, tx, ct, out var restoredId);
-                // The exact receipt query already checks stage_of and object_id.
-                restoredIdentity = (stageRestore.ObjectId, restoredId);
-                return values;
-            }
+            var lifecycle = SqlServerTrash.ReadScopedLifecycleReceipt(conn, tx, pending.Adapter, ct, out restoredIdentity);
+            if (lifecycle is not null) return lifecycle;
             if (IsScopedStageCommand(pending.Adapter))
                 return ReadScopedStageReceipt(conn, tx, contractId, pending, ct);
-            if (pending.Adapter is SqlTrashForgetCommand forget)
-                return forget.ReadReceiptValues(conn, tx, ct);
-            if (pending.Adapter is SqlStandaloneTrashRestoreCommand restore)
-            {
-                var values = restore.ReadReceiptValues(conn, tx, ct, out var objectId, out var documentId);
-                restoredIdentity = (objectId, documentId);
-                return values;
-            }
             if (pending.Adapter is SqlSectionRenameCommand)
             {
                 var target = pending.Intent.Changes.Single().Target;
