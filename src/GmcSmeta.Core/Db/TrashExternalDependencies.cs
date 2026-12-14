@@ -85,6 +85,23 @@ public static partial class SqlServerTrash
             "document_id,agreement_id", DocumentIndex: 0, AgreementIndex: 1)
     ];
 
+    // Legal cards and estimates can point to the same company. Verify each
+    // typed directory key once across the entire snapshot.
+    internal static IReadOnlyDictionary<string, long[]> DirectoryReferences(JsonElement snapshot)
+    {
+        IEnumerable<long> Keys(string section, string column) =>
+            snapshot.TryGetProperty(section, out var rows)
+                ? rows.EnumerateArray().Where(row => row.TryGetProperty(column, out var id) &&
+                    id.ValueKind != JsonValueKind.Null).Select(row => row.GetProperty(column).GetInt64())
+                : [];
+        return new Dictionary<string, long[]>
+        {
+            ["companies"] = Keys("contracts", "company_id").Concat(Keys("agreements", "company_id")).Distinct().Order().ToArray(),
+            ["catalog_items"] = Keys("positions", "catalog_item_id").Distinct().Order().ToArray(),
+            ["suppliers"] = Keys("positions", "supplier_id").Distinct().Order().ToArray()
+        };
+    }
+
     private static HashSet<(string Table, long Id)> RequireNoExternalDependencies(
         SqlConnection conn, SqlTransaction tx, JsonElement snapshot)
     {
@@ -93,17 +110,15 @@ public static partial class SqlServerTrash
         // on the exact directory keys until commit. Legacy SERIALIZABLE
         // already retains these locks. No transaction-wide isolation change.
         var hint = tx.IsolationLevel == IsolationLevel.ReadCommitted ? " WITH (HOLDLOCK)" : "";
-        foreach (var (section, column, table, label) in new[]
+        foreach (var (table, ids) in DirectoryReferences(snapshot))
         {
-            ("contracts", "company_id", "companies", "организация"),
-            ("positions", "catalog_item_id", "catalog_items", "позиция справочника"),
-            ("positions", "supplier_id", "suppliers", "поставщик")
-        })
-        {
-            if (!snapshot.TryGetProperty(section, out var rows)) continue;
-            var ids = rows.EnumerateArray().Where(row => row.TryGetProperty(column, out var id) &&
-                    id.ValueKind != JsonValueKind.Null)
-                .Select(row => row.GetProperty(column).GetInt64()).Distinct().OrderBy(id => id);
+            var label = table switch
+            {
+                "companies" => "организация",
+                "catalog_items" => "позиция справочника",
+                "suppliers" => "поставщик",
+                _ => throw new InvalidDataException("Неизвестный справочник корзины.")
+            };
             foreach (var batch in ids.Chunk(256))
             {
                 using var command = new SqlCommand { Connection = conn, Transaction = tx };
