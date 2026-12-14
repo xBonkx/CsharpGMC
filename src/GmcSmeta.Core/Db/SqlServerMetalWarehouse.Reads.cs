@@ -65,14 +65,9 @@ public sealed partial class SqlServerMetalWarehouse
         using var conn = OpenRead(token);
         token.ThrowIfCancellationRequested();
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        string revision;
-        using (var rev = new SqlCommand(
-            "SELECT [value] FROM dbo.meta WHERE [key]=N'rev'", conn, tx))
-        {
-            revision = Convert.ToString(SqlReadCancellation.Scalar(rev, token), CultureInfo.InvariantCulture) ?? "";
-            if (string.IsNullOrWhiteSpace(revision))
-                throw new InvalidOperationException("Нет meta.rev.");
-        }
+        var revision = SqlWriteClientAdmission.ReadLegacyRevision(conn, token, tx);
+        if (string.IsNullOrWhiteSpace(revision))
+            throw new InvalidOperationException("Нет meta.rev.");
         bool initialized;
         using (var cmd = new SqlCommand(
             "SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.gmc_metal_opening) " +

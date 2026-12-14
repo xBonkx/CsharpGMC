@@ -106,6 +106,8 @@ public sealed class SqlWriteClientAdmissionTests
         Assert.Contains("if(expectedSourceRevision is null)\n            SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn,tx);", pto.Replace("\r\n", "\n"));
         Assert.Contains("SqlServerDatabase.LockRevision(conn,tx)", pto);
         Assert.Contains("ReadLegacyRevision(conn, transaction: tx)", Read("SqlServerMetalLegacyImport.cs"));
+        Assert.Contains("ReadLegacyRevision(conn, token, tx)", Read("SqlServerMetalWarehouse.Reads.cs"));
+        Assert.DoesNotContain("SELECT [value] FROM dbo.meta WHERE [key]=N'rev'", Read("SqlServerMetalWarehouse.Reads.cs"));
     }
 
     [Theory]

@@ -309,6 +309,15 @@ internal static class SqlConcurrencyProtocolChecks
                 catch (InvalidOperationException) { }
                 if (accepted != (hasVisibility && !protocolPresent))
                     throw new InvalidOperationException("Legacy admission did not fail closed on unknown or present footprint.");
+                // The independent writer must obey the same proof, even if
+                // its business table grants would otherwise allow a write.
+                using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+                accepted = false;
+                try { SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, tx); accepted = true; }
+                catch (InvalidOperationException) { }
+                if (accepted != (hasVisibility && !protocolPresent))
+                    throw new InvalidOperationException("Technical writer admission accepted hidden or present footprint.");
+                tx.Rollback();
             }
             finally { Execute("REVERT;"); }
         }
