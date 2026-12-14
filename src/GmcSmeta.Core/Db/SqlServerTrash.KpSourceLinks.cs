@@ -100,7 +100,7 @@ public static partial class SqlServerTrash
                 """, conn, tx);
             cmd.Parameters.Add("@source", SqlDbType.BigInt).Value = newId;
             cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = link.GetProperty("id").GetInt64();
-            if (cmd.ExecuteNonQuery() != 1) throw new DBConcurrencyException("Связь производного документа изменилась или выбран другой объект для восстановления КП.");
+            if (SqlDmlCount.Execute(cmd) != 1) throw new DBConcurrencyException("Связь производного документа изменилась или выбран другой объект для восстановления КП.");
         }
     }
 }
