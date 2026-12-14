@@ -239,8 +239,8 @@ CREATE TABLE dbo.agreement_files (
     agreement_id bigint NOT NULL REFERENCES dbo.agreements(id) ON DELETE CASCADE,
     role nvarchar(32) NOT NULL DEFAULT N'',
     original_name nvarchar(255) NOT NULL DEFAULT N'',
-    file_address nvarchar(max) NOT NULL DEFAULT N'',
-    sha256 nvarchar(64) NOT NULL DEFAULT N'',
+    file_address nvarchar(2000) NOT NULL DEFAULT N'',
+    sha256 binary(32) NOT NULL,
     signed bit NOT NULL DEFAULT 0,
     created_utc datetime2 NOT NULL DEFAULT SYSUTCDATETIME()
 );

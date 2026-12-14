@@ -58,22 +58,25 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("DemoMode.ProfilePath(path);",agreement);
         Assert.Contains("DemoMode.ProfilePath(destination)",agreement);
         Assert.Contains("DemoSignedFolder(",agreement);
-        var registration=agreement[agreement.IndexOf("public static void AddSignedPdf",StringComparison.Ordinal)..]
-            .Replace("\r\n","\n");
-        Assert.Contains("using(var conn=SqlServerDatabase.Open(connection))",registration);
-        Assert.Contains("objectFolder=SqlServerWorkspace.ReadObject(conn,objectId).Folder;\n        }",registration);
-        Assert.True(registration.IndexOf("objectFolder=SqlServerWorkspace.ReadObject",StringComparison.Ordinal) <
-            registration.IndexOf("input.CopyTo(output);",StringComparison.Ordinal));
-        Assert.Contains("using var conn=SqlServerDatabase.Open(connection);\n            using var tx=conn.BeginTransaction",registration);
-        Assert.True(registration.IndexOf("input.CopyTo(output);",StringComparison.Ordinal) <
-            registration.IndexOf("using var conn=SqlServerDatabase.Open(connection);",StringComparison.Ordinal));
-        Assert.True(registration.IndexOf("using var conn=SqlServerDatabase.Open(connection);",StringComparison.Ordinal) <
-            registration.IndexOf("catch(Exception error)",StringComparison.Ordinal));
-        Assert.Contains("SqlServerWorkspace.CheckRevision(conn,tx,expectedRevision);",registration);
-        Assert.Contains("check.Parameters.Add(\"@folder\",SqlDbType.NVarChar,-1).Value=objectFolder;",registration);
-        Assert.Contains("commitAttempted=true;\n            tx.Commit();",registration);
-        Assert.True(registration.IndexOf("if(commitAttempted)",StringComparison.Ordinal) <
-            registration.IndexOf("if(ownedFile)",StringComparison.Ordinal));
+        Assert.Contains("using(var conn=SqlServerDatabase.Open(connection))",agreement);
+        Assert.Contains("objectFolder=SqlServerWorkspace.ReadObject(conn,objectId).Folder;",agreement);
+        Assert.Contains("PublishPdf(agreementId,sourceFile,folder,pdf=>",agreement);
+        Assert.Contains("SqlServerWorkspace.CheckRevision(conn,tx,expectedRevision);",agreement);
+        Assert.Contains("CheckOwner(conn,tx,agreementId,objectId,objectFolder);",agreement);
+        Assert.Contains("commitAttempted=true;",agreement);
+        Assert.Contains("catch(Exception error) when(commitAttempted)",agreement);
+        Assert.Contains("catch(Exception error) when(error is not RegistrationUnconfirmedException)",agreement);
+        Assert.Contains("FileMode.CreateNew",agreement);
+        Assert.Contains("input.CopyTo(output);",agreement);
+        Assert.Contains("output.Flush(flushToDisk:true)",agreement);
+        Assert.Contains("OUTPUT INSERTED.id INTO @made",agreement);
+        Assert.Contains("PublishOwnedSchema32",agreement);
+        Assert.Contains("SqlWriteReceipt.IsConfirmed",agreement);
+        Assert.Contains("SqlWriteExecutionState.ConfirmedFenced",agreement);
+        var scoped=ReadSource("src/GmcSmeta.Core/Db/SqlAgreementPdfRegisterCommand.cs");
+        Assert.Contains("SqlServerAgreementFiles.ApplyRegistration",scoped);
+        Assert.DoesNotContain("BumpPositionRevision",scoped);
+        Assert.DoesNotContain("LockRevision",scoped);
         var docx=ReadSource("src/GmcSmeta.App/DocxTemplateParity.cs");
         Assert.Contains("DemoMode.ProfilePath(candidate)",docx);
         var backup=ReadSource("src/GmcSmeta.Core/Db/BackupPilotPackage.cs");
@@ -82,4 +85,32 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("DemoArchivePaths.DeleteProfileTree(staging)",backup);
     }
 
+
+    [Fact]
+    public void ScopedPdfProofBindsContentOwnerAndFolderAndIsolatesAgreements()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        const string cs = @"Server=(localdb)\GmcSqlConcur_12345678;Database=GmcSmetaPilot_SqlConcur_abcdef012345;Integrated Security=True";
+        var cursor = new GmcSmeta.Core.Db.SqlWriteFeedCursor(Guid.NewGuid(), 10, 2, 1);
+        var root = Path.Combine(Path.GetTempPath(), "s1-agreement-proof-"+Guid.NewGuid().ToString("N"));
+        var basis = new GmcSmeta.Core.Db.SqlServerAgreementFiles.ScopedOriginal(7, 1, root, cursor);
+        var operation = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        GmcSmeta.Core.Db.SqlAgreementPdfRegisterCommand Command(GmcSmeta.Core.Db.SqlServerAgreementFiles.ScopedOriginal o, string hash) =>
+            GmcSmeta.Core.Db.SqlAgreementPdfRegisterCommand.Create(cs, nonce, o,
+                new("scan.pdf", Path.Combine(GmcSmeta.Core.Db.SqlServerAgreementFiles.OwnedSignedFolder(cs, nonce, o), "scan.pdf"), hash),
+                operation, session);
+        var first = Command(basis, new string('A', 64));
+        var different = Command(basis, new string('B', 64));
+        var other = Command(basis with { AgreementId = 8 }, new string('A', 64));
+        Assert.NotEqual(first.Intent.RequestFingerprint, different.Intent.RequestFingerprint);
+        Assert.NotEqual(first.Intent.RequestFingerprint, Command(basis with { ObjectId = 2 }, new string('A', 64)).Intent.RequestFingerprint);
+        var scope = GmcSmeta.Core.Db.SqlWriteExecutor.Prepare(first.Intent, first).DomainScope;
+        Assert.True(scope.ConflictsWith(GmcSmeta.Core.Db.SqlWriteExecutor.Prepare(different.Intent, different).DomainScope));
+        Assert.False(scope.ConflictsWith(GmcSmeta.Core.Db.SqlWriteExecutor.Prepare(other.Intent, other).DomainScope));
+        Assert.Throws<ArgumentException>(() => Command(basis, "bad"));
+        Assert.Throws<ArgumentException>(() => GmcSmeta.Core.Db.SqlAgreementPdfRegisterCommand.Create(cs, nonce, basis,
+            new("scan.pdf", Path.Combine(root, "scan.pdf"), new string('A', 64)), operation, session));
+        Assert.False(Directory.Exists(root));
+    }
 }

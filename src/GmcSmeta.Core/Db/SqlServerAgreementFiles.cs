@@ -1,5 +1,4 @@
 using System.Data;
-using System.Security.Cryptography;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -113,16 +112,104 @@ public static class SqlServerAgreementFiles
             }
             objectFolder=SqlServerWorkspace.ReadObject(conn,objectId).Folder;
         }
+        var folder=SignedFolder(agreementId,objectFolder);
+        PublishPdf(agreementId,sourceFile,folder,pdf=>
+        {
+            var commitAttempted=false;
+            try
+            {
+                using var conn=SqlServerDatabase.Open(connection);
+                using var tx=conn.BeginTransaction(IsolationLevel.Serializable);
+                SqlServerWorkspace.CheckRevision(conn,tx,expectedRevision);
+                CheckOwner(conn,tx,agreementId,objectId,objectFolder);
+                ApplyRegistration(conn,tx,agreementId,pdf);
+                SqlServerDatabase.BumpPositionRevision(conn,tx);
+                commitAttempted=true;
+                tx.Commit();
+            }
+            catch(Exception error) when(commitAttempted)
+            {
+                throw new RegistrationUnconfirmedException(pdf.Path,error);
+            }
+        });
+    }
+
+    internal sealed record ScopedOriginal(long AgreementId,long ObjectId,string Folder,SqlWriteFeedCursor Cursor);
+    internal sealed record PublishedPdf(string Name,string Path,string Hash);
+
+    internal static Task<ScopedOriginal> CaptureOwnedSchema32Async(string connection,string nonce,
+        long objectId,long agreementId,CancellationToken token=default) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
+        {
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
+            var folder=ReadActiveFolder(conn,tx,agreementId,objectId,false,ct);
+            return new ScopedOriginal(agreementId,objectId,folder,cursor);
+        },token);
+
+    private static string SignedFolder(long agreementId,string objectFolder)
+    {
         if(!GmcSmeta.Core.Demo.DemoMode.Active && (string.IsNullOrWhiteSpace(objectFolder) || !Path.IsPathFullyQualified(objectFolder)))
             throw new InvalidOperationException("Сначала укажите абсолютную папку документов объекта (локальную или UNC).");
-        var folder=GmcSmeta.Core.Demo.DemoMode.Active
+        return GmcSmeta.Core.Demo.DemoMode.Active
             ? DemoSignedFolder(GmcSmeta.Core.Demo.DemoMode.ProfileRoot,agreementId)
             : Path.GetFullPath(Path.Combine(objectFolder,"Договоры",agreementId.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+    }
+
+    // Owned synthetic databases never share the ordinary legal PDF archive.
+    internal static string OwnedSignedFolder(string connection,string nonce,ScopedOriginal original)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(connection,nonce);
+        if(original.AgreementId<=0 || original.ObjectId<=0 || original.Cursor.IsPartial ||
+            string.IsNullOrWhiteSpace(original.Folder) || !Path.IsPathFullyQualified(original.Folder))
+            throw new ArgumentException("Некорректная исходная карточка PDF.");
+        var catalog=new SqlConnectionStringBuilder(connection).InitialCatalog;
+        return Path.GetFullPath(Path.Combine(original.Folder,"Договоры",catalog,
+            original.AgreementId.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+    }
+
+    internal sealed class RegistrationUnconfirmedException : InvalidOperationException
+    {
+        internal RegistrationUnconfirmedException(string path,Exception error)
+            : base("Регистрация PDF не подтверждена. Файл сохранён: "+path+
+                ". Перед повтором проверьте журнал операции и архив.",error) { }
+    }
+
+    // Call on a worker; no connection/transaction is retained while copying.
+    // The owner supplies its existing FIFO/reconciliation delegate, retaining
+    // the immutable command if acknowledgement is unknown. Never auto-replay.
+    internal static void PublishOwnedSchema32(string connection,string nonce,ScopedOriginal original,
+        string sourceFile,Guid operation,Guid session,Func<SqlAgreementPdfRegisterCommand,SqlWriteExecutionResult> submit)
+    {
+        ArgumentNullException.ThrowIfNull(submit);
+        var folder=OwnedSignedFolder(connection,nonce,original);
+        var confirmed=CaptureOwnedSchema32Async(connection,nonce,original.ObjectId,original.AgreementId)
+            .GetAwaiter().GetResult();
+        if(confirmed.Cursor.ProtocolEpoch!=original.Cursor.ProtocolEpoch ||
+            !string.Equals(confirmed.Folder,original.Folder,StringComparison.Ordinal))
+            throw new SqlWriteDependencyException("Карточка или папка PDF изменились.");
+        PublishPdf(original.AgreementId,sourceFile,folder,pdf=>
+        {
+            var command=SqlAgreementPdfRegisterCommand.Create(connection,nonce,original,pdf,operation,session);
+            SqlWriteExecutionResult result;
+            try { result=submit(command); }
+            catch(Exception error) { throw new RegistrationUnconfirmedException(pdf.Path,error); }
+            if(result is not null && SqlWriteReceipt.IsConfirmed(session,command.Intent,result)) return;
+            if(result?.State is SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced)
+                throw new InvalidOperationException("Регистрация PDF отклонена: "+result.ErrorType);
+            throw new RegistrationUnconfirmedException(pdf.Path,new InvalidOperationException("Исход SQL COMMIT неизвестен."));
+        });
+    }
+
+    private static void PublishPdf(long agreementId,string sourceFile,string folder,Action<PublishedPdf> register)
+    {
+        if(agreementId<=0)throw new ArgumentOutOfRangeException(nameof(agreementId));
+        AgreementPdfIntegrity.RequirePdfPath(sourceFile);
+        var original=Path.GetFileName(sourceFile);
+        if(original.Length==0 || original.Length>255)throw new ArgumentException("Некорректное имя PDF (до 255 символов).");
         var destination=GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(folder,Guid.NewGuid().ToString("N")+".pdf"));
         if(destination.Length>2000) throw new ArgumentException("Слишком длинный путь PDF (до 2000 символов).");
         GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder);
         var ownedFile=false;
-        var commitAttempted=false;
         try
         {
             byte[] hash;
@@ -135,45 +222,10 @@ public static class SqlServerAgreementFiles
                 output.Position=0;
                 hash=AgreementPdfIntegrity.ReadHash(output);
             }
-            // Both the transaction and its connection must be disposed inside
-            // the unknown-COMMIT boundary: provider cleanup can also fail.
-            using var conn=SqlServerDatabase.Open(connection);
-            using var tx=conn.BeginTransaction(IsolationLevel.Serializable);
-            SqlServerWorkspace.CheckRevision(conn,tx,expectedRevision);
-            using(var check=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.agreements a WITH(UPDLOCK,HOLDLOCK) JOIN dbo.objects o WITH(UPDLOCK,HOLDLOCK) ON o.id=a.object_id WHERE a.id=@id AND a.object_id=@object AND a.archived=0 AND o.archived=0 AND o.folder=@folder",conn,tx))
-            {
-                check.Parameters.Add("@id",SqlDbType.BigInt).Value=agreementId;
-                check.Parameters.Add("@object",SqlDbType.BigInt).Value=objectId;
-                check.Parameters.Add("@folder",SqlDbType.NVarChar,-1).Value=objectFolder;
-                if(SqlInteger.RequireInt64(check.ExecuteScalar())!=1)throw new InvalidOperationException("Договор, объект или папка изменились. Откройте карточку заново.");
-            }
-            using(var duplicate=new SqlCommand(
-                "SELECT COUNT_BIG(*) FROM dbo.agreement_files WITH(UPDLOCK,HOLDLOCK) " +
-                "WHERE agreement_id=@id AND role=N'signed_contract' AND sha256=@hash",conn,tx))
-            {
-                duplicate.Parameters.Add("@id",SqlDbType.BigInt).Value=agreementId;
-                duplicate.Parameters.Add("@hash",SqlDbType.Binary,32).Value=hash;
-                if(SqlInteger.RequireInt64(duplicate.ExecuteScalar())>0)
-                    throw new InvalidOperationException("Такой PDF уже зарегистрирован у этого договора.");
-            }
-            using(var cmd=new SqlCommand("INSERT dbo.agreement_files(agreement_id,role,original_name,file_address,sha256,signed) VALUES(@id,N'signed_contract',@name,@path,@hash,1)",conn,tx))
-            {
-                cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=agreementId;
-                cmd.Parameters.Add("@name",SqlDbType.NVarChar,255).Value=original;
-                cmd.Parameters.Add("@path",SqlDbType.NVarChar,2000).Value=destination;
-                cmd.Parameters.Add("@hash",SqlDbType.Binary,32).Value=hash;
-                if(cmd.ExecuteNonQuery()!=1)throw new DBConcurrencyException("Не удалось зарегистрировать PDF.");
-            }
-            SqlServerDatabase.BumpPositionRevision(conn,tx);
-            commitAttempted=true;
-            tx.Commit();
+            register(new PublishedPdf(original,destination,Convert.ToHexString(hash)));
         }
-        catch(Exception error)
+        catch(Exception error) when(error is not RegistrationUnconfirmedException)
         {
-            // Unknown COMMIT: do not delete a file which SQL may reference.
-            if(commitAttempted)
-                throw new InvalidOperationException("Регистрация PDF не подтверждена. Файл сохранён: "+destination+
-                    ". Перед повтором откройте карточку заново и проверьте архив.",error);
             if(ownedFile)
             {
                 try { File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(destination)); }
@@ -185,5 +237,69 @@ public static class SqlServerAgreementFiles
             }
             throw;
         }
+    }
+
+    private static string ReadActiveFolder(SqlConnection conn,SqlTransaction tx,long agreementId,long objectId,
+        bool lockForWrite,CancellationToken token=default)
+    {
+        var hint=lockForWrite?" WITH(HOLDLOCK)":"";
+        using var cmd=new SqlCommand("SELECT o.folder FROM dbo.agreements a"+hint+
+            " JOIN dbo.objects o"+hint+" ON o.id=a.object_id "+
+            "WHERE a.id=@id AND a.object_id=@object AND a.archived=0 AND o.archived=0",conn,tx);
+        cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=agreementId;
+        cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=objectId;
+        token.ThrowIfCancellationRequested();
+        using var registration=SqlReadCancellation.Register(cmd,token);
+        var value=SqlReadCancellation.Scalar(cmd,token);
+        if(value is not string folder)
+            throw new SqlWriteDependencyException("Договор или объект не найден либо архивирован.");
+        return folder;
+    }
+
+    internal static void CheckOwner(SqlConnection conn,SqlTransaction tx,long agreementId,long objectId,string objectFolder)
+    {
+        if(!string.Equals(ReadActiveFolder(conn,tx,agreementId,objectId,true),objectFolder,StringComparison.Ordinal))
+            throw new SqlWriteDependencyException("Договор, объект или папка изменились. Откройте карточку заново.");
+    }
+
+    internal static byte[] ValidatePublishedPdf(PublishedPdf pdf)
+    {
+        ArgumentNullException.ThrowIfNull(pdf);
+        AgreementPdfIntegrity.RequirePdfPath(pdf.Path);
+        if(pdf.Name.Length==0 || pdf.Name.Length>255 || pdf.Name!=Path.GetFileName(pdf.Name) || pdf.Path.Length>2000 ||
+            !Path.GetExtension(pdf.Name).Equals(".pdf",StringComparison.OrdinalIgnoreCase) || pdf.Hash.Length!=64)
+            throw new ArgumentException("Некорректная запись PDF.");
+        try { return Convert.FromHexString(pdf.Hash); }
+        catch(FormatException ex) { throw new ArgumentException("Некорректный SHA-256 PDF.",ex); }
+    }
+
+    // Shared business DML. No revision, connection opening, or filesystem I/O.
+    internal static PublishedPdf ApplyRegistration(SqlConnection conn,SqlTransaction tx,long agreementId,PublishedPdf pdf)
+    {
+        var hash=ValidatePublishedPdf(pdf);
+        using(var duplicate=new SqlCommand(
+            "SELECT COUNT_BIG(*) FROM dbo.agreement_files WITH(UPDLOCK,HOLDLOCK) "+
+            "WHERE agreement_id=@id AND role=N'signed_contract' AND sha256=@hash",conn,tx))
+        {
+            duplicate.Parameters.Add("@id",SqlDbType.BigInt).Value=agreementId;
+            duplicate.Parameters.Add("@hash",SqlDbType.Binary,32).Value=hash;
+            if(SqlInteger.RequireInt64(duplicate.ExecuteScalar())>0)
+                throw new InvalidOperationException("Такой PDF уже зарегистрирован у этого договора.");
+        }
+        using var cmd=new SqlCommand(
+            "SET NOCOUNT ON; DECLARE @made TABLE(id bigint NOT NULL); "+
+            "INSERT dbo.agreement_files(agreement_id,role,original_name,file_address,sha256,signed) "+
+            "OUTPUT INSERTED.id INTO @made VALUES(@id,N'signed_contract',@name,@path,@hash,1); "+
+            "SELECT f.original_name,f.file_address,f.sha256 FROM dbo.agreement_files f JOIN @made m ON m.id=f.id "+
+            "WHERE f.agreement_id=@id AND f.role=N'signed_contract' AND f.signed=1;",conn,tx);
+        cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=agreementId;
+        cmd.Parameters.Add("@name",SqlDbType.NVarChar,255).Value=pdf.Name;
+        cmd.Parameters.Add("@path",SqlDbType.NVarChar,2000).Value=pdf.Path;
+        cmd.Parameters.Add("@hash",SqlDbType.Binary,32).Value=hash;
+        using var reader=cmd.ExecuteReader();
+        if(!reader.Read())throw new DBConcurrencyException("Не удалось зарегистрировать PDF.");
+        var actual=new PublishedPdf(reader.GetString(0),reader.GetString(1),Convert.ToHexString((byte[])reader.GetValue(2)));
+        if(actual!=pdf || reader.Read() || reader.NextResult())throw new InvalidDataException("SQL не подтвердил точные данные PDF.");
+        return actual;
     }
 }
