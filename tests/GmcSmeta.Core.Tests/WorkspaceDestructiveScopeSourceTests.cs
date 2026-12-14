@@ -47,7 +47,8 @@ public sealed class WorkspaceDestructiveScopeSourceTests
         Assert.Contains("throw new TrashCommitUnknownException(ex)", sql);
         var trash = Source("GmcSmeta.Core/Db/SqlServerTrash.cs");
         Assert.Contains("BuildObjectDump(conn, tx, objectId)", trash);
-        Assert.Contains("BuildContractDump(conn, tx, contractId, allowStage, expectedObjectId)", trash);
+        Assert.Contains("BuildContractDump(conn, tx, contractId, allowStage, expectedObjectId,", trash);
+        Assert.Contains("allowStageAgreement: stageProof is not null", trash);
         Assert.Contains("TrashRestoreSafety.ValidateSnapshot", trash);
         var write = Source("GmcSmeta.Core/Db/SqlServerWorkspace.cs");
         Assert.Contains("!ReadDeletionDocumentIds(conn, tx, objectId).SequenceEqual(expectedDocuments.OrderBy(id => id))", write);
