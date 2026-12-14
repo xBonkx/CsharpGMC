@@ -20,6 +20,13 @@ public sealed class SqlProcurementFieldPolicyTests
         Assert.Equal(new DateTime(2026, 12, 20),
             SqlProcurementFieldPolicy.Prepare(SqlProcurementField.DueDate, "+7", Day).Value);
         Assert.Null(SqlProcurementFieldPolicy.Prepare(SqlProcurementField.DueDate, " ", Day).Value);
+        Assert.Equal(new DateTime(2026, 12, 20),
+            SqlProcurementFieldPolicy.Prepare(SqlProcurementField.PaidDate, "20.12.2026", Day).Value);
+        Assert.Null(SqlProcurementFieldPolicy.Prepare(SqlProcurementField.PaidDate, "", Day).Value);
+        Assert.Equal(System.Data.SqlDbType.Date, SqlProcurementFieldPolicy.Storage(SqlProcurementField.PaidDate).Type);
+        Assert.Equal(SqlPositionFeedFields.ProcurementPaidDate, SqlProcurementFeedProjection.GroupFor("paid_date"));
+        Assert.True(SqlProcurementFieldPolicy.IsScreenDetail(SqlProcurementField.PaidDate));
+        Assert.Equal(0, (int)(SqlPositionFeedFields.ProcurementAll & SqlPositionFeedFields.ProcurementPaidDate));
         var localDay = DateTime.SpecifyKind(Day, DateTimeKind.Local);
         var localInput = SqlProcurementFieldPolicy.Prepare(SqlProcurementField.DueDate, "+7", localDay);
         Assert.Equal(DateTimeKind.Unspecified, Assert.IsType<DateTime>(localInput.Value).Kind);

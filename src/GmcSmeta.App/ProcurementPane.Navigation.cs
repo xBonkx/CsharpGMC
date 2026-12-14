@@ -150,6 +150,13 @@ public partial class ProcurementPane
                 OpenScopedBuyOrder(selection);
             else SetStatus("Данные или выбор изменились. Откройте меню заново.");
         }, "File", shortcut: "F4", enabled: hasOrder);
+        MenuAction(menu, "Отдать в цех…", (_, _) =>
+        {
+            if (ReferenceEquals(basis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
+                generation == _reloadGeneration && CurrentBuyingSelection(selection))
+                OpenScopedBuyShop(selection);
+            else SetStatus("Данные или выбор изменились. Откройте меню заново.");
+        }, "Settings", enabled: hasOrder);
         return true;
     }
 
@@ -282,7 +289,19 @@ public partial class ProcurementPane
             enabled: canWrite && extraSelected);
         MenuAction(menu, "Допсоглашение из докупленного…", Guard(ProcurementExtraDop_Click), "FilePlus",
             enabled: canWrite && _allRows.Any(row => row.OutOfKp && !row.IsSub));
-        MenuAction(menu, "Отдать в цех…", Guard(ProcurementToShop_Click), "Settings", enabled: canWrite && ids.Count > 0);
+        if (_scopedBuyNonce is null)
+            MenuAction(menu, "Отдать в цех…", Guard(ProcurementToShop_Click), "Settings", enabled: canWrite && ids.Count > 0);
+        else
+        {
+            var shopBasis = _scopedBuySnapshot;
+            MenuAction(menu, "Отдать в цех…", (_, _) =>
+            {
+                if (ReferenceEquals(shopBasis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
+                    generation == _reloadGeneration && CurrentBuyingSelection(selected))
+                    OpenScopedBuyShop(selected);
+                else SetStatus("Данные или выбор изменились. Откройте меню заново.");
+            }, "Settings", enabled: TryGetScopedOrderOriginals(selected, out _));
+        }
         MenuAction(menu, "Заявка в цех (печать)…", ProcurementShopOrder_Click, "File",
             enabled: !_controlExportBusy && (_scopedBuyNonce is null || ScopedBuyReportReady));
         menu.Items.Add(new Separator());

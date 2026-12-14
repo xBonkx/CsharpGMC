@@ -161,6 +161,15 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("SubmitScopedBuyCommand(command, basis)", nav);
         Assert.Contains("Submit(SqlProcurementField.DueDate, dates, prompt.Value)", nav);
         Assert.Contains("TryGetScopedBulkField(selected, SqlProcurementField.Stage, out _)", owner);
+        var requests = Source("GmcSmeta.App/ProcurementPane.Requests.cs");
+        Assert.Contains("TryGetScopedOrderOriginals(selected, out var originals)", requests);
+        Assert.Contains("originals.All(p => p.Value.SequenceEqual(current[p.Key]))", requests);
+        Assert.Contains("SqlMixedCellWriteCommand.CreateOwnedOrder", requests);
+        Assert.Contains("SubmitScopedBuyPrepared(command, basis)", requests);
+        Assert.Contains("OpenScopedBuyOrder(scopedSelection)", pane);
+        Assert.Contains("OpenScopedBuyOrder(selection)", nav);
+        Assert.Contains("OpenScopedBuyShop(selection)", nav);
+        Assert.Contains("SqlServerProcurement.ShopSupplier, \"shop_queued\"", requests);
     }
     [Fact]
     public void OwnedProcurementAckUsesSparseReadbackBeforeFullRecovery()
