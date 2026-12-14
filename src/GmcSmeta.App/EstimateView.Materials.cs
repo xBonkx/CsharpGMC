@@ -170,7 +170,7 @@ public partial class EstimateView
 
         // Supplier-dependent and filtered groups have separate semantics.
         // Do not infer their membership or silently change hidden rows.
-        if (_materialsMode != "same" || field is not ("price" or "purchase_price") ||
+        if (_materialsMode != "same" || field is not ("price" or "purchase_price" or "cost_note") ||
             !string.IsNullOrWhiteSpace(MaterialsSearch?.Text) ||
             MaterialsNoCostToggle?.IsChecked == true || MaterialsNoPriceToggle?.IsChecked == true ||
             (MaterialsSystemFilter?.SelectedItem as MatSystemOption)?.Id is not null ||
@@ -204,8 +204,13 @@ public partial class EstimateView
             SqlWritePreparedCommand prepared;
             if (field == "cost_note")
             {
-                var command = SqlSchema32NoteCommand.Create(nonce, originals.AdditionalText[(ids[0], field)],
-                    Guid.NewGuid(), _scopedSession, input.Trim());
+                var rows = ids.Select(id => originals.AdditionalText[(id, field)]).ToArray();
+                var operation = Guid.NewGuid();
+                var command = row.IsGroup
+                    ? SqlSchema32NoteCommand.CreateGroup(nonce, rows, operation, _scopedSession,
+                        ids.ToDictionary(id => id, _ => input.Trim()), Guid.NewGuid(),
+                        SqlCostGroupOriginal.FromOwnedMaterialNotes(rows, row.Name, row.Unit))
+                    : SqlSchema32NoteCommand.Create(nonce, rows[0], operation, _scopedSession, input.Trim());
                 prepared = SqlWriteExecutor.Prepare(command.Intent, command);
             }
             else
