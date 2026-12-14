@@ -75,17 +75,40 @@ public partial class EstimateView
         SqlTotalsArticleOriginal? ArticleOriginal = null, SqlSmrModeOriginal? ModeOriginal = null,
         IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? StructuralReadback = null, ScopedCells? Cells = null,
         SqlSectionIdentity? StructureIdentity = null, Workspace.ScopedObjectNavigation? TrashNavigation = null,
-        string? TrashNavigationError = null, bool? StageBurstReadback = null, bool ArticlesAdmitted = false);
+        string? TrashNavigationError = null, bool? StageBurstReadback = null, bool ArticlesAdmitted = false,
+        IReadOnlySet<string>? EnabledKinds = null, bool FeedHistoryLost = false);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
-    private Task<EstimateLoad> ReadOwnedEstimateSnapshotAsync(string nonce, CancellationToken token)
+    private Task<EstimateLoad> ReadOwnedEstimateSnapshotAsync(string nonce, CancellationToken token,
+        SqlWriteFeedCursor? probeCursor = null, IReadOnlySet<string>? probeKinds = null, string publishedRevision = "")
     {
         var pending = _scopedConfirmedReadback?.Command;
         var stageReadbacks = _scopedStageReadbacks.Values.ToArray();
         return SqlFeedSnapshot.RunOwnedSchema32Async(_sqlConnectionString, nonce, (conn, tx, ct) =>
         {
-            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
+            SqlWriteFeedCursor? cursor = null;
+            IReadOnlySet<string>? enabled = null;
+            var feedHistoryLost = false;
+            if (probeCursor is not null && probeKinds is not null && pending is null &&
+                stageReadbacks.Length == 0 && !string.IsNullOrEmpty(publishedRevision))
+            {
+                var page = SqlWriteNotificationFeed.ReadCompleteWindow(conn, tx, probeCursor, token: ct);
+                // A mere bounded-window overflow needs a full read, not loss
+                // of own history. Other resync reasons invalidate old proof.
+                feedHistoryLost = page.RequiresResync && page.Reason != "CompleteWindowBudgetExceeded";
+                if (!page.RequiresResync && !page.MoreInWindow && page.Cursor.IsCompletedContinuationOf(probeCursor) &&
+                    SqlFeedSnapshot.IsSchema32ReadAdmitted(conn, tx, ct))
+                {
+                    cursor = page.Cursor;
+                    enabled = SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct);
+                    if (enabled.SetEquals(probeKinds) &&
+                        SqlWriteNotificationFeed.CanReuseUnchangedProjection(probeCursor, page, SqlTrashForgetCommand.IsTrashOnlyTarget))
+                        return new EstimateLoad(null, publishedRevision, null, null, null, null, null,
+                            cursor, EnabledKinds: enabled);
+                }
+            }
+            cursor ??= SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
             var document = EstimateReader.LoadSqlAsync(conn, _contractId, ct, tx, includeDiscount: true, captureNativeSectionOrders: true)
                 .GetAwaiter().GetResult();
             var metadata = Workspace.ReadDocumentMetadata(conn, _contractId, ct, tx)
@@ -95,7 +118,7 @@ public partial class EstimateView
             catch (SqlWriteDependencyException) { /* unsupported forms stay read-only */ }
             SqlTotalsArticleOriginal? articles = null;
             SqlSmrModeOriginal? mode = null;
-            var enabled = SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct);
+            enabled ??= SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct);
             var articlesAdmitted = enabled.Contains(SqlTotalsArticleCommand.FixtureKind);
             // Reuse the identity returned with the canonical safe-mode proof.
             // Unsupported legal/staged documents do not acquire a KP writer.
@@ -148,7 +171,7 @@ public partial class EstimateView
             }
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, null, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
-                trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted);
+                trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, feedHistoryLost);
         }, token);
     }
 

@@ -1,0 +1,100 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Threading;
+using GmcSmeta.Core.Db;
+
+namespace GmcSmeta.App;
+
+public partial class EstimateView
+{
+    // A no-change feed observation advances a separate watermark, not the
+    // immutable displayed baseline referenced by menus, receipts and FIFO.
+    private SqlWriteFeedCursor? _scopedFeedCursor;
+    private IReadOnlySet<string>? _scopedFeedKinds;
+    private DispatcherTimer? _scopedEstimatePollTimer;
+    private CancellationTokenSource? _scopedEstimatePollCancellation;
+
+    private void InitializeScopedEstimateFeed()
+    {
+        if (_scopedReadNonce is null) return;
+        _scopedEstimatePollTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromSeconds(10)
+        };
+        _scopedEstimatePollTimer.Tick += PollScopedEstimateAsync;
+        Loaded += (_, _) => UpdateScopedEstimatePolling();
+        Unloaded += (_, _) => StopScopedEstimatePolling();
+        EstimateTablePanel.IsVisibleChanged += (_, _) => UpdateScopedEstimatePolling();
+    }
+
+    private void UpdateScopedEstimatePolling()
+    {
+        if (IsLoaded && IsVisible && EstimateTablePanel.IsVisible)
+            _scopedEstimatePollTimer?.Start();
+        else StopScopedEstimatePolling();
+    }
+
+    private void StopScopedEstimatePolling()
+    {
+        _scopedEstimatePollTimer?.Stop();
+        _scopedEstimatePollCancellation?.Cancel();
+    }
+
+    private bool CanPollScopedEstimate() =>
+        _scopedReadNonce is not null && IsLoaded && IsVisible && IsEnabled && !_detached &&
+        EstimateTablePanel.IsVisible && _visibleEstimateMode == "estimate" && !_inlineStagesOn &&
+        Window.GetWindow(this) is { IsActive: true } && !_serverConflict &&
+        CanTransferDocument && !_reloadTimer.IsEnabled && !_reloadAfterAttach &&
+        !_searchPending && !_estimateSearchRequest.IsPending &&
+        !DraftDeleteConfirmationOpen && _stageCellConfirmation is null &&
+        _focusAfterReload is null && _focusSystemAfterReload is null &&
+        !_editAfterReload && _positionFromSearch is null &&
+        !(Keyboard.FocusedElement is TextBox input && IsInside(input, this));
+
+    private async void PollScopedEstimateAsync(object? sender, EventArgs e)
+    {
+        if (_scopedEstimatePollCancellation is not null || !CanPollScopedEstimate()) return;
+        using var cancellation = new CancellationTokenSource();
+        _scopedEstimatePollCancellation = cancellation;
+        var token = cancellation.Token;
+        var document = _estimate;
+        var displayed = _scopedCursor;
+        var observed = _scopedFeedCursor;
+        var publishedRevision = _publishedEstimateRevision;
+        bool Current() => !token.IsCancellationRequested && CanPollScopedEstimate() &&
+            ReferenceEquals(document, _estimate) && ReferenceEquals(displayed, _scopedCursor) &&
+            ReferenceEquals(observed, _scopedFeedCursor) && _publishedEstimateRevision == publishedRevision;
+        try
+        {
+            var canReuse = CanReusePublishedEstimate(publishedRevision);
+            // Both the complete feed and the fallback projection are read
+            // under the same owned Snapshot, while the editor remains usable.
+            var loaded = await ReadOwnedEstimateSnapshotAsync(_scopedReadNonce!, token,
+                canReuse ? observed ?? displayed : null, canReuse ? _scopedFeedKinds : null, publishedRevision);
+            if (!Current()) return;
+            if (loaded.Estimate is null)
+            {
+                if (loaded.ScopedCursor is not null &&
+                    loaded.ScopedCursor.IsCompletedContinuationOf(observed ?? displayed))
+                    _scopedFeedCursor = loaded.ScopedCursor;
+                return;
+            }
+            // No second SQL read. Existing reload generation and publication
+            // rules remain authoritative and protect the live editing state.
+            await ReloadDocumentAsync(prefetchedScoped: loaded);
+        }
+        catch (Exception ex)
+        {
+            if (!Current()) return;
+            _publishedEstimateRevision = "";
+            SetStatus("Не удалось проверить изменения сметы: " + ex.Message, true);
+            UpdateUndoButtons();
+        }
+        finally
+        {
+            if (ReferenceEquals(_scopedEstimatePollCancellation, cancellation))
+                _scopedEstimatePollCancellation = null;
+        }
+    }
+}

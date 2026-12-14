@@ -52,6 +52,21 @@ public sealed class SqlWriteFeedCheckpointTests
         Assert.False(partial.IsCompletedContinuationOf(previous));
         Assert.False(previous.IsCompletedContinuationOf(partial));
         Assert.False(previous.IsCompletedContinuationOf(null));
+
+        var next = new SqlWriteFeedCursor(epoch, 11, 2, 123);
+        SqlWriteNotification Event(SqlWriteTarget target, long version = 11) =>
+            new(Guid.NewGuid(), Guid.NewGuid(), epoch, new string('A', 64), version, [target]);
+        bool CanReuse(SqlWriteFeedPage page) => SqlWriteNotificationFeed.CanReuseUnchangedProjection(
+            previous, page, SqlTrashForgetCommand.IsTrashOnlyTarget);
+        var trash = Event(new(SqlWriteEntity.Trash, 17, "snapshot"));
+        var live = Event(new(SqlWriteEntity.Position, 17, "note"));
+        Assert.True(CanReuse(new(next, [])));
+        Assert.True(CanReuse(new(next, [trash])));
+        Assert.False(CanReuse(new(next, [trash, live])));
+        Assert.False(CanReuse(new(next, [Event(new(SqlWriteEntity.Trash, 17, "snapshot"), 12)])));
+        Assert.False(CanReuse(new(next, [], reason: "CursorExpired")));
+        Assert.False(CanReuse(new(partial, [trash], more: true)));
+        Assert.False(CanReuse(new(new SqlWriteFeedCursor(Guid.NewGuid(), 11, 2, 123), [])));
         var bytes = SqlWriteFeedCheckpointCodec.Encode(new SqlWriteFeedCursor(epoch, 10, 2, 123));
         bytes[0] = 2;
         SHA256.HashData(bytes.AsSpan(0, 73)).CopyTo(bytes, 73);

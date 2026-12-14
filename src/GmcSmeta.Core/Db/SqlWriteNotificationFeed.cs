@@ -76,6 +76,16 @@ public static class SqlWriteNotificationFeed
 
     internal const int MaxCompleteOperations = 1024;
 
+    // A projection may be retained only after the entire bounded window
+    // has been examined. The caller supplies its reviewed dependency filter;
+    // unknown targets must not silently advance the cursor.
+    internal static bool CanReuseUnchangedProjection(SqlWriteFeedCursor basis, SqlWriteFeedPage page,
+        Func<SqlWriteTarget, bool> canIgnore) =>
+        !page.RequiresResync && !page.MoreInWindow && page.Cursor.IsCompletedContinuationOf(basis) &&
+        page.Notifications.All(notification => notification.ProtocolEpoch == basis.ProtocolEpoch &&
+            notification.CommitVersion > basis.Version && notification.CommitVersion <= page.Cursor.Version &&
+            notification.Targets.All(canIgnore));
+
     // Aggregate views cannot publish a partial window. Read a bounded larger
     // window in one journal command, not N polls/metadata checks. Never expose
     // a partial cursor, even when the byte limit rather than row limit is hit.

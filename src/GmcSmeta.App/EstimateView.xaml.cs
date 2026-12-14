@@ -169,6 +169,7 @@ public partial class EstimateView : UserControl
             Interval = TimeSpan.FromMilliseconds(650)
         };
         _reloadTimer.Tick += RefreshAfterSave;
+        InitializeScopedEstimateFeed();
         _estimateSearchTimer = GridSearchDebounce.Create(ApplyPendingSearch,
             EstimateSearchIsActive, HasActiveEstimateEdit);
         Unloaded += (_, _) =>
@@ -907,8 +908,11 @@ public partial class EstimateView : UserControl
     /// write that completed while SQL was loading invalidates the stale
     /// snapshot. Never overwrite an optimistic edit with an earlier read.
     /// </summary>
-    private async Task ReloadDocumentAsync(bool allowUnchanged = false, bool ownedMoveReadback = false)
+    private async Task ReloadDocumentAsync(bool allowUnchanged = false, bool ownedMoveReadback = false,
+        EstimateLoad? prefetchedScoped = null)
     {
+        if (prefetchedScoped is null) _scopedEstimatePollCancellation?.Cancel();
+        else if (!CanPollScopedEstimate()) return;
         // The move runner owns this read and its one write reservation.
         // An ordinary refresh must not cancel it or publish around the queue.
         if (DraftDeleteConfirmationOpen || _stageCellConfirmation is not null)
@@ -973,17 +977,20 @@ public partial class EstimateView : UserControl
             var prepareInitialArea = _uiSettings.AreaUnitVisible || _uiSettings.AreaTotalVisible;
             var reusableRevision = allowUnchanged && CanReusePublishedEstimate(_publishedEstimateRevision)
                 ? _publishedEstimateRevision : "";
+            var scopedProbeCursor = reusableRevision.Length != 0 ? _scopedFeedCursor ?? _scopedCursor : null;
+            var scopedProbeKinds = _scopedFeedKinds;
             try
             {
                 var scopedNonce = _scopedReadNonce;
                 if (scopedNonce is not null && !await ReconcileScopedFinancialAsync(scopedNonce)) return;
                 token.ThrowIfCancellationRequested();
-                var loaded = await Task.Run(async () =>
+                var loaded = prefetchedScoped ?? await Task.Run(async () =>
                 {
                     // Explicit owned route: no legacy connection, revision or
                     // writer is opened beside the scoped protocol fixture.
                     if (scopedNonce is not null)
-                        return await ReadOwnedEstimateSnapshotAsync(scopedNonce, token).ConfigureAwait(false);
+                        return await ReadOwnedEstimateSnapshotAsync(scopedNonce, token, scopedProbeCursor,
+                            scopedProbeKinds, reusableRevision).ConfigureAwait(false);
                     StartupTrace.Mark("estimate_sql_slot_wait_begin");
                     using (StartupTrace.MeasureElapsed("estimate_sql_slot_wait"))
                         await ReloadSqlSlots.WaitAsync(token).ConfigureAwait(false);
@@ -1134,19 +1141,28 @@ public partial class EstimateView : UserControl
                 {
                     // Recheck local state after await: an edit, pending focus,
                     // nested operation or newer revision may have appeared.
-                    if (CanReusePublishedEstimate(loaded.Revision))
+                    if (CanReusePublishedEstimate(loaded.Revision) &&
+                        (_scopedReadNonce is null || loaded.ScopedCursor is not null &&
+                            loaded.ScopedCursor.IsCompletedContinuationOf(_scopedFeedCursor ?? _scopedCursor)))
+                    {
+                        if (loaded.ScopedCursor is not null) _scopedFeedCursor = loaded.ScopedCursor;
                         StartupTrace.Mark("estimate_tab_revision_hit");
+                    }
                     else if (_reloadGate.IsLatest(request))
                         _reloadTimer.Start(); // retry via mandatory full readback
                     return;
                 }
 
-                var scopedContinuation = loaded.ScopedCursor?.IsCompletedContinuationOf(_scopedCursor) == true;
+                var scopedContinuation = !loaded.FeedHistoryLost &&
+                    loaded.ScopedCursor?.IsCompletedContinuationOf(_scopedCursor) == true &&
+                    (_scopedFeedCursor is null || loaded.ScopedCursor.IsCompletedContinuationOf(_scopedFeedCursor));
                 if (loaded.ScopedCursor is not null)
                 {
                     if (!scopedContinuation)
                     { _scopedUndo.Clear(); _scopedRedo.Clear(); }
                     _scopedCursor = loaded.ScopedCursor;
+                    _scopedFeedCursor = loaded.ScopedCursor;
+                    _scopedFeedKinds = loaded.EnabledKinds;
                     _scopedDiscountOriginal = loaded.DiscountOriginal;
                     _scopedArticleOriginal = loaded.ArticlesAdmitted ? loaded.ArticleOriginal : null;
                     _scopedStructureIdentity = loaded.StructureIdentity;
