@@ -412,10 +412,16 @@ public partial class MainWindow : Window
             StatusText.Text = "Завершите текущие правки и сверку перед переходом.";
             return;
         }
+        var displayed = nonce is null ? null : ScopedShellCursor;
+        if (nonce is not null && displayed is null)
+        {
+            StatusText.Text = "Не удалось подтвердить поколение журнала S-01. Требуется сверка.";
+            return;
+        }
         ActivateDocumentsWorkspace();
         if (NavigationTree.SelectedItem is TreeViewItem node) node.IsSelected = false;
         if (_directorView is null || _directorView.OwnedNonce != nonce)
-            _directorView = CreateDirectorView(nonce, nonce is null ? null : RequireScopedShellCursor());
+            _directorView = CreateDirectorView(nonce, displayed);
         ResetPageSelection();
         ShowPage(_directorView);
         StatusText.Text = "Сводка по объектам · SQL Server";
@@ -829,14 +835,15 @@ public partial class MainWindow : Window
             signed.Click += async (_, _) =>
             {
                 if (route is not null && ValidTarget())
-                    await AttachmentWindow.OpenSignedAsync(this, route.Connection, doc.Id, doc.Title, ValidTarget, route.Nonce);
+                    await AttachmentWindow.OpenSignedAsync(this, route.Connection, doc.Id, doc.Title, ValidTarget, route.Nonce, route.Cursor);
             };
             menu.Items.Add(signed);
             var select = new MenuItem { Header = "Добавить / выбрать PDF документа…", IsEnabled = route is not null };
             select.Click += (_, _) =>
             {
                 if (route is not null && ValidTarget())
-                    new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: true, ownedSchema32Nonce: route.Nonce)
+                    new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: true, ownedSchema32Nonce: route.Nonce,
+                        expectedObjectId: doc.ObjectId, displayed: route.Cursor)
                         { Owner = this }.ShowDialog();
             };
             menu.Items.Add(select);
@@ -846,7 +853,8 @@ public partial class MainWindow : Window
         attachments.Click += (_, _) =>
         {
             if (route is not null && ValidTarget())
-                new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: false, ownedSchema32Nonce: route.Nonce)
+                new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: false, ownedSchema32Nonce: route.Nonce,
+                        expectedObjectId: doc.ObjectId, displayed: route.Cursor)
                     { Owner = this }.ShowDialog();
         };
         menu.Items.Add(attachments);
@@ -919,7 +927,7 @@ public partial class MainWindow : Window
         {
             var mode = CurrentMode;
             await AttachmentWindow.OpenSignedAsync(this, route.Connection, doc.Id, doc.Title, () =>
-                DocumentFileRouteCurrent(route) && mode == CurrentMode && CardDocumentCurrent(doc), route.Nonce);
+                DocumentFileRouteCurrent(route) && mode == CurrentMode && CardDocumentCurrent(doc), route.Nonce, route.Cursor);
         }
     }
 
@@ -936,7 +944,8 @@ public partial class MainWindow : Window
         select.Click += (_, _) =>
         {
             if (button.IsLoaded && DocumentFileRouteCurrent(route) && mode == CurrentMode && CardDocumentCurrent(doc))
-                new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: true, ownedSchema32Nonce: route.Nonce)
+                new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: true, ownedSchema32Nonce: route.Nonce,
+                        expectedObjectId: doc.ObjectId, displayed: route.Cursor)
                     { Owner = this }.ShowDialog();
         };
         menu.Items.Add(select);
@@ -948,7 +957,8 @@ public partial class MainWindow : Window
         e.Handled = true;
         if (CardFileTarget(sender) is { } doc && _sqlConnectionString is { } connection &&
             CaptureDocumentFileRoute(connection) is { } route && DocumentFileRouteCurrent(route))
-            new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: false, ownedSchema32Nonce: route.Nonce)
+            new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: false, ownedSchema32Nonce: route.Nonce,
+                        expectedObjectId: doc.ObjectId, displayed: route.Cursor)
                 { Owner = this }.ShowDialog();
     }
 

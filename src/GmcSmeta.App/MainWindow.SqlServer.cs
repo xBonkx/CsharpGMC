@@ -400,6 +400,7 @@ public partial class MainWindow
             d.Kind == "kp" && !d.IsStage && !d.StageRest && !d.IsKpArchived) : null;
         if (stages && (full is null || !CanStartDocumentMutation(full))) return;
         var cursor = route.Cursor;
+        var ownerCursor = route.ScopedOwner?.ScopedCursor;
         var mode = CurrentMode;
         var page = PageHost.Content;
         using var cancellation = new CancellationTokenSource();
@@ -410,7 +411,7 @@ public partial class MainWindow
             ReferenceEquals(page, PageHost.Content) && DocumentLocallyCurrent(doc) &&
             CanStartDocumentMutation(doc) && _objects.Any(o => Equals(o, parent)) &&
             (full is null || DocumentLocallyCurrent(full) && CanStartDocumentMutation(full)) &&
-            (route.ScopedOwner is null || ReferenceEquals(cursor, route.ScopedOwner.ScopedCursor));
+            (route.ScopedOwner is null || ReferenceEquals(ownerCursor, route.ScopedOwner.ScopedCursor));
         if (!Current()) return;
         _ownedTreeWorkspaceOpening = true;
         _ownedTreeWorkspaceRead = cancellation;

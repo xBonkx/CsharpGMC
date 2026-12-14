@@ -83,7 +83,9 @@ public sealed class DocumentFilePermissionSourceTests
         Assert.Contains("route.Nonce is null || PageHost.Content is not EstimateView", main);
         Assert.DoesNotContain("return new(connection, null, null);", main);
         var shell = Read("GmcSmeta.App", "MainWindow.SqlServer.cs");
-        Assert.Contains("?.ScopedNonce ?? _ownedShellNonce", shell);
+        Assert.Contains("_ownedShellNonce ??", shell);
+        Assert.Contains("route.Cursor", main);
+        Assert.Contains("expectedObjectId: doc.ObjectId, displayed: route.Cursor", main);
         Assert.Contains("_ownedShellNonce = nonce;", shell);
         Assert.Contains("DocumentFileRouteCurrent(route)", main);
         Assert.Contains("route.Nonce", main);

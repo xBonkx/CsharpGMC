@@ -105,7 +105,7 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("if (freshId != id)", source);
         Assert.Contains("RequireSameOpenEntry(expected, fresh.Entries)", source);
         var main = File.ReadAllText(Path.Combine(app, "MainWindow.xaml.cs"));
-        Assert.Contains("await AttachmentWindow.OpenSignedAsync(this, route.Connection, doc.Id, doc.Title, ValidTarget, route.Nonce)", main);
+        Assert.Contains("await AttachmentWindow.OpenSignedAsync(this, route.Connection, doc.Id, doc.Title, ValidTarget, route.Nonce, route.Cursor)", main);
         Assert.Contains("await AttachmentWindow.OpenSignedAsync(this, route.Connection, doc.Id, doc.Title, () =>", main);
     }
 
@@ -122,8 +122,10 @@ public sealed class AttachmentReadLifecycleTests
         var end = source.IndexOf("private static void RequireSameOpenEntry", StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var open = source[start..end];
-        Assert.Contains("if (id is null) return (Row: (AttachmentRow?)null, ObjectId: original?.ObjectId);", open);
-        Assert.Contains("expectedObjectId: selection.ObjectId", open);
+        Assert.Contains("if (id is null) return (Row: (AttachmentRow?)null, ObjectId: original?.ObjectId, Cursor: original?.Cursor);", open);
+        Assert.Contains("expectedObjectId: selection.ObjectId, displayed: selection.Cursor ?? displayed", open);
+        Assert.Contains("contractId, null, null, true, token, displayed)", open);
+        Assert.Contains("CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, _scopedLaunchCursor)", source);
         Assert.Contains("_openedObjectId = expectedObjectId;", source);
         Assert.Contains("expected != scopedOwner.ObjectId", source);
     }

@@ -73,14 +73,14 @@ public static class SqlServerAttachments
     // No transaction spans external filesystem I/O.
     internal static Task<ScopedSnapshot> CaptureOpenSelectionOwnedSchema32Async(string cs, string nonce,
         long contractId, ScopedSnapshot? original, long? entryId, bool signedOnly,
-        CancellationToken token = default)
+        CancellationToken token = default, SqlWriteFeedCursor? displayed = null)
     {
         if (contractId <= 0 || entryId is <= 0 || (entryId is null && !signedOnly) ||
             (original is not null && original.ContractId != contractId))
             throw new ArgumentException("Некорректная область открытия вложения.");
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
-            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, original?.Cursor);
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, original?.Cursor ?? displayed);
             var (context, entries) = ReadProjection(conn, tx, contractId, ct, entryId, signedOnly);
             if (original is not null && original.ObjectId != context.ObjectId)
                 throw new SqlWriteDependencyException("Владелец документа изменился.");

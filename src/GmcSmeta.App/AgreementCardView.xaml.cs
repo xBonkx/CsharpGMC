@@ -12,6 +12,7 @@ public partial class AgreementCardView : UserControl
     private readonly int _objectId;
     private readonly long? _initialLegalId;
     private readonly string? _scopedNonce;
+    private readonly SqlWriteFeedCursor? _scopedLaunchCursor;
     private SqlServerWorkspace.AgreementCardSnapshot? _snapshot;
     private bool _saving;
     private bool _loadingCard;
@@ -22,10 +23,11 @@ public partial class AgreementCardView : UserControl
     public AgreementCardView(string connection, int objectId, long? legalId = null)
         : this(connection, objectId, legalId, null) { }
 
-    private AgreementCardView(string connection, int objectId, long? legalId, string? scopedNonce)
+    private AgreementCardView(string connection, int objectId, long? legalId, string? scopedNonce, SqlWriteFeedCursor? displayed = null)
     {
         if (scopedNonce is not null) SqlWriteClientAdmission.RequireOwnedFixtureTarget(connection, scopedNonce);
         _scopedNonce = scopedNonce;
+        _scopedLaunchCursor = displayed;
         _connection = connection;
         _objectId = objectId;
         _initialLegalId = legalId;
@@ -35,9 +37,9 @@ public partial class AgreementCardView : UserControl
 
     // Isolated fixture entry until the ordinary card writer/startup is ported.
     // The existing card is hosted modally so navigation cannot discard a pending PDF.
-    internal static void ShowOwnedPdfCard(Window owner, string connection, string nonce, int objectId, long? legalId = null)
+    internal static void ShowOwnedPdfCard(Window owner, string connection, string nonce, int objectId, long? legalId = null, SqlWriteFeedCursor? displayed = null)
     {
-        var page = new AgreementCardView(connection, objectId, legalId, nonce);
+        var page = new AgreementCardView(connection, objectId, legalId, nonce, displayed);
         var host = new Window
         {
             Owner = owner, Content = page, Title = "Реквизиты договора", Width = 1065, Height = 780,
@@ -73,7 +75,7 @@ public partial class AgreementCardView : UserControl
         try
         {
             var snapshot = _scopedNonce is { } nonce
-                ? await SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async(_connection, nonce, _objectId, legalId)
+                ? await SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async(_connection, nonce, _objectId, legalId, displayed: _scopedLaunchCursor)
                 : await Task.Run(() => SqlServerWorkspace.ReadAgreementCard(_connection, _objectId, legalId));
             if (!IsLoaded) return false;
             validateReadback?.Invoke(snapshot);

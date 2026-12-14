@@ -51,6 +51,7 @@ public sealed class AttachmentWindow : Window
     // Accessed only from the owning WPF dispatcher; one direct-open request per window.
     private static readonly HashSet<Window> DirectOpenOwners = new();
     private readonly string? _scopedNonce;
+    private readonly SqlWriteFeedCursor? _scopedLaunchCursor;
     private SqlServerAttachments.ScopedSnapshot? _scopedBasis;
     private readonly Guid _writeSession = Guid.NewGuid();
     private readonly OrderedWriteGate _writeOrder = new();
@@ -80,11 +81,12 @@ public sealed class AttachmentWindow : Window
         : this(connectionString, contractId, contractTitle, signedOnly, null) { }
 
     internal AttachmentWindow(string connectionString, long contractId, string contractTitle, bool signedOnly,
-        string? ownedSchema32Nonce, long? expectedObjectId = null)
+        string? ownedSchema32Nonce, long? expectedObjectId = null, SqlWriteFeedCursor? displayed = null)
     {
         if (ownedSchema32Nonce is not null)
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, ownedSchema32Nonce);
         _scopedNonce = ownedSchema32Nonce;
+        _scopedLaunchCursor = displayed;
         _openedObjectId = expectedObjectId;
         _connectionString = connectionString;
         _contractId = contractId;
@@ -140,7 +142,8 @@ public sealed class AttachmentWindow : Window
             {
                 if (_ownerRevoked || _loading || _pendingWrite is not null ||
                     (_scopedNonce is not null && _openedObjectId is null)) return;
-                new AttachmentWindow(_connectionString, _contractId, Title, false, _scopedNonce, _openedObjectId)
+                new AttachmentWindow(_connectionString, _contractId, Title, false, _scopedNonce, _openedObjectId,
+                    _scopedBasis?.Cursor ?? _scopedLaunchCursor)
                     { Owner = this }.ShowDialog();
                 await ReloadAsync(allowClose: true);
             };
@@ -252,7 +255,7 @@ public sealed class AttachmentWindow : Window
             var snapshot = await Task.Run(async () =>
             {
                 SqlServerAttachments.ScopedSnapshot? scoped = _scopedNonce is { } nonce
-                    ? await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token)
+                    ? await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, _scopedLaunchCursor)
                     : null;
                 var data = scoped is null ? SqlServerAttachments.Read(_connectionString, _contractId, token) : null;
                 var entries = scoped?.Entries ?? data!.Entries;
@@ -352,7 +355,7 @@ public sealed class AttachmentWindow : Window
     };
 
     internal static async Task OpenSignedAsync(Window owner, string connectionString, long contractId,
-        string title, Func<bool> validTarget, string? ownedSchema32Nonce = null)
+        string title, Func<bool> validTarget, string? ownedSchema32Nonce = null, SqlWriteFeedCursor? displayed = null)
     {
         if (!owner.IsLoaded || !validTarget() || !DirectOpenOwners.Add(owner)) return;
         using var cancellation = new CancellationTokenSource();
@@ -366,12 +369,12 @@ public sealed class AttachmentWindow : Window
             {
                 var original = ownedSchema32Nonce is { } nonce
                     ? await SqlServerAttachments.CaptureOpenSelectionOwnedSchema32Async(connectionString, nonce,
-                        contractId, null, null, true, token)
+                        contractId, null, null, true, token, displayed)
                     : null;
                 var entries = original?.Entries ?? SqlServerAttachments.Read(connectionString, contractId, token).Entries;
                 var id = SignedPdfSelection.DirectId(entries.Select(entry =>
                     new SignedPdfSelection.Entry(entry.Id, entry.Role, entry.IsPrimary)));
-                if (id is null) return (Row: (AttachmentRow?)null, ObjectId: original?.ObjectId);
+                if (id is null) return (Row: (AttachmentRow?)null, ObjectId: original?.ObjectId, Cursor: original?.Cursor);
                 var expected = entries.Single(entry => entry.Id == id);
                 var selected = ToRow(expected);
                 ValidateOpenFile(selected, signedOnly: true);
@@ -386,13 +389,13 @@ public sealed class AttachmentWindow : Window
                         throw new SqlWriteDependencyException("Основной PDF изменился. Откройте список заново.");
                     RequireSameOpenEntry(expected, fresh.Entries);
                 }
-                return (Row: (AttachmentRow?)selected, ObjectId: original?.ObjectId);
+                return (Row: (AttachmentRow?)selected, ObjectId: original?.ObjectId, Cursor: original?.Cursor);
             }, token);
             if (!CanPublish()) return;
             if (selection.Row is not { } row)
             {
                 new AttachmentWindow(connectionString, contractId, title, signedOnly: true, ownedSchema32Nonce: ownedSchema32Nonce,
-                    expectedObjectId: selection.ObjectId)
+                    expectedObjectId: selection.ObjectId, displayed: selection.Cursor ?? displayed)
                     { Owner = owner }.ShowDialog();
                 return;
             }

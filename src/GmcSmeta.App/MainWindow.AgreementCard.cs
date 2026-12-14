@@ -33,7 +33,7 @@ public partial class MainWindow
         if (route.Nonce is { } nonce)
         {
             if (!_objects.Any(current => Equals(current, target))) return;
-            AgreementCardView.ShowOwnedPdfCard(this, connection, nonce, target.Id, legalId);
+            AgreementCardView.ShowOwnedPdfCard(this, connection, nonce, target.Id, legalId, route.Cursor);
             return;
         }
         if (!SqlWritesEnabled) return;
