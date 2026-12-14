@@ -93,6 +93,7 @@ public sealed class SqlTotalsArticleFeed
                 return new(SqlNoteFeedRefreshState.RequiresResync, [], "NotificationEpochChanged");
             foreach (var target in notification.Targets)
             {
+                if (SqlTrashForgetCommand.IsTrashOnlyTarget(target)) continue;
                 if (target.Entity == SqlWriteEntity.Position && SqlPositionFeedProjection.GroupFor(target.Field) != 0 ||
                     target.Entity == SqlWriteEntity.Procurement && SqlProcurementFeedProjection.GroupFor(target.Field) != 0)
                     continue;
