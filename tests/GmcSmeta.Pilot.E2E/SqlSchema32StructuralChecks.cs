@@ -209,6 +209,23 @@ internal static class SqlSchema32StructuralChecks
             distribution.Totals.Single(t=>t.Id==stages[0].Stage).Materials==4m &&
             distribution.Totals.Single(t=>t.Id==stages[3].Stage).Materials==10m,
             "Scoped distribution lost allocations, remainder or canonical totals.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            // The owned fixture has no concurrent writer at this point.
+            // Compare the unchanged separate-reader route against Snapshot batching.
+            var separate=SqlServerStages.ReadStageDistributionCore(conn,stages[0].Full,tx,default);
+            Check(separate.Stages.SequenceEqual(distribution.Stages) && separate.Remaining==distribution.Remaining &&
+                separate.Rows.Count==distribution.Rows.Count &&
+                separate.Rows.Zip(distribution.Rows).All(pair=>
+                    pair.First.PerStage.SequenceEqual(pair.Second.PerStage) &&
+                    pair.First.StageFormulas.SequenceEqual(pair.Second.StageFormulas) &&
+                    (pair.First with { PerStage=pair.Second.PerStage,StageFormulas=pair.Second.StageFormulas })==pair.Second),
+                "Batched stage distribution changed membership, formulas, order or allocation.");
+            tx.Commit();
+        }
+        Pass("s1_schema32_stage_distribution_snapshot_batch_parity");
         SqlStageRenameCommand.Original Stage(int index)=>Await(SqlStageRenameCommand.CaptureOwnedSchema32Async(
             cs,nonce,stages[index].Full,stages[index].Stage));
         SqlStageRenameCommand StageRename(int index,string name,Guid owner)=>SqlStageRenameCommand.CreateOwnedSchema32(
