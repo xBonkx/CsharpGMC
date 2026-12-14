@@ -1334,7 +1334,7 @@ public partial class MainWindow : Window
             _ = OpenOwnedShellTrashAsync(nonce);
             return;
         }
-        if (_serverConn is null || _sqlConnectionString is null) return;
+        if (!SqlWritesEnabled || _serverConn is null || _sqlConnectionString is null) return;
         try
         {
             var dialog = new TrashWindow(_sqlConnectionString) { Owner = this };
