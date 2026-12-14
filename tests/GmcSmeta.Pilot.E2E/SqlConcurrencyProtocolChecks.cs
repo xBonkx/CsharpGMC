@@ -22,6 +22,8 @@ internal static class SqlConcurrencyProtocolChecks
         void Pass(string name) { results.Add(name); Console.WriteLine("PASS " + name); }
         SqlWriteClientAdmission.RequireLegacyWorkspace(conn);
         Pass("s1_legacy_workspace_accepts_clean_fixture_before_protocol_install");
+        CheckLegacyMetadataVisibility(conn, protocolPresent: false);
+        Pass("s1_legacy_workspace_requires_visible_metadata_before_accepting_clean_fixture");
 
         using var second = new SqlConnection(cs);
         second.Open();
@@ -171,8 +173,46 @@ internal static class SqlConcurrencyProtocolChecks
             throw new InvalidOperationException("Repeat poll did not expose the same operation identities.");
         Pass("repeat_poll_keeps_operation_identity");
         results.AddRange(SqlWriteJournalChecks.Run(cs, Guid.ParseExact(nonce, "N"), document, otherRow));
+        CheckLegacyMetadataVisibility(conn, protocolPresent: true);
+        Pass("s1_legacy_workspace_refuses_hidden_and_visible_partial_protocol");
         results.AddRange(SqlWriteAdmissionChecks.Run(cs, Guid.ParseExact(nonce, "N"), document, otherRow, setPhase));
         return results.ToArray();
+    }
+
+    // Owned synthetic fixture only: no login, no permanent grants, no changes
+    // to the actual operator's permissions. Exercise the same startup guard.
+    private static void CheckLegacyMetadataVisibility(SqlConnection conn, bool protocolPresent)
+    {
+        void Execute(string sql)
+        {
+            using var command = new SqlCommand(sql, conn);
+            command.ExecuteNonQuery();
+        }
+        void CheckAsProbe(bool hasVisibility)
+        {
+            Execute("EXECUTE AS USER = 's1_metadata_probe';");
+            try
+            {
+                using var query = new SqlCommand(SqlWriteClientAdmission.ProtocolFootprintSql, conn);
+                var expected = hasVisibility ? (protocolPresent ? 1 : 0) : -1;
+                if (!Equals(query.ExecuteScalar(), expected))
+                    throw new InvalidOperationException("Unexpected legacy footprint evidence under limited metadata permissions.");
+                var accepted = false;
+                try { SqlWriteClientAdmission.RequireLegacyWorkspace(conn); accepted = true; }
+                catch (InvalidOperationException) { }
+                if (accepted != (hasVisibility && !protocolPresent))
+                    throw new InvalidOperationException("Legacy admission did not fail closed on unknown or present footprint.");
+            }
+            finally { Execute("REVERT;"); }
+        }
+        Execute("CREATE USER [s1_metadata_probe] WITHOUT LOGIN;");
+        try
+        {
+            CheckAsProbe(false);
+            Execute("GRANT VIEW DEFINITION TO [s1_metadata_probe];");
+            CheckAsProbe(true);
+        }
+        finally { Execute("DROP USER [s1_metadata_probe];"); }
     }
 
     private static SqlWriteScopeKey Structure(int document) => new(SqlWriteEntity.Contract, document, SqlWriteScopeRole.Structure);
