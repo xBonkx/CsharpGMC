@@ -82,6 +82,20 @@ internal static class SqlSchema32FinancialFieldsChecks
             displayedCost.SameEvidence(original) &&
             !screen.Originals.ContainsKey((row+399,SqlProcurementField.Note)),
             "Full procurement projection lost native displayed evidence or fabricated missing original.");
+        var historyRow=screen.Snapshot.Rows.Single(r=>r.PositionId==id);
+        var history=SqlServerProcurement.ReadMovementHistoryOwnedSchema32Async(cs,nonce,contract,historyRow,screen.Cursor)
+            .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var legacyHistory=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>SqlServerProcurement.MovementsForPosition(conn,contract,id,ct,tx),default)
+            .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        Check(history.SequenceEqual(legacyHistory),"Batched movement history differs from shared standalone reader.");
+        Refuse<SqlWriteDependencyException>(()=>SqlServerProcurement.ReadMovementHistoryOwnedSchema32Async(
+            cs,nonce,contract,historyRow with { Qty=historyRow.Qty+1m },screen.Cursor)
+            .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult());
+        Refuse<SqlWriteDependencyException>(()=>SqlServerProcurement.ReadMovementHistoryOwnedSchema32Async(
+            cs,nonce,linkedContract,historyRow,screen.Cursor)
+            .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult());
+        Pass("s1_schema32_procurement_history_batch_parity_and_stale_refusal");
         var linkedScreen=SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs,nonce,linkedContract)
             .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
         Check(linkedScreen.Snapshot.Rows.Count>0 && linkedScreen.Originals.Count==0 && !linkedScreen.Snapshot.CanWrite,
