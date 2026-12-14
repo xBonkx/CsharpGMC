@@ -910,6 +910,7 @@ public partial class EstimateView
             row.MemberIds.Length is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
             row.MemberIds.Any(id => id <= 0) || row.MemberIds.Distinct().Count() != row.MemberIds.Length ||
             _visibleEstimateMode != "summary" || !SummarySnapshotReady || !ScopedEstimateReady(estimate) ||
+            _summaryProjection.IsPending || _summarySearchProjection.IsPending || _summaryDeferredRows is not null ||
             _scopedSummaryCursor is not { } summary || _scopedSummaryNumbers is not { } originals ||
             _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true ||
             !row.MemberIds.All(id => originals.Numbers.TryGetValue((id, field), out var number) &&
@@ -927,8 +928,7 @@ public partial class EstimateView
 
     private SqlWritePreparedCommand PrepareScopedSummaryNumeric(SummaryRow row, string column, string input)
     {
-        if (_estimate is not { } estimate || !SummaryCellAllowed(row, column) ||
-            !ScopedSummaryNumericReady(row, column, estimate) ||
+        if (!SummaryCellAllowed(row, column) ||
             ScopedSummaryNumericField(column) is not { } field ||
             _scopedSummaryNumbers is not { } originals || _scopedReadNonce is not { } nonce)
             throw new SqlWriteDependencyException("Недоступны точные исходные данные сводной S-01.");

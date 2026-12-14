@@ -21,6 +21,8 @@ public sealed class CostSummaryCommandScopeSourceTests
         var eligibility = source[gate..allowed];
         Assert.Contains("SummarySnapshotReady", eligibility);
         Assert.Contains("ScopedEstimateReady(estimate)", eligibility);
+        Assert.Contains("_summaryProjection.IsPending || _summarySearchProjection.IsPending", eligibility);
+        Assert.Contains("_summaryDeferredRows is not null", eligibility);
         Assert.Contains("originals.Numbers.TryGetValue((id, field)", eligibility);
         Assert.Contains("number.Identity.ProtocolEpoch == summary.ProtocolEpoch", eligibility);
         Assert.Contains("!_summaryMissingOn", eligibility);

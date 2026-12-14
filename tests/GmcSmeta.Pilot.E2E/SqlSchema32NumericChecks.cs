@@ -255,6 +255,50 @@ internal static class SqlSchema32NumericChecks
             .Zip(materialOriginals).All(pair=>pair.First.Value.Equals(pair.Second.Value) &&
                 pair.First.FormulaEvidence.Equals(pair.Second.FormulaEvidence)), "Rejected material group changed a member.");
         SetIdentity(kpIds[2],tag+" Е","шт");
+        // Summary planning values are native scalars, including NULL, and
+        // use the same normalized full selector rather than a partial ID list.
+        var summaryPlanning = logicalGroupRows.Select(position => SqlScopedNumericCell.From(
+            Read(position,SqlPositionNumericField.WorkCost))).ToArray();
+        var summarySelector = SqlCostGroupOriginal.FromOwnedSummary(summaryPlanning,SqlCostGroupMode.Same,
+            name:tag+" Ё",unit:"шт");
+        Check(!summarySelector.RequiresUnsigned,"Work cost group lost signed permission.");
+        Refuse<SqlWriteDependencyException>(()=>SqlCostGroupOriginal.FromOwnedSummary(summaryPlanning,
+            SqlCostGroupMode.Same,name:tag+" Е",unit:"шт"));
+        Refuse<SqlWriteDependencyException>(()=>SqlCostGroupOriginal.FromOwnedSummary(summaryPlanning,
+            SqlCostGroupMode.Supplier,supplier:"Not a plain row supplier"));
+        SqlPurchasePriceKeyCommand MakeSummaryPlanning()=>SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(
+            nonce,summaryPlanning,Guid.NewGuid(),session,logicalGroupRows.ToDictionary(position=>position,_=>"-45.25"),
+            Guid.NewGuid(),summarySelector,requireInEstimate:true);
+        var summaryPlanningCommand=MakeSummaryPlanning();
+        var summaryPlanningAck=Applied(summaryPlanningCommand);
+        foreach(var position in logicalGroupRows) Value(position,SqlPositionNumericField.WorkCost,-45.25);
+        var planningUndo=summaryPlanningCommand.CreateInverse(session,summaryPlanningAck,Guid.NewGuid());
+        SetIdentity(kpIds[2],tag+" Ё","шт");
+        Check(Execute(planningUndo).State==SqlWriteExecutionState.Rejected,
+            "Summary planning inverse accepted an undisplayed entering member.");
+        foreach(var position in logicalGroupRows) Value(position,SqlPositionNumericField.WorkCost,-45.25);
+        SetIdentity(kpIds[2],tag+" Е","шт");
+        Applied(summaryPlanningCommand.CreateInverse(session,summaryPlanningAck,Guid.NewGuid()));
+        Check(logicalGroupRows.Select(position=>Read(position,SqlPositionNumericField.WorkCost).Price)
+            .SequenceEqual(summaryPlanning.Select(cell=>cell.Value)),"Summary planning inverse lost a native original.");
+        var singleton=SqlScopedNumericCell.From(Read(kpIds[2],SqlPositionNumericField.Quantity));
+        var singletonSelector=SqlCostGroupOriginal.FromOwnedSummary([singleton],SqlCostGroupMode.Same,name:tag+" Е",unit:"шт");
+        SqlPurchasePriceKeyCommand MakeSingleton()=>SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(
+            nonce,[singleton],Guid.NewGuid(),session,new Dictionary<long,string>{{singleton.PositionId,"123.456"}},
+            Guid.NewGuid(),singletonSelector,requireInEstimate:true);
+        var staleSingleton=MakeSingleton();
+        SetIdentity(kpIds[0],tag+" Е","шт");
+        Check(Execute(staleSingleton).State==SqlWriteExecutionState.Rejected,
+            "Singleton Summary selector silently expanded.");
+        SetIdentity(kpIds[0],tag+" Ё","шт");
+        var singletonCommand=MakeSingleton();
+        var singletonAck=Applied(singletonCommand);
+        Value(singleton.PositionId,SqlPositionNumericField.Quantity,123.456);
+        Applied(singletonCommand.CreateInverse(session,singletonAck,Guid.NewGuid()));
+        var singletonAfter=Read(singleton.PositionId,SqlPositionNumericField.Quantity);
+        Check(singletonAfter.Price.Equals(singleton.Value) && singletonAfter.FormulaEvidence.Equals(singleton.FormulaEvidence),
+            "Singleton Summary inverse lost native quantity/formula.");
+        Pass("s1_schema32_summary_group_planning_and_singleton_exact_membership");
         var materialNotes = SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
             logicalGroupRows.Select(position=>((long)contract,position)),field:"cost_note").ToArray();
         var noteGroup = SqlCostGroupOriginal.FromOwnedMaterialNotes(materialNotes,tag+" Ё","шт");
