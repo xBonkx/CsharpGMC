@@ -83,7 +83,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("включая скрытые фильтром",code);
         Assert.Contains("Изменение группы: все {group.MemberIds.Length} позиций",code);
         Assert.Contains("Select(p => p.Id).Order().SequenceEqual(ids)",scoped);
-        Assert.Contains("SqlCostGroupOriginal.FromOwnedMaterials(rows, group.Name, group.Unit)",scoped);
+        Assert.Contains("SqlCostGroupOriginal.FromOwnedMaterials(rows, groupKeys)",scoped);
         Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup",scoped);
         Assert.Contains("cursor.ProtocolEpoch != owner.ProtocolEpoch",scoped);
         var shared=Read("EstimateView.ScopedCells.cs","GmcSmeta.App");
@@ -93,7 +93,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("SqlScopedNumericCell.FromProjection",shared);
         Assert.Contains("originals.Numbers[(id, field)]",scoped);
         Assert.Contains("originals.AdditionalText[(id, field)]",scoped);
-        Assert.Contains("SqlCostGroupOriginal.FromOwnedMaterialNotes(rows, group.Name, group.Unit)",scoped);
+        Assert.Contains("SqlCostGroupOriginal.FromOwnedMaterialNotes(rows, groupKeys)",scoped);
         Assert.Contains("SqlSchema32NoteCommand.CreateGroup",scoped);
         Assert.Contains("DisplayGroup?.RequireCurrent(connection, transaction)",Read("Db/SqlNoteWriteBatchAdapter.cs"));
         Assert.Contains("displayGroup: _implementation.DisplayGroup",Read("Db/SqlSchema32NoteCommand.cs"));
@@ -106,7 +106,12 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.DoesNotContain("QueueMaterialsCells",scoped);
         Assert.DoesNotContain("SaveSummaryCells",scoped);
         Assert.Contains("targets.SetEquals(ids)",scoped);
-        Assert.Contains("rows.Length > 1 && rows.Any(row => row.IsGroup)",scoped);
+        Assert.DoesNotContain("rows.Length > 1 && rows.Any(row => row.IsGroup)",scoped);
+        Assert.Contains("selection.Where(row => row.IsGroup).ToArray()",scoped);
+        var groupProof=Read("Db/SqlCostGroupOriginal.cs");
+        Assert.Contains("var expectedIds = materialGroupIds ?? PositionIds",groupProof);
+        Assert.Contains("GroupIds = materialGroupIds",groupProof);
+        Assert.Contains("materialKeys.Contains(MaterialsMerge.IdentityKey(name, unit))",groupProof);
         Assert.Contains("!ReferenceEquals(originals, _scopedMaterialsCells)",code);
         Assert.Contains("!current.SequenceEqual(selection)",code);
         Assert.Contains("await SubmitScopedMaterialsSelectionAsync(field, ids, field == \"price\" ? \"0\" : \"\", current",code);
