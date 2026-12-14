@@ -38,6 +38,17 @@ internal static class SqlWriteFingerprint
         return buffer.Finish();
     }
 
+    // Reuse the exact bounded scalar encoding for a native domain preimage.
+    // This digest is evidence inside an intent, not the intent fingerprint.
+    internal static string ComputeEvidence(Action<BinaryWriter> encode)
+    {
+        ArgumentNullException.ThrowIfNull(encode);
+        using var buffer = new BoundedHashStream();
+        using (var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true))
+            encode(writer);
+        return buffer.Finish();
+    }
+
     // BinaryWriter emits the same versioned little-endian bytes as before,
     // but no complete serialized request is retained.
     private sealed class BoundedHashStream : Stream
