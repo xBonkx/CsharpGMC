@@ -1,3 +1,5 @@
+14.12.2026 — R54 PARTIAL: общий захват write scopes требует READ COMMITTED; Snapshot отклоняется до SQL. Добавлены проверки отказа Snapshot и освобождения уже захваченного префикса после отрицательного результата applock и явного rollback. Код `7edd3bc7`; Context7 SQL Server (current docs, 2016 unavailable), Superpowers static review; RED/GREEN, сборка, SQL/WPF и замеры не выполнялись. R54 и общий cutover остаются открыты; рабочая БД/версия/релиз не затронуты. [Доказательства R54](docs/S1_REMAINING_STEPS_20261214.md).
+
 14.12.2026 — R43 PARTIAL: полный owned lifecycle тегов, точная карта снятия наследования и journal ID, общие FIFO/readback; [доказательства](docs/S1_REMAINING_STEPS_20261214.md). Компании/поставщики/Undo/startup/feed и стенд открыты.
 
 14.12.2026 — R43 PARTIAL: штатное окно тегов — owned редактирование, FIFO, journal recovery и точный readback; [доказательства](docs/S1_REMAINING_STEPS_20261214.md). Создание/удаление, компании/поставщики, общий startup/feed и стенд открыты.
