@@ -1179,6 +1179,10 @@ internal static class SqlSchema32StructuralChecks
             "Legal stage deletion missed agreement membership.");
         Applied(legalDelete.Intent,legalDelete);
         var legalTrash=Await(SqlServerTrash.ReadOwnedStageEntriesAsync(cs,nonce,legalParent,epoch)).Single();
+        var globalTrash=Await(SqlServerTrash.ReadOwnedStageEntriesAsync(cs,nonce,0,epoch,includeStandalone:true));
+        Check(globalTrash.Single(e=>e.Id==legalTrash.Id).StageOf==legalParent &&
+            globalTrash.Any(e=>e.Id==protectedId && e.StageOf is null),
+            "Global owned trash omitted a stage or a protected standalone entry.");
         SqlStageRestoreCommand RestoreLegal(Guid owner)=>SqlStageRestoreCommand.CreateOwnedSchema32(nonce,
             Await(SqlStageRestoreCommand.CaptureOwnedEntryAsync(cs,nonce,legalTrash,legalParent,epoch)),Guid.NewGuid(),owner);
         var staleLegal=RestoreLegal(session);
