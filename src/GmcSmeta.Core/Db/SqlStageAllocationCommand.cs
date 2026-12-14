@@ -22,12 +22,16 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         internal string? RawFormulas => Formulas.Value as string;
     }
     internal sealed record Allocation(long Stage, long Id, SqlWriteValue Quantity);
-    internal sealed record Row(long Id, IReadOnlyList<Node> Source, IReadOnlyList<Node> Destination,
-        IReadOnlyList<Allocation> Allocations);
-    internal sealed record Original(SqlStageRenameCommand.Original Identity,
-        SqlStageCreationCommand.Original Group, IReadOnlyList<Row> Rows);
-    internal sealed record Input(long SourceId, decimal Quantity, string? Formula = null, bool Inline = true);
-    internal sealed record Edit(Row Current, decimal Quantity, string? Formula, bool Inline);
+    internal sealed record Row(long Id, IReadOnlyList<Node> Source,
+        IReadOnlyDictionary<long, IReadOnlyList<Node>> Destinations, IReadOnlyList<Allocation> Allocations)
+    {
+        internal IReadOnlyList<Node> Destination(long stage) =>
+            Destinations.TryGetValue(stage, out var nodes) ? nodes : Array.Empty<Node>();
+    }
+    internal sealed record Original(SqlStageCreationCommand.Original Group,
+        IReadOnlyList<long> TargetStages, IReadOnlyList<Row> Rows, bool WholeDocument);
+    internal sealed record Input(long StageId, long SourceId, decimal Quantity, string? Formula = null, bool Inline = true);
+    internal sealed record Edit(Row Current, Input Input);
     private readonly Original original;
     private readonly Input[] inputs;
     private readonly SqlWriteScopePlan scope;
@@ -40,26 +44,29 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             throw new ArgumentException("Exact owned fixture nonce required.", nameof(nonce));
         FixtureNonce = nonce;
         this.original = original;
-        var h = original.Identity;
-        inputs = requested.OrderBy(x => x.SourceId).ToArray();
-        if (!inputs.Select(x => x.SourceId).SequenceEqual(original.Rows.Select(x => x.Id)))
+        var g = original.Group;
+        inputs = requested.OrderBy(x => x.SourceId).ThenBy(x => x.StageId).ToArray();
+        var rows = original.Rows.ToDictionary(r => r.Id);
+        if (inputs.Length == 0 || inputs.Select(x => (x.StageId, x.SourceId)).Distinct().Count() != inputs.Length ||
+            inputs.Any(x => !rows.ContainsKey(x.SourceId) || !original.TargetStages.Contains(x.StageId)))
             throw new ArgumentException("Exact selected allocation originals required.");
         var changes = new List<SqlWriteChange>();
         var dependencies = new List<SqlWriteExpectation>();
         for (var i = 0; i < inputs.Length; i++)
         {
             var input = inputs[i];
-            var row = original.Rows[i];
-            var prepared = StageAllocationCommandPolicy.PrepareQuantity(h.StageId, input.SourceId,
+            var row = rows[input.SourceId];
+            var member = g.Members.Single(m => m.Id == input.StageId);
+            if (member.Rest || member.Locked || member.HasTarget)
+                throw new SqlWriteDependencyException("Подписанный этап или остаток нельзя редактировать.");
+            var prepared = StageAllocationCommandPolicy.PrepareQuantity(input.StageId, input.SourceId,
                 input.Quantity, input.Formula);
             if (prepared.Error is { } problem) throw new ArgumentException(problem);
-            // Bulk planners already supply six-decimal quantities. Preserve
-            // the old inline epsilon versus exact-zero bulk distinction.
             input = inputs[i] = input with { Quantity = prepared.Quantity };
             if (!input.Inline && !string.IsNullOrEmpty(input.Formula))
                 throw new ArgumentException("Bulk allocation cannot assign a quantity formula.");
             var remove = Removes(input);
-            var oldBySource = row.Destination.ToDictionary(n => n.SourceId!.Value);
+            var oldBySource = row.Destination(input.StageId).ToDictionary(n => n.SourceId!.Value);
             foreach (var node in row.Source)
             {
                 oldBySource.TryGetValue(node.Id, out var old);
@@ -71,22 +78,34 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 var wantedQty = SqlWriteValue.From(remove ? null : (object)qty);
                 var wantedFormula = SqlWriteValue.From(remove ? null : SqlServerStages.StageQtyFormulas(
                     old is null ? node.RawFormulas : old.RawFormulas, root ? input.Formula : null));
-                changes.Add(new(Target(h.StageId, node.Id, "qty"), old?.Quantity ?? SqlWriteValue.From(null), wantedQty));
-                changes.Add(new(Target(h.StageId, node.Id, "formulas"), old?.Formulas ?? SqlWriteValue.From(null), wantedFormula));
+                changes.Add(new(Target(input.StageId, node.Id, "qty"), old?.Quantity ?? SqlWriteValue.From(null), wantedQty));
+                changes.Add(new(Target(input.StageId, node.Id, "formulas"), old?.Formulas ?? SqlWriteValue.From(null), wantedFormula));
             }
-            dependencies.Add(new(Target(h.StageId, row.Id, "allocation_original"),
-                SqlWriteValue.From(Evidence(row, remove))));
         }
-        dependencies.Add(new(new(SqlWriteEntity.Contract, h.FullId, "stage_group"),
+        var perSource = inputs.ToLookup(x => x.SourceId);
+        foreach (var row in original.Rows)
+            dependencies.Add(new(new(SqlWriteEntity.Position, row.Id, "stage_allocation_original"),
+                SqlWriteValue.From(Evidence(row, perSource[row.Id]))));
+        dependencies.Add(new(new(SqlWriteEntity.Contract, g.FullId, "stage_group"),
             SqlWriteValue.From(GroupEvidence(original))));
-        Intent = new(operation, session, FixtureKind, changes, dependencies, protocolEpoch: h.Epoch);
+        Intent = new(operation, session, FixtureKind, changes, dependencies, protocolEpoch: g.Epoch);
         // All edits of one group share the derived money/rest fence. Other
-        // full KPs never take it; unrelated selected rows can still confirm
+        // full KPs never take it; unrelated selected rows can confirm
         // sequentially because originals compare only their own allocation.
-        var requests = SqlStageRenameCommand.IdentityScopes(h).ToList();
-        foreach (var id in original.Group.Members.Select(m => m.Id).Append(h.FullId))
+        var requests = new List<SqlWriteScopeRequest>
+        {
+            new(new(SqlWriteEntity.Object, g.ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Object, g.ObjectId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Contract, g.FullId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Contract, g.FullId, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Contract, g.FullId, SqlWriteScopeRole.Structure), SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Contract, g.FullId, SqlWriteScopeRole.Aggregate), SqlWriteLockMode.Exclusive)
+        };
+        if (g.AgreementId is long agreement)
+            foreach (var role in new[] { SqlWriteScopeRole.State, SqlWriteScopeRole.Identity, SqlWriteScopeRole.Membership })
+                requests.Add(new(new(SqlWriteEntity.Agreement, agreement, role), SqlWriteLockMode.Shared));
+        foreach (var id in g.Members.Select(m => m.Id).Append(g.FullId))
             requests.Add(new(new(SqlWriteEntity.Contract, id, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive));
-        requests.Add(new(new(SqlWriteEntity.Contract, h.FullId, SqlWriteScopeRole.Aggregate), SqlWriteLockMode.Exclusive));
         scope = new(requests);
     }
 
@@ -94,54 +113,107 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     private static SqlWriteTarget Target(long stage, long source, string field) =>
         new(SqlWriteEntity.Position, source, "stage_" + stage.ToString(CultureInfo.InvariantCulture) + "_" + field);
 
-    private static string Evidence(Row row, bool removal) => SqlActSignatureCommand.Digest(new
+    private static string Evidence(Row row, IEnumerable<Input> requested)
     {
-        row.Source,
-        Destination = removal ? row.Destination : row.Destination.Select(n => n with { CopyDigest = "" }).ToArray(),
-        row.Allocations
-    });
+        var removal = requested.Where(Removes).Select(x => x.StageId).ToHashSet();
+        return SqlActSignatureCommand.Digest(new
+        {
+            row.Source,
+            Destinations = row.Destinations.OrderBy(p => p.Key).Select(p => new
+            {
+                Stage = p.Key,
+                Nodes = removal.Contains(p.Key) ? p.Value : p.Value.Select(n => n with { CopyDigest = "" }).ToArray()
+            }),
+            row.Allocations
+        });
+    }
 
     private static string GroupEvidence(Original x) => SqlActSignatureCommand.Digest(new
     {
-        x.Identity, x.Group.HeaderDigest,
-        Members = x.Group.Members.Select(m => new { m.Id, m.Number, m.Rest })
+        x.Group.Epoch, x.Group.FullId, x.Group.ObjectId, x.Group.AgreementId, x.Group.HeaderDigest,
+        Members = x.Group.Members.Select(m => new { m.Id, m.Number, m.Rest, m.HasTarget,
+            Locked = x.TargetStages.Contains(m.Id) && m.Locked }),
+        x.TargetStages, x.WholeDocument
     });
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs, string nonce, long fullId, long stageId,
-        IEnumerable<long> sourceIds, CancellationToken token = default)
+        IEnumerable<long> sourceIds, CancellationToken token = default) =>
+        CaptureOwnedSelectionAsync(cs, nonce, fullId, [stageId], sourceIds, token);
+
+    // Empty target list means all normal stages; null selected IDs means
+    // the whole parent. Both memberships are captured in the same Snapshot.
+    internal static Task<Original> CaptureOwnedSelectionAsync(string cs, string nonce, long fullId,
+        IEnumerable<long> targetStages, IEnumerable<long>? sourceIds, CancellationToken token = default)
     {
-        var ids = sourceIds.Take(StageBatchPlanner.MaxPositions + 1).OrderBy(id => id).ToArray();
-        if (ids.Length is < 1 or > StageBatchPlanner.MaxPositions || ids[0] <= 0 ||
-            ids.Distinct().Count() != ids.Length)
+        var stages = targetStages.Take(201).OrderBy(id => id).ToArray();
+        if (stages.Length > 200 || stages.Any(id => id <= 0) || stages.Distinct().Count() != stages.Length)
+            throw new ArgumentException("Недопустимый состав этапов.");
+        var ids = sourceIds?.Take(StageBatchPlanner.MaxPositions + 1).OrderBy(id => id).ToArray();
+        if (ids is not null && (ids.Length is < 1 or > StageBatchPlanner.MaxPositions ||
+            ids[0] <= 0 || ids.Distinct().Count() != ids.Length))
             throw new ArgumentException("Недопустимый состав выделенных позиций.");
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
             _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
-            return Read(conn, tx, fullId, stageId, ids, ct);
+            return Read(conn, tx, fullId, stages, ids, ct);
         }, token);
     }
 
     internal static SqlStageAllocationCommand CreateOwnedSchema32(string nonce, Original original,
         IEnumerable<Input> inputs, Guid operation, Guid session) => new(nonce, original, inputs, operation, session);
 
-    private static Original Read(SqlConnection conn, SqlTransaction tx, long fullId, long stageId,
-        IReadOnlyList<long> ids, CancellationToken token = default)
+    // Shared planner used by the normal inline bulk preview. No separate
+    // arithmetic or per-stage writer: all proposed changes become one intent.
+    internal static SqlStageAllocationCommand? CreateBatchOwnedSchema32(string nonce, Original original,
+        StageBatchPlanner.Action action, long? targetStage, Guid operation, Guid session)
     {
-        var identity = SqlStageRenameCommand.Read(conn, tx, fullId, stageId, token);
+        var stages = original.Group.Members.Where(m => !m.Rest).OrderBy(m => m.Number)
+            .ThenBy(m => m.Id).Select(m => m.Id).ToArray();
+        if (action == StageBatchPlanner.Action.PutRemaining &&
+            (targetStage is not long target || !original.TargetStages.Contains(target)) ||
+            action == StageBatchPlanner.Action.ReturnSelected && targetStage is not null)
+            throw new ArgumentException("Неверная цель массового распределения.");
+        var snapshots = original.Rows.Select(r =>
+        {
+            var allocations = r.Allocations.ToDictionary(q => q.Stage,
+                q => q.Quantity.Value is double value ? Money.FromDouble(value) : 0m);
+            var values = stages.Select(id => allocations.GetValueOrDefault(id)).ToArray();
+            return new StageBatchPlanner.Snapshot(r.Id, r.Source[0].DisplayQuantity,
+                r.Source[0].DisplayQuantity - values.Sum(), values);
+        }).ToArray();
+        if (snapshots.Length == 0) return null;
+        var changes = StageBatchPlanner.Plan(snapshots, snapshots.Select(r => r.PositionId).ToArray(),
+            stages.Length, action, targetStage is long stage ? Array.IndexOf(stages, stage) : -1);
+        if (changes.Count == 0) return null;
+        return new(nonce, original, changes.Select(c =>
+            new Input(stages[c.StageIndex], c.PositionId, c.After, Inline: false)), operation, session);
+    }
+
+    private static Original Read(SqlConnection conn, SqlTransaction tx, long fullId,
+        IReadOnlyList<long> requestedStages, IReadOnlyList<long>? selected, CancellationToken token = default)
+    {
         var group = SqlStageCreationCommand.Read(conn, tx, fullId, false, token, validateCreation: false);
         var allowed = group.Members.Where(m => !m.Rest).Select(m => m.Id).ToHashSet();
-        if (!allowed.Contains(stageId) || identity.Epoch != group.Epoch)
+        var targets = requestedStages.Count == 0 ? allowed.OrderBy(id => id).ToArray() : requestedStages.ToArray();
+        if (targets.Length == 0 || targets.Any(id => !allowed.Contains(id)))
             throw new SqlWriteDependencyException("Этап изменил принадлежность.");
+        var whole = selected is null;
+        IReadOnlyList<long> ids = selected ?? ReadSourceIds(conn, tx, fullId, token);
         var result = new List<Row>(ids.Count);
         var totalNodes = 0;
         foreach (var batch in ids.Chunk(200))
         {
             var source = batch.ToDictionary(id => id, _ => new List<Node>());
-            var destination = batch.ToDictionary(id => id, _ => new List<Node>());
+            var destination = batch.ToDictionary(id => id, _ => new Dictionary<long, List<Node>>());
             var allocations = batch.ToDictionary(id => id, _ => new List<Allocation>());
             using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
             cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
-            cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
+            var targetNames = targets.Select((id, i) =>
+            {
+                var name = "@s" + i.ToString(CultureInfo.InvariantCulture);
+                cmd.Parameters.Add(name, SqlDbType.BigInt).Value = id;
+                return "(" + name + ")";
+            });
             var names = batch.Select((id, i) =>
             {
                 var name = "@p" + i.ToString(CultureInfo.InvariantCulture);
@@ -149,19 +221,21 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 return "(" + name + ")";
             });
             cmd.CommandText = "SET NOCOUNT ON; DECLARE @selected TABLE(id bigint PRIMARY KEY); INSERT @selected VALUES " +
-                string.Join(",", names) + ";" + """
+                string.Join(",", names) + "; DECLARE @targets TABLE(id bigint PRIMARY KEY); INSERT @targets VALUES " +
+                string.Join(",", targetNames) + ";" + """
                 WITH roots AS (
                     SELECT p.id,p.id AS src,sy.contract_id
                     FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id JOIN @selected q ON q.id=p.id
                     WHERE sy.contract_id=@full AND p.parent_id IS NULL AND p.out_of_kp=0
                     UNION ALL
                     SELECT p.id,p.stage_src,sy.contract_id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
-                    JOIN @selected q ON q.id=p.stage_src WHERE sy.contract_id=@stage AND p.parent_id IS NULL AND p.out_of_kp=0
+                    JOIN @selected q ON q.id=p.stage_src JOIN @targets t ON t.id=sy.contract_id
+                    WHERE p.parent_id IS NULL AND p.out_of_kp=0
                 ), nodes AS (
                     SELECT r.src,r.contract_id,r.id AS node FROM roots r
                     UNION ALL
                     SELECT r.src,r.contract_id,p.id FROM roots r JOIN dbo.positions p ON p.parent_id=r.id
-                    WHERE r.contract_id=@stage OR p.out_of_kp=0
+                    WHERE r.contract_id<>@full OR p.out_of_kp=0
                 )
                 SELECT n.src,n.contract_id,p.id,p.parent_id,p.stage_src,p.system_id,sy.stage_sys_src,
                     p.qty,p.formulas,CASE WHEN sy.contract_id=n.contract_id AND p.out_of_kp=0
@@ -190,7 +264,14 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 var contract = SqlInteger.ReadInt64(r, 1);
                 var copy = new object?[r.FieldCount - 11];
                 for (var i = 11; i < r.FieldCount; i++) copy[i - 11] = r.IsDBNull(i) ? null : r.GetValue(i);
-                (contract == fullId ? source : destination)[src].Add(new(
+                var nodes = source[src];
+                if (contract != fullId)
+                {
+                    if (!destination[src].TryGetValue(contract, out var destinationNodes))
+                        destination[src].Add(contract, destinationNodes = new());
+                    nodes = destinationNodes;
+                }
+                nodes.Add(new(
                     SqlInteger.ReadInt64(r, 2), Id(3), Id(4), SqlInteger.ReadInt64(r, 5), Id(6),
                     Number(7), SqlWriteValue.From(r.IsDBNull(8) ? null : r.GetString(8)),
                     SqlActSignatureCommand.Digest(copy), !r.IsDBNull(10)));
@@ -207,26 +288,51 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             if (r.NextResult()) throw new InvalidDataException("Unexpected allocation result.");
             foreach (var id in batch)
             {
-                var a = source[id]; var d = destination[id]; var quantities = allocations[id];
+                var a = source[id]; var graphs = destination[id]; var quantities = allocations[id];
                 if (a.Count == 0 || a[0].Id != id || a[0].ParentId is not null ||
                     a.Any(n => n.SourceId is not null || n.SystemId != a[0].SystemId) ||
                     a.Skip(1).Any(n => n.ParentId != id) ||
-                    quantities.Select(q => q.Stage).Distinct().Count() != quantities.Count ||
-                    d.Count != 0 && (d[0].ParentId is not null || d[0].SourceId != id ||
-                        d.Any(n => n.SourceId is null || n.SystemId != d[0].SystemId ||
-                            n.SourceSystem != a[0].SystemId) ||
-                        d.Select(n => n.SourceId).Distinct().Count() != d.Count ||
-                        d.Skip(1).Any(n => n.ParentId != d[0].Id ||
-                            !a.Skip(1).Any(s => s.Id == n.SourceId))))
-                    throw new SqlWriteDependencyException("Неоднозначная связь строки или комплектующего этапа.");
-                var target = quantities.SingleOrDefault(q => q.Stage == stageId);
-                if ((d.Count == 0) != (target is null) ||
-                    target is not null && (target.Id != d[0].Id || !target.Quantity.Equals(d[0].Quantity)))
-                    throw new SqlWriteDependencyException("Исходное количество этапа не согласовано.");
-                result.Add(new(id, a.AsReadOnly(), d.AsReadOnly(), quantities.AsReadOnly()));
+                    quantities.Select(q => q.Stage).Distinct().Count() != quantities.Count)
+                    throw new SqlWriteDependencyException("Неоднозначная исходная позиция или распределение.");
+                var children = a.Skip(1).Select(n => n.Id).ToHashSet();
+                foreach (var stage in targets)
+                {
+                    graphs.TryGetValue(stage, out var d);
+                    var target = quantities.SingleOrDefault(q => q.Stage == stage);
+                    if ((d is null) != (target is null) ||
+                        d is not null && (target!.Id != d[0].Id || !target.Quantity.Equals(d[0].Quantity) ||
+                            d[0].ParentId is not null || d[0].SourceId != id ||
+                            d.Any(n => n.SourceId is null || n.SystemId != d[0].SystemId ||
+                                n.SourceSystem != a[0].SystemId) ||
+                            d.Select(n => n.SourceId).Distinct().Count() != d.Count ||
+                            d.Skip(1).Any(n => n.ParentId != d[0].Id || !children.Contains(n.SourceId!.Value))))
+                        throw new SqlWriteDependencyException("Неоднозначная связь строки или комплектующего этапа.");
+                }
+                result.Add(new(id, a.AsReadOnly(), graphs.ToDictionary(p => p.Key,
+                    p => (IReadOnlyList<Node>)p.Value.AsReadOnly()), quantities.AsReadOnly()));
             }
         }
-        return new(identity, group, result.AsReadOnly());
+        return new(group, Array.AsReadOnly(targets), result.AsReadOnly(), whole);
+    }
+
+    private static long[] ReadSourceIds(SqlConnection conn, SqlTransaction tx, long fullId, CancellationToken token)
+    {
+        using var cmd = new SqlCommand("""
+            SELECT p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+            WHERE sy.contract_id=@full AND p.parent_id IS NULL AND p.out_of_kp=0 ORDER BY p.id
+            """, conn, tx);
+        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        var ids = new List<long>();
+        while (reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if (ids.Count >= StageBatchPlanner.MaxPositions)
+                throw new SqlWriteDependencyException("Состав полного КП превышает допустимый пакет.");
+            ids.Add(SqlInteger.ReadInt64(reader, 0));
+        }
+        return ids.ToArray();
     }
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -240,43 +346,53 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireIntent(intent);
-        var h = original.Identity;
-        var ids = inputs.Select(x => x.SourceId).ToArray();
-        var current = Read(conn, tx, h.FullId, h.StageId, ids);
-        if (GroupEvidence(current) != GroupEvidence(original))
-            throw new SqlWriteDependencyException("Состав этапов изменился.");
-        for (var i = 0; i < inputs.Length; i++)
-            if (Evidence(current.Rows[i], Removes(inputs[i])) != Evidence(original.Rows[i], Removes(inputs[i])))
+        var g = original.Group;
+        var ids = original.Rows.Select(r => r.Id).ToArray();
+        var current = Read(conn, tx, g.FullId, original.TargetStages, original.WholeDocument ? null : ids);
+        if (GroupEvidence(current) != GroupEvidence(original) || !current.Rows.Select(r => r.Id).SequenceEqual(ids))
+            throw new SqlWriteDependencyException("Состав этапов или полного КП изменился.");
+        var perSource = inputs.ToLookup(x => x.SourceId);
+        var currentRows = current.Rows.ToDictionary(r => r.Id);
+        for (var i = 0; i < original.Rows.Count; i++)
+            if (Evidence(current.Rows[i], perSource[ids[i]]) != Evidence(original.Rows[i], perSource[ids[i]]))
                 throw new SqlWriteDependencyException("Распределение выбранной позиции или комплектующие изменились.");
-        SqlServerStages.ApplyScopedAllocations(conn, tx, h.FullId, h.StageId,
-            inputs.Select((x, i) => new Edit(current.Rows[i], x.Quantity, x.Formula, x.Inline)).ToArray());
-        var after = Read(conn, tx, h.FullId, h.StageId, ids);
-        if (GroupEvidence(after) != GroupEvidence(current))
+        SqlServerStages.ApplyScopedAllocations(conn, tx, g.FullId,
+            inputs.Select(x => new Edit(currentRows[x.SourceId], x)).ToArray());
+        var after = Read(conn, tx, g.FullId, original.TargetStages, original.WholeDocument ? null : ids);
+        if (GroupEvidence(after) != GroupEvidence(current) || !after.Rows.Select(r => r.Id).SequenceEqual(ids))
             throw new InvalidDataException("Принадлежность этапа изменилась при записи.");
         var applied = new List<SqlWriteAppliedChange>();
-        for (var i = 0; i < inputs.Length; i++)
+        for (var i = 0; i < ids.Length; i++)
         {
             var before = current.Rows[i]; var saved = after.Rows[i];
+            var requested = perSource[ids[i]].ToArray();
+            var touched = requested.Select(x => x.StageId).ToHashSet();
             if (!before.Source.SequenceEqual(saved.Source) ||
-                !before.Allocations.Where(q => q.Stage != h.StageId).SequenceEqual(saved.Allocations.Where(q => q.Stage != h.StageId)))
+                !before.Allocations.Where(q => !touched.Contains(q.Stage)).SequenceEqual(saved.Allocations.Where(q => !touched.Contains(q.Stage))) ||
+                original.TargetStages.Where(stage => !touched.Contains(stage))
+                    .Any(stage => !before.Destination(stage).SequenceEqual(saved.Destination(stage))))
                 throw new InvalidDataException("Изменены чужие распределения.");
-            if (Removes(inputs[i]) ? saved.Destination.Count != 0 : saved.Destination.Count != before.Source.Count)
-                throw new InvalidDataException("Не подтверждён состав распределения.");
-            var old = before.Destination.ToDictionary(n => n.SourceId!.Value);
-            var actual = saved.Destination.ToDictionary(n => n.SourceId!.Value);
-            foreach (var node in before.Source)
+            foreach (var input in requested)
             {
-                old.TryGetValue(node.Id, out var previous);
-                actual.TryGetValue(node.Id, out var next);
-                if (next is not null && (previous is null
-                    ? next.CopyDigest != node.CopyDigest || next.HasSourceRow
-                    : next.Id != previous.Id || next.CopyDigest != previous.CopyDigest ||
-                      next.HasSourceRow != previous.HasSourceRow))
-                    throw new InvalidDataException("Не подтверждена точная копия позиции или сохранение её полей.");
-                applied.Add(new(Target(h.StageId, node.Id, "qty"), previous?.Quantity ?? SqlWriteValue.From(null),
-                    next?.Quantity ?? SqlWriteValue.From(null)));
-                applied.Add(new(Target(h.StageId, node.Id, "formulas"), previous?.Formulas ?? SqlWriteValue.From(null),
-                    next?.Formulas ?? SqlWriteValue.From(null)));
+                var destination = saved.Destination(input.StageId);
+                if (Removes(input) ? destination.Count != 0 : destination.Count != before.Source.Count)
+                    throw new InvalidDataException("Не подтверждён состав распределения.");
+                var old = before.Destination(input.StageId).ToDictionary(n => n.SourceId!.Value);
+                var actual = destination.ToDictionary(n => n.SourceId!.Value);
+                foreach (var node in before.Source)
+                {
+                    old.TryGetValue(node.Id, out var previous);
+                    actual.TryGetValue(node.Id, out var next);
+                    if (next is not null && (previous is null
+                        ? next.CopyDigest != node.CopyDigest || next.HasSourceRow
+                        : next.Id != previous.Id || next.CopyDigest != previous.CopyDigest ||
+                          next.HasSourceRow != previous.HasSourceRow))
+                        throw new InvalidDataException("Не подтверждена точная копия позиции или сохранение её полей.");
+                    applied.Add(new(Target(input.StageId, node.Id, "qty"), previous?.Quantity ?? SqlWriteValue.From(null),
+                        next?.Quantity ?? SqlWriteValue.From(null)));
+                    applied.Add(new(Target(input.StageId, node.Id, "formulas"), previous?.Formulas ?? SqlWriteValue.From(null),
+                        next?.Formulas ?? SqlWriteValue.From(null)));
+                }
             }
         }
         var receipt = new SqlWriteReceipt(intent, applied);
@@ -290,12 +406,22 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     {
         var inverse = SqlWriteUndoStep.FromConfirmed(owner, Intent, result).CreateInverse(operation, FixtureKind);
         var after = confirmedReadback ?? throw new InvalidOperationException("Нет собственного подтверждённого снимка распределения.");
-        if (original.Rows.Where((r, i) => r.Destination.Count == 0 ||
-            !r.Destination.Select(n => n.Id).SequenceEqual(after.Rows[i].Destination.Select(n => n.Id))).Any())
-            throw new InvalidOperationException("Структурное распределение нельзя отменять как ячейку.");
-        var request = original.Rows.Select(r => new Input(r.Id, r.Destination[0].DisplayQuantity,
-            EstimateCellFormula.Read(r.Destination[0].RawFormulas ?? "", "qty")));
-        var command = new SqlStageAllocationCommand(FixtureNonce, after, request, operation, owner);
+        var beforeRows = original.Rows.ToDictionary(r => r.Id);
+        var afterRows = after.Rows.ToDictionary(r => r.Id);
+        var request = new List<Input>();
+        foreach (var input in inputs)
+        {
+            var before = beforeRows[input.SourceId].Destination(input.StageId);
+            var saved = afterRows[input.SourceId].Destination(input.StageId);
+            if (before.Count == 0 || !before.Select(n => n.Id).SequenceEqual(saved.Select(n => n.Id)))
+                throw new InvalidOperationException("Структурное распределение нельзя отменять как ячейку.");
+            request.Add(new(input.StageId, input.SourceId, before[0].DisplayQuantity,
+                EstimateCellFormula.Read(before[0].RawFormulas ?? "", "qty")));
+        }
+        var touchedRows = request.Select(x => x.SourceId).ToHashSet();
+        var command = new SqlStageAllocationCommand(FixtureNonce,
+            after with { Rows = after.Rows.Where(r => touchedRows.Contains(r.Id)).ToArray(), WholeDocument = false },
+            request, operation, owner);
         if (!command.Intent.Changes.SequenceEqual(inverse.Changes))
             throw new InvalidOperationException("Точное обратное распределение не подтверждено.");
         return command;

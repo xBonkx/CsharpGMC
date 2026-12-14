@@ -14,7 +14,7 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
     internal string FixtureNonce { get; }
     internal SqlWriteIntent Intent { get; }
     public string Kind => FixtureKind;
-    internal sealed record Member(long Id, int Number, bool Rest, bool Locked, string Name);
+    internal sealed record Member(long Id, int Number, bool Rest, bool Locked, string Name, bool HasTarget);
     internal sealed record Original(Guid Epoch, long FullId, long ObjectId, long? AgreementId,
         string Name, string HeaderDigest, IReadOnlyList<Member> Members, bool Rest, string? RestDigest);
     private readonly Original original;
@@ -86,7 +86,7 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
                         WHERE ml.document_id=s.id AND (f.agreement_id IS NULL OR ml.agreement_id<>f.agreement_id))
                     AND NOT EXISTS(SELECT 1 FROM dbo.meta m
                         WHERE m.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),s.id) AND m.[value] IS NOT NULL)
-                    THEN 1 ELSE 0 END
+                    THEN 1 ELSE 0 END, CASE WHEN s.stage_sum IS NULL THEN 0 ELSE 1 END
             FROM dbo.contracts s JOIN dbo.contracts f ON f.id=s.stage_of
             WHERE f.id=@full ORDER BY s.id;
             """, conn, tx);
@@ -112,7 +112,7 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
                 if (members.Count >= 200 || Enumerable.Range(0, 5).Any(r.IsDBNull) || r.GetInt32(5) != 1)
                     throw new SqlWriteDependencyException("Неоднозначный состав этапов.");
                 members.Add(new(SqlInteger.ReadInt64(r, 0), SqlInteger.ReadInt32(r, 1),
-                    SqlFlag.Read(r, 2), SqlFlag.Read(r, 3), r.GetString(4)));
+                    SqlFlag.Read(r, 2), SqlFlag.Read(r, 3), r.GetString(4), r.GetInt32(6) == 1));
             }
             if (r.NextResult()) throw new InvalidDataException("Unexpected stage creation result.");
         }
@@ -249,7 +249,7 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
         var name = original.Name.Trim().Length == 0 ? title : original.Name.Trim() + " — " + title;
         if (created.No != expectedNo || created.Name != name || created.Rest != original.Rest ||
             created.Locked != original.Rest || created.StageSum is not null ||
-            !after.Where(s => s.Id != id).Select(s => new Member(s.Id, s.No, s.Rest, s.Locked, s.Name))
+            !after.Where(s => s.Id != id).Select(s => new Member(s.Id, s.No, s.Rest, s.Locked, s.Name, s.StageSum is not null))
                 .OrderBy(m => m.Id).SequenceEqual(current.Members) ||
             ReadCreatedId(conn, tx, original.FullId, intent.OperationId) != id)
             throw new InvalidDataException("Созданный этап не соответствует операции.");

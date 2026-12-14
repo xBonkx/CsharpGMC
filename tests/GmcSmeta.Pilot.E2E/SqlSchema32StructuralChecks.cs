@@ -341,7 +341,7 @@ internal static class SqlSchema32StructuralChecks
         SqlStageAllocationCommand Allocation(decimal qty,string? formula,Guid owner)=>
             SqlStageAllocationCommand.CreateOwnedSchema32(nonce,
                 Await(SqlStageAllocationCommand.CaptureOwnedSchema32Async(cs,nonce,creationParent,createdId,[allocationSource])),
-                [new(allocationSource,qty,formula)],Guid.NewGuid(),owner);
+                [new(createdId,allocationSource,qty,formula)],Guid.NewGuid(),owner);
         var disabledAllocation=Allocation(3m,"=1+2",session);
         Check(Execute(disabledAllocation.Intent,disabledAllocation).State==SqlWriteExecutionState.Rejected,
             "Disabled stage allocation executed.");
@@ -384,6 +384,34 @@ internal static class SqlSchema32StructuralChecks
             cleared.Rows.Single().Rest==10m && cleared.Totals.Single(t=>t.Id==restId).Smr==100m,
             "Allocation clear did not synchronize the remainder.");
         Pass("s1_schema32_stage_allocation_components_formula_own_inverse_and_rest");
+        var secondStage=CreateStage(false,peer);
+        var secondAck=Applied(secondStage.Intent,secondStage);
+        var secondId=Await(secondStage.ReadConfirmedCreatedIdAsync(cs,peer,secondAck));
+        var left=Allocation(3m,null,session);
+        Applied(left.Intent,left);
+        SqlStageAllocationCommand.Original Selection(long[] targets)=>Await(
+            SqlStageAllocationCommand.CaptureOwnedSelectionAsync(cs,nonce,creationParent,targets,[allocationSource]));
+        var put=SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce,Selection([secondId]),
+            StageBatchPlanner.Action.PutRemaining,secondId,Guid.NewGuid(),peer)
+            ?? throw new InvalidOperationException("Missing positive remaining batch.");
+        Applied(put.Intent,put);
+        var fullAllocation=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
+        Check(fullAllocation.Rows.Single().PerStage.SequenceEqual(new[]{3m,7m}) &&
+            fullAllocation.Rows.Single().Rest==0m,"Batch transfer did not use remaining quantity.");
+        var returning=SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce,Selection([]),
+            StageBatchPlanner.Action.ReturnSelected,null,Guid.NewGuid(),session)
+            ?? throw new InvalidOperationException("Missing multi-stage return batch.");
+        var staleReturn=SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce,Selection([]),
+            StageBatchPlanner.Action.ReturnSelected,null,Guid.NewGuid(),peer)
+            ?? throw new InvalidOperationException("Missing stale return batch.");
+        var returnAck=Applied(returning.Intent,returning);
+        var returned=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
+        Check(returnAck.Receipt?.Changes.Count==8 && returned.Rows.Single().PerStage.SequenceEqual(new[]{0m,0m}) &&
+            returned.Rows.Single().Rest==10m && returned.Totals.Single(t=>t.Id==restId).Smr==100m,
+            "Multi-stage return did not confirm the entire group and derived money.");
+        Check(Execute(staleReturn.Intent,staleReturn).State==SqlWriteExecutionState.Rejected,
+            "Stale multi-stage return applied.");
+        Pass("s1_schema32_stage_batch_transfer_multi_stage_return_and_atomic_receipt");
         var delayedAllocation=Allocation(2m,null,session);
         var delayedCreation=CreateStage(false,session);
         var delayedTransfer=Move(Transfer());
@@ -395,7 +423,7 @@ internal static class SqlSchema32StructuralChecks
             new(stageRedo.Intent,delayedStage.Intent,delayedStage),
             new(assignTarget.Intent,delayedTarget.Intent,delayedTarget),
             new(createRest.Intent,delayedCreation.Intent,delayedCreation),
-            new(clearAllocation.Intent,delayedAllocation.Intent,delayedAllocation)
+            new(returning.Intent,delayedAllocation.Intent,delayedAllocation)
         ]);
     }
 }
