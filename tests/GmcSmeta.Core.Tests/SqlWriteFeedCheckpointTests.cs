@@ -40,6 +40,18 @@ public sealed class SqlWriteFeedCheckpointTests
         Assert.Throws<ArgumentException>(() => new SqlWriteFeedCursor(epoch, 10, 2, 123, 20, 21, op));
         Assert.Throws<ArgumentException>(() => new SqlWriteFeedCursor(epoch, 10, 2, 123, 20, 15, Guid.Empty));
         Assert.Throws<ArgumentException>(() => new SqlWriteFeedCursor(epoch, 10, 2, 123, null, 11, null));
+        // Equal or newer complete watermark in the same journal is reusable.
+        var previous = new SqlWriteFeedCursor(epoch, 10, 2, 123);
+        Assert.True(previous.IsCompletedContinuationOf(previous));
+        Assert.True(new SqlWriteFeedCursor(epoch, 11, 2, 123).IsCompletedContinuationOf(previous));
+        Assert.False(new SqlWriteFeedCursor(epoch, 9, 2, 123).IsCompletedContinuationOf(previous));
+        Assert.False(new SqlWriteFeedCursor(epoch, 11, 3, 123).IsCompletedContinuationOf(previous));
+        Assert.False(new SqlWriteFeedCursor(epoch, 11, 2, 124).IsCompletedContinuationOf(previous));
+        Assert.False(new SqlWriteFeedCursor(Guid.NewGuid(), 11, 2, 123).IsCompletedContinuationOf(previous));
+        var partial = new SqlWriteFeedCursor(epoch, 10, 2, 123, 20, 15, op);
+        Assert.False(partial.IsCompletedContinuationOf(previous));
+        Assert.False(previous.IsCompletedContinuationOf(partial));
+        Assert.False(previous.IsCompletedContinuationOf(null));
         var bytes = SqlWriteFeedCheckpointCodec.Encode(new SqlWriteFeedCursor(epoch, 10, 2, 123));
         bytes[0] = 2;
         SHA256.HashData(bytes.AsSpan(0, 73)).CopyTo(bytes, 73);
