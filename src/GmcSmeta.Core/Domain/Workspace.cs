@@ -349,17 +349,21 @@ public static class Workspace
         return new(obj, documents, restoredDocumentId, cursor, cards, cardMode);
     }
 
-    // A .gmcs file needs only the selected object and document metadata,
-    // never the other documents or monetary totals of the object.
-    internal static Task<(ObjectRow? Object, DocRow? Document, SqlWriteFeedCursor Cursor)>
+    // A link or workspace entry needs only the selected object and document
+    // metadata, never the other documents or monetary totals of the object.
+    internal static Task<(ObjectRow? Object, DocRow? Document, SqlWriteFeedCursor Cursor, DocRow? FullDocument)>
         ReadOwnedDocumentLinkMetadataAsync(string connection, string nonce, int objectId, int contractId,
-            SqlWriteFeedCursor? displayed) =>
+            SqlWriteFeedCursor? displayed, int? fullId = null, CancellationToken token = default) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
             var metadata = ReadNavigationMetadata(conn, objectId, null, ct, tx, contractId);
-            return (metadata.Objects.SingleOrDefault(), metadata.Documents.SingleOrDefault(), cursor);
-        }, default);
+            var document = metadata.Documents.SingleOrDefault();
+            var full = fullId is int id
+                ? id == contractId ? document : ReadDocumentMetadata(conn, id, ct, tx)
+                : null;
+            return (metadata.Objects.SingleOrDefault(), document, cursor, full);
+        }, token);
 
     private static (List<ObjectRow> Objects, List<DocRow> Documents) ReadNavigationMetadata(
         Microsoft.Data.SqlClient.SqlConnection conn, int? objectId,
