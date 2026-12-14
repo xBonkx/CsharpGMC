@@ -711,11 +711,19 @@ public sealed class TagsWindow : Window
         // only the read, never submits the command again.
         _pendingTag = pending with { Confirmed = result };
         var fresh = await pending.Command.CaptureReadbackAsync(_connectionString,result);
-        var selected = pending.Command.RequireReadback(fresh, result);
+        var readback = pending.Command.AssessReadback(fresh, result);
+        // Keep the confirmed intent until the current list is actually
+        // published. A read or UI failure must retry only this readback.
+        _scopedBasis = null;
+        _editingId = readback.SelectedId ?? 0;
+        try { PublishTagRows(fresh.Rows, "", readback.SelectedId); }
+        catch { _loading = false; throw; }
         _scopedBasis = fresh;
         _pendingTag = null;
-        _editingId = selected ?? 0;
-        PublishTagRows(fresh.Rows, "", selected);
+        UpdateScopedControls();
+        if (!readback.Matches)
+            MessageBox.Show(this, "Запись тега подтверждена SQL, но текущие данные или история изменились. Показан актуальный список; не повторяйте операцию.",
+                Title, MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
     private bool RequireRevision()
