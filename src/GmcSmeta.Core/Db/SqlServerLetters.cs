@@ -39,13 +39,37 @@ public sealed partial class SqlServerLetters
         return connection;
     }
 
-    /// <summary>Idempotent pilot-only migration, serialized between application instances.</summary>
+    // The same existence requirements as the legacy idempotent installer.
+    // This is a readiness check, not a full schema/guard admission check.
+    private const string SchemaReadyPredicate = """
+        OBJECT_ID(N'dbo.gmc_letters', N'U') IS NOT NULL
+        AND OBJECT_ID(N'dbo.gmc_letter_files', N'U') IS NOT NULL
+        AND OBJECT_ID(N'dbo.gmc_letter_history', N'U') IS NOT NULL
+        AND OBJECT_ID(N'dbo.gmc_letter_releases', N'U') IS NOT NULL
+        AND OBJECT_ID(N'dbo.gmc_letter_sending', N'U') IS NOT NULL
+        AND EXISTS(SELECT 1 FROM sys.indexes
+            WHERE object_id=OBJECT_ID(N'dbo.gmc_letters') AND name=N'UX_gmc_letters_year_number')
+        """;
+
+    /// <summary>Read-only fast path; legacy pilot-only installation when genuinely absent.</summary>
     public void EnsureSchema()
     {
         using var conn = Open();
+        using (var ready = new SqlCommand("SELECT CASE WHEN " + SchemaReadyPredicate +
+            " THEN 1 ELSE 0 END", conn))
+            if (SqlInteger.RequireInt64(ready.ExecuteScalar()) == 1) return;
+
         using var tx = conn.BeginTransaction();
         Lock(conn, tx, "GMC.Letters.Schema");
-        using var command = new SqlCommand(Schema, conn, tx);
+        // Recheck after the installer lock. Once the write protocol exists,
+        // new tables would invalidate its guard manifest; only the explicitly
+        // authorized schema migration may install them. Hidden metadata is
+        // not proof that the protocol is absent.
+        using var command = new SqlCommand(
+            "IF (" + SchemaReadyPredicate + ") RETURN; " +
+            "IF NOT (" + SqlWriteProtocolAdmission.MetadataVisiblePredicate + ") " +
+            "OR OBJECT_ID(N'dbo.gmc_write_protocol') IS NOT NULL " +
+            "THROW 51006,'Letter schema requires explicit migration',1; " + Schema, conn, tx);
         command.CommandTimeout = 30;
         command.ExecuteNonQuery();
         tx.Commit();
