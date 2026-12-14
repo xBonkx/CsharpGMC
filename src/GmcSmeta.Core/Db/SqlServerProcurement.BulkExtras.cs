@@ -31,7 +31,7 @@ public static partial class SqlServerProcurement
         return null;
     }
 
-    private sealed record ExtraInspection(ExtraDeleteDecision Decision, long SystemId, long ProcurementCount);
+    internal sealed record ExtraInspection(ExtraDeleteDecision Decision, long SystemId, long ProcurementCount);
 
     // Keep every original dependency predicate and lock hint; project the system
     // identity in the same read and preserve input order for preview and audit.
