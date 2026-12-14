@@ -36,7 +36,7 @@ public partial class ProcurementPane
     private bool CanPollScopedBuy() =>
         _scopedBuyNonce is not null && IsLoaded && IsVisible && IsEnabled &&
         Window.GetWindow(this) is { IsActive: true } &&
-        !_batchBusy && !_buyFilterPending && (_scopedBuySnapshot is null || !_categoryRefreshPending) &&
+        !_batchBusy && !_controlExportBusy && !_buyFilterPending && (_scopedBuySnapshot is null || !_categoryRefreshPending) &&
         _pendingScopedBuy is null && _ordinaryReloadCancellation is null &&
         _buyEditSnapshot is null && _buyCellSession is null && _historyCancellation is null &&
         !GridEditInteraction.HasPendingEdit(BuyGrid) && !HasUnsubmittedBuyDetails();
