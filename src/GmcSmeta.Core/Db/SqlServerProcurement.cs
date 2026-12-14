@@ -328,7 +328,10 @@ public static partial class SqlServerProcurement
 
     internal sealed record ScopedBuySnapshot(BuySnapshot Snapshot, SqlWriteFeedCursor Cursor,
         ImmutableDictionary<(long PositionId, SqlProcurementField Field), SqlProcurementFieldOriginal> Originals,
-        IReadOnlyList<SqlSupplierChoice>? Suppliers, int ContractId, bool WriteScope, bool ProjectionAdmitted);
+        IReadOnlyList<SqlSupplierChoice>? Suppliers, int ContractId, bool WriteScope, bool ProjectionAdmitted)
+    {
+        internal (Guid OperationId, long? PositionId)? ConfirmedExtraCreation { get; init; }
+    }
 
     // All screen data and SQL-native editable originals originate in this
     // one read-only transaction. No legacy revision or complete undo image.
