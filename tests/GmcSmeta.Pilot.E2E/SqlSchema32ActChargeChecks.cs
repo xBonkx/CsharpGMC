@@ -2075,6 +2075,95 @@ internal static class SqlSchema32ActChargeChecks
             DELETE FROM dbo.positions WHERE parent_id=@pos;
             DELETE FROM dbo.positions WHERE id=@pos;
             """);
+        // A numeric or linked expression evaluating to zero follows the
+        // old graph recalculation policy. The explicit menu command does not.
+        var graphTarget=CreateMovementProbe("R04 graph target");
+        var graphZero=CreateMovementProbe("R04 graph dependent zero");
+        var graphRetain=CreateMovementProbe("R04 graph dependent retained");
+        long GraphSection()
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var cmd=new SqlCommand("""
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                VALUES(@cid,N'R04 second section',99,N'',N'');
+                SELECT CONVERT(bigint,SCOPE_IDENTITY());
+                """,conn,tx);
+            cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=linked[1];
+            var id=Convert.ToInt64(cmd.ExecuteScalar());
+            tx.Commit();
+            return id;
+        }
+        var graphSection=GraphSection();
+        var graphOther=SqlActExtraCommand.Add(nonce,Await(SqlActExtraCommand.CaptureOwnedSchema32Async(
+            cs,nonce,linked[1],extraActId,graphSection)),"R04 cross-section dependent","шт",2m,10m,Guid.NewGuid(),session);
+        var graphOtherId=Await(graphOther.ReadConfirmedCreatedIdAsync(cs,session,ExtraApplied(graphOther)));
+        void GraphFixtureSql(string sql)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var cmd=new SqlCommand(sql,conn,tx);
+            cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=extraActId;
+            cmd.Parameters.Add("@ordinary",SqlDbType.BigInt).Value=annexMissing;
+            cmd.Parameters.Add("@source",SqlDbType.BigInt).Value=linked[5];
+            cmd.Parameters.Add("@retained",SqlDbType.BigInt).Value=graphRetain;
+            cmd.Parameters.Add("@other",SqlDbType.BigInt).Value=graphOtherId;
+            cmd.Parameters.Add("@section",SqlDbType.BigInt).Value=graphSection;
+            cmd.ExecuteNonQuery();
+            tx.Commit();
+        }
+        GraphFixtureSql("""
+            INSERT dbo.act_lines(act_id,position_id,qty,qty_formula,price,work_price)
+                VALUES(@act,@ordinary,1,N'',11.125,7.25);
+            INSERT dbo.procurement(position_id,note) VALUES(@retained,N'keep graph purchase');
+            """);
+        SeedExtraFormula(extraActId,graphZero,"@"+annexMissing+"*0");
+        SeedExtraFormula(extraActId,graphRetain,"@"+annexMissing+"*0");
+        SeedExtraFormula(extraActId,graphOtherId,"@"+annexMissing+"*0+3");
+        SeedExtraFormula(extraActId,annexMissing,"@"+linked[5]+"*0+1000000000");
+        SqlActExtraCommand.Original GraphDeleteBasis(string expression="")=>Await(
+            SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId,sectionId,
+                linkedDeletionTarget:graphTarget,captureFormulaEffects:true,deletionInputFormula:expression));
+        Refuse(()=>GraphDeleteBasis()); // Remaining KP blocks the entire graph, not just one dependent row.
+        SeedExtraFormula(extraActId,annexMissing,"@"+linked[5]+"*0+0.5");
+        Refuse(()=>GraphDeleteBasis("@"+annexMissing+"*0+1")); // Positive linked quantity is not deletion.
+        var graphExpression="@"+annexMissing+"*0";
+        var graphBasis=GraphDeleteBasis(graphExpression);
+        Check(graphBasis.FormulaDeletion is {Edits.Count:4},"The old calculator's complete dependent plan was not captured.");
+        Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,graphBasis,graphTarget,0m,Guid.NewGuid(),session,"@"+annexMissing+"*0+0"));
+        var staleGraphDelete=SqlActExtraCommand.SetQuantity(nonce,graphBasis,graphTarget,0m,Guid.NewGuid(),peer,graphExpression);
+        GraphFixtureSql("UPDATE dbo.procurement SET note=N'peer graph purchase' WHERE position_id=@retained;");
+        Check(ExtraWrite(staleGraphDelete).State==SqlWriteExecutionState.Rejected &&
+            LinkedDeleteBasis(graphTarget).Lines.Any(l=>l.PositionId==graphTarget),
+            "Stale graph proof partially deleted the requested row.");
+        graphBasis=GraphDeleteBasis(graphExpression);
+        var graphCommand=SqlActExtraCommand.SetQuantity(nonce,graphBasis,graphTarget,0m,Guid.NewGuid(),session,graphExpression);
+        var graphPeer=SqlActExtraCommand.SetQuantity(nonce,graphBasis,graphTarget,0m,Guid.NewGuid(),peer,graphExpression);
+        var graphAck=ExtraApplied(graphCommand);
+        var graphAfter=LinkedDeleteBasis(graphTarget);
+        var otherAfter=Await(SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId,graphSection,
+            linkedDeletionTarget:graphOtherId));
+        var graphOrdinaryBefore=graphBasis.Lines.Single(l=>l.PositionId==annexMissing);
+        Check(graphAfter.Lines.All(l=>l.PositionId!=graphTarget && l.PositionId!=graphZero && l.PositionId!=graphRetain) &&
+            graphAfter.Positions.All(p=>p.Id!=graphTarget && p.Id!=graphZero) &&
+            graphAfter.Positions.Single(p=>p.Id==graphRetain).Qty==0d &&
+            graphAfter.Lines.Single(l=>l.PositionId==annexMissing)==(graphOrdinaryBefore with {Qty=0.5d}) &&
+            otherAfter.Positions.Single(p=>p.Id==graphOtherId).Qty==3d &&
+            otherAfter.Lines.Single(l=>l.PositionId==graphOtherId).Qty==3d &&
+            graphAfter.PeerLines.SequenceEqual(graphBasis.PeerLines) &&
+            graphAck.Receipt!.Changes.Count==9 &&
+            ExtraWrite(graphCommand).AlreadyRecorded && ExtraWrite(graphPeer).State==SqlWriteExecutionState.Rejected,
+            "Atomic formula deletion lost ordinary prices, cross-section values, protected rows, exact receipt or replay.");
+        Pass("s1_schema32_act_extra_zero_recalculates_complete_exact_formula_graph");
+        // Remove synthetic probes without changing the existing signed peer.
+        GraphFixtureSql("""
+            DELETE FROM dbo.act_lines WHERE act_id=@act AND position_id IN(@ordinary,@other);
+            DELETE FROM dbo.procurement WHERE position_id=@retained;
+            DELETE FROM dbo.positions WHERE id IN(@retained,@other);
+            DELETE FROM dbo.systems WHERE id=@section;
+            """);
         var wholeExtra=AddExtra("Whole act owned extra",session);
         var wholeAck=ExtraApplied(wholeExtra);
         var wholeId=Await(wholeExtra.ReadConfirmedCreatedIdAsync(cs,session,wholeAck));

@@ -20,17 +20,14 @@ internal sealed partial class SqlActExtraCommand
 
     internal sealed record FormulaDeletionPlan(IReadOnlyList<FormulaDeletionEdit> Edits,FormulaDeletionEvidence Evidence)
     {
-        internal Position? ExpectedPosition(Position position)
-        {
-            var edit=Edits.FirstOrDefault(e=>e.Position.Id==position.Id);
-            return edit is null?position:edit.AfterPosition;
-        }
+        private readonly Dictionary<long,FormulaDeletionEdit> byPosition=Edits.ToDictionary(e=>e.Position.Id);
+        private readonly Dictionary<long,FormulaDeletionEdit> byLine=Edits.ToDictionary(e=>e.Before.Id);
 
-        internal Line? ExpectedLine(Line line)
-        {
-            var edit=Edits.FirstOrDefault(e=>e.Before.Id==line.Id);
-            return edit is null?line:edit.AfterLine;
-        }
+        internal Position? ExpectedPosition(Position position) =>
+            byPosition.TryGetValue(position.Id,out var edit)?edit.AfterPosition:position;
+
+        internal Line? ExpectedLine(Line line) =>
+            byLine.TryGetValue(line.Id,out var edit)?edit.AfterLine:line;
 
         internal IEnumerable<SqlWriteScopeRequest> Scopes()=>Edits.Where(e=>e.Position.Extra)
             .Select(e=>new SqlWriteScopeRequest(new(SqlWriteEntity.System,e.Position.SystemId,SqlWriteScopeRole.Structure),
@@ -156,10 +153,10 @@ internal sealed partial class SqlActExtraCommand
             var position=positions[own.PositionId];
             var others=peers[own.PositionId].ToArray();
             if(!position.Root || position.Extra==sources.Contains(position.Id) ||
-                own.Formula!=update.Formula || !double.IsFinite(own.Qty) ||
+                own.Formula!=update.Formula || !double.IsFinite(position.Qty) || !double.IsFinite(own.Qty) || own.Qty<0d ||
                 !double.IsFinite(own.Price) || !double.IsFinite(own.WorkPrice) ||
                 update.Qty<0m || update.Qty>NumberText.MaxNumber ||
-                others.Any(p=>!double.IsFinite(p.Line.Qty)||!double.IsFinite(p.Line.Price)||!double.IsFinite(p.Line.WorkPrice)))
+                others.Any(p=>!double.IsFinite(p.Line.Qty)||p.Line.Qty<0d||!double.IsFinite(p.Line.Price)||!double.IsFinite(p.Line.WorkPrice)))
                 throw new SqlWriteDependencyException("Неподтверждённый исходный объём формулы.");
             foreach(var peer in others.Where(p=>p.Line.Formula.Contains('@')))
                 ActQuantityFormulas.RequireAllowedStoredReferences(peer.Line.Formula,sources);

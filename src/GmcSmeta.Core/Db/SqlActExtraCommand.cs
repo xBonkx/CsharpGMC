@@ -21,10 +21,10 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     internal sealed record Original(SqlActChargeOriginal Header,long SystemId,string SystemDigest,
         double Smr,double Transport,IReadOnlyList<Position> Positions,IReadOnlyList<Line> Lines,
         IReadOnlyList<PeerLine> PeerLines,long? LinkedDeletionTarget=null,bool RemainingFormulaValuesExact=true,
-        ProtectedDeletionEvidence? ProtectedDeletion=null,FormulaDeletionPlan? FormulaDeletion=null)
+        ProtectedDeletionEvidence? ProtectedDeletion=null,FormulaDeletionPlan? FormulaDeletion=null,string DeletionInputFormula="")
     {
         internal string Digest => SqlActSignatureCommand.Digest(new
-        { Header.Identity,Header.Value,SystemId,SystemDigest,Smr,Transport,Positions,Lines,PeerLines,ProtectedDeletion,FormulaDeletion });
+        { Header.Identity,Header.Value,SystemId,SystemDigest,Smr,Transport,Positions,Lines,PeerLines,ProtectedDeletion,FormulaDeletion,DeletionInputFormula });
     }
 
     internal string FixtureNonce { get; }
@@ -66,6 +66,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         if(nativeInverse.HasValue && (action!=Action.Edit ||
             !ValidNativePrice(this.price) || !ValidNativePrice(linePrice)))
             throw new ArgumentException("Недопустимая обратная цена строки КС.");
+        if(original.DeletionInputFormula.Length!=0 && !recalculateDeletion)
+            throw new SqlWriteDependencyException("Формульный оригинал требует подтверждённого нулевого ввода.");
         formulaDeletion=recalculateDeletion?original.FormulaDeletion:null;
         var h=original.Header; var changes=new List<SqlWriteChange>();
         if((action is Action.Add or Action.Edit) && (this.name.Length==0 || this.name.Length>SqlWriteBinaryCodec.MaxTextLength ||
@@ -484,8 +486,11 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
 
     internal static Original Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,long systemId,
         CancellationToken token=default,DeletionProof? deletionProof=null,long? linkedDeletionTarget=null,
-        bool captureFormulaEffects=false)
+        bool captureFormulaEffects=false,string deletionInputFormula="")
     {
+        if(deletionInputFormula.Length!=0 && (!captureFormulaEffects || !linkedDeletionTarget.HasValue ||
+            deletionInputFormula.Length>1024 || !deletionInputFormula.Contains('@')))
+            throw new SqlWriteDependencyException("Нужна точная формула нулевого ввода.");
         var h=SqlActChargeOriginal.Read(conn,tx,contractId,actId,SqlActChargeField.Pnr,token,requireUnstaged:true,allowExtras:true);
         if(h.Identity.SectionJson.Length!=0 || h.Identity.SmrBySystem || h.Identity.ManualTotalCents!=-1)
             throw new SqlWriteDependencyException("Доппозиции с ручным итогом или разбивкой требуют отдельной проверки.");
@@ -507,7 +512,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             FROM dbo.act_lines l JOIN dbo.positions p ON p.id=l.position_id
             LEFT JOIN dbo.acts a ON a.id=l.act_id
             WHERE p.system_id=@system AND p.out_of_kp=1 AND l.act_id<>@act ORDER BY l.id;
-            IF EXISTS(SELECT 1 FROM dbo.act_lines WHERE act_id=@act AND DATALENGTH(qty_formula)<>0)
+            IF @hasDeletionInputFormula=1 OR EXISTS(SELECT 1 FROM dbo.act_lines WHERE act_id=@act AND DATALENGTH(qty_formula)<>0)
                 OR (@allowLinkedDeletion=1 AND EXISTS(
                     SELECT 1 FROM dbo.act_lines l JOIN dbo.positions p ON p.id=l.position_id
                     WHERE p.system_id=@system AND p.out_of_kp=1 AND l.act_id<>@act AND DATALENGTH(l.qty_formula)<>0))
@@ -520,6 +525,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@maxOriginalRowsPlusOne",SqlDbType.Int).Value=MaxOriginalRows+1;
         cmd.Parameters.Add("@system",SqlDbType.BigInt).Value=systemId;
         cmd.Parameters.Add("@allowLinkedDeletion",SqlDbType.Bit).Value=linkedDeletionTarget.HasValue;
+        cmd.Parameters.Add("@hasDeletionInputFormula",SqlDbType.Bit).Value=deletionInputFormula.Length!=0;
         if(deletionProof is not null)
         {
             // Append to the existing authoritative post-DML batch; no
@@ -597,7 +603,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         IReadOnlyList<(long PositionId,decimal Qty,string Formula,bool FromEdit)>? dependentUpdates=null;
         try
         {
-            if(lines.Any(line=>line.Formula.Length!=0))
+            if(deletionInputFormula.Length!=0 || lines.Any(line=>line.Formula.Length!=0))
             {
                 var formulaLines=lines.ToDictionary(line=>line.PositionId,
                     line=>(QtyFormula:line.Formula,Qty:Money.FromDouble(line.Qty)));
@@ -609,31 +615,38 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 {
                     stableRemaining=calculated.All(pair=>pair.Key==linkedDeletionTarget.Value ||
                         Math.Abs(pair.Value-formulaLines[pair.Key].Qty)<=0.000000000001m);
-                    if(!stableRemaining && captureFormulaEffects)
-                        dependentUpdates=ActCommandPolicy.PlanFormulaUpdates(formulaLines,sources,
-                            linkedDeletionTarget.Value,0m,"").Where(update=>!update.FromEdit).ToArray();
+                    if(captureFormulaEffects && (!stableRemaining || deletionInputFormula.Length!=0))
+                    {
+                        var planned=ActCommandPolicy.PlanFormulaUpdates(formulaLines,sources,
+                            linkedDeletionTarget.Value,0m,deletionInputFormula);
+                        if(planned[0].Qty>0.000001m)
+                            throw new SqlWriteDependencyException("Связанная формула даёт положительный объём; требуется маршрут редактирования графа КС.");
+                        dependentUpdates=planned.Where(update=>!update.FromEdit).ToArray();
+                        stableRemaining=dependentUpdates.Count==0;
+                    }
                 }
             }
             if(linkedDeletionTarget.HasValue)
                 foreach(var peer in peerLines.Where(p=>p.Line.Formula.Contains('@')))
                     ActQuantityFormulas.RequireAllowedStoredReferences(peer.Line.Formula,sources);
         }
-        catch(Exception ex) when(ex is InvalidOperationException or FormatException or OverflowException or ArgumentException)
+        catch(Exception ex) when(ex is not SqlWriteDependencyException &&
+            ex is (InvalidOperationException or FormatException or OverflowException or ArgumentException))
         { throw new SqlWriteDependencyException("Формулы КС не образуют допустимый исходный граф."); }
         var formulaDeletion=dependentUpdates is {Count:>0}
             ? CaptureFormulaDeletion(conn,tx,h,lines,sources,dependentUpdates,token):null;
         return new(h,systemId,systemDigest,smr,transport,positions,lines.AsReadOnly(),peerLines,linkedDeletionTarget,
-            stableRemaining,protectedDeletion,formulaDeletion);
+            stableRemaining,protectedDeletion,formulaDeletion,deletionInputFormula);
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contractId,long actId,long systemId,
-        CancellationToken token=default,long? linkedDeletionTarget=null,bool captureFormulaEffects=false)
+        CancellationToken token=default,long? linkedDeletionTarget=null,bool captureFormulaEffects=false,string deletionInputFormula="")
         =>SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
         (conn,tx,ct)=>
         {
             _=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
             return Read(conn,tx,contractId,actId,systemId,ct,linkedDeletionTarget:linkedDeletionTarget,
-                captureFormulaEffects:captureFormulaEffects);
+                captureFormulaEffects:captureFormulaEffects,deletionInputFormula:deletionInputFormula);
         },token);
 
     // Capture only the section the user is about to edit. The already
@@ -641,7 +654,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     // newer baseline. Native originals and the cursor share this Snapshot.
     internal static Task<Original> CaptureForSheetAsync(string cs,string nonce,long contractId,long actId,
         long systemId,SqlServerActs.ActSheetData displayed,Guid epoch,CancellationToken token=default,
-        long? linkedDeletionTarget=null,bool captureFormulaEffects=false)
+        long? linkedDeletionTarget=null,bool captureFormulaEffects=false,string deletionInputFormula="")
         =>SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             if(SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct).ProtocolEpoch!=epoch)
@@ -650,7 +663,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             if(SqlActSignatureCommand.Digest(sheet)!=SqlActSignatureCommand.Digest(displayed))
                 throw new SqlWriteDependencyException("Отображаемая КС изменилась. Обновите её перед правкой.");
             return Read(conn,tx,contractId,actId,systemId,ct,linkedDeletionTarget:linkedDeletionTarget,
-                captureFormulaEffects:captureFormulaEffects);
+                captureFormulaEffects:captureFormulaEffects,deletionInputFormula:deletionInputFormula);
         },token);
 
     internal static SqlActExtraCommand Add(string nonce,Original original,string name,string unit,decimal qty,decimal price,Guid operation,Guid session)
@@ -665,7 +678,12 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     internal static SqlActExtraCommand SetQuantity(string nonce,Original original,long positionId,decimal qty,Guid operation,Guid session,
         string formula="")
     {
-        if(!ActQuantityInput.MatchesIndependentFormula(formula,(double)qty))
+        if(formula.Contains('@'))
+        {
+            if(qty!=0m || original.LinkedDeletionTarget!=positionId || original.DeletionInputFormula!=formula)
+                throw new SqlWriteDependencyException("Связанная формула не подтверждена как нулевой ввод.");
+        }
+        else if(original.DeletionInputFormula.Length!=0 || !ActQuantityInput.MatchesIndependentFormula(formula,(double)qty))
             throw new SqlWriteDependencyException("Связанная или неточная формула доппозиции.");
         if(qty<=0.000001m && qty>=0m)
         {
@@ -721,7 +739,9 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         RequireIntent(intent);
         var h=original.Header;
         var current=Read(conn,tx,h.Identity.ContractId,h.ActId,original.SystemId,
-            linkedDeletionTarget:original.LinkedDeletionTarget,captureFormulaEffects:original.FormulaDeletion is not null);
+            linkedDeletionTarget:original.LinkedDeletionTarget,
+            captureFormulaEffects:original.FormulaDeletion is not null || original.DeletionInputFormula.Length!=0,
+            deletionInputFormula:original.DeletionInputFormula);
         if(current.Digest!=original.Digest)
             throw new SqlWriteDependencyException("КС или выбранный раздел изменились после подтверждения.");
         long id=positionId;

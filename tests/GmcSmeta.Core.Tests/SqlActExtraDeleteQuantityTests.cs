@@ -48,6 +48,38 @@ public sealed class SqlActExtraDeleteQuantityTests
     }
 
     [Fact]
+    public void RecalculatedDeletionPlanDistinguishesOrdinaryLineAndRetainedOrDeletedExtras()
+    {
+        var ordinary=Shared with {Id=11,Extra=false,Shared=false,Qty=20,RemainingQty=0,SystemId=3};
+        var ordinaryLine=Own with {Id=12,PositionId=11,Formula="@99*0"};
+        var privateExtra=Shared with {Id=13,Shared=false,Qty=4,RemainingQty=0,SystemId=5};
+        var privateLine=Own with {Id=14,PositionId=13,Formula="@99*0"};
+        var shared=Shared with {SystemId=7};
+        var retained=shared with {Qty=6d};
+        var evidence=new SqlActExtraCommand.FormulaDeletionEvidence(
+            [shared,ordinary,privateExtra],[SignedPeer],[8,12,14],null);
+        var plan=new SqlActExtraCommand.FormulaDeletionPlan(
+            [new(ordinaryLine,ordinary,0m,ordinary),new(privateLine,privateExtra,0m,null),
+             new(Own,shared,0m,retained)],evidence);
+        Assert.Null(plan.ExpectedLine(ordinaryLine));
+        Assert.Equal(ordinary,plan.ExpectedPosition(ordinary));
+        Assert.Null(plan.ExpectedPosition(privateExtra));
+        Assert.Equal(retained,plan.ExpectedPosition(shared));
+        var changes=plan.Changes().ToArray();
+        Assert.Equal(5,changes.Length);
+        Assert.Contains(changes,c=>c.Target.Entity==SqlWriteEntity.Position && c.Target.Id==7 &&
+            c.Target.Field=="qty" && Equals(c.Desired.Value,6d));
+        Assert.DoesNotContain(changes,c=>c.Target.Entity==SqlWriteEntity.Position && c.Target.Id==11);
+        Assert.Contains(changes,c=>c.Target.Entity==SqlWriteEntity.Position && c.Target.Id==13 &&
+            c.Target.Field=="extra_exists" && Equals(c.Desired.Value,false));
+        Assert.Equal(2,plan.Scopes().Count());
+        var positive=new SqlActExtraCommand.FormulaDeletionPlan(
+            [new(ordinaryLine,ordinary,1.25m,ordinary)],evidence);
+        Assert.Equal(ordinaryLine with {Qty=1.25d},positive.ExpectedLine(ordinaryLine));
+        Assert.Equal(1.25d,positive.Changes().Single().Desired.Value);
+    }
+
+    [Fact]
     public void DeleteRefusesUnsafeLinksWrongAggregateAndAmbiguousPeerSet()
     {
         Assert.Throws<SqlWriteDependencyException>(() =>
