@@ -1192,6 +1192,7 @@ public partial class EstimateView : UserControl
                     _scopedDiscountOriginal = loaded.DiscountOriginal;
                     _scopedArticleOriginal = loaded.ArticlesAdmitted ? loaded.ArticleOriginal : null;
                     _scopedStructureIdentity = loaded.StructureIdentity;
+                    _scopedBlankRootOriginals = loaded.BlankRootOriginals;
                     _scopedModeOriginal = loaded.ModeOriginal;
                     _scopedCells = loaded.Cells;
                     ResetScopedQueue();

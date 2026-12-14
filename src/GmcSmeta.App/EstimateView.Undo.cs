@@ -335,7 +335,13 @@ public partial class EstimateView
             {
                 e.Handled = true;
                 var positionInsert = modifiers == ModifierKeys.None || modifiers == ModifierKeys.Shift;
-                if (!CanRunStructuralKeyboardCommand(positionInsert, allowEmptyRoot: ctrlShift || modifiers == ModifierKeys.None)) return;
+                if (_scopedReadNonce is not null)
+                {
+                    var cell = ContextMenuTarget.KeyboardCell(EstimateGrid);
+                    if (modifiers != ModifierKeys.None || !cell.IsValid || cell.Item is not EditableEstimateRow anchor ||
+                        !ReferenceEquals(EstimateGrid.SelectedItem, anchor) || !CanStartScopedBlankRoot(anchor)) return;
+                }
+                else if (!CanRunStructuralKeyboardCommand(positionInsert, allowEmptyRoot: ctrlShift || modifiers == ModifierKeys.None)) return;
             }
             if (modifiers == ModifierKeys.None) { AddRow_Click(sender, e); e.Handled = true; return; }
             if (modifiers == ModifierKeys.Shift) { AddComponent_Click(sender, e); e.Handled = true; return; }

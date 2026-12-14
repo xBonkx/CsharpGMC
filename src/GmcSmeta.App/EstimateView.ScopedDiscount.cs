@@ -76,7 +76,8 @@ public partial class EstimateView
         IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? StructuralReadback = null, ScopedCells? Cells = null,
         SqlSectionIdentity? StructureIdentity = null, Workspace.ScopedObjectNavigation? TrashNavigation = null,
         string? TrashNavigationError = null, bool? StageBurstReadback = null, bool ArticlesAdmitted = false,
-        IReadOnlySet<string>? EnabledKinds = null, bool FeedHistoryLost = false);
+        IReadOnlySet<string>? EnabledKinds = null, bool FeedHistoryLost = false,
+        IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? BlankRootOriginals = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -135,6 +136,16 @@ public partial class EstimateView
                 ? ReadScopedCells(conn, tx, nonce, _contractId, document, ct,
                     includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field is "cost_note" or "cost_color") == true,
                     expectedEpoch: cursor.ProtocolEpoch) : null;
+            IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? blankRoots = null;
+            if (enabled.Contains(SqlRootPositionInsertCommand.FixtureKind) &&
+                structureIdentity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null, Form: "" } &&
+                document.NativePositionOrders is { } nativePositions)
+            {
+                var occupied = nativePositions.Values.Select(p => p.SystemId).ToHashSet();
+                if (document.Rows.Any(row => row.IsSystem && !occupied.Contains(row.SystemId)))
+                    try { blankRoots = SqlRootPositionInsertCommand.ReadEmptySections(conn, tx, _contractId, ct); }
+                    catch (SqlWriteDependencyException) { /* ineligible empty sections stay read-only */ }
+            }
             // Planning columns are not part of the ordinary KP projection.
             // Verify only the confirmed targets inside this same readback Snapshot.
             if (pending?.Adapter is SqlPurchasePriceKeyCommand planning &&
@@ -177,7 +188,8 @@ public partial class EstimateView
             }
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, null, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
-                trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost);
+                trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost,
+                BlankRootOriginals: blankRoots);
         }, token);
     }
 

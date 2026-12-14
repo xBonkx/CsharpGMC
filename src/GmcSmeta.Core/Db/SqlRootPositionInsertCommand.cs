@@ -3,13 +3,13 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-// First narrow adapter: one blank root in an existing empty root section of
-// an ordinary independent draft. No child insertion, implicit section or Undo.
+// One blank root in an existing empty section of an independent draft.
+// Reuses the existing insertion core and exact own creation/removal history.
 internal sealed class SqlRootPositionInsertCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind = "fixture32_root_position_insert";
     internal sealed record Original(SqlSectionIdentity Identity,long SystemId,string Name,string ContractName,
-        SqlWriteValue Smr,SqlWriteValue Transport,SqlWriteValue Pnr);
+        SqlWriteValue Smr,SqlWriteValue Transport,SqlWriteValue Pnr,long? ParentSystemId=null);
     internal string FixtureNonce { get; }
     internal SqlWriteIntent Intent { get; }
     public string Kind => FixtureKind;
@@ -38,7 +38,7 @@ internal sealed class SqlRootPositionInsertCommand : ISqlWriteAdapter
                 new(new(SqlWriteEntity.Contract,original.Identity.ContractId,"transport_amount"),original.Transport),
                 new(new(SqlWriteEntity.Contract,original.Identity.ContractId,"pnr_amount"),original.Pnr),
                 new(new(SqlWriteEntity.System,original.SystemId,"contract_id"),SqlWriteValue.From(original.Identity.ContractId)),
-                new(new(SqlWriteEntity.System,original.SystemId,"parent_id"),SqlWriteValue.From(null)),
+                new(new(SqlWriteEntity.System,original.SystemId,"parent_id"),SqlWriteValue.From(original.ParentSystemId)),
                 new(new(SqlWriteEntity.System,original.SystemId,"stage_sys_src"),SqlWriteValue.From(null)),
                 new(new(SqlWriteEntity.System,original.SystemId,"name"),SqlWriteValue.From(original.Name))
             ]).Concat(reverseEvidence),protocolEpoch:original.Identity.ProtocolEpoch);
@@ -67,27 +67,59 @@ internal sealed class SqlRootPositionInsertCommand : ISqlWriteAdapter
     private static Original Read(SqlConnection conn,SqlTransaction tx,long contract,long system,bool expectEmpty,
         CancellationToken token=default)
     {
+        var sections=ReadSections(conn,tx,contract,system,expectEmpty,token);
+        return sections.TryGetValue(system,out var original) && sections.Count==1 ? original :
+            throw new SqlWriteDependencyException("The selected empty section changed.");
+    }
+
+    // Capture once with the displayed document, not a new baseline on Insert.
+    internal static IReadOnlyDictionary<long,Original> ReadEmptySections(SqlConnection conn,SqlTransaction tx,
+        long contract,CancellationToken token=default) => ReadSections(conn,tx,contract,null,true,token);
+
+    private static IReadOnlyDictionary<long,Original> ReadSections(SqlConnection conn,SqlTransaction tx,
+        long contract,long? system,bool expectEmpty,CancellationToken token)
+    {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contract,token);
-        using var cmd=new SqlCommand(SqlSectionOrderOriginal.OwnedIdentitySql+"\n"+"""
-            SELECT sy.name,c.name,c.smr_amount,c.transport_amount,c.pnr_amount
-            FROM dbo.systems sy JOIN dbo.contracts c ON c.id=sy.contract_id
-            WHERE sy.id=@system AND sy.contract_id=@id AND sy.parent_id IS NULL AND sy.stage_sys_src IS NULL
-              AND NOT EXISTS(SELECT 1 FROM dbo.systems sibling WHERE sibling.contract_id=@id AND sibling.id<>sy.id)
+        // Select the fixed query shape instead of optional-parameter OR predicates.
+        var sectionFilter=system is null?"":"AND sy.id=@system";
+        var emptyFilter=expectEmpty?"AND NOT EXISTS(SELECT 1 FROM dbo.positions p WHERE p.system_id=sy.id)":"";
+        using var cmd=new SqlCommand(SqlSectionOrderOriginal.OwnedIdentitySql+"\n"+$"""
+            SELECT name,smr_amount,transport_amount,pnr_amount FROM dbo.contracts WHERE id=@id;
+            SELECT TOP(@limit) sy.name,sy.id,sy.parent_id
+            FROM dbo.systems sy
+            WHERE sy.contract_id=@id AND sy.stage_sys_src IS NULL
+              {sectionFilter}
+              AND (sy.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.systems root
+                  WHERE root.id=sy.parent_id AND root.contract_id=@id AND root.parent_id IS NULL))
               AND NOT EXISTS(SELECT 1 FROM dbo.contracts child WHERE child.stage_of=@id OR child.base_contract_id=@id)
-              AND (@empty=0 OR NOT EXISTS(SELECT 1 FROM dbo.positions p WHERE p.system_id=@system));
+              {emptyFilter}
+            ORDER BY sy.id;
             """,conn,tx);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contract;
-        cmd.Parameters.Add("@system",SqlDbType.BigInt).Value=system;
-        cmd.Parameters.Add("@empty",SqlDbType.Bit).Value=expectEmpty;
+        if(system is long selectedSystem) cmd.Parameters.Add("@system",SqlDbType.BigInt).Value=selectedSystem;
+        cmd.Parameters.Add("@limit",SqlDbType.Int).Value=SqlSectionOrderOriginal.MaxSections+1;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token);
         var owner=SqlSectionIdentity.ReadOwned(reader,contract,token);
-        if(!Admitted(owner) || !reader.NextResult() || !reader.Read() || reader.IsDBNull(0))
-            throw new SqlWriteDependencyException("The section is no longer an independent empty root.");
+        if(!Admitted(owner) || !reader.NextResult() || !reader.Read())
+            throw new SqlWriteDependencyException("The section is no longer in an independent draft.");
         SqlWriteValue Field(int index)=>SqlWriteValue.From(reader.IsDBNull(index)?null:reader.GetValue(index));
-        var image=new Original(owner,system,reader.GetString(0),reader.GetString(1),Field(2),Field(3),Field(4));
-        if(reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous root section.");
-        return image;
+        var contractName=reader.GetString(0);
+        var smr=Field(1); var transport=Field(2); var pnr=Field(3);
+        if(reader.Read() || !reader.NextResult()) throw new InvalidDataException("Ambiguous root owner.");
+        var images=new Dictionary<long,Original>();
+        while(reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if(images.Count==SqlSectionOrderOriginal.MaxSections || reader.IsDBNull(0))
+                throw new SqlWriteDependencyException("Complete empty section capture exceeds its bound or is invalid.");
+            var id=SqlInteger.ReadInt64(reader,1);
+            if(!images.TryAdd(id,new(owner,id,reader.GetString(0),contractName,smr,transport,pnr,
+                reader.IsDBNull(2)?null:SqlInteger.ReadInt64(reader,2))))
+                throw new InvalidDataException("Ambiguous empty section.");
+        }
+        if(reader.NextResult()) throw new InvalidDataException("Unexpected empty section result.");
+        return images;
     }
 
     private void RequireIntent(SqlWriteIntent intent)
