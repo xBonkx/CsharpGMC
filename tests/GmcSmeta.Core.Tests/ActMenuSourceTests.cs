@@ -63,10 +63,12 @@ public sealed class ActMenuSourceTests
             "AddExtra_Click", "DeleteAct_Click");
         Assert.DoesNotContain("BarMore_Click", code);
         Assert.Contains("var ready = IsVisible && target is not null && current is not null && _sheet is not null;", code);
-        Assert.Contains("var menuTarget = CaptureActCommand();", code);
-        Assert.Contains("IsVisible && IsCurrentActCommand(menuTarget)", code);
+        Assert.Contains("var menuTarget = _scopedReadNonce is null ? CaptureActCommand() : CaptureScopedReadTarget();", code);
+        Assert.Contains("IsVisible && IsCurrentReadCommand(menuTarget)", code);
+        Assert.Contains("bool CanExecute() => menuTarget.ScopedNonce is null", code);
         Assert.Contains("DeleteActMenuItem.IsEnabled = editable || ScopedDeleteCanSubmit", code);
-        Assert.Contains("ExtraMenuItem.IsEnabled = IssuedMenuItem.IsEnabled = editable;", code);
+        Assert.Contains("ExtraMenuItem.IsEnabled = editable || ScopedExtraCanSubmit && scopedExport is not null;", code);
+        Assert.Contains("IssuedMenuItem.IsEnabled = editable;", code);
         Assert.Contains("RestAllMenuItem.IsEnabled = editable && !manualSections && _totals is not null ||", code);
         Assert.Contains("FillRestButton.IsEnabled = ClearButton.IsEnabled = editable && hasSelection ||", code);
         Assert.Contains("ExportActMenuItem.IsEnabled = exportReady && !_exportInProgress;", code);
@@ -98,6 +100,10 @@ public sealed class ActMenuSourceTests
         Assert.True(more.IndexOf("dialog.ShowDialog()", StringComparison.Ordinal) <
             more.IndexOf("await RunActWriteAsync", StringComparison.Ordinal));
         Assert.Contains("r.PositionId == createdId", more);
+        Assert.True(more.IndexOf("dialog.ShowDialog()",StringComparison.Ordinal) <
+            more.IndexOf("await SubmitScopedExtraAsync",StringComparison.Ordinal));
+        Assert.Contains("systems = scoped ? sheet.Systems",more);
+        Assert.Contains("await ReadScopedExtraAsync(target,sheet,value.SystemId)",more);
         var code = Read("GmcSmeta.App/ActsEditorView.xaml.cs");
         Assert.Contains("item.Tag = snapshot", code);
         Assert.Contains("CaptureMoreCommand(sender, selectionRequired: true)", code);

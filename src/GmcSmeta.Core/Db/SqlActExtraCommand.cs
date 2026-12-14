@@ -187,7 +187,7 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
             FROM dbo.act_lines al WHERE al.act_id=@act ORDER BY al.position_id,al.id;
             SELECT a.id,a.contract_id,a.signed,l.id,l.position_id,l.qty,l.qty_formula,l.price,l.work_price
             FROM dbo.act_lines l JOIN dbo.positions p ON p.id=l.position_id
-            JOIN dbo.acts a ON a.id=l.act_id
+            LEFT JOIN dbo.acts a ON a.id=l.act_id
             WHERE p.system_id=@system AND p.out_of_kp=1 AND l.act_id<>@act ORDER BY l.id;
             """,conn,tx);
         cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
@@ -231,10 +231,13 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
         }
         if(!r.NextResult()) throw new InvalidDataException("Нет состава общих доппозиций.");
         var peerLines=new List<PeerLine>();
+        var peerMembership=new HashSet<(long Act,long Position)>();
         while(r.Read())
         {
             token.ThrowIfCancellationRequested();
-            if(peerLines.Count>=10000 || SqlInteger.ReadInt64(r,1)!=contractId ||
+            if(peerLines.Count>=10000 || r.IsDBNull(0) || r.IsDBNull(1) ||
+                SqlInteger.ReadInt64(r,1)!=contractId ||
+                !peerMembership.Add((SqlInteger.ReadInt64(r,0),SqlInteger.ReadInt64(r,4))) ||
                 r.IsDBNull(6) || r.GetString(6).Length!=0)
                 throw new SqlWriteDependencyException("Общая доппозиция имеет неподтверждённые ссылки или формулы.");
             peerLines.Add(new(SqlInteger.ReadInt64(r,0),SqlInteger.ReadInt64(r,1),SqlFlag.Read(r,2),

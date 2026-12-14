@@ -1341,11 +1341,23 @@ internal static class SqlSchema32ActChargeChecks
         }
         Refuse(()=>Await(SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[4],sectionId)));
         var emptyExtra=ExtraBasis();
-        var addExtra=AddExtra("S1 extra A",session);
+        var displayedExtraSheet=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            SqlServerActs.ActSheet(conn,extraActId,linked[1],ct,transaction:tx),default));
+        var displayedExtraBasis=Await(SqlActExtraCommand.CaptureForSheetAsync(cs,nonce,linked[1],extraActId,
+            sectionId,displayedExtraSheet,emptyExtra.Header.Identity.Epoch));
+        Check(displayedExtraBasis.Digest==emptyExtra.Digest,"Displayed extra original differs from native original.");
+        var addExtra=SqlActExtraCommand.Add(nonce,displayedExtraBasis,"S1 extra A","шт",2m,10.5m,Guid.NewGuid(),session);
         var addStale=AddExtra("Stale extra",peer);
         var addExtraAck=ExtraApplied(addExtra);
         var extraId=Await(addExtra.ReadConfirmedCreatedIdAsync(cs,session,addExtraAck));
-        Check(ExtraWrite(addExtra).AlreadyRecorded &&
+        Refuse(()=>Await(SqlActExtraCommand.CaptureForSheetAsync(cs,nonce,linked[1],extraActId,sectionId,
+            displayedExtraSheet,emptyExtra.Header.Identity.Epoch)));
+        var extraTotal=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            SqlServerActs.ActsOfVersion(conn,linked[1],tx,32,ct).Single(a=>a.Id==extraActId),default));
+        Check(extraTotal.Materials==21m && extraTotal.Lines==1 &&
+            addExtraAck.Receipt!.Changes.Any(c=>c.Target.Field=="extra_qty" && c.After.Equals(SqlWriteValue.From(2d))) &&
+            addExtraAck.Receipt.Changes.Any(c=>c.Target.Field=="extra_price" && c.After.Equals(SqlWriteValue.From(10.5d))) &&
+            ExtraWrite(addExtra).AlreadyRecorded &&
             ExtraWrite(addStale).State==SqlWriteExecutionState.Rejected &&
             ExtraBasis().Positions.Single(p=>p.Id==extraId).Qty==2d,
             "Extra create identity, replay or stale guard failed.");
