@@ -122,7 +122,7 @@ public sealed class SqlCostGroupOriginal
     internal static SqlCostGroupOriginal FromOwnedMaterialNotes(IReadOnlyList<SqlNoteWriteBaseline> rows,
         string name, string unit)
     {
-        var result = FromOwnedMaterialIdentities(rows, name, unit);
+        var result = FromOwnedMaterialIdentities(rows, name, unit, requiresUnsigned: false);
         result.RequireOwnedMaterialNotes(rows);
         return result;
     }
@@ -152,7 +152,7 @@ public sealed class SqlCostGroupOriginal
 
     internal void RequireOwnedMaterialNotes(IReadOnlyList<SqlNoteWriteBaseline> rows)
     {
-        if (!RequiresUnsigned || rows.Any(row => row.Field is not ("cost_note" or "cost_color")))
+        if (RequiresUnsigned || rows.Any(row => row.Field is not ("cost_note" or "cost_color")))
             throw new SqlWriteDependencyException("Material group requires exact cost formatting originals.");
         RequireOwnedMaterialIdentities(rows);
     }
