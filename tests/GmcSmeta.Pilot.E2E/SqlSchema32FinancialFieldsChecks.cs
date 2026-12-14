@@ -94,7 +94,8 @@ internal static class SqlSchema32FinancialFieldsChecks
             using var cmd=new SqlCommand("""
                 SELECT c.id,p.id FROM dbo.contracts c JOIN dbo.systems sy ON sy.contract_id=c.id
                 JOIN dbo.positions p ON p.system_id=sy.id
-                WHERE c.name IN(N'S1 procurement main',N'S1 procurement annex') ORDER BY c.id
+                WHERE c.name IN(N'S1 procurement main',N'S1 procurement annex')
+                    AND p.name=N'Procurement legal equipment' ORDER BY c.id
                 """,conn,tx);
             using var reader=cmd.ExecuteReader();
             var ids=new List<(int Document,long Position)>();
@@ -121,6 +122,23 @@ internal static class SqlSchema32FinancialFieldsChecks
             Equals(P(legal[1].Position,SqlProcurementField.Note,legal[1].Document).Value.Value,"peer annex"),
             "Legal procurement undo touched another document.");
         Pass("s1_schema32_procurement_legal_main_annex_own_history");
+        var component=mainBuy.Snapshot.Rows.Single(r=>r.Name=="Procurement legal component");
+        var extra=mainBuy.Snapshot.Rows.Single(r=>r.Name=="Procurement legal extra");
+        var componentNote=mainBuy.Originals[(component.PositionId,SqlProcurementField.Note)];
+        var extraCost=mainBuy.Originals[(extra.PositionId,SqlProcurementField.FactCost)];
+        Check(componentNote.LegalParentId==legal[0].Position && componentNote.LegalOutOfKp==false &&
+            extraCost.LegalParentId is null && extraCost.LegalOutOfKp==true &&
+            componentNote.SameEvidence(P(component.PositionId,SqlProcurementField.Note,legal[0].Document)),
+            "Existing legal component/extra did not capture native parent and outside flags.");
+        var componentEdit=Proc(componentNote,"component note");
+        var extraEdit=Proc(extraCost,"12.5",peer);
+        SaveP(extraEdit);
+        var componentAck=SaveP(componentEdit);
+        SaveP(componentEdit.CreateInverse(session,componentAck,Guid.NewGuid()));
+        Check(P(component.PositionId,SqlProcurementField.Note,legal[0].Document).SameEvidence(componentNote) &&
+            Equals(P(extra.PositionId,SqlProcurementField.FactCost,legal[0].Document).Value.Value,12.5d),
+            "Component undo touched existing extra procurement.");
+        Pass("s1_schema32_procurement_existing_legal_component_and_extra_independent");
         var cost=Proc(screen.Originals[(id,SqlProcurementField.FactCost)],"123.5");
         SetP(SqlProcurementField.Note,"foreign note");
         SetP(SqlProcurementField.InvoiceRef,"INV-1");

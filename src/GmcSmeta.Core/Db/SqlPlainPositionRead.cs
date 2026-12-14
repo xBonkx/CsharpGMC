@@ -205,7 +205,12 @@ internal static class SqlPlainPositionRead
     // a separate explicit legal branch proves agreement/base ownership.
     private const string LegalProcurementEligibility = """
         c.kind IN (N'main',N'dop') AND c.stage_of IS NULL AND c.stage_rest=0 AND o.archived=0
-        {{lockPredicate}} AND p.parent_id IS NULL AND p.stage_src IS NULL
+        AND c.locked=0 AND p.stage_src IS NULL
+        AND (p.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.positions parent
+            WHERE parent.id=p.parent_id AND parent.system_id=p.system_id
+              AND parent.parent_id IS NULL AND parent.stage_src IS NULL))
+        AND NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id
+            AND (child.system_id<>p.system_id OR p.parent_id IS NOT NULL))
         AND NOT EXISTS(SELECT 1 FROM dbo.positions linked WHERE linked.stage_src=p.id)
         AND g.id IS NOT NULL AND g.object_id=c.object_id AND g.archived=0
         AND (c.company_id=g.company_id OR (c.company_id IS NULL AND g.company_id IS NULL))
@@ -227,7 +232,7 @@ internal static class SqlPlainPositionRead
         """;
 
     private const string ProcurementOwnerColumns = ",c.kind,c.company_id,c.agreement_id," +
-        "c.base_contract_id,c.annex_number,CONVERT(varchar(16),g.row_version,2),c.number,b.number";
+        "c.base_contract_id,c.annex_number,CONVERT(varchar(16),g.row_version,2),c.number,b.number,p.parent_id,p.out_of_kp";
 
     private static readonly string OwnedProcurementTemplate = WithProcurementRow(CandidateSql
         .Replace(PlainEligibility, "AND ((1=1 " + PlainEligibility +

@@ -28,6 +28,9 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
                 .SelectMany(o => o.LegalOwner!.IdentityScopes(exclusiveContract: false)))
             .Concat(originals.Where(o => o.LegalOwner is not null).Select(o => new SqlWriteScopeRequest(
                 new(SqlWriteEntity.Contract, o.ContractId, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared)))
+            .Concat(originals.Select(o => o.LegalParentId).OfType<long>().Distinct().SelectMany(parent =>
+                new[] { SqlWriteScopeRole.Structure, SqlWriteScopeRole.Membership, SqlWriteScopeRole.Identity }
+                    .Select(role => new SqlWriteScopeRequest(new(SqlWriteEntity.Position, parent, role), SqlWriteLockMode.Shared))))
             .Concat(originals.Select(o => new SqlWriteScopeRequest(
                 new(SqlWriteEntity.Procurement, o.ProcurementId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared)))
             .Concat(Field == SqlProcurementField.Supplier ? originals.Select(o => new SqlWriteScopeRequest(
@@ -239,7 +242,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             var now = current[i];
             if (before.ProcurementId != now.ProcurementId ||
                 !SqlPlainPositionRead.SameIdentity(before.Identity, now.Identity) ||
-                !Equals(before.LegalOwner, now.LegalOwner))
+                !Equals(before.LegalOwner, now.LegalOwner) || before.LegalParentId != now.LegalParentId ||
+                before.LegalOutOfKp != now.LegalOutOfKp)
                 throw new SqlWriteDependencyException("Procurement identity or ownership changed.");
             if (before.Companion is not null && !before.Companion.Equals(now.Companion))
                 throw new SqlWriteDependencyException("Procurement dependent stage/source changed after display.");

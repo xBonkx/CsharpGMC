@@ -272,6 +272,15 @@ internal static class SqlSchema32NoteWriterChecks
                     SELECT p.id,N'plan' FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
                     WHERE sy.contract_id IN(@main,@annex);
                 IF @@ROWCOUNT<>2 THROW 51007,'Missing legal procurement fixtures',1;
+                DECLARE @procSystem bigint=(SELECT id FROM dbo.systems WHERE contract_id=@main);
+                DECLARE @procRoot bigint=(SELECT id FROM dbo.positions WHERE system_id=@procSystem);
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order],parent_id)
+                    VALUES(@procSystem,N'Procurement legal component',1,2,0,1,@procRoot);
+                DECLARE @component bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order],out_of_kp)
+                    VALUES(@procSystem,N'Procurement legal extra',1,3,0,2,1);
+                DECLARE @extra bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.procurement(position_id,stage) VALUES(@component,N'plan'),(@extra,N'plan');
                 """,tx);
             // Independent stage group, before business guards. No changes to
             // existing ordinary estimate or legal KS fixture identities.

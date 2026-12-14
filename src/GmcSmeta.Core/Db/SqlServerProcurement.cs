@@ -341,7 +341,7 @@ public static partial class SqlServerProcurement
             if (snapshot.CanWrite && snapshot.Rows.Count <= SqlFeedSnapshot.MaxLargeRows &&
                 SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.ProcurementAll, ct))
             {
-                var ids = snapshot.Rows.Where(row => !row.Work && !row.OutOfKp && row.ParentPositionId is null)
+                var ids = snapshot.Rows.Where(row => !row.Work)
                     .Select(row => row.PositionId).ToArray();
                 var budget = new SqlFeedProjectionBudget();
                 foreach (var batch in SqlFeedSnapshot.Batches(ids, SqlPositionFeedFields.ProcurementScreen))
