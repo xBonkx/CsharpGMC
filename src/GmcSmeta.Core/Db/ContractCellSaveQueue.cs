@@ -368,7 +368,12 @@ public sealed class ContractCellSaveQueue
             {
                 // A network fault can occur after the server committed.
                 // Conservatively require readback and never blind-retry.
-                receipt = Receipt.Reject(ex.Message, unknownCommit: true) with { ScopedIntent = entry.Command?.Intent };
+                receipt = Receipt.Reject(ex.Message, unknownCommit: true) with
+                {
+                    ScopedIntent = entry.Command?.Intent,
+                    ScopedResult = entry.Command is null ? null :
+                        new(SqlWriteExecutionState.Unconfirmed, errorType: ex.GetType().Name)
+                };
             }
             previous = entry.Reservation;
 
