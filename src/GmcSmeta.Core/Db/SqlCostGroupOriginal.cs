@@ -5,7 +5,7 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-public enum SqlCostGroupMode { System, Same, Supplier, SupplierSame, EstimateSame, EstimateCatalog }
+public enum SqlCostGroupMode { System, Same, Supplier, SupplierSame, EstimateSame, EstimateCatalog, SummaryAll }
 
 /// <summary>Frozen full, unfiltered top-row group. Never infer a group from just the
 /// selected IDs; compare the exact displayed membership with a caller-owned Snapshot.
@@ -44,6 +44,8 @@ public sealed class SqlCostGroupOriginal
         this.ownedMaterialsUnsigned = ownedMaterialsUnsigned;
         IsOwnedSummary = ownedSummary;
         ownedSummaryUnsigned = summaryUnsigned;
+        if (mode == SqlCostGroupMode.SummaryAll && !ownedSummary)
+            throw new ArgumentException("Full Summary selection requires an owned display.");
         if (contractId <= 0 || !Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(contractId));
         ArgumentNullException.ThrowIfNull(displayedIds);
         var ids = displayedIds.Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).Order().ToArray();
@@ -207,13 +209,37 @@ public sealed class SqlCostGroupOriginal
         SqlCostGroupMode mode, long? systemId = null, string? name = null, string? unit = null, string? supplier = null)
     {
         if (rows.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
-            mode is not (SqlCostGroupMode.System or SqlCostGroupMode.Same or SqlCostGroupMode.Supplier))
+            mode is not (SqlCostGroupMode.System or SqlCostGroupMode.Same or SqlCostGroupMode.Supplier or SqlCostGroupMode.SummaryAll))
             throw new ArgumentException("Exact displayed Summary selector required.");
         var first = rows[0].Identity;
         var result = new SqlCostGroupOriginal(first.ContractId, mode, systemId, name, unit, supplier,
             rows.Select(row => row.PositionId), ownedSummary: true,
             summaryUnsigned: rows.Any(row => SqlPositionNumericPolicy.RequiresUnsigned(row.Field)))
         { ProtocolEpoch = first.ProtocolEpoch };
+        result.RequireOwnedTargets(rows);
+        return result;
+    }
+
+    // The toolbar may select several full "same" groups, including singleton
+    // groups. Reuse the same key-set evidence and single membership scan.
+    internal static SqlCostGroupOriginal FromOwnedSummarySameSelection(IReadOnlyList<SqlScopedNumericCell> rows,
+        IEnumerable<(string Name, string Unit)> groups)
+    {
+        if (rows.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
+            rows.Any(row => row.Field != SqlPositionNumericField.WorkSell))
+            throw new ArgumentException("Exact bounded Summary markup selection required.");
+        var keys = groups.Take(rows.Count + 1).Select(key => MaterialsMerge.IdentityKey(key.Name, key.Unit))
+            .OrderBy(key => key.Name, StringComparer.Ordinal).ThenBy(key => key.Unit, StringComparer.Ordinal).ToArray();
+        if (keys.Length == 0 || keys.Length > rows.Count || keys.Distinct().Count() != keys.Length ||
+            keys.Any(key => key.Name.Length > MaxKeyChars || key.Unit.Length > MaxKeyChars) ||
+            !keys.ToHashSet().SetEquals(rows.Select(row =>
+                MaterialsMerge.IdentityKey(row.Identity.Name.Value as string, row.Identity.Unit.Value as string))))
+            throw new SqlWriteDependencyException("Displayed Summary group keys changed.");
+        if (keys.Length == 1) return FromOwnedSummary(rows, SqlCostGroupMode.Same, name: keys[0].Name, unit: keys[0].Unit);
+        var ids = rows.Select(row => row.PositionId).Order().ToArray();
+        var result = new SqlCostGroupOriginal(rows[0].ContractId, SqlCostGroupMode.Same, null,
+            null, null, null, ids, selectedMaterialKeys: keys, selectedGroupIds: ids, ownedSummary: true)
+        { ProtocolEpoch = rows[0].Identity.ProtocolEpoch };
         result.RequireOwnedTargets(rows);
         return result;
     }
@@ -269,6 +295,7 @@ public sealed class SqlCostGroupOriginal
         if (materialKeys is not null) return materialKeys.Contains(MaterialsMerge.IdentityKey(name, unit));
         if (Mode == SqlCostGroupMode.EstimateSame) return EstimateGroups.Key(name, unit) == estimateKey;
         if (Mode == SqlCostGroupMode.EstimateCatalog) return Catalog.Key(name, unit) == estimateKey;
+        if (Mode == SqlCostGroupMode.SummaryAll) return IsOwnedSummary;
         if (Mode == SqlCostGroupMode.System) return system == SystemId;
         if (Mode is SqlCostGroupMode.Supplier or SqlCostGroupMode.SupplierSame &&
             !string.Equals(Supplier, supplier ?? "", StringComparison.Ordinal)) return false;

@@ -357,6 +357,24 @@ internal static class SqlSchema32NumericChecks
             if(markupSeedAcks[i].Receipt!.Changes.Any(change=>!change.Before.Equals(change.After)))
                 Applied(markupSeeds[i].CreateInverse(session,markupSeedAcks[i],Guid.NewGuid()));
         Pass("s1_schema32_summary_markup_exact_cost_dependency_and_post_trigger_rollback");
+        // A union includes singleton groups; the full all-row selector cannot
+        // be treated as an explicit subset, even when every supplied row is valid.
+        var markupSelection=kpIds.Select(position=>SqlScopedNumericCell.From(
+            Read(position,SqlPositionNumericField.WorkSell))).ToArray();
+        var selectionKeys=new[]{(tag+" Ё","шт"),(tag+" Е","шт")};
+        var selectionProof=SqlCostGroupOriginal.FromOwnedSummarySameSelection(markupSelection,selectionKeys);
+        Check(selectionProof.Evidence.Equals(SqlCostGroupOriginal.FromOwnedSummarySameSelection(
+            markupSelection,selectionKeys.Reverse()).Evidence),"Summary group selector order changed evidence.");
+        Refuse<SqlWriteDependencyException>(()=>SqlCostGroupOriginal.FromOwnedSummarySameSelection(markupSelection,
+            [(tag+" Ё","шт")]));
+        var incompleteAll=SqlCostGroupOriginal.FromOwnedSummary(markupSelection,SqlCostGroupMode.SummaryAll);
+        var allPairs=markupSelection.Select(cell=>(cell,SqlScopedNumericCell.From(
+            Read(cell.PositionId,SqlPositionNumericField.WorkCost)))).ToArray();
+        var partialAllCommand=SqlPurchasePriceKeyCommand.CreateOwnedLogicalMarkup(nonce,allPairs,Guid.NewGuid(),
+            session,20m,Guid.NewGuid(),incompleteAll);
+        Check(Execute(partialAllCommand).State==SqlWriteExecutionState.Rejected,
+            "All-row Summary selector accepted an incomplete displayed set.");
+        Pass("s1_schema32_summary_markup_multiple_full_groups_and_incomplete_all_rejected");
         var materialNotes = SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
             logicalGroupRows.Select(position=>((long)contract,position)),field:"cost_note").ToArray();
         var noteGroup = SqlCostGroupOriginal.FromOwnedMaterialNotes(materialNotes,tag+" Ё","шт");

@@ -900,8 +900,20 @@ public partial class EstimateView
     private static string? ScopedSummaryNumericField(string column) => column switch
     {
         "qty" => "qty", "m_ucost" => "purchase_price", "m_uprice" => "price",
-        "w_ucost" => "work_cost", "w_usell" => "work_sell", _ => null
+        "w_ucost" => "work_cost", "w_usell" or "markup" => "work_sell", _ => null
     };
+
+    private bool ScopedSummaryInputReady(EstimateDocument estimate) =>
+        _visibleEstimateMode == "summary" && SummarySnapshotReady && ScopedEstimateReady(estimate) &&
+        !_summaryProjection.IsPending && !_summarySearchProjection.IsPending && _summaryDeferredRows is null &&
+        _scopedSummaryCursor is not null;
+
+    private bool ScopedSummaryUnfiltered => !_summaryMissingOn && _summarySelectedSystems.Count == 0 &&
+        string.IsNullOrWhiteSpace(SummarySearch.Text);
+
+    private bool ScopedSummaryHasNumber(long id, string field, SqlWriteFeedCursor summary, ScopedCells originals) =>
+        originals.Numbers.TryGetValue((id, field), out var number) &&
+        number.Identity.ProtocolEpoch == summary.ProtocolEpoch;
 
     private bool ScopedSummaryNumericReady(SummaryRow row, string column, EstimateDocument estimate)
     {
@@ -909,17 +921,15 @@ public partial class EstimateView
             row.Kind is not ("pos" or "system") || row.IsTransport ||
             row.MemberIds.Length is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
             row.MemberIds.Any(id => id <= 0) || row.MemberIds.Distinct().Count() != row.MemberIds.Length ||
-            _visibleEstimateMode != "summary" || !SummarySnapshotReady || !ScopedEstimateReady(estimate) ||
-            _summaryProjection.IsPending || _summarySearchProjection.IsPending || _summaryDeferredRows is not null ||
+            !ScopedSummaryInputReady(estimate) ||
             _scopedSummaryCursor is not { } summary || _scopedSummaryNumbers is not { } originals ||
             _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true ||
-            !row.MemberIds.All(id => originals.Numbers.TryGetValue((id, field), out var number) &&
-                number.Identity.ProtocolEpoch == summary.ProtocolEpoch)) return false;
+            !row.MemberIds.All(id => ScopedSummaryHasNumber(id, field, summary, originals) &&
+                (column != "markup" || ScopedSummaryHasNumber(id, "work_cost", summary, originals)))) return false;
         // A merged row, even a singleton in "same" mode, represents a selector.
         // Do not mistake a filtered subset for the full group.
         if (row.Kind == "system" || _summaryMode == "same")
-            return !_summaryMissingOn && _summarySelectedSystems.Count == 0 &&
-                string.IsNullOrWhiteSpace(SummarySearch.Text) &&
+            return ScopedSummaryUnfiltered &&
                 (row.Kind == "pos" ? _summaryMode == "same" :
                     row.SupplierGroupKey is not null ? _summaryMode == "sup" :
                     _summaryMode == "kp" && row.SystemId > 0);
@@ -941,6 +951,9 @@ public partial class EstimateView
             : _summaryMode == "same"
                 ? SqlCostGroupOriginal.FromOwnedSummary(rows, SqlCostGroupMode.Same, name: row.Name, unit: row.Unit)
                 : null;
+        if (column == "markup")
+            return PrepareScopedSummaryMarkup(row.MemberIds, SummaryMarkupInput.Parse(input)
+                ?? throw new ArgumentException("Недопустимая наценка."), originals, nonce, group);
         var command = group is null
             ? SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, _scopedSession, input,
                 requireInEstimate: true)
@@ -1081,7 +1094,8 @@ public partial class EstimateView
             try
             {
                 var prepared = PrepareScopedSummaryNumeric(row, column, text);
-                _ = SubmitScopedCellAsync(prepared, ids, row.Name, ScopedSummaryNumericField(column)!, text);
+                _ = SubmitScopedCellAsync(prepared, ids, row.Name,
+                    column == "markup" ? "markup" : ScopedSummaryNumericField(column)!, text);
             }
             catch (Exception ex)
             {
@@ -1230,15 +1244,17 @@ public partial class EstimateView
 
     internal void SummaryGrid_ContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
-        if (!SummaryWriteReady ||
+        bool MenuReady() => _scopedReadNonce is null ? SummaryWriteReady :
+            _estimate is { } estimate && ScopedSummaryInputReady(estimate);
+        if (!MenuReady() ||
             ContextMenuTarget.SelectCellRow<SummaryRow>(SummaryGrid, e) is not { Kind: "pos" or "system" } hit ||
-            !SummaryWriteReady)
+            !MenuReady())
         {
             e.Handled = true;
             return;
         }
         var ids = SummarySelectedIds();
-        var supplierIds = SummarySupplierIds();
+        var supplierIds = _scopedReadNonce is null ? SummarySupplierIds() : Array.Empty<long>();
         if (ids.Count == 0 && supplierIds.Length == 0)
         {
             e.Handled = true;
@@ -1248,12 +1264,18 @@ public partial class EstimateView
         var revision = _summaryRevision;
         var connection = _sqlConnectionString;
         var selection = GridSelectionScope.Rows(SummaryGrid).OfType<SummaryRow>().ToArray();
-        bool MenuCurrent() => SummaryWriteReady && _contractId == contractId &&
-            _summaryRevision == revision && connection == _sqlConnectionString &&
+        var nonce = _scopedReadNonce;
+        var cursor = _scopedSummaryCursor;
+        var visit = _summaryFeedVisit;
+        var load = _summaryLoadVersion;
+        bool MenuCurrent() => MenuReady() && _contractId == contractId &&
+            _summaryRevision == revision && connection == _sqlConnectionString && _scopedReadNonce == nonce &&
+            (nonce is null || ReferenceEquals(cursor, _scopedSummaryCursor) && visit == _summaryFeedVisit && load == _summaryLoadVersion) &&
             ContextMenuTarget.MenuScopeCurrent(SummaryGrid, selection, hit);
         var menu = new ContextMenu();
         // The Python action has no icon.
-        var item = new MenuItem { Header = "Наценка на СМР…", IsEnabled = _estimate?.Locked == false };
+        var item = new MenuItem { Header = "Наценка на СМР…", IsEnabled = _estimate?.Locked == false &&
+            (nonce is null || ScopedSummaryMarkupReady(ids, allRows: false)) };
         item.Click += (_, _) =>
         {
             if (SummarySnapshotReady && _estimate?.Locked == false &&
@@ -1342,8 +1364,80 @@ public partial class EstimateView
         return ids;
     }
 
+    private bool ScopedSummaryMarkupReady(IReadOnlyList<long> ids, bool allRows)
+    {
+        if (_estimate is not { Locked: false } estimate || !ScopedSummaryInputReady(estimate) ||
+            _scopedSummaryCursor is not { } cursor || _scopedSummaryNumbers is not { } originals ||
+            _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true ||
+            ids.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
+            ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Count ||
+            !ids.All(id => ScopedSummaryHasNumber(id, "work_sell", cursor, originals) &&
+                ScopedSummaryHasNumber(id, "work_cost", cursor, originals))) return false;
+        return new HashSet<long>(ids).SetEquals(allRows ? SummaryRecs.Select(row => row.Id) : SummarySelectedIds()) &&
+            (allRows || _summaryMode != "same" || ScopedSummaryUnfiltered);
+    }
+
+    private SqlWritePreparedCommand PrepareScopedSummaryMarkup(IReadOnlyList<long> ids, decimal percent,
+        ScopedCells originals, string nonce, SqlCostGroupOriginal? group)
+    {
+        var pairs = ids.Select(id => (originals.Numbers[(id, "work_sell")], originals.Numbers[(id, "work_cost")])).ToArray();
+        var command = SqlPurchasePriceKeyCommand.CreateOwnedLogicalMarkup(nonce, pairs, Guid.NewGuid(),
+            _scopedSession, percent, Guid.NewGuid(), group);
+        return SqlWriteExecutor.Prepare(command.Intent, command);
+    }
+
+    private async Task ApplyScopedSummaryMarkupAsync(List<long> ids, bool allRows)
+    {
+        if (!ScopedSummaryMarkupReady(ids, allRows) || _scopedSummaryNumbers is not { } originals ||
+            _scopedReadNonce is not { } nonce)
+        {
+            SetStatus("Наценка недоступна: нужны точные исходные данные всех позиций (до 32, без неподдерживаемых связей).", true);
+            return;
+        }
+        var cursor = _scopedSummaryCursor;
+        var data = _costSummaryData;
+        var visit = _summaryFeedVisit;
+        var load = _summaryLoadVersion;
+        var mode = _summaryMode;
+        var selection = GridSelectionScope.Rows(SummaryGrid).OfType<SummaryRow>().ToArray();
+        SqlCostGroupOriginal? group;
+        try
+        {
+            var rows = ids.Select(id => originals.Numbers[(id, "work_sell")]).ToArray();
+            group = allRows ? SqlCostGroupOriginal.FromOwnedSummary(rows, SqlCostGroupMode.SummaryAll) :
+                mode == "same" ? SqlCostGroupOriginal.FromOwnedSummarySameSelection(rows, selection.Select(row => (row.Name, row.Unit))) : null;
+        }
+        catch (Exception ex) { SetStatus(ex.Message, true); return; }
+        var caption = allRows ? "Наценка на все позиции" : "Наценка на выбранные позиции";
+        var dialog = new SummaryMarkupDialog($"{caption} ({ids.Count}). Цена клиенту за ед. будет пересчитана от закупа СМР.")
+        { Owner = Window.GetWindow(this) };
+        if (dialog.ShowDialog() != true) return;
+        var input = NumberText.QtyText(dialog.Percent) + " %";
+        try
+        {
+            if (!ScopedSummaryMarkupReady(ids, allRows) || !ReferenceEquals(originals, _scopedSummaryNumbers) ||
+                !ReferenceEquals(cursor, _scopedSummaryCursor) || !ReferenceEquals(data, _costSummaryData) ||
+                nonce != _scopedReadNonce || visit != _summaryFeedVisit || load != _summaryLoadVersion || mode != _summaryMode ||
+                !allRows && !selection.SequenceEqual(GridSelectionScope.Rows(SummaryGrid).OfType<SummaryRow>(), ReferenceEqualityComparer.Instance))
+                throw new SqlWriteDependencyException("Выбор или данные изменились. Откройте диалог снова.");
+            var prepared = PrepareScopedSummaryMarkup(ids, dialog.Percent, originals, nonce, group);
+            await SubmitScopedCellAsync(prepared, ids, caption, "markup", input);
+        }
+        catch (Exception ex)
+        {
+            _cellRecovery.RecordFailure(_cellRecovery.Begin(ids, "markup", input, caption), false, ex.Message);
+            SetStatus(ex.Message, true);
+            ScheduleCellRecoveryReport();
+        }
+    }
+
     private async Task SummaryMarkupAsync(List<long> ids, bool allRows)
     {
+        if (_scopedReadNonce is not null)
+        {
+            await ApplyScopedSummaryMarkupAsync(ids, allRows);
+            return;
+        }
         if (!SummaryWriteReady) return;
         if (ids.Count == 0)
         {

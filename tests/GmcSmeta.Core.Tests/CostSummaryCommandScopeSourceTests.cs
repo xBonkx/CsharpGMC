@@ -15,14 +15,14 @@ public sealed class CostSummaryCommandScopeSourceTests
     public void EmbeddedOwnedSummaryUsesExactNativeNumericOriginalsAndFullSelectors()
     {
         var source = Source("EstimateView.CostSummary.cs");
-        var gate = source.IndexOf("private bool ScopedSummaryNumericReady", StringComparison.Ordinal);
+        var gate = source.IndexOf("private bool ScopedSummaryInputReady", StringComparison.Ordinal);
         var allowed = source.IndexOf("private bool SummaryCellAllowed", StringComparison.Ordinal);
         Assert.True(gate >= 0 && allowed > gate);
         var eligibility = source[gate..allowed];
         Assert.Contains("SummarySnapshotReady", eligibility);
         Assert.Contains("ScopedEstimateReady(estimate)", eligibility);
-        Assert.Contains("_summaryProjection.IsPending || _summarySearchProjection.IsPending", eligibility);
-        Assert.Contains("_summaryDeferredRows is not null", eligibility);
+        Assert.Contains("!_summaryProjection.IsPending && !_summarySearchProjection.IsPending", eligibility);
+        Assert.Contains("_summaryDeferredRows is null", eligibility);
         Assert.Contains("originals.Numbers.TryGetValue((id, field)", eligibility);
         Assert.Contains("number.Identity.ProtocolEpoch == summary.ProtocolEpoch", eligibility);
         Assert.Contains("!_summaryMissingOn", eligibility);
@@ -32,6 +32,8 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.Contains("SqlCostGroupMode.Same", eligibility);
         Assert.Contains("SqlCostGroupMode.Supplier", eligibility);
         Assert.Contains("CreateOwnedLogicalGroup", eligibility);
+        Assert.Contains("ScopedSummaryHasNumber(id, \"work_cost\"", eligibility);
+        Assert.Contains("PrepareScopedSummaryMarkup(row.MemberIds", eligibility);
         foreach (var column in new[] { "qty", "m_ucost", "m_uprice", "w_ucost", "w_usell" })
             Assert.Contains(column, source[source.IndexOf("private static string? ScopedSummaryNumericField", StringComparison.Ordinal)..gate]);
         var commit = source.IndexOf("internal void SummaryGrid_CellEditEnding", allowed, StringComparison.Ordinal);
@@ -45,6 +47,16 @@ public sealed class CostSummaryCommandScopeSourceTests
         var readback = Source("EstimateView.ScopedDiscount.cs");
         Assert.Contains("pending?.Adapter is SqlPurchasePriceKeyCommand planning", readback);
         Assert.Contains("pending.Intent.Changes.Select(change => change.Target.Id)", readback);
+        var markup = source[source.IndexOf("private bool ScopedSummaryMarkupReady", StringComparison.Ordinal)..
+            source.IndexOf("private string? _summaryTransferredSystemsRevision", StringComparison.Ordinal)];
+        Assert.Contains("SqlCostGroupMode.SummaryAll", markup);
+        Assert.Contains("FromOwnedSummarySameSelection", markup);
+        Assert.Contains("CreateOwnedLogicalMarkup", markup);
+        Assert.Contains("ReferenceEquals(originals, _scopedSummaryNumbers)", markup);
+        Assert.Contains("ReferenceEquals(cursor, _scopedSummaryCursor)", markup);
+        Assert.Contains("visit != _summaryFeedVisit", markup);
+        Assert.Contains("await SubmitScopedCellAsync(prepared, ids, caption, \"markup\", input)", markup);
+        Assert.Contains("await ApplyScopedSummaryMarkupAsync(ids, allRows)", markup);
     }
 
     [Fact]
