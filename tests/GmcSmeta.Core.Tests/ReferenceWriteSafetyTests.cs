@@ -109,7 +109,23 @@ public sealed class ReferenceWriteSafetyTests
         Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32",ui);
         Assert.Contains("pending.Command.RequireReadback(fresh, result)",ui);
         Assert.Contains("_pendingTag is not null) { e.Cancel = true; return; }",ui);
-        Assert.Contains("if (_scopedNonce is not null) return;",ui);
+        Assert.Contains("SqlTagUpdateCommand.CreateNew(",ui);
+        Assert.Contains("SqlTagUpdateCommand.CreateDelete(",ui);
+        Assert.Contains("SqlTagUpdateCommand.CaptureDeleteOwnedSchema32Async",ui);
+        Assert.Contains("pending.Command.CaptureReadbackAsync",ui);
+        Assert.Contains("ApplyTagCreate",source);
+        Assert.Contains("ApplyTagDelete",source);
+        Assert.Contains("ReadTagObjects",source);
+        Assert.Contains("OUTPUT DELETED.id,DELETED.form INTO @affected",source);
+        Assert.Contains("actual != expected[index]",source);
+        Assert.Contains("ReadCreatedTagId",source);
+        Assert.Contains("CreateNew(",scoped);
+        Assert.Contains("CreateDelete(",scoped);
+        Assert.Contains("CaptureDeleteOwnedSchema32Async",scoped);
+        Assert.Contains("CaptureReadbackAsync",scoped);
+        Assert.Contains("SqlActLifecycleCommand.CreationMarker",scoped);
+        Assert.Contains("SqlWriteEntity.Object",scoped);
+        Assert.Contains("current != original",scoped);
         Assert.True(ui.IndexOf("pending.Command.RequireReadback(fresh, result)",StringComparison.Ordinal) <
             ui.IndexOf("PublishTagRows(fresh.Rows",StringComparison.Ordinal));
     }
@@ -131,6 +147,34 @@ public sealed class ReferenceWriteSafetyTests
         Assert.Equal("after",first.Intent.Changes.Single(c=>c.Target.Field=="note").Desired.Value);
         Assert.Throws<ArgumentException>(()=>SqlTagUpdateCommand.Create(nonce,cursor,original,
             desired with { Key="another" },Guid.NewGuid(),Guid.NewGuid()));
+    }
+
+    [Fact]
+    public void ScopedTagLifecycleFreezesDeletionObjectsAndCreationIdentity()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 5, 2, 1);
+        var row = new SqlServerWorkspaceNavigation.TagEntry(7,"tag_a","A","{}","old",0,2);
+        var refs = new[] { new SqlServerWorkspaceReferenceWrites.TagObject(10,"tag_a"),
+            new SqlServerWorkspaceReferenceWrites.TagObject(11,"TAG_A") };
+        var original = new SqlTagUpdateCommand.DeleteOriginal(cursor,row,refs);
+        var delete = SqlTagUpdateCommand.CreateDelete(nonce,original,Guid.NewGuid(),Guid.NewGuid());
+        refs[0] = new(99,"tag_a");
+        Assert.Equal(2,delete.Intent.Changes.Count(c=>c.Target.Entity==SqlWriteEntity.Object));
+        Assert.Contains(delete.Intent.Changes,c=>c.Target.Id==10 && c.Target.Entity==SqlWriteEntity.Object);
+        Assert.Equal("TAG_A",delete.Intent.Changes.Single(c=>c.Target.Entity==SqlWriteEntity.Object && c.Target.Id==11).Expected.Value);
+        var update=SqlTagUpdateCommand.Create(nonce,cursor,row,row with { Name="B" },Guid.NewGuid(),Guid.NewGuid());
+        Assert.True(delete.PrepareScope(delete.Intent).ConflictsWith(update.PrepareScope(update.Intent)));
+        var draft=row with { Id=0,Key="",Objects=0 };
+        var operation=Guid.NewGuid();var session=Guid.NewGuid();
+        var create=SqlTagUpdateCommand.CreateNew(nonce,cursor,draft,operation,session);
+        var other=SqlTagUpdateCommand.CreateNew(nonce,cursor,draft with { Note="different" },operation,session);
+        Assert.NotEqual(create.Intent.RequestFingerprint,other.Intent.RequestFingerprint);
+        Assert.True(create.PrepareScope(create.Intent).ConflictsWith(delete.PrepareScope(delete.Intent)));
+        Assert.Throws<ArgumentException>(()=>SqlTagUpdateCommand.CreateDelete(nonce,
+            original with { Row=row with { Documents=1 } },Guid.NewGuid(),Guid.NewGuid()));
+        Assert.Throws<ArgumentException>(()=>SqlTagUpdateCommand.CreateDelete(nonce,
+            original with { Objects=[new(10,"tag_a"),new(10,"tag_a")] },Guid.NewGuid(),Guid.NewGuid()));
     }
 
     [Fact]

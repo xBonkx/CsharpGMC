@@ -382,6 +382,8 @@ public sealed class TagsWindow : Window
     private PendingTag? _pendingTag;
     private readonly Button _saveButton;
     private readonly Button _refreshButton;
+    private readonly Button _newButton;
+    private readonly Button _deleteButton;
     private readonly ListBox _list = new() { Width = 230, DisplayMemberPath = "Name" };
     private readonly TextBox _name = new() { MinHeight = 32 };
     private readonly TextBox _note = new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
@@ -438,10 +440,9 @@ public sealed class TagsWindow : Window
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         var left = new DockPanel { Margin = LayoutSpacing.Get("LayoutFormPairGap") };
         Grid.SetColumn(left, 0); body.Children.Add(left);
-        var manage = WorkspaceWindowUi.Buttons(
-            WorkspaceWindowUi.Button("Новый тег", (_, _) => New()),
-            WorkspaceWindowUi.Button("Удалить", async (_, _) => await DeleteAsync()));
-        if (_scopedNonce is not null) manage.IsEnabled = false;
+        _newButton = WorkspaceWindowUi.Button("Новый тег", (_, _) => New());
+        _deleteButton = WorkspaceWindowUi.Button("Удалить", async (_, _) => await DeleteAsync());
+        var manage = WorkspaceWindowUi.Buttons(_newButton,_deleteButton);
         DockPanel.SetDock(manage, Dock.Bottom); left.Children.Add(manage);
         left.Children.Add(_list);
 
@@ -576,15 +577,7 @@ public sealed class TagsWindow : Window
             _tags.FirstOrDefault();
         _loading = false;
         if (_list.SelectedItem is SqlServerWorkspaceNavigation.TagEntry selected) Show(selected);
-        else if (_scopedNonce is null) New();
-        else
-        {
-            _loading = true;
-            _editingId = 0; _name.Clear(); _note.Clear();
-            foreach (var check in _rules.Values) check.IsChecked = false;
-            _usage.Text = "Нет существующих тегов. Создание в тестовом режиме пока недоступно.";
-            _loading = false;
-        }
+        else New();
         UpdateScopedControls();
     }
 
@@ -592,8 +585,10 @@ public sealed class TagsWindow : Window
     {
         if (_scopedNonce is null || _closed) return;
         var pending = _pendingTag is not null;
-        var editable = !pending && _scopedBasis is not null && _editingId > 0;
+        var editable = !pending && _scopedBasis is not null;
         _saveButton.IsEnabled = editable;
+        _newButton.IsEnabled = editable;
+        _deleteButton.IsEnabled = editable && _editingId > 0;
         _refreshButton.Content = pending ? "Сверить запись…" : "Обновить";
         _list.IsEnabled = !pending && _scopedBasis is not null;
         _name.IsReadOnly = _note.IsReadOnly = !editable;
@@ -616,7 +611,7 @@ public sealed class TagsWindow : Window
 
     private void New()
     {
-        if (_scopedNonce is not null) return;
+        if (_scopedNonce is not null && (_pendingTag is not null || _scopedBasis is null)) return;
         if (_dirty)
         {
             MessageBox.Show(this, "Сначала сохраните изменения или нажмите «Обновить».",
@@ -628,6 +623,7 @@ public sealed class TagsWindow : Window
         foreach (var checkbox in _rules.Values) checkbox.IsChecked = false;
         _usage.Text = "Новый тег: сохраните, чтобы назначить его объекту или документу.";
         _dirty = false; _loading = false;
+        UpdateScopedControls();
         _name.Focus();
     }
 
@@ -646,9 +642,12 @@ public sealed class TagsWindow : Window
         {
             if (_scopedNonce is { } nonce)
             {
-                if (old is null || _scopedBasis is not { } basis)
-                    throw new InvalidOperationException("Нет исходного тега S-01.");
-                var command = SqlTagUpdateCommand.Create(nonce, basis.Cursor, old, entry, Guid.NewGuid(), _tagSession);
+                if (_scopedBasis is not { } basis)
+                    throw new InvalidOperationException("Нет исходного снимка S-01.");
+                var command = _editingId==0
+                    ? SqlTagUpdateCommand.CreateNew(nonce,basis.Cursor,entry,Guid.NewGuid(),_tagSession)
+                    : SqlTagUpdateCommand.Create(nonce, basis.Cursor,
+                        old ?? throw new InvalidOperationException("Нет исходного тега S-01."), entry, Guid.NewGuid(), _tagSession);
                 await SaveScopedTagAsync(command, basis.Cursor);
                 return;
             }
@@ -711,17 +710,18 @@ public sealed class TagsWindow : Window
         // Keep the confirmed receipt until readback succeeds. Refresh retries
         // only the read, never submits the command again.
         _pendingTag = pending with { Confirmed = result };
-        var fresh = await SqlTagUpdateCommand.CaptureOwnedSchema32Async(_connectionString,nonce);
-        pending.Command.RequireReadback(fresh, result);
+        var fresh = await pending.Command.CaptureReadbackAsync(_connectionString,result);
+        var selected = pending.Command.RequireReadback(fresh, result);
         _scopedBasis = fresh;
-        PublishTagRows(fresh.Rows, "", pending.Command.Intent.Changes[0].Target.Id);
         _pendingTag = null;
+        _editingId = selected ?? 0;
+        PublishTagRows(fresh.Rows, "", selected);
     }
 
     private bool RequireRevision()
     {
         if (_scopedNonce is not null)
-            return _pendingTag is null && _scopedBasis is not null && _editingId > 0;
+            return _pendingTag is null && _scopedBasis is not null;
         if (!string.IsNullOrWhiteSpace(_revision)) return true;
         MessageBox.Show(this, "Сначала обновите список и проверьте состояние записи на сервере.", Title);
         return false;
@@ -729,7 +729,6 @@ public sealed class TagsWindow : Window
 
     private async Task DeleteAsync()
     {
-        if (_scopedNonce is not null) return;
         using var operation = _operation.TryEnter(this);
         if (operation is null || !RequireRevision()) return;
         var revision = _revision;
@@ -747,6 +746,28 @@ public sealed class TagsWindow : Window
                 "Удаление тега", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
+        try
+        {
+            if (_scopedNonce is { } nonce)
+            {
+                var basis=_scopedBasis ?? throw new InvalidOperationException("Нет исходного снимка S-01.");
+                // Freeze the exact membership BEFORE the destructive confirmation.
+                var confirmed=await SqlTagUpdateCommand.CaptureDeleteOwnedSchema32Async(_connectionString,nonce,basis.Cursor,item);
+                if (MessageBox.Show(this,
+                    $"Удалить тег «{item.Name}»? У {confirmed.Objects.Count} объектов будет снято наследование тега.",
+                    "Удаление тега", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)!=MessageBoxResult.Yes) return;
+                var command=SqlTagUpdateCommand.CreateDelete(nonce,confirmed,Guid.NewGuid(),_tagSession);
+                await SaveScopedTagAsync(command,confirmed.Cursor);
+                return;
+            }
+        }
+        catch(Exception ex)
+        {
+            if(_pendingTag is null) _scopedBasis=null;
+            WorkspaceWindowUi.Error(this,ex,"Удаление тега");
+            return;
+        }
+        finally { UpdateScopedControls(); }
         if (MessageBox.Show(this,
             $"Удалить тег «{item.Name}»? У {item.Objects} объектов будет снято наследование тега.",
             "Удаление тега", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;

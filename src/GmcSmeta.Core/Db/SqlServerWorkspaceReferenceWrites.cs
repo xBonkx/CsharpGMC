@@ -106,23 +106,7 @@ public static class SqlServerWorkspaceReferenceWrites
         long id;
         if (tag.Id == 0)
         {
-            var basis = TagKey(tag.Name);
-            var key = basis;
-            for (var n = 2; ; n++)
-            {
-                using var check = new SqlCommand(
-                    "SELECT COUNT_BIG(*) FROM dbo.tags WITH (UPDLOCK,HOLDLOCK) WHERE [key]=@key", conn, tx);
-                check.Parameters.Add("@key", SqlDbType.NVarChar, 32).Value = key;
-                if (SqlInteger.RequireInt64(check.ExecuteScalar()) == 0) break;
-                key = WorkspaceReferencePolicy.CollisionKey(basis, n);
-            }
-            using var cmd = new SqlCommand(
-                "INSERT dbo.tags([key],name,rules,note) OUTPUT INSERTED.id VALUES(@key,@name,@rules,@note)", conn, tx);
-            cmd.Parameters.Add("@key", SqlDbType.NVarChar, 32).Value = key;
-            cmd.Parameters.Add("@name", SqlDbType.NVarChar, 120).Value = tag.Name.Trim();
-            cmd.Parameters.Add("@rules", SqlDbType.NVarChar, -1).Value = rules;
-            cmd.Parameters.Add("@note", SqlDbType.NVarChar, -1).Value = tag.Note;
-            id = SqlInteger.RequireInt64(cmd.ExecuteScalar());
+            id = ApplyTagCreate(conn,tx,new TagValues(0,"",tag.Name.Trim(),rules,tag.Note)).Id;
         }
         else
         {
@@ -144,12 +128,15 @@ public static class SqlServerWorkspaceReferenceWrites
             new(row.Id,row.Key,row.Name,row.Rules,row.Note);
     }
 
-    internal static TagValues ReadTagForWrite(SqlConnection conn, SqlTransaction tx, long id)
+    internal static TagValues ReadTagForWrite(SqlConnection conn, SqlTransaction tx, long id,
+        bool forWrite = true,CancellationToken token = default)
     {
+        var hint=forWrite ? " WITH (UPDLOCK,HOLDLOCK)" : "";
         using var cmd = new SqlCommand(
-            "SELECT id,[key],name,rules,note FROM dbo.tags WITH (UPDLOCK,HOLDLOCK) WHERE id=@id", conn, tx);
+            "SELECT id,[key],name,rules,note FROM dbo.tags"+hint+" WHERE id=@id", conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-        using var reader = cmd.ExecuteReader();
+        using var cancellation=SqlReadCancellation.Register(cmd,token);
+        using var reader= (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token);
         if (!reader.Read()) throw new DBConcurrencyException("Тег больше не существует.");
         var row = ReadTagValues(reader);
         if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Неоднозначный тег.");
@@ -211,41 +198,139 @@ public static class SqlServerWorkspaceReferenceWrites
     internal static void LogTagUpdate(SqlConnection conn,SqlTransaction tx,TagValues tag) =>
         Log(conn,tx,"tag",tag.Id,"update",tag.Name);
 
+    // Generated key selection is the existing business rule; the short
+    // transaction protects candidate keys under SQL's own collation.
+    internal static TagValues ApplyTagCreate(SqlConnection conn,SqlTransaction tx,TagValues desired)
+    {
+        if(desired.Id!=0 || desired.Key!="") throw new ArgumentException("Ожидается новый тег.");
+        var basis=TagKey(desired.Name);
+        var key=basis;
+        for(var n=2; ; n=checked(n+1))
+        {
+            using var check=new SqlCommand(
+                "SELECT COUNT_BIG(*) FROM dbo.tags WITH (UPDLOCK,HOLDLOCK) WHERE [key]=@key",conn,tx);
+            check.Parameters.Add("@key",SqlDbType.NVarChar,32).Value=key;
+            if(SqlInteger.RequireInt64(check.ExecuteScalar())==0) break;
+            key=WorkspaceReferencePolicy.CollisionKey(basis,n);
+        }
+        using var cmd=new SqlCommand("""
+            SET NOCOUNT ON;
+            DECLARE @created TABLE(id bigint NOT NULL);
+            INSERT dbo.tags([key],name,rules,note) OUTPUT INSERTED.id INTO @created VALUES(@key,@name,@rules,@note);
+            SELECT t.id,t.[key],t.name,t.rules,t.note FROM dbo.tags t JOIN @created c ON c.id=t.id;
+            """,conn,tx);
+        cmd.Parameters.Add("@key",SqlDbType.NVarChar,32).Value=key;
+        cmd.Parameters.Add("@name",SqlDbType.NVarChar,120).Value=desired.Name;
+        cmd.Parameters.Add("@rules",SqlDbType.NVarChar,-1).Value=(object?)desired.Rules??DBNull.Value;
+        cmd.Parameters.Add("@note",SqlDbType.NVarChar,-1).Value=(object?)desired.Note??DBNull.Value;
+        using var reader=cmd.ExecuteReader();
+        if(!reader.Read()) throw new DBConcurrencyException("Тег не создан.");
+        var actual=ReadTagValues(reader);
+        if(actual.Id<=0 || actual!=(desired with { Id=actual.Id,Key=key }) || reader.Read() || reader.NextResult())
+            throw new DBConcurrencyException("SQL не подтвердил точный новый тег.");
+        return actual;
+    }
+
+    internal sealed record TagObject(long Id,string Form);
+
+    internal static TagObject[] ReadTagObjects(SqlConnection conn,SqlTransaction tx,string key,
+        bool forWrite,CancellationToken token=default)
+    {
+        var hint=forWrite ? " WITH (UPDLOCK,HOLDLOCK)" : "";
+        using var cmd=new SqlCommand("SELECT id,form FROM dbo.objects"+hint+" WHERE form=@key ORDER BY id",conn,tx);
+        cmd.Parameters.Add("@key",SqlDbType.NVarChar,32).Value=key;
+        using var cancellation=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        var rows=new List<TagObject>();
+        while(reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            rows.Add(new(SqlInteger.ReadInt64(reader,0),reader.GetString(1)));
+        }
+        if(reader.NextResult()) throw new InvalidDataException("Лишний результат списка объектов.");
+        return rows.ToArray();
+    }
+
+    internal static void RequireNoTagDocuments(SqlConnection conn,SqlTransaction tx,string key,
+        bool forWrite,CancellationToken token=default)
+    {
+        var hint=forWrite ? " WITH (UPDLOCK,HOLDLOCK)" : "";
+        using var cmd=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.contracts"+hint+" WHERE form=@key",conn,tx);
+        cmd.Parameters.Add("@key",SqlDbType.NVarChar,32).Value=key;
+        using var cancellation=SqlReadCancellation.Register(cmd,token);
+        if(SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,token))!=0)
+            throw new InvalidOperationException("Тег используется документами. Сначала измените свойства этих документов.");
+    }
+
+    // One transaction, no per-object DML; the exact pre-image and final SQL
+    // values must match the confirmed affected set before deleting the tag.
+    internal static void ApplyTagDelete(SqlConnection conn,SqlTransaction tx,TagValues tag,
+        IReadOnlyList<TagObject>? confirmed)
+    {
+        RequireNoTagDocuments(conn,tx,tag.Key,true);
+        var expected=ReadTagObjects(conn,tx,tag.Key,true);
+        if(confirmed is not null && !confirmed.SequenceEqual(expected))
+            throw new SqlWriteDependencyException("Состав объектов с тегом изменился. Подтвердите удаление заново.");
+        if(expected.Length>0)
+        {
+            using var cmd=new SqlCommand("""
+                SET NOCOUNT ON;
+                DECLARE @affected TABLE(id bigint NOT NULL,old_form nvarchar(32) NOT NULL);
+                UPDATE dbo.objects SET form=N'' OUTPUT DELETED.id,DELETED.form INTO @affected WHERE form=@key;
+                SELECT a.id,a.old_form,o.form FROM @affected a JOIN dbo.objects o ON o.id=a.id ORDER BY a.id;
+                """,conn,tx);
+            cmd.Parameters.Add("@key",SqlDbType.NVarChar,32).Value=tag.Key;
+            using var reader=cmd.ExecuteReader();
+            for(var index=0;index<expected.Length;index++)
+            {
+                if(!reader.Read()) throw new DBConcurrencyException("Не все объекты обновлены.");
+                var actual=new TagObject(SqlInteger.ReadInt64(reader,0),reader.GetString(1));
+                if(actual != expected[index] || reader.IsDBNull(2) || reader.GetString(2)!="")
+                    throw new DBConcurrencyException("SQL не подтвердил точное снятие тега с объекта.");
+            }
+            if(reader.Read() || reader.NextResult()) throw new DBConcurrencyException("Изменены лишние объекты.");
+        }
+        using var delete=new SqlCommand("""
+            SET NOCOUNT ON;
+            DECLARE @removed TABLE(id bigint NOT NULL);
+            DELETE dbo.tags OUTPUT DELETED.id INTO @removed WHERE id=@id;
+            SELECT COUNT_BIG(*) FROM @removed WHERE id=@id AND NOT EXISTS(SELECT 1 FROM dbo.tags WHERE id=@id);
+            """,conn,tx);
+        delete.Parameters.Add("@id",SqlDbType.BigInt).Value=tag.Id;
+        if(SqlInteger.RequireInt64(delete.ExecuteScalar())!=1)
+            throw new DBConcurrencyException("SQL не подтвердил удаление тега.");
+    }
+
+    internal static void LogTagLifecycle(SqlConnection conn,SqlTransaction tx,TagValues tag,string action,string details) =>
+        Log(conn,tx,"tag",tag.Id,action,details);
+
+    internal static long ReadCreatedTagId(SqlConnection conn,SqlTransaction tx,string details,
+        CancellationToken token=default)
+    {
+        using var cmd=new SqlCommand("""
+            SELECT entity_id FROM dbo.change_log
+            WHERE entity=N'tag' AND action=N'create'
+              AND CONVERT(varbinary(max),details)=CONVERT(varbinary(max),@details);
+            """,conn,tx);
+        cmd.Parameters.Add("@details",SqlDbType.NVarChar,256).Value=details;
+        using var cancellation=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        if(!reader.Read()) throw new SqlWriteDependencyException("Нет журнала создания тега.");
+        var id=SqlInteger.ReadInt64(reader,0);
+        if(id<=0 || reader.Read() || reader.NextResult())
+            throw new SqlWriteDependencyException("Неоднозначный журнал создания тега.");
+        return id;
+    }
+
     public static void DeleteTag(string connectionString, long id, string expectedRevision)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision);
-        string key;
-        string name;
-        using (var cmd = new SqlCommand(
-            "SELECT [key],name FROM dbo.tags WITH (UPDLOCK,HOLDLOCK) WHERE id=@id", conn, tx))
-        {
-            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-            using var r = cmd.ExecuteReader();
-            if (!r.Read()) throw new ArgumentException("Тег не найден.");
-            key = r.GetString(0);
-            name = r.GetString(1);
-        }
-        using (var cmd = new SqlCommand(
-            "SELECT COUNT_BIG(*) FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE form=@key", conn, tx))
-        {
-            cmd.Parameters.Add("@key", SqlDbType.NVarChar, 32).Value = key;
-            if (SqlInteger.RequireInt64(cmd.ExecuteScalar()) != 0)
-                throw new InvalidOperationException("Тег используется документами. Сначала измените свойства этих документов.");
-        }
-        using (var cmd = new SqlCommand("UPDATE dbo.objects SET form=N'' WHERE form=@key", conn, tx))
-        {
-            cmd.Parameters.Add("@key", SqlDbType.NVarChar, 32).Value = key;
-            cmd.ExecuteNonQuery();
-        }
-        using (var cmd = new SqlCommand("DELETE dbo.tags WHERE id=@id", conn, tx))
-        {
-            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-            if (cmd.ExecuteNonQuery() != 1) throw new DBConcurrencyException("Тег уже удалён.");
-        }
-        Log(conn, tx, "tag", id, "delete", name);
+        var tag=ReadTagForWrite(conn,tx,id);
+        ApplyTagDelete(conn,tx,tag,null);
+        Log(conn,tx,"tag",id,"delete",tag.Name);
         SqlServerWorkspace.BumpRevision(conn, tx);
         tx.Commit();
     }
