@@ -22,7 +22,7 @@ public static partial class SqlServerProcurement
         if (!found) return "Позиция не найдена в данном договоре.";
         if (locked) return "Договор/ДС заблокирован.";
         if (!rootExtra) return "Это не корневая дополнительная закупка вне КП.";
-        if (children) return "Есть комплектующие; удаляйте их отдельным безопасным сценарием.";
+        if (children) return "Есть комплектующие или связанные этапы; удаляйте их отдельным безопасным сценарием.";
         if (inActs) return "Позиция используется в КС; удаление запрещено.";
         if (movements) return "Есть проведённые движения/выдачи; удаление запрещено.";
         if (shipments) return "Есть ведомости выдачи; удаление запрещено.";
@@ -36,7 +36,7 @@ public static partial class SqlServerProcurement
     // Keep every original dependency predicate and lock hint; project the system
     // identity in the same read and preserve input order for preview and audit.
     private static IReadOnlyList<ExtraInspection> InspectExtras(
-        SqlConnection conn, SqlTransaction? tx, int contractId, IReadOnlyList<long> ids)
+        SqlConnection conn, SqlTransaction? tx, int contractId, IReadOnlyList<long> ids, CancellationToken token = default)
     {
         const string failed = "BLOCKED";
         const string sql = @"SELECT p.id,p.system_id,p.name,c.locked,
@@ -68,14 +68,17 @@ public static partial class SqlServerProcurement
         {
             // Preview is read-only; only the caller-owned write transaction
             // holds dependency ranges until the final DML and receipt.
-            var query = tx is null ? sql.Replace(" WITH(UPDLOCK,HOLDLOCK)", "", StringComparison.Ordinal)
+            token.ThrowIfCancellationRequested();
+            var query = tx is null || tx.IsolationLevel == IsolationLevel.Snapshot
+                ? sql.Replace(" WITH(UPDLOCK,HOLDLOCK)", "", StringComparison.Ordinal)
                 .Replace(" WITH(HOLDLOCK)", "", StringComparison.Ordinal) : sql;
             using var cmd = new SqlCommand(query +
                 string.Join(",", Enumerable.Range(0, chunk.Length).Select(i => $"@p{i}")) + ")", conn, tx);
             cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             for (var i = 0; i < chunk.Length; i++)
                 cmd.Parameters.Add($"@p{i}", SqlDbType.BigInt).Value = chunk[i];
-            using var reader = cmd.ExecuteReader();
+            using var cancellation = SqlReadCancellation.Register(cmd, token);
+            using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
             while (reader.Read())
             {
                 var id = SqlInteger.ReadInt64(reader, 0);
@@ -196,7 +199,7 @@ public static partial class SqlServerProcurement
             using var renumber = new SqlCommand(
                 "WITH ordered AS (SELECT id, ROW_NUMBER() OVER(ORDER BY [order],id)-1 AS n " +
                 "FROM dbo.positions WHERE system_id=@sys) UPDATE p SET [order]=o.n " +
-                "FROM dbo.positions p JOIN ordered o ON o.id=p.id", conn, tx);
+                "FROM dbo.positions p JOIN ordered o ON o.id=p.id WHERE p.[order] IS NULL OR p.[order]<>o.n", conn, tx);
             renumber.Parameters.Add("@sys", SqlDbType.BigInt).Value = systemId;
             renumber.ExecuteNonQuery();
         }
