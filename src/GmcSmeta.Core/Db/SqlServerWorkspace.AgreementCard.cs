@@ -19,6 +19,8 @@ public static partial class SqlServerWorkspace
         public SqlServerAgreements.Values? SelectedLegal { get; init; }
         public IReadOnlyList<SqlServerAgreements.Company> LegalCompanies { get; init; } = Array.Empty<SqlServerAgreements.Company>();
         public IReadOnlyList<AgreementCardDocument> Documents { get; init; } = Array.Empty<AgreementCardDocument>();
+        internal SqlWriteFeedCursor? ScopedCursor { get; init; }
+        internal SqlServerAgreementFiles.ScopedHistory? ScopedPdfHistory { get; init; }
     }
 
     public sealed record AgreementCardDocument(DocRow Document, string Contractor)
@@ -35,42 +37,70 @@ public static partial class SqlServerWorkspace
         for (var attempt = 0; attempt < 2; attempt++)
         {
             var revision = SqlServerDatabase.Revision(conn);
-            var properties = ReadObject(conn, objectId);
-            var print = SqlServerKsRequisites.ReadShared(conn, objectId);
-            var metadata = Workspace.ReadObjectDocumentMetadata(conn, objectId);
-            var enabled = SqlServerAgreements.Enabled(conn);
-            var cards = enabled ? SqlServerAgreements.ReadEnabled(conn, objectId)
-                : Array.Empty<SqlServerAgreements.Values>();
-            var selected = SelectLegalCard(cards, legalId);
-            var requiresLegalSelection = enabled && legalId is null && cards.Count > 1;
-            if (selected is not null) print = selected.Print;
-            var agreement = enabled ? (selected is { CompanyId: long companyId } ?
-                new AgreementPresentation.Requisites(selected.Number, selected.Date, companyId) : null) : AgreementPresentation.Resolve(metadata);
-            // Legal picker already needs the full signatory list; its names
-            // are the same company names used in the document projection.
-            var legalCompanies = enabled ? SqlServerAgreements.Companies(conn)
-                : Array.Empty<SqlServerAgreements.Company>();
-            var companies = enabled
-                ? legalCompanies.ToDictionary(c => c.Id, c => c.Name)
-                : Companies(conn).ToDictionary(c => c.Id, c => c.Name);
-            string CompanyName(long? id) => id is long key && companies.TryGetValue(key, out var name) ? name : "";
-            var company = CompanyName(agreement?.CompanyId);
-            // Legal identity is explicit, never inferred from number/date or
-            // the first agreement on the construction object. A new legal
-            // card has no annexes yet. Legacy object-wide behavior remains.
-            var legalDocumentIds = enabled && selected is not null
-                ? ReadAgreementDocumentIds(conn, objectId, selected.Id) : new HashSet<long>();
-            var documents = metadata.Where(d => d.Kind is "main" or "dop")
-                .Where(d => !enabled || legalDocumentIds.Contains(d.Id))
-                .Select(d => new AgreementCardDocument(d, CompanyName(d.CompanyId))).ToArray();
-            var tags = ObjectTags(conn, properties.Form);
-            var signedFiles = selected is null ? Array.Empty<SqlServerAgreementFiles.SignedFile>()
-                : SqlServerAgreementFiles.ReadSigned(conn, objectId, selected.Id);
-            var signedPdf = signedFiles.FirstOrDefault()?.Path ?? "";
+            var snapshot = ReadAgreementCardCore(conn, objectId, legalId, revision, null, null, default);
             if (!string.IsNullOrWhiteSpace(revision) && revision == SqlServerDatabase.Revision(conn))
-                return new(properties, print, agreement, company, tags, revision) { Documents = documents, SignedLegalPdf = signedPdf, SignedLegalFiles = signedFiles, LegalEnabled = enabled, RequiresLegalSelection = requiresLegalSelection, LegalCards = cards, SelectedLegal = selected, LegalCompanies = legalCompanies };
+                return snapshot;
         }
         throw new InvalidOperationException("Реквизиты изменились во время чтения. Откройте страницу заново.");
+    }
+
+    internal static Task<AgreementCardSnapshot> ReadAgreementCardOwnedSchema32Async(string connectionString,
+        string nonce, int objectId, long? legalId = null, CancellationToken token = default) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
+            return ReadAgreementCardCore(conn, objectId, legalId, "", tx, cursor, ct);
+        }, token);
+
+    private static AgreementCardSnapshot ReadAgreementCardCore(SqlConnection conn, int objectId, long? legalId,
+        string revision, SqlTransaction? tx, SqlWriteFeedCursor? cursor, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var properties = ReadObject(conn, objectId, tx);
+        var print = SqlServerKsRequisites.ReadShared(conn, objectId, tx);
+        var metadata = Workspace.ReadObjectDocumentMetadata(conn, objectId, tx, token);
+        var enabled = SqlServerAgreements.Enabled(conn, tx, token);
+        if (tx is not null && !enabled)
+            throw new SqlWriteDependencyException("Юридическая схема S-01 недоступна.");
+        var cards = enabled ? SqlServerAgreements.ReadEnabled(conn, objectId, tx, token)
+            : Array.Empty<SqlServerAgreements.Values>();
+        var selected = SelectLegalCard(cards, legalId);
+        var requiresLegalSelection = enabled && legalId is null && cards.Count > 1;
+        if (selected is not null) print = selected.Print;
+        var agreement = enabled ? (selected is { CompanyId: long companyId } ?
+            new AgreementPresentation.Requisites(selected.Number, selected.Date, companyId) : null) : AgreementPresentation.Resolve(metadata);
+        // Legal picker already needs the full signatory list; its names
+        // are the same company names used in the document projection.
+        var legalCompanies = enabled ? SqlServerAgreements.Companies(conn, tx, token)
+            : Array.Empty<SqlServerAgreements.Company>();
+        var companies = enabled
+            ? legalCompanies.ToDictionary(c => c.Id, c => c.Name)
+            : Companies(conn, token).ToDictionary(c => c.Id, c => c.Name);
+        string CompanyName(long? id) => id is long key && companies.TryGetValue(key, out var name) ? name : "";
+        var company = CompanyName(agreement?.CompanyId);
+        // Legal identity is explicit, never inferred from number/date or
+        // the first agreement on the construction object. A new legal
+        // card has no annexes yet. Legacy object-wide behavior remains.
+        var legalDocumentIds = enabled && selected is not null
+            ? ReadAgreementDocumentIds(conn, objectId, selected.Id, tx, token) : new HashSet<long>();
+        var documents = metadata.Where(d => d.Kind is "main" or "dop")
+            .Where(d => !enabled || legalDocumentIds.Contains(d.Id))
+            .Select(d => new AgreementCardDocument(d, CompanyName(d.CompanyId))).ToArray();
+        var tags = ObjectTags(conn, properties.Form, tx);
+        var pdfHistory = tx is not null && cursor is not null && selected is not null
+            ? SqlServerAgreementFiles.CaptureHistory(conn, tx, objectId, selected.Id, cursor, token) : null;
+        var signedFiles = selected is null ? Array.Empty<SqlServerAgreementFiles.SignedFile>()
+            : tx is null ? SqlServerAgreementFiles.ReadSigned(conn, objectId, selected.Id)
+            : pdfHistory!.Files;
+        var signedPdf = signedFiles.FirstOrDefault()?.Path ?? "";
+        token.ThrowIfCancellationRequested();
+        return new(properties, print, agreement, company, tags, revision)
+        {
+            Documents = documents, SignedLegalPdf = signedPdf, SignedLegalFiles = signedFiles,
+            LegalEnabled = enabled, RequiresLegalSelection = requiresLegalSelection, LegalCards = cards,
+            SelectedLegal = selected, LegalCompanies = legalCompanies,
+            ScopedCursor = cursor, ScopedPdfHistory = pdfHistory
+        };
     }
 
     public static SqlServerAgreements.Values? SelectLegalCard(IReadOnlyList<SqlServerAgreements.Values> cards, long? legalId)
@@ -82,17 +112,23 @@ public static partial class SqlServerWorkspace
         return cards.Count == 1 ? cards[0] : null;
     }
 
-    private static HashSet<long> ReadAgreementDocumentIds(SqlConnection conn, long objectId, long legalId)
+    private static HashSet<long> ReadAgreementDocumentIds(SqlConnection conn, long objectId, long legalId,
+        SqlTransaction? tx = null, CancellationToken token = default)
     {
         using var cmd = new SqlCommand(
             "SELECT c.id FROM dbo.contracts c JOIN dbo.agreements a ON a.id=c.agreement_id " +
             "WHERE c.object_id=@object AND a.object_id=@object AND a.id=@legal AND a.archived=0 " +
-            "AND c.kind IN (N'main',N'dop')", conn);
+            "AND c.kind IN (N'main',N'dop')", conn, tx);
         cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
         cmd.Parameters.Add("@legal", SqlDbType.BigInt).Value = legalId;
-        using var reader = cmd.ExecuteReader();
+        using var registration = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         var ids = new HashSet<long>();
-        while (reader.Read()) ids.Add(SqlInteger.ReadInt64(reader, 0));
+        while (reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            ids.Add(SqlInteger.ReadInt64(reader, 0));
+        }
         return ids;
     }
 

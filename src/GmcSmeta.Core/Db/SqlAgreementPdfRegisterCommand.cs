@@ -13,7 +13,9 @@ internal sealed class SqlAgreementPdfRegisterCommand : ISqlWriteAdapter
     public string Kind => FixtureKind;
     private readonly long agreementId,objectId;
     private readonly string folder;
+    private readonly SqlServerAgreementFiles.ScopedOriginal original;
     private readonly SqlServerAgreementFiles.PublishedPdf pdf;
+    internal SqlServerAgreementFiles.PublishedPdf Published => pdf;
     private readonly SqlWriteScopePlan scope;
 
     private SqlAgreementPdfRegisterCommand(string connection,string nonce,SqlServerAgreementFiles.ScopedOriginal original,
@@ -27,6 +29,7 @@ internal sealed class SqlAgreementPdfRegisterCommand : ISqlWriteAdapter
         agreementId=original.AgreementId;
         objectId=original.ObjectId;
         folder=original.Folder;
+        this.original=original;
         this.pdf=pdf with { Hash=Convert.ToHexString(hash) };
         var target=new SqlWriteTarget(SqlWriteEntity.Agreement,agreementId,"signed_pdf_register");
         Intent=new(operation,session,Kind,[new(target,SqlWriteValue.From(null),Proof(this.pdf))],
@@ -50,6 +53,26 @@ internal sealed class SqlAgreementPdfRegisterCommand : ISqlWriteAdapter
 
     private static SqlWriteValue Proof(SqlServerAgreementFiles.PublishedPdf pdf)=>
         SqlWriteValue.From(SqlActSignatureCommand.Digest(pdf));
+
+    // A confirmed transaction receipt is not a successful fresh card read.
+    // Accept the exact registered version even if another PDF was added later.
+    internal SqlServerAgreementFiles.SignedFile RequireReadback(SqlServerWorkspace.AgreementCardSnapshot snapshot,
+        SqlWriteExecutionResult result)
+    {
+        SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId,Intent,result);
+        if(snapshot.ScopedPdfHistory?.Original is not { } current || current.AgreementId!=agreementId ||
+            current.ObjectId!=objectId || current.Cursor.IsPartial ||
+            current.Cursor.ProtocolEpoch!=original.Cursor.ProtocolEpoch ||
+            current.Cursor.TrackingStartVersion!=original.Cursor.TrackingStartVersion ||
+            current.Cursor.JournalTableObjectId!=original.Cursor.JournalTableObjectId ||
+            current.Cursor.Version<original.Cursor.Version)
+            throw new SqlWriteDependencyException("Не подтверждён исходный договор PDF.");
+        var matches=snapshot.SignedLegalFiles.Where(file=>file.Id>0 &&
+            file.Name==pdf.Name && file.Path==pdf.Path && file.Hash==pdf.Hash).Take(2).ToArray();
+        if(matches.Length!=1)
+            throw new SqlWriteDependencyException("Подтверждённая регистрация PDF не видна в карточке.");
+        return matches[0];
+    }
 
     private void RequireIntent(SqlWriteIntent intent)
     {

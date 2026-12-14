@@ -121,10 +121,16 @@ public static class SqlServerAgreementFiles
         SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
         {
             var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
-            var folder=ReadActiveFolder(conn,tx,agreementId,objectId,false,ct);
-            var original=new ScopedOriginal(agreementId,objectId,folder,cursor);
-            return new ScopedHistory(original,ReadSigned(conn,tx,objectId,agreementId,true,ct));
+            return CaptureHistory(conn,tx,objectId,agreementId,cursor,ct);
         },token);
+
+    internal static ScopedHistory CaptureHistory(SqlConnection conn,SqlTransaction tx,long objectId,long agreementId,
+        SqlWriteFeedCursor cursor,CancellationToken token)
+    {
+        var folder=ReadActiveFolder(conn,tx,agreementId,objectId,false,token);
+        var original=new ScopedOriginal(agreementId,objectId,folder,cursor);
+        return new ScopedHistory(original,ReadSigned(conn,tx,objectId,agreementId,true,token));
+    }
 
     // Exact chosen immutable version, not the latest file or a global revision.
     // Do not keep a connection or a Snapshot transaction open while hashing the file.
@@ -139,23 +145,25 @@ public static class SqlServerAgreementFiles
             !history.Files.Contains(selected))
             throw new ArgumentException("Выберите точную версию PDF из исходного списка.");
 
-        Task<SignedFile> ReadSelected() => SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
+        Task<(SignedFile File,SqlWriteFeedCursor Cursor)> ReadSelected(SqlWriteFeedCursor displayed) =>
+            SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
         {
-            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
-            if(cursor.ProtocolEpoch!=original.Cursor.ProtocolEpoch)
-                throw new SqlWriteDependencyException("Режим записи изменился. Откройте карточку заново.");
-            return ReadVerifiedFile(conn,tx,original.ObjectId,original.AgreementId,selected.Id,ct);
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
+            var folder=ReadActiveFolder(conn,tx,original.AgreementId,original.ObjectId,false,ct);
+            if(!string.Equals(folder,original.Folder,StringComparison.Ordinal))
+                throw new SqlWriteDependencyException("Папка карточки PDF изменилась.");
+            return (ReadVerifiedFile(conn,tx,original.ObjectId,original.AgreementId,selected.Id,ct),cursor);
         },token);
 
-        var before = await ReadSelected().ConfigureAwait(false);
-        if(before!=selected) throw new SqlWriteDependencyException("Выбранный PDF изменился.");
+        var before = await ReadSelected(original.Cursor).ConfigureAwait(false);
+        if(before.File!=selected) throw new SqlWriteDependencyException("Выбранный PDF изменился.");
         token.ThrowIfCancellationRequested();
         GmcSmeta.Core.Demo.DemoMode.ProfilePath(selected.Path);
         // Existing hash verification runs outside the SQL snapshot; no new SQL worker.
         await Task.Run(()=>AgreementPdfIntegrity.Verify(selected.Path,Convert.FromHexString(selected.Hash!)),token)
             .ConfigureAwait(false);
-        var after = await ReadSelected().ConfigureAwait(false);
-        if (before != selected || after != selected)
+        var after = await ReadSelected(before.Cursor).ConfigureAwait(false);
+        if (before.File != selected || after.File != selected)
             throw new SqlWriteDependencyException("Выбранный PDF изменился во время проверки.");
         token.ThrowIfCancellationRequested();
         return selected.Path;

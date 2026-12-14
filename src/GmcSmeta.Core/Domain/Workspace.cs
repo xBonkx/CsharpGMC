@@ -148,6 +148,10 @@ public static class Workspace
     public static List<DocRow> ReadObjectDocumentMetadata(DbConnection conn, int objectId) =>
         ReadDocuments(conn, objectId, false);
 
+    internal static List<DocRow> ReadObjectDocumentMetadata(Microsoft.Data.SqlClient.SqlConnection conn, int objectId,
+        Microsoft.Data.SqlClient.SqlTransaction? tx, CancellationToken token) =>
+        ReadDocuments(conn, objectId, false, tx, token);
+
     /// <summary>Single print header, without unrelated contract totals.</summary>
     public static DocRow? ReadDocumentMetadata(DbConnection conn, int contractId, CancellationToken token = default,
         Microsoft.Data.SqlClient.SqlTransaction? transaction = null)
@@ -191,14 +195,21 @@ public static class Workspace
             "ORDER BY object_id, \"order\", id";
     }
 
-    private static List<DocRow> ReadDocuments(DbConnection conn, int? objectId, bool includeTotals)
+    private static List<DocRow> ReadDocuments(DbConnection conn, int? objectId, bool includeTotals,
+        Microsoft.Data.SqlClient.SqlTransaction? tx = null, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
+        if (tx is not null && includeTotals) throw new ArgumentException("Use scoped financial projection for totals.");
         var totals = includeTotals ? Totals.ReadAll(conn).ToDictionary(t => t.Id) : null;
+        var legal = tx is null ? LegalMetadataEnabled(conn, token) :
+            SqlServerAgreements.Enabled((Microsoft.Data.SqlClient.SqlConnection)conn, tx, token);
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = DocumentQuery(objectId, legal: LegalMetadataEnabled(conn), sqlServer: conn is Microsoft.Data.SqlClient.SqlConnection);
+        cmd.Transaction = tx;
+        cmd.CommandText = DocumentQuery(objectId, legal: legal, sqlServer: conn is Microsoft.Data.SqlClient.SqlConnection);
         if (objectId is int scopeId) AddObjectParameter(cmd, scopeId);
-        using var reader = cmd.ExecuteReader();
-        return ReadDocumentRows(reader, totals);
+        using var registration = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        return ReadDocumentRows(reader, totals, token);
     }
 
     private static List<DocRow> ReadDocumentRows(DbDataReader reader, IReadOnlyDictionary<int, ContractTotals>? totals,

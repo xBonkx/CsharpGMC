@@ -202,6 +202,7 @@ public sealed class SqlSchema32NoteAdmissionTests
         Assert.Throws<InvalidOperationException>(() => SqlContractDiscountCommand.CaptureOwnedSchema32Async(cs,Nonce,7));
         Assert.Throws<InvalidOperationException>(() => SqlServerAttachments.CaptureOwnedSchema32Async(cs,Nonce,7));
         Assert.Throws<InvalidOperationException>(() => SqlServerAgreementFiles.CaptureOwnedSchema32Async(cs,Nonce,1,7));
+        Assert.Throws<InvalidOperationException>(() => SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async(cs,Nonce,1,7));
     }
 
     private sealed class WrongAdapter(string kind = SqlSchema32NoteCommand.CommandKind) : ISqlWriteAdapter

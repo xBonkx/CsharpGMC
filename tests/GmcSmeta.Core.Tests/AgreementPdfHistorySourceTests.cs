@@ -21,17 +21,17 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("CaptureOwnedHistoryAsync",sql);
         Assert.Contains("VerifySelectedOwnedSchema32Async",sql);
         Assert.Contains("ReadVerifiedFile(conn,tx",sql);
-        Assert.Contains("if (before != selected || after != selected)",sql);
+        Assert.Contains("if (before.File != selected || after.File != selected)",sql);
         Assert.Contains("SqlFeedSnapshot.CaptureSchema32ReadCursor",sql);
         Assert.Contains("AgreementPdfIntegrity.Verify(selected.Path,Convert.FromHexString(selected.Hash!))",sql);
         var owned = sql[sql.IndexOf("internal static async Task<string> VerifySelectedOwnedSchema32Async",StringComparison.Ordinal)..];
         owned = owned[..owned.IndexOf("internal static string DemoSignedFolder",StringComparison.Ordinal)];
         Assert.DoesNotContain("SqlServerDatabase.Revision",owned);
         Assert.DoesNotContain("SqlServerDatabase.Open(",owned);
-        Assert.True(owned.IndexOf("var before = await ReadSelected()",StringComparison.Ordinal) <
+        Assert.True(owned.IndexOf("var before = await ReadSelected(original.Cursor)",StringComparison.Ordinal) <
             owned.IndexOf("AgreementPdfIntegrity.Verify(selected.Path",StringComparison.Ordinal));
         Assert.True(owned.IndexOf("AgreementPdfIntegrity.Verify(selected.Path",StringComparison.Ordinal) <
-            owned.IndexOf("var after = await ReadSelected()",StringComparison.Ordinal));
+            owned.IndexOf("var after = await ReadSelected(before.Cursor)",StringComparison.Ordinal));
         var card = ReadSource("src/GmcSmeta.Core/Db/SqlServerWorkspace.AgreementCard.cs");
         Assert.Contains("ReadSigned(conn, objectId, selected.Id)",card);
         Assert.Contains("SignedLegalFiles = signedFiles",card);
@@ -126,5 +126,26 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Throws<ArgumentException>(() => GmcSmeta.Core.Db.SqlAgreementPdfRegisterCommand.Create(cs, nonce, basis,
             new("scan.pdf", Path.Combine(root, "scan.pdf"), new string('A', 64)), operation, session));
         Assert.False(Directory.Exists(root));
+    }
+
+    [Fact]
+    public void ScopedCardAndPdfReadUseOneSnapshotAndExactRecheckWithoutGlobalRevision()
+    {
+        var card=ReadSource("src/GmcSmeta.Core/Db/SqlServerWorkspace.AgreementCard.cs");
+        Assert.Contains("ReadAgreementCardOwnedSchema32Async",card);
+        Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async",card);
+        Assert.Contains("ReadAgreementCardCore(conn, objectId, legalId, \"\", tx, cursor, ct)",card);
+        Assert.Contains("Workspace.ReadObjectDocumentMetadata(conn, objectId, tx, token)",card);
+        Assert.Contains("ReadObject(conn, objectId, tx)",card);
+        Assert.Contains("SqlServerAgreements.ReadEnabled(conn, objectId, tx, token)",card);
+        Assert.Contains("ScopedPdfHistory = pdfHistory",card);
+        Assert.Contains("SqlServerAgreementFiles.CaptureHistory(conn, tx, objectId, selected.Id, cursor, token)",card);
+        var pdf=ReadSource("src/GmcSmeta.Core/Db/SqlServerAgreementFiles.cs");
+        Assert.Contains("CaptureSchema32ReadCursor(conn,tx,ct,displayed)",pdf);
+        Assert.Contains("await ReadSelected(original.Cursor)",pdf);
+        Assert.Contains("await ReadSelected(before.Cursor)",pdf);
+        var command=ReadSource("src/GmcSmeta.Core/Db/SqlAgreementPdfRegisterCommand.cs");
+        Assert.Contains("SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId,Intent,result)",command);
+        Assert.Contains("RequireReadback",command);
     }
 }
