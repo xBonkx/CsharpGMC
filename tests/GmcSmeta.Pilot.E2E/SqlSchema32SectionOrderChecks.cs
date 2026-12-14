@@ -1,5 +1,6 @@
 using System.Data;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 /// <summary>Separate bounded full tree on the owned synthetic catalog.</summary>
@@ -51,6 +52,32 @@ internal static class SqlSchema32SectionOrderChecks
             Check(enable.ExecuteNonQuery()==1,"Exact reorder registration missing.");
             tx.Commit();
         }
+        // A peer can normalize gapped native order values without changing
+        // visible siblings. The displayed original must not be rebased.
+        var displayed=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var document=EstimateReader.LoadSqlAsync(conn,contract,ct,tx,includeDiscount:true,captureNativeSectionOrders:true)
+                .GetAwaiter().GetResult();
+            var identity=SqlTotalsArticleOriginal.Read(conn,tx,contract,ct,schema32Fixture:true);
+            return (Document:document, Order:SqlSectionOrderOriginal.FromDisplayed(identity,document), Identity:identity);
+        },default));
+        Check(displayed.Order.Entries.SequenceEqual(original.Entries),"Displayed native order mismatch.");
+        var normalize=Make(original,normal,peer);
+        var normalizeAck=Applied(normalize);
+        var normalized=Capture();
+        Check(SqlSectionOrderOriginal.MatchesDisplayedTree(normalized.Entries,normal.Select(id=>
+            (id,original.Entries.Single(e=>e.Id==id).ParentId))) &&
+            !normalized.Entries.SequenceEqual(original.Entries),"Expected native-only peer change.");
+        var changedSection=normalized.Entries.First(e=>e.Order!=original.Entries.Single(o=>o.Id==e.Id).Order);
+        var staleRenameBasis=SqlSectionRenameOriginal.FromDisplayed(displayed.Identity,displayed.Document,checked((int)changedSection.Id));
+        var staleRename=SqlSectionRenameCommand.CreateOwnedSchema32(nonce,staleRenameBasis,Guid.NewGuid(),session,"stale section name");
+        Check(SqlWriteExecutor.Execute(cs,staleRename.Intent,staleRename).State==SqlWriteExecutionState.Rejected &&
+            Execute(Make(displayed.Order,reordered)).State==SqlWriteExecutionState.Rejected &&
+            Capture().Entries.SequenceEqual(normalized.Entries),"Native-only peer change was silently rebased.");
+        Applied(normalize.CreateInverse(peer,normalizeAck,Guid.NewGuid()));
+        Check(Capture().Entries.SequenceEqual(original.Entries),"Normalization inverse lost native gaps.");
+        Pass("s1_schema32_section_displayed_native_order_rejects_invisible_peer_change");
+
         var command=Make(original,reordered);
         var localNote=SqlSchema32NoteCommand.Create(nonce,SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[((long)contract,row)])[0],Guid.NewGuid(),peer,"peer note in reordered document");
         var foreignNote=SqlSchema32NoteCommand.Create(nonce,SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[((long)foreignContract,foreignRow)])[0],Guid.NewGuid(),peer,"peer note in independent document");

@@ -1,4 +1,5 @@
 using System.Data;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -22,6 +23,26 @@ internal sealed class SqlSectionOrderOriginal
         Identity = identity;
         Entries = Array.AsReadOnly(entries.OrderBy(e => e.Id).ToArray());
         RequireTree(Entries);
+    }
+
+    // Use the authoritative displayed Snapshot, not a later read that could
+    // silently adopt a peer's native ordering while retaining visible siblings.
+    internal static SqlSectionOrderOriginal FromDisplayed(SqlTotalsArticleOriginal identity, EstimateDocument document)
+    {
+        if (!identity.Schema32Fixture || identity.ContractId != document.ContractId || document.Locked ||
+            !identity.Locked.Equals(SqlWriteValue.From(false)) || document.NativeSectionOrders is not { } native ||
+            native.Count is < 2 or > MaxSections)
+            throw new SqlWriteDependencyException("Exact displayed section tree is unavailable.");
+        var displayed = document.Rows.Where(r => r.IsSystem).ToArray();
+        if (displayed.Length != native.Count)
+            throw new SqlWriteDependencyException("Displayed section membership is incomplete.");
+        var entries = displayed.Select(r => native.TryGetValue(r.SystemId, out var order) && order is int value
+            ? new Entry(r.SystemId, r.ParentSystemId, value)
+            : throw new SqlWriteDependencyException("Exact native section order is unavailable.")).ToArray();
+        var original = new SqlSectionOrderOriginal(identity, entries);
+        if (!MatchesDisplayedTree(original.Entries, displayed.Select(r => ((long)r.SystemId, (long?)r.ParentSystemId))))
+            throw new SqlWriteDependencyException("Displayed section order does not match the SQL snapshot.");
+        return original;
     }
 
     internal static void RequireTree(IReadOnlyList<Entry> entries)
@@ -101,6 +122,7 @@ internal sealed class SqlSectionOrderOriginal
         while(reader.Read())
         {
             token.ThrowIfCancellationRequested();
+            if (reader.IsDBNull(2)) throw new SqlWriteDependencyException("Exact native section order is unavailable.");
             entries.Add(new(SqlInteger.ReadInt64(reader,0),reader.IsDBNull(1)?null:SqlInteger.ReadInt64(reader,1),SqlInteger.ReadInt32(reader,2)));
             if(entries.Count>MaxSections) throw new SqlWriteDependencyException("Section tree exceeds bounded reorder scope.");
         }

@@ -131,6 +131,11 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("await ScopedUndoRedoAsync(undo)", Source("EstimateView.Undo.cs"));
         var structure = Source("EstimateView.ScopedStructure.cs");
         Assert.Contains("SqlSectionOrderOriginal.MatchesDisplayedTree", structure);
+        Assert.Contains("captureNativeSectionOrders: true", scoped);
+        Assert.Contains("SqlSectionRenameOriginal.FromDisplayed(_scopedArticleOriginal!, snapshot", structure);
+        Assert.Contains("SqlSectionOrderOriginal.FromDisplayed(_scopedArticleOriginal!, snapshot)", structure);
+        Assert.DoesNotContain("SqlSectionRenameOriginal.CaptureOwnedSchema32Async", structure);
+        Assert.DoesNotContain("SqlSectionOrderOriginal.CaptureOwnedSchema32Async", structure);
         Assert.Contains("SqlPositionOrderCommand.CreateOwnedSchema32", structure);
         Assert.Contains("SqlSectionRenameCommand.CreateOwnedSchema32", structure);
         Assert.Contains("SqlSectionOrderCommand.CreateOwnedSchema32", structure);

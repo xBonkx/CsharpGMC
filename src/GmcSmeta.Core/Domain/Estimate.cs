@@ -75,6 +75,8 @@ public sealed record EstimateDocument(
     // Null for synthetic snapshots that do not carry the SQL form rules.
     public bool? RoundRows { get; init; }
     public bool BasisAllowed { get; init; }
+    // Native values are retained only for an authoritative scoped-editor snapshot.
+    internal IReadOnlyDictionary<int, int?>? NativeSectionOrders { get; init; }
     // Print uses case-insensitive r4, unlike the editor's legacy numbering.
     public bool PrintManualNumbering { get; init; }
     // Этап подготовки КП (kp_workflow.PHASES эталона): volumes / prices / review / ready / sent.
@@ -173,6 +175,7 @@ public static partial class EstimateReader
         public string Name = "";
         public int? ParentId;
         public int Order;
+        public bool OrderWasNull;
         public decimal SmrAmount;
         public string SourceNum = "";
     }
@@ -222,7 +225,8 @@ public static partial class EstimateReader
 
     public static async Task<EstimateDocument> LoadSqlAsync(
         Microsoft.Data.SqlClient.SqlConnection conn, int contractId, CancellationToken token,
-        Microsoft.Data.SqlClient.SqlTransaction? transaction = null, bool? includeDiscount = null)
+        Microsoft.Data.SqlClient.SqlTransaction? transaction = null, bool? includeDiscount = null,
+        bool captureNativeSectionOrders = false)
     {
         token.ThrowIfCancellationRequested();
         using var sqlTiming = GmcSmeta.Core.StartupTrace.MeasureElapsed("estimate_sql_batch");
@@ -250,7 +254,7 @@ public static partial class EstimateReader
         sqlTiming?.Dispose();
         GmcSmeta.Core.StartupTrace.Mark("estimate_sql_batch_end");
         using var timing = GmcSmeta.Core.StartupTrace.Measure("estimate_worker_dto_projection");
-        return BuildDocument(contractId, head, rules, systems, positions, token);
+        return BuildDocument(contractId, head, rules, systems, positions, token, captureNativeSectionOrders);
     }
 
     private static DbCommand CreateLoadCommand(DbConnection conn, int contractId, bool? includeDiscount = null)
@@ -277,7 +281,8 @@ public static partial class EstimateReader
             : sql;
 
     private static EstimateDocument BuildDocument(int contractId, Head head, TagRules rules,
-        List<SystemRow> systems, List<PositionRow> positions, CancellationToken token = default)
+        List<SystemRow> systems, List<PositionRow> positions, CancellationToken token = default,
+        bool captureNativeSectionOrders = false)
     {
         token.ThrowIfCancellationRequested();
         var roundRows = rules.Has(head.Form, "round_rows");
@@ -397,6 +402,8 @@ public static partial class EstimateReader
             MoneyFromStages = head.MoneyFromStages,
             RoundRows = roundRows,
             BasisAllowed = AreaCellPresentation.IsBasisAllowed(head.Form, rules.Has(head.Form, "basis")),
+            NativeSectionOrders = captureNativeSectionOrders
+                ? systems.ToDictionary(s => s.Id, s => s.OrderWasNull ? (int?)null : s.Order) : null,
             Statistics = Statistics(totals, positions),
             KpPhase = head.KpPhase,
             SupportsFinalDiscount=DiscountPolicy.SupportsDiscount(vatTop,rules.Has(head.Form,"ks_dns"),head.Form,head.ObjectName),
@@ -493,6 +500,7 @@ public static partial class EstimateReader
         Name = Str(r, 1),
         ParentId = r.IsDBNull(2) ? null : SqlInteger.ReadInt32(r, 2),
         Order = r.IsDBNull(3) ? 0 : SqlInteger.ReadInt32(r, 3),
+        OrderWasNull = r.IsDBNull(3),
         SmrAmount = Dec(r, 4),
         SourceNum = Str(r, 5),
     };

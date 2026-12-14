@@ -1,4 +1,5 @@
 using System.Data;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -17,6 +18,19 @@ public sealed class SqlSectionRenameOriginal
 
     private SqlSectionRenameOriginal(SqlTotalsArticleOriginal identity, long systemId, long? parentId, int order, string name)
     { Identity = identity; SystemId = systemId; ParentId = parentId; Order = order; Name = name; }
+
+    internal static SqlSectionRenameOriginal FromDisplayed(SqlTotalsArticleOriginal identity,
+        EstimateDocument document, int systemId)
+    {
+        if (!identity.Schema32Fixture || identity.ContractId != document.ContractId || document.Locked ||
+            !identity.Locked.Equals(SqlWriteValue.From(false)) || document.NativeSectionOrders is not { } native ||
+            !native.TryGetValue(systemId, out var order) || order is null)
+            throw new SqlWriteDependencyException("Exact displayed section original is unavailable.");
+        var row = document.Rows.SingleOrDefault(r => r.IsSystem && r.SystemId == systemId);
+        if (row is null || row.Name.Length is < 1 or > 255)
+            throw new SqlWriteDependencyException("Exact displayed section name is unavailable.");
+        return new(identity, systemId, row.ParentSystemId, order.Value, row.Name);
+    }
 
     internal static SqlSectionRenameOriginal Read(SqlConnection conn, SqlTransaction tx, long contractId,
         long systemId, CancellationToken token = default, bool schema32Fixture = false)
@@ -49,7 +63,7 @@ public sealed class SqlSectionRenameOriginal
         var identity = SqlTotalsArticleOriginal.ReadCurrentResult(reader, contractId, token, schema32Fixture);
         if (!identity.Locked.Equals(SqlWriteValue.From(false)))
             throw new SqlWriteDependencyException("Signed estimate cannot rename a section.");
-        if (!reader.NextResult() || !reader.Read() || reader.IsDBNull(2))
+        if (!reader.NextResult() || !reader.Read() || reader.IsDBNull(1) || reader.IsDBNull(2))
             throw new SqlWriteDependencyException("Section is missing, linked or outside the narrow rename scope.");
         var parent = reader.IsDBNull(0) ? (long?)null : SqlInteger.ReadInt64(reader, 0);
         var order = SqlInteger.ReadInt32(reader, 1);

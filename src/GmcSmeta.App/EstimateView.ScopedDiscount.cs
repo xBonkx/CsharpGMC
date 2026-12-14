@@ -46,7 +46,7 @@ public partial class EstimateView
         return SqlFeedSnapshot.RunOwnedSchema32Async(_sqlConnectionString, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
-            var document = EstimateReader.LoadSqlAsync(conn, _contractId, ct, tx, includeDiscount: true)
+            var document = EstimateReader.LoadSqlAsync(conn, _contractId, ct, tx, includeDiscount: true, captureNativeSectionOrders: true)
                 .GetAwaiter().GetResult();
             var metadata = Workspace.ReadDocumentMetadata(conn, _contractId, ct, tx)
                 ?? throw new InvalidOperationException("Документ удалён или недоступен.");

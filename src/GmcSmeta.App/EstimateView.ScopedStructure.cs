@@ -40,9 +40,8 @@ public partial class EstimateView
         var source = row.Source;
         try
         {
-            // Capture only the selected real section, before the modal input.
-            var original = await SqlSectionRenameOriginal.CaptureOwnedSchema32Async(
-                _sqlConnectionString, nonce, _contractId, source.SystemId);
+            // Keep the original tied to the displayed Snapshot across the modal input.
+            var original = SqlSectionRenameOriginal.FromDisplayed(_scopedArticleOriginal!, snapshot, source.SystemId);
             if (!ScopedStructureReady(snapshot, new[] { row }, reorder: false) ||
                 original.ProtocolEpoch != _scopedCursor?.ProtocolEpoch ||
                 original.Name != source.Name || original.ParentId != source.ParentSystemId)
@@ -100,7 +99,7 @@ public partial class EstimateView
             SqlWritePreparedCommand prepared;
             if (row.IsSystem)
             {
-                var original = await SqlSectionOrderOriginal.CaptureOwnedSchema32Async(_sqlConnectionString, nonce, _contractId);
+                var original = SqlSectionOrderOriginal.FromDisplayed(_scopedArticleOriginal!, snapshot);
                 if (original.ProtocolEpoch != _scopedCursor?.ProtocolEpoch ||
                     !SqlSectionOrderOriginal.MatchesDisplayedTree(original.Entries, Sections(snapshot)))
                     throw new SqlWriteDependencyException("Порядок разделов изменился. Обновите смету.");
