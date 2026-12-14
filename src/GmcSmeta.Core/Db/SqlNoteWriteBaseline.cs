@@ -121,7 +121,9 @@ public sealed class SqlNoteWriteBaseline
         {
             var value = Field == "cost_note" ? input.Trim() : input;
             SqlServerCostOperations.RequireCostFormatting(Field, value);
-            return SqlWriteValue.From(value);
+            // Legacy clear of an already empty material note is a no-op, including SQL NULL.
+            return Field == "cost_note" && value.Length == 0 && OriginalNote.Value is null
+                ? OriginalNote : SqlWriteValue.From(value);
         }
         if (Field == "basis")
         {
@@ -160,7 +162,7 @@ public sealed class SqlNoteWriteBaseline
         yield return new(new(SqlWriteEntity.Position, PositionId, "catalog_item_id"), CatalogId);
         yield return Expected(SqlWriteEntity.Position, PositionId, "parent_id", null);
         yield return Expected(SqlWriteEntity.Position, PositionId, "stage_src", null);
-        if (Field == "cost_note") yield return Expected(SqlWriteEntity.Position, PositionId, "out_of_kp", false);
+        if (Field is "cost_note" or "cost_color") yield return Expected(SqlWriteEntity.Position, PositionId, "out_of_kp", false);
         yield return Expected(SqlWriteEntity.System, SystemId, "contract_id", ContractId);
         yield return Expected(SqlWriteEntity.Contract, ContractId, "object_id", ObjectId);
         yield return Expected(SqlWriteEntity.Contract, ContractId, "kind", "kp");
