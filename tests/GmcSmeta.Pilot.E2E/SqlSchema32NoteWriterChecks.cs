@@ -622,6 +622,40 @@ internal static class SqlSchema32NoteWriterChecks
         }
         Pass("s1_schema32_excluded_row_refuses_note_capture_review_and_projection");
 
+        // One admitted Snapshot across the whole large eligibility selection.
+        // Compare with the previous per-chunk selection, including the
+        // excluded row, foreign contract and an eligible row past the boundary.
+        var largeTargets=Enumerable.Range(0,300).Select(i =>
+            (ContractId: (long)(i==260 ? otherContract : contract), PositionId: row+i)).ToArray();
+        using (var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            var oldChunks=largeTargets.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)
+                .SelectMany(chunk=>SqlPlainPositionRead.ReviewSchema32NoteTargets(conn,tx,nonce,chunk)).ToArray();
+            var reviewed=SqlPlainPositionRead.ReviewSchema32NoteTargets(conn,tx,nonce,largeTargets);
+            Check(reviewed.SequenceEqual(oldChunks) && reviewed.Contains(row) &&
+                reviewed.Contains(row+299) && !reviewed.Contains(row+210) && !reviewed.Contains(row+260),
+                "Large eligibility review changed membership or order across chunks.");
+            var duplicateTargets=largeTargets.Append(largeTargets[0]).ToArray();
+            try
+            {
+                _=SqlPlainPositionRead.ReviewSchema32NoteTargets(conn,tx,nonce,duplicateTargets);
+                throw new Exception("Duplicate position across review chunks was admitted.");
+            }
+            catch (ArgumentException) { }
+            tx.Commit();
+        }
+        using (var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            try
+            {
+                _=SqlPlainPositionRead.ReviewSchema32NoteTargets(conn,tx,nonce,largeTargets);
+                throw new Exception("Large review outside Snapshot was admitted.");
+            }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("Snapshot",StringComparison.Ordinal)) { }
+            tx.Rollback();
+        }
+        Pass("s1_schema32_large_note_review_preserves_order_membership_and_snapshot");
+
         // A caller holding only an operation lock cannot bypass the shared
         // barrier used by freeze, even with apparently valid session context.
         void RequireRawGuardRefusal(bool sharedProtocol, string kind)

@@ -221,31 +221,32 @@ public partial class EstimateView
         var budget = new SqlFeedProjectionBudget();
         try
         {
-            foreach (var chunk in ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+            // One provenance check for all bounded eligibility chunks; repack
+            // the complete eligible set instead of leaving a tail per chunk.
+            var eligible = SqlPlainPositionRead.ReviewSchema32NoteTargets(conn, tx, nonce,
+                ids.Select(id => ((long)contractId, id)).ToArray(), token,
+                allowSignedPurchase: (fields & ~(SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost)) == 0 && !includeEstimateFields).ToArray();
+            foreach (var batch in SqlFeedSnapshot.Batches(eligible, fields))
             {
-                var eligible = SqlPlainPositionRead.ReviewSchema32NoteTargets(conn, tx, nonce,
-                    chunk.Select(id => ((long)contractId, id)).ToArray(), token,
-                    allowSignedPurchase: (fields & ~(SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost)) == 0 && !includeEstimateFields).ToArray();
-                foreach (var batch in SqlFeedSnapshot.Batches(eligible, fields))
-                {
-                    var projection = SqlPositionFeedProjection.Read(conn, tx, contractId,
-                        batch.Select(id => (id, fields)).ToArray(), token, budget, schema32Fixture: true,
-                        includeEstimateFields: includeEstimateFields, includeCostNote: includeCostNote);
-                    var requiredNumbers = batch.Count * System.Numerics.BitOperations.PopCount((uint)(fields & SqlPositionFeedFields.Numeric));
-                    if (projection.Numbers.Count < requiredNumbers ||
-                        (!includeEstimateFields && projection.Numbers.Count != requiredNumbers) ||
-                        (includeCostNote && (projection.AdditionalText.Count(t => t.Field == "cost_note") != batch.Count ||
-                            projection.AdditionalText.Count(t => t.Field == "cost_color") != batch.Count)) ||
-                        (expectedEpoch is Guid epoch &&
-                            (projection.Numbers.Any(n => n.ProtocolEpoch != epoch) ||
-                             projection.Notes.Any(n => n.ProtocolEpoch != epoch) ||
-                             projection.AdditionalText.Any(n => n.ProtocolEpoch != epoch))))
-                        throw new SqlWriteDependencyException("Недоступны точные исходные значения S-01.");
-                    foreach (var note in projection.Notes) notes.Add(note.PositionId, note);
-                    foreach (var text in projection.AdditionalText) additionalText.Add((text.PositionId, text.Field), text);
-                    foreach (var number in SqlScopedNumericCell.FromProjection(projection.Numbers, token))
-                        numbers.Add((number.PositionId, SqlPositionNumericPolicy.Column(number.Field)), number);
-                }
+                var projection = SqlPositionFeedProjection.Read(conn, tx, contractId,
+                    batch.Select(id => (id, fields)).ToArray(), token, budget, schema32Fixture: true,
+                    includeEstimateFields: includeEstimateFields, includeCostNote: includeCostNote);
+                var requiredNumbers = batch.Count * System.Numerics.BitOperations.PopCount((uint)(fields & SqlPositionFeedFields.Numeric));
+                var requiredNotes = (fields & SqlPositionFeedFields.Note) != 0 ? batch.Count : 0;
+                if (projection.Notes.Count != requiredNotes || projection.Numbers.Count < requiredNumbers ||
+                    (!includeEstimateFields && projection.Numbers.Count != requiredNumbers) ||
+                    ((includeEstimateFields || includeCostNote) &&
+                        projection.AdditionalText.Count(t => t.Field == "cost_color") != batch.Count) ||
+                    (includeCostNote && projection.AdditionalText.Count(t => t.Field == "cost_note") != batch.Count) ||
+                    (expectedEpoch is Guid epoch &&
+                        (projection.Numbers.Any(n => n.ProtocolEpoch != epoch) ||
+                         projection.Notes.Any(n => n.ProtocolEpoch != epoch) ||
+                         projection.AdditionalText.Any(n => n.ProtocolEpoch != epoch))))
+                    throw new SqlWriteDependencyException("Недоступны точные исходные значения S-01.");
+                foreach (var note in projection.Notes) notes.Add(note.PositionId, note);
+                foreach (var text in projection.AdditionalText) additionalText.Add((text.PositionId, text.Field), text);
+                foreach (var number in SqlScopedNumericCell.FromProjection(projection.Numbers, token))
+                    numbers.Add((number.PositionId, SqlPositionNumericPolicy.Column(number.Field)), number);
             }
         }
         catch (SqlWriteDependencyException) { return null; } // no partial publication

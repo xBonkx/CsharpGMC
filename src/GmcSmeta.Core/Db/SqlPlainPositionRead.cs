@@ -92,35 +92,43 @@ internal static class SqlPlainPositionRead
         IReadOnlyList<(long ContractId, long PositionId)> targets, CancellationToken token = default,
         bool allowSignedPurchase = false)
     {
-        SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
-        if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
+        if (targets.Count is < 1 or > GmcSmeta.Core.Domain.EstimateDragPlan.MaxPositions ||
             targets.Any(t => t.ContractId <= 0 || t.PositionId <= 0) ||
             targets.Select(t => t.PositionId).Distinct().Count() != targets.Count)
             throw new ArgumentException("Exact bounded review target set required.", nameof(targets));
-        token.ThrowIfCancellationRequested();
-        using var command = new SqlCommand { Connection = conn, Transaction = tx, CommandTimeout = 30 };
-        command.CommandText = """
-            SELECT requested.ordinal,p.id FROM (VALUES {{targets}}) requested(contract_id,position_id,ordinal)
-            JOIN dbo.positions p ON p.id=requested.position_id JOIN dbo.systems sy ON sy.id=p.system_id
-            JOIN dbo.contracts c ON c.id=sy.contract_id JOIN dbo.objects o ON o.id=c.object_id
-            WHERE c.id=requested.contract_id
-            """ + " " + Schema32NoteEligibility + " " + PlainEligibility.Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0" + (allowSignedPurchase ? "" : " AND c.locked=0")) + " ORDER BY requested.ordinal;";
-        command.CommandText = command.CommandText.Replace("{{targets}}", BindTargets(command, targets, null));
-        using var cancel = SqlReadCancellation.Register(command, token);
-        using var reader = command.ExecuteReader();
+        // Large UI selections belong to one displayed Snapshot. Do not reuse
+        // provenance across multiple READ COMMITTED statements.
+        if (targets.Count > SqlNoteWriteBaseline.MaxRefreshPositions && tx.IsolationLevel != IsolationLevel.Snapshot)
+            throw new InvalidOperationException("Large eligibility review requires one Snapshot.");
+        SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
         var eligible = new List<long>();
-        var previous = -1;
-        while (reader.Read())
+        foreach (var chunk in targets.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
         {
             token.ThrowIfCancellationRequested();
-            var ordinal = reader.GetInt32(0);
-            var id = SqlInteger.ReadInt64(reader, 1);
-            if (ordinal <= previous || ordinal >= targets.Count || id != targets[ordinal].PositionId)
-                throw new InvalidDataException("Ambiguous review target result.");
-            previous = ordinal;
-            eligible.Add(id);
+            using var command = new SqlCommand { Connection = conn, Transaction = tx, CommandTimeout = 30 };
+            command.CommandText = """
+                SELECT requested.ordinal,p.id FROM (VALUES {{targets}}) requested(contract_id,position_id,ordinal)
+                JOIN dbo.positions p ON p.id=requested.position_id JOIN dbo.systems sy ON sy.id=p.system_id
+                JOIN dbo.contracts c ON c.id=sy.contract_id JOIN dbo.objects o ON o.id=c.object_id
+                WHERE c.id=requested.contract_id
+                """ + " " + Schema32NoteEligibility + " " + PlainEligibility.Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0" + (allowSignedPurchase ? "" : " AND c.locked=0")) + " ORDER BY requested.ordinal;";
+            command.CommandText = command.CommandText.Replace("{{targets}}", BindTargets(command, chunk, null));
+            using var cancel = SqlReadCancellation.Register(command, token);
+            using var reader = command.ExecuteReader();
+            var previous = -1;
+            while (reader.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                var ordinal = reader.GetInt32(0);
+                var id = SqlInteger.ReadInt64(reader, 1);
+                if (ordinal <= previous || ordinal >= chunk.Length || id != chunk[ordinal].PositionId)
+                    throw new InvalidDataException("Ambiguous review target result.");
+                previous = ordinal;
+                eligible.Add(id);
+            }
+            if (reader.NextResult()) throw new InvalidDataException("Unexpected review result.");
         }
-        if (reader.NextResult()) throw new InvalidDataException("Unexpected review result.");
+        token.ThrowIfCancellationRequested();
         return eligible.AsReadOnly();
     }
 
