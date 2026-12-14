@@ -57,10 +57,9 @@ public partial class EstimateView
         try
         {
             if (_scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
-                _estimate is not { } estimate || !ScopedEstimateReady(estimate) || estimate.Locked ||
-                _doc.Kind != "kp" || _doc.IsStage || _doc.StageRest || HasActiveEstimateEdit())
-                throw new SqlWriteDependencyException("В S-01 откройте свободное полное КП без незавершённых правок.");
-            var dialog = new TrashWindow(_sqlConnectionString, nonce, _contractId, cursor.ProtocolEpoch)
+                _estimate is not { } estimate || !ScopedEstimateReady(estimate) || HasActiveEstimateEdit())
+                throw new SqlWriteDependencyException("Завершите текущие правки и сверку перед открытием корзины S-01.");
+            var dialog = new TrashWindow(_sqlConnectionString, nonce, 0, cursor.ProtocolEpoch)
                 { Owner = Window.GetWindow(this) };
             if (dialog.ShowDialog() != true) return;
             if (!ScopedEstimateReady(estimate) || HasActiveEstimateEdit() || cursor.ProtocolEpoch != _scopedCursor?.ProtocolEpoch)
@@ -80,10 +79,11 @@ public partial class EstimateView
                 return;
             }
             if (dialog.ScopedSelection is not { } original) return;
-            if (original.Snapshot.FullId != _contractId ||
-                original.Snapshot.ObjectId != _objectId || original.Group.Epoch != _scopedCursor?.ProtocolEpoch ||
-                (_inlineStagesOn && (_inlineStagesData is not { } stages || !ScopedStageReady(stages) ||
-                    !MatchesScopedStageMembers(stages, original.Group))))
+            if (original.Group.Epoch != _scopedCursor?.ProtocolEpoch ||
+                (original.Snapshot.FullId == _contractId &&
+                    (original.Snapshot.ObjectId != _objectId ||
+                    (_inlineStagesOn && (_inlineStagesData is not { } stages || !ScopedStageReady(stages) ||
+                        !MatchesScopedStageMembers(stages, original.Group))))))
                 throw new SqlWriteDependencyException("Контекст КП или распределение изменились. Повторите выбор после обновления.");
             var command = SqlStageRestoreCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), _scopedSession);
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
