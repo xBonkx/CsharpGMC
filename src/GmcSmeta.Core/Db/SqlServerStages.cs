@@ -566,7 +566,7 @@ public static partial class SqlServerStages
 
     // Both protocols use the same allocation projection. The scoped caller
     // owns a read-only Snapshot across stages, allocations, totals and cursor.
-    private static (List<StageInfo> Stages, List<StageTableRow> Rows, StageInfo? Remaining) ReadStageDistributionCore(
+    internal static (List<StageInfo> Stages, List<StageTableRow> Rows, StageInfo? Remaining) ReadStageDistributionCore(
         SqlConnection conn, long fullId, SqlTransaction? transaction, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -672,7 +672,7 @@ public static partial class SqlServerStages
     }
 
     internal static long ApplyCreateRest(SqlConnection conn, SqlTransaction tx, long fullId,
-        Guid? operation = null)
+        Guid? operation = null, IReadOnlyList<StageTableRow>? distribution = null)
     {
         var restId = RestDoc(conn, tx, fullId);
         if (restId is null)
@@ -707,7 +707,7 @@ public static partial class SqlServerStages
         }
         else if (operation is not null)
             throw new SqlWriteDependencyException("Остаток уже создан. Обновите этапы.");
-        SyncRestCore(conn, tx, fullId, restId.Value, verifyMoney: operation is not null);
+        SyncRestCore(conn, tx, fullId, restId.Value, verifyMoney: operation is not null, distribution: distribution);
         return restId.Value;
     }
 
@@ -956,11 +956,11 @@ public static partial class SqlServerStages
     }
 
     private static int SyncRestCore(SqlConnection conn, SqlTransaction tx, long fullId, long restId,
-        bool verifyMoney = false)
+        bool verifyMoney = false, IReadOnlyList<StageTableRow>? distribution = null)
     {
         RequireRestNotUsedInActs(conn, tx, restId);
         var changed = 0;
-        var (_, rows) = StageTable(conn, fullId, tx);
+        var rows = distribution ?? StageTable(conn, fullId, tx).Rows;
         var sourceIds = rows.Select(row => row.SrcId).ToHashSet();
         var restBySource = StageExistingRowReader.ReadStage(conn, tx, restId);
         var fieldSync = new List<(long Destination, long Source)>(250);

@@ -10,9 +10,9 @@ public static partial class SqlServerStages
     // Prove the newly created document and its complete clone graph before
     // recording the lifecycle receipt. This is not a second mutation path.
     internal static void VerifyCreatedStage(SqlConnection conn, SqlTransaction tx,
-        long fullId, long stageId, bool rest)
+        long fullId, long stageId, bool rest, IReadOnlyList<StageTableRow>? distribution)
     {
-        var roots = rest ? StageTable(conn, fullId, tx).Rows
+        var roots = rest ? (distribution ?? throw new ArgumentNullException(nameof(distribution)))
             .Select(r => (Row: r, Quantity: StageAllocationCommandPolicy.ComputedRest(r.Rest)))
             .Where(x => x.Quantity > 0m).ToDictionary(x => x.Row.SrcId) : null;
         using var cmd = new SqlCommand("""
@@ -35,11 +35,11 @@ public static partial class SqlServerStages
                     AND NOT EXISTS(SELECT p.catalog_item_id,CONVERT(varbinary(max),p.num),CONVERT(varbinary(max),p.basis),
                         CONVERT(varbinary(max),p.name),CONVERT(varbinary(max),p.unit),p.price,p.purchase_price,
                         CONVERT(varbinary(max),p.note),CONVERT(varbinary(max),p.extra_json),p.[order],p.area_manual,
-                        p.work_price,CONVERT(varbinary(max),p.cost_note),p.cost_color,p.work_sell,p.work_cost
+                        p.work_price,CONVERT(varbinary(max),p.cost_note),CONVERT(varbinary(max),p.cost_color),p.work_sell,p.work_cost
                         EXCEPT SELECT src.catalog_item_id,CONVERT(varbinary(max),src.num),CONVERT(varbinary(max),src.basis),
                         CONVERT(varbinary(max),src.name),CONVERT(varbinary(max),src.unit),src.price,src.purchase_price,
                         CONVERT(varbinary(max),src.note),CONVERT(varbinary(max),src.extra_json),src.[order],src.area_manual,
-                        src.work_price,CONVERT(varbinary(max),src.cost_note),src.cost_color,src.work_sell,src.work_cost)
+                        src.work_price,CONVERT(varbinary(max),src.cost_note),CONVERT(varbinary(max),src.cost_color),src.work_sell,src.work_cost)
                     THEN 1 ELSE 0 END,
                    sy.id,pr.system_id
             FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
@@ -48,7 +48,7 @@ public static partial class SqlServerStages
             LEFT JOIN dbo.systems srcSy ON srcSy.id=src.system_id
             WHERE sy.contract_id=@stage ORDER BY p.id;
             SELECT p.id,p.parent_id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
-                WHERE sy.contract_id=@full AND p.parent_id IS NOT NULL AND p.out_of_kp=0 ORDER BY p.id;
+                WHERE @rest=1 AND sy.contract_id=@full AND p.parent_id IS NOT NULL AND p.out_of_kp=0 ORDER BY p.id;
             SELECT sy.id,sy.stage_sys_src,sy.parent_id,pr.stage_sys_src,src.parent_id,
                 CASE WHEN src.contract_id=@full AND sy.source_num=N''
                     AND NOT EXISTS(SELECT CONVERT(varbinary(max),sy.name),sy.[order],CONVERT(varbinary(max),sy.heading)

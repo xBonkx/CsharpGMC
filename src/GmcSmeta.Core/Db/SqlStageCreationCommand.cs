@@ -62,7 +62,9 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
             SELECT pm.epoch,f.object_id,f.agreement_id,f.name,f.number,f.[date],f.vat_rate,
                    f.company_id,f.smr_mode,f.smr_percent,f.kp_phase,f.form,f.m2_mode,
                    CONVERT(varchar(16),g.row_version,2),o.name,
-                   f.smr_amount,f.transport_amount,f.pnr_amount
+                   CASE WHEN @rest=1 THEN f.smr_amount END,
+                   CASE WHEN @rest=1 THEN f.transport_amount END,
+                   CASE WHEN @rest=1 THEN f.pnr_amount END
             FROM dbo.contracts f JOIN dbo.objects o ON o.id=f.object_id
             LEFT JOIN dbo.agreements g ON g.id=f.agreement_id AND g.object_id=f.object_id
             CROSS JOIN dbo.gmc_write_protocol pm
@@ -89,6 +91,7 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
             WHERE f.id=@full ORDER BY s.id;
             """, conn, tx);
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+        cmd.Parameters.Add("@rest", SqlDbType.Bit).Value = rest;
         using var cancel = SqlReadCancellation.Register(cmd, token);
         Guid epoch; long objectId; long? agreement; string name, digest;
         var members = new List<Member>();
@@ -130,21 +133,26 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
     private static string ReadRestDigest(SqlConnection conn, SqlTransaction tx, long fullId, CancellationToken token)
     {
         using var cmd = new SqlCommand("""
-            SELECT s.id,s.stage_sum,s.smr_mode,s.smr_percent,s.smr_amount,s.transport_amount,s.pnr_amount,s.form
-                FROM dbo.contracts s WHERE s.stage_of=@full ORDER BY s.id;
+            SELECT s.id,s.stage_sum FROM dbo.contracts s WHERE s.stage_of=@full ORDER BY s.id;
             SELECT sy.id,sy.parent_id,sy.name,sy.[order],sy.heading,sy.smr_amount
                 FROM dbo.systems sy WHERE sy.contract_id=@full ORDER BY sy.id;
             SELECT p.id,p.system_id,p.parent_id,p.catalog_item_id,p.num,p.basis,p.name,p.unit,p.qty,p.price,
                 p.purchase_price,p.note,p.extra_json,p.[order],p.out_of_kp,p.formulas,p.area_manual,
                 p.work_price,p.cost_note,p.cost_color,p.work_sell,p.work_cost
                 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
-                WHERE sy.contract_id=@full ORDER BY p.id;
-            SELECT sy.contract_id,p.id,p.stage_src,p.qty,p.formulas
+                WHERE sy.contract_id=@full AND p.out_of_kp=0 AND
+                    (p.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.positions root
+                        JOIN dbo.systems rootSy ON rootSy.id=root.system_id
+                        WHERE root.id=p.parent_id AND rootSy.contract_id=@full
+                          AND root.parent_id IS NULL AND root.out_of_kp=0))
+                ORDER BY p.id;
+            SELECT sy.contract_id,p.id,p.stage_src,p.qty
                 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
                 JOIN dbo.contracts c ON c.id=sy.contract_id
                 WHERE c.stage_of=@full AND c.stage_rest=0 AND p.parent_id IS NULL AND p.out_of_kp=0
                 ORDER BY sy.contract_id,p.id;
-            SELECT [key],rules FROM dbo.tags ORDER BY [key];
+            SELECT [key],rules FROM dbo.tags
+                WHERE [key]=(SELECT form FROM dbo.contracts WHERE id=@full) ORDER BY [key];
             """, conn, tx);
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
         using var cancel = SqlReadCancellation.Register(cmd, token);
@@ -224,10 +232,15 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
         RequireIntent(intent);
         var current = Read(conn, tx, original.FullId, original.Rest);
         if (current with { Members = original.Members } != original ||
-            !current.Members.SequenceEqual(original.Members))
+            !current.Members.Select(m => (m.Id, m.Number, m.Rest))
+                .SequenceEqual(original.Members.Select(m => (m.Id, m.Number, m.Rest))))
             throw new SqlWriteDependencyException("Полное КП или этапы изменились после подтверждения.");
+        // A newly created rest is excluded from distribution by definition.
+        // Reuse the same verified projection for mutation and readback.
+        var distribution = original.Rest
+            ? SqlServerStages.ReadStageDistributionCore(conn, original.FullId, tx, default).Rows : null;
         var id = original.Rest
-            ? SqlServerStages.ApplyCreateRest(conn, tx, original.FullId, intent.OperationId)
+            ? SqlServerStages.ApplyCreateRest(conn, tx, original.FullId, intent.OperationId, distribution)
             : SqlServerStages.ApplyCreateStage(conn, tx, original.FullId, intent.OperationId);
         var after = SqlServerStages.StagesOf(conn, original.FullId, tx: tx);
         var created = after.Single(s => s.Id == id);
@@ -240,7 +253,7 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
                 .OrderBy(m => m.Id).SequenceEqual(current.Members) ||
             ReadCreatedId(conn, tx, original.FullId, intent.OperationId) != id)
             throw new InvalidDataException("Созданный этап не соответствует операции.");
-        SqlServerStages.VerifyCreatedStage(conn, tx, original.FullId, id, original.Rest);
+        SqlServerStages.VerifyCreatedStage(conn, tx, original.FullId, id, original.Rest, distribution);
         var change = intent.Changes.Single();
         return new(intent, [new(change.Target, change.Expected, change.Desired)]);
     }
