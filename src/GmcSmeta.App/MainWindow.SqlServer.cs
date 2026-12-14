@@ -9,8 +9,34 @@ namespace GmcSmeta.App;
 public partial class MainWindow
 {
     // Until the SQL Server integration suite is ready, all C# workspace writes are pilot-only.
-    private bool SqlWritesEnabled => _serverConn is not null &&
+    private bool SqlWritesEnabled => ScopedShellNonce is null && _serverConn is not null &&
         SqlSchemaCompatibility.IsWritablePilot(_serverConn.Database, _serverConn.DataSource);
+
+    // Inherit only an explicitly admitted owned editor. Once inherited, the
+    // shell cannot silently route subsequent object/document actions to legacy.
+    // R62/R63 will supply the initial binding at application startup.
+    private string? _ownedShellNonce;
+    private string? ScopedShellNonce => (PageHost.Content as EstimateView)?.ScopedNonce ?? _ownedShellNonce;
+
+    private void RetainScopedShellBinding()
+    {
+        if (PageHost.Content is EstimateView { ScopedNonce: { } nonce })
+        {
+            if (_ownedShellNonce is not null && _ownedShellNonce != nonce)
+                throw new InvalidOperationException("Изменился допуск S-01.");
+            _ownedShellNonce = nonce;
+        }
+    }
+
+    private void PublishScopedObjectRows(Workspace.ScopedObjectNavigation navigation)
+    {
+        ++_navigationDataGeneration;
+        CancelNavigationRefresh();
+        _objects.RemoveAll(o => o.Id == navigation.Object.Id);
+        _objects.Add(navigation.Object);
+        _docs.RemoveAll(d => d.ObjectId == navigation.Object.Id);
+        _docs.AddRange(navigation.Documents);
+    }
 
     private void EditSqlServerObjectProperties(int? id)
     {
@@ -370,6 +396,14 @@ public partial class MainWindow
         if (_startupClosed || _serverConn is null || _sqlConnectionString is not { } connection ||
             source.ScopedNonce is not { } nonce || source.ScopedCursor != navigation.Cursor ||
             !ReferenceEquals(PageHost.Content, source) || !source.CanOpenOwnedFiles(connection, nonce)) return;
+        RetainScopedShellBinding();
+        PublishScopedTrashNavigation(nonce, navigation);
+    }
+
+    private void PublishScopedTrashNavigation(string nonce, Workspace.ScopedObjectNavigation navigation)
+    {
+        if (_startupClosed || _serverConn is null || _sqlConnectionString is not { } connection ||
+            ScopedShellNonce != nonce) return;
         try
         {
             var obj = navigation.Object;
@@ -378,39 +412,43 @@ public partial class MainWindow
             if (restored is not null && _estimateCache.TryGetValue(restored.Id, out var cached) &&
                 !cached.CanTransferDocument)
                 throw new InvalidOperationException("Восстановленный документ уже содержит незавершённые локальные операции.");
-            ++_navigationDataGeneration;
-            CancelNavigationRefresh();
-            _objects.RemoveAll(o => o.Id == obj.Id);
-            _objects.Add(obj);
-            _docs.RemoveAll(d => d.ObjectId == obj.Id);
-            _docs.AddRange(navigation.Documents);
+            PublishScopedObjectRows(navigation);
             if (restored is null)
             {
-                // Object-card ownership belongs to the general scoped shell
-                // (R62/R63). Publish the restored node now, but do not enter
-                // its legacy revision-based page from this scoped editor.
-                RefreshNavigation();
-                StatusText.Text = $"Объект «{obj.Name}» восстановлен и появился в списке.";
+                SelectObjectFromNavigation(obj, scopedNavigation: navigation);
                 return;
             }
-
-            _pendingEstimateFocus = null;
-            _pendingEstimateActs = false;
-            _estimateCache.Remove(restored.Id);
-            _estimateCacheOrder.Remove(restored.Id);
-            var page = new EstimateView(_serverConn, restored, connection, nonce);
-            CacheEstimate(restored.Id, page);
-            ShowPage(page);
-            _selectedObject = null;
-            _openDocumentId = restored.Id;
-            SynchronizeNavigation(restored, rebuildTree: true);
-            CompleteEstimateOpen(restored, page, loading: true);
+            OpenScopedEstimate(restored, connection, nonce, rebuildTree: true);
         }
         catch (Exception ex)
         {
             LogError(ex);
             StatusText.Text = "Восстановление подтверждено; не удалось открыть результат: " + ex.Message;
         }
+    }
+
+    private void OpenScopedEstimate(DocRow restored, string connection, string nonce,
+        int? focusPosition = null, bool showStages = false, bool showActs = false, bool rebuildTree = false)
+    {
+        if (_serverConn is null || ScopedShellNonce != nonce || _sqlConnectionString != connection ||
+            _startupClosed) return;
+        if (PageHost.Content is EstimateView editing && !editing.CanTransferDocument)
+            throw new InvalidOperationException("Сначала завершите текущие правки и сверку.");
+        if (_estimateCache.TryGetValue(restored.Id, out var cached) && !cached.CanTransferDocument)
+            throw new InvalidOperationException("Документ содержит незавершённые локальные операции.");
+        RetainScopedShellBinding();
+        _pendingEstimateFocus = focusPosition;
+        _pendingEstimateActs = showActs;
+        _estimateCache.Remove(restored.Id);
+        _estimateCacheOrder.Remove(restored.Id);
+        var page = new EstimateView(_serverConn, restored, connection, nonce);
+        CacheEstimate(restored.Id, page);
+        ShowPage(page);
+        _selectedObject = null;
+        _openDocumentId = restored.Id;
+        SynchronizeNavigation(restored, rebuildTree);
+        CompleteEstimateOpen(restored, page, loading: true);
+        if (showStages) page.RequestInlineStages();
     }
 
     /// <summary>
