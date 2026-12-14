@@ -123,6 +123,25 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
         new(nonce,original,null,Ks3InitialCosts.FromTargets(original.Scope,firstKey,targetStart,targetYear),
             firstKey,operation,session);
 
+    // Verify the exact own metadata against the already captured overview.
+    // This is readback, not COMMIT proof or permission to replay a write.
+    internal bool MatchesReadback(Guid owner, SqlWriteExecutionResult result, Original current)
+    {
+        if (!SqlWriteReceipt.IsConfirmed(owner, Intent, result) ||
+            current.Epoch != original.Epoch || current.AgreementId != original.AgreementId ||
+            current.Scope.SelectedDocumentId != original.Scope.SelectedDocumentId)
+            return false;
+        var change = result.Receipt!.Changes.Single();
+        var value = change.Target.Field switch
+        {
+            "ks3_explicit" => current.Ledger,
+            "ks3_act_order" => current.Order,
+            "ks3_initial_net" => current.Initial,
+            _ => throw new InvalidDataException("Unknown KS-3 receipt field.")
+        };
+        return change.After.Equals(SqlWriteValue.From(value));
+    }
+
     private void RequireIntent(SqlWriteIntent intent)
     {
         if(intent.RequestFingerprint!=Intent.RequestFingerprint) throw new ArgumentException("Exact KS-3 intent required.");
