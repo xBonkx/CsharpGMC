@@ -841,6 +841,13 @@ public static partial class SqlServerStages
         long fullId, long stageId, decimal? sum)
     {
         RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Target);
+        WriteStageTarget(conn, tx, fullId, stageId, sum);
+        SyncParentMoney(conn, tx, fullId);
+    }
+
+    internal static void WriteStageTarget(SqlConnection conn, SqlTransaction tx,
+        long fullId, long stageId, decimal? sum)
+    {
         using (var update = new SqlCommand(
             "UPDATE dbo.contracts SET stage_sum=@sum WHERE id=@id AND stage_of=@full", conn, tx))
         {
@@ -851,7 +858,6 @@ public static partial class SqlServerStages
             if (SqlDmlCount.Execute(update) != 1)
                 throw new DBConcurrencyException("Этап изменил принадлежность.");
         }
-        SyncParentMoney(conn, tx, fullId);
     }
 
     /// <summary>Удалить этап: копия в корзину, защита и перечитывание денег полного КП

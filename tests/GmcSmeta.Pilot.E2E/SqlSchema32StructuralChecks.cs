@@ -184,16 +184,23 @@ internal static class SqlSchema32StructuralChecks
         SqlStageRenameCommand StageRename(int index,string name,Guid owner)=>SqlStageRenameCommand.CreateOwnedSchema32(
             nonce,Stage(index),name,Guid.NewGuid(),owner);
         var disabledStage=StageRename(0,"disabled",session);
-        Check(Execute(disabledStage.Intent,disabledStage).State==SqlWriteExecutionState.Rejected,
-            "Disabled stage rename executed.");
+        SqlStageTargetCommand.Original StageTargetBasis(int index)=>Await(SqlStageTargetCommand.CaptureOwnedSchema32Async(
+            cs,nonce,stages[index].Full,stages[index].Stage));
+        SqlStageTargetCommand StageTarget(int index,decimal? sum,Guid owner)=>SqlStageTargetCommand.CreateOwnedSchema32(
+            nonce,StageTargetBasis(index),sum,Guid.NewGuid(),owner);
+        var disabledTarget=StageTarget(0,123m,session);
+        Check(Execute(disabledStage.Intent,disabledStage).State==SqlWriteExecutionState.Rejected &&
+            Execute(disabledTarget.Intent,disabledTarget).State==SqlWriteExecutionState.Rejected,
+            "Disabled stage property adapter executed.");
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
             SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
             SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
-            using var enable=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=@kind AND enabled=0 AND protocol_version=2",conn,tx);
-            enable.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlStageRenameCommand.FixtureKind;
-            Check(enable.ExecuteNonQuery()==1,"Missing stage rename registration.");
+            using var enable=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind IN (@rename,@target) AND enabled=0 AND protocol_version=2",conn,tx);
+            enable.Parameters.Add("@rename",SqlDbType.NVarChar,64).Value=SqlStageRenameCommand.FixtureKind;
+            enable.Parameters.Add("@target",SqlDbType.NVarChar,64).Value=SqlStageTargetCommand.FixtureKind;
+            Check(enable.ExecuteNonQuery()==2,"Missing stage property registrations.");
             tx.Commit();
         }
         var stageBasis=Stage(0);
@@ -215,18 +222,50 @@ internal static class SqlSchema32StructuralChecks
         Applied(stageRedo.Intent,stageRedo);
         foreach(var index in new[]{2,3})
         {
-            try { _=Stage(index); throw new Exception("Signed target or automatic rest rename admitted."); }
+            try { _=Stage(index); throw new Exception("Locked or automatic rest rename admitted."); }
             catch(SqlWriteDependencyException) { }
         }
         Pass("s1_schema32_stage_rename_exact_inverse_sibling_scope_and_guard");
-        var delayedStage=StageRename(0,"delayed stage",session);
+        var delayedStage=StageRename(1,"delayed stage",session);
+        // First signed target must preview the same parent amounts as legacy
+        // SyncParentMoney, without actually assigning it in the read transaction.
+        var targetBasis=StageTargetBasis(0);
+        Check(targetBasis.Money.Mode.Equals(SqlWriteValue.From("percent")) &&
+            targetBasis.ParentSmr==100m && targetBasis.ParentTransport==14m,"Incorrect prospective stage parent money.");
+        var emptyTarget=StageTarget(0,null,session);
+        var emptyAck=Applied(emptyTarget.Intent,emptyTarget);
+        Check(emptyAck.Receipt?.Changes.Count==1 && StageTargetBasis(0).Money.Mode.Equals(SqlWriteValue.From("percent")),
+            "NULL target unexpectedly recalculated unsigned parent.");
+        var assignTarget=StageTarget(0,123m,session);
+        var staleTarget=StageTarget(1,456m,peer);
+        Check(assignTarget.PrepareScope(assignTarget.Intent).ConflictsWith(delayedStage.PrepareScope(delayedStage.Intent)) &&
+            !assignTarget.PrepareScope(assignTarget.Intent).ConflictsWith(foreign.PrepareScope(foreign.Intent)),
+            "Stage target aggregate scope not local to the parent group.");
+        var targetAck=Applied(assignTarget.Intent,assignTarget);
+        var afterTarget=StageTargetBasis(1);
+        Check(targetAck.Receipt?.Changes.Count==4 && afterTarget.Money.Mode.Equals(SqlWriteValue.From("sum")) &&
+            afterTarget.Money.Smr.Equals(SqlWriteValue.From(100d)) && afterTarget.Money.Transport.Equals(SqlWriteValue.From(14d)) &&
+            afterTarget.Money.Stages.Single(s=>s.Id==stages[0].Stage).Target.Equals(SqlWriteValue.From(123d)) &&
+            afterTarget.Money.Stages.Single(s=>s.Id==stages[1].Stage).Target.Value is null,
+            "Stage target and parent money not confirmed atomically.");
+        Check(Execute(staleTarget.Intent,staleTarget).State==SqlWriteExecutionState.Rejected,
+            "Stale stage-group target accepted.");
+        try { _=StageTargetBasis(0); throw new Exception("Signed stage target editable."); }
+        catch(SqlWriteDependencyException) { }
+        try { _=Stage(0); throw new Exception("Signed stage name editable."); }
+        catch(SqlWriteDependencyException) { }
+        var recompute=StageTarget(1,null,session);
+        Applied(recompute.Intent,recompute);
+        Pass("s1_schema32_stage_target_atomic_parent_money_and_signed_barrier");
+        var delayedTarget=StageTarget(1,222m,session);
         var delayedTransfer=Move(Transfer());
         var delayedRename=Rename(RenameOriginal(),"delayed name");
         return new(outcomes.ToArray(),[
             new(restore.Intent,delayedMode.Intent,delayedMode),
             new(transferRestore.Intent,delayedTransfer.Intent,delayedTransfer),
             new(renameRedo.Intent,delayedRename.Intent,delayedRename),
-            new(stageRedo.Intent,delayedStage.Intent,delayedStage)
+            new(stageRedo.Intent,delayedStage.Intent,delayedStage),
+            new(assignTarget.Intent,delayedTarget.Intent,delayedTarget)
         ]);
     }
 }

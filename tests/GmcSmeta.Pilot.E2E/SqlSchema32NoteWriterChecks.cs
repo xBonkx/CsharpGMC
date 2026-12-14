@@ -251,17 +251,17 @@ internal static class SqlSchema32NoteWriterChecks
                 INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
                     source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
                     pnr_amount,transport_note,locked,locked_by)
-                    VALUES(@obj,N'kp',N'S1 stage parent',N'',N'',N'',22,0,0,N'',N'',0,
-                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'');
+                    VALUES(@obj,N'kp',N'S1 stage parent',N'',N'',N'',22,7,8,N'',N'',0,
+                    SYSUTCDATETIME(),N'percent',5,N'',N'',0,N'',N'',0,N'',0,N'');
                 DECLARE @full bigint=CONVERT(bigint,SCOPE_IDENTITY());
                 INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
                     source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
                     pnr_amount,transport_note,locked,locked_by,stage_of,stage_no,stage_sum)
                     VALUES
-                    (@obj,N'kp',N'S1 stage parent — One',N'',N'',N'',22,0,0,N'',N'',1,SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@full,1,NULL),
-                    (@obj,N'kp',N'S1 stage parent — Two',N'',N'',N'',22,0,0,N'',N'',2,SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@full,2,NULL),
-                    (@obj,N'kp',N'S1 stage parent — Signed',N'',N'',N'',22,0,0,N'',N'',3,SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@full,3,100),
-                    (@obj,N'kp',N'Остаток',N'',N'',N'',22,0,0,N'',N'',4,SYSUTCDATETIME(),N'sum',0,N'',N'',1,N'',N'',0,N'',0,N'',@full,4,NULL);
+                    (@obj,N'kp',N'S1 stage parent — One',N'',N'',N'',22,10,2,N'',N'',1,SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@full,1,NULL),
+                    (@obj,N'kp',N'S1 stage parent — Two',N'',N'',N'',22,20,3,N'',N'',2,SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@full,2,NULL),
+                    (@obj,N'kp',N'S1 stage parent — Locked',N'',N'',N'',22,30,4,N'',N'',3,SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',1,N'',@full,3,NULL),
+                    (@obj,N'kp',N'Остаток',N'',N'',N'',22,40,5,N'',N'',4,SYSUTCDATETIME(),N'sum',0,N'',N'',1,N'',N'',0,N'',0,N'',@full,4,NULL);
                 """, tx);
             // Exact text originals for the owned history rehearsal, before guards.
             using (var notes = new SqlCommand("""

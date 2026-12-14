@@ -10,14 +10,24 @@ public static partial class SqlServerStages
     /// <summary>Деньги полного КП при разбивке по подписанным этапам (stages.sync_parent_money).</summary>
     private static void SyncParentMoney(SqlConnection conn, SqlTransaction tx, long fullId)
     {
+        if (ReadParentMoney(conn, tx, fullId) is { } amounts)
+            WriteParentMoney(conn, tx, fullId, amounts.Smr, amounts.Transport);
+    }
+
+    // One calculation for legacy sync and scoped target confirmation. Force
+    // previews the first signed target without writing it into the snapshot.
+    internal static (decimal Smr, decimal Transport)? ReadParentMoney(
+        SqlConnection conn, SqlTransaction tx, long fullId, bool force = false)
+    {
         var childStages = new List<(long Id, string Mode, decimal Percent,
             decimal StoredSmr, decimal Transport)>();
         using (var stageQuery = new SqlCommand(
             "SELECT id,smr_mode,smr_percent,smr_amount,transport_amount " +
-            "FROM dbo.contracts WHERE stage_of=@id AND EXISTS (SELECT 1 FROM dbo.contracts signed " +
-            "WHERE signed.stage_of=@id AND signed.stage_sum IS NOT NULL AND ISNULL(signed.stage_rest,0)=0) ORDER BY id", conn, tx))
+            "FROM dbo.contracts WHERE stage_of=@id AND (@force=1 OR EXISTS (SELECT 1 FROM dbo.contracts signed " +
+            "WHERE signed.stage_of=@id AND signed.stage_sum IS NOT NULL AND ISNULL(signed.stage_rest,0)=0)) ORDER BY id", conn, tx))
         {
             stageQuery.Parameters.Add("@id", SqlDbType.BigInt).Value = fullId;
+            stageQuery.Parameters.Add("@force", SqlDbType.Bit).Value = force;
             using var reader = stageQuery.ExecuteReader();
             decimal D(int col) => reader.IsDBNull(col) ? 0m :
                 Money.FromDouble(Convert.ToDouble(reader.GetValue(col), CultureInfo.InvariantCulture));
@@ -28,7 +38,7 @@ public static partial class SqlServerStages
                     D(2), D(3), D(4)));
         }
 
-        if (childStages.Count == 0) return;
+        if (childStages.Count == 0) return null;
         var percentMaterials = MaterialsOfMany(conn, tx, childStages.Where(s => s.Mode == "percent").Select(s => s.Id));
         var calculatedSmr = ReadStageSmrMany(conn, tx, childStages
             .Where(s => s.Mode is "systems" or "pos").Select(s => (s.Id, s.Mode)));
@@ -47,8 +57,12 @@ public static partial class SqlServerStages
             smr += contribution;
             transport += stage.Transport;
         }
-        smr = StageMoneyAllocation.RoundParent(smr);
-        transport = StageMoneyAllocation.RoundParent(transport);
+        return (StageMoneyAllocation.RoundParent(smr), StageMoneyAllocation.RoundParent(transport));
+    }
+
+    internal static void WriteParentMoney(SqlConnection conn, SqlTransaction tx, long fullId,
+        decimal smr, decimal transport)
+    {
         using var update = new SqlCommand(
             "UPDATE dbo.contracts SET smr_mode=N'sum', smr_amount=@smr, transport_amount=@tr WHERE id=@id", conn, tx);
         update.Parameters.Add("@smr", SqlDbType.Float).Value = (double)smr;

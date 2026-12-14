@@ -23,6 +23,13 @@ internal sealed class SqlStageRenameCommand : ISqlWriteAdapter
         FixtureNonce = nonce;
         this.original = original;
         Intent = intent;
+        scope = new(IdentityScopes(original, rename: true).Concat(intent.Expectations.Select(e =>
+            SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
+            .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
+    }
+
+    internal static IEnumerable<SqlWriteScopeRequest> IdentityScopes(Original original, bool rename = false)
+    {
         var requests = new List<SqlWriteScopeRequest>
         {
             new(new(SqlWriteEntity.Object, original.ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
@@ -35,11 +42,9 @@ internal sealed class SqlStageRenameCommand : ISqlWriteAdapter
             foreach (var role in new[] { SqlWriteScopeRole.State, SqlWriteScopeRole.Identity,
                 SqlWriteScopeRole.Structure, SqlWriteScopeRole.Membership })
                 requests.Add(new(new(SqlWriteEntity.Contract, id, role),
-                    id == original.StageId && role == SqlWriteScopeRole.Identity
+                    rename && id == original.StageId && role == SqlWriteScopeRole.Identity
                         ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared));
-        scope = new(requests.Concat(intent.Expectations.Select(e =>
-            SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
-            .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
+        return requests;
     }
 
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long fullId, long stageId,

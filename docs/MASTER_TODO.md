@@ -824,6 +824,8 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 ## S-1 — самостоятельная инициатива P0: независимое сохранение и скорость SQL
 
+14.12.2026 — R14 code ready (owned schema32, not WPF/SQL accepted): stage rename and stage target use common exact scoped command execution, with existing stage policy and shared name/target DML; target confirmation previews the existing parent money algorithm, captures native NULL/float parent and complete stage membership, rechecks under group-local fences and journals the target plus all derived parent fields atomically. No target undo after signing (existing policy); rename own inverse retained. Existing structural Pilot expanded for first target, NULL no-op, parent amounts, stale sibling and signed guard, unrelated contract scope and freeze. Compile/SQL/WPF/performance NOT RUN; normal stage editor binding R20, other stage writers and startup still open. No DB or release.
+
 14.12.2026 — R14 PARTIAL: stage rename moved to owned schema32 common executor/receipt, existing ComposeName and DML reused; exact parent/stage and legal identity, archive/lock/target/rest protections, sibling-independent scopes and confirmed own inverse. Existing structural Pilot expanded for admission, peer conflict, own inverse/redo, signed target/rest rejection and freeze. Stage target aggregate and ordinary UI remain open. Compile/SQL/WPF/performance NOT RUN; no DB or release.
 
 14.12.2026 — по указанию владельца остаток разбит на 80 малых дочерних действий в [рабочем чек-листе S-1](S1_REMAINING_STEPS_20261214.md); канонические 54 ID и их статусы неизменны. Код и тестовая приёмка разделены.

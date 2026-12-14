@@ -140,6 +140,7 @@ public sealed class SqlSchema32NoteAdmissionTests
     [InlineData(SqlActAdjustmentCommand.FixtureKind)]
     [InlineData(SqlContractDiscountCommand.FixtureKind)]
     [InlineData(SqlStageRenameCommand.FixtureKind)]
+    [InlineData(SqlStageTargetCommand.FixtureKind)]
     public void Schema32FinancialKindsRequireOwnedTransportAndExactAdapters(string kind)
     {
         var intent = Intent(kind);
