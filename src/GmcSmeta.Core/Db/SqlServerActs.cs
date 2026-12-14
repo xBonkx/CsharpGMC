@@ -1085,7 +1085,7 @@ public static partial class SqlServerActs
         using var conn = SqlReadCancellation.Open(connectionString, token);
         for (var attempt = 0; attempt < 2; attempt++)
         {
-            var before = SqlReadCancellation.Revision(conn, token);
+            var before = SqlWriteClientAdmission.ReadLegacyRevision(conn, token);
             long contractId;
             using (var command = new SqlCommand(
                 "SELECT contract_id FROM dbo.acts WHERE id=@id", conn))
@@ -1099,7 +1099,7 @@ public static partial class SqlServerActs
             var scope = SqlServerKsContractScope.Read(conn, contractId, token: token);
             var report = KsGroupReport.CalculateSingle(scope, actId);
             var ownership = SqlServerKsContractScope.ReadLegalOwnership(conn, scope, token);
-            if (!string.IsNullOrWhiteSpace(before) && before == SqlReadCancellation.Revision(conn, token))
+            if (!string.IsNullOrWhiteSpace(before) && before == SqlWriteClientAdmission.ReadLegacyRevision(conn, token))
             {
                 if (ownership is not null)
                     KsLegalScopePolicy.RequireReport(scope, report, ownership, groupReport: false);

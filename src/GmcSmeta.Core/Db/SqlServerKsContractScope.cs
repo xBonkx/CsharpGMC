@@ -112,10 +112,10 @@ public static class SqlServerKsContractScope
         using var conn = SqlReadCancellation.Open(connectionString, token);
         for (var attempt = 0; attempt < 2; attempt++)
         {
-            var before = SqlReadCancellation.Revision(conn, token);
+            var before = SqlWriteClientAdmission.ReadLegacyRevision(conn, token);
             var result = Read(conn, selectedDocumentId, token: token);
             var ownership = requireOverview ? ReadLegalOwnership(conn, result, token) : null;
-            if (!string.IsNullOrWhiteSpace(before) && before == SqlReadCancellation.Revision(conn, token))
+            if (!string.IsNullOrWhiteSpace(before) && before == SqlWriteClientAdmission.ReadLegacyRevision(conn, token))
             {
                 if (ownership is not null)
                     KsLegalScopePolicy.RequireOverview(result, ownership);

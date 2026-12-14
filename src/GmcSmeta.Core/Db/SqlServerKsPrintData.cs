@@ -52,12 +52,12 @@ public static partial class SqlServerKsPrintData
         using var conn = SqlReadCancellation.Open(connectionString, token);
         for (var attempt = 0; attempt < 2; attempt++)
         {
-            var before = SqlReadCancellation.Revision(conn, token);
+            var before = SqlWriteClientAdmission.ReadLegacyRevision(conn, token);
             if (expectedRevision is not null && (string.IsNullOrWhiteSpace(before) || before != expectedRevision))
                 throw new InvalidOperationException("КС изменились. Обновите акт перед выгрузкой.");
             var scope = SqlServerKsContractScope.Read(conn, contractId, token: token);
             var package = ReadGroupCore(conn,contractId,scope,groupKey,token);
-            if (!string.IsNullOrWhiteSpace(before) && before == SqlReadCancellation.Revision(conn, token))
+            if (!string.IsNullOrWhiteSpace(before) && before == SqlWriteClientAdmission.ReadLegacyRevision(conn, token))
                 return package;
         }
         throw new InvalidOperationException("КС изменились во время подготовки экспорта. Повторите выгрузку.");
@@ -69,12 +69,12 @@ public static partial class SqlServerKsPrintData
         if (string.IsNullOrWhiteSpace(expectedRevision))
             throw new InvalidOperationException("Обновите список КС перед объединением.");
         using var conn = SqlReadCancellation.Open(connectionString, token);
-        var before = SqlReadCancellation.Revision(conn, token);
+        var before = SqlWriteClientAdmission.ReadLegacyRevision(conn, token);
         if (before != expectedRevision)
             throw new InvalidOperationException("КС изменились. Обновите список.");
         var scope = SqlServerKsContractScope.Read(conn, contractId, token: token);
         var package=ReadGroupCore(conn,contractId,scope,groupKey,token,selectedActIds:selectedActIds);
-        if (before != SqlReadCancellation.Revision(conn, token))
+        if (before != SqlWriteClientAdmission.ReadLegacyRevision(conn, token))
             throw new InvalidOperationException("КС изменились во время подготовки объединения.");
         return package;
     }
@@ -82,12 +82,12 @@ public static partial class SqlServerKsPrintData
     public static Package ReadSingle(string connectionString, long contractId, long actId, string expectedRevision, CancellationToken token = default)
     {
         using var conn = SqlReadCancellation.Open(connectionString, token);
-        var before = SqlReadCancellation.Revision(conn, token);
+        var before = SqlWriteClientAdmission.ReadLegacyRevision(conn, token);
         if (string.IsNullOrWhiteSpace(before) || before != expectedRevision)
             throw new InvalidOperationException("КС изменились. Обновите акт перед выгрузкой.");
         var scope = SqlServerKsContractScope.Read(conn, contractId, token: token);
         var package = ReadSingleCore(conn, contractId, actId, scope, token);
-        if (before != SqlReadCancellation.Revision(conn, token))
+        if (before != SqlWriteClientAdmission.ReadLegacyRevision(conn, token))
             throw new InvalidOperationException("КС изменились во время подготовки экспорта. Обновите акт.");
         return package;
     }
@@ -98,12 +98,12 @@ public static partial class SqlServerKsPrintData
         CancellationToken token = default, bool forceGroup = false)
     {
         using var conn = SqlReadCancellation.Open(connectionString, token);
-        var before = SqlReadCancellation.Revision(conn, token);
+        var before = SqlWriteClientAdmission.ReadLegacyRevision(conn, token);
         if (string.IsNullOrWhiteSpace(before) || before != expectedRevision)
             throw new InvalidOperationException("КС изменились. Обновите акт.");
         var scope = SqlServerKsContractScope.Read(conn, contractId, token: token);
         var package = ReadForActCore(conn, contractId, actId, scope, token, forceGroup);
-        if (before != SqlReadCancellation.Revision(conn, token))
+        if (before != SqlWriteClientAdmission.ReadLegacyRevision(conn, token))
             throw new InvalidOperationException("КС изменились во время подготовки экспорта.");
         return package;
     }
@@ -114,12 +114,12 @@ public static partial class SqlServerKsPrintData
         string expectedRevision, CancellationToken token = default)
     {
         using var conn = SqlReadCancellation.Open(connectionString, token);
-        var before = SqlReadCancellation.Revision(conn, token);
+        var before = SqlWriteClientAdmission.ReadLegacyRevision(conn, token);
         if (string.IsNullOrWhiteSpace(before) || before != expectedRevision)
             throw new InvalidOperationException("КС изменились. Обновите акт перед выгрузкой.");
         var scope = SqlServerKsContractScope.Read(conn, contractId, token: token);
         var packages = ReadAllCore(conn, contractId, scope, token);
-        if (before != SqlReadCancellation.Revision(conn, token))
+        if (before != SqlWriteClientAdmission.ReadLegacyRevision(conn, token))
             throw new InvalidOperationException("КС изменились во время подготовки экспорта. Обновите акт.");
         return packages;
     }

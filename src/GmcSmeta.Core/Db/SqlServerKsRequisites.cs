@@ -23,12 +23,11 @@ public static class SqlServerKsRequisites
     public static (Values Data, string Revision) ReadSnapshot(string connectionString, long contractId, CancellationToken token = default)
     {
         using var conn = SqlReadCancellation.Open(connectionString, token);
-        SqlWriteClientAdmission.RequireLegacyWorkspace(conn, token);
         for (var attempt = 0; attempt < 2; attempt++)
         {
-            var before = SqlReadCancellation.Revision(conn, token);
+            var before = SqlWriteClientAdmission.ReadLegacyRevision(conn, token);
             var data = Read(conn, contractId, token);
-            if (!string.IsNullOrWhiteSpace(before) && before == SqlReadCancellation.Revision(conn, token))
+            if (!string.IsNullOrWhiteSpace(before) && before == SqlWriteClientAdmission.ReadLegacyRevision(conn, token))
                 return (data, before);
         }
         throw new InvalidOperationException("Реквизиты изменились во время чтения. Откройте окно повторно.");
@@ -42,7 +41,7 @@ public static class SqlServerKsRequisites
         using var conn = SqlServerDatabase.Open(connectionString);
         for (var attempt = 0; attempt < 2; attempt++)
         {
-            var before = SqlServerDatabase.Revision(conn);
+            var before = SqlWriteClientAdmission.ReadLegacyRevision(conn);
             if (documentBaseline is not null && documentBaseline.ContractId != contractId)
                 throw new InvalidOperationException("Исходный снимок относится к другому договору.");
             if (expectedRevision is not null && before != expectedRevision)
@@ -51,10 +50,10 @@ public static class SqlServerKsRequisites
                     SqlServerDatabase.ReadCellWriteBaseline(conn, null, documentBaseline.ContractId);
                 if (documentBaseline?.MatchesDocument(current) != true)
                     throw new InvalidOperationException("Данные этого договора изменились. Обновите КС.");
-                if (before != SqlServerDatabase.Revision(conn)) continue;
+                if (before != SqlWriteClientAdmission.ReadLegacyRevision(conn)) continue;
             }
             var start = ReadCreationStart(conn,contractId);
-            if (!string.IsNullOrWhiteSpace(before) && before == SqlServerDatabase.Revision(conn))
+            if (!string.IsNullOrWhiteSpace(before) && before == SqlWriteClientAdmission.ReadLegacyRevision(conn))
                 return (start, expectedRevision ?? before);
         }
         throw new InvalidOperationException("Реквизиты договора изменились. Обновите КС.");

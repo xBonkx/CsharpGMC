@@ -94,9 +94,9 @@ public partial class ActsEditorView
             if (scope.Revision == target.Revision) return scope;
             if (target.WriteBaseline is null) break;
             using var conn = SqlServerDatabase.Open(target.ConnectionString);
-            if (SqlServerDatabase.Revision(conn) != scope.Revision) continue;
+            if (SqlWriteClientAdmission.ReadLegacyRevision(conn) != scope.Revision) continue;
             var current = SqlServerDatabase.ReadCellWriteBaseline(conn, null, target.ContractId);
-            if (SqlServerDatabase.Revision(conn) != scope.Revision) continue;
+            if (SqlWriteClientAdmission.ReadLegacyRevision(conn) != scope.Revision) continue;
             if (target.WriteBaseline.MatchesDocument(current)) return scope;
             break;
         }
@@ -112,9 +112,7 @@ public partial class ActsEditorView
         using var conn = token.CanBeCanceled
             ? SqlServerDatabase.OpenAsync(connectionString, token).GetAwaiter().GetResult()
             : SqlServerDatabase.Open(connectionString);
-        string Revision() => token.CanBeCanceled
-            ? SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult()
-            : SqlServerDatabase.Revision(conn);
+        string Revision() => SqlWriteClientAdmission.ReadLegacyRevision(conn, token);
         for (var attempt = 0; attempt < 2; attempt++)
         {
             token.ThrowIfCancellationRequested();

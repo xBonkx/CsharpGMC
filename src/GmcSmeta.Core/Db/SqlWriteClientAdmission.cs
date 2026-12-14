@@ -30,10 +30,20 @@ public static class SqlWriteClientAdmission
         ProtocolFootprintExpression + "; IF @footprint=0 BEGIN " +
         SqlServerDatabase.RevisionSql + "; END ELSE SELECT @footprint;";
 
-    internal static string ReadLegacyRevision(SqlConnection connection)
+    internal static string ReadLegacyRevision(SqlConnection connection, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         using var command = new SqlCommand(LegacyRevisionSql, connection) { CommandTimeout = 5 };
-        return DecodeLegacyRevision(command.ExecuteScalar());
+        return DecodeLegacyRevision(SqlReadCancellation.Scalar(command, token));
+    }
+
+    internal static async Task<string> ReadLegacyRevisionAsync(SqlConnection connection, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using var command = new SqlCommand(LegacyRevisionSql, connection) { CommandTimeout = 5 };
+        var value = await command.ExecuteScalarAsync(token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        return DecodeLegacyRevision(value);
     }
 
     internal static string DecodeLegacyRevision(object? value)

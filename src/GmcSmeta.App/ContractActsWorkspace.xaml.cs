@@ -443,7 +443,7 @@ public partial class ContractActsWorkspace : UserControl
                 for (var attempt = 0; attempt < 2; attempt++)
                 {
                     token.ThrowIfCancellationRequested();
-                    var before = await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false);
+                    var before = await SqlWriteClientAdmission.ReadLegacyRevisionAsync(conn, token).ConfigureAwait(false);
                     if (!string.IsNullOrWhiteSpace(before) && before == knownRevision)
                         return (Sheet: (SqlServerActs.SummaryData?)null, Extra: (IReadOnlyList<SqlServerActs.ExtraRow>?)null,
                             Totals: (ContractTotals?)null, Revision: before);
@@ -456,7 +456,7 @@ public partial class ContractActsWorkspace : UserControl
                     else (totals, rules) = Totals.ReadOneWithRules(conn, contractId, token);
                     var (sheet, extra) = SqlServerActs.SummaryWithExtras(conn, contractId, token,
                         common?.Acts, rules, totals?.Form);
-                    var after = await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false);
+                    var after = await SqlWriteClientAdmission.ReadLegacyRevisionAsync(conn, token).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
                     if (!string.IsNullOrEmpty(before) && before == after)
                         return (Sheet: (SqlServerActs.SummaryData?)sheet, Extra: (IReadOnlyList<SqlServerActs.ExtraRow>?)extra, Totals: totals, Revision: before);

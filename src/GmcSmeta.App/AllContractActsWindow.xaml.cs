@@ -264,7 +264,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 if (cachedScope is not null && !string.IsNullOrWhiteSpace(cachedScope.Revision))
                 {
                     using var conn = SqlServerDatabase.OpenAsync(_connectionString, token).GetAwaiter().GetResult();
-                    var observed = SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult();
+                    var observed = await SqlWriteClientAdmission.ReadLegacyRevisionAsync(conn, token).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
                     if (KsReadRevisionPolicy.IsStable(cachedScope.Revision, observed))
 

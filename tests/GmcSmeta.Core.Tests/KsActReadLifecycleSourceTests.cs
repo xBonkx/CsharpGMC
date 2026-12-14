@@ -25,7 +25,9 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("if (_contractId == 0 || ActWritePending || _actLoadRequired) return;", loader);
         Assert.Contains("token.IsCancellationRequested || generation != _actLoadGeneration", loader);
         Assert.Contains("token.IsCancellationRequested || generation != _actLoadGeneration", editor);
-        Assert.Contains("SqlServerDatabase.RevisionAsync(conn, token)", editor);
+        Assert.Contains("SqlWriteClientAdmission.ReadLegacyRevision(conn, token)", editor);
+        Assert.DoesNotContain("SqlServerDatabase.RevisionAsync(conn, token)", editor);
+        Assert.Contains("string Revision() => SqlWriteClientAdmission.ReadLegacyRevision(conn, token);", loader);
         Assert.Contains("if (token.IsCancellationRequested) ResumeActReadIfNeeded();", editor);
         Assert.Contains("if (_contractId == 0 || _building || ActWritePending || _actLoadRequired) return;", editor);
         Assert.Contains("ReloadAsync(actId, reuseList: true, requiredReadback: false)", editor);

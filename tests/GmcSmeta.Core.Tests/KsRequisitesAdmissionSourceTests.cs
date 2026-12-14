@@ -14,9 +14,15 @@ public sealed class KsRequisitesAdmissionSourceTests
         var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
         var read = source.IndexOf("public static (Values Data, string Revision) ReadSnapshot", StringComparison.Ordinal);
         Assert.True(read >= 0);
-        var admission = source.IndexOf("RequireLegacyWorkspace(conn, token)", read, StringComparison.Ordinal);
-        var revision = source.IndexOf("SqlReadCancellation.Revision(conn, token)", read, StringComparison.Ordinal);
-        Assert.True(admission > read && revision > admission);
+        var start = source.IndexOf("public static (DateTime? Start, string Revision) ReadCreationStartSnapshot", read, StringComparison.Ordinal);
+        Assert.True(start > read);
+        var snapshot = source[read..start];
+        Assert.Equal(2, snapshot.Split("SqlWriteClientAdmission.ReadLegacyRevision(conn, token)", StringSplitOptions.None).Length - 1);
+        Assert.DoesNotContain("SqlReadCancellation.Revision(conn, token)", snapshot);
+        Assert.DoesNotContain("RequireLegacyWorkspace(conn, token)", snapshot);
+        var creation = source[start..source.IndexOf("internal static DateTime? ReadCreationStart", start, StringComparison.Ordinal)];
+        Assert.Equal(3, creation.Split("SqlWriteClientAdmission.ReadLegacyRevision(conn)", StringSplitOptions.None).Length - 1);
+        Assert.DoesNotContain("SqlServerDatabase.Revision(conn)", creation);
         var save = source.IndexOf("public static SqlServerDatabase.SaveResult Save(", StringComparison.Ordinal);
         Assert.True(save >= 0);
         var begin = source.IndexOf("BeginTransaction(IsolationLevel.Serializable)", save, StringComparison.Ordinal);

@@ -10,6 +10,10 @@ public sealed class KsReadCancellationTests
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
         var token = cancellation.Token;
+        using var unopened = new Microsoft.Data.SqlClient.SqlConnection();
+        Assert.ThrowsAny<OperationCanceledException>(() => SqlWriteClientAdmission.ReadLegacyRevision(unopened, token));
+        Assert.ThrowsAny<OperationCanceledException>(() =>
+            SqlWriteClientAdmission.ReadLegacyRevisionAsync(unopened, token).GetAwaiter().GetResult());
         Assert.ThrowsAny<OperationCanceledException>(() => SqlServerKsContractScope.Read("", 1, token));
         Assert.ThrowsAny<OperationCanceledException>(() => SqlServerKsContractScope.ReadOverview("", 1, token));
         Assert.ThrowsAny<OperationCanceledException>(() => SqlServerKsRequisites.ReadSnapshot("", 1, token));
@@ -40,6 +44,24 @@ public sealed class KsReadCancellationTests
             root = root.Parent;
         Assert.NotNull(root);
         Assert.Contains(expected, File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file)));
+    }
+
+    [Theory]
+    [InlineData("GmcSmeta.Core/Db/SqlServerKsContractScope.cs", "SqlWriteClientAdmission.ReadLegacyRevision(conn, token)", 2)]
+    [InlineData("GmcSmeta.Core/Db/SqlServerKsPrintData.cs", "SqlWriteClientAdmission.ReadLegacyRevision(conn, token)", 10)]
+    [InlineData("GmcSmeta.Core/Db/SqlServerActs.cs", "SqlWriteClientAdmission.ReadLegacyRevision(conn, token)", 2)]
+    [InlineData("GmcSmeta.App/AllContractActsWindow.xaml.cs", "SqlWriteClientAdmission.ReadLegacyRevisionAsync(conn, token)", 1)]
+    [InlineData("GmcSmeta.App/ContractActsWorkspace.xaml.cs", "SqlWriteClientAdmission.ReadLegacyRevisionAsync(conn, token)", 2)]
+    public void LegacyKsReadFencesReuseTheGuardedRevisionBatch(string relative, string guarded, int count)
+    {
+        var path = Path.Combine("src", relative);
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, path))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, path));
+        Assert.Equal(count, source.Split(guarded, StringSplitOptions.None).Length - 1);
+        Assert.DoesNotContain("SqlReadCancellation.Revision(conn, token)", source);
+        Assert.DoesNotContain("SqlServerDatabase.RevisionAsync(conn, token)", source);
     }
 
     [Fact]

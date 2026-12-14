@@ -281,7 +281,7 @@ public partial class ActsEditorView : UserControl
             var observed = await Task.Run(() =>
             {
                 using var conn = SqlServerDatabase.OpenAsync(connectionString, token).GetAwaiter().GetResult();
-                return SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult();
+                return SqlWriteClientAdmission.ReadLegacyRevision(conn, token);
             }, token);
             if (token.IsCancellationRequested || generation != _actLoadGeneration || contractId != _contractId ||
                 connectionString != _connectionString) return;
