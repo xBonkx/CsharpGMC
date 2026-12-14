@@ -23,27 +23,32 @@ public static partial class EstimateReader
         LoadCardsSql(conn, contractIds, null);
 
     internal static IReadOnlyDictionary<int, EstimateCardData> LoadCardsSql(
-        SqlConnection conn, IEnumerable<int> contractIds, TagRules? knownRules, CancellationToken token = default)
+        SqlConnection conn, IEnumerable<int> contractIds, TagRules? knownRules, CancellationToken token = default,
+        SqlTransaction? transaction = null, int? rehearsalSchema = null)
     {
         token.ThrowIfCancellationRequested();
+        if (transaction is not null && (!ReferenceEquals(transaction.Connection, conn) || rehearsalSchema is null))
+            throw new InvalidOperationException("Transaction-bound cards require an explicitly validated schema.");
         var ids = contractIds.Distinct().OrderBy(id => id).ToArray();
         if (ids.Any(id => id <= 0)) throw new ArgumentOutOfRangeException(nameof(contractIds));
         var result = new Dictionary<int, EstimateCardData>(ids.Length);
         foreach (var batch in ids.Chunk(CardBatchSize))
         {
             token.ThrowIfCancellationRequested();
-            ReadCardBatch(conn, batch, result, knownRules, token);
+            ReadCardBatch(conn, batch, result, knownRules, token, transaction, rehearsalSchema);
         }
         token.ThrowIfCancellationRequested();
         return result;
     }
 
     private static void ReadCardBatch(SqlConnection conn, int[] ids,
-        Dictionary<int, EstimateCardData> result, TagRules? knownRules, CancellationToken token)
+        Dictionary<int, EstimateCardData> result, TagRules? knownRules, CancellationToken token,
+        SqlTransaction? transaction, int? rehearsalSchema)
     {
         token.ThrowIfCancellationRequested();
         var scope = new ContractReadScope(ids);
         using var cmd = conn.CreateCommand();
+        cmd.Transaction = transaction;
         cmd.CommandText = WithDiscountColumn(conn,
             HeadSql.Replace("c.id = @id", scope.Predicate("c.id"), StringComparison.Ordinal) +
             (knownRules is null ? "SELECT [key], rules FROM tags;" : "") +
@@ -51,7 +56,8 @@ public static partial class EstimateReader
             scope.Predicate("contract_id") + " ORDER BY [order], id;" +
             "SELECT p.id, p.system_id, p.parent_id, p.name, p.qty, p.price, p.out_of_kp, p.work_price, sy.contract_id " +
             "FROM positions p JOIN systems sy ON sy.id = p.system_id WHERE " +
-            scope.Predicate("sy.contract_id") + " ORDER BY p.[order], p.id;");
+            scope.Predicate("sy.contract_id") + " ORDER BY p.[order], p.id;",
+            rehearsalSchema is int version ? version >= 29 : null);
         scope.Bind(cmd);
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
