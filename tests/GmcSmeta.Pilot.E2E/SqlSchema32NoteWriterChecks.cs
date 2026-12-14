@@ -660,6 +660,13 @@ internal static class SqlSchema32NoteWriterChecks
             SqlWriteExecutor.Execute(cs,ksCharge.SignatureDelayed.Intent,ksCharge.SignatureDelayed).State==SqlWriteExecutionState.ConfirmedFenced,
             "Frozen KS signature lost receipt or admitted replay.");
         Pass("s1_schema32_act_signature_freeze_and_terminal_evidence");
+        Check(SqlWriteExecutor.Execute(cs,ksCharge.LifecycleDelayed.Intent,ksCharge.LifecycleDelayed).State==SqlWriteExecutionState.Rejected &&
+            SqlWriteReceipt.IsConfirmed(session,ksCharge.LifecycleConfirmed.Intent,
+                SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,ksCharge.LifecycleConfirmed.Intent)) &&
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,ksCharge.LifecycleDelayed.Intent).State==SqlWriteExecutionState.ConfirmedFenced &&
+            SqlWriteExecutor.Execute(cs,ksCharge.LifecycleDelayed.Intent,ksCharge.LifecycleDelayed).State==SqlWriteExecutionState.ConfirmedFenced,
+            "Frozen KS lifecycle lost receipt or admitted replay.");
+        Pass("s1_schema32_act_lifecycle_freeze_and_terminal_evidence");
         Check(SqlWriteExecutor.Execute(cs,mixed.Delayed.Intent,mixed.Delayed).State==SqlWriteExecutionState.Rejected &&
             SqlWriteReceipt.IsConfirmed(session,mixed.Confirmed.Intent,
                 SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,mixed.Confirmed.Intent)) &&

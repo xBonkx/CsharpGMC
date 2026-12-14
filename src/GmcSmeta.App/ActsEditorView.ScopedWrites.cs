@@ -18,7 +18,7 @@ public partial class ActsEditorView
         Dictionary<ActChargeKind,SqlActChargeOriginal> Charges,
         Dictionary<long,SqlActQuantityCommand.Original> Quantities,
         SqlActQuantityCommand.Original? FormulaGraph,SqlActQuantityCommand.FullRestOriginal? FullRest,
-        SqlActSignatureCommand.Original? Signature);
+        SqlActSignatureCommand.Original? Signature,SqlActSignatureCommand.Original? Deletion);
     private bool _scopedEditable;
     private ScopedActInputs? _scopedInputs;
     private readonly Guid _scopedSession=Guid.NewGuid();
@@ -32,10 +32,12 @@ public partial class ActsEditorView
     internal Task? ScopedWriteCompletion { get; private set; }
 
     private bool ScopedCommandReady => _scopedEditable && _scopedReadNonce is not null &&
-        ScopedReadCursor is not null && _scopedInputs is not null && _scopedPending is null &&
+        ScopedReadCursor is not null && _scopedPending is null &&
         IsLoaded && IsVisible && !_building && !_loadingAct && !_loadFailed && !ActWritePending && !_exportInProgress;
-    private bool ScopedCanSubmit => ScopedCommandReady && !_signed;
+    private bool ScopedCanSubmit => ScopedCommandReady && _scopedInputs is not null && !_signed;
     private bool ScopedSignatureCanSubmit => ScopedCommandReady && _scopedInputs?.Signature is not null;
+    private bool ScopedCreateCanSubmit => ScopedCommandReady && _scopedCreationEnabled;
+    private bool ScopedDeleteCanSubmit => ScopedCanSubmit && _scopedInputs?.Deletion is not null;
 
     private static ScopedActInputs ReadScopedActInputs(SqlConnection conn,SqlTransaction tx,int contractId,long actId,
         SqlServerActs.ActSheetData sheet,SqlServerActs.ActDetails details,ContractTotals totals,
@@ -50,12 +52,15 @@ public partial class ActsEditorView
         }
         var charges=new Dictionary<ActChargeKind,SqlActChargeOriginal>();
         var quantities=new Dictionary<long,SqlActQuantityCommand.Original>();
-        SqlActSignatureCommand.Original? signature=null;
-        if(enabled.Contains(SqlActSignatureCommand.FixtureKind))
+        SqlActSignatureCommand.Original? signature=null,deletion=null;
+        if(enabled.Contains(SqlActSignatureCommand.FixtureKind) ||
+            !details.Signed && enabled.Contains(SqlActLifecycleCommand.FixtureKind))
             try
             {
-                signature=SqlActSignatureCommand.FromProjection(conn,tx,contractId,actId,
+                var original=SqlActSignatureCommand.FromProjection(conn,tx,contractId,actId,
                     acts.Single(a=>a.Id==actId),details,sheet,token);
+                if(enabled.Contains(SqlActSignatureCommand.FixtureKind)) signature=original;
+                if(!details.Signed && enabled.Contains(SqlActLifecycleCommand.FixtureKind)) deletion=original;
             }
             catch(SqlWriteDependencyException) { /* unsupported lifecycle scope */ }
         if(!details.Signed && enabled.Contains(SqlActChargeCommand.FixtureKind))
@@ -109,7 +114,7 @@ public partial class ActsEditorView
         if(graph is not null && charges.Count>0)
             try { fullRest=SqlActQuantityCommand.CaptureFullRest(graph,totals,acts,charges.Values); }
             catch(SqlWriteDependencyException) { /* incomplete balance: do not enable full-rest */ }
-        return new(charges,quantities,graph,fullRest,signature);
+        return new(charges,quantities,graph,fullRest,signature,deletion);
     }
 
     private void ApplyScopedInputAccess()
@@ -122,7 +127,8 @@ public partial class ActsEditorView
             ChargeEditor(kind).IsEnabled=available && _scopedInputs?.Charges.ContainsKey(kind)==true;
         CloseVolumesButton.IsEnabled=available && _scopedInputs?.Quantities.Count>0;
         WriteAccessText.Text=admitted && _scopedInputs is { } inputs &&
-            (inputs.Signature is not null || available && (inputs.Charges.Count>0 || inputs.Quantities.Count>0))
+            (inputs.Signature is not null || available && (inputs.Deletion is not null ||
+                inputs.Charges.Count>0 || inputs.Quantities.Count>0))
             ? "S-01: доступны проверенные операции. Ctrl+Z / Ctrl+Y — свои правки; статус подписи меняется отдельно."
             : "S-01: только просмотр. Неподдерживаемые операции отключены.";
     }
@@ -300,7 +306,13 @@ public partial class ActsEditorView
 
     private Task BeginScopedActWrite(SqlWritePreparedCommand command,string input,int direction=0)
     {
-        if(!(command.Adapter is SqlActSignatureCommand ? ScopedSignatureCanSubmit : ScopedCanSubmit) ||
+        var ready=command.Adapter switch
+        {
+            SqlActSignatureCommand=>ScopedSignatureCanSubmit,
+            SqlActLifecycleCommand lifecycle=>lifecycle.IsCreation ? ScopedCreateCanSubmit : ScopedDeleteCanSubmit,
+            _=>ScopedCanSubmit
+        };
+        if(!ready ||
             command.Intent.ProtocolEpoch!=ScopedReadCursor!.ProtocolEpoch ||
             command.Intent.ClientSessionId!=_scopedSession)
             throw new InvalidOperationException("Контекст S-01 изменился. Обновите КС.");
@@ -321,6 +333,7 @@ public partial class ActsEditorView
         if(!ReferenceEquals(_scopedPending,pending) || _inSave || _scopedReadNonce is not { } nonce) return;
         var cs=_connectionString;
         var actId=_actId;
+        var reloadId=actId;
         var owner=Window.GetWindow(this);
         _inSave=true;
         if(owner is not null) owner.Closing+=ScopedWriteClosing;
@@ -361,9 +374,26 @@ public partial class ActsEditorView
                 failure=null;
                 // Signing is an explicit lifecycle barrier, not a cell undo.
                 // Reopen only through the confirmed checkbox, with fresh evidence.
-                if(pending.Command.Adapter is SqlActSignatureCommand)
+                if(pending.Command.Adapter is SqlActSignatureCommand or SqlActLifecycleCommand)
                 {
                     _scopedUndo.Clear(); _scopedRedo.Clear();
+                    if(pending.Command.Adapter is SqlActLifecycleCommand lifecycle)
+                    {
+                        // Deletion reloads the surviving list; creation resolves
+                        // its own generated ID, never a later peer's latest act.
+                        reloadId=0;
+                        if(lifecycle.IsCreation)
+                        {
+                            try
+                            {
+                                reloadId=await lifecycle.ReadConfirmedCreatedIdAsync(cs,_scopedSession,result);
+                            }
+                            catch(Exception ex)
+                            {
+                                failure="SQL подтвердил создание; ID не прочитан. Обновите список, не создавайте повторно: "+ex.Message;
+                            }
+                        }
+                    }
                 }
                 else if(result.Receipt!.Changes.Any(change=>!change.Before.Equals(change.After)))
                 {
@@ -400,7 +430,7 @@ public partial class ActsEditorView
         }
         // The authoritative Snapshot replaces the display only after the
         // physical queue drains. Unknown outcomes keep the editor locked.
-        await ReloadAsync(actId,reuseList:false,requiredReadback:true);
+        await ReloadAsync(reloadId,reuseList:false,requiredReadback:true);
         if(failure is null)
         {
             SetStatus(_loadFailed ? "SQL подтвердил правку; требуется повторная загрузка." :

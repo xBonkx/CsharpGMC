@@ -1,0 +1,212 @@
+using System.Data;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>Ordinary legal act membership changes, using the existing creation
+/// and deletion DML inside one admitted transaction. No global revision, new
+/// sequence, retry, or general structural undo.</summary>
+internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
+{
+    internal const string FixtureKind="fixture32_act_lifecycle";
+    internal string FixtureNonce { get; }
+    internal SqlWriteIntent Intent { get; }
+    public string Kind=>FixtureKind;
+    internal bool IsCreation=>creation is not null;
+    private readonly CreationOriginal? creation;
+    private readonly SqlActSignatureCommand.Original? deletion;
+    private readonly KsCreationPeriod? period;
+    private readonly SqlWriteScopePlan scope;
+
+    internal sealed record CreationOriginal(Guid Epoch,long AgreementId,string AgreementVersion,
+        SqlServerKsContractScope.Scope Scope,DateTime? ContractStart,string Digest)
+    {
+        internal long ContractId=>Scope.SelectedDocumentId;
+    }
+
+    private SqlActLifecycleCommand(string nonce,CreationOriginal? create,
+        SqlActSignatureCommand.Original? delete,KsCreationPeriod? period,Guid operation,Guid session)
+    {
+        if(!Guid.TryParseExact(nonce,"N",out _) || (create is null)==(delete is null))
+            throw new ArgumentException("Exact owned lifecycle original required.");
+        FixtureNonce=nonce; creation=create; deletion=delete; this.period=period;
+        if(create is not null)
+        {
+            var doc=create.Scope.Documents.Single(d=>d.Id==create.ContractId);
+            var target=new SqlWriteTarget(SqlWriteEntity.Contract,doc.Id,"act_creation");
+            Intent=new(operation,session,FixtureKind,
+                [new(target,SqlWriteValue.From(null),SqlWriteValue.From(operation.ToString("N")))],
+                [new(new(SqlWriteEntity.Contract,doc.Id,"ks_creation_snapshot"),SqlWriteValue.From(create.Digest)),
+                 new(new(SqlWriteEntity.Contract,doc.Id,"ks_creation_period"),SqlWriteValue.From(
+                    SqlActSignatureCommand.Digest(period)))],protocolEpoch:create.Epoch);
+            scope=new(new SqlWriteScopeRequest[]
+            {
+                new(new(SqlWriteEntity.Object,doc.ObjectId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
+                new(new(SqlWriteEntity.Object,doc.ObjectId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared),
+                new(new(SqlWriteEntity.Agreement,create.AgreementId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
+                new(new(SqlWriteEntity.Agreement,create.AgreementId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
+                new(new(SqlWriteEntity.Agreement,create.AgreementId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive),
+                new(new(SqlWriteEntity.Agreement,create.AgreementId,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive),
+                new(new(SqlWriteEntity.Contract,doc.Id,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive),
+                new(new(SqlWriteEntity.Contract,doc.Id,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive)
+            }.Concat(create.Scope.Documents.Select(d=>new SqlWriteScopeRequest(
+                new(SqlWriteEntity.Contract,d.Id,SqlWriteScopeRole.Structure),SqlWriteLockMode.Shared))));
+        }
+        else
+        {
+            var h=delete!.Header;
+            Intent=new(operation,session,FixtureKind,
+                [new(new(SqlWriteEntity.Act,h.ActId,"exists"),SqlWriteValue.From(true),SqlWriteValue.From(false))],
+                h.Dependencies().Append(new(SqlActChargeCommand.Target(h),h.Value))
+                    .Append(new(new(SqlWriteEntity.Act,h.ActId,"deletion_snapshot"),SqlWriteValue.From(delete.Digest))),
+                protocolEpoch:h.Identity.Epoch);
+            scope=new(SqlActChargeCommand.SharedScopeRequests(h)
+                .Append(new(new(SqlWriteEntity.Agreement,h.Identity.AgreementId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive))
+                .Append(new(new(SqlWriteEntity.Agreement,h.Identity.AgreementId,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive))
+                .Append(new(new(SqlWriteEntity.Contract,h.Identity.ContractId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive))
+                .Append(new(new(SqlWriteEntity.Act,h.ActId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive)));
+        }
+    }
+
+    private static (Guid Epoch,long Agreement,string Version) ReadIdentity(SqlConnection conn,SqlTransaction tx,
+        long contractId,CancellationToken token,bool requireEnabled=false)
+    {
+        SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
+        using var cmd=new SqlCommand("SELECT pm.epoch,g.id,CONVERT(varchar(16),g.row_version,2) FROM dbo.contracts c "+
+            SqlActChargeOriginal.DocumentJoins+" WHERE c.id=@cid AND 1=1 "+
+            SqlActChargeOriginal.DocumentEligibility+" AND ("+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+")"+
+            (requireEnabled ? " AND EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2 AND enabled=1)" : ""),conn,tx);
+        if(requireEnabled) cmd.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=FixtureKind;
+        cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
+        cmd.Parameters.Add("@unstaged",SqlDbType.Bit).Value=true;
+        using var cancel=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        if(!reader.Read()) throw new SqlWriteDependencyException("Документ вне проверенного состава КС.");
+        var result=(reader.GetGuid(0),SqlInteger.ReadInt64(reader,1),reader.GetString(2));
+        if(reader.Read() || reader.NextResult()) throw new SqlWriteDependencyException("Неоднозначная принадлежность КС.");
+        return result;
+    }
+
+    internal static bool IsCreationAdmitted(SqlConnection conn,SqlTransaction tx,long contractId,CancellationToken token)
+    {
+        try { _=ReadIdentity(conn,tx,contractId,token,requireEnabled:true); return true; }
+        catch(SqlWriteDependencyException) { return false; }
+    }
+
+    private static CreationOriginal ReadCreation(SqlConnection conn,SqlTransaction tx,long contractId,
+        CancellationToken token=default)
+    {
+        var identity=ReadIdentity(conn,tx,contractId,token);
+        var scope=SqlServerKsContractScope.Read(conn,contractId,32,token,tx);
+        var owners=SqlServerKsContractScope.ReadLegalOwnership(conn,scope,token,tx)
+            ?? throw new SqlWriteDependencyException("Нет юридической привязки КС.");
+        KsLegalScopePolicy.RequireOverview(scope,owners);
+        if(scope.LegalAgreementId!=identity.Agreement || scope.Documents.Any(d=>d.Form!="") ||
+            scope.ExplicitGroups.Groups.Length!=0 || scope.Opening is not null || scope.InitialCosts is not null ||
+            scope.OptionalDeductionsActIds.Count!=0)
+            throw new SqlWriteDependencyException("Неподдерживаемый состав КС-3.");
+        var start=SqlServerKsRequisites.ReadCreationStart(conn,contractId,token,tx);
+        // Hash once on the read worker; the UI submits the bounded digest,
+        // not another serialization of the entire agreement on confirmation.
+        var digest=SqlActSignatureCommand.Digest(new {
+            identity.Agreement,identity.Version,scope.SelectedDocumentId,scope.AgreementNumber,
+            scope.Documents,scope.Acts,Start=start });
+        return new(identity.Epoch,identity.Agreement,identity.Version,scope,start,digest);
+    }
+
+    internal static Task<CreationOriginal> CaptureCreationAsync(string cs,string nonce,long contractId,
+        SqlWriteFeedCursor? displayed=null,CancellationToken token=default)=>
+        SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            _=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
+            return ReadCreation(conn,tx,contractId,ct);
+        },token);
+
+    internal static SqlActLifecycleCommand CreateOwnedSchema32(string nonce,CreationOriginal original,
+        KsCreationPeriod period,Guid operation,Guid session)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        ArgumentNullException.ThrowIfNull(period);
+        period.Validate();
+        return new(nonce,original,null,period with { Date=period.Date.Date,From=period.From.Date,To=period.To.Date },operation,session);
+    }
+
+    internal static SqlActLifecycleCommand DeleteOwnedSchema32(string nonce,SqlActSignatureCommand.Original original,
+        Guid operation,Guid session)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        if(original.Header.Identity.Signed) throw new ArgumentException("Подписанный акт удалить нельзя.");
+        return new(nonce,null,original,null,operation,session);
+    }
+
+    internal static string CreationMarker(Guid operation)=>" [S-01:"+operation.ToString("N")+"]";
+    private static long ReadCreatedId(SqlConnection conn,SqlTransaction tx,long contractId,Guid operation,bool requireAct)
+    {
+        // The existing create audit row is written atomically with the new
+        // act and journal. Never infer identity from MAX(id) or next number.
+        using var cmd=new SqlCommand("SELECT TOP(2) l.entity_id FROM dbo.change_log l WHERE l.contract_id=@cid AND l.entity=N'act' "+
+            "AND l.action=N'create' AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker"+
+            (requireAct?" AND EXISTS(SELECT 1 FROM dbo.acts a WHERE a.id=l.entity_id AND a.contract_id=@cid)":""),
+            conn,tx);
+        cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
+        cmd.Parameters.Add("@marker",SqlDbType.NVarChar,64).Value=CreationMarker(operation);
+        using var reader=cmd.ExecuteReader();
+        if(!reader.Read()) throw new SqlWriteDependencyException("Не найден точный ID созданной КС.");
+        var id=SqlInteger.ReadInt64(reader,0);
+        if(id<=0 || reader.Read() || reader.NextResult())
+            throw new InvalidDataException("Неоднозначный журнал создания КС.");
+        return id;
+    }
+
+    internal Task<long> ReadConfirmedCreatedIdAsync(string cs,Guid session,SqlWriteExecutionResult result)
+    {
+        if(creation is null) throw new InvalidOperationException("Not a creation command.");
+        _=SqlWriteReceipt.RequireConfirmed(session,Intent,result);
+        return SqlFeedSnapshot.RunOwnedSchema32Async(cs,FixtureNonce,(conn,tx,ct)=>
+        {
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
+            if(cursor.ProtocolEpoch!=Intent.ProtocolEpoch)
+                throw new SqlWriteDependencyException("Изменилось поколение протокола создания КС.");
+            return ReadCreatedId(conn,tx,creation.ContractId,Intent.OperationId,requireAct:true);
+        },default);
+    }
+
+    private void RequireIntent(SqlWriteIntent intent)
+    {
+        if(intent.RequestFingerprint!=Intent.RequestFingerprint) throw new ArgumentException("Exact lifecycle intent required.");
+    }
+    public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
+    public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>RequireIntent(intent);
+
+    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    {
+        RequireIntent(intent);
+        if(creation is not null)
+        {
+            var current=ReadCreation(conn,tx,creation.ContractId);
+            if(current.Epoch!=creation.Epoch || current.Digest!=creation.Digest ||
+                !SqlServerKsContractScope.MatchesGroupWrite(creation.Scope,current.Scope))
+                throw new SqlWriteDependencyException("Состав КС изменился после выбора периода.");
+            var id=SqlServerActs.ApplyCreate(conn,tx,creation.ContractId,true,period,current.Scope,intent.OperationId);
+            var created=SqlServerActs.ReadDetails(conn,id,transaction:tx,rehearsalSchema:32);
+            if(created.ContractId!=creation.ContractId || created.Signed || created.Date!=period!.Date ||
+                created.PeriodFrom!=period.From || created.PeriodTo!=period.To ||
+                created.Smr!=0m || created.Transport!=0m || created.Pnr!=0m ||
+                ReadCreatedId(conn,tx,creation.ContractId,intent.OperationId,requireAct:true)!=id)
+                throw new InvalidDataException("Новая КС не соответствует подтверждённой операции.");
+        }
+        else
+        {
+            var h=deletion!.Header;
+            var current=SqlActSignatureCommand.Read(conn,tx,h.Identity.ContractId,h.ActId,includeAudit:false);
+            if(current.Header.Identity!=h.Identity || current.Header.Identity.Signed ||
+                !current.Header.Value.Equals(h.Value) || current.Digest!=deletion.Digest)
+                throw new SqlWriteDependencyException("КС изменилась после подтверждения удаления.");
+            SqlServerActs.ApplyDelete(conn,tx,h.ActId,h.Identity.ContractId,h.Identity.ActNumber,
+                expectedLines:deletion.LineCount);
+        }
+        var change=intent.Changes.Single();
+        return new(intent,[new(change.Target,change.Expected,change.Desired)]);
+    }
+}

@@ -67,28 +67,16 @@ internal sealed class SqlActChargeOriginal
         return selection;
     }
 
-    internal static SqlActChargeOriginal Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
-        SqlActChargeField field,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false) =>
-        ReadGroup(conn,tx,contractId,actId,[field],token,requireUnstaged,expectedSigned).Single();
-
-    internal static SqlActChargeOriginal[] ReadGroup(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
-        IEnumerable<SqlActChargeField> fields,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false)
-    {
-        SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
-        if(actId<=0) throw new ArgumentOutOfRangeException(nameof(actId));
-        var selection=RequireFields(fields);
-        using var cmd=new SqlCommand("""
-            SELECT pm.epoch,c.object_id,c.agreement_id,CONVERT(varchar(16),g.row_version,2),
-                   c.number,c.form,a.number,a.[date],a.period_from,a.period_to,
-            """ + " ISNULL(c.smr_mode,N''),c.kind,c.base_contract_id,c.annex_number,b.number," +
-            string.Join(",",selection.Select(field=>"a.["+Column(field)+"]")) + " " + """
-            FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
+    // Common legal-document admission for charge, quantity and lifecycle
+    // commands. Creation also works before the first act exists.
+    internal const string DocumentJoins = """
             JOIN dbo.objects o ON o.id=c.object_id
             JOIN dbo.agreements g ON g.id=c.agreement_id AND g.object_id=c.object_id
             LEFT JOIN dbo.contracts b ON b.id=c.base_contract_id
             CROSS JOIN dbo.gmc_write_protocol pm
-            WHERE a.id=@act AND c.id=@cid AND pm.id=1 AND pm.protocol_version=2
-              AND a.signed=@signed AND o.archived=0 AND g.archived=0
+        """;
+    internal const string DocumentEligibility = """
+         AND pm.id=1 AND pm.protocol_version=2 AND o.archived=0 AND g.archived=0
               AND DATALENGTH(c.number)>0 AND c.form=N''
               AND (c.company_id=g.company_id OR (c.company_id IS NULL AND g.company_id IS NULL))
               AND c.stage_of IS NULL AND c.stage_rest=0
@@ -105,11 +93,7 @@ internal sealed class SqlActChargeOriginal
                   WHERE d.stage_of=c.id OR d.stage_of=b.id))
               AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
                   WHERE ml.document_id=c.id AND ml.agreement_id<>c.agreement_id)
-              AND a.[date] IS NOT NULL AND a.period_from IS NOT NULL AND a.period_to IS NOT NULL
-              AND a.period_from<=a.period_to AND a.period_to<=a.[date] AND DATALENGTH(a.number)>0
-              AND a.discount_override=0 AND a.manual_total_cents=-1
-              AND DATALENGTH(a.section_amounts_json)=0 AND a.gross_adjustment_cents=0 AND a.smr_by_system=0
-              AND c.discount_percent=0 AND a.discount_percent=0
+              AND c.discount_percent=0
               AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key] IN
                  (N'ks3_explicit:v1:'+CONVERT(nvarchar(32),g.id),
                   N'ks3_act_order:v1:'+CONVERT(nvarchar(32),g.id),
@@ -118,6 +102,33 @@ internal sealed class SqlActChargeOriginal
                   N'ks3_opening:'+CONVERT(nvarchar(32),c.object_id)+N':'+LTRIM(RTRIM(COALESCE(b.number,c.number))),
                   N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id),
                   N'gmc_kp_archived:'+CONVERT(nvarchar(32),b.id)))
+        """;
+
+    internal static SqlActChargeOriginal Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
+        SqlActChargeField field,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false) =>
+        ReadGroup(conn,tx,contractId,actId,[field],token,requireUnstaged,expectedSigned).Single();
+
+    internal static SqlActChargeOriginal[] ReadGroup(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
+        IEnumerable<SqlActChargeField> fields,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false)
+    {
+        SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
+        if(actId<=0) throw new ArgumentOutOfRangeException(nameof(actId));
+        var selection=RequireFields(fields);
+        using var cmd=new SqlCommand("""
+            SELECT pm.epoch,c.object_id,c.agreement_id,CONVERT(varchar(16),g.row_version,2),
+                   c.number,c.form,a.number,a.[date],a.period_from,a.period_to,
+            """ + " ISNULL(c.smr_mode,N''),c.kind,c.base_contract_id,c.annex_number,b.number," +
+            string.Join(",",selection.Select(field=>"a.["+Column(field)+"]")) + " " + """
+            FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
+            """ + " " + DocumentJoins + " " + """
+            WHERE a.id=@act AND c.id=@cid
+              AND a.signed=@signed
+            """ + " " + DocumentEligibility + " " + """
+              AND a.[date] IS NOT NULL AND a.period_from IS NOT NULL AND a.period_to IS NOT NULL
+              AND a.period_from<=a.period_to AND a.period_to<=a.[date] AND DATALENGTH(a.number)>0
+              AND a.discount_override=0 AND a.manual_total_cents=-1
+              AND DATALENGTH(a.section_amounts_json)=0 AND a.gross_adjustment_cents=0 AND a.smr_by_system=0
+              AND a.discount_percent=0
               AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id
                   WHERE al.act_id=a.id AND (p.out_of_kp<>0 OR p.stage_src IS NOT NULL))
               AND NOT (

@@ -118,7 +118,7 @@ internal static class S1ScopedNoteOwnerChecks
                     Wait(view.BindOwnedSchema32EditableAsync(cs,nonce,ksDocument,"S-01 KS",selected.Id),"actual KS scoped editable load");
                     var pnr=(TextBox)view.FindName("PnrInput");
                     var grid=(DataGrid)view.FindName("ActGrid");
-                    Check(pnr.IsEnabled && !view.CanCreateAct &&
+                    Check(pnr.IsEnabled && !view.CanCreateAct && view.CanOfferCreateActFor(ksDocument) &&
                         view.FindName("SignedCheck") is CheckBox { IsEnabled:true } &&
                         string.IsNullOrEmpty(view.ActsSnapshotRevision),"Scoped write binding exposed legacy actions.");
                     var oldPnr=view.ActsSnapshot.Single(a=>a.Id==selected.Id).Pnr;

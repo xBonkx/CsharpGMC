@@ -14,7 +14,7 @@ public partial class ActsEditorView
         SqlServerActs.ActSheetData? Sheet, SqlServerActs.ActDetails? Details,
         ContractTotals? Totals, TagRules? Rules, HashSet<long> SharedExtraIds, bool ContractCanWrite,
         CellWriteBaseline? WriteBaseline = null, SqlWriteFeedCursor? ScopedCursor = null,
-        ScopedActInputs? ScopedInputs = null);
+        ScopedActInputs? ScopedInputs = null,bool ScopedCreationEnabled=false);
 
     // Explicit isolated binding. Never fabricate a legacy revision
     // from a feed watermark: legacy commands remain unavailable.
@@ -33,8 +33,8 @@ public partial class ActsEditorView
         int contractId, string title, long actId)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, nonce);
-        if (contractId <= 0 || actId <= 0) throw new ArgumentOutOfRangeException(nameof(actId));
-        return BindDocument(connectionString, contractId, title, actId, exactAct: true,
+        if (contractId <= 0 || actId < 0) throw new ArgumentOutOfRangeException(nameof(actId));
+        return BindDocument(connectionString, contractId, title, actId, exactAct: actId>0,
             scopedReadNonce: nonce, scopedEditable: true);
     }
 
@@ -165,8 +165,9 @@ public partial class ActsEditorView
             var (sheet,details,shared)=ReadActProjection(conn,contractId,id,totals,rules,ct,tx,32);
             var inputs=editable && sheet is not null && details is { ContractLocked:false }
                 ? ReadScopedActInputs(conn,tx,contractId,id,sheet,details,totals,acts,ct) : null;
+            var create=editable && SqlActLifecycleCommand.IsCreationAdmitted(conn,tx,contractId,ct);
             return new ActLoadSnapshot(acts,id,"",sheet,details,totals,rules,shared,false,
-                ScopedCursor:cursor,ScopedInputs:inputs);
+                ScopedCursor:cursor,ScopedInputs:inputs,ScopedCreationEnabled:create);
         },token);
 
     private static bool ReadContractWriteAccess(SqlConnection conn, int contractId, CancellationToken token)
@@ -274,6 +275,7 @@ public partial class ActsEditorView
         var scopedEditable = _scopedEditable;
         ScopedReadCursor = null;
         _scopedInputs = null;
+        _scopedCreationEnabled=false;
         _loadingAct = true;
         _contractLocked = true;
         _loadFailed = false;
@@ -304,6 +306,7 @@ public partial class ActsEditorView
             ApplyActSnapshot(loaded);
             ScopedReadCursor = loaded.ScopedCursor;
             _scopedInputs = loaded.ScopedInputs;
+            _scopedCreationEnabled=loaded.ScopedCreationEnabled;
             ApplyScopedInputAccess();
             RememberReadContext(loaded);
             _publishedActId = loaded.ActId;

@@ -15,7 +15,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
     internal SqlWriteIntent Intent { get; }
     public string Kind=>FixtureKind;
 
-    internal sealed record Original(SqlActChargeOriginal Header,string Digest,string AuditText);
+    internal sealed record Original(SqlActChargeOriginal Header,string Digest,string AuditText,int LineCount);
     private readonly Original original;
     private readonly SqlWriteScopePlan scope;
     private readonly bool desired;
@@ -55,7 +55,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         var digest=ProjectionDigest(act,details,sheet);
         var audit=includeAudit ? KsPreSignAudit.Check(sheet.Positions).Format() : "";
         token.ThrowIfCancellationRequested();
-        return new(header,digest,audit);
+        return new(header,digest,audit,act.Lines);
     }
 
     internal static string ProjectionDigest(SqlServerActs.ActInfo act,SqlServerActs.ActDetails details,
@@ -64,14 +64,19 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         // Streaming hash of the same stable ordered rows, headers and totals
         // already loaded by the UI. No duplicate retained sheet or huge JSON
         // string in the journal. Reference maps derive from these same rows.
+        return Digest(new { Act=act,Details=details,sheet.Systems,sheet.Positions,sheet.NumManual,sheet.Form });
+    }
+
+    internal static string Digest<T>(T value)
+    {
         using var sha=SHA256.Create();
         using var stream=new CryptoStream(Stream.Null,sha,CryptoStreamMode.Write);
-        JsonSerializer.Serialize(stream,new { Act=act,Details=details,sheet.Systems,sheet.Positions,sheet.NumManual,sheet.Form });
+        JsonSerializer.Serialize(stream,value);
         stream.FlushFinalBlock();
         return Convert.ToHexString(sha.Hash!);
     }
 
-    private static Original Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
+    internal static Original Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
         CancellationToken token=default,bool includeAudit=true)
     {
         var details=SqlServerActs.ReadDetails(conn,actId,token,tx,32);

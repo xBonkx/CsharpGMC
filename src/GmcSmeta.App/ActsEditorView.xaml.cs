@@ -1457,6 +1457,11 @@ public partial class ActsEditorView : UserControl
 
     private async void DeleteAct_Click(object sender, RoutedEventArgs e)
     {
+        if(_scopedReadNonce is not null)
+        {
+            await DeleteScopedActAsync(sender);
+            return;
+        }
         var target = CaptureMoreCommand(sender);
         if (target is null) return;
         if (ActWritePending || !GridEditInteraction.TryCommitEditor(ActGrid) || !IsCurrentActCommand(target))
@@ -1948,13 +1953,13 @@ public partial class ActsEditorView : UserControl
         {
             var scopedSnapshot=new ActMoreSnapshot(scopedExport,_sheet,
                 GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray());
-            PreSignMenuItem.Tag=ExportActMenuItem.Tag=VorMenuItem.Tag=ExportAllMenuItem.Tag=scopedSnapshot;
+            DeleteActMenuItem.Tag=PreSignMenuItem.Tag=ExportActMenuItem.Tag=VorMenuItem.Tag=ExportAllMenuItem.Tag=scopedSnapshot;
             FillRestButton.Tag=ClearButton.Tag=CloseSectionsMenuItem.Tag=RestAllMenuItem.Tag=scopedSnapshot;
         }
         PreSignMenuItem.IsEnabled = exportReady && !_exportInProgress;
         ExportActMenuItem.IsEnabled = exportReady && !_exportInProgress;
         VorMenuItem.IsEnabled = ExportAllMenuItem.IsEnabled = exportReady && !_exportInProgress;
-        DeleteActMenuItem.IsEnabled = editable;
+        DeleteActMenuItem.IsEnabled = editable || ScopedDeleteCanSubmit && scopedExport is not null;
         ExtraMenuItem.IsEnabled = IssuedMenuItem.IsEnabled = editable;
         var scopedBatch = ScopedCanSubmit && _scopedInputs?.Quantities.Count>0 && !ScopedChargeHasPendingInput();
         CloseSectionsMenuItem.IsEnabled = editable || scopedBatch;

@@ -241,7 +241,18 @@ public static partial class SqlServerActs
         else if (rev != expectedRevision)
             throw new InvalidOperationException("Нужно подтвердить исходный состав КС перед созданием.");
 
-        string objectName, contractTitle, kind, form;
+        var actId=ApplyCreate(conn,tx,contractId,schema31,period);
+        SqlServerWorkspace.BumpRevision(conn, tx);
+        tx.Commit();
+        return actId;
+    }
+
+    // Shared creation logic: caller owns lifecycle admission, transaction and
+    // receipt. An owned schema32 caller supplies the already reviewed legal list.
+    internal static long ApplyCreate(SqlConnection conn,SqlTransaction tx,long contractId,bool schema31,
+        KsCreationPeriod? period,SqlServerKsContractScope.Scope? reviewedScope=null,Guid? operation=null)
+    {
+        string objectName, kind, form;
         string worksStart = "";
         bool locked;
         using (var read = new SqlCommand(
@@ -255,16 +266,15 @@ public static partial class SqlServerActs
             locked = Convert.ToBoolean(r.GetValue(0), CultureInfo.InvariantCulture);
             kind = r.GetString(1);
             form = r.IsDBNull(2) ? "" : r.GetString(2);
-            var kindTitle = "КС-2";
             objectName = r.IsDBNull(3) ? "" : r.GetString(3);
             worksStart = r.IsDBNull(4) ? "" : r.GetString(4);
         }
         if (locked) throw new InvalidOperationException("Документ недоступен — новый акт нельзя создать.");
 
-        var acts = ActsOf(conn, contractId, tx);
-        var nextNumber = KsActNumbering.NextNumber(acts, acts, false);
-        IReadOnlyList<ActInfo> numberingActs = acts;
-        if (kind is "main" or "dop")
+        var acts = reviewedScope is null ? ActsOf(conn, contractId, tx) :
+            reviewedScope.Acts.Where(a=>a.ContractId==contractId).ToList();
+        IReadOnlyList<ActInfo> numberingActs = reviewedScope?.Acts ?? acts;
+        if (reviewedScope is null && (kind is "main" or "dop"))
         {
             // Take all legal-agreement documents under the same SERIALIZABLE transaction;
             // another draft KS-2 can join the last unfinished KS-3 instead of
@@ -293,20 +303,18 @@ public static partial class SqlServerActs
             if (agreementDocs.Count>1)
             {
                 var across = new List<ActInfo>();
-                var peerHasActs = false;
                 foreach (var doc in agreementDocs)
-                {
-                    var documentActs = doc.Id==contractId ? acts : ActsOf(conn, doc.Id, tx);
-                    across.AddRange(documentActs);
-                    if (doc.Id!=contractId && documentActs.Count>0) peerHasActs=true;
-                }
+                    across.AddRange(doc.Id==contractId ? acts : ActsOf(conn, doc.Id, tx));
                 numberingActs = across;
-                nextNumber=KsActNumbering.NextNumber(acts,across,peerHasActs);
             }
         }
-        var reserved = SqlServerKsExplicitGroups.ForDocument(conn, tx, contractId);
+        var reserved = reviewedScope?.ExplicitGroups ?? SqlServerKsExplicitGroups.ForDocument(conn, tx, contractId);
         // Never create a legacy numbered act that would accidentally join an explicit group.
-        nextNumber = KsActNumbering.AvoidExplicitGroup(nextNumber, numberingActs, reserved);
+        var nextNumber = KsActNumbering.AvoidExplicitGroup(
+            KsActNumbering.NextNumber(acts,numberingActs,numberingActs.Any(a=>a.ContractId!=contractId)),
+            numberingActs,reserved);
+        if(operation is not null && acts.Any(a=>a.Number==nextNumber))
+            throw new SqlWriteDependencyException("Номер новой КС уже занят.");
         var previous = acts.LastOrDefault();
         DateTime today = DateTime.Today;
         DateTime? start = previous?.PeriodTo;
@@ -317,21 +325,25 @@ public static partial class SqlServerActs
 
         long actId;
         using (var insert = new SqlCommand(
-            "INSERT dbo.acts (contract_id,number,[date],period_from,period_to,signed,ds_no,ds_date,ds_extra," +
+            "DECLARE @created table(id bigint NOT NULL); INSERT dbo.acts (contract_id,number,[date],period_from,period_to,signed,ds_no,ds_date,ds_extra," +
             "smr_amount,transport_amount,rows_exact,gross_adjustment_cents,note,smr_by_system,created_at" +
             (schema31 ? ",discount_percent,discount_override,manual_total_cents,section_amounts_json" : "") + ") " +
-            "OUTPUT INSERTED.id " +
+            "OUTPUT INSERTED.id INTO @created(id) " +
             "SELECT id,@number,@date,@from,@to" +
             ",0,N'',N'',N''," +
             "0,0,0,0,N'',0,SYSDATETIME()" + (schema31 ? ",discount_percent,CONVERT(bit,0),-1,N''" : "") +
-            " FROM dbo.contracts WHERE id=@cid", conn, tx))
+            " FROM dbo.contracts WHERE id=@cid; SELECT id FROM @created;", conn, tx))
         {
             insert.Parameters.AddWithValue("@number", nextNumber);
             insert.Parameters.AddWithValue("@date", period?.Date.Date ?? today);
             insert.Parameters.AddWithValue("@from", period?.From.Date ?? start ?? today);
             insert.Parameters.AddWithValue("@to", period?.To.Date ?? (schema31 ? today : start ?? today));
             insert.Parameters.AddWithValue("@cid", contractId);
-            actId = SqlInteger.RequireInt64(insert.ExecuteScalar());
+            using var created=insert.ExecuteReader();
+            if(!created.Read()) throw new InvalidDataException("Создание КС-2 не подтверждено.");
+            actId=SqlInteger.ReadInt64(created,0);
+            if(actId<=0 || created.Read() || created.NextResult())
+                throw new InvalidDataException("Неоднозначный ID созданной КС-2.");
         }
         if (form.Trim().Equals("r4", StringComparison.OrdinalIgnoreCase) &&
             objectName.Trim().ToLowerInvariant() is ("р4" or "p4" or "r4"))
@@ -346,7 +358,8 @@ public static partial class SqlServerActs
                 "WHERE a.id=@id AND a.contract_id=prev.contract_id", conn, tx);
             copy.Parameters.Add("@previous", SqlDbType.BigInt).Value=previous.Id;
             copy.Parameters.Add("@id", SqlDbType.BigInt).Value=actId;
-            copy.ExecuteNonQuery();
+            if(SqlDmlCount.Execute(copy)!=1)
+                throw new InvalidDataException("Не подтверждено копирование реквизитов предыдущей КС.");
         }
         using (var log = new SqlCommand(
             "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
@@ -356,12 +369,12 @@ public static partial class SqlServerActs
             log.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
             log.Parameters.AddWithValue("@id", actId);
             log.Parameters.AddWithValue("@details",
-                $"{objectName} / {Documents.ContractTitleText(kind, "", "", "")}: КС-2 № {nextNumber}");
+                $"{objectName} / {Documents.ContractTitleText(kind, "", "", "")}: КС-2 № {nextNumber}"+
+                (operation is Guid op ? SqlActLifecycleCommand.CreationMarker(op) : ""));
             log.Parameters.AddWithValue("@contract", contractId);
-            log.ExecuteNonQuery();
+            if(SqlDmlCount.Execute(log)!=1)
+                throw new InvalidDataException("Не подтверждён журнал создания КС-2.");
         }
-        SqlServerWorkspace.BumpRevision(conn, tx);
-        tx.Commit();
         return actId;
     }
 
@@ -420,6 +433,18 @@ public static partial class SqlServerActs
         if (!ActLinesMatchContract(conn, tx, actId, contractId))
             return SqlServerDatabase.SaveResult.Fail("В акте есть чужие, дочерние или повторяющиеся позиции. Изменение запрещено.", rev);
 
+        ApplyDelete(conn,tx,actId,contractId,number,deletion);
+        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        tx.Commit();
+        return new SqlServerDatabase.SaveResult(true, null, updated);
+    }
+
+    // Same deletion/cascade and journal for both writers. The owned path
+    // supplies the exact reviewed line count; group and extra guards remain
+    // in the caller, within this same transaction.
+    internal static void ApplyDelete(SqlConnection conn,SqlTransaction tx,long actId,long contractId,
+        string number,SqlServerKsExplicitGroups.DraftDeletionPlan? deletion=null,int? expectedLines=null)
+    {
         using (var log=new SqlCommand(
             "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
             "VALUES (@ts,@user,N'act',@id,N'delete',@details,@contract)",conn,tx))
@@ -429,7 +454,8 @@ public static partial class SqlServerActs
             log.Parameters.AddWithValue("@id",actId);
             log.Parameters.AddWithValue("@details","КС-2 № "+number+": удаление черновика");
             log.Parameters.AddWithValue("@contract",contractId);
-            log.ExecuteNonQuery();
+            if(SqlDmlCount.Execute(log)!=1)
+                throw new InvalidDataException("Не подтверждён журнал удаления КС-2.");
         }
         var extras = new List<long>();
         using (var candidates = new SqlCommand(
@@ -441,14 +467,23 @@ public static partial class SqlServerActs
             using var reader=candidates.ExecuteReader();
             while(reader.Read()) extras.Add(Convert.ToInt64(reader.GetValue(0),CultureInfo.InvariantCulture));
         }
-        Execute(conn, tx, "DELETE FROM dbo.act_lines WHERE act_id=@id", actId);
+        using(var lines=new SqlCommand("DELETE FROM dbo.act_lines WHERE act_id=@id",conn,tx))
+        {
+            lines.Parameters.Add("@id",SqlDbType.BigInt).Value=actId;
+            var count=SqlDmlCount.Execute(lines);
+            if(expectedLines is int expected && count!=expected)
+                throw new SqlWriteDependencyException("Состав удаляемой КС-2 изменился.");
+        }
         foreach (var extra in extras) CleanupOrphanExtra(conn,tx,extra);
-        Execute(conn, tx, "DELETE FROM dbo.acts WHERE id=@id", actId);
+        using(var delete=new SqlCommand("DELETE FROM dbo.acts WHERE id=@id AND contract_id=@cid AND signed=0",conn,tx))
+        {
+            delete.Parameters.Add("@id",SqlDbType.BigInt).Value=actId;
+            delete.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
+            if(SqlDmlCount.Execute(delete)!=1)
+                throw new SqlWriteDependencyException("Удаление КС-2 не подтверждено.");
+        }
         if (deletion is not null)
             SqlServerKsExplicitGroups.PersistDraftDeletion(conn, tx, contractId, actId, deletion);
-        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
-        tx.Commit();
-        return new SqlServerDatabase.SaveResult(true, null, updated);
     }
 
     /// <summary>

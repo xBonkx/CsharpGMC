@@ -65,7 +65,7 @@ public sealed class ActMenuSourceTests
         Assert.Contains("var ready = IsVisible && target is not null && current is not null && _sheet is not null;", code);
         Assert.Contains("var menuTarget = CaptureActCommand();", code);
         Assert.Contains("IsVisible && IsCurrentActCommand(menuTarget)", code);
-        Assert.Contains("DeleteActMenuItem.IsEnabled = editable;", code);
+        Assert.Contains("DeleteActMenuItem.IsEnabled = editable || ScopedDeleteCanSubmit", code);
         Assert.Contains("ExtraMenuItem.IsEnabled = IssuedMenuItem.IsEnabled = editable;", code);
         Assert.Contains("RestAllMenuItem.IsEnabled = editable && !manualSections && _totals is not null ||", code);
         Assert.Contains("FillRestButton.IsEnabled = ClearButton.IsEnabled = editable && hasSelection ||", code);

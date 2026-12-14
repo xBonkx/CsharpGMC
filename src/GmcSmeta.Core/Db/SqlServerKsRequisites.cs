@@ -52,16 +52,22 @@ public static class SqlServerKsRequisites
                     throw new InvalidOperationException("Данные этого договора изменились. Обновите КС.");
                 if (before != SqlServerDatabase.Revision(conn)) continue;
             }
-            var legal = SqlServerAgreements.ForDocument(conn, contractId);
-            var workStart = legal?.Print.WorksStart ?? Read(conn, contractId).WorksStart;
-            DateTime? Parse(string? value) =>
-                DateTime.TryParseExact(value, new[] { "d.M.yyyy", "yyyy-MM-dd" },
-                    CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed) ? parsed.Date : null;
-            var start = Parse(workStart) ?? Parse(legal?.Date);
+            var start = ReadCreationStart(conn,contractId);
             if (!string.IsNullOrWhiteSpace(before) && before == SqlServerDatabase.Revision(conn))
                 return (start, expectedRevision ?? before);
         }
         throw new InvalidOperationException("Реквизиты договора изменились. Обновите КС.");
+    }
+
+    internal static DateTime? ReadCreationStart(SqlConnection conn,long contractId,
+        CancellationToken token=default,SqlTransaction? transaction=null)
+    {
+        var legal=SqlServerAgreements.ForDocument(conn,contractId,token,transaction);
+        var workStart=legal?.Print.WorksStart ?? Read(conn,contractId,token,transaction).WorksStart;
+        DateTime? Parse(string? value) =>
+            DateTime.TryParseExact(value,new[] { "d.M.yyyy", "yyyy-MM-dd" },
+                CultureInfo.InvariantCulture,DateTimeStyles.None,out var parsed) ? parsed.Date : null;
+        return Parse(workStart) ?? Parse(legal?.Date);
     }
 
     internal static Values Read(SqlConnection conn, long contractId, CancellationToken token = default,

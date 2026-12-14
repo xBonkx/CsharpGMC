@@ -6,7 +6,8 @@ internal static class SqlSchema32ActChargeChecks
 {
     internal sealed record Result(string[] Outcomes,SqlActChargeCommand Confirmed,SqlActChargeCommand Delayed,
         SqlActQuantityCommand QuantityConfirmed,SqlActQuantityCommand QuantityDelayed,
-        SqlActSignatureCommand SignatureConfirmed,SqlActSignatureCommand SignatureDelayed);
+        SqlActSignatureCommand SignatureConfirmed,SqlActSignatureCommand SignatureDelayed,
+        SqlActLifecycleCommand LifecycleConfirmed,SqlActLifecycleCommand LifecycleDelayed);
     internal static Result Run(string cs,string nonce,Guid session,Guid peer,int contract,int signedContract)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
@@ -755,7 +756,99 @@ internal static class SqlSchema32ActChargeChecks
         Check(SqlWriteReceipt.IsConfirmed(session,independentUnsign.Intent,ExecuteSignature(independentUnsign)),
             "Independent signature reversal failed.");
         Pass("s1_schema32_act_signature_exact_projection_peer_conflict_status_reversal_and_receipt");
+        SqlActLifecycleCommand.CreationOriginal Creation(long doc)=>Await(
+            SqlActLifecycleCommand.CaptureCreationAsync(cs,nonce,doc));
+        var today=new DateTime(2026,12,14);
+        var period=new GmcSmeta.Core.Domain.KsCreationPeriod(today,today.AddDays(-1),today);
+        SqlActLifecycleCommand Create(SqlActLifecycleCommand.CreationOriginal basis,Guid owner)=>
+            SqlActLifecycleCommand.CreateOwnedSchema32(nonce,basis,period,Guid.NewGuid(),owner);
+        SqlWriteExecutionResult Lifecycle(SqlActLifecycleCommand command)=>
+            SqlWriteExecutor.Execute(cs,command.Intent,command);
+        var createDisabled=Create(Creation(contract),session);
+        Check(Lifecycle(createDisabled).State==SqlWriteExecutionState.Rejected,"Disabled lifecycle admitted.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var enable=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=@kind AND enabled=0 AND protocol_version=2",conn,tx);
+            enable.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlActLifecycleCommand.FixtureKind;
+            Check(enable.ExecuteNonQuery()==1,"Exact lifecycle registration missing.");
+            tx.Commit();
+        }
+        var mainCreation=Creation(linked[0]);
+        var annexCreation=Creation(linked[1]);
+        var create=Create(mainCreation,session);
+        var staleCreate=Create(annexCreation,peer);
+        Check(create.PrepareScope(create.Intent).ConflictsWith(staleCreate.PrepareScope(staleCreate.Intent)),
+            "One legal numbering sequence was not fenced.");
+        var independentCreate=Create(Creation(contract),peer);
+        Check(!create.PrepareScope(create.Intent).ConflictsWith(independentCreate.PrepareScope(independentCreate.Intent)),
+            "Independent legal creation scopes conflict.");
+        var created=Lifecycle(create);
+        Check(SqlWriteReceipt.IsConfirmed(session,create.Intent,created),"Creation not confirmed: "+created.ErrorType);
+        var independentCreated=Lifecycle(independentCreate);
+        Check(SqlWriteReceipt.IsConfirmed(peer,independentCreate.Intent,independentCreated),
+            "Independent creation was rejected by a different legal agreement.");
+        var independentId=Await(independentCreate.ReadConfirmedCreatedIdAsync(cs,peer,independentCreated));
+        var independentDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,
+            Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,contract,independentId)),Guid.NewGuid(),peer);
+        Check(SqlWriteReceipt.IsConfirmed(peer,independentDelete.Intent,Lifecycle(independentDelete)),
+            "Independent creation cleanup failed.");
+        var createdId=Await(create.ReadConfirmedCreatedIdAsync(cs,session,created));
+        var reconciled=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,create.Intent);
+        Check(Lifecycle(create).AlreadyRecorded && Await(create.ReadConfirmedCreatedIdAsync(cs,session,reconciled))==createdId &&
+            Lifecycle(staleCreate).State==SqlWriteExecutionState.Rejected,"Creation replay or stale numbering admitted.");
+        var createdAct=Creation(linked[0]).Scope.Acts.Single(a=>a.Id==createdId);
+        Check(createdAct.ContractId==linked[0] && createdAct.Number=="1.3" && createdAct.Date==today &&
+            createdAct.PeriodFrom==period.From && createdAct.PeriodTo==period.To && createdAct.Lines==0 && !createdAct.Signed,
+            "Creation did not use canonical numbering/period/identity.");
+        var newOriginal=Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],createdId));
+        var staleDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,newOriginal,Guid.NewGuid(),session);
+        var change=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[0],createdId,
+            SqlActChargeField.Pnr)),12m,peer);
+        Applied(change);
+        Check(Lifecycle(staleDelete).State==SqlWriteExecutionState.Rejected &&
+            Creation(linked[0]).Scope.Acts.Single(a=>a.Id==createdId).Pnr==12m,"Stale deletion erased peer input.");
+        var newQty=Quantity(Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,
+            linked[0],createdId,[mainRoot])),1m,session);
+        var newQtyAck=SqlWriteExecutor.Execute(cs,newQty.Intent,newQty);
+        Check(SqlWriteReceipt.IsConfirmed(session,newQty.Intent,newQtyAck),"Created act did not accept ordinary volumes.");
+        var newSign=Signature(Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],createdId)),true);
+        Check(SqlWriteReceipt.IsConfirmed(session,newSign.Intent,ExecuteSignature(newSign)),"Created act did not sign.");
+        try
+        {
+            _=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,
+                Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],createdId)),Guid.NewGuid(),session);
+            throw new InvalidOperationException("Signed act deletion admitted.");
+        }
+        catch(ArgumentException) { }
+        var newUnsign=Signature(Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],createdId)),false);
+        Check(SqlWriteReceipt.IsConfirmed(session,newUnsign.Intent,ExecuteSignature(newUnsign)),"Created act did not reopen.");
+        var delete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,
+            Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],createdId)),Guid.NewGuid(),session);
+        var delayedDeletedCharge=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[0],createdId,
+            SqlActChargeField.Pnr)),14m,peer);
+        var deleted=Lifecycle(delete);
+        Check(SqlWriteReceipt.IsConfirmed(session,delete.Intent,deleted) && Lifecycle(delete).AlreadyRecorded &&
+            Creation(linked[0]).Scope.Acts.All(a=>a.Id!=createdId) &&
+            LinkedBasis(true).Rows.SequenceEqual(linkedMainBasis.Rows) &&
+            LinkedBasis(true).ClosedElsewhere(mainRoot)==0m &&
+            Execute(delayedDeletedCharge).State==SqlWriteExecutionState.Rejected,
+            "Deletion lost peer quantities, left a balance or replayed.");
+        var replacement=Create(Creation(linked[0]),session);
+        var replacementAck=Lifecycle(replacement);
+        Check(SqlWriteReceipt.IsConfirmed(session,replacement.Intent,replacementAck),"Replacement creation failed.");
+        var replacementId=Await(replacement.ReadConfirmedCreatedIdAsync(cs,session,replacementAck));
+        Check(replacementId!=createdId && Creation(linked[0]).Scope.Acts.Single(a=>a.Id==replacementId).Number==createdAct.Number,
+            "Expected safe reuse of the deleted act number with another ID.");
+        Refuse(()=>Await(create.ReadConfirmedCreatedIdAsync(cs,session,reconciled)));
+        var removeReplacement=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,
+            Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],replacementId)),Guid.NewGuid(),session);
+        Check(SqlWriteReceipt.IsConfirmed(session,removeReplacement.Intent,Lifecycle(removeReplacement)),
+            "Replacement cleanup failed.");
+        Pass("s1_schema32_act_create_exact_id_replay_numbering_and_delete_peer_guard");
         return new(outcomes.ToArray(),redo,Make(Capture(SqlActChargeField.Pnr),55m),qtyRedo,delayedQty,
-            sign,Signature(SignatureBasis(),true));
+            sign,Signature(SignatureBasis(),true),create,Create(Creation(contract),session));
     }
 }

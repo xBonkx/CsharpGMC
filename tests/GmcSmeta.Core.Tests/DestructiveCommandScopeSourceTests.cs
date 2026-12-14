@@ -41,7 +41,7 @@ public sealed class DestructiveCommandScopeSourceTests
         Assert.Contains("ReadPreSignAuditAsync(actId, target.ContractId, expectedRevision, target.WriteBaseline)", ui);
         Assert.Contains("!ReferenceEquals(sheet, _sheet) || !Equals(Current, current)", ui);
         Assert.Contains("if (!CurrentSigningTarget()) return;", ui);
-        Assert.Contains("DeleteActMenuItem.IsEnabled = editable;", ui);
+        Assert.Contains("DeleteActMenuItem.IsEnabled = editable || ScopedDeleteCanSubmit", ui);
         var sql = Source("GmcSmeta.Core/Db/SqlServerActs.cs");
         // Check the specific routes rather than counting unrelated guards added to other writers.
         var delete = sql.IndexOf("public static SqlServerDatabase.SaveResult Delete(", StringComparison.Ordinal);

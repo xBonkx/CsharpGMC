@@ -6,13 +6,21 @@ namespace GmcSmeta.App;
 public partial class ActsEditorView
 {
     internal bool CanOfferCreateActFor(long documentId) => documentId > 0 &&
-        (documentId == _contractId ? CanCreateAct : CanNavigateWorkspace);
+        (_scopedReadNonce is not null ? documentId==_contractId && ScopedCreateCanSubmit :
+            documentId == _contractId ? CanCreateAct : CanNavigateWorkspace);
 
     // Navigate the existing editor to the selected source. Its normal load
     // verifies access and the current database revision, including empty documents.
     internal async Task CreateWorkspaceActAsync(string connectionString, int contractId, string title,
         string expectedRevision, Func<bool> stillCurrent, SqlServerKsContractScope.Scope originalScope)
     {
+        if(_scopedReadNonce is not null)
+        {
+            // Never reopen the legacy writer from an owned binding.
+            if(_connectionString==connectionString && _contractId==contractId)
+                await CreateScopedWorkspaceActAsync(stillCurrent,originalScope);
+            return;
+        }
         if (originalScope.Revision != expectedRevision || !originalScope.Documents.Any(d => d.Id == contractId)) return;
         if (!IsLoaded || !IsVisible || !stillCurrent() || !TryCommitWorkspaceNavigation()) return;
         var sameDocument = _connectionString == connectionString && _contractId == contractId;
@@ -50,6 +58,61 @@ public partial class ActsEditorView
         }
 
         await CreateActCoreAsync(_revision, stillCurrent, originalScope);
+    }
+
+    private bool _scopedCreationEnabled;
+
+    // The existing dialog is reused by the scoped workspace. The exact
+    // source/period evidence is captured before showing it.
+    internal async Task CreateScopedWorkspaceActAsync(Func<bool> stillCurrent,
+        SqlServerKsContractScope.Scope? displayedScope=null)
+    {
+        if(!ScopedCreateCanSubmit || !stillCurrent() || !TryCommitWorkspaceNavigation()) return;
+        var nonce=_scopedReadNonce!;
+        var cs=_connectionString;
+        var cid=_contractId;
+        var generation=_actLoadGeneration;
+        var attachment=_exportAttachmentGeneration;
+        var cursor=ScopedReadCursor!;
+        bool CurrentTarget()=>ScopedCreateCanSubmit && stillCurrent() && _connectionString==cs &&
+            _contractId==cid && _actLoadGeneration==generation && _exportAttachmentGeneration==attachment &&
+            ReferenceEquals(cursor,ScopedReadCursor) &&
+            !ScopedChargeHasPendingInput() && !GridEditInteraction.HasPendingEdit(ActGrid);
+        try
+        {
+            var basis=await SqlActLifecycleCommand.CaptureCreationAsync(cs,nonce,cid,cursor);
+            if(!CurrentTarget() || !basis.Scope.Acts.Where(a=>a.ContractId==cid)
+                .Select(a=>a with { SourceName="" }).SequenceEqual(_acts) ||
+                displayedScope is not null && !SqlServerKsContractScope.MatchesGroupWrite(displayedScope,basis.Scope))
+            {
+                SetStatus("Изменился состав КС. Обновите список перед созданием.",true);
+                return;
+            }
+            var period=KsCreateActDialog.Show(this,_title,_acts.ToArray(),basis.ContractStart);
+            if(period is null || !CurrentTarget()) return;
+            var command=SqlActLifecycleCommand.CreateOwnedSchema32(nonce,basis,period,Guid.NewGuid(),_scopedSession);
+            await BeginScopedActWrite(SqlWriteExecutor.Prepare(command.Intent,command),
+                $"Создание КС-2 от {period.Date:dd.MM.yyyy}");
+        }
+        catch(Exception ex) { SetStatus("Создание КС-2: "+ex.Message,true); }
+    }
+
+    private async Task DeleteScopedActAsync(object sender)
+    {
+        var target=CaptureReadCommand(sender);
+        var basis=_scopedInputs?.Deletion;
+        if(!ScopedDeleteCanSubmit || target is null || basis is null || Current is not { } act) return;
+        if(!StyledMessageBox.ConfirmDelete(System.Windows.Window.GetWindow(this),"Удаление КС-2",
+            $"Удалить КС-2 № {act.Number} от {act.Date:dd.MM.yyyy}?\n\n"+
+            "Объёмы вернутся в остаток. Восстановление акта не предусмотрено.")) return;
+        if(!ScopedDeleteCanSubmit || !IsCurrentReadCommand(target) ||
+            !ReferenceEquals(basis,_scopedInputs?.Deletion)) return;
+        try
+        {
+            var command=SqlActLifecycleCommand.DeleteOwnedSchema32(target.ScopedNonce!,basis,Guid.NewGuid(),_scopedSession);
+            await BeginScopedActWrite(SqlWriteExecutor.Prepare(command.Intent,command),$"Удаление КС-2 № {act.Number}");
+        }
+        catch(Exception ex) { SetStatus("Удаление КС-2: "+ex.Message,true); }
     }
 
     // Sole existing creation path: same SQL operation, access checks, commit
