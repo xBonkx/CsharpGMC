@@ -34,6 +34,8 @@ public sealed class SqlScopedOrderTests
         Assert.Throws<SqlWriteDependencyException>(()=>SqlSectionOrderOriginal.RequireTree(
             [new(10,null,0),new(11,99,1)]));
         var limit=SqlSectionOrderOriginal.MaxSections;
+        Assert.Equal(GmcSmeta.Core.Domain.EstimateDragPlan.MaxPositions,limit);
+        Assert.True(limit*4+64<SqlWriteBinaryCodec.MaxItems);
         Assert.True(limit>SqlScopedOrderWrite.InlineLimit);
         Assert.True(SqlScopedOrderWrite.InlineLimit*3+7<2100);
         var maximum=Enumerable.Range(1,limit).Select(id=>new SqlSectionOrderOriginal.Entry(id,null,id)).ToArray();

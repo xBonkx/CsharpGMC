@@ -42,6 +42,12 @@ internal static class SqlSchema32SectionOrderChecks
         Refuse<ArgumentException>(()=>Make(original,normal.Take(3)));
         Refuse<ArgumentException>(()=>Make(original,[roots[0].Id,roots[1].Id,children[0].Id,children[1].Id]));
         Refuse<SqlWriteDependencyException>(()=>Capture(signedContract));
+        // A valid linked KP is structurally editable even though it remains
+        // ineligible for ordinary financial writers. Its single-section tree
+        // is not a reorder candidate.
+        var linkedIdentity=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,linkedContract,ct),default));
+        Check(linkedIdentity.AgreementId is not null && linkedIdentity.Kind=="kp","Linked KP structural identity missing.");
         Refuse<SqlWriteDependencyException>(()=>Capture(linkedContract));
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
@@ -356,7 +362,7 @@ internal static class SqlSchema32SectionOrderChecks
             using var seed=new SqlCommand("""
                 INSERT dbo.agreements(object_id,number) SELECT object_id,number FROM dbo.contracts WHERE id=@doc;
                 DECLARE @agreement bigint=CONVERT(bigint,SCOPE_IDENTITY());
-                UPDATE dbo.contracts SET kind=N'main',form=N'',agreement_id=@agreement WHERE id=@doc;
+                UPDATE dbo.contracts SET kind=N'main',form=N'R4',agreement_id=@agreement WHERE id=@doc;
                 IF @@ROWCOUNT<>1 THROW 51007,'Missing legal section fixture',1;
                 INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed)
                     VALUES(@doc,N'S1 section draft','20261214','20261201','20261214',0);
@@ -392,7 +398,7 @@ internal static class SqlSchema32SectionOrderChecks
             var identity=SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,contract,ct);
             return (Document:document,Identity:identity,Order:SqlSectionOrderOriginal.FromDisplayed(identity,document));
         },default));
-        Check(legal.Identity.AgreementId==agreement && legal.Identity.Kind=="main","Legal identity missing.");
+        Check(legal.Identity.AgreementId==agreement && legal.Identity.Kind=="main" && legal.Identity.Form=="R4","Legal special-form identity missing.");
         var legalRename=SqlSectionRenameCommand.CreateOwnedSchema32(nonce,
             SqlSectionRenameOriginal.FromDisplayed(legal.Identity,legal.Document,checked((int)roots[0].Id)),
             Guid.NewGuid(),session,"S1 legal section");

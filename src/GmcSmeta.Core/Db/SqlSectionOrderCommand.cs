@@ -13,7 +13,7 @@ internal sealed class SqlSectionOrderOriginal
     // writers of its systems, positions, stages and acts. Do not acquire
     // thousands of redundant descendant locks. Full native tree proof and
     // the set-based CAS still cover every row; the receipt remains bounded.
-    internal const int MaxSections = 2500;
+    internal const int MaxSections = EstimateDragPlan.MaxPositions;
     internal sealed record Entry(long Id, long? ParentId, int Order, long? StageSource=null);
     internal SqlSectionIdentity Identity { get; }
     internal IReadOnlyList<Entry> Entries { get; }
@@ -97,120 +97,94 @@ internal sealed class SqlSectionOrderOriginal
         CancellationToken token=default) => SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
             (conn,tx,ct)=>Read(conn,tx,contractId,ct),token);
 
-    // The existing legacy parent order/rename writes only the selected KP's
-    // systems. Stage copies keep their names/order, allocations and money.
-    // Admit that same operation in an ordinary parent group; keep the legal,
-    // archived and foreign-link exclusions. Never pass this structural-only
-    // identity to a financial or position writer.
-    private static readonly string OrdinaryIdentitySql = SqlPlainPositionRead.WithSchema32Eligibility(
-        SqlTotalsArticleOriginal.OriginalSql.Replace(
-            "AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id);",
-            """
-              AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.base_contract_id=c.id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id AND (
-                  d.object_id<>c.object_id OR d.kind<>N'kp' OR d.company_id IS NOT NULL
-                  OR d.agreement_id IS NOT NULL OR DATALENGTH(d.annex_number)<>0
-                  OR d.base_contract_id IS NOT NULL OR d.form NOT IN (N'',N'kp')
-                  OR EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml WHERE ml.document_id=d.id)
-                  OR EXISTS(SELECT 1 FROM dbo.meta km WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),d.id) AND km.[value] IS NOT NULL)
-                  OR EXISTS(SELECT 1 FROM dbo.contracts nested WHERE nested.stage_of=d.id OR nested.base_contract_id=d.id)))
-              AND NOT EXISTS(SELECT 1 FROM dbo.acts a JOIN dbo.contracts d ON d.id=a.contract_id
-                  WHERE d.id=c.id OR d.stage_of=c.id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.systems root WHERE root.contract_id=c.id AND (
-                  root.stage_sys_src IS NOT NULL
-                  OR EXISTS(SELECT 1 FROM dbo.systems child WHERE child.parent_id=root.id AND child.contract_id<>c.id)
-                  OR EXISTS(SELECT 1 FROM dbo.systems linked JOIN dbo.contracts d ON d.id=linked.contract_id
-                      WHERE linked.stage_sys_src=root.id AND (d.stage_of IS NULL OR d.stage_of<>c.id))))
-              AND NOT EXISTS(SELECT 1 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
-                  WHERE sy.contract_id=c.id AND (p.stage_src IS NOT NULL
-                  OR EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)
-                  OR EXISTS(SELECT 1 FROM dbo.positions linked JOIN dbo.systems dest ON dest.id=linked.system_id
-                      JOIN dbo.contracts d ON d.id=dest.contract_id WHERE linked.stage_src=p.id
-                      AND (d.stage_of IS NULL OR d.stage_of<>c.id OR dest.stage_sys_src IS NULL OR dest.stage_sys_src<>sy.id))))
-              AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id
-                  JOIN dbo.systems sy ON sy.id=p.system_id JOIN dbo.contracts d ON d.id=sy.contract_id
-                  WHERE d.stage_of=c.id);
-            """,StringComparison.Ordinal));
-
-    // Project the same exact structural fields for legal and ordinary
-    // documents. The legal branch reuses the established main/dop identity
-    // predicates, without admitting signed acts or any cross-document lines.
-    private const string SectionProjection = """
+    // Structural operations change only native names/order, not totals or
+    // allocations. Use one identity projection for KP, main, dop and their
+    // ordinary stages, independent of financial form/discount eligibility.
+    // The agreement and base-document shape follows the legal act policy;
+    // stage membership follows the existing stage creation/rename policy.
+    // A signed KS uses live section names/order in print, so retain its
+    // explicit guard until immutable historical presentation is available.
+    internal static readonly string OwnedIdentitySql = """
         SELECT pm.epoch,c.object_id,c.form,c.kind,c.company_id,c.agreement_id,c.base_contract_id,c.annex_number,
-        """;
-    internal static readonly string OwnedIdentitySql = CreateOwnedIdentitySql();
-
-    private static string CreateOwnedIdentitySql()
-    {
-        const string from = "FROM dbo.contracts c JOIN dbo.objects o";
-        var index=OrdinaryIdentitySql.IndexOf(from,StringComparison.Ordinal);
-        if(index<0) throw new InvalidOperationException("Exact ordinary identity projection required.");
-        return SectionProjection+
-            " CAST(NULL AS varchar(16)),c.number,CAST(NULL AS nvarchar(64)),c.locked,c.stage_of "+
-            OrdinaryIdentitySql[index..].TrimEnd().TrimEnd(';')+" UNION ALL "+
-            SectionProjection+" CONVERT(varchar(16),g.row_version,2),c.number,b.number,c.locked,c.stage_of FROM dbo.contracts c "+
-            SqlActChargeOriginal.DocumentJoins+" WHERE c.id=@id AND ("+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+") "+
-            SqlActChargeOriginal.DocumentEligibility.Replace("@unstaged","1",StringComparison.Ordinal)+" "+"""
-              AND NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id AND a.signed<>0)
-              AND NOT EXISTS(SELECT 1 FROM dbo.systems sy WHERE sy.contract_id=c.id AND (
-                  sy.stage_sys_src IS NOT NULL
-                  OR EXISTS(SELECT 1 FROM dbo.systems linked WHERE linked.stage_sys_src=sy.id)
-                  OR EXISTS(SELECT 1 FROM dbo.systems child WHERE child.parent_id=sy.id AND child.contract_id<>c.id)))
-              AND NOT EXISTS(SELECT 1 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
-                  WHERE sy.contract_id=c.id AND (p.stage_src IS NOT NULL
-                      OR EXISTS(SELECT 1 FROM dbo.positions linked WHERE linked.stage_src=p.id)
-                      OR EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
-                          WHERE al.position_id=p.id AND (a.contract_id<>c.id OR a.signed<>0))))
-              AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
-                  JOIN dbo.positions p ON p.id=al.position_id JOIN dbo.systems sy ON sy.id=p.system_id
-                  WHERE a.contract_id=c.id AND sy.contract_id<>c.id)
-            """+" UNION ALL "+SectionProjection+"""
-                CONVERT(varchar(16),g.row_version,2),c.number,CAST(NULL AS nvarchar(64)),c.locked,c.stage_of
-            FROM dbo.contracts c JOIN dbo.contracts f ON f.id=c.stage_of AND f.object_id=c.object_id
-            JOIN dbo.objects o ON o.id=c.object_id
-            LEFT JOIN dbo.agreements g ON g.id=c.agreement_id AND g.object_id=c.object_id
-            CROSS JOIN dbo.gmc_write_protocol pm
-            WHERE c.id=@id AND pm.id=1 AND pm.protocol_version=2
-              AND c.kind=N'kp' AND f.kind=N'kp' AND f.stage_of IS NULL
-              AND c.stage_rest=0 AND f.stage_rest=0 AND c.stage_sum IS NULL
-              AND c.locked=0 AND f.locked=0 AND o.archived=0
-              AND c.base_contract_id IS NULL AND f.base_contract_id IS NULL
-              AND c.form IN(N'',N'kp') AND f.form IN(N'',N'kp')
-              AND DATALENGTH(c.annex_number)=0 AND DATALENGTH(f.annex_number)=0
-              AND (c.company_id=f.company_id OR (c.company_id IS NULL AND f.company_id IS NULL))
-              AND (c.agreement_id=f.agreement_id OR (c.agreement_id IS NULL AND f.agreement_id IS NULL))
-              AND (c.agreement_id IS NULL OR (g.id IS NOT NULL AND g.archived=0))
-              AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
-                  WHERE ml.document_id IN(c.id,f.id) AND (c.agreement_id IS NULL OR ml.agreement_id<>c.agreement_id))
-              AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key] IN
-                 (N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id),N'gmc_kp_archived:'+CONVERT(nvarchar(32),f.id))
-                 AND m.[value] IS NOT NULL)
-              AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.systems sy
-                  LEFT JOIN dbo.systems src ON src.id=sy.stage_sys_src
-                  LEFT JOIN dbo.systems parent ON parent.id=sy.parent_id
-                  WHERE sy.contract_id=c.id AND (
-                    (sy.stage_sys_src IS NOT NULL AND (
-                        src.id IS NULL OR src.contract_id<>f.id OR src.stage_sys_src IS NOT NULL
-                        OR (sy.parent_id IS NULL AND src.parent_id IS NOT NULL)
-                        OR (sy.parent_id IS NOT NULL AND (parent.id IS NULL OR parent.contract_id<>c.id
-                            OR parent.stage_sys_src IS NULL OR src.parent_id IS NULL OR parent.stage_sys_src<>src.parent_id))))
-                    OR EXISTS(SELECT 1 FROM dbo.systems linked WHERE linked.stage_sys_src=sy.id)
-                    OR EXISTS(SELECT 1 FROM dbo.systems child WHERE child.parent_id=sy.id AND child.contract_id<>c.id)))
-              AND NOT EXISTS(SELECT stage_sys_src FROM dbo.systems WHERE contract_id=c.id AND stage_sys_src IS NOT NULL
-                  GROUP BY stage_sys_src HAVING COUNT(*)>1)
-              AND NOT EXISTS(SELECT 1 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
-                  LEFT JOIN dbo.positions src ON src.id=p.stage_src
-                  LEFT JOIN dbo.systems srcsys ON srcsys.id=src.system_id
-                  WHERE sy.contract_id=c.id AND (
-                    (p.stage_src IS NOT NULL AND (src.id IS NULL OR srcsys.id IS NULL OR srcsys.contract_id<>f.id
-                        OR sy.stage_sys_src IS NULL OR src.system_id<>sy.stage_sys_src))
-                    OR EXISTS(SELECT 1 FROM dbo.positions linked WHERE linked.stage_src=p.id)
-                    OR EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)))
-              AND (
-            """+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+");";
-    }
+               CONVERT(varchar(16),g.row_version,2),c.number,b.number,c.locked,c.stage_of,
+               CASE WHEN c.stage_of IS NOT NULL THEN r.kind END,
+               CASE WHEN c.stage_of IS NOT NULL THEN r.base_contract_id END
+        FROM dbo.contracts c
+        JOIN dbo.contracts r ON r.id=COALESCE(c.stage_of,c.id) AND r.object_id=c.object_id
+        JOIN dbo.objects o ON o.id=c.object_id
+        LEFT JOIN dbo.agreements g ON g.id=c.agreement_id AND g.object_id=c.object_id
+        LEFT JOIN dbo.contracts b ON b.id=r.base_contract_id
+        CROSS JOIN dbo.gmc_write_protocol pm
+        WHERE c.id=@id AND pm.id=1 AND pm.protocol_version=2
+          AND c.locked=0 AND c.stage_rest=0 AND o.archived=0
+          AND c.form IS NOT NULL AND c.annex_number IS NOT NULL
+          AND r.stage_of IS NULL AND r.stage_rest=0
+          AND (c.agreement_id IS NULL OR (g.id IS NOT NULL AND g.archived=0))
+          AND (c.stage_of IS NULL OR (c.kind=N'kp' AND c.base_contract_id IS NULL
+              AND DATALENGTH(c.annex_number)=0 AND c.stage_sum IS NULL AND r.locked=0
+              AND ISNULL(c.company_id,0)=ISNULL(r.company_id,0)
+              AND ISNULL(c.agreement_id,0)=ISNULL(r.agreement_id,0)))
+          AND ((r.kind=N'kp' AND r.base_contract_id IS NULL AND DATALENGTH(r.annex_number)=0)
+            OR (r.kind IN(N'main',N'dop') AND g.id IS NOT NULL
+              AND DATALENGTH(r.number)>0 AND ISNULL(r.company_id,0)=ISNULL(g.company_id,0)
+              AND ((r.kind=N'main' AND r.base_contract_id IS NULL AND DATALENGTH(r.annex_number)=0)
+                OR (r.kind=N'dop' AND b.kind=N'main' AND b.object_id=r.object_id
+                    AND b.agreement_id=g.id AND b.base_contract_id IS NULL AND b.stage_of IS NULL
+                    AND b.stage_rest=0 AND DATALENGTH(b.number)>0 AND DATALENGTH(b.annex_number)=0
+                    AND ISNULL(b.company_id,0)=ISNULL(g.company_id,0)))
+              AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.agreement_id=g.id
+                  AND d.kind=N'main' AND d.id<>COALESCE(b.id,r.id))))
+          AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
+              WHERE ml.document_id IN(c.id,r.id,b.id)
+                AND (c.agreement_id IS NULL OR ml.agreement_id<>c.agreement_id))
+          AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key] IN
+              (N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id),
+               N'gmc_kp_archived:'+CONVERT(nvarchar(32),r.id),
+               N'gmc_kp_archived:'+CONVERT(nvarchar(32),b.id)) AND m.[value] IS NOT NULL)
+          AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.base_contract_id=c.id AND c.kind<>N'main')
+          AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id AND (
+              c.stage_of IS NOT NULL OR d.object_id<>c.object_id OR d.kind<>N'kp'
+              OR d.base_contract_id IS NOT NULL OR DATALENGTH(d.annex_number)<>0
+              OR ISNULL(d.company_id,0)<>ISNULL(c.company_id,0)
+              OR ISNULL(d.agreement_id,0)<>ISNULL(c.agreement_id,0)
+              OR EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml WHERE ml.document_id=d.id
+                  AND (c.agreement_id IS NULL OR ml.agreement_id<>c.agreement_id))
+              OR EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),d.id)
+                  AND m.[value] IS NOT NULL)
+              OR EXISTS(SELECT 1 FROM dbo.contracts nested WHERE nested.stage_of=d.id OR nested.base_contract_id=d.id)))
+          AND NOT EXISTS(SELECT 1 FROM dbo.acts a JOIN dbo.contracts d ON d.id=a.contract_id
+              WHERE (d.id=c.id AND (a.signed<>0 OR c.kind=N'kp')) OR d.stage_of=c.id)
+          AND NOT EXISTS(SELECT 1 FROM dbo.systems sy
+              LEFT JOIN dbo.systems src ON src.id=sy.stage_sys_src
+              LEFT JOIN dbo.systems parent ON parent.id=sy.parent_id
+              WHERE sy.contract_id=c.id AND (
+                (sy.stage_sys_src IS NOT NULL AND (c.stage_of IS NULL OR src.id IS NULL
+                    OR src.contract_id<>r.id OR src.stage_sys_src IS NOT NULL
+                    OR (sy.parent_id IS NULL AND src.parent_id IS NOT NULL)
+                    OR (sy.parent_id IS NOT NULL AND (parent.id IS NULL OR parent.contract_id<>c.id
+                        OR parent.stage_sys_src IS NULL OR src.parent_id IS NULL OR parent.stage_sys_src<>src.parent_id))))
+                OR EXISTS(SELECT 1 FROM dbo.systems child WHERE child.parent_id=sy.id AND child.contract_id<>c.id)
+                OR EXISTS(SELECT 1 FROM dbo.systems linked JOIN dbo.contracts d ON d.id=linked.contract_id
+                    WHERE linked.stage_sys_src=sy.id AND (d.stage_of IS NULL OR d.stage_of<>c.id))))
+          AND NOT EXISTS(SELECT stage_sys_src FROM dbo.systems WHERE contract_id=c.id AND stage_sys_src IS NOT NULL
+              GROUP BY stage_sys_src HAVING COUNT(*)>1)
+          AND NOT EXISTS(SELECT 1 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+              LEFT JOIN dbo.positions src ON src.id=p.stage_src
+              LEFT JOIN dbo.systems srcsys ON srcsys.id=src.system_id
+              WHERE sy.contract_id=c.id AND (
+                (p.stage_src IS NOT NULL AND (c.stage_of IS NULL OR src.id IS NULL OR srcsys.id IS NULL
+                    OR srcsys.contract_id<>r.id OR sy.stage_sys_src IS NULL OR src.system_id<>sy.stage_sys_src))
+                OR EXISTS(SELECT 1 FROM dbo.positions linked JOIN dbo.systems dest ON dest.id=linked.system_id
+                    JOIN dbo.contracts d ON d.id=dest.contract_id WHERE linked.stage_src=p.id
+                    AND (d.stage_of IS NULL OR d.stage_of<>c.id OR dest.stage_sys_src IS NULL OR dest.stage_sys_src<>sy.id))
+                OR EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
+                    WHERE al.position_id=p.id AND (a.contract_id<>c.id OR a.signed<>0))))
+          AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
+              JOIN dbo.positions p ON p.id=al.position_id JOIN dbo.systems sy ON sy.id=p.system_id
+              JOIN dbo.contracts d ON d.id=sy.contract_id
+              WHERE (a.contract_id=c.id AND d.id<>c.id) OR d.stage_of=c.id)
+          AND (
+        """+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+");";
 
     internal static SqlSectionIdentity ReadOwnedIdentity(SqlConnection conn,SqlTransaction tx,long contractId,
         CancellationToken token=default)
@@ -242,7 +216,7 @@ internal sealed class SqlSectionOrderOriginal
         var identity=SqlSectionIdentity.ReadOwned(reader,contractId,token);
         if (identity.Locked || !reader.NextResult())
             throw new SqlWriteDependencyException("Signed or ineligible section tree.");
-        var entries=new List<Entry>(MaxSections);
+        var entries=new List<Entry>(Math.Min(256,MaxSections));
         while(reader.Read())
         {
             token.ThrowIfCancellationRequested();

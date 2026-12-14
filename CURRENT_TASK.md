@@ -1,3 +1,5 @@
+14.12.2026 — R39: единая structural eligibility и общий предел 10000; [подробности](docs/SQL_CONCURRENCY_TODO_20261213.md). До Code Done — 58 R-ID. Без сборки/стенда.
+
 14.12.2026 — R39: разделы обычного этапа используют общий scoped rename/order и source proof; [подробности](docs/SQL_CONCURRENCY_TODO_20261213.md). До Code Done — 58 R-ID. Без сборки/стенда.
 
 14.12.2026 — R39: main/dop и черновики КС подключены к существующему rename/order; [подробности](docs/SQL_CONCURRENCY_TODO_20261213.md). До Code Done — 58 R-ID. Без сборки/стенда.
