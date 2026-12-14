@@ -17,7 +17,7 @@ public partial class ActsEditorView
     private sealed record ScopedActInputs(
         Dictionary<ActChargeKind,SqlActChargeOriginal> Charges,
         Dictionary<long,SqlActQuantityCommand.Original> Quantities,
-        SqlActQuantityCommand.Original? FormulaGraph);
+        SqlActQuantityCommand.Original? FormulaGraph,SqlActQuantityCommand.FullRestOriginal? FullRest);
     private bool _scopedEditable;
     private ScopedActInputs? _scopedInputs;
     private readonly Guid _scopedSession=Guid.NewGuid();
@@ -35,7 +35,8 @@ public partial class ActsEditorView
         IsLoaded && !_building && !_loadingAct && !_loadFailed && !ActWritePending && !_signed;
 
     private static ScopedActInputs ReadScopedActInputs(SqlConnection conn,SqlTransaction tx,int contractId,long actId,
-        SqlServerActs.ActSheetData sheet,SqlServerActs.ActDetails details,CancellationToken token)
+        SqlServerActs.ActSheetData sheet,SqlServerActs.ActDetails details,ContractTotals totals,
+        IReadOnlyList<SqlServerActs.ActInfo> acts,CancellationToken token)
     {
         var enabled=new HashSet<string>(StringComparer.Ordinal);
         using(var cmd=new SqlCommand("SELECT kind FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND enabled=1",conn,tx))
@@ -92,7 +93,11 @@ public partial class ActsEditorView
                 catch(SqlWriteDependencyException) { /* unsupported batch is read-only */ }
             }
         }
-        return new(charges,quantities,graph);
+        SqlActQuantityCommand.FullRestOriginal? fullRest=null;
+        if(graph is not null && charges.Count>0)
+            try { fullRest=SqlActQuantityCommand.CaptureFullRest(graph,totals,acts,charges.Values); }
+            catch(SqlWriteDependencyException) { /* incomplete balance: do not enable full-rest */ }
+        return new(charges,quantities,graph,fullRest);
     }
 
     private void ApplyScopedInputAccess()
@@ -210,6 +215,30 @@ public partial class ActsEditorView
         {
             var prepared=PrepareScopedQuantities(edits);
             await BeginScopedActWrite(prepared,string.Join("\n",edits.Select(edit=>$"{edit.PositionId}: {edit.Qty}")));
+        }
+        catch(Exception ex) { ShowActBatchWarning(ex.Message); }
+    }
+
+    private async Task FillScopedAllRestAsync()
+    {
+        if(!ScopedCanSubmit || ScopedChargeHasPendingInput() ||
+            !GridEditInteraction.TryCommitEditor(ActGrid) || !ScopedCanSubmit ||
+            _scopedInputs is not { FormulaGraph: { } graph,FullRest: { } balance } inputs ||
+            _sheet is not { } sheet || Current is not { } act) return;
+        var plan=KsClosePlan.AllRemaining(sheet.Positions);
+        if(!Confirm("Сдать весь остаток",
+            $"Вписать в КС-2 №{act.Number} весь остаток по договору?\n\n"+
+            $"Строк с остатком: {plan.Edits.Count}, примерно {Money.Format(plan.Amount)} ₽ по ценам сметы "+
+            "(+ СМР, транспорт и ПНР, если остались)."+
+            (plan.HasLinked ? "\nСтроки со ссылками пересчитаются по формулам." : ""))) return;
+        if(!ScopedCanSubmit || !ReferenceEquals(_scopedInputs,inputs) ||
+            !ReferenceEquals(_sheet,sheet) || !Equals(Current,act)) return;
+        try
+        {
+            var command=SqlActQuantityCommand.CreateFullRestOwnedSchema32(_scopedReadNonce!,graph,balance,
+                Guid.NewGuid(),_scopedSession,Guid.NewGuid());
+            await BeginScopedActWrite(SqlWriteExecutor.Prepare(command.Intent,command),
+                "Сдать весь остаток по договору (объёмы и суммы)");
         }
         catch(Exception ex) { ShowActBatchWarning(ex.Message); }
     }

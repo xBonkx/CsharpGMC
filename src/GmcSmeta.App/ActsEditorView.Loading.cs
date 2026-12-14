@@ -166,7 +166,7 @@ public partial class ActsEditorView
             if(totals is null) throw new InvalidOperationException("Договор КС не найден.");
             var (sheet,details,shared)=ReadActProjection(conn,contractId,id,totals,rules,ct,tx,32);
             var inputs=editable && sheet is not null && details is { Signed:false, ContractLocked:false }
-                ? ReadScopedActInputs(conn,tx,contractId,id,sheet,details,ct) : null;
+                ? ReadScopedActInputs(conn,tx,contractId,id,sheet,details,totals,acts,ct) : null;
             return new ActLoadSnapshot(acts,id,"",sheet,details,totals,rules,shared,false,
                 ScopedCursor:cursor,ScopedInputs:inputs);
         },token);

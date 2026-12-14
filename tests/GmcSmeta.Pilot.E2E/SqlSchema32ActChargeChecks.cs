@@ -298,6 +298,46 @@ internal static class SqlSchema32ActChargeChecks
             Graph().Rows.SequenceEqual(graphBefore.Rows),"Peer source inverse failed.");
         Pass("s1_schema32_act_formula_graph_rejects_stale_source");
 
+        SqlActQuantityCommand FullRest(Guid owner)=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var basis=SqlActQuantityCommand.Read(conn,tx,contract,act,allRoots,ct,fullFormulaScope:true);
+            var (totals,_)=GmcSmeta.Core.Domain.Totals.ReadOneWithRules(conn,contract,ct,tx,32);
+            var acts=SqlServerActs.ActsOfVersion(conn,contract,tx,32,ct);
+            var charges=SqlActChargeOriginal.ReadGroup(conn,tx,contract,act,Enum.GetValues<SqlActChargeField>(),ct);
+            var rest=SqlActQuantityCommand.CaptureFullRest(basis,totals!,acts,charges);
+            return SqlActQuantityCommand.CreateFullRestOwnedSchema32(nonce,basis,rest,Guid.NewGuid(),owner,Guid.NewGuid());
+        },default));
+        var staleRest=FullRest(session);
+        var peerPnr=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,contract,peerAct,SqlActChargeField.Pnr)),5m,peer);
+        var peerPnrAck=Applied(peerPnr);
+        var beforeRest=Canonical();
+        var beforeRestRows=Graph();
+        Check(SqlWriteExecutor.Execute(cs,staleRest.Intent,staleRest).State==SqlWriteExecutionState.Rejected &&
+            Canonical()==beforeRest && Graph().Rows.SequenceEqual(beforeRestRows.Rows),
+            "Stale full-rest group changed quantities or charges.");
+        var restCommand=FullRest(session);
+        var restAck=SqlWriteExecutor.Execute(cs,restCommand.Intent,restCommand);
+        var closedRest=Canonical();
+        Check(SqlWriteReceipt.IsConfirmed(session,restCommand.Intent,restAck) &&
+            closedRest.Smr==120m && closedRest.Transport==60m && closedRest.Pnr==35m &&
+            Graph().Rows.All(r=>Equals(r.Quantity.Value,(object)(double)GmcSmeta.Core.Domain.ActQuantityPolicy.Remaining(
+                Convert.ToDecimal(r.Limit.Value),beforeRestRows.ClosedElsewhere(r.PositionId)))),
+            "Full rest did not atomically close ordinary quantities and charges.");
+        var restUndo=restCommand.CreateInverse(session,restAck,Guid.NewGuid());
+        var restUndoAck=SqlWriteExecutor.Execute(cs,restUndo.Intent,restUndo);
+        Check(SqlWriteReceipt.IsConfirmed(session,restUndo.Intent,restUndoAck) &&
+            Canonical()==beforeRest && Graph().Rows.SequenceEqual(beforeRestRows.Rows) && ReadAct(peerAct).Pnr==5m,
+            "Full rest inverse lost exact original or changed peer charge.");
+        var restRedo=restUndo.CreateInverse(session,restUndoAck,Guid.NewGuid());
+        var restRedoAck=SqlWriteExecutor.Execute(cs,restRedo.Intent,restRedo);
+        Check(SqlWriteReceipt.IsConfirmed(session,restRedo.Intent,restRedoAck) && Canonical()==closedRest,
+            "Full rest redo failed.");
+        var restRestore=restRedo.CreateInverse(session,restRedoAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,restRestore.Intent,SqlWriteExecutor.Execute(cs,restRestore.Intent,restRestore)),
+            "Full rest restoration failed.");
+        Applied(peerPnr.CreateInverse(peer,peerPnrAck,Guid.NewGuid()));
+        Pass("s1_schema32_act_full_rest_atomic_quantities_charges_stale_balance_and_history");
+
         // Positional SMR is calculated by the same SQL sync and exact
         // planner, and is one actual change in the quantity receipt.
         var positionalAct=Act(signedContract,"2");

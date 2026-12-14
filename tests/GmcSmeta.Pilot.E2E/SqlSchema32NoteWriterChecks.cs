@@ -130,6 +130,7 @@ internal static class SqlSchema32NoteWriterChecks
                 FROM dbo.contracts c JOIN dbo.agreements g ON g.object_id=c.object_id AND g.number=c.number
                 WHERE c.id IN (@draft,@signed);
                 IF @@ROWCOUNT<>2 THROW 51007,'Incomplete legal KS fixture',1;
+                UPDATE dbo.contracts SET smr_amount=120,transport_amount=60,pnr_amount=40 WHERE id=@draft;
                 INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed)
                     SELECT id,N'1',CONVERT(date,'20261214'),CONVERT(date,'20261201'),CONVERT(date,'20261214'),
                         CONVERT(bit,CASE WHEN id=@signed THEN 1 ELSE 0 END)

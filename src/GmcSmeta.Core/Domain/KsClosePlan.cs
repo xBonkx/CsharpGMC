@@ -8,7 +8,11 @@ public static class KsClosePlan
 {
     public sealed record AllPlan(List<(long PositionId, decimal Qty)> Edits, decimal Amount, bool HasLinked);
 
-    public static AllPlan AllRemaining(IEnumerable<SqlServerActs.ActSheetRow> positions)
+    public static AllPlan AllRemaining(IEnumerable<SqlServerActs.ActSheetRow> positions) =>
+        AllRemaining(positions.Select(p=>(p.PositionId,p.QtyByKp,p.ClosedByOthers,p.LineQty,p.Price,p.OutOfKp,p.LineFormula)));
+
+    internal static AllPlan AllRemaining(IEnumerable<(long PositionId,decimal QtyByKp,decimal ClosedByOthers,
+        decimal LineQty,decimal Price,bool OutOfKp,string LineFormula)> positions)
     {
         var rows = positions.ToList();
         var linked = rows.Where(p => (p.LineFormula ?? "").Contains('@')).Select(p => p.PositionId).ToHashSet();

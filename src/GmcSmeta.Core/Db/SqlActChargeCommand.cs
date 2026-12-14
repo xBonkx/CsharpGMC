@@ -233,7 +233,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             originals[0].Dependencies(),group,originals[0].Identity.Epoch));
     }
 
-    private static SqlWriteTarget Target(SqlActChargeOriginal original) =>
+    internal static SqlWriteTarget Target(SqlActChargeOriginal original) =>
         new(SqlWriteEntity.Act,original.ActId,SqlActChargeOriginal.Column(original.Field));
 
     internal SqlActChargeCommand CreateInverse(Guid owner,SqlWriteExecutionResult result,Guid operation)
@@ -254,6 +254,14 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
     public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
         RequireIntent(intent);
+        return new(intent,ApplySelected(conn,tx,originals,intent));
+    }
+
+    // Shared CAS/audit implementation. An outer quantity/charge operation
+    // supplies its own immutable exact intent and caller-owned transaction.
+    internal static IReadOnlyList<SqlWriteAppliedChange> ApplySelected(SqlConnection conn,SqlTransaction tx,
+        SqlActChargeOriginal[] originals,SqlWriteIntent intent)
+    {
         var original=originals[0];
         var current=SqlActChargeOriginal.ReadGroup(conn,tx,original.Identity.ContractId,original.ActId,
             originals.Select(o=>o.Field));
@@ -269,7 +277,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             if(change.Expected.Equals(change.Desired)) actual.Add(new(change.Target,row.Value,row.Value));
             else changed.Add(change);
         }
-        if(changed.Count==0) return new(intent,actual);
+        if(changed.Count==0) return actual;
 
         // Only changed whitelisted columns are assigned; unchanged selected
         // fields remain exact original guards. One SQL row/OUTPUT, one audit
@@ -306,6 +314,6 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         foreach(var i in indexes)
             actual.Add(new(changed[i].Target,SqlWriteValue.From(reader.GetDouble(i*2)),SqlWriteValue.From(reader.GetDouble(i*2+1))));
         if(reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous act charge receipt.");
-        return new(intent,actual);
+        return actual;
     }
 }

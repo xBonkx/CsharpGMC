@@ -1271,6 +1271,11 @@ public partial class ActsEditorView : UserControl
     /// <summary>«Сдать весь остаток по договору (закрыть на 100 %)…» (acts.fill_all_rest).</summary>
     private async void FillAllRest_Click(object sender, RoutedEventArgs e)
     {
+        if(_scopedReadNonce is not null)
+        {
+            await FillScopedAllRestAsync();
+            return;
+        }
         var target = CaptureMoreCommand(sender);
         if (target is null || !string.IsNullOrEmpty(_details?.SectionAmountsJson)) return;
         var sheet = _sheet;
@@ -1934,7 +1939,8 @@ public partial class ActsEditorView : UserControl
         CloseSectionsMenuItem.IsEnabled = editable || scopedBatch;
         FillRestButton.IsEnabled = ClearButton.IsEnabled = editable && hasSelection ||
             scopedBatch && GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().Any();
-        RestAllMenuItem.IsEnabled = editable && !manualSections && _totals is not null;
+        RestAllMenuItem.IsEnabled = editable && !manualSections && _totals is not null ||
+            scopedBatch && _scopedInputs?.FullRest is not null;
         var adjustmentAvailable = ActDiscountMenuItem.Visibility == Visibility.Visible &&
             _details?.SupportsAdjustment == true;
         ActDiscountMenuItem.IsEnabled = SectionAmountsMenuItem.IsEnabled =

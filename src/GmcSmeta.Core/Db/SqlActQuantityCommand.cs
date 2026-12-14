@@ -48,15 +48,69 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             .Where(line => line.PositionId == positionId)
             .Sum(line => Money.FromDouble((double)line.Quantity.Value!));
     }
+    internal sealed record OtherCharge(long ActId,decimal Smr,decimal Transport,decimal Pnr);
+    internal sealed record FullRestOriginal(decimal Smr,decimal Transport,decimal Pnr,
+        OtherCharge[] OtherActs,SqlActChargeOriginal[] Charges)
+    {
+        internal IEnumerable<SqlWriteExpectation> Dependencies(long contractId)
+        {
+            yield return new(new(SqlWriteEntity.Contract,contractId,"ks_rest_smr"),SqlWriteValue.From(Smr));
+            yield return new(new(SqlWriteEntity.Contract,contractId,"ks_rest_transport"),SqlWriteValue.From(Transport));
+            yield return new(new(SqlWriteEntity.Contract,contractId,"ks_rest_pnr"),SqlWriteValue.From(Pnr));
+            // An empty other-act set and an omitted zero-valued act are distinct.
+            yield return new(new(SqlWriteEntity.Contract,contractId,"ks_rest_act_ids"),
+                SqlWriteValue.From(string.Join(",",OtherActs.Select(a=>a.ActId.ToString(System.Globalization.CultureInfo.InvariantCulture)))));
+            foreach(var act in OtherActs)
+            {
+                yield return new(new(SqlWriteEntity.Act,act.ActId,"ks_rest_smr"),SqlWriteValue.From(act.Smr));
+                yield return new(new(SqlWriteEntity.Act,act.ActId,"ks_rest_transport"),SqlWriteValue.From(act.Transport));
+                yield return new(new(SqlWriteEntity.Act,act.ActId,"ks_rest_pnr"),SqlWriteValue.From(act.Pnr));
+            }
+        }
+        internal bool SameBalance(FullRestOriginal other)=>
+            Smr==other.Smr && Transport==other.Transport && Pnr==other.Pnr && OtherActs.SequenceEqual(other.OtherActs);
+    }
+
+    // Capture from the same authoritative Snapshot already used by the normal
+    // editor. Compare only the financial inputs actually used by RemainingCharges.
+    internal static FullRestOriginal CaptureFullRest(Original graph,ContractTotals totals,
+        IReadOnlyList<SqlServerActs.ActInfo> acts,IEnumerable<SqlActChargeOriginal> charges)
+    {
+        var h=graph.Header;
+        var selected=charges.OrderBy(c=>c.Field).ToArray();
+        var expected=h.Identity.SmrMode=="pos"
+            ? new[]{SqlActChargeField.Pnr,SqlActChargeField.Transport}
+            : new[]{SqlActChargeField.Pnr,SqlActChargeField.Transport,SqlActChargeField.Smr};
+        if(!graph.FullFormulaScope || totals.Id!=h.Identity.ContractId ||
+            acts.Count>64 || acts.Any(a=>a.ContractId!=h.Identity.ContractId) ||
+            acts.Select(a=>a.Id).Distinct().Count()!=acts.Count || acts.Count(a=>a.Id==h.ActId)!=1 ||
+            !selected.Select(c=>c.Field).SequenceEqual(expected) ||
+            selected.Any(c=>c.Identity!=h.Identity || c.ActId!=h.ActId))
+            throw new SqlWriteDependencyException("Complete reviewed full-rest balance required.");
+        return new(totals.Smr,totals.Transport,totals.Pnr,
+            acts.Where(a=>a.Id!=h.ActId).OrderBy(a=>a.Id)
+                .Select(a=>new OtherCharge(a.Id,a.Smr,a.Transport,a.Pnr)).ToArray(),selected);
+    }
+
     private readonly Original original;
+    private readonly FullRestOriginal? fullRest;
     private readonly SqlWriteScopePlan scope;
 
-    private SqlActQuantityCommand(string nonce, Original original, SqlWriteIntent intent)
+    private SqlActQuantityCommand(string nonce, Original original, SqlWriteIntent intent,FullRestOriginal? fullRest=null)
     {
-        FixtureNonce = nonce; this.original = original; Intent = intent;
+        FixtureNonce = nonce; this.original = original; Intent = intent; this.fullRest=fullRest;
         scope = new(SqlActChargeCommand.SharedScopeRequests(original.Header)
             .Append(new(new(SqlWriteEntity.Act,original.Header.ActId,SqlWriteScopeRole.Aggregate,"quantity_graph"),
                 original.FullFormulaScope ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared))
+            // Closing the entire remainder depends on the whole contract,
+            // not on the rest of the database. Normal direct writes keep
+            // their existing shared contract gates.
+            .Concat(fullRest is null ? Array.Empty<SqlWriteScopeRequest>() : new SqlWriteScopeRequest[]
+            {
+                new(new(SqlWriteEntity.Contract,original.Header.Identity.ContractId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive),
+                new(new(SqlWriteEntity.Contract,original.Header.Identity.ContractId,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive),
+                new(new(SqlWriteEntity.Contract,original.Header.Identity.ContractId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive)
+            })
             .Concat(original.Rows.SelectMany(row => new SqlWriteScopeRequest[]
             {
                 new(new(SqlWriteEntity.System,row.SystemId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared),
@@ -269,7 +323,39 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     }
 
     internal static SqlActQuantityCommand CreateFormulaOwnedSchema32(string nonce,Original captured,
-        Guid operation,Guid session,IReadOnlyList<SqlServerActs.ActQuantityEdit> edits,Guid group)
+        Guid operation,Guid session,IReadOnlyList<SqlServerActs.ActQuantityEdit> edits,Guid group) =>
+        CreateGraphCore(nonce,captured,operation,session,edits,group,false);
+
+    internal static SqlActQuantityCommand CreateFullRestOwnedSchema32(string nonce,Original graph,
+        FullRestOriginal balance,Guid operation,Guid session,Guid group)
+    {
+        ArgumentNullException.ThrowIfNull(balance);
+        var plan=KsClosePlan.AllRemaining(graph.Rows.Select(row=>(row.PositionId,Amount(row.Limit),
+            graph.ClosedElsewhere(row.PositionId),Amount(row.Quantity),Amount(row.Price),false,row.Formula)));
+        var quantities=CreateGraphCore(nonce,graph,operation,session,
+            plan.Edits.Select(edit=>new SqlServerActs.ActQuantityEdit(edit.PositionId,edit.Qty,"",false)).ToArray(),group,true);
+        var charges=balance.Charges.ToArray();
+        var amounts=KsClosePlan.RemainingCharges(balance.Smr,balance.Transport,balance.Pnr,
+            balance.OtherActs.Select(a=>(a.Smr,a.Transport,a.Pnr)),graph.Header.Identity.SmrMode=="pos");
+        var chargeChanges=charges.Select(c=>new SqlWriteChange(SqlActChargeCommand.Target(c),c.Value,
+            SqlActChargeOriginal.Prepare(c.Field switch
+            {
+                SqlActChargeField.Pnr=>amounts.Pnr,
+                SqlActChargeField.Transport=>amounts.Transport,
+                SqlActChargeField.Smr=>amounts.Smr ?? throw new InvalidOperationException("Manual positional SMR is forbidden."),
+                _=>throw new ArgumentOutOfRangeException()
+            })));
+        return new(nonce,quantities.original,new(operation,session,FixtureKind,
+            quantities.Intent.Changes.Concat(chargeChanges),
+            // Only non-change expectations from the sub-intent are needed;
+            // the constructor canonicalizes and validates all change originals.
+            quantities.Intent.Expectations.Concat(balance.Dependencies(graph.Header.Identity.ContractId)),
+            group,graph.Header.Identity.Epoch),balance with
+            { Charges=charges,OtherActs=balance.OtherActs.ToArray() });
+    }
+
+    private static SqlActQuantityCommand CreateGraphCore(string nonce,Original captured,
+        Guid operation,Guid session,IReadOnlyList<SqlServerActs.ActQuantityEdit> edits,Guid group,bool allowEmpty)
     {
         ArgumentNullException.ThrowIfNull(captured);
         ArgumentNullException.ThrowIfNull(edits);
@@ -277,7 +363,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             throw new ArgumentException("Exact owned full formula graph required.");
         var ids=Selection(captured.Rows.Select(row=>row.PositionId),true);
         var sources=ids.ToHashSet();
-        if(edits.Count==0 || edits.Count>ids.Length || edits.Select(edit=>edit.PositionId).Distinct().Count()!=edits.Count ||
+        if((edits.Count==0 && !allowEmpty) || edits.Count>ids.Length || edits.Select(edit=>edit.PositionId).Distinct().Count()!=edits.Count ||
             edits.Any(edit=>!sources.Contains(edit.PositionId)||edit.AllowOver||edit.Formula is null||edit.Formula.Length>1024))
             throw new ArgumentException("Exact formula edit selection without overruns required.",nameof(edits));
         var original=captured with { Rows=captured.Rows.ToArray(),OtherLines=captured.OtherLines.ToArray() };
@@ -344,7 +430,12 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             PositionalSmr=original.PositionalSmr is null ? null :
                 receipt.Changes.Single(c=>c.Target==original.SmrTarget).After
         };
-        return new(FixtureNonce,next,SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind));
+        var nextRest=fullRest is null ? null : fullRest with
+        {
+            Charges=fullRest.Charges.Select(c=>c.Advance(
+                receipt.Changes.Single(change=>change.Target==SqlActChargeCommand.Target(c)).After)).ToArray()
+        };
+        return new(FixtureNonce,next,SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind),nextRest);
     }
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -363,6 +454,24 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         if(current.Header.Identity!=header.Identity || !current.OtherLines.SequenceEqual(original.OtherLines) ||
             !Equals(current.PositionalSmr,original.PositionalSmr))
             throw new SqlWriteDependencyException("Act legal identity, positional SMR or other-act remaining quantity changed.");
+        if(fullRest is not null)
+        {
+            // The common executor already holds the shared protocol lock.
+            // Requiring the charge kind here prevents bypassing its disable
+            // switch without introducing another outer adapter kind.
+            using(var admitted=new SqlCommand("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2 AND enabled=1",conn,tx))
+            {
+                admitted.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlActChargeCommand.FixtureKind;
+                if(SqlInteger.RequireInt32(admitted.ExecuteScalar())!=1)
+                    throw new SqlWriteDependencyException("Direct charge writer is not admitted.");
+            }
+            var (totals,_)=Totals.ReadOneWithRules(conn,checked((int)header.Identity.ContractId),default,tx,32);
+            var acts=SqlServerActs.ActsOfVersion(conn,header.Identity.ContractId,tx,32);
+            var currentBalance=CaptureFullRest(current,totals ??
+                throw new SqlWriteDependencyException("Missing contract totals."),acts,fullRest.Charges);
+            if(!fullRest.SameBalance(currentBalance))
+                throw new SqlWriteDependencyException("Contract or other-act remaining charges changed.");
+        }
         var desired=new List<(long PositionId,decimal Qty)>();
         var formulas=original.FullFormulaScope ? new Dictionary<long,string>() : null;
         var beforeById=original.Rows.ToDictionary(row=>row.PositionId);
@@ -391,8 +500,13 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 formulas?.Add(row.PositionId,expression);
             }
         }
+        // One caller-owned transaction. The exact charge CAS can fail
+        // before any quantity DML; any later quantity/receipt failure rolls
+        // back the charge changes and both audit entries as well.
+        var chargeChanges=fullRest is null ? Array.Empty<SqlWriteAppliedChange>() :
+            SqlActChargeCommand.ApplySelected(conn,tx,fullRest.Charges,intent);
         if(desired.Count==0)
-            return Receipt(intent,current,current);
+            return Receipt(intent,current,current,chargeChanges);
 
         // No fallback. The ordinary set-based batch applies the exact graph
         // plan or direct quantities and calls the same positional SMR sync.
@@ -406,10 +520,11 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             after.Rows.Any(row=>row with { Quantity=beforeById[row.PositionId].Quantity,
                 Formula=beforeById[row.PositionId].Formula } != beforeById[row.PositionId]))
             throw new InvalidDataException("Quantity batch changed an unjournaled dependency.");
-        return Receipt(intent,current,after);
+        return Receipt(intent,current,after,chargeChanges);
     }
 
-    private static SqlWriteReceipt Receipt(SqlWriteIntent intent,Original before,Original after)
+    private static SqlWriteReceipt Receipt(SqlWriteIntent intent,Original before,Original after,
+        IEnumerable<SqlWriteAppliedChange> chargeChanges)
     {
         var previous=before.Rows.ToDictionary(row=>row.PositionId);
         var changes=after.Rows.SelectMany(row=>
@@ -424,6 +539,6 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         if(before.PositionalSmr is not null)
             changes=changes.Append(new(before.SmrTarget,before.PositionalSmr,
                 after.PositionalSmr ?? throw new InvalidDataException("Missing actual positional SMR.")));
-        return new(intent,changes);
+        return new(intent,changes.Concat(chargeChanges));
     }
 }
