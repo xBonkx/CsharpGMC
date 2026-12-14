@@ -949,6 +949,8 @@ public partial class EstimateView : UserControl
         var token = cancellation.Token;
         var acquired = false;
         Workspace.ScopedObjectNavigation? restoredNavigation = null;
+        var navigationOwner = Window.GetWindow(this) as MainWindow;
+        var navigationGeneration = navigationOwner?.ScopedTrashNavigationGeneration;
         try
         {
             await _reloadLock.WaitAsync(token);
@@ -1240,8 +1242,12 @@ public partial class EstimateView : UserControl
                 {
                     if (!identityChanged && !_detached)
                     {
+                        // A newer shell snapshot must not be overwritten by
+                        // an older restore-navigation projection.
+                        if (ReferenceEquals(main, navigationOwner) &&
+                            main.ScopedTrashNavigationGeneration == navigationGeneration)
+                            restoredNavigation = loaded.TrashNavigation;
                         main.PublishEstimateMetadata(this, metadata);
-                        restoredNavigation = loaded.TrashNavigation;
                     }
                     main.ScheduleEstimateCacheTrim();
                 }
