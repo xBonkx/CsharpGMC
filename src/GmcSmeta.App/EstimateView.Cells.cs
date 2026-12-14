@@ -37,6 +37,7 @@ public partial class EstimateView
 
     private bool CanEditEstimateCell(EditableEstimateRow row, string? field)
     {
+        if (_scopedReadNonce is not null) return CanEditScopedCell(row, field);
         if (!ActiveEstimateWriter() || _visibleEstimateMode != "estimate" ||
             !(row.IsGroup ? EstimateGrid.Items.Contains(row) : _rows.Contains(row)) ||
             _cellSaveQueue.Blocked || _saveError is not null)
@@ -65,7 +66,7 @@ public partial class EstimateView
         // Scoped stage cells use a one-way template and exact immutable
         // allocation originals. They cannot invalidate their own admission.
         if (e.Row.Item is not EditableEstimateRow { IsPendingInsert: true } &&
-            !(_scopedReadNonce is not null && _inlineStageColumns.Contains(e.Column)))
+            _scopedReadNonce is null)
             _publishedEstimateRevision = "";
         // Every editable cell, including the Name/Price template columns,
         // must focus the actual TextBox on the first edit activation.
@@ -78,6 +79,11 @@ public partial class EstimateView
         if (e.EditAction != DataGridEditAction.Commit)
         {
             EndEstimateFormulaEdit();
+            if (_scopedReadNonce is not null && !_inlineStageColumns.Contains(e.Column))
+            {
+                _publishedEstimateRevision = "";
+                RequestRefresh(); // discard possible transient TwoWay binding values
+            }
             return;
         }
         if (e.Row.Item is not EditableEstimateRow row || row.IsSystem) return;
@@ -105,6 +111,11 @@ public partial class EstimateView
         if (!CanEditEstimateCell(row, field))
         {
             e.Cancel = true;
+            return;
+        }
+        if (_scopedReadNonce is not null)
+        {
+            e.Cancel = !TrySubmitScopedCell(row, field, input);
             return;
         }
         if (field == "area_manual" &&

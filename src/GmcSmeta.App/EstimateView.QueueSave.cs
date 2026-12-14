@@ -124,6 +124,12 @@ public partial class EstimateView
     /// <summary>Returns the SQL receipt so multi-cell paste cannot claim success early.</summary>
     private async Task<bool> QueueSaveAsync(int rowId, string field, string input, int? previewRowId = null)
     {
+        // Unconverted bulk/paste callers cannot fall through to the legacy writer.
+        if (_scopedReadNonce is not null)
+        {
+            SetStatus("Операция пока не поддерживается в S-01.", true);
+            return false;
+        }
         // Temporary UI rows must never reach SQL, even via a bulk/paste shortcut.
         if (rowId <= 0)
         {

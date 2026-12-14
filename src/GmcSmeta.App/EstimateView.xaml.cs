@@ -1146,6 +1146,7 @@ public partial class EstimateView : UserControl
                     _scopedDiscountOriginal = loaded.DiscountOriginal;
                     _scopedArticleOriginal = loaded.ArticleOriginal;
                     _scopedModeOriginal = loaded.ModeOriginal;
+                    _scopedCells = loaded.Cells;
                     ResetScopedQueue();
                 }
                 // A remote revision must never become a new local Undo step.

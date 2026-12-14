@@ -64,6 +64,22 @@ public sealed class EstimateEditorPolicyTests
         Assert.True(start >= 0 && guard > start && write > guard);
     }
 
+    [Fact]
+    public void ScopedGridCellsUseExistingQueueAndNeverFallThroughToLegacy()
+    {
+        var grid = Source("EstimateView.Cells.cs");
+        Assert.Contains("return CanEditScopedCell(row, field)", grid);
+        var scoped = grid.IndexOf("!TrySubmitScopedCell(row, field, input)", StringComparison.Ordinal);
+        Assert.True(scoped >= 0 && scoped < grid.IndexOf("QueueGroupSave(row, field, input)", StringComparison.Ordinal));
+        var owner = Source("EstimateView.ScopedCells.cs");
+        Assert.Contains("SqlPositionFeedProjection.Read", owner);
+        Assert.Contains("SqlSchema32NoteCommand.Create", owner);
+        Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogical", owner);
+        Assert.Contains("SubmitScopedEstimateAsync(prepared", owner);
+        Assert.DoesNotContain("new ContractCellSaveQueue", owner);
+        Assert.Contains("loaded.Cells?.Matches(change)", Source("EstimateView.ScopedDiscount.cs"));
+    }
+
     private static string Source(string name)
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

@@ -36,7 +36,7 @@ public partial class EstimateView
         SqlWriteFeedCursor? ScopedCursor = null,
         SqlContractDiscountCommand.Original? DiscountOriginal = null,
         SqlTotalsArticleOriginal? ArticleOriginal = null, SqlSmrModeOriginal? ModeOriginal = null,
-        IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? StructuralReadback = null);
+        IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? StructuralReadback = null, ScopedCells? Cells = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -67,9 +67,11 @@ public partial class EstimateView
                     try { articles = SqlTotalsArticleOriginal.Read(conn, tx, _contractId, ct, schema32Fixture: true); }
                     catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
             }
+            var cells = metadata.Kind == "kp" && !metadata.IsStage && !metadata.StageRest
+                ? ReadScopedCells(conn, tx, nonce, _contractId, document, ct) : null;
             var structural = pending is null ? null : ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct);
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                null, null, metadata, null, null, cursor, discount, articles, mode, structural);
+                null, null, metadata, null, null, cursor, discount, articles, mode, structural, cells);
         }, token);
     }
 
@@ -141,6 +143,8 @@ public partial class EstimateView
             var operation = Guid.NewGuid();
             var prepared = previous.Command.Adapter switch
             {
+                SqlSchema32NoteCommand note => PrepareInverse(note.CreateInverse(_scopedSession, previous.Result, operation)),
+                SqlPurchasePriceKeyCommand number => PrepareInverse(number.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlTotalsArticleCommand article => PrepareInverse(article.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlSmrModeCommand mode => PrepareInverse(mode.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlSectionRenameCommand rename => PrepareInverse(rename.CreateInverse(_scopedSession, previous.Result, operation)),
@@ -159,6 +163,8 @@ public partial class EstimateView
 
         static SqlWritePreparedCommand PrepareInverse(ISqlWriteAdapter adapter) => adapter switch
         {
+            SqlSchema32NoteCommand note => SqlWriteExecutor.Prepare(note.Intent, note),
+            SqlPurchasePriceKeyCommand number => SqlWriteExecutor.Prepare(number.Intent, number),
             SqlTotalsArticleCommand article => SqlWriteExecutor.Prepare(article.Intent, article),
             SqlSmrModeCommand mode => SqlWriteExecutor.Prepare(mode.Intent, mode),
             SqlSectionRenameCommand rename => SqlWriteExecutor.Prepare(rename.Intent, rename),
@@ -184,7 +190,7 @@ public partial class EstimateView
         else
         {
             _scopedRedo.Clear();
-            if (prepared.Adapter is SqlTotalsArticleCommand or SqlSmrModeCommand or
+            if (prepared.Adapter is SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or SqlTotalsArticleCommand or SqlSmrModeCommand or
                 SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlStageRenameCommand ||
                 CanReverseScopedStage(prepared, confirmed))
                 Append(_scopedUndo);
@@ -262,14 +268,16 @@ public partial class EstimateView
     }
 
     private async Task SubmitScopedEstimateAsync(SqlWritePreparedCommand prepared, string caption,
-        string field, string input, int historyDirection = 0)
+        string field, string input, int historyDirection = 0, long? recoveryPosition = null)
     {
         if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
             _scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
             prepared.Intent.ProtocolEpoch != cursor.ProtocolEpoch)
             throw new InvalidOperationException(caption + ": контекст изменился.");
         var connectionString = _sqlConnectionString;
-        var recovery = _cellRecovery.BeginContract(_contractId, field, input, caption);
+        var recovery = recoveryPosition is long position
+            ? _cellRecovery.Begin([position], field, input, caption)
+            : _cellRecovery.BeginContract(_contractId, field, input, caption);
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
         _scopedWritePending = true;
@@ -355,6 +363,8 @@ public partial class EstimateView
         if (_scopedConfirmedReadback is not { } pending) return true;
         bool Matches(SqlWriteAppliedChange change)
         {
+            if (pending.Command.Adapter is SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand)
+                return loaded.Cells?.Matches(change) == true;
             if (pending.Command.Adapter is SqlContractDiscountCommand)
             {
                 if (loaded.DiscountOriginal is not { } discount || discount.ContractId != _contractId) return false;
