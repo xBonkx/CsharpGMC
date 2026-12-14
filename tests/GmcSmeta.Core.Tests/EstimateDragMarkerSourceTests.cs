@@ -16,6 +16,11 @@ public sealed class EstimateDragMarkerSourceTests
         Assert.Contains("EstimateGrid.InputHitTest(point)", drag);
         Assert.Contains("new Rect(EstimateGrid.RenderSize).Contains(point)", drag);
         Assert.Contains("TryDragTarget(e, out var source", drag);
+        Assert.Contains("data.ScopedEpoch == _scopedCursor?.ProtocolEpoch", drag);
+        Assert.Contains("await DropScopedOrderAsync(snapshot, source, destination)", drag);
+        Assert.Contains("allowCrossSystem: false", drag);
+        Assert.Contains("allowReparent: false", drag);
+        Assert.Contains("await ApplyScopedOrderAsync(snapshot, selected, step.Preview)", drag);
         Assert.Contains("_dragMarkerLayer?.Remove(_dragMarker)", drag);
         Assert.DoesNotContain("row.BorderThickness =", drag);
         Assert.Contains("IsHitTestVisible = false", marker);

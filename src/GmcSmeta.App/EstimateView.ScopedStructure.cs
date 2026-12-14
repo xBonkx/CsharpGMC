@@ -11,19 +11,25 @@ public partial class EstimateView
     // The existing real-selection and document-order rules apply to both routes.
     private bool ScopedStructureReady(EstimateDocument snapshot, IReadOnlyList<EditableEstimateRow> selection, bool reorder)
     {
-        if (_scopedArticleOriginal is not { } original || original.ContractId != _contractId ||
-            original.ProtocolEpoch != _scopedCursor?.ProtocolEpoch ||
-            snapshot.Locked || !ScopedEstimateReady(snapshot) || !EstimateWriteStateCurrent() ||
-            _visibleEstimateMode != "estimate" || _inlineStagesOn || HasActiveEstimateEdit() ||
+        if (!ScopedStructureContextReady(snapshot) ||
             !CommandSelectionCurrent(selection, allowAreaSummary: reorder)) return false;
         if (!reorder) return selection.Count == 1 && selection[0].IsSystem;
-        return _temporarySort == EstimateViewProjection.DocumentOrder &&
-            _temporaryGroupMode is not (EstimateGroups.Same or EstimateGroups.Type or "list") &&
-            !_flatTemporaryView && !_noPriceTemporaryView &&
-            string.IsNullOrWhiteSpace(EstimateSearch.Text) &&
+        return ScopedOrderViewReady &&
             (selection.Count == 1 || selection.All(row => !row.IsSystem && !row.IsSub &&
                 row.Source.SystemId == selection[0].Source.SystemId));
     }
+
+    private bool ScopedStructureContextReady(EstimateDocument snapshot) =>
+        _scopedArticleOriginal is { } original && original.ContractId == _contractId &&
+        original.ProtocolEpoch == _scopedCursor?.ProtocolEpoch &&
+        !snapshot.Locked && ScopedEstimateReady(snapshot) && EstimateWriteStateCurrent() &&
+        _visibleEstimateMode == "estimate" && !_inlineStagesOn && !HasActiveEstimateEdit();
+
+    private bool ScopedOrderViewReady =>
+        _temporarySort == EstimateViewProjection.DocumentOrder &&
+        _temporaryGroupMode is not (EstimateGroups.Same or EstimateGroups.Type or "list") &&
+        !_flatTemporaryView && !_noPriceTemporaryView &&
+        string.IsNullOrWhiteSpace(EstimateSearch.Text);
 
     private async Task RenameScopedSectionAsync()
     {
