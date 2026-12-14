@@ -153,6 +153,23 @@ internal static class SqlSchema32FinancialFieldsChecks
         PV(SqlProcurementField.FactCost,123.5d);
         Pass("s1_schema32_procurement_cost_own_history_preserves_note_invoice");
 
+        // A sparse ACK refresh must retain the old whole-document cursor and
+        // unaffected originals, even when a peer writes a different row.
+        var deltaBasis=SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs,nonce,contract)
+            .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var unaffected=deltaBasis.Originals[(id+1,SqlProcurementField.Note)];
+        SaveP(Proc(P(id+1,SqlProcurementField.Note),"peer delta",peer));
+        SetP(SqlProcurementField.FactCost,"123.5");
+        var delta=SqlServerProcurement.ReadBuyDeltaOwnedSchema32Async(cs,nonce,contract,[id],
+            deltaBasis.Cursor,deltaBasis.Snapshot.Day).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        Check(delta is not null && delta.Rows.Count==1 && delta.Rows[0].PositionId==id,"Sparse procurement ACK failed.");
+        var deltaMerged=SqlServerProcurement.MergeOwnedBuyDelta(deltaBasis,delta!);
+        Check(ReferenceEquals(deltaBasis.Cursor,deltaMerged.Cursor) &&
+            ReferenceEquals(unaffected,deltaMerged.Originals[(id+1,SqlProcurementField.Note)]) &&
+            deltaMerged.Originals[(id,SqlProcurementField.FactCost)].SameEvidence(P(id,SqlProcurementField.FactCost)),
+            "Sparse ACK falsely advanced cursor or replaced unrelated evidence.");
+        Pass("s1_schema32_procurement_sparse_ack_retains_unaffected_original_and_cursor");
+
         var order=Proc(P(id,SqlProcurementField.OrderRef),"A-10");
         var orderAck=SaveP(order);
         var advancedOrder=order.AdvanceConfirmed(session,orderAck).Single();

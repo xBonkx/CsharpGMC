@@ -333,8 +333,9 @@ public partial class ProcurementPane
                 result = await Task.Run(() => SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString, nonce, pending.Command.Intent));
             if (SqlWriteReceipt.IsConfirmed(_scopedBuySession, pending.Command.Intent, result))
             {
-                _pendingScopedBuy = pending with { Result = result };
-                if (!await ReloadAsync(preserveStatus: true))
+                var confirmed = pending with { Result = result };
+                _pendingScopedBuy = confirmed;
+                if (!await TryPatchScopedBuyRowsAsync(confirmed) && !await ReloadAsync(preserveStatus: true))
                     SetStatus("SQL подтвердил запись. Используйте «Сверить запись закупок».");
             }
             else if (result.State is SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced)

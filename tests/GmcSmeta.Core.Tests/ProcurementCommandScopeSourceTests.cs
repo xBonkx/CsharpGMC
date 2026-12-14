@@ -146,4 +146,17 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("ReferenceEquals(exact, current)", owner);
         Assert.Contains("EditScopedBuyInvoice", nav);
     }
+    [Fact]
+    public void OwnedProcurementAckUsesSparseReadbackBeforeFullRecovery()
+    {
+        var owner = Source("GmcSmeta.App/ProcurementPane.ScopedCells.cs");
+        var incremental = Source("GmcSmeta.App/ProcurementPane.Incremental.cs");
+        var sql = Source("GmcSmeta.Core/Db/SqlServerProcurement.cs");
+        Assert.Contains("!await TryPatchScopedBuyRowsAsync(confirmed) && !await ReloadAsync", owner);
+        Assert.Contains("ReadBuyDeltaOwnedSchema32Async", incremental);
+        Assert.Contains("RequireScopedBuyReadback(pending, merged)", incremental);
+        Assert.Contains("PublishBuyReplacements(replacements)", incremental);
+        Assert.Contains("basis.Originals.SetItems", sql);
+        Assert.Contains("ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)", sql);
+    }
 }

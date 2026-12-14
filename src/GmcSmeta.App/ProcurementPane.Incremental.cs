@@ -190,11 +190,37 @@ public partial class ProcurementPane
             BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false }) return false;
         readTiming?.Dispose();
         using var projectionTiming = StartupTrace.Measure("procurement_delta_prepare");
+        if (!TryPrepareBuyReplacements(rows, ids.Count, out var replacements)) return false;
+        // The inline queue may accept newer edits while SQL reads the checkpoint.
+        // The caller can veto publication before we replace even one live row.
+        if (permitPublication is not null && !permitPublication()) return false;
+        projectionTiming?.Dispose();
+        using var bindTiming = StartupTrace.Measure("procurement_delta_bind");
+        _applyingBuySnapshot = true;
+        try
+        {
+            PublishBuyReplacements(replacements);
+            _revision = revision;
+            // A sparse read at the exact acknowledged revision can retain only
+            // the evidence supplied by that transaction, never an older snapshot.
+            _buyWriteBaseline = committedBaseline?.ContractId == _contractId ? committedBaseline : null;
+            _buyWriteBaselineRevision = revision;
+        }
+        finally { _applyingBuySnapshot = false; }
+        bindTiming?.Dispose();
+        StartupTrace.Sample("procurement_delta_rows", ids.Count, _allRows.Count);
+        if (MovementHistoryExpander?.IsExpanded == true) _ = LoadSelectedMovementHistoryAsync();
+        return true;
+    }
+
+    private bool TryPrepareBuyReplacements(IReadOnlyList<SqlServerProcurement.BuyRow> rows, int count,
+        out List<(int Index, ProcurementPreviewRow Row)> replacements)
+    {
         // The full readback replaces the list and invalidates this index.
         // Incremental readback only replaces items at existing indices.
         var index = _buyRowIndex ??= GridRowSequence.UniqueIndices(_allRows, row => row.PositionId);
+        replacements = new();
         if (index is null) return false;
-        var replacements = new List<(int Index, ProcurementPreviewRow Row)>();
         foreach (var row in rows)
         {
             if (row.Work || !index.TryGetValue(row.PositionId, out var i)) return false;
@@ -205,36 +231,67 @@ public partial class ProcurementPane
                 old.SystemName != row.SystemName || old.EstimateName != row.Name) return false;
             replacements.Add((i, BuildBuyPreview(row, old.RowNumber, old.GroupNumber, old.OriginalIndex)));
         }
-        if (replacements.Count != ids.Count) return false;
-        // The inline queue may accept newer edits while SQL reads the checkpoint.
-        // The caller can veto publication before we replace even one live row.
-        if (permitPublication is not null && !permitPublication()) return false;
-        projectionTiming?.Dispose();
-        using var bindTiming = StartupTrace.Measure("procurement_delta_bind");
+        return replacements.Count == count;
+    }
+
+    private void PublishBuyReplacements(IReadOnlyList<(int Index, ProcurementPreviewRow Row)> replacements)
+    {
+        if (!TryReuseBuyPlan(replacements))
+        {
+            var suppliersChanged = replacements.Any(x => _allRows[x.Index].Supplier != x.Row.Supplier);
+            var categoriesChanged = replacements.Any(x =>
+                _allRows[x.Index].StatusCode != x.Row.StatusCode ||
+                _allRows[x.Index].Work != x.Row.Work || _allRows[x.Index].Source != x.Row.Source ||
+                !_allRows[x.Index].FlagItems.SequenceEqual(x.Row.FlagItems));
+            foreach (var (i, row) in replacements) _allRows[i] = row;
+            if (suppliersChanged || _buyCellSession is not null) RebuildScopeFilters();
+            if (categoriesChanged || _categoryRefreshPending || _buyCellSession is not null) UpdateCategoryCounts();
+            ApplyProcurementFilters();
+        }
+    }
+
+    private async Task<bool> TryPatchScopedBuyRowsAsync(ScopedBuyPending pending)
+    {
+        if (_scopedBuyNonce is not { } nonce || _scopedBuySnapshot is not { } basis ||
+            !IsLoaded || _needsReloadAfterAttach || _snapshotDay != DateTime.Today ||
+            BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false }) return false;
+        var ids = (pending.Command.Adapter switch
+        {
+            SqlProcurementFieldCommand scalar => scalar.PositionIds,
+            SqlMixedCellWriteCommand mixed => mixed.OwnedLogicalKeys().Select(key => key.Id),
+            _ => throw new InvalidOperationException("Неизвестная операция закупок.")
+        }).Distinct().ToArray();
+        var attachment = _attachmentGeneration;
+        var generation = _reloadGeneration;
+        var delta = await SqlServerProcurement.ReadBuyDeltaOwnedSchema32Async(_connectionString, nonce,
+            _contractId, ids, pending.Cursor, _snapshotDay);
+        if (!IsLoaded || attachment != _attachmentGeneration || generation != _reloadGeneration ||
+            !ReferenceEquals(basis, _scopedBuySnapshot) || !ReferenceEquals(pending, _pendingScopedBuy) ||
+            _snapshotDay != DateTime.Today || delta is null ||
+            BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false } ||
+            !TryPrepareBuyReplacements(delta.Rows, ids.Length, out var replacements)) return false;
+        var merged = SqlServerProcurement.MergeOwnedBuyDelta(basis, delta);
+        var matches = RequireScopedBuyReadback(pending, merged);
         _applyingBuySnapshot = true;
         try
         {
-            if (!TryReuseBuyPlan(replacements))
-            {
-                var suppliersChanged = replacements.Any(x => _allRows[x.Index].Supplier != x.Row.Supplier);
-                var categoriesChanged = replacements.Any(x =>
-                    _allRows[x.Index].StatusCode != x.Row.StatusCode ||
-                    _allRows[x.Index].Work != x.Row.Work || _allRows[x.Index].Source != x.Row.Source ||
-                    !_allRows[x.Index].FlagItems.SequenceEqual(x.Row.FlagItems));
-                foreach (var (i, row) in replacements) _allRows[i] = row;
-                if (suppliersChanged || _buyCellSession is not null) RebuildScopeFilters();
-                if (categoriesChanged || _categoryRefreshPending || _buyCellSession is not null) UpdateCategoryCounts();
-                ApplyProcurementFilters();
-            }
-            _revision = revision;
-            // A sparse read at the exact acknowledged revision can retain only
-            // the evidence supplied by that transaction, never an older snapshot.
-            _buyWriteBaseline = committedBaseline?.ContractId == _contractId ? committedBaseline : null;
-            _buyWriteBaselineRevision = revision;
+            PublishBuyReplacements(replacements);
+            _scopedBuySnapshot = merged;
+        }
+        catch
+        {
+            // Publication might have partially changed the visible view.
+            // Retain the receipt but force authoritative recovery.
+            _scopedBuySnapshot = null;
+            _needsReloadAfterAttach = true;
+            throw;
         }
         finally { _applyingBuySnapshot = false; }
-        bindTiming?.Dispose();
-        StartupTrace.Sample("procurement_delta_rows", ids.Count, _allRows.Count);
+        RecordScopedBuyHistory(pending);
+        ClearScopedBuyPending();
+        SetStatus(matches ? "Запись закупок подтверждена SQL и сверкой строк." :
+            "Запись подтверждена. Строки уже изменены; показано текущее состояние без повторной записи.");
+        StartupTrace.Sample("procurement_scoped_delta_rows", ids.Length, _allRows.Count);
         if (MovementHistoryExpander?.IsExpanded == true) _ = LoadSelectedMovementHistoryAsync();
         return true;
     }
