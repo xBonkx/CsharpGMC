@@ -1805,9 +1805,31 @@ internal static class SqlSchema32ActChargeChecks
         Check(ExtraBasis().Positions.SequenceEqual(movedExtra.Positions) &&
             ExtraBasis().Lines.SequenceEqual(movedExtra.Lines),"Extra move redo did not restore the confirmed result.");
         ExtraApplied(moveRedo.CreateInverse(peer,moveRedoAck,Guid.NewGuid()));
-        var removeExtra=SqlActExtraCommand.Delete(nonce,ExtraBasis(),extraId,Guid.NewGuid(),session);
-        var removeStale=SqlActExtraCommand.Delete(nonce,ExtraBasis(),extraId,Guid.NewGuid(),peer);
-        ExtraApplied(removeExtra);
+        var privateDeleteBasis=ExtraBasis();
+        var privateDeleteLine=privateDeleteBasis.Lines.Single(l=>l.PositionId==extraId);
+        var privateProof=new SqlActExtraCommand.DeletionProof(extraId,privateDeleteLine.Id,false,0);
+        SqlActExtraCommand.Original VerifyDeletedExtra(SqlActExtraCommand.DeletionProof proof) =>
+            Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+                SqlActExtraCommand.Read(conn,tx,linked[1],extraActId,sectionId,ct,proof),default));
+        void RefuseDeletionProof(SqlActExtraCommand.DeletionProof proof)
+        {
+            try { _=VerifyDeletedExtra(proof); }
+            catch(InvalidDataException) { return; }
+            throw new InvalidOperationException("False global extra-deletion proof accepted.");
+        }
+        RefuseDeletionProof(privateProof);
+        var removeExtra=SqlActExtraCommand.Delete(nonce,privateDeleteBasis,extraId,Guid.NewGuid(),session);
+        var removeStale=SqlActExtraCommand.Delete(nonce,privateDeleteBasis,extraId,Guid.NewGuid(),peer);
+        var privateDeleteAck=ExtraApplied(removeExtra);
+        var privateDeleted=VerifyDeletedExtra(privateProof);
+        Check(privateDeleted.Positions.All(p=>p.Id!=extraId) &&
+            privateDeleted.Lines.All(l=>l.Id!=privateDeleteLine.Id) &&
+            privateDeleteAck.Receipt!.Changes.Count(c=>c.Target.Field=="extra_exists" &&
+                Equals(c.Before.Value,true) && Equals(c.After.Value,false))==2 &&
+            privateDeleted.Positions.SequenceEqual(privateDeleteBasis.Positions.Where(p=>p.Id!=extraId)) &&
+            privateDeleted.Lines.SequenceEqual(privateDeleteBasis.Lines.Where(l=>l.Id!=privateDeleteLine.Id)),
+            "Private extra deletion did not preserve all other rows or prove both deleted identities.");
+        Check(ExtraWrite(removeExtra).AlreadyRecorded,"Private deletion replay did not recover its existing receipt.");
         Check(ExtraWrite(removeStale).State==SqlWriteExecutionState.Rejected,"Stale extra deletion applied.");
         ExtraApplied(SqlActExtraCommand.Delete(nonce,ExtraBasis(),secondExtraId,Guid.NewGuid(),peer));
         var sharedExtra=AddExtra("S1 shared extra",session);
@@ -1938,9 +1960,24 @@ internal static class SqlSchema32ActChargeChecks
             seed.ExecuteNonQuery();
             tx.Commit();
         }
-        ExtraApplied(SqlActExtraCommand.Delete(nonce,ExtraBasis(),sharedId,Guid.NewGuid(),session));
-        Check(ExtraBasis().Positions.Single(p=>p.Id==sharedId).Qty==3d &&
-            ExtraBasis().PeerLines.SequenceEqual(sharedBasis.PeerLines),"Shared detach removed signed data.");
+        var detachBasis=ExtraBasis();
+        var detachLine=detachBasis.Lines.Single(l=>l.PositionId==sharedId);
+        var detachProof=new SqlActExtraCommand.DeletionProof(sharedId,detachLine.Id,true,1);
+        RefuseDeletionProof(detachProof);
+        var detach=SqlActExtraCommand.Delete(nonce,detachBasis,sharedId,Guid.NewGuid(),session);
+        var staleDetach=SqlActExtraCommand.Delete(nonce,detachBasis,sharedId,Guid.NewGuid(),peer);
+        var detachAck=ExtraApplied(detach);
+        var detached=VerifyDeletedExtra(detachProof);
+        RefuseDeletionProof(detachProof with {RetainPosition=false});
+        RefuseDeletionProof(detachProof with {RemainingReferences=0});
+        Check(detached.Positions.Single(p=>p.Id==sharedId)==
+                (detachBasis.Positions.Single(p=>p.Id==sharedId) with {Qty=3d}) &&
+            detached.Lines.SequenceEqual(detachBasis.Lines.Where(l=>l.Id!=detachLine.Id)) &&
+            detached.PeerLines.SequenceEqual(detachBasis.PeerLines) &&
+            detachAck.Receipt!.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.ActLine &&
+                c.Target.Id==detachLine.Id && c.Target.Field=="extra_exists" && Equals(c.After.Value,false)) &&
+            ExtraWrite(detach).AlreadyRecorded && ExtraWrite(staleDetach).State==SqlWriteExecutionState.Rejected,
+            "Shared detach changed signed data, lost exact identity evidence or accepted a stale write.");
         var clearedExtra=ExtraBasis();
         Check(clearedExtra.Positions.Where(p=>p.Id!=sharedId).SequenceEqual(emptyExtra.Positions) &&
             clearedExtra.Lines.SequenceEqual(emptyExtra.Lines) && clearedExtra.Smr==emptyExtra.Smr,

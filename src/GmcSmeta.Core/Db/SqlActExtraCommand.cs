@@ -405,8 +405,13 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
             RequireExactDeletionQuantity(positions[i],own[i],byPosition[positions[i].Id].ToArray());
     }
 
+    // A row missing from the current section or act alone is not proof of
+    // deletion. The exact native IDs must be absent globally, with precisely
+    // the surviving peer references for a shared extra.
+    internal sealed record DeletionProof(long PositionId,long LineId,bool RetainPosition,int RemainingReferences);
+
     internal static Original Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,long systemId,
-        CancellationToken token=default)
+        CancellationToken token=default,DeletionProof? deletionProof=null)
     {
         var h=SqlActChargeOriginal.Read(conn,tx,contractId,actId,SqlActChargeField.Pnr,token,requireUnstaged:true,allowExtras:true);
         if(h.Identity.SectionJson.Length!=0 || h.Identity.SmrBySystem || h.Identity.ManualTotalCents!=-1)
@@ -438,6 +443,23 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
         cmd.Parameters.Add("@maxOriginalRowsPlusOne",SqlDbType.Int).Value=MaxOriginalRows+1;
         cmd.Parameters.Add("@system",SqlDbType.BigInt).Value=systemId;
+        if(deletionProof is not null)
+        {
+            // Append to the existing authoritative post-DML batch; no
+            // additional connection, round trip or full-table snapshot.
+            cmd.CommandText+="""
+                SELECT (SELECT COUNT_BIG(*) FROM dbo.positions WHERE id=@deletedPosition),
+                       (SELECT COUNT_BIG(*) FROM dbo.act_lines WHERE id=@deletedLine),
+                       (SELECT COUNT_BIG(*) FROM dbo.act_lines WHERE position_id=@deletedPosition),
+                       CASE WHEN EXISTS(SELECT 1 FROM dbo.procurement WHERE position_id=@deletedPosition)
+                         OR EXISTS(SELECT 1 FROM dbo.movements WHERE position_id=@deletedPosition)
+                         OR EXISTS(SELECT 1 FROM dbo.shipment_lines WHERE position_id=@deletedPosition)
+                         OR EXISTS(SELECT 1 FROM dbo.positions WHERE parent_id=@deletedPosition OR stage_src=@deletedPosition)
+                       THEN 1 ELSE 0 END;
+                """;
+            cmd.Parameters.Add("@deletedPosition",SqlDbType.BigInt).Value=deletionProof.PositionId;
+            cmd.Parameters.Add("@deletedLine",SqlDbType.BigInt).Value=deletionProof.LineId;
+        }
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var r=SqlReadCancellation.ExecuteReader(cmd,token);
         if(!r.Read()) throw new SqlWriteDependencyException("Раздел не принадлежит договору.");
@@ -464,6 +486,14 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
             token.ThrowIfCancellationRequested();
             if(sources.Count==MaxOriginalRows || !sources.Add(SqlInteger.ReadInt64(r,0)))
                 throw new SqlWriteDependencyException("Исходный состав формул КС вне допустимого пакета.");
+        }
+        if(deletionProof is not null)
+        {
+            if(!r.NextResult() || !r.Read() ||
+                r.GetInt64(0)!=(deletionProof.RetainPosition?1L:0L) ||
+                r.GetInt64(1)!=0L || r.GetInt64(2)!=deletionProof.RemainingReferences ||
+                r.GetInt32(3)!=0 || r.Read())
+                throw new InvalidDataException("Глобальное отсутствие удалённой строки или состав оставшихся ссылок не подтверждены.");
         }
         if(r.NextResult()) throw new InvalidDataException("Unexpected extra original result.");
         // Extra operations preserve ordinary formula quantities verbatim.
@@ -601,7 +631,11 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
                 SqlServerActs.SetExtraQuantityCore(conn,tx,h.ActId,id,h.Identity.ContractId,requestedQty,quantityFormula);
             else SqlServerActs.DeleteExtraLineCore(conn,tx,h.ActId,id,h.Identity.ContractId);
         }
-        var after=Read(conn,tx,h.Identity.ContractId,h.ActId,original.SystemId);
+        DeletionProof? deletionProof=action==Action.Delete
+            ? new(positionId,current.Lines.Single(l=>l.PositionId==positionId).Id,shared,
+                current.PeerLines.Count(peer=>peer.Line.PositionId==positionId))
+            : null;
+        var after=Read(conn,tx,h.Identity.ContractId,h.ActId,original.SystemId,deletionProof:deletionProof);
         var samePositions=action==Action.Move || clone
             ? after.Positions.Where(p=>!clone || p.Id!=id).SequenceEqual(current.Positions.Select(p=>
                 clone && p.Id==positionId?p with {Qty=p.RemainingQty}:
