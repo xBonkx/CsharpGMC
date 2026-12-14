@@ -358,11 +358,18 @@ public static class Workspace
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
             var metadata = ReadNavigationMetadata(conn, objectId, null, ct, tx, contractId);
+            var parent = metadata.Objects.SingleOrDefault();
             var document = metadata.Documents.SingleOrDefault();
-            var full = fullId is int id
-                ? id == contractId ? document : ReadDocumentMetadata(conn, id, ct, tx)
-                : null;
-            return (metadata.Objects.SingleOrDefault(), document, cursor, full);
+            if (parent is null || document?.ObjectId != parent.Id) document = null;
+            DocRow? full = null;
+            if (fullId is int id && document is { Kind: "kp", IsKpArchived: false } &&
+                (document.StageOf ?? document.Id) == id)
+            {
+                full = id == contractId ? document : ReadDocumentMetadata(conn, id, ct, tx);
+                if (full is not { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } ||
+                    full.ObjectId != document.ObjectId) full = null;
+            }
+            return (parent, document, cursor, full);
         }, token);
 
     private static (List<ObjectRow> Objects, List<DocRow> Documents) ReadNavigationMetadata(
