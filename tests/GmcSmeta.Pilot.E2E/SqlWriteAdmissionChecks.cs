@@ -205,6 +205,66 @@ internal static class SqlWriteAdmissionChecks
         }
         Pass("executor_reconcile_fences_never_started_attempt");
 
+        // Test the shared terminal writer itself, after admission, rather
+        // than the earlier rejection of unreviewed triggers. Rollback-only
+        // in this owned fixture; both an applied receipt and a fence must
+        // refuse wrong persisted bytes even when INSERT appears successful.
+        foreach (var fence in new[] { false, true })
+        {
+            var faultIntent = Intent("executor note", "terminal fault must rollback");
+            var faultAdapter = new NoteProbeAdapter(document);
+            var prepared = SqlWriteExecutor.Prepare(faultIntent, faultAdapter);
+            var faultPlan = fence ? new SqlWriteScopePlan([
+                new(SqlWriteScopeKey.ForOperation(faultIntent.OperationId), SqlWriteLockMode.Exclusive),
+                new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Shared)]) : prepared.ExecutionScope;
+            using (var faultConn = new SqlConnection(cs))
+            {
+                faultConn.Open();
+                using var faultTx = faultConn.BeginTransaction(IsolationLevel.ReadCommitted);
+                try
+                {
+                    var prior = SqlWritePreparation.Read(faultConn, faultTx, faultPlan, faultIntent, admitMissing: !fence);
+                    if (prior.State != SqlWriteJournalState.NotRecorded)
+                        throw new InvalidOperationException("Terminal fault probe requires absent evidence.");
+                    SqlWriteReceipt? receipt = null;
+                    if (!fence)
+                    {
+                        faultAdapter.Validate(faultConn, faultTx, faultIntent);
+                        receipt = faultAdapter.Apply(faultConn, faultTx, faultIntent);
+                    }
+                    using var trigger = new SqlCommand("""
+                        CREATE TRIGGER dbo.s1_fixture_terminal_collateral ON dbo.gmc_write_operations INSTEAD OF INSERT AS
+                        BEGIN
+                          SET NOCOUNT ON;
+                          INSERT dbo.gmc_write_operations(operation_id,client_session_id,request_hash,
+                              receipt_version,outcome,receipt,notification)
+                          SELECT operation_id,client_session_id,request_hash,receipt_version,1,0x01,0x02 FROM inserted;
+                        END;
+                        """, faultConn, faultTx);
+                    trigger.ExecuteNonQuery();
+                    var refused = false;
+                    try
+                    {
+                        if (fence) _ = SqlWriteReceiptStore.FenceKnownMissing(faultConn, faultTx, faultIntent);
+                        else SqlWriteReceiptStore.Record(faultConn, faultTx, faultIntent, receipt!);
+                    }
+                    catch (SqlException ex) when (ex.Number == 51009) { refused = true; }
+                    if (!refused) throw new InvalidOperationException("Wrong persisted terminal payload was accepted.");
+                }
+                finally
+                {
+                    if (faultTx.Connection is not null) faultTx.Rollback();
+                    SqlWriteProtocolAdmission.Clear(faultConn);
+                }
+            }
+            if (!ReadScalar(row, "note").Equals(SqlWriteValue.From("executor note")) ||
+                SqlWriteExecutor.Reconcile(cs, faultIntent).State != SqlWriteExecutionState.ConfirmedFenced ||
+                SqlWriteExecutor.Execute(cs, faultIntent, faultAdapter).State != SqlWriteExecutionState.ConfirmedFenced ||
+                faultAdapter.ApplyCount != (fence ? 0 : 1))
+                throw new InvalidOperationException("Terminal verification rollback lost data, fence or replay protection.");
+        }
+        Pass("executor_terminal_insert_verifies_exact_persisted_receipt_and_fence");
+
         var oldRevision = ReadRetainedRevision();
         var legacyRefused = false;
         try

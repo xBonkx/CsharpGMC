@@ -139,8 +139,23 @@ public static class SqlWriteReceiptStore
         return SqlWriteJournalResult.Fenced();
     }
 
+    // Require exact bytes after the INSERT, not only the affected-row count
+    // (an INSTEAD OF/AFTER trigger could change the persisted evidence).
+    // Compare on SQL Server using the already bound payloads: no LOB readback,
+    // extra provider command, or new transaction.
+    private const string VerifyTerminal = """
+        IF NOT EXISTS(SELECT 1 FROM dbo.gmc_write_operations
+            WHERE operation_id=@operation AND client_session_id=@session
+              AND request_hash=@hash AND receipt_version=@version AND outcome=@outcome
+              AND ((receipt IS NULL AND @receipt IS NULL) OR
+                   (DATALENGTH(receipt)=DATALENGTH(@receipt) AND receipt=@receipt))
+              AND ((notification IS NULL AND @notification IS NULL) OR
+                   (DATALENGTH(notification)=DATALENGTH(@notification) AND notification=@notification)))
+            THROW 51009,'Persisted operation evidence differs from the submitted terminal result',1;
+        """;
+
     // One terminal INSERT for both confirmed business evidence and fences.
-    // No update, retry or commit; require exactly one persisted journal row
+    // No update, retry or commit; verify the exact persisted journal row
     // under the operation lock, independent of session NOCOUNT.
     private static void InsertTerminal(SqlConnection connection, SqlTransaction transaction,
         SqlWriteIntent intent, byte[]? receipt, byte[]? notification)
@@ -157,7 +172,7 @@ public static class SqlWriteReceiptStore
         command.Parameters.Add("@outcome", SqlDbType.TinyInt).Value = (byte)(receipt is null ? 2 : 1);
         command.Parameters.Add("@receipt", SqlDbType.VarBinary, -1).Value = (object?)receipt ?? DBNull.Value;
         command.Parameters.Add("@notification", SqlDbType.VarBinary, -1).Value = (object?)notification ?? DBNull.Value;
-        if (SqlDmlCount.Execute(command) != 1)
+        if (SqlDmlCount.Execute(command, VerifyTerminal) != 1)
             throw new DBConcurrencyException("Terminal SQL journal insert did not persist exactly one row.");
     }
 

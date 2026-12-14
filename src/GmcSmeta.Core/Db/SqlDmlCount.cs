@@ -46,14 +46,16 @@ internal static class SqlDmlCount
         }
     }
 
-    internal static int Execute(SqlCommand command)
+    internal static int Execute(SqlCommand command, string postconditionSql = "")
     {
         ArgumentNullException.ThrowIfNull(command);
         if (command.CommandType != CommandType.Text || command.Transaction is null ||
             !ReferenceEquals(command.Transaction.Connection, command.Connection))
             throw new InvalidOperationException("A single DML statement in the caller's active transaction is required.");
         var original = command.CommandText;
-        command.CommandText = original + CountSuffix;
+        // Optional trusted read-only verification can THROW after the count.
+        // It must not emit a result set; the same reader drains its outcome.
+        command.CommandText = original + CountSuffix + postconditionSql;
         try
         {
             using var reader = command.ExecuteReader();
