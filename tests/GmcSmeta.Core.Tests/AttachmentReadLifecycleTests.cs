@@ -79,5 +79,14 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("revision != Revision()", sql);
         Assert.Contains("ReadContext(conn, tx, contractId)", sql);
         Assert.Contains(" WITH (HOLDLOCK)", sql);
+        Assert.Contains("ReadProjection(conn, tx, contractId, ct)", sql);
+        Assert.Contains("OUTPUT INSERTED.id INTO @made", sql);
+        Assert.Contains("SELECT id FROM @made", sql);
+        var scoped = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlAttachmentRegisterCommand.cs"));
+        Assert.Contains("SqlServerAttachments.ApplyRegistration", scoped);
+        Assert.Contains("SqlServerAttachments.ReadContext", scoped);
+        Assert.Contains("SqlWriteReceipt Apply", scoped);
+        Assert.DoesNotContain("LockRevision", scoped);
+        Assert.DoesNotContain("BumpPositionRevision", scoped);
     }
 }

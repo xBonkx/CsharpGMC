@@ -52,4 +52,33 @@ public sealed class SqlServerAttachmentIsolationTests
         Assert.False(Directory.Exists(root));
     }
 
+
+    [Fact]
+    public void ScopedRegistrationPlanIsDocumentLocalAndBindsFileMetadata()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        const string cs = @"Server=(localdb)\GmcSqlConcur_12345678;Database=GmcSmetaPilot_SqlConcur_abcdef012345;Integrated Security=True";
+        const string objectFolder = @"\\server\share\object";
+        var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 10, 2, 1);
+        var basis = new SqlServerAttachments.ScopedSnapshot(7, 1, objectFolder, false, [], cursor);
+        var operation = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        SqlAttachmentRegisterCommand Command(SqlServerAttachments.ScopedSnapshot original, long size) =>
+            SqlAttachmentRegisterCommand.CreateOwnedSchema32(cs, nonce, original,
+                [new SqlServerAttachments.NewFile("scan.pdf",
+                    Path.Combine(SqlServerAttachments.StorageFolder(cs, original.ContractId, original.Folder), "scan.pdf"), size)],
+                true, operation, session);
+        var first = Command(basis, 100);
+        var same = Command(basis, 101);
+        var other = Command(basis with { ContractId = 8 }, 100);
+        Assert.NotEqual(first.Intent.RequestFingerprint, same.Intent.RequestFingerprint);
+        var firstScope = SqlWriteExecutor.Prepare(first.Intent, first).DomainScope;
+        Assert.True(firstScope.ConflictsWith(SqlWriteExecutor.Prepare(same.Intent, same).DomainScope));
+        Assert.False(firstScope.ConflictsWith(SqlWriteExecutor.Prepare(other.Intent, other).DomainScope));
+        Assert.Throws<SqlWriteDependencyException>(() => Command(basis with { Archived = true }, 100));
+        Assert.Throws<ArgumentException>(() => SqlAttachmentRegisterCommand.CreateOwnedSchema32(cs, nonce, basis,
+            [new SqlServerAttachments.NewFile("scan.pdf", @"\\server\share\outside\scan.pdf", 100)],
+            true, operation, session));
+    }
 }

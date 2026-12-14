@@ -14,6 +14,17 @@ public static class SqlServerAttachments
         public bool Archived { get; init; }
     }
     public sealed record NewFile(string Name, string Path, long Size);
+    internal sealed record ScopedSnapshot(long ContractId, long ObjectId, string Folder, bool Archived,
+        IReadOnlyList<Entry> Entries, SqlWriteFeedCursor Cursor);
+
+    internal static Task<ScopedSnapshot> CaptureOwnedSchema32Async(string cs, string nonce, long contractId,
+        CancellationToken token = default) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
+            var (context, entries) = ReadProjection(conn, tx, contractId, ct);
+            return new ScopedSnapshot(contractId, context.ObjectId, context.Folder, context.Archived, entries, cursor);
+        }, token);
 
     public static Snapshot Read(string connectionString, long contractId, CancellationToken token = default)
     {
@@ -25,12 +36,23 @@ public static class SqlServerAttachments
             ? SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult()
             : SqlServerDatabase.Revision(conn);
         var revision = Revision();
-        (string Folder, bool Archived) context;
+        var (context, entries) = ReadProjection(conn, null, contractId, token);
+        token.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(revision) || revision != Revision())
+            throw new DBConcurrencyException("Вложения изменились при чтении. Обновите список.");
+        token.ThrowIfCancellationRequested();
+        return new Snapshot(revision, context.Folder, entries) { Archived = context.Archived };
+    }
+
+    private static ((string Folder, bool Archived, long ObjectId) Context, IReadOnlyList<Entry> Entries)
+        ReadProjection(SqlConnection conn, SqlTransaction? tx, long contractId, CancellationToken token)
+    {
+        (string Folder, bool Archived, long ObjectId) context;
         var entries = new List<Entry>();
         using (var cmd = new SqlCommand(
             ContextSql("") + "; " +
             "SELECT id,name,path,size,COALESCE(added_by,''),COALESCE(added_at,GETDATE()),COALESCE(note,'')," +
-            "COALESCE(role,''),COALESCE(is_primary,0) FROM dbo.attachments WHERE contract_id=@c ORDER BY added_at,id", conn))
+            "COALESCE(role,''),COALESCE(is_primary,0) FROM dbo.attachments WHERE contract_id=@c ORDER BY added_at,id", conn, tx))
         {
             cmd.Parameters.Add("@c", SqlDbType.BigInt).Value = contractId;
             using var registration = SqlReadCancellation.Register(cmd, token);
@@ -49,13 +71,10 @@ public static class SqlServerAttachments
             }
         }
         token.ThrowIfCancellationRequested();
-        if (string.IsNullOrWhiteSpace(revision) || revision != Revision())
-            throw new DBConcurrencyException("Вложения изменились при чтении. Обновите список.");
-        token.ThrowIfCancellationRequested();
-        return new Snapshot(revision, context.Folder, entries) { Archived = context.Archived };
+        return (context, entries.AsReadOnly());
     }
 
-    private static (string Folder, bool Archived) ReadContext(SqlConnection conn, SqlTransaction? tx,
+    internal static (string Folder, bool Archived, long ObjectId) ReadContext(SqlConnection conn, SqlTransaction? tx,
         long contractId, CancellationToken token = default)
     {
         var hint = tx is null ? "" : " WITH (HOLDLOCK)";
@@ -70,11 +89,11 @@ public static class SqlServerAttachments
     }
 
     private static string ContextSql(string hint) =>
-        "SELECT COALESCE(o.folder,N''),o.archived FROM dbo.contracts c" + hint +
+        "SELECT COALESCE(o.folder,N''),o.archived,c.object_id FROM dbo.contracts c" + hint +
         " JOIN dbo.objects o" + hint + " ON o.id=c.object_id WHERE c.id=@c";
 
-    private static (string Folder, bool Archived) ReadContextRow(DbDataReader reader) =>
-        (reader.GetString(0), reader.IsDBNull(1) || Convert.ToBoolean(reader.GetValue(1)));
+    private static (string Folder, bool Archived, long ObjectId) ReadContextRow(DbDataReader reader) =>
+        (reader.GetString(0), reader.IsDBNull(1) || Convert.ToBoolean(reader.GetValue(1)), SqlInteger.ReadInt64(reader, 2));
 
     private static string Check(SqlConnection conn, SqlTransaction tx, long contractId, string expected)
     {
@@ -152,23 +171,40 @@ public static class SqlServerAttachments
         bool signed, string expectedRevision, ref bool commitStarted)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
+        ValidateRegistration(files, signed);
+        using var conn = SqlServerDatabase.Open(connectionString);
+        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        var folder = StorageFolder(connectionString, contractId, Check(conn, tx, contractId, expectedRevision));
+        ApplyRegistration(conn, tx, contractId, files, signed, folder);
+        var revision = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        commitStarted = true;
+        tx.Commit();
+        return revision;
+    }
+
+    internal static void ValidateRegistration(IReadOnlyList<NewFile> files, bool signed)
+    {
         if (files.Count == 0 || files.Select(f => f.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != files.Count || files.Any(f => f.Size < 0 || f.Name.Length == 0 || f.Name.Length > 255 ||
             f.Name != Path.GetFileName(f.Name) || !Path.IsPathFullyQualified(f.Path) ||
             (signed && !Path.GetExtension(f.Path).Equals(".pdf", StringComparison.OrdinalIgnoreCase))))
             throw new ArgumentException("Некорректные вложения.");
-        using var conn = SqlServerDatabase.Open(connectionString);
-        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        var folder = StorageFolder(connectionString, contractId, Check(conn, tx, contractId, expectedRevision));
-        long? firstNew = null;
+    }
+
+    // Shared business DML. The caller owns validation, admission, and the transaction.
+    internal static long[] ApplyRegistration(SqlConnection conn, SqlTransaction tx, long contractId,
+        IReadOnlyList<NewFile> files, bool signed, string folder)
+    {
+        var ids = new List<long>(files.Count);
         foreach (var file in files)
         {
             GmcSmeta.Core.Demo.DemoMode.ProfilePath(file.Path);
             if (!string.Equals(Path.GetDirectoryName(Path.GetFullPath(file.Path)), folder, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Папка объекта изменилась или файл находится вне тестового архива.");
             using var cmd = new SqlCommand(
-                "INSERT dbo.attachments(contract_id,name,path,size,role,is_primary,note,added_by,added_at) OUTPUT INSERTED.id " +
+                "SET NOCOUNT ON; DECLARE @made TABLE(id bigint NOT NULL); " +
+                "INSERT dbo.attachments(contract_id,name,path,size,role,is_primary,note,added_by,added_at) OUTPUT INSERTED.id INTO @made " +
                 "SELECT @c,@n,@p,@s,@role,0,N'',@u,SYSDATETIME() WHERE NOT EXISTS " +
-                "(SELECT 1 FROM dbo.attachments WITH(UPDLOCK,HOLDLOCK) WHERE contract_id=@c AND path=@p)", conn, tx);
+                "(SELECT 1 FROM dbo.attachments WITH(UPDLOCK,HOLDLOCK) WHERE contract_id=@c AND path=@p); SELECT id FROM @made;", conn, tx);
             cmd.Parameters.Add("@c", SqlDbType.BigInt).Value = contractId;
             cmd.Parameters.Add("@n", SqlDbType.NVarChar, 255).Value = file.Name;
             cmd.Parameters.Add("@p", SqlDbType.NVarChar, -1).Value = file.Path;
@@ -177,14 +213,11 @@ public static class SqlServerAttachments
             cmd.Parameters.Add("@u", SqlDbType.NVarChar, 64).Value = Environment.UserName;
             var inserted = cmd.ExecuteScalar();
             if (inserted is null or DBNull) throw new DBConcurrencyException("Вложение не добавлено (возможно, путь уже зарегистрирован).");
-            firstNew ??= Convert.ToInt64(inserted);
+            ids.Add(SqlInteger.RequireInt64(inserted));
             Log(conn, tx, contractId, "attach", file.Name);
         }
-        if (signed && firstNew is long id) EnsurePrimary(conn, tx, contractId, id);
-        var revision = SqlServerDatabase.BumpPositionRevision(conn, tx);
-        commitStarted = true;
-        tx.Commit();
-        return revision;
+        if (signed) EnsurePrimary(conn, tx, contractId, ids[0]);
+        return ids.ToArray();
     }
 
     // Preserve any existing primary; the first explicitly classified PDF becomes primary.
