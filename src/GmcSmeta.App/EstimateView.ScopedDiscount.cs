@@ -342,6 +342,9 @@ public partial class EstimateView
             _scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
             prepared.Intent.ProtocolEpoch != cursor.ProtocolEpoch)
             throw new InvalidOperationException(caption + ": контекст изменился.");
+        if (prepared.Adapter is SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlStageRestoreCommand &&
+            Window.GetWindow(this) is MainWindow shell && !shell.CanStartScopedTrashLifecycle(prepared.Adapter, this))
+            throw new InvalidOperationException("Сначала завершите операции затронутых документов и сверку корзины.");
         var connectionString = _sqlConnectionString;
         var recovery = recoveryPositions is not null
             ? _cellRecovery.Begin(recoveryPositions, field, input, caption)
@@ -457,7 +460,13 @@ public partial class EstimateView
         }
         _scopedConfirmedReadback = null;
         if (loaded.ScopedCursor?.ProtocolEpoch == pending.Command.Intent.ProtocolEpoch &&
-            pending.Receipt.Changes.All(Matches)) return true;
+            pending.Receipt.Changes.All(Matches))
+        {
+            if (pending.Command.Adapter is SqlStageRestoreCommand or SqlStandaloneTrashRestoreCommand &&
+                Window.GetWindow(this) is MainWindow shell)
+                shell.NotifyScopedTrashCaches(pending.Command.Adapter, this);
+            return true;
+        }
         // The receipt still proves the original commit. A later peer change
         // or missing authoritative target is not a reason to replay it.
         _saveError = "Запись подтверждена журналом, но текущие данные отличаются. Обновите документ.";
