@@ -39,6 +39,22 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
     }
 
     [Fact]
+    public void ScopedExtraOriginalReadsUseOneOverflowRowAndRejectIncompleteEvidence()
+    {
+        var code = Read("GmcSmeta.Core/Db/SqlActExtraCommand.cs");
+        Assert.Contains("private const int MaxOriginalRows=10000;", code);
+        Assert.Equal(5, code.Split("TOP(@maxOriginalRowsPlusOne)").Length - 1);
+        Assert.Equal(2, code.Split("Value=MaxOriginalRows+1;").Length - 1);
+        Assert.Contains("positions.Count>=MaxOriginalRows", code);
+        Assert.Contains("peerLines.Count>=MaxOriginalRows", code);
+        Assert.Contains("lines.Count>=MaxOriginalRows", code);
+        Assert.Contains("sources.Count==MaxOriginalRows", code);
+        Assert.Contains("WHERE p.system_id=@system ORDER BY p.id", code);
+        Assert.Contains("WHERE al.act_id=@act ORDER BY al.position_id,al.id", code);
+        Assert.Contains("AND l.act_id<>@act ORDER BY l.id", code);
+    }
+
+    [Fact]
     public void FullStagePermissionUsesSamePolicyForReadsAndTransactionalWrites()
     {
         var sql = Read("GmcSmeta.Core/Db/SqlServerStages.Safety.cs");
