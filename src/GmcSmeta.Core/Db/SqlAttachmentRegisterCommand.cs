@@ -55,14 +55,7 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
              new(Target("attachments_folder"), SqlWriteValue.From(original.Folder)),
              new(Target("attachments_primary"), SqlWriteValue.From(SqlActSignatureCommand.Digest(primaryIds)))],
             protocolEpoch: original.Cursor.ProtocolEpoch);
-        scope = new([
-            new(new(SqlWriteEntity.Object, original.ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
-            new(new(SqlWriteEntity.Contract, original.ContractId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
-            new(new(SqlWriteEntity.Contract, original.ContractId, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared),
-            new(new(SqlWriteEntity.Contract, original.ContractId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared),
-            new(new(SqlWriteEntity.Contract, original.ContractId, SqlWriteScopeRole.Membership, "attachments"), SqlWriteLockMode.Exclusive),
-            SqlPlainPositionRead.FieldScope(target, SqlWriteLockMode.Exclusive)
-        ]);
+        scope = SqlServerAttachments.MutationScope(objectId, contractId, target);
     }
 
     private SqlWriteTarget Target(string field) => new(SqlWriteEntity.Contract, contractId, field);

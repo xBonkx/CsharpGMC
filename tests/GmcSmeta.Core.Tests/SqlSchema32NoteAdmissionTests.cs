@@ -170,6 +170,7 @@ public sealed class SqlSchema32NoteAdmissionTests
     [InlineData(SqlStageDeleteCommand.FixtureKind)]
     [InlineData(SqlStageRestoreCommand.FixtureKind)]
     [InlineData(SqlAttachmentRegisterCommand.FixtureKind)]
+    [InlineData(SqlAttachmentMetadataCommand.FixtureKind)]
     public void Schema32FinancialKindsRequireOwnedTransportAndExactAdapters(string kind)
     {
         var intent = Intent(kind);
@@ -213,7 +214,7 @@ public sealed class SqlSchema32NoteAdmissionTests
     public void ExecutorRejectsImpersonatedFixtureKindBeforePreparingSql()
     {
         var kinds = SqlWriteProtocolAdmission.Fixture32Kinds.ToArray();
-        Assert.Equal(26, kinds.Length);
+        Assert.Equal(27, kinds.Length);
         Assert.Equal(kinds.Length, kinds.Distinct(StringComparer.Ordinal).Count());
         foreach (var kind in kinds)
         {

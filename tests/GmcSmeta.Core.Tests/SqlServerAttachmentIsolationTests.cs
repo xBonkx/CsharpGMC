@@ -81,4 +81,46 @@ public sealed class SqlServerAttachmentIsolationTests
             [new SqlServerAttachments.NewFile("scan.pdf", @"\\server\share\outside\scan.pdf", 100)],
             true, operation, session));
     }
+
+    [Fact]
+    public void ScopedRoleAndDeleteIntentsBindOnlyAffectedMetadataAndProtectPrimary()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        const string cs = @"Server=(localdb)\GmcSqlConcur_12345678;Database=GmcSmetaPilot_SqlConcur_abcdef012345;Integrated Security=True";
+        var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 10, 2, 1);
+        var date = new DateTime(2026, 12, 14);
+        var first = new SqlServerAttachments.Entry(11, "first.pdf", "first.pdf", 100, "u", date, "", "signed_contract", true);
+        var second = new SqlServerAttachments.Entry(12, "second.pdf", "second.pdf", 200, "u", date, "", "", false);
+        var unrelated = new SqlServerAttachments.Entry(13, "other.txt", "other.txt", 300, "u", date, "", "", false);
+        var basis = new SqlServerAttachments.ScopedSnapshot(7, 1, "", false, [first, second, unrelated], cursor);
+        var operation = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        SqlAttachmentMetadataCommand Mark(SqlServerAttachments.ScopedSnapshot o, bool primary) =>
+            SqlAttachmentMetadataCommand.CreateRole(cs, nonce, o, 12, true, primary, operation, session);
+        var mark = Mark(basis, true);
+        var expected = new[] { first with { IsPrimary = false }, second with { Role = "signed_contract", IsPrimary = true } };
+        Assert.Equal(SqlActSignatureCommand.Digest(expected), mark.Intent.Changes.Single().Desired.Value);
+        Assert.Equal(mark.Intent.RequestFingerprint,
+            Mark(basis with { Entries = [first, second, unrelated with { Note = "peer" }] }, true).Intent.RequestFingerprint);
+        Assert.NotEqual(mark.Intent.RequestFingerprint,
+            Mark(basis with { Entries = [first with { Note = "peer" }, second, unrelated] }, true).Intent.RequestFingerprint);
+        var keep = Mark(basis, false);
+        Assert.Equal(SqlActSignatureCommand.Digest(new[] { first, second with { Role = "signed_contract" } }),
+            keep.Intent.Changes.Single().Desired.Value);
+        var auto = Mark(basis with { Entries = [second, unrelated] }, false);
+        Assert.Equal(SqlActSignatureCommand.Digest(new[] { second with { Role = "signed_contract", IsPrimary = true } }),
+            auto.Intent.Changes.Single().Desired.Value);
+        var remove = SqlAttachmentMetadataCommand.CreateDelete(cs, nonce, basis, [12L, 11L], operation, session);
+        Assert.Equal(SqlActSignatureCommand.Digest(Array.Empty<SqlServerAttachments.Entry>()),
+            remove.Intent.Changes.Single().Desired.Value);
+        Assert.Equal(SqlActSignatureCommand.Digest(new[] { first, second }), remove.Intent.Changes.Single().Expected.Value);
+        Assert.True(SqlWriteExecutor.Prepare(mark.Intent, mark).DomainScope.ConflictsWith(
+            SqlWriteExecutor.Prepare(remove.Intent, remove).DomainScope));
+        var peer = Mark(basis with { ContractId = 8 }, true);
+        Assert.False(SqlWriteExecutor.Prepare(mark.Intent, mark).DomainScope.ConflictsWith(
+            SqlWriteExecutor.Prepare(peer.Intent, peer).DomainScope));
+        Assert.Throws<SqlWriteDependencyException>(() => Mark(basis with { Archived = true }, true));
+        Assert.Throws<ArgumentException>(() => SqlAttachmentMetadataCommand.CreateDelete(cs, nonce, basis, [11L, 11L], operation, session));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlAttachmentMetadataCommand.CreateDelete(cs, nonce, basis, [99L], operation, session));
+    }
 }

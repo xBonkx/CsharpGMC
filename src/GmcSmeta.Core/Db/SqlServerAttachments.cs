@@ -51,8 +51,7 @@ public static class SqlServerAttachments
         var entries = new List<Entry>();
         using (var cmd = new SqlCommand(
             ContextSql("") + "; " +
-            "SELECT id,name,path,size,COALESCE(added_by,''),COALESCE(added_at,GETDATE()),COALESCE(note,'')," +
-            "COALESCE(role,''),COALESCE(is_primary,0) FROM dbo.attachments WHERE contract_id=@c ORDER BY added_at,id", conn, tx))
+            EntrySelect(legacy: tx is null) + " WHERE contract_id=@c ORDER BY added_at,id", conn, tx))
         {
             cmd.Parameters.Add("@c", SqlDbType.BigInt).Value = contractId;
             using var registration = SqlReadCancellation.Register(cmd, token);
@@ -65,13 +64,58 @@ public static class SqlServerAttachments
             while (reader.Read())
             {
                 token.ThrowIfCancellationRequested();
-                entries.Add(new Entry(Convert.ToInt64(reader.GetValue(0)), reader.GetString(1), reader.GetString(2),
-                    Convert.ToInt64(reader.GetValue(3)), reader.GetString(4), reader.GetDateTime(5),
-                    reader.GetString(6), reader.GetString(7), Convert.ToBoolean(reader.GetValue(8))));
+                entries.Add(ReadEntry(reader));
             }
         }
         token.ThrowIfCancellationRequested();
         return (context, entries.AsReadOnly());
+    }
+
+    private static string EntrySelect(bool legacy = false) =>
+        "SELECT id,name,path,size,COALESCE(added_by,'')," +
+        (legacy ? "COALESCE(added_at,GETDATE())" : "added_at") +
+        ",COALESCE(note,''),COALESCE(role,''),COALESCE(is_primary,0) FROM dbo.attachments";
+
+    private static Entry ReadEntry(DbDataReader reader) =>
+        new(SqlInteger.ReadInt64(reader, 0), reader.GetString(1), reader.GetString(2),
+            SqlInteger.ReadInt64(reader, 3), reader.GetString(4),
+            reader.IsDBNull(5) ? DateTime.MinValue : reader.GetDateTime(5),
+            reader.GetString(6), reader.GetString(7), Convert.ToBoolean(reader.GetValue(8)));
+
+    // Read only chosen metadata and, for promotion, the primary set. The shared
+    // document attachment scope serializes its writers; row locks guard DML.
+    internal static Entry[] ReadMutationEntries(SqlConnection conn, SqlTransaction tx, long contractId,
+        IReadOnlyList<long> ids, bool includePrimary)
+    {
+        var entries = new Dictionary<long, Entry>();
+        void Read(SqlCommand command)
+        {
+            command.Parameters.Add("@c", SqlDbType.BigInt).Value = contractId;
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                var row = ReadEntry(reader);
+                if (!entries.TryAdd(row.Id, row))
+                    throw new InvalidDataException("Повторный ID вложения.");
+            }
+            if (reader.NextResult()) throw new InvalidDataException("Лишний результат SQL вложений.");
+        }
+        if (includePrimary)
+        {
+            using var primary = new SqlCommand(EntrySelect() +
+                " WITH (HOLDLOCK) WHERE contract_id=@c AND is_primary=1", conn, tx);
+            Read(primary);
+        }
+        foreach (var batch in ids.Where(id => !entries.ContainsKey(id)).ToArray().Chunk(200))
+        {
+            using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
+            for (var i = 0; i < batch.Length; i++)
+                cmd.Parameters.Add("@id" + i, SqlDbType.BigInt).Value = batch[i];
+            cmd.CommandText = EntrySelect() + " WITH (UPDLOCK) WHERE contract_id=@c AND id IN (" +
+                string.Join(",", Enumerable.Range(0, batch.Length).Select(i => "@id" + i)) + ")";
+            Read(cmd);
+        }
+        return entries.Values.OrderBy(row => row.Id).ToArray();
     }
 
     internal static (string Folder, bool Archived, long ObjectId) ReadContext(SqlConnection conn, SqlTransaction? tx,
@@ -94,6 +138,15 @@ public static class SqlServerAttachments
 
     private static (string Folder, bool Archived, long ObjectId) ReadContextRow(DbDataReader reader) =>
         (reader.GetString(0), reader.IsDBNull(1) || Convert.ToBoolean(reader.GetValue(1)), SqlInteger.ReadInt64(reader, 2));
+
+    internal static SqlWriteScopePlan MutationScope(long objectId, long contractId, SqlWriteTarget target) => new([
+        new(new(SqlWriteEntity.Object, objectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
+        new(new(SqlWriteEntity.Contract, contractId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
+        new(new(SqlWriteEntity.Contract, contractId, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared),
+        new(new(SqlWriteEntity.Contract, contractId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared),
+        new(new(SqlWriteEntity.Contract, contractId, SqlWriteScopeRole.Membership, "attachments"), SqlWriteLockMode.Exclusive),
+        SqlPlainPositionRead.FieldScope(target, SqlWriteLockMode.Exclusive)
+    ]);
 
     private static string Check(SqlConnection conn, SqlTransaction tx, long contractId, string expected)
     {
@@ -255,6 +308,15 @@ public static class SqlServerAttachments
             existing.Parameters.Add("@c", SqlDbType.BigInt).Value = contractId;
             primary = SqlInteger.RequireInt64(existing.ExecuteScalar()) == 0;
         }
+        ApplyRole(conn, tx, contractId, id, signed, primary);
+        var revision = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        tx.Commit();
+        return revision;
+    }
+
+    internal static void ApplyRole(SqlConnection conn, SqlTransaction tx, long contractId, long id,
+        bool signed, bool primary)
+    {
         if (primary)
         {
             using var reset = new SqlCommand("UPDATE dbo.attachments SET is_primary=0 WHERE contract_id=@c AND is_primary=1", conn, tx);
@@ -273,9 +335,6 @@ public static class SqlServerAttachments
             if (update.ExecuteNonQuery() != 1) throw new DBConcurrencyException("Файл не найден.");
         }
         Log(conn, tx, contractId, "attach", signed ? $"Подписанный PDF #{id}" : $"Снята отметка PDF #{id}");
-        var revision = SqlServerDatabase.BumpPositionRevision(conn, tx);
-        tx.Commit();
-        return revision;
     }
 
     public static string Delete(string connectionString, long contractId, IReadOnlyList<long> ids, string expectedRevision)
@@ -286,6 +345,14 @@ public static class SqlServerAttachments
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         Check(conn, tx, contractId, expectedRevision);
+        ApplyDelete(conn, tx, contractId, ids);
+        var revision = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        tx.Commit();
+        return revision;
+    }
+    internal static void ApplyDelete(SqlConnection conn, SqlTransaction tx, long contractId,
+        IReadOnlyList<long> ids)
+    {
         foreach (var id in ids)
         {
             using var cmd = new SqlCommand("DELETE FROM dbo.attachments WHERE id=@id AND contract_id=@c", conn, tx);
@@ -294,8 +361,5 @@ public static class SqlServerAttachments
             if (cmd.ExecuteNonQuery() != 1) throw new DBConcurrencyException("Файл уже удалён или принадлежит другому документу.");
             Log(conn, tx, contractId, "detach", $"Вложение #{id}");
         }
-        var revision = SqlServerDatabase.BumpPositionRevision(conn, tx);
-        tx.Commit();
-        return revision;
     }
 }
