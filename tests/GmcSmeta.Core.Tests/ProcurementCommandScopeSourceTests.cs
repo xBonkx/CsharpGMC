@@ -119,7 +119,7 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("var historyRetained = continuation && matches;", owner);
         Assert.Contains("catch (InvalidOperationException) { historyRetained = false; }", owner);
         var settle = owner.IndexOf("private void CompleteScopedBuyReadback(", StringComparison.Ordinal);
-        var clearHistory = owner.IndexOf("if (!historyRetained)", settle, StringComparison.Ordinal);
+        var clearHistory = owner.IndexOf("if (!historyRetained || irreversible)", settle, StringComparison.Ordinal);
         var clearPending = owner.IndexOf("ClearScopedBuyPending();", settle, StringComparison.Ordinal);
         Assert.True(settle >= 0 && clearHistory > settle && clearPending > clearHistory);
         Assert.Contains("_scopedBuyUndo.Clear();", owner[clearHistory..clearPending]);
