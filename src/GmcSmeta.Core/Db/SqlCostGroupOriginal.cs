@@ -28,10 +28,13 @@ public sealed class SqlCostGroupOriginal
     private readonly string? estimateKey;
     private readonly bool ownedMaterials;
     private readonly bool ownedMaterialsUnsigned;
+    private readonly HashSet<(string Name, string Unit)>? materialKeys;
+    private readonly IReadOnlyList<long>? materialGroupIds;
     internal bool RequiresUnsigned => Mode == SqlCostGroupMode.EstimateCatalog || ownedMaterials && ownedMaterialsUnsigned;
 
     private SqlCostGroupOriginal(long contractId, SqlCostGroupMode mode, long? systemId,
-        string? name, string? unit, string? supplier, IEnumerable<long> displayedIds, bool ownedMaterials = false, bool ownedMaterialsUnsigned = true)
+        string? name, string? unit, string? supplier, IEnumerable<long> displayedIds, bool ownedMaterials = false, bool ownedMaterialsUnsigned = true,
+        (string Name, string Unit)[]? selectedMaterialKeys = null, long[]? selectedGroupIds = null)
     {
         this.ownedMaterials = ownedMaterials;
         this.ownedMaterialsUnsigned = ownedMaterialsUnsigned;
@@ -63,8 +66,19 @@ public sealed class SqlCostGroupOriginal
         PositionIds = Array.AsReadOnly(ids);
         // Bind the exact group selector and membership to the operation identity.
         // This is a logical dependency, never used as a dynamic SQL identifier.
-        Evidence = new(new(SqlWriteEntity.Contract, contractId, "display_group"),
-            SqlWriteValue.From(JsonSerializer.Serialize(new { Mode, SystemId, Name, Unit, Supplier, Ids = ids })));
+        if (selectedMaterialKeys is not null)
+        {
+            materialKeys = selectedMaterialKeys.ToHashSet();
+            materialGroupIds = Array.AsReadOnly(selectedGroupIds!);
+        }
+        var evidence = selectedMaterialKeys is null
+            ? JsonSerializer.Serialize(new { Mode, SystemId, Name, Unit, Supplier, Ids = ids })
+            : JsonSerializer.Serialize(new
+            {
+                Mode, Ids = ids, GroupIds = materialGroupIds,
+                Keys = selectedMaterialKeys.Select(key => new { key.Name, key.Unit })
+            });
+        Evidence = new(new(SqlWriteEntity.Contract, contractId, "display_group"), SqlWriteValue.From(evidence));
     }
 
     /// <summary>Only full groups captured before input are supported. Filtered
@@ -127,6 +141,49 @@ public sealed class SqlCostGroupOriginal
         return result;
     }
 
+    // One membership scan for a union of complete displayed groups, plus any
+    // explicitly selected independent rows. The normal adapter still proves
+    // every target's exact original and identity, including explicit rows.
+    internal static SqlCostGroupOriginal FromOwnedMaterials(IReadOnlyList<SqlScopedNumericCell> rows,
+        IEnumerable<(string Name, string Unit)> groups)
+    {
+        var result = FromOwnedMaterialSelection(rows.Select(row => row.Identity).ToArray(), groups,
+            requiresUnsigned: rows.Any(row => row.Field != SqlPositionNumericField.PurchasePrice));
+        result.RequireOwnedTargets(rows);
+        return result;
+    }
+
+    internal static SqlCostGroupOriginal FromOwnedMaterialNotes(IReadOnlyList<SqlNoteWriteBaseline> rows,
+        IEnumerable<(string Name, string Unit)> groups)
+    {
+        var result = FromOwnedMaterialSelection(rows, groups, requiresUnsigned: false);
+        result.RequireOwnedMaterialNotes(rows);
+        return result;
+    }
+
+    private static SqlCostGroupOriginal FromOwnedMaterialSelection(IReadOnlyList<SqlNoteWriteBaseline> rows,
+        IEnumerable<(string Name, string Unit)> groups, bool requiresUnsigned)
+    {
+        if (rows.Count is < 2 or > SqlPurchasePriceWriteCommand.MaxPositions)
+            throw new ArgumentException("Exact bounded material selection required.");
+        var keys = groups.Take(rows.Count + 1)
+            .Select(key => MaterialsMerge.IdentityKey(key.Name, key.Unit)).Distinct()
+            .OrderBy(key => key.Name, StringComparer.Ordinal).ThenBy(key => key.Unit, StringComparer.Ordinal).ToArray();
+        if (keys.Length == 0 || keys.Length > rows.Count / 2 ||
+            keys.Any(key => key.Name.Length > MaxKeyChars || key.Unit.Length > MaxKeyChars))
+            throw new ArgumentException("Exact material group keys required.");
+        var byKey = rows.ToLookup(row => MaterialsMerge.IdentityKey(row.Name.Value as string, row.Unit.Value as string));
+        if (keys.Any(key => byKey[key].Count() < 2))
+            throw new SqlWriteDependencyException("Displayed group is missing original members.");
+        var groupIds = keys.SelectMany(key => byKey[key]).Select(row => row.PositionId).Order().ToArray();
+        if (keys.Length == 1 && groupIds.Length == rows.Count)
+            return FromOwnedMaterialIdentities(rows, keys[0].Name, keys[0].Unit, requiresUnsigned);
+        return new SqlCostGroupOriginal(rows[0].ContractId, SqlCostGroupMode.Same, null,
+            null, null, null, rows.Select(row => row.PositionId), ownedMaterials: true,
+            ownedMaterialsUnsigned: requiresUnsigned, selectedMaterialKeys: keys, selectedGroupIds: groupIds)
+        { ProtocolEpoch = rows[0].ProtocolEpoch };
+    }
+
     private static SqlCostGroupOriginal FromOwnedMaterialIdentities(IReadOnlyList<SqlNoteWriteBaseline> rows,
         string name, string unit, bool requiresUnsigned = true)
     {
@@ -162,13 +219,15 @@ public sealed class SqlCostGroupOriginal
         if (!ownedMaterials || Mode != SqlCostGroupMode.Same || ProtocolEpoch == Guid.Empty ||
             rows.Count < 2 || !rows.Select(row => row.PositionId).Order().SequenceEqual(PositionIds) ||
             rows.Any(row => !row.Schema32Fixture || row.ContractId != ContractId ||
-                row.ProtocolEpoch != ProtocolEpoch ||
-                !Matches(row.SystemId, row.Name.Value as string, row.Unit.Value as string, null)))
+                row.ProtocolEpoch != ProtocolEpoch) ||
+            !rows.Where(row => Matches(row.SystemId, row.Name.Value as string, row.Unit.Value as string, null))
+                .Select(row => row.PositionId).Order().SequenceEqual(materialGroupIds ?? PositionIds))
             throw new SqlWriteDependencyException("Originals do not exactly cover the displayed materials group.");
     }
 
     internal bool Matches(long system, string? name, string? unit, string? supplier)
     {
+        if (materialKeys is not null) return materialKeys.Contains(MaterialsMerge.IdentityKey(name, unit));
         if (Mode == SqlCostGroupMode.EstimateSame) return EstimateGroups.Key(name, unit) == estimateKey;
         if (Mode == SqlCostGroupMode.EstimateCatalog) return Catalog.Key(name, unit) == estimateKey;
         if (Mode == SqlCostGroupMode.System) return system == SystemId;
@@ -211,6 +270,7 @@ public sealed class SqlCostGroupOriginal
         cmd.Parameters.Add("@supplierDependent", SqlDbType.Bit).Value =
             Mode is SqlCostGroupMode.Supplier or SqlCostGroupMode.SupplierSame;
         using var reader = cmd.ExecuteReader();
+        var expectedIds = materialGroupIds ?? PositionIds;
         var index = 0;
         var scanned = 0;
         long previous = 0;
@@ -233,10 +293,10 @@ public sealed class SqlCostGroupOriginal
                 return reader.GetString(ordinal);
             }
             if (!Matches(SqlInteger.ReadInt64(reader, 1), Text(2), Text(3), Text(4))) continue;
-            if (index >= PositionIds.Count || PositionIds[index++] != id)
+            if (index >= expectedIds.Count || expectedIds[index++] != id)
                 throw new SqlWriteDependencyException("Displayed cost group membership changed.");
         }
-        if (index != PositionIds.Count || epoch is null || reader.NextResult())
+        if (index != expectedIds.Count || epoch is null || reader.NextResult())
             throw new SqlWriteDependencyException("Displayed cost group membership changed.");
         return epoch.Value;
     }
