@@ -203,7 +203,7 @@ public partial class EstimateView
         }
         try
         {
-            var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? row : null);
+            var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? [row] : []);
             _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input);
             return true;
         }
@@ -211,9 +211,10 @@ public partial class EstimateView
     }
 
     private SqlWritePreparedCommand PrepareScopedMaterialsEdit(ScopedCells originals, string nonce,
-        string field, long[] ids, string input, MaterialsRow? group)
+        string field, long[] ids, string input, IReadOnlyList<MaterialsRow> groups)
     {
         var operation = Guid.NewGuid();
+        var groupKeys = groups.Select(group => (group.Name, group.Unit)).ToArray();
         var value = input.Trim();
         if (field is "cost_note" or "cost_color")
         {
@@ -221,7 +222,7 @@ public partial class EstimateView
             var command = rows.Length > 1
                 ? SqlSchema32NoteCommand.CreateGroup(nonce, rows, operation, _scopedSession,
                     ids.ToDictionary(id => id, _ => value), Guid.NewGuid(),
-                    group is null ? null : SqlCostGroupOriginal.FromOwnedMaterialNotes(rows, group.Name, group.Unit))
+                    groupKeys.Length == 0 ? null : SqlCostGroupOriginal.FromOwnedMaterialNotes(rows, groupKeys))
                 : SqlSchema32NoteCommand.Create(nonce, rows[0], operation, _scopedSession, value);
             return SqlWriteExecutor.Prepare(command.Intent, command);
         }
@@ -231,21 +232,21 @@ public partial class EstimateView
             var command = rows.Length > 1
                 ? SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, rows, operation, _scopedSession,
                     ids.ToDictionary(id => id, _ => value), Guid.NewGuid(),
-                    group is null ? null : SqlCostGroupOriginal.FromOwnedMaterials(rows, group.Name, group.Unit), requireInEstimate: true)
+                    groupKeys.Length == 0 ? null : SqlCostGroupOriginal.FromOwnedMaterials(rows, groupKeys), requireInEstimate: true)
                 : SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, _scopedSession, value, requireInEstimate: true);
             return SqlWriteExecutor.Prepare(command.Intent, command);
         }
     }
 
-    // Fixed explicit rows, or one complete same-group (even if some members
-    // are hidden by the view). Multiple group selectors still need wider proof.
+    // Explicit rows and complete same-groups can share one atomic selection.
+    // Each group is checked before the union is formed; hidden members remain included.
     private MaterialsRow[]? ScopedMaterialsSelection(string field, long[] ids, DataGridColumn? column = null)
     {
         if (ids.Length is < 1 or > SqlNoteWriteBatchAdapter.MaxPositions || HasGridEdit(MaterialsGrid))
             return null;
         var rows = (column is null ? GridSelectionScope.Rows(MaterialsGrid) :
             GridSelectionScope.Rows(MaterialsGrid, column)).OfType<MaterialsRow>().ToArray();
-        if (rows.Length == 0 || rows.Length > 1 && rows.Any(row => row.IsGroup)) return null;
+        if (rows.Length == 0) return null;
         var targets = new HashSet<long>();
         foreach (var row in rows)
         {
@@ -263,7 +264,7 @@ public partial class EstimateView
             if (_scopedReadNonce is not { } nonce || _scopedMaterialsCells is not { } originals)
                 throw new SqlWriteDependencyException("Недоступны точные исходные значения материалов.");
             var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input,
-                selection.Length == 1 && selection[0].IsGroup ? selection[0] : null);
+                selection.Where(row => row.IsGroup).ToArray());
             await SubmitScopedCellAsync(prepared, ids, caption, field, input);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
