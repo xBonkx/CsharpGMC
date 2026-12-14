@@ -125,13 +125,13 @@ public static partial class SqlServerShipments
 
     /// <summary>Все договоры/ДС объекта, в том числе без доступных позиций.</summary>
     public static List<ShipmentDocument> DocumentsOf(SqlConnection conn, long objectId,
-        CancellationToken token = default)
+        CancellationToken token = default, SqlTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
         var list = new List<ShipmentDocument>();
         using var cmd = new SqlCommand(
             "SELECT id,kind,number,[date],name FROM dbo.contracts " +
-            "WHERE object_id=@obj AND kind IN (N'main',N'dop') ORDER BY id", conn);
+            "WHERE object_id=@obj AND kind IN (N'main',N'dop') ORDER BY id", conn, transaction);
         cmd.Parameters.Add("@obj", SqlDbType.BigInt).Value = objectId;
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
