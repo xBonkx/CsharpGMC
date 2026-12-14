@@ -109,7 +109,8 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
                 if(ids is not null && roots.Select(p=>p.Id).SequenceEqual(ids))
                     throw new ArgumentException("Порядок не изменился.");
                 var planned=inverseOrder ?? ids!.Select((id,i)=>(id,i)).ToDictionary(x=>x.id,x=>x.i);
-                if(planned.Keys.Any(id=>roots.All(p=>p.Id!=id)))
+                var rootIds=roots.Select(p=>p.Id).ToHashSet();
+                if(planned.Keys.Any(id=>!rootIds.Contains(id)))
                     throw new ArgumentException("Порядок вне исходного раздела.");
                 order=roots.Where(p=>planned.TryGetValue(p.Id,out var n) && p.Order!=n)
                     .ToDictionary(p=>p.Id,p=>planned[p.Id]);
@@ -197,8 +198,11 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
                             OBJECT_ID(N'dbo.movements'),OBJECT_ID(N'dbo.shipment_lines')) AND col.name=N'position_id')))
                 THEN 1 ELSE 0 END;
             """;
+    // Read one overflow row so the existing 10000-row guard rejects, rather
+    // than accepting a truncated original or draining an unbounded result.
+    private const int MaxOriginalRows=10000;
     private const string PositionProjection="""
-            SELECT p.*,
+            SELECT TOP(10001) p.*,
                 CASE WHEN EXISTS(SELECT 1 FROM dbo.procurement l WHERE l.position_id=p.id)
                     OR EXISTS(SELECT 1 FROM dbo.movements l WHERE l.position_id=p.id)
                     OR EXISTS(SELECT 1 FROM dbo.shipment_lines l WHERE l.position_id=p.id)
@@ -232,7 +236,7 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
         while(r.Read())
         {
             token.ThrowIfCancellationRequested();
-            if(positions.Count>=10000) throw new SqlWriteDependencyException("Состав раздела превышает проверенный пакет.");
+            if(positions.Count>=MaxOriginalRows) throw new SqlWriteDependencyException("Состав раздела превышает проверенный пакет.");
             positions.Add(new(SqlInteger.ReadInt64(r,Col("id")),SqlInteger.ReadInt32(r,Col("order")),
                 r.GetString(Col("name")),r.GetString(Col("unit")),r.GetDouble(Col("qty")),r.GetDouble(Col("price")),
                 SqlFlag.Read(r,Col("out_of_kp")),r.IsDBNull(Col("parent_id")),r.GetInt32(Col("unsafe_extra"))!=0,
@@ -253,7 +257,7 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
         while(r.Read())
         {
             token.ThrowIfCancellationRequested();
-            if(peerLines.Count>=10000 || r.IsDBNull(0) || r.IsDBNull(1) ||
+            if(peerLines.Count>=MaxOriginalRows || r.IsDBNull(0) || r.IsDBNull(1) ||
                 SqlInteger.ReadInt64(r,1)!=contractId ||
                 !peerMembership.Add((SqlInteger.ReadInt64(r,0),SqlInteger.ReadInt64(r,4))) ||
                 r.IsDBNull(5) || r.IsDBNull(6) ||
@@ -311,7 +315,7 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
             FROM dbo.positions p LEFT JOIN peerAmounts peers ON peers.position_id=p.id
             JOIN dbo.systems sy ON sy.id=p.system_id AND sy.contract_id=@cid
             WHERE p.id IN ({{keys}}) ORDER BY p.id;
-            SELECT a.id,a.contract_id,a.signed,l.id,l.position_id,l.qty,l.qty_formula,l.price,l.work_price
+            SELECT TOP(10001) a.id,a.contract_id,a.signed,l.id,l.position_id,l.qty,l.qty_formula,l.price,l.work_price
             FROM dbo.act_lines l LEFT JOIN dbo.acts a ON a.id=l.act_id
             WHERE l.position_id IN ({{keys}}) AND l.act_id<>@act ORDER BY l.id;
             SELECT COUNT_BIG(*) FROM dbo.positions p WHERE p.id IN ({{keys}});
@@ -350,9 +354,9 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
             {{PositionProjection}}
             FROM dbo.positions p LEFT JOIN peerAmounts peers ON peers.position_id=p.id
             WHERE p.system_id=@system ORDER BY p.id;
-            SELECT al.id,al.position_id,al.qty,al.qty_formula,al.price,al.work_price
+            SELECT TOP(10001) al.id,al.position_id,al.qty,al.qty_formula,al.price,al.work_price
             FROM dbo.act_lines al WHERE al.act_id=@act ORDER BY al.position_id,al.id;
-            SELECT a.id,a.contract_id,a.signed,l.id,l.position_id,l.qty,l.qty_formula,l.price,l.work_price
+            SELECT TOP(10001) a.id,a.contract_id,a.signed,l.id,l.position_id,l.qty,l.qty_formula,l.price,l.work_price
             FROM dbo.act_lines l JOIN dbo.positions p ON p.id=l.position_id
             LEFT JOIN dbo.acts a ON a.id=l.act_id
             WHERE p.system_id=@system AND p.out_of_kp=1 AND l.act_id<>@act ORDER BY l.id;
@@ -377,7 +381,7 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
         while(r.Read())
         {
             token.ThrowIfCancellationRequested();
-            if(lines.Count>=10000 || r.IsDBNull(3) || r.GetString(3).Length>1024)
+            if(lines.Count>=MaxOriginalRows || r.IsDBNull(3) || r.GetString(3).Length>1024)
                 throw new SqlWriteDependencyException("Состав строк или формул КС вне допустимого пакета.");
             lines.Add(new(SqlInteger.ReadInt64(r,0),SqlInteger.ReadInt64(r,1),r.GetDouble(2),r.GetString(3),r.GetDouble(4),r.GetDouble(5)));
         }
@@ -388,7 +392,7 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
         while(r.Read())
         {
             token.ThrowIfCancellationRequested();
-            if(sources.Count==10000 || !sources.Add(SqlInteger.ReadInt64(r,0)))
+            if(sources.Count==MaxOriginalRows || !sources.Add(SqlInteger.ReadInt64(r,0)))
                 throw new SqlWriteDependencyException("Исходный состав формул КС вне допустимого пакета.");
         }
         if(r.NextResult()) throw new InvalidDataException("Unexpected extra original result.");
@@ -574,7 +578,8 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
             if(saved!=(old with {Qty=expectedPositionQty}) || line!=(oldLine with {Qty=qty,Formula=quantityFormula}))
                 throw new InvalidDataException("Объём доппозиции не подтверждён.");
         }
-        var savedOrders=order is not null?after.Positions.ToDictionary(p=>p.Id,p=>p.Order):null;
+        var savedOrders=order is not null?after.Positions.Where(p=>order.ContainsKey(p.Id))
+            .ToDictionary(p=>p.Id,p=>p.Order):null;
         var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,
             c.Target.Field switch
             {
