@@ -212,20 +212,27 @@ public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
     {
         if (!Guid.TryParseExact(nonce, "N", out _) || operation == Guid.Empty || session == Guid.Empty || groupId == Guid.Empty)
             throw new ArgumentException("Exact owned mixed group required.");
-        var rows = notes.Concat(numbers.Select(n => n.Identity)).ToArray();
+        // Use the same cumulative budget as raw mixed import, before
+        // allocating originals or asking any constituent to prepare scopes.
+        ArgumentNullException.ThrowIfNull(notes);
+        ArgumentNullException.ThrowIfNull(numbers);
+        var remaining = MaxCells;
+        var noteRows = Take(notes, ref remaining);
+        var numericRows = Take(numbers, ref remaining);
+        var rows = noteRows.Concat(numericRows.Select(n => n.Identity)).ToArray();
         if (rows.Length is < 2 or > MaxCells || rows.Any(row => !row.Schema32Fixture) ||
             rows.Select(row => row.PositionId).Distinct().Count() != rows.Length ||
             rows.Select(row => (row.ContractId,row.ProtocolEpoch)).Distinct().Count() != 1 ||
             inputs.Count != rows.Length || rows.Any(row => !inputs.ContainsKey(row.PositionId) || inputs[row.PositionId] is null))
             throw new ArgumentException("Exact bounded displayed mixed originals required.");
         var parts = new List<Part>();
-        if (notes.Count != 0)
+        if (noteRows.Length != 0)
         {
-            var command = SqlSchema32NoteCommand.CreateMixedPart(nonce, notes, operation, session,
-                notes.ToDictionary(row => row.PositionId, row => inputs[row.PositionId]), groupId);
+            var command = SqlSchema32NoteCommand.CreateMixedPart(nonce, noteRows, operation, session,
+                noteRows.ToDictionary(row => row.PositionId, row => inputs[row.PositionId]), groupId);
             parts.Add(new(command.Intent, command));
         }
-        foreach (var group in numbers.GroupBy(row => row.Field).OrderBy(g => g.Key))
+        foreach (var group in numericRows.GroupBy(row => row.Field).OrderBy(g => g.Key))
         {
             var command = SqlPurchasePriceKeyCommand.CreateOwnedLogicalMixedPart(nonce, group, operation, session,
                 group.ToDictionary(row => row.PositionId, row => inputs[row.PositionId]), groupId);
