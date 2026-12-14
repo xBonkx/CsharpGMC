@@ -1,5 +1,6 @@
 using System.Data;
 using System.Globalization;
+using System.Text;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -134,18 +135,30 @@ public static partial class ProcurementRequestPlanner
     public static IReadOnlyDictionary<long, string> ReadIssueDates(IDataReader reader, CancellationToken token = default)
     {
         var ru = CultureInfo.GetCultureInfo("ru-RU");
-        var issues = new Dictionary<long, List<string>>();
+        var issues = new Dictionary<long, StringBuilder>();
         while (reader.Read())
         {
             token.ThrowIfCancellationRequested();
             var id = Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
             var qty = Convert.ToDecimal(reader.GetValue(1), CultureInfo.InvariantCulture);
-            var date = reader.IsDBNull(2) ? "б/д" : reader.GetDateTime(2).ToString("dd.MM.yy", ru);
             if (!issues.TryGetValue(id, out var parts))
-                issues[id] = parts = new List<string>();
-            parts.Add(qty.ToString("0.######", ru) + " (" + date + ")");
+                issues[id] = parts = new StringBuilder();
+            else
+                parts.Append(", ");
+            parts.Append(ru, $"{qty:0.######} (");
+            if (reader.IsDBNull(2))
+                parts.Append("б/д");
+            else
+                parts.Append(ru, $"{reader.GetDateTime(2):dd.MM.yy}");
+            parts.Append(')');
         }
         token.ThrowIfCancellationRequested();
-        return issues.ToDictionary(kv => kv.Key, kv => string.Join(", ", kv.Value));
+        var result = new Dictionary<long, string>(issues.Count);
+        foreach (var (id, parts) in issues)
+        {
+            token.ThrowIfCancellationRequested();
+            result.Add(id, parts.ToString());
+        }
+        return result;
     }
 }
