@@ -235,6 +235,37 @@ internal static class SqlSchema32ActChargeChecks
         Queue(structuralRedo.CreateInverse(session,structuralRedone,Guid.NewGuid()));
         Pass("s1_schema32_act_quantity_atomic_insert_delete_and_undo");
 
+        // Both editors capture before either write; their local inverse must
+        // preserve the peer's independently inserted logical line.
+        var parallelOwn=Quantity(Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(
+            cs,nonce,contract,act,positions)),0.5m,session);
+        var parallelPeer=Quantity(Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(
+            cs,nonce,contract,act,[missing])),2m,peer);
+        Check(!parallelOwn.PrepareScope(parallelOwn.Intent).ConflictsWith(parallelPeer.PrepareScope(parallelPeer.Intent)),
+            "Independent ordinary quantities share an exclusive application scope.");
+        var parallelResults=Await(Task.WhenAll(
+            Task.Run(()=>SqlWriteExecutor.Execute(cs,parallelOwn.Intent,parallelOwn)),
+            Task.Run(()=>SqlWriteExecutor.Execute(cs,parallelPeer.Intent,parallelPeer))));
+        Check(SqlWriteReceipt.IsConfirmed(session,parallelOwn.Intent,parallelResults[0]) &&
+            SqlWriteReceipt.IsConfirmed(peer,parallelPeer.Intent,parallelResults[1]),
+            "Independent ordinary quantities did not both commit.");
+        var parallelAfter=CaptureBoth();
+        Check(Equals(parallelAfter.Rows.Single(row=>row.PositionId==positions.Single()).Quantity.Value,0.5d) &&
+            Equals(parallelAfter.Rows.Single(row=>row.PositionId==missing).Quantity.Value,2d),
+            "Independent ordinary quantity writes lost a peer line.");
+        Queue(parallelOwn.CreateInverse(session,parallelResults[0],Guid.NewGuid()));
+        var afterOwnInverse=CaptureBoth();
+        Check(afterOwnInverse.Rows.Single(row=>row.PositionId==positions.Single())==
+            structuralBasis.Rows.Single(row=>row.PositionId==positions.Single()) &&
+            afterOwnInverse.Rows.Single(row=>row.PositionId==missing)==
+            parallelAfter.Rows.Single(row=>row.PositionId==missing),
+            "Local quantity inverse changed independent peer line.");
+        var peerInverse=parallelPeer.CreateInverse(peer,parallelResults[1],Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(peer,peerInverse.Intent,SqlWriteExecutor.Execute(cs,peerInverse.Intent,peerInverse)) &&
+            CaptureBoth().Rows.SequenceEqual(structuralBasis.Rows) && Canonical()==qtyBaseline,
+            "Independent peer inverse did not restore baseline.");
+        Pass("s1_schema32_act_independent_quantity_scopes_and_own_inverse");
+
         var allRoots=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             using var cmd=new SqlCommand("SELECT p.id FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@cid AND p.parent_id IS NULL AND p.out_of_kp=0 ORDER BY p.id",conn,tx);

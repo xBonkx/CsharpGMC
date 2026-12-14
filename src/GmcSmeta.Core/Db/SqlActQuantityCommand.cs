@@ -456,19 +456,20 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     internal SqlActQuantityCommand CreateInverse(Guid owner,SqlWriteExecutionResult result,Guid operation)
     {
         var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
+        var applied=receipt.Changes.ToDictionary(change=>change.Target);
         var next=original with { Rows=original.Rows.Select(row=>row with
         {
-            Quantity=receipt.Changes.Single(c=>c.Target==row.Target).After,
+            Quantity=applied[row.Target].After,
             Formula=original.FullFormulaScope
-                ? (string)receipt.Changes.Single(c=>c.Target==row.FormulaTarget).After.Value! : row.Formula
+                ? (string)applied[row.FormulaTarget].After.Value! : row.Formula
         }).ToArray(),
             PositionalSmr=original.PositionalSmr is null ? null :
-                receipt.Changes.Single(c=>c.Target==original.SmrTarget).After
+                applied[original.SmrTarget].After
         };
         var nextRest=fullRest is null ? null : fullRest with
         {
             Charges=fullRest.Charges.Select(c=>c.Advance(
-                receipt.Changes.Single(change=>change.Target==SqlActChargeCommand.Target(c)).After)).ToArray()
+                applied[SqlActChargeCommand.Target(c)].After)).ToArray()
         };
         return new(FixtureNonce,next,SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind),nextRest);
     }
@@ -510,19 +511,20 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var desired=new List<(long PositionId,decimal Qty)>();
         var formulas=original.FullFormulaScope ? new Dictionary<long,string>() : null;
         var beforeById=original.Rows.ToDictionary(row=>row.PositionId);
+        var changesByTarget=intent.Changes.ToDictionary(change=>change.Target);
         foreach(var row in current.Rows)
         {
             var before=beforeById[row.PositionId];
             if(row with { Quantity=before.Quantity,Formula=before.Formula } != before)
                 throw new SqlWriteDependencyException("Quantity line membership or dependency changed.");
-            var change=intent.Changes.Single(c=>c.Target==row.Target);
+            var change=changesByTarget[row.Target];
             if(!change.Expected.Equals(row.Quantity))
                 throw new SqlWriteConflictException(new(change.Target,change.Expected,row.Quantity,change.Desired,Isolated:false));
             var changed=!change.Expected.Equals(change.Desired);
             var expression=row.Formula;
             if(formulas is not null)
             {
-                var formulaChange=intent.Changes.Single(c=>c.Target==row.FormulaTarget);
+                var formulaChange=changesByTarget[row.FormulaTarget];
                 var actual=SqlWriteValue.From(row.Formula);
                 if(!formulaChange.Expected.Equals(actual))
                     throw new SqlWriteConflictException(new(formulaChange.Target,formulaChange.Expected,actual,formulaChange.Desired,Isolated:false));
@@ -547,7 +549,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // plan or direct quantities and calls the same positional SMR sync.
         // Its actual amount is part of the same receipt and transaction.
         if(!SqlServerActs.TryApplyPlainQuantityBatch(conn,tx,header.ActId,header.Identity.ContractId,desired,
-            allowSingle:true,plannedFormulas:formulas))
+            allowSingle:true,plannedFormulas:formulas,scopedOriginal:current))
             throw new SqlWriteDependencyException("Ordinary quantity batch no longer eligible.");
         SqlServerActs.LogQuantityBatch(conn,tx,header.ActId,header.Identity.ContractId,desired.Count);
         var after=Read(conn,tx,header.Identity.ContractId,header.ActId,ids,fullFormulaScope:original.FullFormulaScope);

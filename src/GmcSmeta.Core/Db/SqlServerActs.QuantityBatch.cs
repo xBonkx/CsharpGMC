@@ -12,16 +12,30 @@ public static partial class SqlServerActs
 
     // Called ONLY after act/document/signature/line-scope checks and inside
     // the existing SERIALIZABLE revision transaction or the reviewed scoped
-    // sum-mode existing-line command with original checks and application locks.
+    // quantity command with exact current originals and application locks.
     // False is returned only before ANY business DML. Ordinary callers
     // cannot bypass the no-formula guard. Only the exact scoped full graph
     // caller may supply final formula strings after the shared domain planner.
     // Never use for extras, repeated IDs or individually confirmed overruns.
     internal static bool TryApplyPlainQuantityBatch(SqlConnection conn, SqlTransaction tx,
         long actId, long contractId, IReadOnlyList<(long PositionId, decimal Qty)> changes,
-        bool allowSingle = false,IReadOnlyDictionary<long,string>? plannedFormulas=null)
+        bool allowSingle = false,IReadOnlyDictionary<long,string>? plannedFormulas=null,
+        SqlActQuantityCommand.Original? scopedOriginal=null)
     {
         if (changes.Count < (allowSingle ? 1 : 2)) return false;
+        // Only the scoped adapter may supply the exact native evidence it just
+        // re-read under its position/graph/lifecycle locks in this transaction.
+        // Never substitute displayed originals or an unscoped partial balance.
+        if(scopedOriginal is not null)
+        {
+            var selected=scopedOriginal.Rows.Select(row=>row.PositionId).ToHashSet();
+            if(!allowSingle || scopedOriginal.Header.ActId!=actId ||
+                scopedOriginal.Header.Identity.ContractId!=contractId ||
+                scopedOriginal.FullFormulaScope!=(plannedFormulas is not null) ||
+                changes.Any(change=>!selected.Contains(change.PositionId)) ||
+                scopedOriginal.OtherLines.Any(line=>!selected.Contains(line.PositionId)))
+                throw new ArgumentException("Exact current scoped quantity evidence required.",nameof(scopedOriginal));
+        }
         if(plannedFormulas is not null && (!allowSingle || plannedFormulas.Count!=changes.Count ||
             changes.Any(change=>!plannedFormulas.TryGetValue(change.PositionId,out var expression) ||
                 expression is null || expression.Length>1024 || (change.Qty<=Eps && expression.Length!=0))))
@@ -73,8 +87,11 @@ public static partial class SqlServerActs
             if (count != chunk.Length) return false;
         }
         // Keep decimal conversion per closed line, not a SQL FLOAT SUM.
-        // Other acts do not change during this transaction.
-        var closed = ClosedByActs(conn, contractId, actId, tx);
+        // Legacy holds the revision transaction. Scoped saves already have
+        // all native other-act lines for the selected positions under their
+        // exclusive position aggregate locks. Do not scan unrelated positions
+        // and accidentally wait on another user's independent act line.
+        var closed = scopedOriginal?.ClosedTotals() ?? ClosedByActs(conn, contractId, actId, tx);
         foreach (var (id, qty) in changes)
         {
             var row = originals[id];
@@ -137,7 +154,11 @@ public static partial class SqlServerActs
             write.ExecuteNonQuery();
         }
         // Same Python per-line/final rounding, only once on final state.
-        SqlServerDatabase.SyncActWork(conn, tx, new[] { actId });
+        // The current scoped header already proves the SMR mode. The shared
+        // calculation remains mandatory for positional mode; legacy callers
+        // retain their original mode read and recalculation.
+        if(scopedOriginal?.Header.Identity.SmrMode!="sum")
+            SqlServerDatabase.SyncActWork(conn, tx, new[] { actId });
         return true;
     }
 }
