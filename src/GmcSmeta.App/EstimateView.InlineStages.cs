@@ -87,6 +87,8 @@ public partial class EstimateView
     private async Task EnableInlineStagesAsync()
     {
         if (!_isKp || _inlineStagesOn || _estimate is null || _detached) return;
+        if (ReferenceEquals(_scopedEstimatePollOwner, EstimateTablePanel))
+            _scopedEstimatePollCancellation?.Cancel();
         _inlineStagesOn = true;
         InlineStagesBar.Visibility = Visibility.Visible;
         // A superseded or failed read must not turn off a newer mode request.
@@ -105,6 +107,8 @@ public partial class EstimateView
 
     private void DisableInlineStages()
     {
+        if (ReferenceEquals(_scopedEstimatePollOwner, EstimateTablePanel))
+            _scopedEstimatePollCancellation?.Cancel();
         _inlineStagesOn = false;
         _requestInlineStages = false;
         _revealInlineStageColumns = false;
