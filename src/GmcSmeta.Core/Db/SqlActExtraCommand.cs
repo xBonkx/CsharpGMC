@@ -239,12 +239,14 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
     private const string UnknownLinksSql="""
             DECLARE @unknownLinks bit=CASE WHEN EXISTS(
                 SELECT 1 FROM sys.foreign_key_columns fk
+                JOIN sys.foreign_keys f ON f.object_id=fk.constraint_object_id
                 JOIN sys.columns col ON col.object_id=fk.parent_object_id AND col.column_id=fk.parent_column_id
                 WHERE fk.referenced_object_id=OBJECT_ID(N'dbo.act_lines')
-                    OR fk.referenced_object_id=OBJECT_ID(N'dbo.positions') AND NOT (
+                    OR fk.referenced_object_id=OBJECT_ID(N'dbo.positions') AND (
+                        f.delete_referential_action<>0 OR NOT (
                         (fk.parent_object_id=OBJECT_ID(N'dbo.positions') AND col.name IN(N'parent_id',N'stage_src'))
                         OR (fk.parent_object_id IN(OBJECT_ID(N'dbo.act_lines'),OBJECT_ID(N'dbo.procurement'),
-                            OBJECT_ID(N'dbo.movements'),OBJECT_ID(N'dbo.shipment_lines')) AND col.name=N'position_id')))
+                            OBJECT_ID(N'dbo.movements'),OBJECT_ID(N'dbo.shipment_lines')) AND col.name=N'position_id'))))
                 THEN 1 ELSE 0 END;
             """;
     // Read one overflow row so the existing 10000-row guard rejects, rather
@@ -433,13 +435,13 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
 
     // Stream exact native linked rows through the existing bounded fingerprint
     // codec; the position remains when these records exist. No dependent DML.
-    private static ProtectedDeletionEvidence ReadProtectedDeletion(DbDataReader reader,long systemId,CancellationToken token)
+    private static ProtectedDeletionEvidence ReadProtectedDeletion(DbDataReader reader,long systemId,long objectId,CancellationToken token)
     {
         var count=0;
         var digest=SqlWriteFingerprint.ComputeEvidence(writer=>
         {
             SqlWriteBinaryCodec.Text(writer,"act-extra-retained-links-v1");
-            for(var set=0;set<4;set++)
+            for(var set=0;set<5;set++)
             {
                 if(!reader.NextResult()) throw new InvalidDataException("Нет состава защищённых ссылок доппозиции.");
                 writer.Write(set);
@@ -448,11 +450,13 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
                     SqlWriteBinaryCodec.Text(writer,reader.GetName(i));
                 var childSystem=set==3?reader.GetOrdinal("system_id"):-1;
                 var childStage=set==3?reader.GetOrdinal("stage_src"):-1;
+                var shipmentObject=set==4?reader.GetOrdinal("object_id"):-1;
                 while(reader.Read())
                 {
                     token.ThrowIfCancellationRequested();
                     if(++count>MaxOriginalRows || set==3 &&
-                        (SqlInteger.ReadInt64(reader,childSystem)!=systemId || !reader.IsDBNull(childStage)))
+                        (SqlInteger.ReadInt64(reader,childSystem)!=systemId || !reader.IsDBNull(childStage)) ||
+                        set==4 && SqlInteger.ReadInt64(reader,shipmentObject)!=objectId)
                         throw new SqlWriteDependencyException("Состав защищённых ссылок доппозиции вне проверенной области.");
                     writer.Write(true);
                     for(var i=0;i<reader.FieldCount;i++)
@@ -530,6 +534,10 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
                 SELECT TOP(@maxOriginalRowsPlusOne) * FROM dbo.movements WHERE position_id=@retainedPosition ORDER BY id;
                 SELECT TOP(@maxOriginalRowsPlusOne) * FROM dbo.shipment_lines WHERE position_id=@retainedPosition ORDER BY id;
                 SELECT TOP(@maxOriginalRowsPlusOne) * FROM dbo.positions WHERE parent_id=@retainedPosition ORDER BY id;
+                SELECT TOP(@maxOriginalRowsPlusOne) sh.* FROM dbo.shipments sh
+                WHERE EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.shipment_id=sh.id AND sl.position_id=@retainedPosition)
+                   OR EXISTS(SELECT 1 FROM dbo.movements m WHERE m.shipment_id=sh.id AND m.position_id=@retainedPosition)
+                ORDER BY sh.id;
                 """;
             cmd.Parameters.Add("@retainedPosition",SqlDbType.BigInt).Value=linkedDeletionTarget.Value;
         }
@@ -568,7 +576,7 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
                 r.GetInt32(3)!=(deletionProof.RetainProtectedReferences?1:0) || r.Read())
                 throw new InvalidDataException("Глобальное отсутствие удалённой строки или состав оставшихся ссылок не подтверждены.");
         }
-        var protectedDeletion=linkedDeletionTarget.HasValue?ReadProtectedDeletion(r,systemId,token):null;
+        var protectedDeletion=linkedDeletionTarget.HasValue?ReadProtectedDeletion(r,systemId,h.Identity.ObjectId,token):null;
         if(protectedDeletion is not null)
         {
             var target=positions.SingleOrDefault(p=>p.Id==linkedDeletionTarget.Value);

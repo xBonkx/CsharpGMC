@@ -1981,6 +1981,8 @@ internal static class SqlSchema32ActChargeChecks
         }
         SeedExtraFormula(extraActId,sharedId,"@"+annexMissing+"*0+2");
         SeedExtraFormula(linked[4],sharedId,"@"+annexMissing+"*0+3");
+        Refuse(()=>Await(SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[4],sectionId,
+            linkedDeletionTarget:sharedId)));
         var detachBasis=LinkedDeleteBasis(sharedId);
         var detachLine=detachBasis.Lines.Single(l=>l.PositionId==sharedId);
         var detachProof=new SqlActExtraCommand.DeletionProof(sharedId,detachLine.Id,true,1);
@@ -2035,17 +2037,27 @@ internal static class SqlSchema32ActChargeChecks
             """);
         var retainedBasis=LinkedDeleteBasis(retainedId);
         Check(retainedBasis.Positions.Single(p=>p.Id==retainedId) is {Unsafe:true,RetainOnDelete:true} &&
-            retainedBasis.ProtectedDeletion is {Count:4},"Missing native protected link proof.");
+            retainedBasis.ProtectedDeletion is {Count:5},"Missing native protected link and fixed shipment header proof.");
+        RetainedFixtureSql("UPDATE dbo.positions SET stage_src=@pos WHERE parent_id=@pos;");
+        Refuse(()=>LinkedDeleteBasis(retainedId));
+        RetainedFixtureSql("UPDATE dbo.positions SET stage_src=NULL WHERE parent_id=@pos;");
+        retainedBasis=LinkedDeleteBasis(retainedId);
         Refuse(()=>SqlActExtraCommand.Delete(nonce,ExtraBasis(),retainedId,Guid.NewGuid(),session));
         var retainedStale=SqlActExtraCommand.Delete(nonce,retainedBasis,retainedId,Guid.NewGuid(),session);
         RetainedFixtureSql("UPDATE dbo.procurement SET note=N'peer purchase' WHERE position_id=@pos;");
         Check(ExtraWrite(retainedStale).State==SqlWriteExecutionState.Rejected,
             "Same-count protected reference change was not rejected.");
         retainedBasis=LinkedDeleteBasis(retainedId);
+        var staleHeader=SqlActExtraCommand.Delete(nonce,retainedBasis,retainedId,Guid.NewGuid(),session);
+        RetainedFixtureSql("UPDATE dbo.shipments SET fixed_by=N'peer fixed header' WHERE id IN (SELECT shipment_id FROM dbo.shipment_lines WHERE position_id=@pos);");
+        Check(ExtraWrite(staleHeader).State==SqlWriteExecutionState.Rejected,
+            "Same-count fixed shipment header change was not rejected.");
+        retainedBasis=LinkedDeleteBasis(retainedId);
         var retainedLine=retainedBasis.Lines.Single(l=>l.PositionId==retainedId);
         var retainedCommand=SqlActExtraCommand.Delete(nonce,retainedBasis,retainedId,Guid.NewGuid(),session);
         var retainedAck=ExtraApplied(retainedCommand);
         var retainedAfter=VerifyDeletedExtra(new(retainedId,retainedLine.Id,true,0,true));
+        RefuseDeletionProof(new(retainedId,retainedLine.Id,true,0,false));
         Check(retainedAfter.ProtectedDeletion==retainedBasis.ProtectedDeletion &&
             retainedAfter.Positions.Single(p=>p.Id==retainedId)==
                 (retainedBasis.Positions.Single(p=>p.Id==retainedId) with {Qty=0d}) &&
