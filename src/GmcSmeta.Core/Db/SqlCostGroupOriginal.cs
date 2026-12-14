@@ -111,14 +111,27 @@ public sealed class SqlCostGroupOriginal
     internal static SqlCostGroupOriginal FromOwnedMaterials(IReadOnlyList<SqlScopedNumericCell> rows,
         string name, string unit)
     {
-        if (rows.Count < 2)
-            throw new ArgumentException("Exact displayed material group required.");
-        var first = rows[0].Identity;
-        var result = new SqlCostGroupOriginal(first.ContractId, SqlCostGroupMode.Same, null,
-            name, unit, null, rows.Select(row => row.PositionId), ownedMaterials: true)
-        { ProtocolEpoch = first.ProtocolEpoch };
+        var result = FromOwnedMaterialIdentities(rows.Select(row => row.Identity).ToArray(), name, unit);
         result.RequireOwnedTargets(rows);
         return result;
+    }
+
+    internal static SqlCostGroupOriginal FromOwnedMaterialNotes(IReadOnlyList<SqlNoteWriteBaseline> rows,
+        string name, string unit)
+    {
+        var result = FromOwnedMaterialIdentities(rows, name, unit);
+        result.RequireOwnedMaterialNotes(rows);
+        return result;
+    }
+
+    private static SqlCostGroupOriginal FromOwnedMaterialIdentities(IReadOnlyList<SqlNoteWriteBaseline> rows,
+        string name, string unit)
+    {
+        if (rows.Count is < 2 or > SqlPurchasePriceWriteCommand.MaxPositions)
+            throw new ArgumentException("Exact displayed material group required.");
+        return new SqlCostGroupOriginal(rows[0].ContractId, SqlCostGroupMode.Same, null,
+            name, unit, null, rows.Select(row => row.PositionId), ownedMaterials: true)
+        { ProtocolEpoch = rows[0].ProtocolEpoch };
     }
 
     internal void RequireOwnedTargets(IReadOnlyList<SqlScopedNumericCell> rows)
@@ -128,13 +141,26 @@ public sealed class SqlCostGroupOriginal
             RequireOwnedEstimateTargets(rows);
             return;
         }
-        if (Mode != SqlCostGroupMode.Same || ProtocolEpoch == Guid.Empty ||
+        if (rows.Any(row => row.Field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice)))
+            throw new SqlWriteDependencyException("Material group requires exact price originals.");
+        RequireOwnedMaterialIdentities(rows.Select(row => row.Identity).ToArray());
+    }
+
+    internal void RequireOwnedMaterialNotes(IReadOnlyList<SqlNoteWriteBaseline> rows)
+    {
+        if (rows.Any(row => row.Field != "cost_note"))
+            throw new SqlWriteDependencyException("Material group requires exact cost-note originals.");
+        RequireOwnedMaterialIdentities(rows);
+    }
+
+    private void RequireOwnedMaterialIdentities(IReadOnlyList<SqlNoteWriteBaseline> rows)
+    {
+        if (!ownedMaterials || Mode != SqlCostGroupMode.Same || ProtocolEpoch == Guid.Empty ||
             rows.Count < 2 || !rows.Select(row => row.PositionId).Order().SequenceEqual(PositionIds) ||
-            rows.Any(row => !row.Identity.Schema32Fixture || row.ContractId != ContractId ||
-                row.Identity.ProtocolEpoch != ProtocolEpoch ||
-                row.Field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) ||
-                !Matches(row.Identity.SystemId, row.Identity.Name.Value as string, row.Identity.Unit.Value as string, null)))
-            throw new SqlWriteDependencyException("Numeric originals do not exactly cover the displayed materials group.");
+            rows.Any(row => !row.Schema32Fixture || row.ContractId != ContractId ||
+                row.ProtocolEpoch != ProtocolEpoch ||
+                !Matches(row.SystemId, row.Name.Value as string, row.Unit.Value as string, null)))
+            throw new SqlWriteDependencyException("Originals do not exactly cover the displayed materials group.");
     }
 
     internal bool Matches(long system, string? name, string? unit, string? supplier)
