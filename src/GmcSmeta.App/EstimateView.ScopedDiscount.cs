@@ -193,7 +193,8 @@ public partial class EstimateView
         _scopedConfirmedReadback = (prepared, confirmed.Receipt!);
         // Discard changes only a separate trash snapshot, not any live
         // estimate field. Keep the existing local edit history intact.
-        if (prepared.Adapter is SqlTrashForgetCommand) return;
+        if (prepared.Adapter is SqlTrashForgetCommand ||
+            prepared.Adapter is SqlStandaloneTrashRestoreCommand restored && !restored.AffectsLiveContract(_contractId)) return;
         if (!confirmed.Receipt!.Changes.Any(c => !c.Before.Equals(c.After))) return;
         if (direction != 0)
         {
