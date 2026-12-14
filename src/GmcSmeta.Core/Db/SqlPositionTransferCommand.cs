@@ -96,7 +96,7 @@ internal sealed class SqlPositionTransferCommand : ISqlWriteAdapter
                 LEFT JOIN dbo.systems s WITH (UPDLOCK,HOLDLOCK) ON s.id=v.next_system
                 WHERE s.id IS NULL OR s.contract_id<>@contract)
               THROW 51006, 'Position transfer destination changed', 1;
-            """ + GuardSql + """
+            """ + SqlPositionTransferGuard.ScopedFailureSql + """
             UPDATE p SET system_id=v.next_system,[order]=v.next_order
             FROM dbo.positions p JOIN #scoped_transfer_input v ON v.id=p.id
             JOIN dbo.systems s ON s.id=p.system_id
@@ -109,7 +109,7 @@ internal sealed class SqlPositionTransferCommand : ISqlWriteAdapter
             FROM #scoped_transfer_input WHERE old_system<>next_system OR old_order<>next_order;
             IF @@ROWCOUNT<>(SELECT COUNT(*) FROM #scoped_transfer_input WHERE old_system<>next_system OR old_order<>next_order)
               THROW 51007, 'Position transfer audit incomplete', 1;
-            """ + GuardSql, conn, tx))
+            """ + SqlPositionTransferGuard.ScopedFailureSql, conn, tx))
         {
             update.Parameters.Add("@count", SqlDbType.Int).Value = original.Rows.Count;
             update.Parameters.Add("@contract", SqlDbType.BigInt).Value = original.Identity.ContractId;
@@ -125,17 +125,4 @@ internal sealed class SqlPositionTransferCommand : ISqlWriteAdapter
         return receipt;
     }
 
-    private const string GuardSql = """
-        IF EXISTS(SELECT 1 FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE stage_of=@contract)
-          OR EXISTS(SELECT 1 FROM dbo.positions child WITH (UPDLOCK,HOLDLOCK)
-            JOIN #scoped_transfer_input owner ON child.parent_id=owner.id
-            LEFT JOIN #scoped_transfer_input member ON member.id=child.id WHERE member.id IS NULL)
-          OR EXISTS(SELECT 1 FROM #scoped_transfer_input v WHERE v.old_system<>v.next_system AND (
-            EXISTS(SELECT 1 FROM dbo.positions src WITH (HOLDLOCK) WHERE src.stage_src=v.id) OR
-            EXISTS(SELECT 1 FROM dbo.act_lines a WITH (HOLDLOCK) WHERE a.position_id=v.id) OR
-            EXISTS(SELECT 1 FROM dbo.procurement q WITH (HOLDLOCK) WHERE q.position_id=v.id) OR
-            EXISTS(SELECT 1 FROM dbo.movements m WITH (HOLDLOCK) WHERE m.position_id=v.id) OR
-            EXISTS(SELECT 1 FROM dbo.shipment_lines s WITH (HOLDLOCK) WHERE s.position_id=v.id)))
-          THROW 51006, 'Linked positions cannot change financial grouping', 1;
-        """;
 }
