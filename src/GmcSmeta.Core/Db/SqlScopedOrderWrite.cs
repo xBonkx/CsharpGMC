@@ -8,6 +8,9 @@ namespace GmcSmeta.Core.Db;
 /// Table and membership predicates are fixed in code, never supplied by input.</summary>
 internal static class SqlScopedOrderWrite
 {
+    // Stay below the SQL Server 2100-parameter budget for small operations.
+    internal const int InlineLimit = 480;
+
     internal static SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,
         SqlWriteEntity entity,long membershipId,long contractId,long objectId)
     {
@@ -30,17 +33,45 @@ internal static class SqlScopedOrderWrite
         cmd.Parameters.Add("@time",SqlDbType.DateTime2).Value=DateTime.Now;
         cmd.Parameters.Add("@user",SqlDbType.NVarChar,64).Value=Environment.UserName;
         cmd.Parameters.Add("@op",SqlDbType.NVarChar,32).Value=intent.OperationId.ToString("N");
-        var values=new string[changed.Length];
-        for(var i=0;i<changed.Length;i++)
+        const string shape="(id bigint PRIMARY KEY,old_order int NOT NULL,next_order int NOT NULL)";
+        var bulk=changed.Length>InlineLimit;
+        string input;
+        if(bulk)
         {
-            var c=changed[i];
-            values[i]=$"(@id{i},@old{i},@next{i})";
-            cmd.Parameters.Add($"@id{i}",SqlDbType.BigInt).Value=c.Target.Id;
-            cmd.Parameters.Add($"@old{i}",SqlDbType.Int).Value=Convert.ToInt32(c.Expected.Value);
-            cmd.Parameters.Add($"@next{i}",SqlDbType.Int).Value=Convert.ToInt32(c.Desired.Value);
+            // Same caller-owned SQL transaction as the proof, mutation, audit
+            // and durable journal. Only staging rows are bulk copied.
+            using(var create=new SqlCommand("CREATE TABLE #scoped_order_values "+shape,conn,tx))
+                create.ExecuteNonQuery();
+            using var table=new DataTable();
+            table.Columns.Add("id",typeof(long));
+            table.Columns.Add("old_order",typeof(int));
+            table.Columns.Add("next_order",typeof(int));
+            foreach(var c in changed)
+                table.Rows.Add(c.Target.Id,(int)c.Expected.Value!,(int)c.Desired.Value!);
+            using(var copy=new SqlBulkCopy(conn,SqlBulkCopyOptions.Default,tx)
+                { DestinationTableName="#scoped_order_values",BatchSize=1000,BulkCopyTimeout=60 })
+            {
+                foreach(DataColumn column in table.Columns)
+                    copy.ColumnMappings.Add(column.ColumnName,column.ColumnName);
+                copy.WriteToServer(table);
+            }
+            cmd.Parameters.Add("@count",SqlDbType.Int).Value=changed.Length;
+            input="IF (SELECT COUNT(*) FROM #scoped_order_values)<>@count THROW 51007,'Scoped order staging incomplete',1; ";
         }
-        cmd.CommandText="SET NOCOUNT ON; DECLARE @v TABLE(id bigint PRIMARY KEY,old_order int,next_order int); INSERT @v VALUES " +
-            string.Join(",",values) + ";" + """
+        else
+        {
+            var values=new string[changed.Length];
+            for(var i=0;i<changed.Length;i++)
+            {
+                var c=changed[i];
+                values[i]=$"(@id{i},@old{i},@next{i})";
+                cmd.Parameters.Add($"@id{i}",SqlDbType.BigInt).Value=c.Target.Id;
+                cmd.Parameters.Add($"@old{i}",SqlDbType.Int).Value=(int)c.Expected.Value!;
+                cmd.Parameters.Add($"@next{i}",SqlDbType.Int).Value=(int)c.Desired.Value!;
+            }
+            input="DECLARE @v TABLE"+shape+"; INSERT @v VALUES "+string.Join(",",values)+";";
+        }
+        var mutation="""
             DECLARE @actual TABLE(id bigint PRIMARY KEY,before_order int,after_order int);
             """ + updateSql + """
             IF @@ROWCOUNT<>(SELECT COUNT(*) FROM @v) THROW 51007,'Scoped order CAS incomplete',1;
@@ -50,6 +81,9 @@ internal static class SqlScopedOrderWrite
             IF @@ROWCOUNT<>(SELECT COUNT(*) FROM @v) THROW 51007,'Section order audit incomplete',1;
             SELECT id,before_order,after_order FROM @actual ORDER BY id;
             """;
+        cmd.CommandText="SET NOCOUNT ON; "+input+
+            (bulk ? mutation.Replace("@v","#scoped_order_values",StringComparison.Ordinal)
+                +" DROP TABLE #scoped_order_values;" : mutation);
         var actual=new List<SqlWriteAppliedChange>(intent.Changes.Count);
         using(var reader=cmd.ExecuteReader())
         {

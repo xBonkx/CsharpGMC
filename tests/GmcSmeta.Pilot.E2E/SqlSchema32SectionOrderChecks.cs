@@ -131,7 +131,7 @@ internal static class SqlSchema32SectionOrderChecks
             using var seed=new SqlCommand("""
                 WITH numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<@count)
                 INSERT dbo.systems(contract_id,name,[order],heading,source_num)
-                SELECT @doc,@tag,1000+n,N'',N'' FROM numbers OPTION(MAXRECURSION 1000);
+                SELECT @doc,@tag,1000+n,N'',N'' FROM numbers OPTION(MAXRECURSION 0);
                 """,conn,tx);
             seed.Parameters.Add("@doc",SqlDbType.BigInt).Value=contract;
             seed.Parameters.Add("@tag",SqlDbType.NVarChar,64).Value=seedTag;
@@ -147,7 +147,9 @@ internal static class SqlSchema32SectionOrderChecks
             .Select(e=>e.Id).ToArray();
         var large=Make(maximum,largeOrder);
         var largeScope=large.PrepareScope(large.Intent);
-        Check(largeScope.Requests.Count+2<=SqlWriteScopeLocks.MaxRequests &&
+        Check(largeScope.Requests.Count==scope.Requests.Count &&
+            largeScope.Requests.Count+2<=SqlWriteScopeLocks.MaxRequests &&
+            large.Intent.Changes.Count>SqlScopedOrderWrite.InlineLimit &&
             largeScope.ConflictsWith(localNote.PrepareScope(localNote.Intent)) &&
             !largeScope.ConflictsWith(foreignNote.PrepareScope(foreignNote.Intent)),
             "Maximum section plan lost its bounded contract-local fence.");
@@ -157,6 +159,38 @@ internal static class SqlSchema32SectionOrderChecks
             "Maximum section plan lost the rename fence.");
         Check(SqlWriteReceipt.IsConfirmed(peer,peerRename.Intent,SqlWriteExecutor.Execute(cs,peerRename.Intent,peerRename)),
             "Peer rename on large tree failed.");
+        // A conflict beyond the inline parameter budget must reject the
+        // entire tree before any order is saved, including earlier rows.
+        var late=maximum.Entries.Last();
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var drift=new SqlCommand("UPDATE dbo.systems SET [order]=@order WHERE contract_id=@doc AND id=@id",conn,tx);
+            drift.Parameters.Add("@doc",SqlDbType.BigInt).Value=contract;
+            drift.Parameters.Add("@id",SqlDbType.BigInt).Value=late.Id;
+            drift.Parameters.Add("@order",SqlDbType.Int).Value=late.Order+1;
+            Check(drift.ExecuteNonQuery()==1,"Missing late peer order drift.");
+            tx.Commit();
+        }
+        var drifted=Capture();
+        Check(Execute(large).State==SqlWriteExecutionState.Rejected &&
+            Capture().Entries.SequenceEqual(drifted.Entries),"Large stale order partially overwrote peer.");
+        // Restore only the deliberate test drift; a rejected operation ID
+        // is not reused for the actual large reorder.
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var restore=new SqlCommand("UPDATE dbo.systems SET [order]=@old WHERE contract_id=@doc AND id=@id AND [order]=@drift",conn,tx);
+            restore.Parameters.Add("@doc",SqlDbType.BigInt).Value=contract;
+            restore.Parameters.Add("@id",SqlDbType.BigInt).Value=late.Id;
+            restore.Parameters.Add("@old",SqlDbType.Int).Value=late.Order;
+            restore.Parameters.Add("@drift",SqlDbType.Int).Value=late.Order+1;
+            Check(restore.ExecuteNonQuery()==1,"Missing late peer drift restoration.");
+            tx.Commit();
+        }
+        large=Make(maximum,largeOrder);
         var largeAck=Applied(large);
         Check(largeAck.Receipt?.Changes.Count==maximum.Entries.Count &&
             Capture().Entries.OrderBy(e=>e.Order).Select(e=>e.Id).SequenceEqual(largeOrder),
@@ -199,14 +233,14 @@ internal static class SqlSchema32SectionOrderChecks
         string ChildEvidence()=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             using var cmd=new SqlCommand("""
-                SELECT (SELECT sy.* FROM dbo.systems sy JOIN dbo.contracts s ON s.id=sy.contract_id
+                SELECT (SELECT (SELECT sy.* FROM dbo.systems sy JOIN dbo.contracts s ON s.id=sy.contract_id
                     WHERE s.stage_of=@doc ORDER BY sy.id FOR JSON PATH,INCLUDE_NULL_VALUES) sections,
                     (SELECT p.* FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
                     JOIN dbo.contracts s ON s.id=sy.contract_id WHERE s.stage_of=@doc
                     ORDER BY p.id FOR JSON PATH,INCLUDE_NULL_VALUES) positions,
                     (SELECT s.* FROM dbo.contracts s WHERE s.stage_of=@doc
                     ORDER BY s.id FOR JSON PATH,INCLUDE_NULL_VALUES) contracts
-                FOR JSON PATH,INCLUDE_NULL_VALUES;
+                FOR JSON PATH,INCLUDE_NULL_VALUES);
                 """,conn,tx);
             cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=stagedParent;
             return (string)cmd.ExecuteScalar()!;

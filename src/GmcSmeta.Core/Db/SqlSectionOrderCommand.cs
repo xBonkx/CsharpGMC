@@ -8,12 +8,12 @@ namespace GmcSmeta.Core.Db;
 /// Same-parent order only; existing stage copies are not rewritten.</summary>
 internal sealed class SqlSectionOrderOriginal
 {
-    // Section reorder already excludes concurrent structural mutations
-    // through contract State/Structure/Membership and per-system Structure/
-    // Identity. 480 * 2 + fixed identity scopes + executor reservations fits
-    // the 1000-lock budget; the set-based CAS uses at most 1447 parameters.
-    // Position reorder retains its independent, more expensive per-row plan.
-    internal const int MaxSections = 480;
+    // Section order owns the entire contract structure. The exclusive
+    // contract State/Structure/Membership fence is shared by all admitted
+    // writers of its systems, positions, stages and acts. Do not acquire
+    // thousands of redundant descendant locks. Full native tree proof and
+    // the set-based CAS still cover every row; the receipt remains bounded.
+    internal const int MaxSections = 2500;
     internal sealed record Entry(long Id, long? ParentId, int Order);
     internal SqlTotalsArticleOriginal Identity { get; }
     internal IReadOnlyList<Entry> Entries { get; }
@@ -213,17 +213,11 @@ internal sealed class SqlSectionOrderCommand : ISqlWriteAdapter
         scope=new(original.Identity.IdentityScopes().Select(s=>
             s.Key==new SqlWriteScopeKey(SqlWriteEntity.Object,original.Identity.ObjectId,SqlWriteScopeRole.State)
                 ? s : s with { Mode=SqlWriteLockMode.Exclusive })
-            .Concat(original.Entries.SelectMany(e=>new SqlWriteScopeRequest[]
-            {
-                new(new(SqlWriteEntity.System,e.Id,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive),
-                new(new(SqlWriteEntity.System,e.Id,SqlWriteScopeRole.Identity),SqlWriteLockMode.Exclusive)
-            }))
-            // The currently admitted system writers (rename, order, system
-            // SMR, position/act and stage structure) intersect the exclusive
-            // contract barrier or system Structure/Identity above. No second
-            // field lock per system is needed. Retain all native expectations
-            // in the intent and complete transactional tree recheck; future
-            // structural writers must respect these same domain fences.
+            // Rename, position order, system SMR, cell and stage/act writers
+            // take at least one of these contract scopes. A future adapter
+            // touching this document must respect the same parent fence.
+            // Keep every descendant expectation in the immutable intent;
+            // it is checked by the complete tree read under that fence.
             .Concat(intent.Expectations.Where(e=>e.Target.Entity!=SqlWriteEntity.System)
                 .Select(e=>SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared))));
         if(scope.Requests.Count+2>SqlWriteScopeLocks.MaxRequests)
