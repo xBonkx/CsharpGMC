@@ -27,17 +27,28 @@ public partial class HistoryWindow : Window
     private CancellationTokenSource? _loadCancellation;
 
     public HistoryWindow(string connectionString, long? contractId = null)
+        : this(connectionString, contractId, null, null, null) { }
+
+    internal HistoryWindow(string connectionString, long? contractId, string? nonce,
+        SqlWriteFeedCursor? displayed, Func<bool>? scopedContextCurrent)
     {
+        if (nonce is not null)
+        {
+            SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, nonce);
+            ArgumentNullException.ThrowIfNull(scopedContextCurrent);
+        }
         _searchTimer = GridSearchDebounce.Create(ApplyFilter, () => _historyLoaded && IsLoaded);
         InitializeComponent();
 
         TitleText.Text = Title;
         SubtitleText.Text = "Загрузка истории…";
-        Loaded += async (_, _) => await LoadHistoryAsync(connectionString, contractId);
+        Loaded += async (_, _) => await LoadHistoryAsync(connectionString, contractId,
+            nonce, displayed, scopedContextCurrent);
         Closed += (_, _) => { _loadCancellation?.Cancel(); _searchTimer.Stop(); };
     }
 
-    private async Task LoadHistoryAsync(string connectionString, long? contractId)
+    private async Task LoadHistoryAsync(string connectionString, long? contractId,
+        string? nonce, SqlWriteFeedCursor? displayed, Func<bool>? scopedContextCurrent)
     {
         if (_historyLoaded || _loadCancellation is not null) return;
         using var cancellation = new CancellationTokenSource();
@@ -47,7 +58,9 @@ public partial class HistoryWindow : Window
         {
             var snapshot = await Task.Run(() =>
             {
-                var data = SqlServerHistory.ReadSnapshot(connectionString, contractId, token: token);
+                var data = nonce is not null
+                    ? SqlServerHistory.ReadOwnedSchema32OnWorker(connectionString, nonce, contractId, displayed, token: token)
+                    : SqlServerHistory.ReadSnapshot(connectionString, contractId, token: token);
                 var scope = data.Scope;
                 if (contractId.HasValue && scope is null)
                     return (Scope: scope, Rows: Array.Empty<Row>());
@@ -67,6 +80,11 @@ public partial class HistoryWindow : Window
                 return (Scope: scope, Rows: rows);
             }, token);
             if (token.IsCancellationRequested || !IsLoaded) return;
+            if (scopedContextCurrent?.Invoke() == false)
+            {
+                SubtitleText.Text = "Контекст документа изменился. Откройте историю повторно.";
+                return;
+            }
             var scope = snapshot.Scope;
             if (contractId.HasValue && scope is null)
             {
