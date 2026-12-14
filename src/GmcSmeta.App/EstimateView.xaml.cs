@@ -948,6 +948,7 @@ public partial class EstimateView : UserControl
         previous?.Cancel(); // replacement already registered
         var token = cancellation.Token;
         var acquired = false;
+        Workspace.ScopedObjectNavigation? restoredNavigation = null;
         try
         {
             await _reloadLock.WaitAsync(token);
@@ -1238,7 +1239,10 @@ public partial class EstimateView : UserControl
                 if (Window.GetWindow(this) is MainWindow main)
                 {
                     if (!identityChanged && !_detached)
+                    {
                         main.PublishEstimateMetadata(this, metadata);
+                        restoredNavigation = loaded.TrashNavigation;
+                    }
                     main.ScheduleEstimateCacheTrim();
                 }
             }
@@ -1276,6 +1280,14 @@ public partial class EstimateView : UserControl
             }
             if (acquired) _reloadLock.Release();
         }
+
+        // Only a fully published, exact own readback can move the shell.
+        // The reload lock and cancellation ownership have been released,
+        // so CanTransferDocument can now verify the source is settled.
+        if (restoredNavigation is not null && _reloadGate.IsLatest(request) &&
+            !token.IsCancellationRequested && CanTransferDocument && !_detached &&
+            Window.GetWindow(this) is MainWindow main)
+            main.PublishScopedTrashNavigation(this, restoredNavigation);
     }
 
     // Only the return-to-estimate tab may use this shortcut. Explicit
