@@ -90,11 +90,11 @@ public partial class MainWindow
     {
         var snapshot = nonce is null
             ? LoadKpPrintData(connectionString, expected.Id, expectedRevision)
-            : SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, token) =>
+            : SqlFeedSnapshot.RunOwnedSchema32OnWorker(connectionString, nonce, (conn, tx, token) =>
             {
                 _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, displayed);
                 return ReadKpPrintProjection(conn, expected.Id, tx, token);
-            }, CancellationToken.None).GetAwaiter().GetResult();
+            }, CancellationToken.None);
         if (!Equals(DocumentMetadata(expected), DocumentMetadata(snapshot.Header)))
             throw new InvalidOperationException("Реквизиты документа изменились. Обновите список перед экспортом.");
         return snapshot;
