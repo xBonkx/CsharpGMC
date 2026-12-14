@@ -271,9 +271,13 @@ public static partial class SqlServerActs
         }
         if (locked) throw new InvalidOperationException("Документ недоступен — новый акт нельзя создать.");
 
+        // Number generation and copying previous native KS-2 details must
+        // follow the original act numbers, not projected group names/order.
+        static ActInfo Native(ActInfo a)=>a with { ExplicitKs3Group=null,ExplicitKs3Date=null,
+            Ks3OrderGroup=null,Ks3OrderIndex=null };
         var acts = reviewedScope is null ? ActsOf(conn, contractId, tx) :
-            reviewedScope.Acts.Where(a=>a.ContractId==contractId).ToList();
-        IReadOnlyList<ActInfo> numberingActs = reviewedScope?.Acts ?? acts;
+            reviewedScope.Acts.Where(a=>a.ContractId==contractId).Select(Native).ToList();
+        IReadOnlyList<ActInfo> numberingActs = reviewedScope is null ? acts : reviewedScope.Acts.Select(Native).ToArray();
         if (reviewedScope is null && (kind is "main" or "dop"))
         {
             // Take all legal-agreement documents under the same SERIALIZABLE transaction;
@@ -443,7 +447,7 @@ public static partial class SqlServerActs
     // supplies the exact reviewed line count; group and extra guards remain
     // in the caller, within this same transaction.
     internal static void ApplyDelete(SqlConnection conn,SqlTransaction tx,long actId,long contractId,
-        string number,SqlServerKsExplicitGroups.DraftDeletionPlan? deletion=null,int? expectedLines=null)
+        string number,SqlServerKsExplicitGroups.DraftDeletionPlan? deletion=null,int? expectedLines=null,int rehearsalSchema=31)
     {
         using (var log=new SqlCommand(
             "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
@@ -483,7 +487,7 @@ public static partial class SqlServerActs
                 throw new SqlWriteDependencyException("Удаление КС-2 не подтверждено.");
         }
         if (deletion is not null)
-            SqlServerKsExplicitGroups.PersistDraftDeletion(conn, tx, contractId, actId, deletion);
+            SqlServerKsExplicitGroups.PersistDraftDeletion(conn, tx, contractId, actId, deletion,rehearsalSchema);
     }
 
     /// <summary>

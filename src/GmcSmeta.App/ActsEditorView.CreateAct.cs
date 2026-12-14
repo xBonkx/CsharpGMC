@@ -82,7 +82,8 @@ public partial class ActsEditorView
         {
             var basis=await SqlActLifecycleCommand.CaptureCreationAsync(cs,nonce,cid,cursor);
             if(!CurrentTarget() || !basis.Scope.Acts.Where(a=>a.ContractId==cid)
-                .Select(a=>a with { SourceName="",Ks3OrderGroup=null,Ks3OrderIndex=null }).SequenceEqual(_acts) ||
+                .Select(a=>a with { SourceName="",Ks3OrderGroup=null,Ks3OrderIndex=null,
+                    ExplicitKs3Group=null,ExplicitKs3Date=null }).SequenceEqual(_acts) ||
                 displayedScope is not null && !SqlServerKsContractScope.MatchesGroupWrite(displayedScope,basis.Scope))
             {
                 SetStatus("Изменился состав КС. Обновите список перед созданием.",true);
@@ -102,8 +103,10 @@ public partial class ActsEditorView
         var target=CaptureReadCommand(sender);
         var basis=_scopedInputs?.Deletion;
         if(!ScopedDeleteCanSubmit || target is null || basis is null || Current is not { } act) return;
+        var group=basis.Header.Identity.ExplicitGroup;
+        var membership=group is null ? "" : $"\nАкт будет удалён из сохранённой КС-3 № {group}.";
         if(!StyledMessageBox.ConfirmDelete(System.Windows.Window.GetWindow(this),"Удаление КС-2",
-            $"Удалить КС-2 № {act.Number} от {act.Date:dd.MM.yyyy}?\n\n"+
+            $"Удалить КС-2 № {act.Number} от {act.Date:dd.MM.yyyy}?"+membership+"\n\n"+
             "Объёмы вернутся в остаток. Восстановление акта не предусмотрено.")) return;
         if(!ScopedDeleteCanSubmit || !IsCurrentReadCommand(target) ||
             !ReferenceEquals(basis,_scopedInputs?.Deletion)) return;

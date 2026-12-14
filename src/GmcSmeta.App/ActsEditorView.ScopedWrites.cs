@@ -60,7 +60,17 @@ public partial class ActsEditorView
                 var original=SqlActSignatureCommand.FromProjection(conn,tx,contractId,actId,
                     acts.Single(a=>a.Id==actId),details,sheet,token);
                 if(enabled.Contains(SqlActSignatureCommand.FixtureKind)) signature=original;
-                if(!details.Signed && enabled.Contains(SqlActLifecycleCommand.FixtureKind)) deletion=original;
+                if(!details.Signed && enabled.Contains(SqlActLifecycleCommand.FixtureKind))
+                {
+                    if(original.Header.Identity.ExplicitGroup is null) deletion=original;
+                    else if(original.LegalScope is { } legal)
+                        try
+                        {
+                            _=SqlServerKsExplicitGroups.PlanDraftDeletion(legal,contractId,actId);
+                            deletion=original;
+                        }
+                        catch(InvalidOperationException) { /* group or signed history prevents deletion */ }
+                }
             }
             catch(SqlWriteDependencyException) { /* unsupported lifecycle scope */ }
         if(!details.Signed && enabled.Contains(SqlActChargeCommand.FixtureKind))
@@ -97,18 +107,16 @@ public partial class ActsEditorView
                     quantities.Add(row.PositionId,new(graph.Header,[row],otherByPosition[row.PositionId].ToArray()));
             }
             else if(!hasFormula && manualSmr)
-            foreach(var batch in ids.Chunk(SqlServerActs.QuantityWriteBatchLimit))
-            {
-                token.ThrowIfCancellationRequested();
                 try
                 {
-                    var basis=SqlActQuantityCommand.Read(conn,tx,contractId,actId,batch,token);
-                    var otherByPosition=basis.OtherLines.ToLookup(other=>other.PositionId);
-                    foreach(var row in basis.Rows)
-                        quantities.Add(row.PositionId,new(basis.Header,[row],otherByPosition[row.PositionId].ToArray()));
+                    foreach(var basis in SqlActQuantityCommand.ReadPlainBatches(conn,tx,contractId,actId,ids,token))
+                    {
+                        var otherByPosition=basis.OtherLines.ToLookup(other=>other.PositionId);
+                        foreach(var row in basis.Rows)
+                            quantities.Add(row.PositionId,new(basis.Header,[row],otherByPosition[row.PositionId].ToArray()));
+                    }
                 }
-                catch(SqlWriteDependencyException) { /* unsupported batch is read-only */ }
-            }
+                catch(SqlWriteDependencyException) { /* unsupported header stays read-only */ }
         }
         SqlActQuantityCommand.FullRestOriginal? fullRest=null;
         if(graph is not null && charges.Count>0)

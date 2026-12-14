@@ -17,6 +17,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     private readonly CreationOriginal? creation;
     private readonly SqlActSignatureCommand.Original? deletion;
     private readonly KsCreationPeriod? period;
+    private readonly SqlServerKsExplicitGroups.DraftDeletionPlan? groupedDeletion;
     private readonly SqlWriteScopePlan scope;
 
     internal sealed record CreationOriginal(Guid Epoch,long AgreementId,string AgreementVersion,
@@ -56,16 +57,36 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         else
         {
             var h=delete!.Header;
-            Intent=new(operation,session,FixtureKind,
-                [new(new(SqlWriteEntity.Act,h.ActId,"exists"),SqlWriteValue.From(true),SqlWriteValue.From(false))],
-                h.Dependencies().Append(new(SqlActChargeCommand.Target(h),h.Value))
-                    .Append(new(new(SqlWriteEntity.Act,h.ActId,"deletion_snapshot"),SqlWriteValue.From(delete.Digest))),
-                protocolEpoch:h.Identity.Epoch);
+            var changes=new List<SqlWriteChange>
+            {
+                new(new(SqlWriteEntity.Act,h.ActId,"exists"),SqlWriteValue.From(true),SqlWriteValue.From(false))
+            };
+            var dependencies=h.Dependencies().Append(new(SqlActChargeCommand.Target(h),h.Value))
+                .Append(new(new(SqlWriteEntity.Act,h.ActId,"deletion_snapshot"),SqlWriteValue.From(delete.Digest)));
+            if(h.Identity.ExplicitGroup is not null)
+            {
+                groupedDeletion=SqlServerKsExplicitGroups.PlanDraftDeletion(delete.LegalScope ??
+                    throw new SqlWriteDependencyException("Нет проверенного состава удаляемой КС-3."),h.Identity.ContractId,h.ActId);
+                var storage=groupedDeletion.Before.Storage!;
+                changes.Add(new(new(SqlWriteEntity.Agreement,h.Identity.AgreementId,"ks3_explicit"),
+                    SqlWriteValue.From(storage.Ledger),SqlWriteValue.From(groupedDeletion.LedgerJson)));
+                var order=groupedDeletion.OrderAfter(h.ActId);
+                if(order.Changed)
+                    changes.Add(new(new(SqlWriteEntity.Agreement,h.Identity.AgreementId,"ks3_act_order"),
+                        SqlWriteValue.From(storage.Order),SqlWriteValue.From(order.Json)));
+                dependencies=dependencies.Append(new(new(SqlWriteEntity.Agreement,h.Identity.AgreementId,"ks3_deletion_snapshot"),
+                    SqlWriteValue.From(SqlActSignatureCommand.Digest(new {
+                        groupedDeletion.Before.Documents,groupedDeletion.Before.Acts,storage }))));
+            }
+            Intent=new(operation,session,FixtureKind,changes,dependencies,protocolEpoch:h.Identity.Epoch);
             scope=new(SqlActChargeCommand.SharedScopeRequests(h)
                 .Append(new(new(SqlWriteEntity.Agreement,h.Identity.AgreementId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive))
                 .Append(new(new(SqlWriteEntity.Agreement,h.Identity.AgreementId,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive))
                 .Append(new(new(SqlWriteEntity.Contract,h.Identity.ContractId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive))
-                .Append(new(new(SqlWriteEntity.Act,h.ActId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive)));
+                .Append(new(new(SqlWriteEntity.Act,h.ActId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive))
+                .Concat(groupedDeletion is null ? Array.Empty<SqlWriteScopeRequest>() :
+                    groupedDeletion.Before.Documents.Select(d=>new SqlWriteScopeRequest(
+                        new(SqlWriteEntity.Contract,d.Id,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive))));
         }
     }
 
@@ -98,12 +119,9 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         CancellationToken token=default)
     {
         var identity=ReadIdentity(conn,tx,contractId,token);
-        var scope=SqlServerKsContractScope.Read(conn,contractId,32,token,tx);
-        var owners=SqlServerKsContractScope.ReadLegalOwnership(conn,scope,token,tx)
-            ?? throw new SqlWriteDependencyException("Нет юридической привязки КС.");
-        KsLegalScopePolicy.RequireOverview(scope,owners);
+        var scope=SqlServerKsContractScope.Read(conn,contractId,32,token,tx,requireOverview:true);
         if(scope.LegalAgreementId!=identity.Agreement || scope.Documents.Any(d=>d.Form!="") ||
-            scope.ExplicitGroups.Groups.Length!=0 || scope.Opening is not null || scope.InitialCosts is not null ||
+            scope.Opening is not null || scope.InitialCosts is not null ||
             scope.OptionalDeductionsActIds.Count!=0)
             throw new SqlWriteDependencyException("Неподдерживаемый состав КС-3.");
         var start=SqlServerKsRequisites.ReadCreationStart(conn,contractId,token,tx);
@@ -111,7 +129,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         // not another serialization of the entire agreement on confirmation.
         var digest=SqlActSignatureCommand.Digest(new {
             identity.Agreement,identity.Version,scope.SelectedDocumentId,scope.AgreementNumber,
-            scope.Documents,scope.Acts,Start=start });
+            scope.Documents,scope.Acts,scope.Storage,Start=start });
         return new(identity.Epoch,identity.Agreement,identity.Version,scope,start,digest);
     }
 
@@ -195,6 +213,17 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 created.Smr!=0m || created.Transport!=0m || created.Pnr!=0m ||
                 ReadCreatedId(conn,tx,creation.ContractId,intent.OperationId,requireAct:true)!=id)
                 throw new InvalidDataException("Новая КС не соответствует подтверждённой операции.");
+            // Native numbering may create a new natural group, but must
+            // never pull a new act into an existing saved group.
+            if(current.Scope.ExplicitGroups.Groups.Length>0)
+            {
+                var after=SqlServerKsContractScope.Read(conn,creation.ContractId,32,transaction:tx,
+                    requireOverview:true,membershipOnly:true);
+                if(after.LegalAgreementId!=current.AgreementId || after.Storage!=current.Scope.Storage ||
+                    after.ExplicitGroups.Contains(id) ||
+                    !after.Acts.Select(a=>a.Id).ToHashSet().SetEquals(current.Scope.Acts.Select(a=>a.Id).Append(id)))
+                    throw new InvalidDataException("Создание КС изменило сохранённый состав КС-3.");
+            }
         }
         else
         {
@@ -203,8 +232,32 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             if(current.Header.Identity!=h.Identity || current.Header.Identity.Signed ||
                 !current.Header.Value.Equals(h.Value) || current.Digest!=deletion.Digest)
                 throw new SqlWriteDependencyException("КС изменилась после подтверждения удаления.");
+            SqlServerKsExplicitGroups.DraftDeletionPlan? plan=null;
+            if(groupedDeletion is not null)
+            {
+                plan=SqlServerKsExplicitGroups.PrepareDraftDeletion(conn,tx,h.Identity.ContractId,h.ActId,
+                    32,groupedDeletion.Before);
+                if(plan.LedgerJson!=groupedDeletion.LedgerJson || plan.OrderAfter(h.ActId)!=groupedDeletion.OrderAfter(h.ActId))
+                    throw new SqlWriteDependencyException("План удаления КС-2 изменился.");
+            }
             SqlServerActs.ApplyDelete(conn,tx,h.ActId,h.Identity.ContractId,h.Identity.ActNumber,
-                expectedLines:deletion.LineCount);
+                deletion:plan,expectedLines:deletion.LineCount,rehearsalSchema:32);
+            using(var gone=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.acts WHERE id=@id",conn,tx))
+            {
+                gone.Parameters.Add("@id",SqlDbType.BigInt).Value=h.ActId;
+                if(SqlInteger.RequireInt64(gone.ExecuteScalar())!=0)
+                    throw new InvalidDataException("Удаление КС-2 не подтверждено.");
+            }
+            var applied=new List<SqlWriteAppliedChange>();
+            foreach(var item in intent.Changes)
+            {
+                var actual=item.Target.Entity==SqlWriteEntity.Act ? SqlWriteValue.From(false) :
+                    SqlWriteValue.From(SqlServerKsExplicitGroups.ReadMeta(conn,tx,item.Target.Field=="ks3_explicit"
+                        ? SqlServerKsExplicitGroups.Key(h.Identity.AgreementId)
+                        : SqlServerKsExplicitGroups.OrderKey(h.Identity.AgreementId)));
+                applied.Add(new(item.Target,item.Expected,actual));
+            }
+            return new(intent,applied);
         }
         var change=intent.Changes.Single();
         return new(intent,[new(change.Target,change.Expected,change.Desired)]);

@@ -8,12 +8,14 @@ internal enum SqlActChargeField { Pnr, Transport, Smr }
 
 /// <summary>Direct KS-2 charge original for an ordinary legal main or explicitly
 /// linked annex. Quantity and full-rest callers additionally exclude staged
-/// documents. Exact draft act; no special KS-3 metadata, allocations or overrides.</summary>
+/// documents. Exact draft act, including validated saved KS-3 membership;
+/// no special forms, allocations or financial overrides.</summary>
 internal sealed class SqlActChargeOriginal
 {
     internal sealed record Scope(Guid Epoch,long ObjectId,long ContractId,long AgreementId,string AgreementVersion,
         string DocumentNumber,string Form,string ActNumber,DateTime Date,DateTime From,DateTime To,string SmrMode,
-        string DocumentKind,long? BaseContractId,string AnnexNumber,string? BaseNumber,bool Signed);
+        string DocumentKind,long? BaseContractId,string AnnexNumber,string? BaseNumber,bool Signed,
+        string? ExplicitGroup=null,string? GroupFingerprint=null);
     internal Scope Identity { get; }
     internal long ActId { get; }
     internal SqlActChargeField Field { get; }
@@ -94,13 +96,7 @@ internal sealed class SqlActChargeOriginal
               AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
                   WHERE ml.document_id=c.id AND ml.agreement_id<>c.agreement_id)
               AND c.discount_percent=0
-              -- Stored order is presentation-only; an empty canonical ledger
-              -- after dissolving the final group must not disable cell edits.
-              AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE
-                 (m.[key]=N'ks3_explicit:v1:'+CONVERT(nvarchar(32),g.id) AND
-                  (m.[value] IS NULL OR DATALENGTH(m.[value])<>DATALENGTH(N'{"Version":1,"Groups":[]}')
-                   OR m.[value] COLLATE Latin1_General_100_BIN2<>N'{"Version":1,"Groups":[]}'))
-                 OR m.[key] IN
+              AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key] IN
                  (N'ks3_initial_net:v1:'+CONVERT(nvarchar(32),g.id),
                   N'ks3_optional_deductions:v1:'+CONVERT(nvarchar(32),g.id),
                   N'ks3_opening:'+CONVERT(nvarchar(32),c.object_id)+N':'+LTRIM(RTRIM(COALESCE(b.number,c.number))),
@@ -113,7 +109,8 @@ internal sealed class SqlActChargeOriginal
         ReadGroup(conn,tx,contractId,actId,[field],token,requireUnstaged,expectedSigned).Single();
 
     internal static SqlActChargeOriginal[] ReadGroup(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
-        IEnumerable<SqlActChargeField> fields,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false)
+        IEnumerable<SqlActChargeField> fields,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false,
+        SqlActChargeOriginal? currentInTransaction=null)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         if(actId<=0) throw new ArgumentOutOfRangeException(nameof(actId));
@@ -122,7 +119,8 @@ internal sealed class SqlActChargeOriginal
             SELECT pm.epoch,c.object_id,c.agreement_id,CONVERT(varchar(16),g.row_version,2),
                    c.number,c.form,a.number,a.[date],a.period_from,a.period_to,
             """ + " ISNULL(c.smr_mode,N''),c.kind,c.base_contract_id,c.annex_number,b.number," +
-            string.Join(",",selection.Select(field=>"a.["+Column(field)+"]")) + " " + """
+            string.Join(",",selection.Select(field=>"a.["+Column(field)+"]")) + ", " + """
+            (SELECT m.[value] FROM dbo.meta m WHERE m.[key]=N'ks3_explicit:v1:'+CONVERT(nvarchar(32),c.agreement_id))
             FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
             """ + " " + DocumentJoins + " " + """
             WHERE a.id=@act AND c.id=@cid
@@ -144,6 +142,7 @@ internal sealed class SqlActChargeOriginal
         cmd.Parameters.Add("@signed",SqlDbType.Bit).Value=expectedSigned;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         var result=new SqlActChargeOriginal[selection.Length];
+        string? ledger;
         using(var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token))
         {
             if(!reader.Read())
@@ -162,9 +161,49 @@ internal sealed class SqlActChargeOriginal
                     throw new SqlWriteDependencyException("Exact reversible native charge unavailable.");
                 result[i]=new(scope,actId,selection[i],SqlWriteValue.From(amount));
             }
+            ledger=reader.IsDBNull(15+selection.Length)?null:reader.GetString(15+selection.Length);
             if(reader.Read() || reader.NextResult())
                 throw new SqlWriteDependencyException("Ambiguous act charge original.");
         }
+        // Check the existing legal membership projection without rereading
+        // all financial lines. Only the edited act's explicit group is a
+        // dependency: unrelated group changes and peer charge values are not.
+        if(ledger is not null && ledger!="{\"Version\":1,\"Groups\":[]}")
+        {
+            KsExplicitGroups groups;
+            try
+            {
+                if(currentInTransaction is null)
+                {
+                    var legal=SqlServerKsContractScope.Read(conn,contractId,32,token,tx,
+                        requireOverview:true,membershipOnly:true);
+                    if(legal.LegalAgreementId!=result[0].Identity.AgreementId || legal.Storage?.Ledger!=ledger ||
+                        !legal.Acts.Any(a=>a.Id==actId && a.ContractId==contractId))
+                        throw new SqlWriteDependencyException("Принадлежность КС-2 изменилась.");
+                    groups=legal.ExplicitGroups;
+                }
+                else
+                {
+                    // Only the quantity adapter's already validated current
+                    // header in this transaction may use this post-DML path.
+                    if(tx.IsolationLevel!=IsolationLevel.ReadCommitted ||
+                        currentInTransaction.ActId!=actId || currentInTransaction.Identity.ContractId!=contractId)
+                        throw new SqlWriteDependencyException("Нет текущего подтверждённого состава КС-3.");
+                    groups=SqlServerKsExplicitGroups.ParseLedger(ledger);
+                }
+            }
+            catch(InvalidOperationException ex) { throw new SqlWriteDependencyException(ex.Message); }
+            catch(System.Text.Json.JsonException) { throw new SqlWriteDependencyException("Повреждён состав КС-3."); }
+            var group=groups.Groups.SingleOrDefault(g=>g.Members.Any(m=>m.ActId==actId));
+            if(group is not null)
+            {
+                var identity=result[0].Identity with { ExplicitGroup=group.Number,
+                    GroupFingerprint=SqlActSignatureCommand.Digest(group) };
+                for(var i=0;i<result.Length;i++) result[i]=new(identity,actId,result[i].Field,result[i].Value);
+            }
+        }
+        if(currentInTransaction is not null && result[0].Identity!=currentInTransaction.Identity)
+            throw new SqlWriteDependencyException("Состав КС-3 изменился во время записи.");
         token.ThrowIfCancellationRequested();
         return result;
     }
@@ -193,6 +232,7 @@ internal sealed class SqlActChargeOriginal
         yield return new(new(SqlWriteEntity.Contract,s.ContractId,"smr_mode"),SqlWriteValue.From(s.SmrMode));
         yield return new(new(SqlWriteEntity.Act,ActId,"contract_id"),SqlWriteValue.From(s.ContractId));
         yield return new(new(SqlWriteEntity.Act,ActId,"signed"),SqlWriteValue.From(s.Signed));
+        yield return new(new(SqlWriteEntity.Act,ActId,"ks3_group"),SqlWriteValue.From(s.GroupFingerprint));
         yield return new(new(SqlWriteEntity.Act,ActId,"number"),SqlWriteValue.From(s.ActNumber));
         yield return new(new(SqlWriteEntity.Act,ActId,"date"),SqlWriteValue.From(s.Date));
         yield return new(new(SqlWriteEntity.Act,ActId,"period_from"),SqlWriteValue.From(s.From));

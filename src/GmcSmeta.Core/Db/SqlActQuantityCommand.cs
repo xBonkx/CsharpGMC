@@ -173,11 +173,35 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long contractId, long actId,
         long[] ids, CancellationToken token = default,bool fullFormulaScope=false)
     {
-        // Reuse the complete legal identity, archive, signed, membership,
-        // explicit KS-3 override exclusions of the charge writer. Other acts
-        // are read below as exact remaining-quantity dependencies.
+        // All write-time calls still capture the exact current legal header.
+        var header=SqlActChargeOriginal.Read(conn,tx,contractId,actId,SqlActChargeField.Pnr,token,requireUnstaged:true);
+        return ReadRows(conn,tx,header,ids,token,fullFormulaScope);
+    }
+
+    // Large formula-free sheets use one reviewed header on the same owned
+    // Snapshot, rather than recapturing legal/group membership per batch.
+    internal static IEnumerable<Original> ReadPlainBatches(SqlConnection conn,SqlTransaction tx,
+        long contractId,long actId,long[] ids,CancellationToken token)
+    {
+        if(tx.IsolationLevel!=IsolationLevel.Snapshot)
+            throw new InvalidOperationException("Plain batch capture requires the owned Snapshot.");
+        var header=SqlActChargeOriginal.Read(conn,tx,contractId,actId,SqlActChargeField.Pnr,token,requireUnstaged:true);
+        foreach(var batch in ids.Chunk(MaxSelectionRows))
+        {
+            token.ThrowIfCancellationRequested();
+            Original? original=null;
+            try { original=ReadRows(conn,tx,header,batch,token,false); }
+            catch(SqlWriteDependencyException) { /* Unsupported batch stays read-only. */ }
+            if(original is not null) yield return original;
+        }
+    }
+
+    private static Original ReadRows(SqlConnection conn,SqlTransaction tx,SqlActChargeOriginal header,
+        long[] ids,CancellationToken token,bool fullFormulaScope)
+    {
         ids=Selection(ids,fullFormulaScope);
-        var header = SqlActChargeOriginal.Read(conn, tx, contractId, actId, SqlActChargeField.Pnr, token,requireUnstaged:true);
+        var contractId=header.Identity.ContractId;
+        var actId=header.ActId;
         var positional=header.Identity.SmrMode=="pos";
         if(!SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,header.Identity.SmrMode) &&
             !(positional && fullFormulaScope))
@@ -554,7 +578,12 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             allowSingle:true,plannedFormulas:formulas,scopedOriginal:current))
             throw new SqlWriteDependencyException("Ordinary quantity batch no longer eligible.");
         SqlServerActs.LogQuantityBatch(conn,tx,header.ActId,header.Identity.ContractId,desired.Count);
-        var after=Read(conn,tx,header.Identity.ContractId,header.ActId,ids,fullFormulaScope:original.FullFormulaScope);
+        // Group membership was rechecked before DML under the shared legal
+        // fence. Recheck native header/target group without reading every
+        // peer act header again while holding this act's SQL write locks.
+        var afterHeader=SqlActChargeOriginal.ReadGroup(conn,tx,header.Identity.ContractId,header.ActId,
+            [SqlActChargeField.Pnr],requireUnstaged:true,currentInTransaction:current.Header).Single();
+        var after=ReadRows(conn,tx,afterHeader,ids,default,original.FullFormulaScope);
         if(after.Header.Identity!=header.Identity || !after.OtherLines.SequenceEqual(current.OtherLines) ||
             after.Rows.Any(row=>row with { Quantity=beforeById[row.PositionId].Quantity,
                 Formula=beforeById[row.PositionId].Formula } != beforeById[row.PositionId]))

@@ -849,8 +849,9 @@ internal static class SqlSchema32ActChargeChecks
         Check(SqlWriteReceipt.IsConfirmed(session,removeReplacement.Intent,Lifecycle(removeReplacement)),
             "Replacement cleanup failed.");
         Pass("s1_schema32_act_create_exact_id_replay_numbering_and_delete_peer_guard");
-        // Group changes run after ordinary lifecycle checks: the earlier
-        // adapters still intentionally reject explicit group metadata.
+        // Group changes run after ordinary lifecycle checks, then exercise
+        // the same native charge, quantity, signature and lifecycle adapters
+        // against persisted membership.
         SqlKsGroupCommand.Original GroupBasis(long doc)=>Await(SqlKsGroupCommand.CaptureOwnedSchema32Async(cs,nonce,doc));
         SqlKsGroupCommand GroupEdit(SqlKsGroupCommand.Original basis,SqlServerKsExplicitGroups.GroupOperation op,
             string number,long[] ids,Guid owner,string? from=null,bool rename=false,DateTime? date=null,
@@ -949,17 +950,95 @@ internal static class SqlSchema32ActChargeChecks
             linked[0],linked[2],SqlActChargeField.Pnr)),16m,session);
         var reopenedAck=Applied(reopenedCharge);
         Applied(reopenedCharge.CreateInverse(session,reopenedAck,Guid.NewGuid()));
+        var beforeMergeCharge=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,
+            linked[0],linked[2],SqlActChargeField.Pnr)),17m,session);
+        var beforeMergeQty=Quantity(LinkedBasis(true),3m,session);
         var merged=GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Merge,"4",members,session);
         GroupApplied(merged);
+        Check(Execute(beforeMergeCharge).State==SqlWriteExecutionState.Rejected &&
+            SqlWriteExecutor.Execute(cs,beforeMergeQty.Intent,beforeMergeQty).State==SqlWriteExecutionState.Rejected,
+            "Stale pre-group edits admitted.");
+        var groupedMain=Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[0],linked[2],SqlActChargeField.Pnr));
+        var groupedAnnex=Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3],SqlActChargeField.Pnr));
+        Check(groupedMain.Identity.ExplicitGroup=="4" && groupedAnnex.Identity.GroupFingerprint==groupedMain.Identity.GroupFingerprint,
+            "Group membership evidence missing.");
+        var groupedMainWrite=Make(groupedMain,13m,session);
+        var groupedAnnexWrite=Make(groupedAnnex,24m,peer);
+        Check(!groupedMainWrite.PrepareScope(groupedMainWrite.Intent).ConflictsWith(
+            groupedAnnexWrite.PrepareScope(groupedAnnexWrite.Intent)),"Grouped independent edits unnecessarily serialize.");
+        var groupedPair=Await(Task.WhenAll(Task.Run(()=>Applied(groupedMainWrite)),Task.Run(()=>Applied(groupedAnnexWrite))));
+        Applied(groupedMainWrite.CreateInverse(session,groupedPair[0],Guid.NewGuid()));
+        Check(Equals(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3],
+            SqlActChargeField.Pnr)).Value.Value,24d),"Grouped inverse overwrote the peer.");
+        Applied(groupedAnnexWrite.CreateInverse(peer,groupedPair[1],Guid.NewGuid()));
+        var groupedQtyBefore=LinkedBasis(true);
+        var groupedQty=Quantity(groupedQtyBefore,3m,session);
+        var groupedQtyAck=SqlWriteExecutor.Execute(cs,groupedQty.Intent,groupedQty);
+        Check(SqlWriteReceipt.IsConfirmed(session,groupedQty.Intent,groupedQtyAck) &&
+            Equals(LinkedBasis(true).Rows.Single().Quantity.Value,3d),"Grouped quantity write failed.");
+        var groupedQtyUndo=groupedQty.CreateInverse(session,groupedQtyAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,groupedQtyUndo.Intent,
+            SqlWriteExecutor.Execute(cs,groupedQtyUndo.Intent,groupedQtyUndo)) &&
+            LinkedBasis(true).Rows.SequenceEqual(groupedQtyBefore.Rows),"Grouped quantity inverse failed.");
+        var groupedSign=Signature(Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],linked[2])),true);
+        Check(SqlWriteReceipt.IsConfirmed(session,groupedSign.Intent,ExecuteSignature(groupedSign)),
+            "Grouped draft signature failed.");
+        Refuse(()=>Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[0],linked[2],SqlActChargeField.Pnr)));
+        var groupedUnsign=Signature(Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],linked[2])),false);
+        Check(SqlWriteReceipt.IsConfirmed(session,groupedUnsign.Intent,ExecuteSignature(groupedUnsign)),
+            "Grouped explicit reopening failed.");
+        var pendingTransferCharge=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,
+            linked[1],linked[3],SqlActChargeField.Pnr)),25m,peer);
         var split=GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Reassign,"5",[members[1]],
             session,from:"4",date:today);
         GroupApplied(split);
+        Check(Execute(pendingTransferCharge).State==SqlWriteExecutionState.Rejected,
+            "Delayed charge followed an act to a changed KS-3 group.");
         var splitScope=GroupBasis(linked[0]).Scope;
         Check(splitScope.ExplicitGroups.Groups.Single(g=>g.Number=="4").Members.Single().ActId==members[0] &&
             splitScope.ExplicitGroups.Groups.Single(g=>g.Number=="5").Members.Single().ActId==members[1],
             "KS-3 transfer did not retain the source member.");
         GroupApplied(GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Reassign,"4",[members[1]],
             session,from:"5"));
+        // Create with existing explicit groups, then attach the new act and
+        // remove it atomically, including the saved intra-group order.
+        var groupCreate=Create(Creation(linked[0]),session);
+        var groupCreateAck=Lifecycle(groupCreate);
+        Check(SqlWriteReceipt.IsConfirmed(session,groupCreate.Intent,groupCreateAck),"Creation with explicit groups failed.");
+        var groupCreatedId=Await(groupCreate.ReadConfirmedCreatedIdAsync(cs,session,groupCreateAck));
+        var groupCreatedBasis=GroupBasis(linked[0]);
+        var createdMember=groupCreatedBasis.Scope.Acts.Single(a=>a.Id==groupCreatedId);
+        Check(createdMember.ExplicitKs3Group is null && groupCreatedBasis.Scope.ExplicitGroups.Groups.Single(g=>g.Number=="4")
+            .Members.Select(m=>m.ActId).ToHashSet().SetEquals(members),"New act joined a saved group implicitly.");
+        var createdMemberKey=GmcSmeta.Core.Domain.KsWorkspaceProjection.GroupKey(createdMember);
+        GroupApplied(GroupEdit(groupCreatedBasis,SqlServerKsExplicitGroups.GroupOperation.Reassign,"4",[groupCreatedId],
+            session,from:createdMemberKey));
+        var groupedMembers=members.Append(groupCreatedId).ToArray();
+        GroupApplied(GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Order,"4",
+            groupedMembers,session));
+        var groupNewQty=Quantity(Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,
+            linked[0],groupCreatedId,[mainRoot])),1m,session);
+        Check(SqlWriteReceipt.IsConfirmed(session,groupNewQty.Intent,
+            SqlWriteExecutor.Execute(cs,groupNewQty.Intent,groupNewQty)),"Grouped new act quantity failed.");
+        var staleGroupDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,
+            Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],groupCreatedId)),Guid.NewGuid(),session);
+        var peerGroupEdit=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3],
+            SqlActChargeField.Pnr)),27m,peer);
+        var peerGroupEditAck=Applied(peerGroupEdit);
+        Check(Lifecycle(staleGroupDelete).State==SqlWriteExecutionState.Rejected,
+            "Grouped deletion ignored changed peer financial evidence.");
+        Applied(peerGroupEdit.CreateInverse(peer,peerGroupEditAck,Guid.NewGuid()));
+        var groupDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,
+            Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],groupCreatedId)),Guid.NewGuid(),session);
+        var groupDeleteAck=Lifecycle(groupDelete);
+        var groupDeleted=GroupBasis(linked[0]);
+        Check(SqlWriteReceipt.IsConfirmed(session,groupDelete.Intent,groupDeleteAck) && Lifecycle(groupDelete).AlreadyRecorded &&
+            groupDeleteAck.Receipt!.Changes.Count==3 &&
+            groupDeleted.Scope.Acts.All(a=>a.Id!=groupCreatedId) &&
+            groupDeleted.Scope.ExplicitGroups.Groups.Single(g=>g.Number=="4").Members.Select(m=>m.ActId).ToHashSet().SetEquals(members) &&
+            SqlServerKsExplicitGroups.ParseOrder(groupDeleted.Order)["4"].SequenceEqual(members) &&
+            LinkedBasis(true).ClosedElsewhere(mainRoot)==0m,"Grouped delete did not atomically restore quantities/membership/order.");
+        Pass("s1_schema32_grouped_acts_charge_quantity_history_signature_creation_atomic_member_delete");
         GroupApplied(GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Dissolve,"4",members,session));
         Check(GroupBasis(linked[0]).Scope.ExplicitGroups.Groups.Length==0,"Merge/transfer cleanup failed.");
         try

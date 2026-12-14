@@ -15,7 +15,8 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
     internal SqlWriteIntent Intent { get; }
     public string Kind=>FixtureKind;
 
-    internal sealed record Original(SqlActChargeOriginal Header,string Digest,string AuditText,int LineCount);
+    internal sealed record Original(SqlActChargeOriginal Header,string Digest,string AuditText,int LineCount,
+        SqlServerKsContractScope.Scope? LegalScope=null);
     private readonly Original original;
     private readonly SqlWriteScopePlan scope;
     private readonly bool desired;
@@ -55,7 +56,11 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         var digest=ProjectionDigest(act,details,sheet);
         var audit=includeAudit ? KsPreSignAudit.Check(sheet.Positions).Format() : "";
         token.ThrowIfCancellationRequested();
-        return new(header,digest,audit,act.Lines);
+        // Group deletion needs the exact financial overview; ordinary signing
+        // and cell writes do not acquire a second financial dependency.
+        var legal=includeAudit && !act.Signed && header.Identity.ExplicitGroup is not null
+            ? SqlServerKsContractScope.Read(conn,contractId,32,token,tx,requireOverview:true) : null;
+        return new(header,digest,audit,act.Lines,legal);
     }
 
     internal static string ProjectionDigest(SqlServerActs.ActInfo act,SqlServerActs.ActDetails details,

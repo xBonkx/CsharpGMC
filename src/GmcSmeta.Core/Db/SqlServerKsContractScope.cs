@@ -108,7 +108,7 @@ public static class SqlServerKsContractScope
     }
 
     internal static Scope Read(SqlConnection conn, long selectedDocumentId,int? rehearsalSchema=null, CancellationToken token = default, SqlTransaction? transaction = null,
-        bool requireOverview=false)
+        bool requireOverview=false,bool membershipOnly=false)
     {
         token.ThrowIfCancellationRequested();
         var documents = new List<Document>();
@@ -140,8 +140,12 @@ public static class SqlServerKsContractScope
         var sourceDoc = documents.Single(d => d.Id == selectedDocumentId);
         var objectId = sourceDoc.ObjectId;
         var labels = scopeDocs.ToDictionary(d => d.Id, d => d.Label);
-        var acts = SqlServerActs.ActsOfDocuments(conn, scopeDocs.Select(d => d.Id).ToArray(),
-            rehearsalSchema, token, transaction);
+        var ids=scopeDocs.Select(d=>d.Id).ToArray();
+        // Membership validation needs native IDs, numbers and dates, not the
+        // financial projection of every line in every act. Never use these
+        // lightweight records for calculations or report/export.
+        var acts=membershipOnly ? ReadMembership(conn,transaction,ids,token) :
+            SqlServerActs.ActsOfDocuments(conn,ids,rehearsalSchema,token,transaction);
         for (var i = 0; i < acts.Count; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -190,6 +194,36 @@ public static class SqlServerKsContractScope
         {
             Acts = KsWorkspaceProjection.ApplyStoredOrder(resolved.Acts, storedOrder)
         };
+    }
+
+    private static List<SqlServerActs.ActInfo> ReadMembership(SqlConnection conn,SqlTransaction? tx,
+        long[] ids,CancellationToken token)
+    {
+        var acts=new List<SqlServerActs.ActInfo>();
+        foreach(var batch in ids.Chunk(SqlServerActs.ActDocumentBatchSize))
+        {
+            using var cmd=new SqlCommand { Connection=conn,Transaction=tx };
+            var names=batch.Select((id,i)=>
+            {
+                var name="@doc"+i;
+                cmd.Parameters.Add(name,SqlDbType.BigInt).Value=id;
+                return name;
+            }).ToArray();
+            cmd.CommandText="SELECT id,number,[date],period_from,period_to,signed,contract_id FROM dbo.acts "+
+                "WHERE contract_id IN ("+string.Join(",",names)+") ORDER BY [date],id";
+            using var registration=SqlReadCancellation.Register(cmd,token);
+            using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+            while(reader.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                if(reader.IsDBNull(1) || reader.IsDBNull(2) || reader.IsDBNull(5))
+                    throw new SqlWriteDependencyException("Неполные реквизиты участника КС-3.");
+                acts.Add(new(SqlInteger.ReadInt64(reader,0),reader.GetString(1),reader.GetDateTime(2),
+                    reader.IsDBNull(3)?null:reader.GetDateTime(3),reader.IsDBNull(4)?null:reader.GetDateTime(4),
+                    SqlFlag.Read(reader,5),0,0m,SqlInteger.ReadInt64(reader,6)));
+            }
+        }
+        return acts;
     }
 
     // One query for the three exact persisted originals used by both the
