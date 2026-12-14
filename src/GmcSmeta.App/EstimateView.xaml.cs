@@ -1338,8 +1338,8 @@ public partial class EstimateView : UserControl
 
     // Only the return-to-estimate tab may use this shortcut. Explicit
     // refresh, pending writes, stage views and recovery still read everything.
-    private bool CanReusePublishedEstimate(string observedRevision) =>
-        _estimate is not null && !_detached && !_serverConflict && !_inlineStagesOn &&
+    private bool CanReusePublishedEstimate(string observedRevision, bool allowInlineStages = false) =>
+        _estimate is not null && !_detached && !_serverConflict && (!_inlineStagesOn || allowInlineStages) &&
         !HasUnsettledCacheWrites && !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
         !_reloadTimer.IsEnabled && !_reloadAfterAttach &&
         _focusAfterReload is null && _focusSystemAfterReload is null &&
