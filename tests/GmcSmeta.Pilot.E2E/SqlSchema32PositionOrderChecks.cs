@@ -44,6 +44,47 @@ internal static class SqlSchema32PositionOrderChecks
         var roots=original.Entries.Where(e=>e.ParentId is null).OrderBy(e=>e.Order).ToArray();
         var children=original.Entries.Where(e=>e.ParentId==roots[0].Id).OrderBy(e=>e.Order).ToArray();
         Check(roots.Length==2 && children.Length==2,"Position tree shape changed.");
+        var indent=SqlPositionIndentCommand.CreateOwnedSchema32(nonce,original,
+            Guid.NewGuid(),session,Guid.NewGuid(),roots[1].Id,true);
+        SqlWriteExecutionResult ExecuteIndent(SqlPositionIndentCommand value)=>
+            SqlWriteExecutor.Execute(cs,value.Intent,value);
+        void SetIndentAdmission(bool enabled)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var cmd=new SqlCommand("""
+                UPDATE dbo.gmc_write_adapters SET enabled=@enabled
+                WHERE kind=@kind AND protocol_version=2 AND enabled<>@enabled
+                """,conn,tx);
+            cmd.Parameters.Add("@enabled",SqlDbType.Bit).Value=enabled;
+            cmd.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlPositionIndentCommand.FixtureKind;
+            Check(cmd.ExecuteNonQuery()==1,"Exact indent fixture admission unavailable.");
+            tx.Commit();
+        }
+        Check(ExecuteIndent(indent).State==SqlWriteExecutionState.Rejected,
+            "Indent fixture did not start disabled.");
+        SetIndentAdmission(true);
+        try
+        {
+            var indentAck=ExecuteIndent(indent);
+            Check(SqlWriteReceipt.IsConfirmed(session,indent.Intent,indentAck),"Exact indent failed: "+indentAck.ErrorType);
+            var expected=original.Entries.Select(e=>e.Id==roots[1].Id ? e with { ParentId=roots[0].Id } : e);
+            Check(Capture().Entries.Select(e=>(e.Id,e.ParentId)).SequenceEqual(expected.Select(e=>(e.Id,e.ParentId))),
+                "Exact indent changed an unexpected parent.");
+            try { _=indent.CreateInverse(peer,indentAck,Guid.NewGuid()); throw new Exception("Peer acquired the owner's inverse."); }
+            catch(InvalidOperationException) { }
+            var staleIndent=SqlPositionIndentCommand.CreateOwnedSchema32(nonce,original,
+                Guid.NewGuid(),session,Guid.NewGuid(),roots[1].Id,true);
+            Check(!SqlWriteReceipt.IsConfirmed(session,staleIndent.Intent,ExecuteIndent(staleIndent)),"Stale indent was reapplied.");
+            var undoIndent=indent.CreateInverse(session,indentAck,Guid.NewGuid());
+            Check(SqlWriteReceipt.IsConfirmed(session,undoIndent.Intent,ExecuteIndent(undoIndent)) &&
+                Capture().SameScope(original),"Indent inverse did not restore native NULL parent and noncanonical order.");
+        }
+        catch { SetIndentAdmission(false); throw; }
+        // Keep the disposable fixture enabled for the existing all-kinds freeze gate.
+        Pass("s1_schema32_position_indent_exact_nullable_parent_and_order_inverse");
         var normal=new[]{roots[0].Id,children[0].Id,children[1].Id,roots[1].Id};
         var reordered=new[]{roots[1].Id,roots[0].Id,children[1].Id,children[0].Id};
         foreach (var invalid in new[]

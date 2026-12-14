@@ -156,6 +156,7 @@ public sealed class SqlSchema32NoteAdmissionTests
     [InlineData(SqlSectionRenameCommand.FixtureKind)]
     [InlineData(SqlSectionOrderCommand.FixtureKind)]
     [InlineData(SqlPositionOrderCommand.FixtureKind)]
+    [InlineData(SqlPositionIndentCommand.FixtureKind)]
     [InlineData(SqlActChargeCommand.FixtureKind)]
     [InlineData(SqlActQuantityCommand.FixtureKind)]
     [InlineData(SqlActExtraCommand.FixtureKind)]
@@ -220,7 +221,8 @@ public sealed class SqlSchema32NoteAdmissionTests
     public void ExecutorRejectsImpersonatedFixtureKindBeforePreparingSql()
     {
         var kinds = SqlWriteProtocolAdmission.Fixture32Kinds.ToArray();
-        Assert.Equal(37, kinds.Length);
+        Assert.Equal(38, kinds.Length);
+        Assert.Contains(SqlPositionIndentCommand.FixtureKind, kinds);
         Assert.Contains(SqlServerProcurement.OwnedExtraCreate.FixtureKind, kinds);
         Assert.Contains(SqlServerProcurement.OwnedExtraDelete.FixtureKind, kinds);
         Assert.Contains(SqlRootPositionInsertCommand.FixtureKind, kinds);

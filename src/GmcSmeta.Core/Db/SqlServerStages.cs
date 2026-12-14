@@ -385,7 +385,7 @@ public static partial class SqlServerStages
     }
 
     private static long CopyStageRow(SqlConnection conn, SqlTransaction tx, long stageId,
-        long stageSystemId, long srcPositionId, decimal qty, long? parentId)
+        long stageSystemId, long srcPositionId, double qty, long? parentId)
     {
         using var insert = new SqlCommand(
             @"DECLARE @created TABLE(id bigint NOT NULL); INSERT dbo.positions
@@ -400,7 +400,7 @@ public static partial class SqlServerStages
         insert.Parameters.Add("@system", SqlDbType.BigInt).Value = stageSystemId;
         insert.Parameters.Add("@parent", SqlDbType.BigInt).Value =
             parentId is null ? DBNull.Value : parentId.Value;
-        insert.Parameters.Add("@qty", SqlDbType.Float).Value = (double)qty;
+        insert.Parameters.Add("@qty", SqlDbType.Float).Value = qty;
         insert.Parameters.Add("@src", SqlDbType.BigInt).Value = srcPositionId;
         var id = SqlInteger.RequireInt64(insert.ExecuteScalar());
         // The source KP may use qty="=2*3". A stage's assigned quantity is
@@ -425,7 +425,8 @@ public static partial class SqlServerStages
     /// </summary>
     private static void SyncStageChildren(SqlConnection conn, SqlTransaction tx,
         long stageId, long sourceParentId, long stageParentId, long stageSystemId,
-        decimal sourceQty, decimal assignedQty, bool commitmentChecked = false)
+        decimal sourceQty, decimal assignedQty, bool commitmentChecked = false,
+        bool exactNativeQuantity = false)
     {
         var sourceChildren = new List<(long Id, double Qty)>();
         var existing = new Dictionary<long, (long Id, string? Formulas, double? Quantity)>();
@@ -467,7 +468,8 @@ public static partial class SqlServerStages
             {
                 RequireCommitmentCheck();
                 CopyStageRow(conn, tx, stageId, stageSystemId, child.Id,
-                    Convert.ToDecimal(value, CultureInfo.InvariantCulture), stageParentId);
+                    exactNativeQuantity ? value : (double)Convert.ToDecimal(value, CultureInfo.InvariantCulture),
+                    stageParentId);
             }
         }
         if (changes.Count != 0) WriteStageChildQuantities(conn, tx, stageParentId, changes);
@@ -1078,9 +1080,9 @@ public static partial class SqlServerStages
                 if (want > 0m)
                 {
                     var stageSystemId = StageSystemFor(conn, tx, restId, fullId, row.SystemId);
-                    var restParent = CopyStageRow(conn, tx, restId, stageSystemId, row.SrcId, want, null);
+                    var restParent = CopyStageRow(conn, tx, restId, stageSystemId, row.SrcId, (double)want, null);
                     SyncStageChildren(conn, tx, restId, row.SrcId, restParent, stageSystemId, row.Qty, want,
-                        commitmentChecked: true);
+                        commitmentChecked: true, exactNativeQuantity: verifyMoney);
                     changed++;
                 }
             }
@@ -1239,7 +1241,7 @@ public static partial class SqlServerStages
         else if (currentId is null)
         {
             var stageSystemId = StageSystemFor(conn, tx, stageId, fullId, sourceSystemId);
-            currentId = CopyStageRow(conn, tx, stageId, stageSystemId, sourceId, qty, null);
+            currentId = CopyStageRow(conn, tx, stageId, stageSystemId, sourceId, (double)qty, null);
             if (!string.IsNullOrEmpty(qtyFormula))
             {
                 using var formula = new SqlCommand("UPDATE dbo.positions SET formulas=@f WHERE id=@id", conn, tx);

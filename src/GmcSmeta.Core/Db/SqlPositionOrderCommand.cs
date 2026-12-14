@@ -122,6 +122,20 @@ internal sealed class SqlPositionOrderOriginal
         var orders=receipt.Changes.ToDictionary(c=>c.Target.Id,c=>Convert.ToInt32(c.After.Value));
         return new(Identity,SystemId,SystemParent,SystemStageSource,Entries.Select(e=>e with { Order=orders[e.Id] }));
     }
+    internal SqlPositionOrderOriginal AdvanceHierarchy(SqlWriteReceipt receipt)
+    {
+        var parent=receipt.Changes.Single(c=>c.Target.Field=="parent_id");
+        var orders=receipt.Changes.Where(c=>c.Target.Field=="order")
+            .ToDictionary(c=>c.Target.Id,c=>Convert.ToInt32(c.After.Value));
+        var parentId=parent.After.Value switch
+        {
+            null => (long?)null,
+            long value when value>0 => value,
+            _ => throw new InvalidDataException("Invalid confirmed native parent.")
+        };
+        return new(Identity,SystemId,SystemParent,SystemStageSource,Entries.Select(e=>e with
+            { Order=orders[e.Id],ParentId=e.Id==parent.Target.Id?parentId:e.ParentId }));
+    }
 }
 
 internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter

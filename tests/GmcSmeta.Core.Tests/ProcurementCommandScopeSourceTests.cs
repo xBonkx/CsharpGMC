@@ -248,6 +248,7 @@ public sealed class ProcurementCommandScopeSourceTests
         var createUi = Source("GmcSmeta.App/ProcurementPane.Extras.cs");
         var creation = Source("GmcSmeta.Core/Db/SqlServerProcurement.OwnedExtraCreate.cs");
         var legacyCreate = Source("GmcSmeta.Core/Db/SqlServerProcurement.Extras.cs");
+        var load = Source("GmcSmeta.App/ProcurementPane.Loading.cs");
         Assert.Contains("PrepareOwnedExtraCreateAsync(_connectionString, nonce, basis", createUi);
         Assert.Contains("!Current() || !SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command), basis)", createUi);
         Assert.Contains("createSelection == _scopedBuySelectionVersion", navigation);

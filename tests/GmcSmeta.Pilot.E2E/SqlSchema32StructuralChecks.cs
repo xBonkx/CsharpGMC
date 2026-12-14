@@ -748,16 +748,18 @@ internal static class SqlSchema32StructuralChecks
             "Unsigned proportional refresh used manual values or changed parent.");
         Pass("s1_schema32_stage_unsigned_proportional_exact_receipt");
         // Owned fixture only: simulate a drifted derived component whose
-        // parent quantity remains correct. A formula-only edit must repair
+        // parent quantity remains correct. The one-ULP drift is invisible
+        // at displayed precision. A formula-only edit must repair
         // it in the same transaction, without a second allocation writer.
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
             AdmitFixtureDrift(conn,tx,SqlStageAllocationCommand.FixtureKind,creationParent);
             using var drift=new SqlCommand("""
-                UPDATE p SET qty=999 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                UPDATE p SET qty=@qty FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
                 WHERE sy.contract_id=@rest AND p.parent_id IS NOT NULL AND p.name=N'S1 creation component'
                 """,conn,tx);
+            drift.Parameters.Add("@qty",SqlDbType.Float).Value=Math.BitIncrement(2.8d);
             drift.Parameters.Add("@rest",SqlDbType.BigInt).Value=restId;
             Check(drift.ExecuteNonQuery()==1,"Missing owned rest component.");
             tx.Commit();
