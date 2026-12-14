@@ -85,6 +85,35 @@ internal static class SqlFeedSnapshot
         return result;
     }
 
+
+    internal sealed record OwnedProjectionCheckpoint(SqlWriteFeedCursor Cursor,
+        IReadOnlySet<string> EnabledKinds, bool Unchanged, bool HistoryLost);
+
+    // Reuse the same coherent bootstrap for owners which can prove that an
+    // entire feed window leaves their displayed projection unchanged. Never
+    // use a no-change shortcut for a strict dependent read (displayed).
+    internal static OwnedProjectionCheckpoint CaptureOwnedProjectionCheckpoint(SqlConnection conn,
+        SqlTransaction tx, CancellationToken token, SqlWriteFeedCursor? displayed = null,
+        SqlWriteFeedCursor? probeCursor = null, IReadOnlySet<string>? probeKinds = null)
+    {
+        var historyLost = false;
+        if (displayed is null && probeCursor is not null && probeKinds is not null)
+        {
+            var page = SqlWriteNotificationFeed.ReadCompleteWindow(conn, tx, probeCursor, token: token);
+            historyLost = page.RequiresResync && page.Reason != "CompleteWindowBudgetExceeded";
+            if (!page.RequiresResync && !page.MoreInWindow && page.Cursor.IsCompletedContinuationOf(probeCursor) &&
+                IsSchema32ReadAdmitted(conn, tx, token))
+            {
+                var enabled = ReadEnabledSchema32Kinds(conn, tx, token);
+                return new(page.Cursor, enabled, enabled.SetEquals(probeKinds) &&
+                    SqlWriteNotificationFeed.CanReuseUnchangedProjection(probeCursor, page, SqlTrashForgetCommand.IsTrashOnlyTarget),
+                    historyLost);
+            }
+        }
+        var cursor = CaptureSchema32ReadCursor(conn, tx, token, displayed);
+        return new(cursor, ReadEnabledSchema32Kinds(conn, tx, token), false, historyLost);
+    }
+
     // Caller has already captured the fully guarded schema32 cursor in this
     // Snapshot. Read the small registered capability set once, independently
     // of native data readback needed to verify a previously confirmed COMMIT.

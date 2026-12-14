@@ -80,9 +80,8 @@ public partial class ActsEditorView
 
     private static ScopedActInputs ReadScopedActInputs(SqlConnection conn,SqlTransaction tx,int contractId,long actId,
         SqlServerActs.ActSheetData sheet,SqlServerActs.ActDetails details,ContractTotals totals,
-        IReadOnlyList<SqlServerActs.ActInfo> acts,CancellationToken token)
+        IReadOnlyList<SqlServerActs.ActInfo> acts,CancellationToken token,IReadOnlySet<string> enabled)
     {
-        var enabled=SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,token);
         var charges=new Dictionary<ActChargeKind,SqlActChargeOriginal>();
         var quantities=new Dictionary<long,SqlActQuantityCommand.Original>();
         SqlActSignatureCommand.Original? signature=null,deletion=null;
@@ -371,6 +370,8 @@ public partial class ActsEditorView
         _scopedUndo.Clear(); _scopedRedo.Clear();
         _scopedHistoryCursor=null;
         _scopedHistoryActId=0;
+        _scopedActFeedCursor=null;
+        _scopedActFeedKinds=null;
     }
 
     private void ScopedActHistoryKeyDown(object sender,KeyEventArgs e)

@@ -14,7 +14,8 @@ public partial class ActsEditorView
         SqlServerActs.ActSheetData? Sheet, SqlServerActs.ActDetails? Details,
         ContractTotals? Totals, TagRules? Rules, HashSet<long> SharedExtraIds, bool ContractCanWrite,
         CellWriteBaseline? WriteBaseline = null, SqlWriteFeedCursor? ScopedCursor = null,
-        ScopedActInputs? ScopedInputs = null,bool ScopedCreationEnabled=false);
+        ScopedActInputs? ScopedInputs = null,bool ScopedCreationEnabled=false,
+        IReadOnlySet<string>? EnabledKinds=null,bool ReusePublished=false,bool FeedHistoryLost=false);
 
     // Explicit isolated binding. Never fabricate a legacy revision
     // from a feed watermark: legacy commands remain unavailable.
@@ -154,20 +155,26 @@ public partial class ActsEditorView
     }
 
     private static Task<ActLoadSnapshot> ReadOwnedActSnapshotAsync(string cs,string nonce,int contractId,
-        long requestedId,bool exactRequested,bool editable,CancellationToken token,SqlWriteFeedCursor? displayed=null) =>
+        long requestedId,bool exactRequested,bool editable,CancellationToken token,SqlWriteFeedCursor? displayed=null,
+        SqlWriteFeedCursor? probeCursor=null,IReadOnlySet<string>? probeKinds=null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
-            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
+            var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed,probeCursor,probeKinds);
+            var cursor=checkpoint.Cursor;
+            if(checkpoint.Unchanged)
+                return new ActLoadSnapshot(new(),requestedId,"",null,null,null,null,new(),false,
+                    ScopedCursor:cursor,EnabledKinds:checkpoint.EnabledKinds,ReusePublished:true);
             var acts=SqlServerActs.ActsOfVersion(conn,contractId,tx,32,ct);
             var id=ResolveRequestedAct(acts,requestedId,exactRequested);
             var (totals,rules)=Totals.ReadOneWithRules(conn,contractId,ct,tx,32);
             if(totals is null) throw new InvalidOperationException("Договор КС не найден.");
             var (sheet,details,shared)=ReadActProjection(conn,contractId,id,totals,rules,ct,tx,32);
             var inputs=editable && sheet is not null && details is { ContractLocked:false }
-                ? ReadScopedActInputs(conn,tx,contractId,id,sheet,details,totals,acts,ct) : null;
+                ? ReadScopedActInputs(conn,tx,contractId,id,sheet,details,totals,acts,ct,checkpoint.EnabledKinds) : null;
             var create=editable && SqlActLifecycleCommand.IsCreationAdmitted(conn,tx,contractId,ct);
             return new ActLoadSnapshot(acts,id,"",sheet,details,totals,rules,shared,false,
-                ScopedCursor:cursor,ScopedInputs:inputs,ScopedCreationEnabled:create);
+                ScopedCursor:cursor,ScopedInputs:inputs,ScopedCreationEnabled:create,
+                EnabledKinds:checkpoint.EnabledKinds,FeedHistoryLost:checkpoint.HistoryLost);
         },token);
 
     private static bool ReadContractWriteAccess(SqlConnection conn, int contractId, CancellationToken token)
@@ -191,8 +198,10 @@ public partial class ActsEditorView
     private long _activeReadActId;
     private long? _resumeActId;
 
+
     private void UpdateActReadVisibility()
     {
+        UpdateScopedActPolling();
         if (!IsLoaded || !IsVisible)
         {
             _actExportCancellation?.Cancel();
@@ -241,9 +250,12 @@ public partial class ActsEditorView
         EditorRoot.IsEnabled = true;
     }
 
-    private async Task ReloadAsync(long? requestedActId, bool reuseList, bool requiredReadback = true)
+    private async Task ReloadAsync(long? requestedActId, bool reuseList, bool requiredReadback = true,
+        ActLoadSnapshot? prefetched = null)
     {
         if (_contractId == 0 || ActWritePending || _actLoadRequired) return;
+        if (prefetched is null) _scopedActPollCancellation?.Cancel();
+        else if (!CanPollScopedAct() || prefetched.ReusePublished) return;
         var requested = requestedActId ?? SelectedActId;
         RememberActViewport();
         _actExportCancellation?.Cancel();
@@ -287,17 +299,20 @@ public partial class ActsEditorView
 
         try
         {
-            var loaded = scopedNonce is null
+
+            var loaded = prefetched ?? (scopedNonce is null
                 ? await Task.Run(() => ReadActSnapshot(connectionString, contractId,
                     requested, cachedActs, cachedRevision, token, cachedContext, exactRequested), token)
-                : await ReadOwnedActSnapshotAsync(connectionString,scopedNonce,contractId,requested,exactRequested,scopedEditable,token);
+                : await ReadOwnedActSnapshotAsync(connectionString,scopedNonce,contractId,requested,exactRequested,scopedEditable,token));
             if (token.IsCancellationRequested || generation != _actLoadGeneration || contractId != _contractId ||
                 connectionString != _connectionString) return;
             _building = true;
             ClearActSheetState();
             _acts = loaded.Acts;
-            if(scopedNonce is not null && (_scopedHistoryActId!=loaded.ActId ||
-                loaded.ScopedCursor?.IsCompletedContinuationOf(_scopedHistoryCursor)!=true))
+
+            if(scopedNonce is not null && (loaded.FeedHistoryLost || _scopedHistoryActId!=loaded.ActId ||
+                loaded.ScopedCursor?.IsCompletedContinuationOf(_scopedHistoryCursor)!=true ||
+                _scopedActFeedCursor is not null && !loaded.ScopedCursor!.IsCompletedContinuationOf(_scopedActFeedCursor)))
                 ResetScopedActHistory();
             _actId = loaded.ActId;
             _exactOverviewActId = null;
@@ -306,6 +321,8 @@ public partial class ActsEditorView
             ApplyActSnapshot(loaded);
             ScopedReadCursor = loaded.ScopedCursor;
             _scopedHistoryCursor = loaded.ScopedCursor;
+            _scopedActFeedCursor = loaded.ScopedCursor;
+            _scopedActFeedKinds = loaded.EnabledKinds;
             _scopedHistoryActId = loaded.ActId;
             _scopedInputs = loaded.ScopedInputs;
             _scopedCreationEnabled=loaded.ScopedCreationEnabled;

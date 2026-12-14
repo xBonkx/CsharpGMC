@@ -101,7 +101,7 @@ public sealed class EstimateDocumentActionsSourceTests
     {
         var scoped = Source("EstimateView.ScopedDiscount.cs");
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async", scoped);
-        Assert.Contains("SqlFeedSnapshot.CaptureSchema32ReadCursor", scoped);
+        Assert.Contains("SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint", scoped);
         Assert.Contains("SqlContractDiscountCommand.CaptureInSnapshot", scoped);
         Assert.Contains("includeDiscount: true", scoped);
         Assert.Contains("CreateOwnedSchema32(nonce, original", scoped);
@@ -137,8 +137,7 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("ReadOwnedEstimateSnapshotAsync(scopedNonce, token, scopedProbeCursor", reload);
         Assert.Contains("loaded.ScopedCursor.IsCompletedContinuationOf(_scopedFeedCursor)", reload);
         Assert.Contains("!loaded.FeedHistoryLost", reload);
-        Assert.Contains("SqlWriteNotificationFeed.CanReuseUnchangedProjection", scoped);
-        Assert.Contains("enabled.SetEquals(probeKinds)", scoped);
+        Assert.Contains("checkpoint.Unchanged", scoped);
         var feed = Source("EstimateView.ScopedFeed.cs");
         Assert.Contains("EstimateTablePanel.IsVisibleChanged", feed);
         Assert.Contains("_scopedEstimatePollTimer?.Stop()", feed);
@@ -158,7 +157,7 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("await ApplyScopedModeAsync(snapshot, mode)", header);
         Assert.Contains("original.Preview(targetMode)", header);
         Assert.Contains("option.IsEnabled = targetMode == mode || plan?.Allowed == true", header);
-        Assert.Contains("SqlFeedSnapshot.ReadEnabledSchema32Kinds", scoped);
+        Assert.Contains("var enabled = checkpoint.EnabledKinds;", scoped);
         Assert.Contains("pending?.Adapter is SqlTotalsArticleCommand or SqlSmrModeCommand", scoped);
         Assert.Contains("loaded.ArticlesAdmitted ? loaded.ArticleOriginal : null", Source("EstimateView.xaml.cs"));
         var totals = Source("EstimateView.CostTotals.cs");

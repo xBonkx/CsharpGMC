@@ -87,28 +87,15 @@ public partial class EstimateView
         var stageReadbacks = _scopedStageReadbacks.Values.ToArray();
         return SqlFeedSnapshot.RunOwnedSchema32Async(_sqlConnectionString, nonce, (conn, tx, ct) =>
         {
-            SqlWriteFeedCursor? cursor = null;
-            IReadOnlySet<string>? enabled = null;
-            var feedHistoryLost = false;
-            if (probeCursor is not null && probeKinds is not null && pending is null &&
-                stageReadbacks.Length == 0 && !string.IsNullOrEmpty(publishedRevision))
-            {
-                var page = SqlWriteNotificationFeed.ReadCompleteWindow(conn, tx, probeCursor, token: ct);
-                // A mere bounded-window overflow needs a full read, not loss
-                // of own history. Other resync reasons invalidate old proof.
-                feedHistoryLost = page.RequiresResync && page.Reason != "CompleteWindowBudgetExceeded";
-                if (!page.RequiresResync && !page.MoreInWindow && page.Cursor.IsCompletedContinuationOf(probeCursor) &&
-                    SqlFeedSnapshot.IsSchema32ReadAdmitted(conn, tx, ct))
-                {
-                    cursor = page.Cursor;
-                    enabled = SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct);
-                    if (enabled.SetEquals(probeKinds) &&
-                        SqlWriteNotificationFeed.CanReuseUnchangedProjection(probeCursor, page, SqlTrashForgetCommand.IsTrashOnlyTarget))
-                        return new EstimateLoad(null, publishedRevision, null, null, null, null, null,
-                            cursor, EnabledKinds: enabled);
-                }
-            }
-            cursor ??= SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
+            var mayReuse = pending is null && stageReadbacks.Length == 0 &&
+                !string.IsNullOrEmpty(publishedRevision);
+            var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
+                probeCursor: mayReuse ? probeCursor : null, probeKinds: probeKinds);
+            var cursor = checkpoint.Cursor;
+            var enabled = checkpoint.EnabledKinds;
+            if (checkpoint.Unchanged)
+                return new EstimateLoad(null, publishedRevision, null, null, null, null, null,
+                    cursor, EnabledKinds: enabled);
             var document = EstimateReader.LoadSqlAsync(conn, _contractId, ct, tx, includeDiscount: true, captureNativeSectionOrders: true)
                 .GetAwaiter().GetResult();
             var metadata = Workspace.ReadDocumentMetadata(conn, _contractId, ct, tx)
@@ -118,7 +105,6 @@ public partial class EstimateView
             catch (SqlWriteDependencyException) { /* unsupported forms stay read-only */ }
             SqlTotalsArticleOriginal? articles = null;
             SqlSmrModeOriginal? mode = null;
-            enabled ??= SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct);
             var articlesAdmitted = enabled.Contains(SqlTotalsArticleCommand.FixtureKind);
             // Reuse the identity returned with the canonical safe-mode proof.
             // Unsupported legal/staged documents do not acquire a KP writer.
@@ -171,7 +157,7 @@ public partial class EstimateView
             }
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, null, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
-                trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, feedHistoryLost);
+                trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost);
         }, token);
     }
 

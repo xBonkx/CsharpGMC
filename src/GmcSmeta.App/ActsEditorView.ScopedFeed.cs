@@ -1,0 +1,102 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Threading;
+using GmcSmeta.Core.Db;
+
+namespace GmcSmeta.App;
+
+public partial class ActsEditorView
+{
+    private SqlWriteFeedCursor? _scopedActFeedCursor;
+    private IReadOnlySet<string>? _scopedActFeedKinds;
+    private DispatcherTimer? _scopedActPollTimer;
+    private CancellationTokenSource? _scopedActPollCancellation;
+
+    private void UpdateScopedActPolling()
+    {
+        if (_scopedReadNonce is null || !IsLoaded || !IsVisible)
+        {
+            StopScopedActPolling();
+            return;
+        }
+        if (_scopedActPollTimer is null)
+        {
+            _scopedActPollTimer = new DispatcherTimer(DispatcherPriority.Background)
+            {
+                Interval = TimeSpan.FromSeconds(10)
+            };
+            _scopedActPollTimer.Tick += async (_, _) => await PollScopedActFromFeedAsync();
+        }
+        _scopedActPollTimer.Start();
+    }
+
+    private void StopScopedActPolling()
+    {
+        _scopedActPollTimer?.Stop();
+        _scopedActPollCancellation?.Cancel();
+    }
+
+    private bool CanPollScopedAct() =>
+        _scopedReadNonce is not null && _contractId > 0 && IsLoaded && IsVisible && IsEnabled &&
+        Window.GetWindow(this) is { IsActive: true } && !_building && !_actLoadRequired &&
+        _actLoadCancellation is null && !_resumeActId.HasValue && !HasCacheActivity &&
+        !(IsKeyboardFocusWithin && Keyboard.FocusedElement is TextBox);
+
+    private async Task PollScopedActFromFeedAsync()
+    {
+        if (_scopedActPollCancellation is not null || !CanPollScopedAct()) return;
+        using var cancellation = new CancellationTokenSource();
+        _scopedActPollCancellation = cancellation;
+        var token = cancellation.Token;
+        var nonce = _scopedReadNonce!;
+        var connection = _connectionString;
+        var contract = _contractId;
+        var id = _actId;
+        var generation = _actLoadGeneration;
+        var attachment = _exportAttachmentGeneration;
+        var displayed = ScopedReadCursor;
+        var observed = _scopedActFeedCursor;
+        bool Current() => !token.IsCancellationRequested && CanPollScopedAct() &&
+            generation == _actLoadGeneration && attachment == _exportAttachmentGeneration &&
+            nonce == _scopedReadNonce && connection == _connectionString && contract == _contractId &&
+            id == _actId && ReferenceEquals(displayed, ScopedReadCursor) &&
+            ReferenceEquals(observed, _scopedActFeedCursor);
+        try
+        {
+            var canReuse = !_loadFailed && displayed is not null && _publishedActId == id;
+            var loaded = await ReadOwnedActSnapshotAsync(connection, nonce, contract, id, id > 0,
+                _scopedEditable, token, probeCursor: canReuse ? observed ?? displayed : null,
+                probeKinds: canReuse ? _scopedActFeedKinds : null);
+            if (!Current()) return;
+            if (loaded.ReusePublished)
+            {
+                if (loaded.ScopedCursor is not null &&
+                    loaded.ScopedCursor.IsCompletedContinuationOf(observed ?? displayed))
+                    _scopedActFeedCursor = loaded.ScopedCursor;
+                return;
+            }
+            // The SQL read is complete before we take the ordinary publication
+            // gate. A stale selection or pending draft cannot use this result.
+            await ReloadAsync(id, reuseList: false, requiredReadback: false, prefetched: loaded);
+        }
+        catch (Exception ex)
+        {
+            if (!Current()) return;
+            // Keep the displayed act and recovery text, but revoke its write
+            // admission. The next clean tick will attempt a fresh bootstrap.
+            ScopedReadCursor = null;
+            _scopedInputs = null;
+            _scopedCreationEnabled = false;
+            _loadFailed = true;
+            _contractLocked = true;
+            ApplyScopedInputAccess();
+            SetStatus("Не удалось проверить изменения КС-2: " + ex.Message, true);
+        }
+        finally
+        {
+            if (ReferenceEquals(_scopedActPollCancellation, cancellation))
+                _scopedActPollCancellation = null;
+        }
+    }
+}

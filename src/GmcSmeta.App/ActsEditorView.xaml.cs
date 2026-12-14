@@ -89,6 +89,7 @@ public partial class ActsEditorView : UserControl
             _exportAttachmentGeneration++;
             _publishedActRevision = "";
             DetachQuantityEditor();
+            StopScopedActPolling();
             CancelHiddenActRead();
         };
         Loaded += (_, _) => UpdateActReadVisibility();
@@ -154,6 +155,7 @@ public partial class ActsEditorView : UserControl
         _title = title;
         _contractLocked = true;
         _revision = "";
+        UpdateScopedActPolling();
         return ReloadAsync(selectedActId, reuseList: sameDocument, requiredReadback: false);
     }
 
@@ -246,7 +248,7 @@ public partial class ActsEditorView : UserControl
         }
         if (_scopedReadNonce is not null)
         {
-            if(_scopedPending is null) RefreshFromServer(); // never auto-replay or auto-reconcile a pending write
+            if(_scopedPending is null) await PollScopedActFromFeedAsync(); // never auto-replay or auto-reconcile a pending write
             return;
         }
         var revision = _revision;
