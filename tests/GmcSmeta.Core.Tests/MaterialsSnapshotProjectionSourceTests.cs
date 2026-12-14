@@ -45,11 +45,14 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         var branch=code[scoped..legacy];
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async",branch);
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, owner)",branch);
-        Assert.Contains("MaterialsDataInSnapshot(conn, tx, contract, ct)",branch);
-        Assert.Contains("ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, ct)",branch);
+        Assert.Contains("ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, cursor, ct)",branch);
+        var feed=Read("EstimateView.ScopedMaterialsFeed.cs","GmcSmeta.App");
+        Assert.Contains("MaterialsDataInSnapshot(conn, tx, contract, token)",feed);
+        Assert.Contains("ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token)",feed);
         Assert.Contains("!ReferenceEquals(owner, _scopedCursor)",branch);
         Assert.Contains("HasGridEdit(MaterialsGrid)",branch);
-        Assert.Contains("_materialsCellBaseline = null",branch);
+        Assert.Contains("PublishScopedMaterialsSnapshot(scoped, prepared, expected)",branch);
+        Assert.Contains("_materialsCellBaseline = null",feed);
         Assert.DoesNotContain("RevisionAsync",branch);
         Assert.DoesNotContain("ReadCellWriteBaseline",branch);
         var endSnapshot=branch.IndexOf("}, token);",StringComparison.Ordinal);
@@ -82,7 +85,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("Select(p => p.Id).Order().SequenceEqual(ids)",scoped);
         Assert.Contains("SqlCostGroupOriginal.FromOwnedMaterials(rows, group.Name, group.Unit)",scoped);
         Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup",scoped);
-        Assert.Contains("cursor.ProtocolEpoch == owner.ProtocolEpoch",scoped);
+        Assert.Contains("cursor.ProtocolEpoch != owner.ProtocolEpoch",scoped);
         var shared=Read("EstimateView.ScopedCells.cs","GmcSmeta.App");
         Assert.Contains("ReadScopedCellsForIds(",scoped);
         Assert.DoesNotContain("SqlPlainPositionRead.ReviewSchema32NoteTargets",scoped);
