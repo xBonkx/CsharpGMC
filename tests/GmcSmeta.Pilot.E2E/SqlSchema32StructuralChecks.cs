@@ -1,5 +1,6 @@
 using System.Data;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 /// <summary>Owned synthetic structural and SAFE SMR rehearsals. No ordinary
@@ -1420,7 +1421,7 @@ internal static class SqlSchema32StructuralChecks
         var signedSiblingId=Await(signedSibling.ReadConfirmedCreatedIdAsync(cs,session,
             Applied(signedSibling.Intent,signedSibling)));
         var lifecycleStage=restoredLegalStage;
-        foreach(var mode in new[]{ "percent", "pos", "systems" })
+        foreach(var lifecycleMode in new[]{ "percent", "pos", "systems" })
         {
             using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
             using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
@@ -1440,7 +1441,7 @@ internal static class SqlSchema32StructuralChecks
                 cmd.Parameters.Add("@rest",SqlDbType.BigInt).Value=legalRest;
                 cmd.Parameters.Add("@stage",SqlDbType.BigInt).Value=lifecycleStage;
                 cmd.Parameters.Add("@full",SqlDbType.BigInt).Value=legalParent;
-                cmd.Parameters.Add("@mode",SqlDbType.NVarChar,16).Value=mode;
+                cmd.Parameters.Add("@mode",SqlDbType.NVarChar,16).Value=lifecycleMode;
                 cmd.ExecuteNonQuery();
                 tx.Commit();
             }
@@ -1450,10 +1451,10 @@ internal static class SqlSchema32StructuralChecks
             var calculatedValues=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
                 (conn,tx,ct)=>calculatedDelete.ReadReceiptValues(conn,tx,ct),default));
             var parentSmr=new SqlWriteTarget(SqlWriteEntity.Contract,legalParent,"smr_amount");
-            var expectedDeleted=mode switch { "percent"=>13d, "pos"=>51d, _=>20d };
+            var expectedDeleted=lifecycleMode switch { "percent"=>13d, "pos"=>51d, _=>20d };
             Check(calculatedAck.Receipt!.Changes.All(c=>calculatedValues[c.Target].Equals(c.After)) &&
                 calculatedValues[parentSmr].Equals(SqlWriteValue.From(expectedDeleted)),
-                "Calculated remainder deletion failed exact parent money receipt: "+mode);
+                "Calculated remainder deletion failed exact parent money receipt: "+lifecycleMode);
             var calculatedTrash=Await(SqlServerTrash.ReadOwnedStageEntriesAsync(cs,nonce,legalParent,epoch)).Single();
             var calculatedRestore=SqlStageRestoreCommand.CreateOwnedSchema32(nonce,
                 Await(SqlStageRestoreCommand.CaptureOwnedEntryAsync(cs,nonce,calculatedTrash,legalParent,epoch)),Guid.NewGuid(),peer);
@@ -1461,12 +1462,12 @@ internal static class SqlSchema32StructuralChecks
             var calculatedRestored=Await(calculatedRestore.ReadConfirmedRestoredIdAsync(cs,peer,calculatedRestoreAck));
             var calculatedRestoreValues=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
                 (conn,tx,ct)=>calculatedRestore.ReadReceiptValues(conn,tx,ct),default));
-            var expectedRestored=mode switch { "percent"=>13.6d, "pos"=>54d, _=>32d };
+            var expectedRestored=lifecycleMode switch { "percent"=>13.6d, "pos"=>54d, _=>32d };
             Check(calculatedRestored!=lifecycleStage &&
                 calculatedRestoreAck.Receipt!.Changes.All(c=>calculatedRestoreValues[c.Target].Equals(c.After)) &&
                 calculatedRestoreValues[parentSmr].Equals(SqlWriteValue.From(expectedRestored)) &&
                 Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,legalParent)).Rows.Single().PerStage.Sum()==3m,
-                "Calculated remainder restoration failed exact parent money or quantity receipt: "+mode);
+                "Calculated remainder restoration failed exact parent money or quantity receipt: "+lifecycleMode);
             lifecycleStage=calculatedRestored;
         }
         Pass("s1_schema32_signed_sibling_calculated_rest_stage_delete_restore");

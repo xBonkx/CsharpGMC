@@ -73,7 +73,7 @@ internal static class SqlSchema32NoteWriterChecks
             }
             // Existing procurement identity and directory entries only. Seed
             // before guards on the owned synthetic catalog, never via new writers.
-            using (var finance = new SqlCommand("""
+            using (var financeSeed = new SqlCommand("""
                 UPDATE dbo.contracts SET smr_mode=N'sum',discount_percent=7.5 WHERE id=@main;
                 IF @@ROWCOUNT<>1 THROW 51007,'Missing main fixture',1;
                 UPDATE dbo.contracts SET smr_mode=N'percent' WHERE id=@percent;
@@ -87,14 +87,14 @@ internal static class SqlSchema32NoteWriterChecks
                 IF @@ROWCOUNT<>34 THROW 51007,'Missing procurement fixture rows',1;
                 """,conn,tx))
             {
-                finance.Parameters.Add("@main",SqlDbType.BigInt).Value=contract;
-                finance.Parameters.Add("@percent",SqlDbType.BigInt).Value=percentContract;
-                finance.Parameters.Add("@structural",SqlDbType.BigInt).Value=structuralContract;
-                finance.Parameters.Add("@first",SqlDbType.BigInt).Value=row+400;
-                finance.Parameters.Add("@last",SqlDbType.BigInt).Value=row+431;
-                finance.Parameters.Add("@linked",SqlDbType.BigInt).Value=otherRow+400;
-                finance.Parameters.Add("@signed",SqlDbType.BigInt).Value=signedRow+400;
-                finance.ExecuteNonQuery();
+                financeSeed.Parameters.Add("@main",SqlDbType.BigInt).Value=contract;
+                financeSeed.Parameters.Add("@percent",SqlDbType.BigInt).Value=percentContract;
+                financeSeed.Parameters.Add("@structural",SqlDbType.BigInt).Value=structuralContract;
+                financeSeed.Parameters.Add("@first",SqlDbType.BigInt).Value=row+400;
+                financeSeed.Parameters.Add("@last",SqlDbType.BigInt).Value=row+431;
+                financeSeed.Parameters.Add("@linked",SqlDbType.BigInt).Value=otherRow+400;
+                financeSeed.Parameters.Add("@signed",SqlDbType.BigInt).Value=signedRow+400;
+                financeSeed.ExecuteNonQuery();
             }
             // PilotSchema declares note NOT NULL. Exercise the explicitly
             // supported nullable note variant only on this fresh synthetic
