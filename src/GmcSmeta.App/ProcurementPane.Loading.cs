@@ -146,6 +146,8 @@ public partial class ProcurementPane
     private void SuspendBuyReads()
     {
         InvalidateBuyReportVisit();
+        // A modal command or old context menu must not survive a hidden visit.
+        if (_scopedBuyNonce is not null) ++_scopedBuySelectionVersion;
         _scopedBuyPollTimer?.Stop();
         _scopedBuyPollCancellation?.Cancel();
         CancelBuyFilter();
