@@ -89,14 +89,14 @@ public static class SqlServerKsContractScope
         foreach (var doc in local)
             byId.TryAdd(doc.Id, doc);
         var singleMain = SingleMainNumber(local);
-        Document? FindBase(long id) => byId.GetValueOrDefault(id);
-        string? FindSingleMain() => singleMain;
-        var number = EffectiveNumber(selected, FindBase, FindSingleMain);
+        Func<long, Document?> findBase = id => byId.GetValueOrDefault(id);
+        Func<string?> findSingleMain = () => singleMain;
+        var number = EffectiveNumber(selected, findBase, findSingleMain);
         if (number.Length == 0 && selected.Kind is not ("main" or "dop"))
             return new[] { selected };
         // Python groups by effective number within the object, including a blank number.
         return local.Where(d => (d.Kind == "main" || d.Kind == "dop") &&
-                EffectiveNumber(d, FindBase, FindSingleMain) == number)
+                EffectiveNumber(d, findBase, findSingleMain) == number)
             .OrderBy(d => d.Id).ToList();
     }
 
