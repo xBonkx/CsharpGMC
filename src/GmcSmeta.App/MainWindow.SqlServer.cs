@@ -346,8 +346,14 @@ public partial class MainWindow
     {
         try
         {
-            if (_serverConn is null || _sqlConnectionString is null) return;
-            if (expectedRevision is not null && !DocumentMatchesServer(doc, expectedRevision))
+            if (_serverConn is null || _sqlConnectionString is not { } connection) return;
+            var route = CaptureDocumentFileRoute(connection);
+            if (route is null || !DocumentFileRouteCurrent(route)) return;
+            if (route.Nonce is not null)
+            {
+                if (!DocumentLocallyCurrent(doc) || !CanStartDocumentMutation(doc)) return;
+            }
+            else if (expectedRevision is not null && !DocumentMatchesServer(doc, expectedRevision))
                 throw new InvalidOperationException("Документ изменился. Обновите смету.");
             var docs = _docs.Where(d => d.ObjectId == doc.ObjectId)
                 .OrderBy(d => d.Order).ThenBy(d => d.Id)
@@ -357,7 +363,11 @@ public partial class MainWindow
                 StatusText.Text = "В объекте один документ — сравнивать не с чем.";
                 return;
             }
-            var dialog = new CompareDialog(_sqlConnectionString, doc.Id, docs) { Owner = this };
+            bool SelectionCurrent(int a, int b) => DocumentFileRouteCurrent(route) &&
+                a != b && _docs.Any(d => d.Id == a && d.ObjectId == doc.ObjectId && CanStartDocumentMutation(d)) &&
+                _docs.Any(d => d.Id == b && d.ObjectId == doc.ObjectId && CanStartDocumentMutation(d));
+            var dialog = new CompareDialog(connection, doc.Id, docs, route.Nonce, doc.ObjectId,
+                route.ScopedOwner?.ScopedCursor, route.Nonce is null ? null : SelectionCurrent) { Owner = this };
             dialog.ShowDialog();
         }
         catch (Exception ex)
