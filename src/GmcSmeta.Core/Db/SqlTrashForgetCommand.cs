@@ -9,6 +9,8 @@ namespace GmcSmeta.Core.Db;
 internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind = "fixture32_trash_forget";
+    internal static bool IsTrashOnlyTarget(SqlWriteTarget target) =>
+        target.Entity == SqlWriteEntity.Trash && target.Field == "snapshot";
     internal string FixtureNonce { get; }
     internal SqlWriteIntent Intent { get; }
     public string Kind => FixtureKind;
