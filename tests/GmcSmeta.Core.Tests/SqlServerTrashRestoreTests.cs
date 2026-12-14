@@ -43,6 +43,24 @@ public sealed class SqlServerTrashRestoreTests
     }
 
     [Fact]
+    public void StreamedTrashDigestPreservesExactUtf8WithoutBomAcrossChunkBoundaries()
+    {
+        // The surrogate pair straddles the 4096-character reader buffer.
+        var payload = new string('x', 4095) + "😀КП" + new string('я', 8192) + "\r\n";
+        string Expected(string value) => Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
+        using var source = new StringReader(payload);
+        Assert.Equal(Expected(payload), SqlServerTrash.DigestPayload(source));
+        using var modified = new StringReader(payload + " ");
+        Assert.Equal(Expected(payload + " "), SqlServerTrash.DigestPayload(modified));
+        using var empty = new StringReader("");
+        Assert.Equal(Expected(""), SqlServerTrash.DigestPayload(empty));
+        using var cancelled = new StringReader(payload);
+        Assert.Throws<OperationCanceledException>(() =>
+            SqlServerTrash.DigestPayload(cancelled, new CancellationToken(true)));
+    }
+
+    [Fact]
     public void SnapshotCaptureOnlyOmitsKnownServerGeneratedRowVersion()
     {
         Assert.False(TrashRestoreSafety.ShouldStoreColumn("agreements", "row_version", new byte[8]));
