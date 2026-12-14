@@ -267,19 +267,6 @@ public static partial class SqlServerTrash
         return rows;
     }
 
-    private static List<long> IdListIn(SqlConnection conn, SqlTransaction tx, string template,
-        IReadOnlyList<long> ids)
-    {
-        var result = new List<long>();
-        if (ids.Count == 0) return result;
-        var list = string.Join(", ", ids.Select(i => i.ToString(CultureInfo.InvariantCulture)));
-        using var cmd = new SqlCommand(string.Format(CultureInfo.InvariantCulture, template, list), conn, tx);
-        using var r = cmd.ExecuteReader();
-        while (r.Read())
-            result.Add(SqlInteger.ReadInt64(r, 0));
-        return result;
-    }
-
     private static List<long> IdList(SqlConnection conn, SqlTransaction tx, string sql, long id)
     {
         var result = new List<long>();
