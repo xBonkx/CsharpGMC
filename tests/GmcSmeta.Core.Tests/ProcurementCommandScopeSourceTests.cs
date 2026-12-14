@@ -83,12 +83,12 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async", load);
         Assert.Contains("scoped?.Cursor.IsCompletedContinuationOf(_scopedBuyHistoryCursor)", load);
         Assert.Contains("scoped!.Cursor.IsCompletedContinuationOf(pending.Cursor)", load);
-        Assert.Contains("if (pendingContinuation) RecordScopedBuyHistory(pending);", load);
+        Assert.Contains("CompleteScopedBuyReadback(pending, pendingContinuation, matches);", load);
         Assert.Contains("_scopedBuyHistoryCursor = scoped?.Cursor;", load);
         Assert.Contains("pendingContinuation && RequireScopedBuyReadback(pending, scoped!", load);
         Assert.Contains("_pendingScopedBuy is { Result: null }", load);
         Assert.Contains("_scopedBuySnapshot = scoped;", load);
-        Assert.Contains("ClearScopedBuyPending();", load);
+        Assert.Contains("ClearScopedBuyPending();", owner);
         Assert.Contains("await queue.EnqueueScoped(pending.Command, _scopedBuyOrder.Reserve())", owner);
         Assert.Contains("await queue.SealScopedAndDrainAsync()", owner);
         Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32", owner);
@@ -115,7 +115,15 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("dialog.EnableSupplierCompletion(ScopedSupplierNames(basis))", owner);
         Assert.Contains("SupplierCompletion.Attach(e.EditingElement, ScopedSupplierNames(basis))", pane);
         Assert.Contains("command.CreateInverse(_scopedBuySession, previous.Result, Guid.NewGuid())", owner);
-        Assert.Contains("RecordScopedBuyHistory(pending);", load);
+        Assert.Contains("RecordScopedBuyHistory(pending);", owner);
+        Assert.Contains("var historyRetained = continuation && matches;", owner);
+        Assert.Contains("catch (InvalidOperationException) { historyRetained = false; }", owner);
+        var settle = owner.IndexOf("private void CompleteScopedBuyReadback(", StringComparison.Ordinal);
+        var clearHistory = owner.IndexOf("if (!historyRetained)", settle, StringComparison.Ordinal);
+        var clearPending = owner.IndexOf("ClearScopedBuyPending();", settle, StringComparison.Ordinal);
+        Assert.True(settle >= 0 && clearHistory > settle && clearPending > clearHistory);
+        Assert.Contains("_scopedBuyUndo.Clear();", owner[clearHistory..clearPending]);
+        Assert.Contains("_scopedBuyRedo.Clear();", owner[clearHistory..clearPending]);
         Assert.Contains("SqlWriteReceipt.RequireConfirmed", owner);
         Assert.Contains("pending.Direction < 0 ? _scopedBuyUndo : _scopedBuyRedo", owner);
         Assert.Contains("if (_scopedBuyNonce is not null)", pane);
@@ -208,7 +216,7 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("ReadBuyDeltaOwnedSchema32Async", incremental);
         Assert.Contains("_scopedBuyHistoryCursor is not { } observed", incremental);
         Assert.Contains("_contractId, ids, observed, _snapshotDay", incremental);
-        Assert.Contains("if (delta.HistoryDiscontinuity)", incremental);
+        Assert.Contains("if (delta.HistoryDiscontinuity || !delta.ObservedCursor.IsCompletedContinuationOf(pending.Cursor))", incremental);
         Assert.Contains("_scopedBuyHistoryCursor = null;", incremental);
         Assert.Contains("_scopedBuyHistoryCursor = delta.ObservedCursor;", incremental);
         Assert.Contains("!current.IsCompletedContinuationOf(displayed)", sql);
@@ -216,6 +224,7 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("delta.HistoryDiscontinuity || !delta.ObservedCursor.IsCompletedContinuationOf(basis.Cursor)", sql);
         Assert.Contains("RequireScopedBuyReadback(pending, merged)", incremental);
         Assert.Contains("PublishBuyReplacements(replacements)", incremental);
+        Assert.Contains("CompleteScopedBuyReadback(pending, continuation: true, matches: matches);", incremental);
         Assert.Contains("basis.Originals.SetItems", sql);
         Assert.Contains("ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)", sql);
     }
