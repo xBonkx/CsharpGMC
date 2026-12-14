@@ -20,7 +20,7 @@ public static class Inventory
 {
     private const RegexOptions SqlOptions = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
     private const string Identifier = @"(?:\[[#@]?[A-Za-z_][A-Za-z_0-9]*\]|[#@]?[A-Za-z_][A-Za-z_0-9]*)";
-    private const string Target = @"(?<table>(?:" + Identifier + @"\s*\.\s*){0,3}" + Identifier + @")(?![A-Za-z_0-9]|\s*\.)";
+    private const string Target = @"(?!(?:INTO|FROM|SET)\b)(?<table>(?:" + Identifier + @"\s*\.\s*){0,3}" + Identifier + @")(?![A-Za-z_0-9]|\s*\.)";
     private const string DmlVerb = @"\b(?:INSERT\s+(?:INTO\s+)?|UPDATE\s+|DELETE\s+(?:FROM\s+)?|MERGE\s+(?:INTO\s+)?|TRUNCATE\s+TABLE\s+|BULK\s+INSERT\s+)";
     private static readonly Regex SqlWrite = new(DmlVerb + Target, SqlOptions);
     private static readonly Regex SqlInto = new(@"\b(?:SELECT|OUTPUT)\b[^;]*?\bINTO\s+" + Target, SqlOptions);
