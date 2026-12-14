@@ -31,7 +31,7 @@ public static partial class SqlServerProcurement
         return null;
     }
 
-    private sealed record ExtraInspection(ExtraDeleteDecision Decision, long SystemId);
+    private sealed record ExtraInspection(ExtraDeleteDecision Decision, long SystemId, long ProcurementCount);
 
     // Keep every original dependency predicate and lock hint; project the system
     // identity in the same read and preserve input order for preview and audit.
@@ -42,7 +42,7 @@ public static partial class SqlServerProcurement
         const string sql = @"SELECT p.id,p.system_id,p.name,c.locked,
             CASE WHEN p.out_of_kp=1 AND p.parent_id IS NULL THEN 1 ELSE 0 END,
             CASE WHEN EXISTS(SELECT 1 FROM dbo.positions ch WITH(UPDLOCK,HOLDLOCK)
-                             WHERE ch.parent_id=p.id) THEN 1 ELSE 0 END,
+                             WHERE ch.parent_id=p.id OR ch.stage_src=p.id) THEN 1 ELSE 0 END,
             CASE WHEN EXISTS(SELECT 1 FROM dbo.act_lines a WITH(UPDLOCK,HOLDLOCK)
                              WHERE a.position_id=p.id) THEN 1 ELSE 0 END,
             CASE WHEN EXISTS(SELECT 1 FROM dbo.movements m WITH(UPDLOCK,HOLDLOCK)
@@ -56,16 +56,21 @@ public static partial class SqlServerProcurement
             CASE WHEN ISNULL(p.price,0)<>0 OR p.purchase_price IS NOT NULL OR p.work_price IS NOT NULL OR p.work_cost IS NOT NULL OR p.work_sell IS NOT NULL OR
                         EXISTS(SELECT 1 FROM dbo.procurement pr WITH(UPDLOCK,HOLDLOCK)
                                WHERE pr.position_id=p.id AND pr.cost_price IS NOT NULL)
-                 THEN 1 ELSE 0 END
+                 THEN 1 ELSE 0 END,
+            (SELECT COUNT_BIG(*) FROM dbo.procurement pr WITH(UPDLOCK,HOLDLOCK) WHERE pr.position_id=p.id)
             FROM dbo.positions p WITH(UPDLOCK,HOLDLOCK)
-            JOIN dbo.systems sy ON sy.id=p.system_id
+            JOIN dbo.systems sy WITH(HOLDLOCK) ON sy.id=p.system_id
             JOIN dbo.contracts c WITH(UPDLOCK,HOLDLOCK) ON c.id=sy.contract_id
             JOIN dbo.objects o WITH(HOLDLOCK) ON o.id=c.object_id
             WHERE sy.contract_id=@contract AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0 AND p.id IN (";
         var found = new Dictionary<long, ExtraInspection>(ids.Count);
         foreach (var chunk in ids.Chunk(256))
         {
-            using var cmd = new SqlCommand(sql +
+            // Preview is read-only; only the caller-owned write transaction
+            // holds dependency ranges until the final DML and receipt.
+            var query = tx is null ? sql.Replace(" WITH(UPDLOCK,HOLDLOCK)", "", StringComparison.Ordinal)
+                .Replace(" WITH(HOLDLOCK)", "", StringComparison.Ordinal) : sql;
+            using var cmd = new SqlCommand(query +
                 string.Join(",", Enumerable.Range(0, chunk.Length).Select(i => $"@p{i}")) + ")", conn, tx);
             cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             for (var i = 0; i < chunk.Length; i++)
@@ -80,7 +85,7 @@ public static partial class SqlServerProcurement
                     IsTrue(6), IsTrue(7), IsTrue(8), IsTrue(9), IsTrue(10));
                 var decision = new ExtraDeleteDecision(id, reader.GetString(2),
                     reason is null ? "READY" : failed, reason ?? "Можно безопасно удалить.");
-                if (!found.TryAdd(id, new ExtraInspection(decision, systemId)))
+                if (!found.TryAdd(id, new ExtraInspection(decision, systemId, SqlInteger.ReadInt64(reader, 11))))
                     throw new DBConcurrencyException("Повторные данные доппозиции.");
             }
         }
@@ -88,7 +93,7 @@ public static partial class SqlServerProcurement
         for (var i = 0; i < ids.Count; i++)
             result[i] = found.TryGetValue(ids[i], out var item) ? item :
                 new ExtraInspection(new ExtraDeleteDecision(ids[i], "", failed,
-                    ExtraDeletionBlocker(false, false, false, false, false, false, false, false, false)!), 0);
+                    ExtraDeletionBlocker(false, false, false, false, false, false, false, false, false)!), 0, 0);
         return result;
     }
 
@@ -135,19 +140,32 @@ public static partial class SqlServerProcurement
             return SqlServerDatabase.SaveResult.Fail(
                 "Удаление всей группы отменено: " +
                 string.Join("; ", problems.Select(x => $"#{x.PositionId}: {x.Reason}")), rev);
+        ApplyExtraDeletion(conn, tx, contractId, plan);
+        var next = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        tx.Commit();
+        return new SqlServerDatabase.SaveResult(true, null, next);
+    }
+
+    // Shared business DML. The caller owns admission, the exact original
+    // dependency inspection, transaction, journal/legacy revision and COMMIT.
+    private static void ApplyExtraDeletion(SqlConnection conn, SqlTransaction tx, int contractId,
+        IReadOnlyList<ExtraInspection> plan)
+    {
+        if (!ReferenceEquals(tx.Connection, conn) || plan.Count == 0 ||
+            plan.Any(item => item.Decision.State != "READY" || item.SystemId <= 0))
+            throw new InvalidOperationException("Требуется проверенный атомарный план удаления.");
         var systems = plan.Select(item => item.SystemId).Distinct().ToArray();
-        // Keep individual DML and audit order. Each group has at most 192
-        // statements; any unexpected position delete rolls back the transaction.
-        foreach (var chunk in plan.Chunk(64))
+        // Reuse the common exact DML-count batch (up to 128 commands).
+        // NOCOUNT and triggers cannot be mistaken for a successful deletion.
+        foreach (var chunk in plan.Chunk(32))
         {
-            using var batch = new SqlBatch(conn, tx);
-            var positionDeletes = new List<SqlBatchCommand>(chunk.Length);
+            var commands = new List<SqlBatchCommand>(chunk.Length * 3);
             foreach (var item in chunk)
             {
                 var id = item.Decision.PositionId;
                 var procurement = new SqlBatchCommand("DELETE FROM dbo.procurement WHERE position_id=@id");
                 procurement.Parameters.Add(new SqlParameter("@id", SqlDbType.BigInt) { Value = id });
-                batch.BatchCommands.Add(procurement);
+                commands.Add(procurement);
 
                 var remove = new SqlBatchCommand(
                     "DELETE p FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
@@ -156,8 +174,7 @@ public static partial class SqlServerProcurement
                 remove.Parameters.Add(new SqlParameter("@id", SqlDbType.BigInt) { Value = id });
                 remove.Parameters.Add(new SqlParameter("@sys", SqlDbType.BigInt) { Value = item.SystemId });
                 remove.Parameters.Add(new SqlParameter("@contract", SqlDbType.BigInt) { Value = contractId });
-                batch.BatchCommands.Add(remove);
-                positionDeletes.Add(remove);
+                commands.Add(remove);
 
                 var log = new SqlBatchCommand(
                     "INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id) " +
@@ -166,11 +183,13 @@ public static partial class SqlServerProcurement
                 log.Parameters.Add(new SqlParameter("@id", SqlDbType.BigInt) { Value = id });
                 log.Parameters.Add(new SqlParameter("@details", SqlDbType.NVarChar, -1) { Value = "Пакетное удаление вне КП без движений и связей" });
                 log.Parameters.Add(new SqlParameter("@contract", SqlDbType.BigInt) { Value = contractId });
-                batch.BatchCommands.Add(log);
+                commands.Add(log);
             }
-            batch.ExecuteNonQuery();
-            if (positionDeletes.Any(command => command.RecordsAffected != 1))
-                throw new DBConcurrencyException("Строка изменилась при удалении.");
+            var counts = SqlDmlCount.ExecuteBatch(conn, tx, commands);
+            for (var i = 0; i < chunk.Length; i++)
+                if (counts[i * 3] != chunk[i].ProcurementCount ||
+                    counts[i * 3 + 1] != 1 || counts[i * 3 + 2] != 1)
+                    throw new DBConcurrencyException("Удаление позиции, закупки или запись аудита не подтверждены.");
         }
         foreach (var systemId in systems)
         {
@@ -181,8 +200,18 @@ public static partial class SqlServerProcurement
             renumber.Parameters.Add("@sys", SqlDbType.BigInt).Value = systemId;
             renumber.ExecuteNonQuery();
         }
-        var next = SqlServerDatabase.BumpPositionRevision(conn, tx);
-        tx.Commit();
-        return new SqlServerDatabase.SaveResult(true, null, next);
+        // Verify absence after all DML, not merely the pre-trigger row counts.
+        foreach (var chunk in plan.Chunk(256))
+        {
+            var parameters = string.Join(",", Enumerable.Range(0, chunk.Length).Select(i => $"@id{i}"));
+            using var verify = new SqlCommand(
+                "SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.positions WHERE id IN (" + parameters +
+                ")) OR EXISTS(SELECT 1 FROM dbo.procurement WHERE position_id IN (" + parameters +
+                ")) THEN 0 ELSE 1 END", conn, tx);
+            for (var i = 0; i < chunk.Length; i++)
+                verify.Parameters.Add($"@id{i}", SqlDbType.BigInt).Value = chunk[i].Decision.PositionId;
+            if (SqlInteger.RequireInt32(verify.ExecuteScalar()) != 1)
+                throw new DBConcurrencyException("После удаления остались позиции или закупочные строки.");
+        }
     }
 }
