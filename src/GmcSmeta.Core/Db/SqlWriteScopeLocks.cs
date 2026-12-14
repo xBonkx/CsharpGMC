@@ -24,7 +24,18 @@ public sealed class SqlWriteScopeLockException : InvalidOperationException
 /// </summary>
 public static class SqlWriteScopeLocks
 {
-    internal const int MaxRequests=1000;
+    internal const int MaxRequests = 1000;
+    internal const int ReservedExecutorRequests = 2; // operation + protocol
+    internal const int MaxDomainRequests = MaxRequests - ReservedExecutorRequests;
+
+    // Enforce the existing SQL batch budget at preparation, before a FIFO
+    // reservation or connection is opened. Do not split an atomic intent.
+    internal static void RequireDomainBudget(SqlWriteScopePlan domain)
+    {
+        ArgumentNullException.ThrowIfNull(domain);
+        if (domain.Requests.Count > MaxDomainRequests)
+            throw new SqlWriteDependencyException("Complete atomic operation exceeds the transaction scope budget.");
+    }
     public static void Acquire(SqlConnection connection, SqlTransaction transaction,
         SqlWriteScopePlan plan, int lockTimeoutMs = 15000)
     {
