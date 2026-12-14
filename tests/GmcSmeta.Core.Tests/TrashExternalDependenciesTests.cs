@@ -72,9 +72,9 @@ public sealed class TrashExternalDependenciesTests
         var preflight = restore.IndexOf("RequireNoExternalDependencies(conn, tx, root)", StringComparison.Ordinal);
         Assert.True(preflight >= 0 && preflight < restore.IndexOf("InsertReplacementObject(conn", StringComparison.Ordinal));
         var forget = restore[restore.IndexOf("public static bool Forget", StringComparison.Ordinal)..];
-        Assert.True(forget.IndexOf("RequireNoExternalDependencies(conn, tx, snapshot.RootElement)", StringComparison.Ordinal) <
-            forget.IndexOf("DELETE dbo.trash", StringComparison.Ordinal));
-        Assert.Contains("SnapshotRows(snapshot.RootElement, table, columns[table])", forget);
+        var guardIndex = forget.IndexOf("RequireNoExternalDependencies(conn, tx, root)", StringComparison.Ordinal);
+        Assert.True(guardIndex >= 0 && guardIndex < forget.IndexOf("DELETE dbo.trash", StringComparison.Ordinal));
+        Assert.Contains("SnapshotRows(root, table, columns[table])", forget);
         var guard = Source("GmcSmeta.Core/Db/TrashExternalDependencies.cs");
         foreach (var table in new[] { "gmc_letters", "gmc_letter_history", "gmc_pto_packages", "gmc_pto_history",
             "gmc_pto_object_profiles", "gmc_pto_releases", "gmc_passports", "gmc_passport_history",
