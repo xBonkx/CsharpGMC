@@ -770,7 +770,8 @@ public static partial class SqlServerProcurement
     }
 
     public static IReadOnlyList<MovementHistoryRow> MovementsForPosition(
-        SqlConnection conn, int contractId, long positionId, CancellationToken token = default)
+        SqlConnection conn, int contractId, long positionId, CancellationToken token = default,
+        SqlTransaction? tx = null)
     {
         token.ThrowIfCancellationRequested();
         using var cmd = new SqlCommand(
@@ -780,7 +781,7 @@ public static partial class SqlServerProcurement
             "JOIN dbo.positions p ON p.id=m.position_id " +
             "JOIN dbo.systems sy ON sy.id=p.system_id " +
             "WHERE sy.contract_id=@contract AND m.position_id=@position " +
-            "ORDER BY m.[date] DESC,m.id DESC", conn);
+            "ORDER BY m.[date] DESC,m.id DESC", conn, tx);
         cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
         cmd.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
         using var registration = SqlReadCancellation.Register(cmd, token);
@@ -793,6 +794,33 @@ public static partial class SqlServerProcurement
         }
         token.ThrowIfCancellationRequested();
         return movements;
+    }
+
+    internal static Task<IReadOnlyList<MovementHistoryRow>> ReadMovementHistoryOwnedSchema32Async(
+        string cs, string nonce, int contractId, BuyRow displayed, SqlWriteFeedCursor cursor,
+        CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(displayed);
+        if (contractId <= 0 || displayed.PositionId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
+        return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+        {
+            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, cursor);
+            IReadOnlyList<BuyRow> rows;
+            using (var cmd = new SqlCommand(BuyRowsQuery(1), conn, tx))
+            {
+                cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+                cmd.Parameters.Add("@pos0", SqlDbType.BigInt).Value = displayed.PositionId;
+                using var registration = SqlReadCancellation.Register(cmd, ct);
+                using var reader = SqlReadCancellation.ExecuteReader(cmd, ct);
+                rows = ReadBuyRows(reader, DateTime.Today, ct);
+            }
+            if (rows.Count != 1 || rows[0].Structure != displayed.Structure ||
+                rows[0].Name != displayed.Name || rows[0].Unit != displayed.Unit ||
+                rows[0].Qty != displayed.Qty || rows[0].Received != displayed.Received ||
+                rows[0].Issued != displayed.Issued || rows[0].LastIssueDate != displayed.LastIssueDate)
+                throw new SqlWriteDependencyException("Позиция или остатки изменились. Обновите закупки.");
+            return MovementsForPosition(conn, contractId, displayed.PositionId, ct, tx);
+        }, token);
     }
 
     /// <summary>Python proc_view.py:delete_movement never deletes shipment-backed issues.</summary>

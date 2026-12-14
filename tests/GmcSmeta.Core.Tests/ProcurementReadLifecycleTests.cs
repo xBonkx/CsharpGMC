@@ -142,4 +142,28 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("allowIneligible: true", projection);
         Assert.Contains("schema32Fixture: true", projection);
     }
+
+    [Fact]
+    public void OwnedProcurementHostAndMovementHistoryDoNotFallBackToLegacyReader()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "ProcurementPane.Loading.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        string Read(string name) => File.ReadAllText(Path.Combine(app, name));
+        Assert.Contains("new ProcurementPane(_sqlConnectionString, _contractId, _estimate.Title, _scopedReadNonce)", Read("EstimateView.xaml.cs"));
+        Assert.Contains("new ProcurementWindow(connection, doc.Id, doc.Title, nonce)", Read("MainWindow.SqlServer.cs"));
+        Assert.Contains("DocumentFileRouteCurrent(route)", Read("MainWindow.SqlServer.cs"));
+        Assert.Contains("ReadMovementHistoryOwnedSchema32Async", Read("ProcurementPane.Loading.cs"));
+        Assert.Contains("HasPublishedBuySnapshot", Read("ProcurementPane.Filtering.cs"));
+        Assert.Contains("if (_scopedBuyNonce is not null)", Read("ProcurementPane.Exports.cs"));
+        var sql = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerProcurement.cs"));
+        var history = sql[sql.IndexOf("internal static Task<IReadOnlyList<MovementHistoryRow>> ReadMovementHistoryOwnedSchema32Async", StringComparison.Ordinal)..
+            sql.IndexOf("/// <summary>Python proc_view.py:delete_movement", StringComparison.Ordinal)];
+        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, cursor)", history);
+        Assert.Contains("rows[0].Structure != displayed.Structure", history);
+        Assert.Contains("MovementsForPosition(conn, contractId, displayed.PositionId, ct, tx)", history);
+        Assert.DoesNotContain("SqlServerDatabase.Revision", history);
+    }
 }

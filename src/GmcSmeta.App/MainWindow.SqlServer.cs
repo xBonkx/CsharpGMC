@@ -238,8 +238,19 @@ public partial class MainWindow
         try
         {
             if (_serverConn is null || _sqlConnectionString is null) return;
+            var connection = _sqlConnectionString;
+            var route = CaptureDocumentFileRoute(connection);
+            if (route is null || !DocumentFileRouteCurrent(route)) return;
+            if (route.Nonce is { } nonce)
+            {
+                if (doc.Kind is not ("main" or "dop") || doc.IsStage || doc.StageRest ||
+                    !_docs.Any(current => Equals(current, doc)) ||
+                    !_objects.Any(o => o.Id == doc.ObjectId && !o.Archived)) return;
+                new ProcurementWindow(connection, doc.Id, doc.Title, nonce) { Owner = this }.ShowDialog();
+                return;
+            }
             if (!CanOpenContractWorkspace(doc)) return;
-            new ProcurementWindow(_sqlConnectionString, doc.Id, doc.Title) { Owner = this }.Show();
+            new ProcurementWindow(connection, doc.Id, doc.Title) { Owner = this }.Show();
         }
         catch (Exception ex)
         {

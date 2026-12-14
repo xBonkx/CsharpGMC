@@ -225,12 +225,13 @@ public partial class ProcurementPane
         _historyNeedsResume = false;
         var generation = _historyLoadToken;
         var revision = _revision;
+        var scoped = _scopedBuySnapshot;
         var baseline = BuyBaselineAt(revision);
         var row = SelectedHistoryRow();
         MovementHistoryGrid.ItemsSource = null;
         MovementDeleteButton.IsEnabled = false;
         MovementEditButton.IsEnabled = false;
-        if (row is null || string.IsNullOrEmpty(revision)) return;
+        if (row is null || (_scopedBuyNonce is null ? string.IsNullOrEmpty(revision) : scoped is null)) return;
         using var cancellation = new CancellationTokenSource();
         _historyCancellation = cancellation;
         var token = cancellation.Token;
@@ -242,9 +243,13 @@ public partial class ProcurementPane
             await Task.Delay(150, token);
             if (token.IsCancellationRequested || generation != _historyLoadToken || !IsLoaded || !IsVisible ||
                 MovementHistoryExpander?.IsExpanded != true || _revision != revision ||
+                !ReferenceEquals(scoped, _scopedBuySnapshot) ||
                 SelectedHistoryRow()?.PositionId != row.PositionId) return;
             using var historyTiming = StartupTrace.MeasureElapsed("procurement_history_read");
-            var rows = await Task.Run(() =>
+            var rows = _scopedBuyNonce is { } readNonce
+                ? await SqlServerProcurement.ReadMovementHistoryOwnedSchema32Async(_connectionString, readNonce, _contractId,
+                    row.SnapshotRow ?? throw new InvalidOperationException("Нет исходной строки закупок."), scoped!.Cursor, token)
+                : await Task.Run(() =>
             {
                 using var conn = SqlServerDatabase.OpenAsync(_connectionString, token).GetAwaiter().GetResult();
                 var head = SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult();
@@ -264,6 +269,7 @@ public partial class ProcurementPane
                 return SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult() == head ? history : null;
             }, token);
             if (token.IsCancellationRequested || generation != _historyLoadToken || !IsLoaded || !IsVisible || MovementHistoryExpander?.IsExpanded != true || _revision != revision ||
+                !ReferenceEquals(scoped, _scopedBuySnapshot) ||
                 SelectedHistoryRow()?.PositionId != row.PositionId) return;
             if (rows is null)
             {

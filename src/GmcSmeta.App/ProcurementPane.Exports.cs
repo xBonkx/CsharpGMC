@@ -15,6 +15,11 @@ public partial class ProcurementPane
 
     private async void ProcurementExport_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedBuyNonce is not null)
+        {
+            SetStatus("Экспорт закупок в S-01 пока не допущен.");
+            return;
+        }
         if (_controlExportBusy || !IsLoaded) return;
         _controlExportBusy = true;
         var attachment = _attachmentGeneration;
