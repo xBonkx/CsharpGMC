@@ -124,7 +124,9 @@ public static class SqlWriteExecutor
         SqlConnection? conn = null;
         SqlTransaction? tx = null;
         var commitStarted = false;
-        var matchingTerminalObserved = false;
+        // Until the locked journal lookup proves absence or a foreign identity,
+        // even a successful rollback cannot exclude an earlier committed attempt.
+        var priorOutcomeUnknown = true;
         try
         {
             conn = schema32FixtureNonce is null ? SqlServerDatabase.Open(connectionString) :
@@ -134,7 +136,7 @@ public static class SqlWriteExecutor
                 SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, schema32FixtureNonce);
             var prior = SqlWritePreparation.Read(conn, tx, plan, intent, admitMissing: !reconciling,
                 requiredKinds: requiredKinds, schema32FixtureNonce: schema32FixtureNonce,
-                matchingTerminalObserved: () => matchingTerminalObserved = true);
+                noMatchingTerminalObserved: () => priorOutcomeUnknown = false);
             var outcome = work(conn, tx, prior);
             if (outcome.Journal.State == SqlWriteJournalState.NotRecorded)
                 throw new InvalidOperationException("Transaction work did not produce a recorded or fenced outcome.");
@@ -150,8 +152,9 @@ public static class SqlWriteExecutor
             if (!commitStarted && tx is not null)
                 try { tx.Rollback(); rollbackConfirmed = true; }
                 catch { rollbackConfirmed = false; }
-            // A rollback of this read transaction cannot undo an earlier matching terminal operation.
-            var state = reconciling || matchingTerminalObserved || commitStarted || !rollbackConfirmed
+            // Only proven absence/foreign identity plus rollback permits rejection.
+            // Prefix lock, connection and journal read failures leave the prior outcome unknown.
+            var state = reconciling || priorOutcomeUnknown || commitStarted || !rollbackConfirmed
                 ? SqlWriteExecutionState.Unconfirmed : SqlWriteExecutionState.Rejected;
             return new(state, errorType: ex.GetType().Name, sqlErrorNumber: ex is SqlException sql ? sql.Number : null,
                 conflict: state == SqlWriteExecutionState.Rejected && ex is SqlWriteConflictException conflict ? conflict.Conflict : null);

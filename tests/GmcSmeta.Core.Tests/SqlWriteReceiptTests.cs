@@ -114,42 +114,59 @@ public sealed class SqlWriteReceiptTests
         rows.Columns.Add("length", typeof(long));
         rows.Columns.Add("receipt", typeof(byte[]));
         var hash = Convert.FromHexString(intent.RequestFingerprint);
-        var observed = false;
-        void Observe() => observed = true;
+        var noMatchProven = false;
+        void Observe() => noMatchProven = true;
         using (var missing = rows.CreateDataReader())
             Assert.Equal(SqlWriteJournalState.NotRecorded, SqlWriteReceiptStore.ReadLookup(missing, intent, Observe).State);
-        Assert.False(observed);
+        Assert.True(noMatchProven);
+
+        // Read errors and empty results of an unrelated shape must not prove absence.
+        noMatchProven = false;
+        using (var closed = rows.CreateDataReader())
+        {
+            closed.Close();
+            Assert.ThrowsAny<InvalidOperationException>(() => SqlWriteReceiptStore.ReadLookup(closed, intent, Observe));
+            Assert.False(noMatchProven);
+        }
+        using (var wrong = new System.Data.DataTable())
+        {
+            wrong.Columns.Add("unrelated", typeof(int));
+            using var reader = wrong.CreateDataReader();
+            Assert.Throws<InvalidDataException>(() => SqlWriteReceiptStore.ReadLookup(reader, intent, Observe));
+            Assert.False(noMatchProven);
+        }
 
         foreach (var identity in new (object Session, object Hash)[]
         {
             (DBNull.Value, hash),
             (intent.ClientSessionId, DBNull.Value),
             (Guid.NewGuid(), hash),
-            (intent.ClientSessionId, new byte[32])
+            (intent.ClientSessionId, new byte[32]),
+            (intent.ClientSessionId, new byte[31])
         })
         {
             rows.Clear();
             rows.Rows.Add(identity.Session, identity.Hash, 1, (byte)2, DBNull.Value, DBNull.Value);
-            observed = false;
+            noMatchProven = false;
             using var reader = rows.CreateDataReader();
             if (identity.Session == DBNull.Value || identity.Hash == DBNull.Value)
             {
                 Assert.Throws<InvalidCastException>(() => SqlWriteReceiptStore.ReadLookup(reader, intent, Observe));
-                Assert.True(observed);
+                Assert.False(noMatchProven);
             }
             else
             {
                 Assert.Throws<InvalidDataException>(() => SqlWriteReceiptStore.ReadLookup(reader, intent, Observe));
-                Assert.False(observed);
+                Assert.Equal(((byte[])identity.Hash).Length == 32, noMatchProven);
             }
         }
 
         rows.Clear();
         rows.Rows.Add(intent.ClientSessionId, hash, 1, (byte)2, DBNull.Value, DBNull.Value);
-        observed = false;
+        noMatchProven = false;
         using var fenced = rows.CreateDataReader();
         Assert.Equal(SqlWriteJournalState.Fenced, SqlWriteReceiptStore.ReadLookup(fenced, intent, Observe).State);
-        Assert.True(observed);
+        Assert.False(noMatchProven);
     }
 
     [Fact]

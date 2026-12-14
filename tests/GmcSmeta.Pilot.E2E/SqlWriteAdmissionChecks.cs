@@ -115,6 +115,23 @@ internal static class SqlWriteAdmissionChecks
         if (reconciled.State != SqlWriteExecutionState.ConfirmedApplied || !reconciled.AlreadyRecorded)
             throw new InvalidOperationException("Executor reconciliation lost committed receipt.");
         Pass("executor_duplicate_and_reconciliation_do_not_reapply");
+        // Even a committed operation can temporarily be inaccessible to its
+        // duplicate request. Rollback of that request cannot reject the original.
+        using (var hold = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteScopeLocks.Acquire(conn, hold, new([
+                new(SqlWriteScopeKey.ForOperation(intent.OperationId), SqlWriteLockMode.Exclusive)]), 0);
+            var blocked = SqlWriteExecutor.Execute(cs, intent, adapter);
+            if (blocked.State != SqlWriteExecutionState.Unconfirmed || blocked.Receipt is not null ||
+                blocked.ErrorType != nameof(SqlWriteScopeLockException) || adapter.ApplyCount != 1)
+                throw new InvalidOperationException("Operation-lock timeout falsely rejected or reapplied a committed write.");
+            hold.Rollback();
+        }
+        var afterTimeout = SqlWriteExecutor.Reconcile(cs, intent);
+        if (afterTimeout.State != SqlWriteExecutionState.ConfirmedApplied || !afterTimeout.AlreadyRecorded ||
+            adapter.ApplyCount != 1 || !ReadScalar(row, "note").Equals(SqlWriteValue.From("executor note")))
+            throw new InvalidOperationException("Committed receipt could not be recovered after operation-lock timeout.");
+        Pass("executor_operation_lock_timeout_preserves_unknown_prior_outcome_without_replay");
         using (var disableAdapter = new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=0 WHERE kind=N'note_probe'", conn))
             disableAdapter.ExecuteNonQuery();
         try

@@ -51,27 +51,33 @@ public static class SqlWriteReceiptStore
     }
 
     internal static SqlWriteJournalResult ReadLookup(System.Data.Common.DbDataReader reader, SqlWriteIntent intent,
-        Action? matchingTerminalObserved = null)
+        Action? noMatchingTerminalObserved = null)
     {
-        if (!reader.Read()) return SqlWriteJournalResult.Missing();
-        bool matches;
-        try
+        // An empty unrelated/malformed result is not proof of journal absence.
+        // Validate the fixed SELECT shape before trusting Read=false.
+        if (reader.FieldCount != 6 || reader.GetFieldType(0) != typeof(Guid) ||
+            reader.GetFieldType(1) != typeof(byte[]) || reader.GetFieldType(2) != typeof(int) ||
+            reader.GetFieldType(3) != typeof(byte) || reader.GetFieldType(4) != typeof(long) ||
+            reader.GetFieldType(5) != typeof(byte[]))
+            throw new InvalidDataException("Invalid operation journal result shape.");
+        if (!reader.Read())
         {
-            matches = reader.GetGuid(0) == intent.ClientSessionId &&
-                ((byte[])reader.GetValue(1)).SequenceEqual(Convert.FromHexString(intent.RequestFingerprint));
+            noMatchingTerminalObserved?.Invoke();
+            return SqlWriteJournalResult.Missing();
         }
-        catch
+        // Read both identity fields successfully before certifying a foreign
+        // operation. A malformed or interrupted read leaves the outcome unknown.
+        var session = reader.GetGuid(0);
+        var hash = (byte[])reader.GetValue(1);
+        if (hash.Length != 32) throw new InvalidDataException("Invalid journal request hash.");
+        if (session != intent.ClientSessionId ||
+            !hash.SequenceEqual(Convert.FromHexString(intent.RequestFingerprint)))
         {
-            // The operation ID has a durable row, but a failed identity read
-            // cannot prove it belongs to a different request. Fail uncertain.
-            matchingTerminalObserved?.Invoke();
-            throw;
-        }
-        if (!matches)
+            noMatchingTerminalObserved?.Invoke();
             throw new InvalidDataException("Operation ID belongs to another request/session or receipt version.");
-        // The exact operation already has durable evidence. Any subsequent
-        // decoding/transport error cannot prove that the original write failed.
-        matchingTerminalObserved?.Invoke();
+        }
+        // A matching terminal row leaves the prior outcome unknown until its
+        // evidence is decoded and the caller confirms its transaction.
         if (reader.GetInt32(2) != SqlWriteReceiptCodec.Version)
             throw new InvalidDataException("Operation ID belongs to another request/session or receipt version.");
         var outcome = reader.GetByte(3);
