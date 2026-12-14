@@ -344,10 +344,16 @@ public partial class ContractActsWorkspace : UserControl
     private void ShowMode(string mode)
     {
         var progress = mode == "progress";
-        if (progress && _ownedKs2Nonce is not null && !EmbeddedEditor.TryCommitWorkspaceNavigation())
+        if (progress && _ownedKs2Nonce is not null)
         {
-            ActsMode.IsChecked = true;
-            return;
+            if (!EmbeddedEditor.TryCommitWorkspaceNavigation() ||
+                EmbeddedEditor.ScopedReadCursor is not { IsPartial: false } cursor ||
+                (_ownedProgressEpoch is Guid expected && expected != cursor.ProtocolEpoch))
+            {
+                ActsMode.IsChecked = true;
+                return;
+            }
+            _ownedProgressEpoch = cursor.ProtocolEpoch;
         }
         if (progress)
         {
