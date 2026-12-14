@@ -309,9 +309,11 @@ public partial class MainWindow
     private async void RefreshWorkspaceNavigation()
     {
         if (_shellTrashBusy) return;
-        if (_shellTrashPending is not null && ScopedShellNonce is { } recoveryNonce)
+        if (_shellTrashPending is not null)
         {
-            await OpenOwnedShellTrashAsync(recoveryNonce);
+            if (ScopedShellNonce is { } recoveryNonce)
+                await OpenOwnedShellTrashAsync(recoveryNonce);
+            else StatusText.Text = "Сначала вернитесь к исходному подключению S-01 и сверьте операцию корзины.";
             return;
         }
         if (!_ready || _startupClosed || _navigationRefreshInProgress ||
