@@ -23,6 +23,7 @@ public static class SqlServerKsRequisites
     public static (Values Data, string Revision) ReadSnapshot(string connectionString, long contractId, CancellationToken token = default)
     {
         using var conn = SqlReadCancellation.Open(connectionString, token);
+        SqlWriteClientAdmission.RequireLegacyWorkspace(conn, token);
         for (var attempt = 0; attempt < 2; attempt++)
         {
             var before = SqlReadCancellation.Revision(conn, token);
@@ -126,6 +127,11 @@ public static class SqlServerKsRequisites
 
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        // This modal may have remained open while its former legacy
+        // admission was retired. Check actual DB metadata before meta.rev.
+        using (var admission = new SqlCommand(SqlWriteClientAdmission.ProtocolFootprintSql, conn, tx)
+               { CommandTimeout = 5 })
+            SqlWriteClientAdmission.RequireLegacyFootprint(admission.ExecuteScalar());
         var revision = SqlServerDatabase.LockRevision(conn, tx);
         if (revision is null)
             return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);

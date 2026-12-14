@@ -52,7 +52,10 @@ public sealed class EstimateMutationGateCompletionSourceTests
     public void QueuedCellPassesExactContractToSqlGuard()
     {
         var queue = Source("EstimateView.QueueSave.cs");
-        Assert.Contains("edit.Input, _serverRevision, _contractId", queue);
+        var original=queue.IndexOf("var revision = _serverRevision;",StringComparison.Ordinal);
+        var exact=queue.IndexOf("edit.Input, revision, _contractId",StringComparison.Ordinal);
+        Assert.True(original>=0 && exact>original);
+        Assert.Contains("currentDocumentRevision: revision",queue);
         var cells = Source("EstimateView.Cells.cs");
         Assert.Contains("!ActiveEstimateWriter() || _visibleEstimateMode != \"estimate\"", cells);
     }
@@ -123,7 +126,8 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("CellEditRecoveryLedger.ResolveDraft(draftEdit", draft);
         Assert.Contains("WriteCellUnderLock(new ContractCellSaveQueue.Edit(", draft);
         Assert.Contains("RecordUnsentDraftEdits(batch.Buffered", draft);
-        Assert.Contains("if (e.Row.Item is not EditableEstimateRow { IsPendingInsert: true })", cells);
+        Assert.Contains("if (e.Row.Item is not EditableEstimateRow { IsPendingInsert: true } &&", cells);
+        Assert.Contains("_scopedReadNonce is null)\n            _publishedEstimateRevision",cells);
         Assert.Contains("pending.BufferedEdits.Enqueue(_cellRecovery.BeginDraft", single);
         Assert.Contains("ReconcileBulkInsert(est);", reload);
         foreach (var (name, count) in new[] {
@@ -184,7 +188,8 @@ public sealed class EstimateMutationGateCompletionSourceTests
                 var end = code.IndexOf("RecordUnsentBulkEdits(ex.Message)", preview, StringComparison.Ordinal);
                 Assert.True(start >= 0 && end > preview);
                 var route = code[start..end];
-                Assert.Contains("var baseline = MoveWriteBaseline(revision);", route);
+                Assert.True(route.Contains("var baseline = MoveWriteBaseline(revision);",StringComparison.Ordinal) ||
+                    route.Contains("var baseline = scoped ? null : MoveWriteBaseline(revision);",StringComparison.Ordinal));
                 Assert.Contains("baseline is null || baseline.ContractId != _contractId", route);
                 Assert.Contains("revision, baseline));", route);
                 Assert.Contains("writeReceiptReceived = true;", route);
@@ -319,7 +324,8 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("TryGetInlineStageDisplayRow(row.Id, out var source)", inline);
         Assert.Contains("source.Qty, source.PerStage, index, change.Row.PerStage[index]", inline);
         Assert.Contains("!ReferenceEquals(source, current)", inline);
-        Assert.Contains("stageCurrent ? 0 : System.Threading.Volatile.Read", formula);
+        Assert.Contains("var cellBurstCurrent = !stage && _formulaPicks.Count == 0",formula);
+        Assert.Contains("stageCurrent || cellBurstCurrent ? 0 : System.Threading.Volatile.Read", formula);
         Assert.Contains("TryGetInlineStageDisplayRow(row.Id, out var source)", formula);
         Assert.Contains("_stageReadbackRequired || Volatile.Read(ref _pendingWrites) > 0", reload);
         Assert.Contains("if (!await RefreshInlineStagesAsync())", reload);
@@ -468,5 +474,22 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("baseline.MatchesDocument(plan.DocumentBaseline)", spec);
         Assert.Contains("expected => expected == revision", spec);
         Assert.Contains("Актуализация подтверждена. Выполняется сверка…\", TargetCurrent,", spec);
+    }
+
+    [Fact]
+    public void EmptyScopedStageBatchRequestsAuthoritativeRefreshWithoutWriting()
+    {
+        var source = Source("EstimateView.InlineStages.Batch.cs");
+        var first = source.IndexOf("if (preview.Count == 0)", StringComparison.Ordinal);
+        Assert.True(first >= 0);
+        var last = source.IndexOf("if (preview.Any", first, StringComparison.Ordinal);
+        Assert.True(last > first);
+        var empty = source[first..last];
+        Assert.Contains("_scopedReadNonce is not null && ScopedStageReady(data)", empty);
+        Assert.Contains("ReferenceEquals(data, _inlineStagesData)", empty);
+        Assert.Contains("SelectedStageSourceIds().SequenceEqual(selected)", empty);
+        Assert.Contains("RequestRefresh();", empty);
+        Assert.DoesNotContain("SubmitScopedStage", empty);
+        Assert.DoesNotContain("ChangeSelected", empty);
     }
 }

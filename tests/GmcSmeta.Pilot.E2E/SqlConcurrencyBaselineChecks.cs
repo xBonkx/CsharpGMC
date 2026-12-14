@@ -243,7 +243,7 @@ internal static class SqlConcurrencyBaselineChecks
                 double Percentile(double p) => times[(int)Math.Ceiling(p * times.Length) - 1];
                 return new { g.Key.Scenario, g.Key.Phase, Samples = times.Length, P50Ms = Percentile(.5), P95Ms = Percentile(.95), MaxMs = times[^1], AllocatedBytes = g.Sum(s => s.AllocatedBytes) };
             }).ToArray();
-            var providerSamples=trace.Samples.ToArray();
+            var (providerSamples,unfinishedProviderPhases)=trace.CaptureEvidence();
             var report = new
             {
                 Status = status, FailureType = failure, Database = database, Nonce = nonce,
@@ -252,7 +252,7 @@ internal static class SqlConcurrencyBaselineChecks
                 RowsPerDocument = rowsPerDocument, Documents = schema32Writer ? 8 : 2, AdditionalKsDocuments = schema32Writer ? 2 : 0, AdditionalKsRowsPerDocument = schema32Writer ? 1 : 0, SourceSha = Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_SHA") ?? "unspecified",
                 Scope = schema32Writer ? "Synthetic schema32-shaped direct fields, financial snapshots, SAFE SMR, section/position order and narrow linked KS-2 charges; not production schema32 or WPF acceptance" : schemaReview ? "Synthetic schema32 metadata and read-only note eligibility review; not actual migration or admission" : "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",
                 Metrics = metrics, Samples = sorted, NoteObservation=noteObservation,
-                NoteProviderEvidence=noteObservation is null ? null : SqlR66NoteObservation.SummarizeProvider(noteObservation,providerSamples),
+                NoteProviderEvidence=noteObservation is null ? null : SqlR66NoteObservation.SummarizeProvider(noteObservation,providerSamples,unfinishedProviderPhases),
                 ProviderSamples = providerSamples
             };
             File.WriteAllText(Path.Combine(output, "baseline.json"), JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));

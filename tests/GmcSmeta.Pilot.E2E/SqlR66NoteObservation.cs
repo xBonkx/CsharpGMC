@@ -62,7 +62,9 @@ internal static class SqlR66NoteObservation
             provider.Skip(1).Any(t=>t.Complete) ||
             SummarizeProvider(serial,observed.Append(Event("write","commit")))[0].Complete ||
             SummarizeProvider(serial,observed.Append(Event("write","command",true)))[0].Complete ||
-            SummarizeProvider(serial,observed.Where(e=>e.Phase!="r66_note/legacy/0/readback"))[0].Complete)
+            SummarizeProvider(serial,observed.Where(e=>e.Phase!="r66_note/legacy/0/readback"))[0].Complete ||
+            SummarizeProvider(serial,observed,["r66_note/legacy/0/write"])[0].Complete ||
+            !SummarizeProvider(serial,observed,["r66_note/scoped/0/write","setup"])[0].Complete)
             throw new InvalidOperationException("R66 provider phase evidence is incomplete or ambiguous.");
         Console.WriteLine("PASS R66 offline argument and observation self-check");
         return 0;
@@ -124,27 +126,31 @@ internal static class SqlR66NoteObservation
     private static string TraceKey(string mode,int sequence,string name) =>
         FormattableString.Invariant($"r66_note/{mode}/{sequence}/{name}");
 
-    internal sealed record PhaseCounts(int Commands,int Commits,int Errors);
+    internal sealed record PhaseCounts(int Commands,int Commits,int Errors,int Unfinished);
     internal sealed record OperationTrace(int Sequence,PhaseCounts Source,PhaseCounts Write,
         PhaseCounts Readback,bool Complete);
 
-    internal static OperationTrace[] SummarizeProvider(Series series,IEnumerable<F61NetworkSqlTrace.Sample> events)
+    internal static OperationTrace[] SummarizeProvider(Series series,IEnumerable<F61NetworkSqlTrace.Sample> events,
+        IEnumerable<string>? unfinishedPhases=null)
     {
         var prefix="r66_note/"+series.Mode+"/";
         var phases=events.Where(e=>e.Phase.StartsWith(prefix,StringComparison.Ordinal))
             .ToLookup(e=>e.Phase,StringComparer.Ordinal);
+        var unfinished=(unfinishedPhases??[]).ToLookup(p=>p,StringComparer.Ordinal);
         return Enumerable.Range(0,series.Edits.Length).Select(i=>
         {
             var source=Count("source"); var write=Count("write"); var readback=Count("readback");
             // Read-only Snapshot transactions can commit in source/readback;
             // only the write phase can prove a fresh business commit.
             return new OperationTrace(i,source,write,readback,source.Commands>0 && write.Commands>0 &&
-                readback.Commands>0 && write.Commits==1 && source.Errors+write.Errors+readback.Errors==0);
+                readback.Commands>0 && write.Commits==1 && source.Errors+write.Errors+readback.Errors==0 &&
+                source.Unfinished+write.Unfinished+readback.Unfinished==0);
             PhaseCounts Count(string name)
             {
-                var entries=phases[TraceKey(series.Mode,i,name)];
+                var key=TraceKey(series.Mode,i,name);
+                var entries=phases[key];
                 return new(entries.Count(e=>e.Kind=="command"&&!e.Failed),entries.Count(e=>e.Kind=="commit"&&!e.Failed),
-                    entries.Count(e=>e.Failed || e.Kind is not ("command" or "commit")));
+                    entries.Count(e=>e.Failed || e.Kind is not ("command" or "commit")),unfinished[key].Count());
             }
         }).ToArray();
     }

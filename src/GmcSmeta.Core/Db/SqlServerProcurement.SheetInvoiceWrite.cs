@@ -69,7 +69,7 @@ public static partial class SqlServerProcurement
             // old blank-sheet preimage. Other fields are witnessed in Apply.
             if(displayed is { } preview)
             {
-                var latest=CaptureOwnedSheetPlan(conn,tx,contractId,preview.Cursor,preview.Rows,default);
+                var latest=CaptureOwnedSheetPlan(conn,tx,contractId,preview.Cursor,preview.Rows,default,explicitInvoiceTargets:ids);
                 RequireSameInvoiceSheet(preview,latest);
             }
             writer.Validate(conn,tx,writer.Intent);
@@ -125,7 +125,8 @@ public static partial class SqlServerProcurement
         {
             var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed.Cursor);
             RequireInvoiceImportAdmitted(conn,tx,ct);
-            var latest=CaptureOwnedSheetPlan(conn,tx,displayed.ContractId,cursor,displayed.Rows,ct);
+            var latest=CaptureOwnedSheetPlan(conn,tx,displayed.ContractId,cursor,displayed.Rows,ct,
+                explicitInvoiceTargets:inputs.Keys.ToHashSet());
             RequireSameInvoiceSheet(displayed,latest);
             var originals=ReadInvoiceOriginals(conn,tx,displayed.ContractId,inputs.Keys);
             if(originals.Count!=inputs.Count || originals.Any(o=>o.ProtocolEpoch!=displayed.Cursor.ProtocolEpoch ||
@@ -150,6 +151,15 @@ public static partial class SqlServerProcurement
     }
 
     private const int MaxOwnedSheetInvoiceRows=32;
+
+    internal static long[] RequireInvoiceCandidateIds(IReadOnlyList<SheetRow> rows,IReadOnlySet<long> admitted)
+    {
+        if(rows.Count is <1 or >MaxOwnedSheetInvoiceRows || admitted.Count!=rows.Count ||
+            rows.Any(row=>row.PositionId is not >0) ||
+            !admitted.SetEquals(rows.Select(row=>row.PositionId!.Value)))
+            throw new SqlWriteDependencyException("Для ограниченной проверки счетов нужны точные ID всех строк.");
+        return admitted.OrderBy(id=>id).ToArray();
+    }
 
     internal static Dictionary<long,string> RequireOwnedInvoiceInputs(OwnedSheetPlan plan)
     {

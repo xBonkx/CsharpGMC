@@ -49,6 +49,20 @@ public sealed class SharedCostTabReadLifecycleSourceTests
     }
 
     [Fact]
+    public void ScopedTotalsDoesNotReadOrPublishForRetiredDocumentOwner()
+    {
+        var source = Read("EstimateView.CostTotals.cs");
+        Assert.Contains("nonce is null ? CapturePublishedCostBaseline(expected, false) : null", source);
+        Assert.Contains("ReferenceEquals(document, _estimate) && ReferenceEquals(displayed, _scopedCursor)", source);
+        var guard = source.IndexOf("if (!ScopedContextCurrent() || displayed is null) return;", StringComparison.Ordinal);
+        var read = source.IndexOf("await SqlServerCostTotals.CaptureOwnedTotalsAsync", guard, StringComparison.Ordinal);
+        var publish = source.IndexOf("_costTotalsData = financial.Totals;", read, StringComparison.Ordinal);
+        Assert.True(guard >= 0 && read > guard && publish > read);
+        Assert.Contains("!financial.Cursor.IsCompletedContinuationOf(displayed)", source[read..publish]);
+        Assert.Contains("if (nonce is not null ? ScopedContextCurrent() :", source);
+    }
+
+    [Fact]
     public void ScopedSummaryUsesActualCursorAndNeverOpensLegacyWriteBaseline()
     {
         var summary = Read("EstimateView.CostSummary.cs");
@@ -58,8 +72,11 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         var scoped = summary[start..end];
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", scoped);
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", scoped);
-        Assert.Contains("transaction: tx, rehearsalSchema: 32", scoped);
-        Assert.Contains("return (Data: summary, Cursor: cursor)", scoped);
+        Assert.Contains("ReadScopedSummarySnapshot(conn, tx, contract, ct)", scoped);
+        var sharedReader=Read("EstimateView.ScopedSummaryFeed.cs");
+        Assert.Contains("transaction: tx, rehearsalSchema: 32", sharedReader);
+        Assert.DoesNotContain("ReadCellWriteBaseline",sharedReader);
+        Assert.Contains("return (Data: ReadScopedSummarySnapshot(conn, tx, contract, ct), Cursor: cursor)", scoped);
         Assert.Contains("Baseline: (CellWriteBaseline?)null", scoped);
         Assert.DoesNotContain("RevisionAsync", scoped);
         Assert.DoesNotContain("ReadCellWriteBaseline", scoped);

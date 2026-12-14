@@ -214,6 +214,11 @@ public partial class EstimateView
             SetStatus(action == StageBatchPlanner.Action.PutRemaining
                 ? "В выделенных строках нет положительного остатка для переноса."
                 : "Выделенные строки не распределены по этапам.", false);
+            // A no-op is only a displayed preview, never a SQL receipt.
+            // Refresh the still-owned list through the normal coalesced reader.
+            if (_scopedReadNonce is not null && ScopedStageReady(data) &&
+                ReferenceEquals(data, _inlineStagesData) && SelectedStageSourceIds().SequenceEqual(selected))
+                RequestRefresh();
             return;
         }
         if (preview.Any(x => data.Stages[x.StageIndex] is { } stage &&

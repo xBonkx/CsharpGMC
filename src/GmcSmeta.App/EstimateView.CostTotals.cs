@@ -137,7 +137,12 @@ public partial class EstimateView
         var expected = _serverRevision;
         var contract = _contractId;
         var connection = _sqlConnectionString;
-        var publishedBaseline = CapturePublishedCostBaseline(expected, false);
+        var nonce = _scopedReadNonce;
+        var document = _estimate;
+        var displayed = _scopedCursor;
+        // A visible scoped read must not enter the legacy snapshot path.
+        if (nonce is not null && (_visibleEstimateMode != "totals" || displayed is not { IsPartial: false })) return;
+        var publishedBaseline = nonce is null ? CapturePublishedCostBaseline(expected, false) : null;
         var ownRevision = _costTotalsData is not null && _totalsCellBaseline is not null &&
             _totalsCellBaselineRevision == _totalsRevision ? _totalsRevision : "";
         var cachedSummary = SummarySnapshotReady && !HasUnsettledCacheWrites
@@ -149,19 +154,19 @@ public partial class EstimateView
         var version = ++_totalsLoadVersion;
         using var request = _totalsLoadRequest.Begin();
         var token = request.Token;
+        bool ScopedContextCurrent() => CostReadCurrent(request, version, _totalsLoadVersion, contract, connection) &&
+            !_detached && _visibleEstimateMode == "totals" && expected == _serverRevision &&
+            _scopedReadNonce == nonce && ReferenceEquals(document, _estimate) && ReferenceEquals(displayed, _scopedCursor) &&
+            Volatile.Read(ref _pendingWrites) == 0 && !HasGridEdit(TotalsGrid);
         try
         {
             EnsureTotalsView();
-            if (_scopedReadNonce is { } nonce)
+            if (nonce is not null)
             {
+                if (!ScopedContextCurrent() || displayed is null) return;
                 _scopedTotalsGridOriginal = null;
-                if (_scopedCursor is not { IsPartial: false } displayed) return;
                 var financial = await SqlServerCostTotals.CaptureOwnedTotalsAsync(connection, nonce, contract, displayed, token);
-                if (!CostReadCurrent(request, version, _totalsLoadVersion, contract, connection) ||
-                    _detached || _visibleEstimateMode != "totals" || expected != _serverRevision ||
-                    _scopedReadNonce != nonce || !ReferenceEquals(displayed, _scopedCursor) ||
-                    financial.Cursor.ProtocolEpoch != displayed.ProtocolEpoch ||
-                    Volatile.Read(ref _pendingWrites) != 0 || HasGridEdit(TotalsGrid)) return;
+                if (!ScopedContextCurrent() || !financial.Cursor.IsCompletedContinuationOf(displayed)) return;
                 _scopedTotalsGridOriginal = financial.Original;
                 _costTotalsData = financial.Totals;
                 _totalsSourceSummary = null;
@@ -203,7 +208,8 @@ public partial class EstimateView
         }
         catch (Exception ex)
         {
-            if (CostReadCurrent(request, version, _totalsLoadVersion, contract, connection))
+            if (nonce is not null ? ScopedContextCurrent() :
+                CostReadCurrent(request, version, _totalsLoadVersion, contract, connection))
                 SetStatus("Итоги: ошибка загрузки — " + ex.Message, true);
         }
         finally

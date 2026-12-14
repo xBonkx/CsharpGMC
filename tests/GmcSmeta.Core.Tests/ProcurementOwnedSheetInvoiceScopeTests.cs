@@ -29,4 +29,27 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
         Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
             plan with { Targets=[plan.Targets[0] with { Linked=true }] }));
     }
+    [Fact]
+    public void ExplicitCandidateSelectionIsBoundedAndKeepsLinkedAndMissingGuards()
+    {
+        var plan=Plan();
+        var rows=plan.Rows;
+        var targets=plan.Targets;
+        Assert.Equal(new[]{11L},RequireInvoiceCandidateIds(rows,new HashSet<long>{11}));
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireInvoiceCandidateIds(
+            [rows[0] with { PositionId=null }],new HashSet<long>{11}));
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireInvoiceCandidateIds(rows,new HashSet<long>{12}));
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireInvoiceCandidateIds(
+            [rows[0],rows[0]],new HashSet<long>{11,12}));
+        var large=Enumerable.Range(1,33).Select(id=>rows[0] with { PositionId=id }).ToArray();
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireInvoiceCandidateIds(large,
+            large.Select(r=>r.PositionId!.Value).ToHashSet()));
+        var unrelated=targets[0] with { Id=12 };
+        Assert.Equal(PlanSheet(rows,targets,false).Single(),
+            PlanSheet(rows,[targets[0],unrelated],false).Single());
+        Assert.Equal("BLOCKED",PlanSheet(rows,[],false).Single().State);
+        Assert.Equal("BLOCKED",PlanSheet(rows,[targets[0] with { Linked=true }],false).Single().State);
+        Assert.Equal("BLOCKED",PlanSheet(rows,targets,true).Single().State);
+    }
+
 }

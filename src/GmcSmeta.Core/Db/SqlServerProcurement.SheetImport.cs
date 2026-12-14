@@ -161,7 +161,7 @@ public static partial class SqlServerProcurement
 
     private static (bool Locked, List<SheetCandidate> Candidates) SheetSnapshot(
         SqlConnection conn, SqlTransaction? tx, int contractId, int? rowLimit = null,
-        bool ownedSnapshot = false, CancellationToken token = default)
+        bool ownedSnapshot = false, CancellationToken token = default, IReadOnlyList<long>? invoiceTargets = null)
     {
         token.ThrowIfCancellationRequested();
         bool locked;
@@ -177,6 +177,10 @@ public static partial class SqlServerProcurement
             locked = SqlFlag.Require(flag);
         }
         var result = new List<SheetCandidate>();
+        if(invoiceTargets is not null && (!ownedSnapshot || invoiceTargets.Count is <1 or >MaxOwnedSheetInvoiceRows))
+            throw new SqlWriteDependencyException("Недопустимый ограниченный набор счетов.");
+        string[] targetParameters = invoiceTargets is null ? [] : Enumerable.Range(0,invoiceTargets.Count)
+            .Select(i => "@invoiceTarget"+i.ToString(CultureInfo.InvariantCulture)).ToArray();
         using (var cmd = new SqlCommand(
             (rowLimit.HasValue ? "SELECT TOP (@rowLimit) " : "SELECT ") + "p.id,sy.name,p.name,p.unit,p.qty,pr.supplier_id,ISNULL(sup.name,N'')," +
             "ISNULL(pr.stage,N''),ISNULL(pr.order_ref,N''),ISNULL(pr.invoice_ref,N'')," +
@@ -189,9 +193,13 @@ public static partial class SqlServerProcurement
             " JOIN dbo.systems sy ON sy.id=p.system_id " +
             "LEFT JOIN dbo.procurement pr ON pr.position_id=p.id " +
             "LEFT JOIN dbo.suppliers sup ON sup.id=pr.supplier_id " +
-            "WHERE sy.contract_id=@contract ORDER BY sy.[order],sy.id,p.[order],p.id", conn, tx))
+            "WHERE sy.contract_id=@contract" +
+            (targetParameters.Length==0 ? "" : " AND p.id IN ("+string.Join(",",targetParameters)+")") +
+            " ORDER BY sy.[order],sy.id,p.[order],p.id", conn, tx))
         {
             if (rowLimit is int max) cmd.Parameters.Add("@rowLimit", SqlDbType.Int).Value = max;
+            for(var i=0;i<targetParameters.Length;i++)
+                cmd.Parameters.Add(targetParameters[i],SqlDbType.BigInt).Value=invoiceTargets![i];
             cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             using var r = SqlReadCancellation.ExecuteReader(cmd,token);
             while (r.Read())
@@ -236,10 +244,20 @@ public static partial class SqlServerProcurement
     }
 
     private static OwnedSheetPlan CaptureOwnedSheetPlan(SqlConnection conn, SqlTransaction tx, int contractId,
-        SqlWriteFeedCursor cursor, IReadOnlyList<SheetRow> rows, CancellationToken token)
+        SqlWriteFeedCursor cursor, IReadOnlyList<SheetRow> rows, CancellationToken token,
+        IReadOnlySet<long>? explicitInvoiceTargets = null)
     {
         token.ThrowIfCancellationRequested();
-        var snapshot = SheetSnapshot(conn, tx, contractId, MaxOwnedSheetCandidates + 1, ownedSnapshot: true, token:token);
+        // Full initial preview still supports composite matches. Only the
+        // narrow invoice writer may replace this with its exact explicit IDs.
+        var targetsForRead=explicitInvoiceTargets is null ? null : RequireInvoiceCandidateIds(rows,explicitInvoiceTargets);
+        var limit=targetsForRead is null ? MaxOwnedSheetCandidates + 1 : targetsForRead.Length + 1;
+        var snapshot = SheetSnapshot(conn, tx, contractId, limit, ownedSnapshot: true, token:token,
+            invoiceTargets:targetsForRead);
+        if(explicitInvoiceTargets is not null &&
+            (snapshot.Candidates.Count!=explicitInvoiceTargets.Count ||
+                !explicitInvoiceTargets.SetEquals(snapshot.Candidates.Select(c=>c.Id))))
+            throw new SqlWriteDependencyException("Изменился исходный состав счетов импорта.");
         if (snapshot.Candidates.Count > MaxOwnedSheetCandidates)
             throw new SqlWriteDependencyException("Слишком много позиций для атомарного предпросмотра импорта.");
         var decisions = PlanSheet(rows, snapshot.Candidates, snapshot.Locked);
