@@ -101,45 +101,45 @@ public partial class ShipmentsPane
         SqlServerShipments.ShipmentInfo? current, List<SqlServerShipments.ShipmentLineRow> lines,
         long editingFixedId, CancellationToken token)
     {
-    var rows = new List<ShipmentPreviewRow>(current is null ? 0 : obj.Candidates.Count);
-    var lineCount = 0;
-    if (current is not null)
-    {
-                lineCount = lines.Count;
-        var byId = lines.ToDictionary(l => l.PositionId);
-        // Track only actual historical line IDs, not every candidate.
-        var unmatched = byId.Keys.ToHashSet();
-        var documentTitles = obj.DocumentTitles;
-        var multipleDocs = obj.Documents.Count > 1;
-        var editable = obj.CanWrite && (!current.Fixed || current.Id == editingFixedId);
-        foreach (var row in obj.Candidates)
+        var rows = new List<ShipmentPreviewRow>(current is null ? 0 : obj.Candidates.Count);
+        var lineCount = 0;
+        if (current is not null)
         {
-            token.ThrowIfCancellationRequested();
-            if (byId.TryGetValue(row.PositionId, out var line))
-                unmatched.Remove(row.PositionId);
-            var label = row.SystemName + (multipleDocs && documentTitles.TryGetValue(row.ContractId, out var title)
-                ? $" · {title}" : "");
-            rows.Add(BuildPreviewRow(row, line, current, editable, label));
-        }
-        // Historical lines remain visible even if the current
-        // issuable query no longer contains their positions.
-        if (unmatched.Count > 0)
-        {
-            foreach (var line in lines.Where(l => unmatched.Contains(l.PositionId)))
+            lineCount = lines.Count;
+            var byId = lines.ToDictionary(l => l.PositionId);
+            // Track only actual historical line IDs, not every candidate.
+            var unmatched = byId.Keys.ToHashSet();
+            var documentTitles = obj.DocumentTitles;
+            var multipleDocs = obj.Documents.Count > 1;
+            var editable = obj.CanWrite && (!current.Fixed || current.Id == editingFixedId);
+            foreach (var row in obj.Candidates)
             {
                 token.ThrowIfCancellationRequested();
-                rows.Add(new ShipmentPreviewRow
+                if (byId.TryGetValue(row.PositionId, out var line))
+                    unmatched.Remove(row.PositionId);
+                var label = row.SystemName + (multipleDocs && documentTitles.TryGetValue(row.ContractId, out var title)
+                    ? $" · {title}" : "");
+                rows.Add(BuildPreviewRow(row, line, current, editable, label));
+            }
+            // Historical lines remain visible even if the current
+            // issuable query no longer contains their positions.
+            if (unmatched.Count > 0)
+            {
+                foreach (var line in lines.Where(l => unmatched.Contains(l.PositionId)))
                 {
-                    ContractId = line.ContractId, PositionId = line.PositionId, Name = line.Name, Unit = line.Unit,
-                    SystemLabel = "Прочие строки ведомости", ByEstimate = Num(line.QtyByKp),
-                    Qty = Num(line.Qty), IssuedTotal = Num(line.Issued - (current.Fixed ? line.Qty : 0m)),
-                    InShipment = true, CanChange = false,
-                });
+                    token.ThrowIfCancellationRequested();
+                    rows.Add(new ShipmentPreviewRow
+                    {
+                        ContractId = line.ContractId, PositionId = line.PositionId, Name = line.Name, Unit = line.Unit,
+                        SystemLabel = "Прочие строки ведомости", ByEstimate = Num(line.QtyByKp),
+                        Qty = Num(line.Qty), IssuedTotal = Num(line.Issued - (current.Fixed ? line.Qty : 0m)),
+                        InShipment = true, CanChange = false,
+                    });
+                }
             }
         }
-    }
-    var counts = CountShipmentRows(rows, token);
-    token.ThrowIfCancellationRequested();
+        var counts = CountShipmentRows(rows, token);
+        token.ThrowIfCancellationRequested();
         return new ShipmentSnapshot(obj, current?.Id ?? 0, rows, lineCount, counts);
     }
 
