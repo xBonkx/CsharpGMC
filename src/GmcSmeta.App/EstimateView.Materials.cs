@@ -975,6 +975,8 @@ public partial class EstimateView
         {
             e.Cancel = e.Row.Item is not MaterialsRow scopedRow ||
                 !CanEditScopedMaterialsCell(scopedRow, e.Column.Header?.ToString() ?? "");
+            if (!e.Cancel && e.Row.Item is MaterialsRow { IsGroup: true } group)
+                SetStatus($"Изменение группы: все {group.MemberIds.Length} позиций, включая скрытые фильтром.", false);
             return;
         }
         if (!MaterialsCellReady || e.Row.Item is not MaterialsRow row)
