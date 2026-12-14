@@ -736,6 +736,24 @@ internal static class SqlSchema32StructuralChecks
             "Stage restore consumed more than the available remainder.");
         var releaseRest=Allocation(0m,null,peer);
         Applied(releaseRest.Intent,releaseRest);
+        // Existing isolated lifecycle scenario also covers the former 16 Mi
+        // character ceiling. Whitespace changes native evidence, not the
+        // decoded business rows; create it server-side without a client copy.
+        var beforePadding=RestoreStage(session);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var pad=new SqlCommand("""
+                UPDATE dbo.trash SET data=data+REPLICATE(CONVERT(nvarchar(max),N' '),16777217) WHERE id=@id;
+                SELECT DATALENGTH(data) FROM dbo.trash WHERE id=@id;
+                """,conn,tx);
+            pad.Parameters.Add("@id",SqlDbType.BigInt).Value=trash.Id;
+            Check(SqlInteger.RequireInt64(pad.ExecuteScalar())>33554432L,"Missing oversized trash fixture.");
+            tx.Commit();
+        }
+        Check(Execute(beforePadding.Intent,beforePadding).State==SqlWriteExecutionState.Rejected,
+            "Restore accepted changed native payload evidence.");
         var restoreStage=RestoreStage(session);
         var concurrentRestore=RestoreStage(peer);
         var beforeRestoreFeed=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
