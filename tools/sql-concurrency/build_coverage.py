@@ -52,6 +52,7 @@ RULES = [
     ("src/GmcSmeta.Core/Db/SqlActQuantityCommand.cs", {"Apply", "ReadRows"}, "acts", "32", "26", None),
     ("src/GmcSmeta.Core/Db/SqlAttachmentRegisterCommand.cs", {"Apply", "Validate"}, "files-technical", "35", "33", None),
     ("src/GmcSmeta.Core/Db/SqlContractDiscountCommand.cs", {"Read", "ReadRates"}, "acts", "32", "26", None),
+    ("src/GmcSmeta.Core/Db/SqlRootPositionInsertCommand.cs", {"Read", "ReadCreatedId", "RemoveExactOwnRoot", "ReadRemovedId"}, "structure", "29", "", None),
     ("src/GmcSmeta.Core/Db/SqlEmptyObjectAgreementCreate.cs", {"Apply", "VerifyCreated"}, "cards", "33", "", None),
     ("src/GmcSmeta.Core/Db/SqlOwnedEmptyAgreementCreate.cs", {"Apply", "Read", "ReadCreatedId"}, "cards", "33", "", None),
     ("src/GmcSmeta.Core/Db/SqlKsGroupCommand.cs", {"Read"}, "acts", "32", "33", None),

@@ -85,6 +85,29 @@ internal static class SqlSchema32RootPositionInsertChecks
         Check(Execute(stale).State==SqlWriteExecutionState.Rejected &&
               SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,stale.Intent).State==SqlWriteExecutionState.ConfirmedFenced,
               "Peer empty-section original was not fenced.");
+        var peerUndoAccepted=false;
+        try { _=good.CreateUndo(peer,committed,Guid.NewGuid(),id); peerUndoAccepted=true; }
+        catch(InvalidOperationException) { }
+        Check(!peerUndoAccepted,"Peer obtained own root inverse.");
+        var wrong=good.CreateUndo(owner,committed,Guid.NewGuid(),checked(id+1));
+        var wrongResult=Execute(wrong);
+        Check(wrongResult.State==SqlWriteExecutionState.Rejected && wrongResult.Receipt is null,
+            "Undo accepted an unrelated root identity.");
+        var undo=good.CreateUndo(owner,committed,Guid.NewGuid(),id);
+        var removed=Execute(undo);
+        Check(SqlWriteReceipt.IsConfirmed(owner,undo.Intent,removed) && Execute(undo).AlreadyRecorded &&
+            Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>undo.ReadRemovedId(conn,tx,ct),default))==id,
+            "Own root removal/readback or replay failed.");
+        var redo=undo.CreateRedo(owner,removed,Guid.NewGuid());
+        var redone=Execute(redo);
+        Check(SqlWriteReceipt.IsConfirmed(owner,redo.Intent,redone) && Execute(redo).AlreadyRecorded,
+            "Own root redo failed.");
+        var newId=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>redo.ReadCreatedId(conn,tx,ct),default));
+        Check(newId>0 && newId!=id,"Redo reused the prior generated ID.");
+        var retired=good.CreateUndo(owner,committed,Guid.NewGuid(),id);
+        Check(Execute(retired).State==SqlWriteExecutionState.Rejected &&
+              Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>redo.ReadCreatedId(conn,tx,ct),default))==newId,
+              "Old inverse affected the regenerated own root.");
         var poisonId=ids[Poison];
         var poisonBaseline=Await(SqlRootPositionInsertCommand.CaptureOwnedSchema32Async(cs,nonce,poisonId.Contract,poisonId.Section));
         var poisoned=Command(Poison,owner);

@@ -14,9 +14,9 @@ internal static class SqlConcurrencyBaselineChecks
     private sealed record Sample(string Scenario, int Client, int Iteration, string Phase,
         double Ms, long AllocatedBytes);
 
-    internal static int Run(bool protocolProbe = false, bool schemaReview = false, bool schema32Writer = false, bool observeSingleNote = false)
+    internal static int Run(bool protocolProbe = false, bool schemaReview = false, bool schema32Writer = false, bool observeSingleNote = false, bool observePairedNote = false)
     {
-        if (observeSingleNote && (protocolProbe || schemaReview))
+        if ((observeSingleNote || observePairedNote) && (protocolProbe || schemaReview) || (observeSingleNote && observePairedNote))
             return 1;
         var nonce = Guid.NewGuid().ToString("N");
         var database = "GmcSmetaPilot_SqlConcur_" + nonce[..12];
@@ -28,6 +28,7 @@ internal static class SqlConcurrencyBaselineChecks
         var failure = "";
         var created = false;
         var rowsPerDocument = 2500;
+        SqlR66OwnedPairedNote.Evidence? pairedNote=null;
         long? noteObservationRow=null;
         SqlR66NoteObservation.Series? noteObservation=null;
         var phase = "setup";
@@ -65,6 +66,13 @@ internal static class SqlConcurrencyBaselineChecks
             {
                 provenance.Parameters.Add("@token", SqlDbType.NVarChar, 40).Value = nonce;
                 provenance.ExecuteNonQuery();
+            }
+            if(observePairedNote)
+            {
+                phase="r66_owned_pair";
+                pairedNote=SqlR66OwnedPairedNote.Run(cs,nonce,seed,schema32Writer);
+                status="PASS";
+                return 0;
             }
             string Rev() => SqlServerDatabase.Revision(seed);
             var obj = SqlServerWorkspace.CreateObject(cs, new ObjectProperties("Synthetic SQL-CONCUR baseline"), Rev());
@@ -249,9 +257,9 @@ internal static class SqlConcurrencyBaselineChecks
                 Status = status, FailureType = failure, Database = database, Nonce = nonce,
                 ProtocolProbe = protocolProbe, SchemaReview = schemaReview, Schema32Writer = schema32Writer, ProtocolResults = protocolResults,
                 DatabaseCreated = created, DatabaseRetained = created, DatabaseDeleted = false, HostsTouched = false,
-                RowsPerDocument = rowsPerDocument, Documents = schema32Writer ? 8 : 2, AdditionalKsDocuments = schema32Writer ? 2 : 0, AdditionalKsRowsPerDocument = schema32Writer ? 1 : 0, SourceSha = Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_SHA") ?? "unspecified",
-                Scope = schema32Writer ? "Synthetic schema32-shaped direct fields, financial snapshots, SAFE SMR, section/position order and narrow linked KS-2 charges; not production schema32 or WPF acceptance" : schemaReview ? "Synthetic schema32 metadata and read-only note eligibility review; not actual migration or admission" : "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",
-                Metrics = metrics, Samples = sorted, NoteObservation=noteObservation,
+                RowsPerDocument = rowsPerDocument, Documents = schema32Writer && !observePairedNote ? 8 : 2, AdditionalKsDocuments = schema32Writer && !observePairedNote ? 2 : 0, AdditionalKsRowsPerDocument = schema32Writer && !observePairedNote ? 1 : 0, SourceSha = Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_SHA") ?? "unspecified",
+                Scope = observePairedNote ? "Owned two-client note probe; request-envelope overlap only, no paired benchmark or SQL isolation acceptance" : schema32Writer ? "Synthetic schema32-shaped direct fields, financial snapshots, SAFE SMR, section/position order and narrow linked KS-2 charges; not production schema32 or WPF acceptance" : schemaReview ? "Synthetic schema32 metadata and read-only note eligibility review; not actual migration or admission" : "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",
+                Metrics = metrics, Samples = sorted, NoteObservation=noteObservation, PairedNote=pairedNote,
                 NoteTraceContract = noteObservation is null ? null : "gmc-s01-serial-provider-handoff-v1",
                 NoteUnfinishedProviderPhases = noteObservation is null ? null : unfinishedProviderPhases
                     .Where(key=>key.StartsWith("r66_note/"+noteObservation?.Mode+"/",StringComparison.Ordinal)).ToArray(),

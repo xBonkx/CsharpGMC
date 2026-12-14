@@ -102,6 +102,18 @@ class CoverageChecks(unittest.TestCase):
                     self.assertEqual(row["Kind"], "W" if kind == "SqlWriteLiteralCandidate" else "U")
             self.assertEqual(self.generate([method(f"{name}/FutureWriter", "ExecuteNonQuery", file=file)]), (1, None))
 
+    def test_owned_root_insert_review_does_not_assign_unknown_methods(self):
+        file = "src/GmcSmeta.Core/Db/SqlRootPositionInsertCommand.cs"
+        accepted = [method("SqlRootPositionInsertCommand/" + name, "ExecuteScalarOrReader", file=file)
+                    for name in ("Read", "ReadCreatedId", "ReadRemovedId")]
+        accepted.append(method("SqlRootPositionInsertCommand/RemoveExactOwnRoot", "ExecuteNonQuery", file=file))
+        code, result = self.generate(accepted)
+        self.assertEqual(code, 0)
+        self.assertCountEqual([(row["Kind"], row["Assignment"]) for row in csv.DictReader(io.StringIO(result))],
+                              [("U", "29"), ("U", "29"), ("U", "29"), ("W", "29")])
+        self.assertEqual(self.generate([method("SqlRootPositionInsertCommand/FutureWriter",
+                                             "ExecuteNonQuery", file=file)]), (1, None))
+
     def test_multi_family_file_overrides(self):
         for owner, file, assignment in [
             ("Db/DeleteMovement", "src/GmcSmeta.Core/Db/SqlServerProcurement.cs", "28"),
