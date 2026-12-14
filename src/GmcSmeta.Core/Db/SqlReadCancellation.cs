@@ -32,15 +32,9 @@ internal static class SqlReadCancellation
             : SqlServerDatabase.Open(connectionString);
     }
 
-    internal static string Revision(SqlConnection connection, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        var revision = token.CanBeCanceled
-            ? SqlServerDatabase.RevisionAsync(connection, token).GetAwaiter().GetResult()
-            : SqlServerDatabase.Revision(connection);
-        token.ThrowIfCancellationRequested();
-        return revision;
-    }
+    // All callers of this bridge use the legacy global-revision read fence.
+    internal static string Revision(SqlConnection connection, CancellationToken token) =>
+        SqlWriteClientAdmission.ReadLegacyRevision(connection, token);
 
     internal static object? Scalar(DbCommand command, CancellationToken token)
     {

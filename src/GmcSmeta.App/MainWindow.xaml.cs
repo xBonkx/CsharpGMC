@@ -138,7 +138,6 @@ public partial class MainWindow : Window
             timing?.Dispose();
             StartupTrace.Mark("main_sql_open_end");
             if (_startupClosed) throw new OperationCanceledException();
-            SqlWriteClientAdmission.RequireLegacyWorkspace(connection, token);
             StartupTrace.Mark("main_navigation_read_begin");
             var (objects, documents) = Workspace.ReadConsistentNavigation(connection, token);
             token.ThrowIfCancellationRequested();

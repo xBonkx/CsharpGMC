@@ -354,7 +354,6 @@ public partial class MainWindow
                 using var timing = StartupTrace.MeasureElapsed("navigation_refresh_sql_open");
                 using var read = SqlServerDatabase.OpenAsync(connection, token).GetAwaiter().GetResult();
                 timing?.Dispose();
-                SqlWriteClientAdmission.RequireLegacyWorkspace(read, token);
                 var result = Workspace.ReadConsistentNavigation(read, token);
                 StartupTrace.Mark("main_navigation_refresh_end");
                 return result;
@@ -455,7 +454,6 @@ public partial class MainWindow
             : await Task.Run(() =>
             {
                 using var read = SqlServerDatabase.OpenAsync(connection, token).GetAwaiter().GetResult();
-                SqlWriteClientAdmission.RequireLegacyWorkspace(read, token);
                 return Workspace.ReadConsistentNavigation(read, token);
             }, token).ConfigureAwait(true);
         if (_startupClosed) return;

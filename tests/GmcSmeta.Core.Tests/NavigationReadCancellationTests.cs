@@ -29,6 +29,26 @@ public sealed class NavigationReadCancellationTests
         });
     }
 
+    [Fact]
+    public void NavigationUsesTheGuardedRevisionBatchOnBothSidesOfProjection()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        var workspacePath = Path.Combine("src", "GmcSmeta.Core", "Domain", "Workspace.cs");
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, workspacePath))) root = root.Parent;
+        Assert.NotNull(root);
+        var workspace = File.ReadAllText(Path.Combine(root!.FullName, workspacePath));
+        var begin = workspace.IndexOf("public static (List<ObjectRow> Objects, List<DocRow> Documents) ReadConsistentNavigation", StringComparison.Ordinal);
+        Assert.True(begin >= 0);
+        var read = workspace.IndexOf("var data = ReadNavigation(conn, token)", begin, StringComparison.Ordinal);
+        var before = workspace.IndexOf("SqlReadCancellation.Revision(conn, token)", begin, StringComparison.Ordinal);
+        Assert.True(before > begin && read > before);
+        var after = workspace.IndexOf("SqlReadCancellation.Revision(conn, token)", read, StringComparison.Ordinal);
+        Assert.True(after > read);
+        var bridge = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlReadCancellation.cs"));
+        Assert.Contains("SqlWriteClientAdmission.ReadLegacyRevision(connection, token);", bridge);
+        Assert.DoesNotContain("SqlServerDatabase.Revision", bridge);
+    }
+
     [Theory]
     [InlineData("MainWindow.xaml.cs", "_startupReadCancellation?.Cancel();")]
     [InlineData("MainWindow.xaml.cs", "Workspace.ReadConsistentNavigation(connection, token)")]

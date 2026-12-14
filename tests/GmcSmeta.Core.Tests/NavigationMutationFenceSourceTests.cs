@@ -21,9 +21,9 @@ public sealed class NavigationMutationFenceSourceTests
         Assert.True(second > first);
         foreach (var open in new[] { first, second })
         {
-            var guard = nav.IndexOf("SqlWriteClientAdmission.RequireLegacyWorkspace(read, token);", open, StringComparison.Ordinal);
             var project = nav.IndexOf("Workspace.ReadConsistentNavigation(read, token)", open, StringComparison.Ordinal);
-            Assert.True(guard > open && project > guard);
+            Assert.True(project > open);
+            Assert.DoesNotContain("RequireLegacyWorkspace(read, token)", nav[open..project]);
         }
         Assert.Contains("await Workspace.ReadOwnedNavigationAsync(connection, nonce, token)", nav);
         Assert.Contains("await Workspace.ReadOwnedNavigationAsync(connection, nonce, token, displayed)", nav);

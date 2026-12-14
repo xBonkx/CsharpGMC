@@ -68,9 +68,9 @@ public sealed class EagerWorkspaceStartupSourceTests
         var main = Read("MainWindow.xaml.cs");
         var start = main.IndexOf("private StartupData ReadStartupData(", StringComparison.Ordinal);
         var owned = main.IndexOf("WorkspaceStartupPolicy.ReadOwned(connection, () =>", start, StringComparison.Ordinal);
-        var admission = main.IndexOf("SqlWriteClientAdmission.RequireLegacyWorkspace(connection, token)", owned, StringComparison.Ordinal);
-        var navigation = main.IndexOf("Workspace.ReadConsistentNavigation(connection, token)", admission, StringComparison.Ordinal);
-        Assert.True(start >= 0 && owned > start && admission > owned && navigation > admission);
+        var navigation = main.IndexOf("Workspace.ReadConsistentNavigation(connection, token)", owned, StringComparison.Ordinal);
+        Assert.True(start >= 0 && owned > start && navigation > owned);
+        Assert.DoesNotContain("RequireLegacyWorkspace(connection, token)", main);
         var smoke = Read("App.xaml.cs");
         var check = smoke.IndexOf("SqlWriteClientAdmission.RequireLegacyWorkspace(conn)", StringComparison.Ordinal);
         Assert.True(check >= 0 && smoke.IndexOf("new EstimateView(conn, doc, cs)", check, StringComparison.Ordinal) > check);
