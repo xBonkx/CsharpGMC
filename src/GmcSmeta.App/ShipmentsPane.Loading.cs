@@ -16,6 +16,7 @@ public partial class ShipmentsPane
     private long? _resumeShipmentId;
     private DispatcherTimer? _scopedShipmentTimer;
     private CancellationTokenSource? _scopedShipmentPoll;
+    private Guid? _scopedShipmentEpoch;
     private readonly SemaphoreSlim _scopedShipmentReadGate = new(1, 1);
 
     private bool CanPublishShipmentPoll() => _scopedNonce is not null && ReadAdmissionCurrent &&
@@ -48,6 +49,7 @@ public partial class ShipmentsPane
             !CanPublishShipmentPoll() || _scopedNonce is not { } nonce) return;
         var generation = _loadGeneration;
         var basis = _objectSnapshot;
+        var epoch = _scopedShipmentEpoch;
         var selected = Current?.Id ?? 0;
         var target = _resumeShipmentId ?? _shipmentId;
         using var cancellation = new CancellationTokenSource();
@@ -58,8 +60,8 @@ public partial class ShipmentsPane
             CanPublishShipmentPoll();
         try
         {
-            var snapshot = await ReadScopedShipmentAsync(nonce, target, basis?.Cursor,
-                _needsReloadAfterAttach ? null : basis, allowUnchanged: !_needsReloadAfterAttach && _shipmentSnapshotMayReuse,
+            var snapshot = await ReadScopedShipmentAsync(nonce, target, basis?.Cursor, epoch,
+                _needsReloadAfterAttach ? null : basis, allowUnchanged: !_needsReloadAfterAttach && _shipmentSnapshotMayReuse && selected == target,
                 token: token);
             if (!CurrentPoll()) return;
             if (snapshot.ReusePublished)
@@ -160,24 +162,26 @@ public partial class ShipmentsPane
     }
 
     private async Task<ShipmentSnapshot> ReadScopedShipmentAsync(string nonce, long requestedId,
-        SqlWriteFeedCursor? displayed, ObjectSnapshot? cached, bool allowUnchanged, CancellationToken token)
+        SqlWriteFeedCursor? displayed, Guid? epoch, ObjectSnapshot? cached, bool allowUnchanged, CancellationToken token)
     {
         await _scopedShipmentReadGate.WaitAsync(token);
         try
         {
-            return await Task.Run(() => ReadScopedSnapshot(nonce, requestedId, displayed, cached, allowUnchanged, token), token);
+            return await Task.Run(() => ReadScopedSnapshot(nonce, requestedId, displayed, epoch, cached, allowUnchanged, token), token);
         }
         finally { _scopedShipmentReadGate.Release(); }
     }
 
     private ShipmentSnapshot ReadScopedSnapshot(string nonce, long requestedId, SqlWriteFeedCursor? displayed,
-        ObjectSnapshot? cached, bool allowUnchanged, CancellationToken token)
+        Guid? epoch, ObjectSnapshot? cached, bool allowUnchanged, CancellationToken token)
     {
         var data = SqlFeedSnapshot.RunOwnedSchema32OnWorker(_connectionString, nonce, (conn, tx, ct) =>
         {
             var day = DateTime.Today;
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
                 probeCursor: cached?.Day == day ? cached.Cursor : null, probeKinds: cached?.EnabledKinds);
+            if (epoch is Guid expectedEpoch)
+                SqlWorkspaceStartupAdmission.RequireEpoch(expectedEpoch, checkpoint.Cursor.ProtocolEpoch);
             if (displayed is not null)
                 SqlWorkspaceStartupAdmission.RequireEpoch(displayed.ProtocolEpoch, checkpoint.Cursor.ProtocolEpoch);
             // Reuse object-wide candidates only after proving the whole feed
@@ -293,6 +297,7 @@ public partial class ShipmentsPane
         var gridState = targetId == _shipmentId && HasPublishedShipment ? CaptureGridState() : null;
         var nonce = _scopedNonce;
         var displayed = _objectSnapshot?.Cursor;
+        var epoch = _scopedShipmentEpoch;
         var editingFixedId = _editingFixedId;
         var cached = reuseObject || allowUnchanged ? _objectSnapshot : null;
         var reuseScoped = nonce is not null && allowUnchanged && _shipmentSnapshotMayReuse &&
@@ -315,7 +320,7 @@ public partial class ShipmentsPane
             StartupTrace.Mark("shipment_load_begin");
             var snapshot = nonce is null
                 ? await Task.Run(() => ReadSnapshot(targetId, editingFixedId, cached, reusableRevision, token), token)
-                : await ReadScopedShipmentAsync(nonce, targetId, displayed, cached, reuseScoped, token);
+                : await ReadScopedShipmentAsync(nonce, targetId, displayed, epoch, cached, reuseScoped, token);
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
             if (!ReadAdmissionCurrent)
             {
@@ -396,6 +401,7 @@ public partial class ShipmentsPane
             ClearShipment(_scopedNonce is null ? "Ведомостей пока нет — создайте «+ Ведомость»." :
                 "Ведомостей пока нет. Создание в S-01 ещё не подключено.");
         _objectSnapshot = snapshot.Object;
+        if (snapshot.Object.Cursor is { } cursor) _scopedShipmentEpoch = cursor.ProtocolEpoch;
         _revision = snapshot.Object.Revision;
         _shipmentSnapshotMayReuse = true;
         _needsReloadAfterAttach = false;
