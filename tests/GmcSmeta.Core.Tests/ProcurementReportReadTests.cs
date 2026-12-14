@@ -32,9 +32,10 @@ public sealed class ProcurementReportReadTests
         table.Rows.Add(1L, 1.25m, new DateTime(2026, 11, 27));
         table.Rows.Add(1L, 0.125m, DBNull.Value);
         table.Rows.Add(2L, 3m, new DateTime(2026, 11, 28));
+        table.Rows.Add(1L, -0.1234567m, new DateTime(2026, 12, 1));
         using var reader = table.CreateDataReader();
         var result = ProcurementRequestPlanner.ReadIssueDates(reader);
-        Assert.Equal("1,25 (27.11.26), 0,125 (б/д)", result[1]);
+        Assert.Equal("1,25 (27.11.26), 0,125 (б/д), -0,123457 (01.12.26)", result[1]);
         Assert.Equal("3 (28.11.26)", result[2]);
     }
 
