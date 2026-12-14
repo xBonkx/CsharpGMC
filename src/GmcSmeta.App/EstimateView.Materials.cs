@@ -303,15 +303,17 @@ public partial class EstimateView
                     var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, owner);
                     var data = SqlServerCostSummary.MaterialsDataInSnapshot(conn, tx, contract, ct);
                     var numbers = ReadScopedMaterialsNumbers(conn, tx, nonce, contract, data, cursor, ct);
-                    return (Cursor: cursor, Data: data, Numbers: numbers,
-                        Prepared: PrepareMaterialsProjection(data, options, ct, initialFilter));
+                    return (Cursor: cursor, Data: data, Numbers: numbers);
                 }, token);
+                // Release the SQL Snapshot before CPU-heavy UI projection.
+                var prepared = await Task.Run(() =>
+                    PrepareMaterialsProjection(scoped.Data, options, token, initialFilter), token);
                 if (!CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
                     _detached || _visibleEstimateMode != "materials" || expected != _serverRevision ||
                     !ReferenceEquals(displayed, _estimate) || !ReferenceEquals(owner, _scopedCursor) ||
                     Volatile.Read(ref _pendingWrites) != 0 || HasGridEdit(MaterialsGrid)) return;
                 _materialsData = scoped.Data;
-                _materialsPreparedProjection = scoped.Prepared;
+                _materialsPreparedProjection = prepared;
                 _materialsCellBaseline = null;
                 _materialsCellBaselineRevision = "";
                 _scopedMaterialsNumbers = scoped.Numbers;
