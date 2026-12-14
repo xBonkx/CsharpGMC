@@ -352,6 +352,8 @@ public partial class MainWindow
     // The source is still the exact owner of the verified restoration.
     // Patch only its affected object, not unrelated cached navigation rows.
     // A restored document must open through the same admitted protocol.
+    internal long ScopedTrashNavigationGeneration => _navigationDataGeneration;
+
     internal void PublishScopedTrashNavigation(EstimateView source, Workspace.ScopedObjectNavigation navigation)
     {
         if (_startupClosed || _serverConn is null || _sqlConnectionString is not { } connection ||
