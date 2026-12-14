@@ -45,7 +45,7 @@ public partial class AllContractActsWindow
         AppendMarkedMergeCommand(menu, StillCurrent);
         menu.Items.Add(new Separator());
         Add("Удалить акт…", "Trash", !act.Signed, () => Request(ActAction.Delete), danger: true);
-        menu.IsOpen = true;
+        OpenOverviewMenu(menu);
     }
 
     internal SqlServerKsContractScope.Scope? CaptureInitialCostsScope() =>
