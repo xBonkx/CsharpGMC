@@ -404,6 +404,11 @@ public partial class ActsEditorView
             (unknown ? "Последний отправленный пакет мог быть применён сервером.\n" : "") +
             string.Join("\n", session.Edits.Skip(session.Confirmed)
                 .Select(e => e.Charge is null ? $"{e.PositionId} · {e.Label}: {e.Input}" : $"{e.Label}: {e.Input}"));
+        ShowActRecoveryText(text);
+    }
+
+    private void ShowActRecoveryText(string text)
+    {
         var dialog = new Window
         {
             Title = "КС-2 — неподтверждённый ввод", Width = 700, Height = 400,

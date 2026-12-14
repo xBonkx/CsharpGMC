@@ -67,7 +67,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             (conn, tx, ct) => Read(conn, tx, contractId, actId, selected, ct), token);
     }
 
-    private static Original Read(SqlConnection conn, SqlTransaction tx, long contractId, long actId,
+    internal static Original Read(SqlConnection conn, SqlTransaction tx, long contractId, long actId,
         long[] ids, CancellationToken token = default)
     {
         // Reuse the complete legal identity, archive, signed, membership,

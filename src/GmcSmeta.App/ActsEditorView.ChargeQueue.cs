@@ -42,6 +42,11 @@ public partial class ActsEditorView
 
     private void QueueCharge(ActChargeKind kind)
     {
+        if(_scopedReadNonce is not null)
+        {
+            CommitScopedCharge(kind);
+            return;
+        }
         if (_building || _loadingAct || _loadFailed || _signed || _contractLocked ||
             _sheet is null || _details is null || _totals is null || Current is not { } current)
             return;

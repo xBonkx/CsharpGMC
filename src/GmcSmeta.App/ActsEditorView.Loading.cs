@@ -13,9 +13,10 @@ public partial class ActsEditorView
         List<SqlServerActs.ActInfo> Acts, long ActId, string Revision,
         SqlServerActs.ActSheetData? Sheet, SqlServerActs.ActDetails? Details,
         ContractTotals? Totals, TagRules? Rules, HashSet<long> SharedExtraIds, bool ContractCanWrite,
-        CellWriteBaseline? WriteBaseline = null, SqlWriteFeedCursor? ScopedCursor = null);
+        CellWriteBaseline? WriteBaseline = null, SqlWriteFeedCursor? ScopedCursor = null,
+        ScopedActInputs? ScopedInputs = null);
 
-    // Explicit isolated read-only binding. Never fabricate a legacy revision
+    // Explicit isolated binding. Never fabricate a legacy revision
     // from a feed watermark: legacy commands remain unavailable.
     private string? _scopedReadNonce;
     internal SqlWriteFeedCursor? ScopedReadCursor { get; private set; }
@@ -26,6 +27,15 @@ public partial class ActsEditorView
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, nonce);
         if (contractId <= 0 || actId <= 0) throw new ArgumentOutOfRangeException(nameof(actId));
         return BindDocument(connectionString, contractId, title, actId, exactAct: true, scopedReadNonce: nonce);
+    }
+
+    internal Task BindOwnedSchema32EditableAsync(string connectionString, string nonce,
+        int contractId, string title, long actId)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, nonce);
+        if (contractId <= 0 || actId <= 0) throw new ArgumentOutOfRangeException(nameof(actId));
+        return BindDocument(connectionString, contractId, title, actId, exactAct: true,
+            scopedReadNonce: nonce, scopedEditable: true);
     }
 
     internal sealed record ActReadContext(string ConnectionString, int ContractId, string Revision,
@@ -144,7 +154,7 @@ public partial class ActsEditorView
     }
 
     private static Task<ActLoadSnapshot> ReadOwnedActSnapshotAsync(string cs,string nonce,int contractId,
-        long requestedId,bool exactRequested,CancellationToken token) =>
+        long requestedId,bool exactRequested,bool editable,CancellationToken token) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             var cursor=SqlWriteNotificationFeed.CaptureCursor(conn,tx,ct,requireCompleteGuardCoverage:true);
@@ -155,7 +165,10 @@ public partial class ActsEditorView
             var (totals,rules)=Totals.ReadOneWithRules(conn,contractId,ct,tx,32);
             if(totals is null) throw new InvalidOperationException("Договор КС не найден.");
             var (sheet,details,shared)=ReadActProjection(conn,contractId,id,totals,rules,ct,tx,32);
-            return new ActLoadSnapshot(acts,id,"",sheet,details,totals,rules,shared,false,ScopedCursor:cursor);
+            var inputs=editable && sheet is not null && details is { Signed:false, ContractLocked:false }
+                ? ReadScopedActInputs(conn,tx,contractId,id,sheet,details,ct) : null;
+            return new ActLoadSnapshot(acts,id,"",sheet,details,totals,rules,shared,false,
+                ScopedCursor:cursor,ScopedInputs:inputs);
         },token);
 
     private static bool ReadContractWriteAccess(SqlConnection conn, int contractId, CancellationToken token)
@@ -260,7 +273,9 @@ public partial class ActsEditorView
         var cachedContext = reuseList ? CaptureReadContext(connectionString, contractId) : null;
         var exactRequested = _exactOverviewActId == requested || (_scopedReadNonce is not null && requested > 0);
         var scopedNonce = _scopedReadNonce;
+        var scopedEditable = _scopedEditable;
         ScopedReadCursor = null;
+        _scopedInputs = null;
         _loadingAct = true;
         _contractLocked = true;
         _loadFailed = false;
@@ -275,18 +290,23 @@ public partial class ActsEditorView
             var loaded = scopedNonce is null
                 ? await Task.Run(() => ReadActSnapshot(connectionString, contractId,
                     requested, cachedActs, cachedRevision, token, cachedContext, exactRequested), token)
-                : await ReadOwnedActSnapshotAsync(connectionString,scopedNonce,contractId,requested,exactRequested,token);
+                : await ReadOwnedActSnapshotAsync(connectionString,scopedNonce,contractId,requested,exactRequested,scopedEditable,token);
             if (token.IsCancellationRequested || generation != _actLoadGeneration || contractId != _contractId ||
                 connectionString != _connectionString) return;
             _building = true;
             ClearActSheetState();
             _acts = loaded.Acts;
+            if(scopedNonce is not null && (_actId!=loaded.ActId ||
+                _scopedHistoryEpoch!=loaded.ScopedCursor?.ProtocolEpoch))
+                ResetScopedActHistory(loaded.ScopedCursor?.ProtocolEpoch);
             _actId = loaded.ActId;
             _exactOverviewActId = null;
             _actsRevision = loaded.Revision;
             _revision = loaded.Revision;
             ApplyActSnapshot(loaded);
             ScopedReadCursor = loaded.ScopedCursor;
+            _scopedInputs = loaded.ScopedInputs;
+            ApplyScopedInputAccess();
             RememberReadContext(loaded);
             _publishedActId = loaded.ActId;
             _publishedActRevision = loaded.Revision;

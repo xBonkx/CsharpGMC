@@ -60,7 +60,7 @@ public partial class ActsEditorView : UserControl
     private int _pendingActWrites;
     private bool ActWritePending => _inSave || _signingAct || _pendingActWrites > 0;
     internal bool HasCacheActivity => ActWritePending || _loadingAct || _exportInProgress ||
-        GridEditInteraction.HasPendingEdit(ActGrid);
+        GridEditInteraction.HasPendingEdit(ActGrid) || ScopedChargeHasPendingInput() || _scopedPending is not null;
     internal bool CanNavigateWorkspace => !_building && !_actLoadRequired && !HasCacheActivity;
 
     /// <summary>Акт сменился или его итоги обновились (список актов слева перечитывает суммы).</summary>
@@ -82,6 +82,7 @@ public partial class ActsEditorView : UserControl
     {
         InitializeComponent();
         InitializeActMenuIcons();
+        PreviewKeyDown += ScopedActHistoryKeyDown;
         ApplyTilesVisibility();
         Unloaded += (_,_) =>
         {
@@ -120,13 +121,17 @@ public partial class ActsEditorView : UserControl
     }
 
     private Task BindDocument(string connectionString, int contractId, string title,
-        long? selectedActId, bool exactAct, string? scopedReadNonce = null)
+        long? selectedActId, bool exactAct, string? scopedReadNonce = null, bool scopedEditable = false)
     {
-        if (ActWritePending || _actLoadRequired) return Task.CompletedTask;
+        if (ActWritePending || _actLoadRequired || _scopedPending is not null || ScopedChargeHasPendingInput())
+            return Task.CompletedTask;
         RememberActViewport();
         var sameDocument = _contractId == contractId && _connectionString == connectionString &&
-            _scopedReadNonce == scopedReadNonce;
+            _scopedReadNonce == scopedReadNonce && _scopedEditable == scopedEditable;
+        if(!sameDocument) ResetScopedActHistory(null);
         _scopedReadNonce = scopedReadNonce;
+        _scopedEditable = scopedEditable;
+        _scopedInputs = null;
         ScopedReadCursor = null;
         if (_connectionString != connectionString) ClearActViewports();
         _exactOverviewActId = exactAct ? selectedActId : null;
@@ -157,7 +162,7 @@ public partial class ActsEditorView : UserControl
         if (_contractId == 0 || _building || _actLoadRequired) return;
         if (actId == SelectedActId && (_loadingAct || _resumeActId.HasValue ||
             (_sheet is not null && (!string.IsNullOrEmpty(_revision) || ScopedReadCursor is not null)))) return;
-        if (ActWritePending ||
+        if (ActWritePending || _scopedPending is not null || ScopedChargeHasPendingInput() ||
             (!_loadingAct && !_resumeActId.HasValue && _sheet is not null &&
              (!GridEditInteraction.TryCommitEditor(ActGrid))) ||
             ActWritePending)
@@ -200,7 +205,12 @@ public partial class ActsEditorView : UserControl
 
     public void RefreshFromServer()
     {
-        if (_contractId == 0 || _building || ActWritePending || _actLoadRequired) return;
+        if (_contractId == 0 || _building || ActWritePending || _actLoadRequired || ScopedChargeHasPendingInput()) return;
+        if (_scopedPending is { } pending)
+        {
+            _ = RunScopedActWriteAsync(pending,reconcileOnly:true);
+            return;
+        }
         if (_sheet is not null && (!GridEditInteraction.TryCommitEditor(ActGrid) || ActWritePending)) return;
         _revision = string.Empty;
         _ = ReloadAsync(null, reuseList: false, requiredReadback: false);
@@ -235,7 +245,7 @@ public partial class ActsEditorView : UserControl
         }
         if (_scopedReadNonce is not null)
         {
-            RefreshFromServer(); // no global-revision probe for a scoped read
+            if(_scopedPending is null) RefreshFromServer(); // never auto-replay or auto-reconcile a pending write
             return;
         }
         var revision = _revision;
@@ -383,7 +393,7 @@ public partial class ActsEditorView : UserControl
                 SqlSchemaCompatibility.IsPreviewDatabase(new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(_connectionString).InitialCatalog);
             WriteAccessHint.Visibility = _contractLocked ? Visibility.Visible : Visibility.Collapsed;
             WriteAccessText.Text = loaded.ScopedCursor is not null
-                ? "S-01: согласованный снимок КС. Запись и экспорт в этом режиме пока отключены."
+                ? "S-01: согласованный снимок КС. Доступны только проверенные операции; остальные отключены."
                 : "КС открыта только для просмотра: запись недоступна для этого подключения или документа.";
             var current = Current;
             SyncActSelector();
@@ -446,7 +456,7 @@ public partial class ActsEditorView : UserControl
             EmptyPanel.Visibility = Visibility.Collapsed;
             EditorRoot.Visibility = Visibility.Visible;
             SetStatus(loaded.ScopedCursor is null ? $"Открыта КС-2 № {current.Number}" :
-                $"КС-2 № {current.Number} · S-01, только просмотр");
+                $"КС-2 № {current.Number} · S-01");
     }
 
     private void ClearActSheetState()
@@ -729,6 +739,13 @@ public partial class ActsEditorView : UserControl
 
     private void ActGrid_BeginningEdit(object? sender, DataGridBeginningEditEventArgs e)
     {
+        if(_scopedReadNonce is not null)
+        {
+            e.Cancel = !ScopedCanSubmit || e.Row.Item is not KsRowVm scopedRow || scopedRow.IsSection ||
+                e.Column.Header?.ToString()!="В этом акте" ||
+                _scopedInputs?.Quantities.ContainsKey(scopedRow.PositionId)!=true;
+            return;
+        }
         if (_building || _loadingAct || _loadFailed || string.IsNullOrEmpty(_revision) ||
             (ActWritePending && !CanEditQueuedQuantity) || e.Row.Item is not KsRowVm row || e.Column.Header?.ToString() != "В этом акте"
             || _signed || _contractLocked || row.IsSection)
@@ -773,6 +790,11 @@ public partial class ActsEditorView : UserControl
             return;
         }
         if (_building) return;
+        if(_scopedReadNonce is not null)
+        {
+            CommitScopedQuantity(e);
+            return;
+        }
         if (ActWritePending && !CanEditQueuedQuantity) { e.Cancel = true; return; }
         if (e.Row.Item is not KsRowVm row || e.Column.Header?.ToString() != "В этом акте"
             || e.EditingElement is not TextBox editor) return;

@@ -97,6 +97,49 @@ internal static class S1ScopedNoteOwnerChecks
                     Check(view.SelectedActId==acts.Single(a=>a.Number=="0").Id &&
                         string.IsNullOrEmpty(view.ActsSnapshotRevision),"Scoped navigation used a legacy revision.");
                     Console.WriteLine("PASS s1_schema32_wpf_actual_ks_editor_scoped_read_only_binding");
+
+                    Wait(view.BindOwnedSchema32EditableAsync(cs,nonce,ksDocument,"S-01 KS",selected.Id),"actual KS scoped editable load");
+                    var pnr=(TextBox)view.FindName("PnrInput");
+                    var grid=(DataGrid)view.FindName("ActGrid");
+                    Check(pnr.IsEnabled && !view.CanCreateAct &&
+                        view.FindName("SignedCheck") is CheckBox { IsEnabled:false } &&
+                        string.IsNullOrEmpty(view.ActsSnapshotRevision),"Scoped write binding exposed legacy actions.");
+                    var oldPnr=view.ActsSnapshot.Single(a=>a.Id==selected.Id).Pnr;
+                    pnr.Text=(oldPnr+1m).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    pnr.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent));
+                    Wait(view.ScopedWriteCompletion ?? throw new InvalidOperationException("PNR did not submit through real editor."),"actual KS charge save");
+                    Check(view.ActsSnapshot.Single(a=>a.Id==selected.Id).Pnr==oldPnr+1m &&
+                        view.ScopedReadCursor is not null,"Actual KS charge was not confirmed.");
+                    Wait(view.ApplyScopedHistoryAsync(false),"actual KS charge undo");
+                    Check(view.ActsSnapshot.Single(a=>a.Id==selected.Id).Pnr==oldPnr,"Actual KS charge undo failed.");
+                    Wait(view.ApplyScopedHistoryAsync(true),"actual KS charge redo");
+                    Check(view.ActsSnapshot.Single(a=>a.Id==selected.Id).Pnr==oldPnr+1m,"Actual KS charge redo failed.");
+                    Wait(view.ApplyScopedHistoryAsync(false),"restore KS charge");
+
+                    // Commit via the existing DataGrid cell edit event, not a
+                    // synthetic SQL editor or a test-only mutation method.
+                    var row=grid.Items.OfType<KsRowVm>().Single(r=>!r.IsSection && r.InAct);
+                    var oldQty=row.NowValue;
+                    var column=grid.Columns.Single(c=>Equals(c.Header,"В этом акте"));
+                    grid.ScrollIntoView(row,column);
+                    grid.UpdateLayout();
+                    grid.CurrentCell=new DataGridCellInfo(row,column);
+                    grid.Focus();
+                    Check(grid.BeginEdit(),"Actual KS quantity cell refused eligible edit.");
+                    var box=column.GetCellContent(row) as TextBox ??
+                        throw new InvalidOperationException("Actual quantity editor missing.");
+                    box.Text=(oldQty+0.125m).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    Check(grid.CommitEdit(DataGridEditingUnit.Row,true),"Actual quantity cell failed to commit.");
+                    Wait(view.ScopedWriteCompletion ?? throw new InvalidOperationException("Quantity did not submit through grid."),"actual KS quantity save");
+                    Check(grid.Items.OfType<KsRowVm>().Single(r=>r.PositionId==row.PositionId&&!r.IsSection).NowValue==oldQty+0.125m,
+                        "Actual quantity display did not converge.");
+                    Wait(view.ApplyScopedHistoryAsync(false),"actual KS quantity undo");
+                    Check(grid.Items.OfType<KsRowVm>().Single(r=>r.PositionId==row.PositionId&&!r.IsSection).NowValue==oldQty,
+                        "Actual quantity undo failed.");
+                    view.SelectAct(acts.Single(a=>a.Number=="0").Id);
+                    Program.PumpUntil(()=>view.ScopedReadCursor is not null,"signed scoped navigation");
+                    Check(!pnr.IsEnabled && !view.CanCreateAct,"Signed act became editable.");
+                    Console.WriteLine("PASS s1_schema32_wpf_actual_ks_editor_scoped_charge_quantity_history");
                 }
                 finally { ksHost.Close(); }
             }

@@ -1,0 +1,305 @@
+using System.ComponentModel;
+using System.Data;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.App;
+
+public partial class ActsEditorView
+{
+    // Keep the normal editor read-only for legacy commands. Only exact displayed
+    // originals from the same owned Snapshot authorize these narrow inputs.
+    private sealed record ScopedActInputs(
+        Dictionary<ActChargeKind,SqlActChargeOriginal> Charges,
+        Dictionary<long,SqlActQuantityCommand.Original> Quantities);
+    private bool _scopedEditable;
+    private ScopedActInputs? _scopedInputs;
+    private readonly Guid _scopedSession=Guid.NewGuid();
+    private Guid? _scopedHistoryEpoch;
+    private ContractCellSaveQueue? _scopedQueue;
+    private readonly OrderedWriteGate _scopedOrder=new();
+    private sealed record ScopedHistory(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result);
+    private readonly List<ScopedHistory> _scopedUndo=new(), _scopedRedo=new();
+    private sealed record ScopedPending(SqlWritePreparedCommand Command,string Input,int Direction);
+    private ScopedPending? _scopedPending;
+    internal Task? ScopedWriteCompletion { get; private set; }
+
+    private bool ScopedCanSubmit => _scopedEditable && _scopedReadNonce is not null &&
+        ScopedReadCursor is not null && _scopedInputs is not null && _scopedPending is null &&
+        IsLoaded && !_building && !_loadingAct && !_loadFailed && !ActWritePending && !_signed;
+
+    private static ScopedActInputs ReadScopedActInputs(SqlConnection conn,SqlTransaction tx,int contractId,long actId,
+        SqlServerActs.ActSheetData sheet,SqlServerActs.ActDetails details,CancellationToken token)
+    {
+        var enabled=new HashSet<string>(StringComparer.Ordinal);
+        using(var cmd=new SqlCommand("SELECT kind FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND enabled=1",conn,tx))
+        {
+            using var cancel=SqlReadCancellation.Register(cmd,token);
+            using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+            while(reader.Read()) enabled.Add(reader.GetString(0));
+        }
+        var charges=new Dictionary<ActChargeKind,SqlActChargeOriginal>();
+        var quantities=new Dictionary<long,SqlActQuantityCommand.Original>();
+        if(enabled.Contains(SqlActChargeCommand.FixtureKind))
+        {
+            var fields=Enum.GetValues<SqlActChargeField>()
+                .Where(field=>SqlActChargeOriginal.SupportsMode(field,details.SmrMode)).ToArray();
+            if(fields.Length>0)
+                try
+                {
+                    foreach(var original in SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,fields,token))
+                        charges.Add(Enum.Parse<ActChargeKind>(original.Field.ToString()),original);
+                }
+                catch(SqlWriteDependencyException) { charges.Clear(); } // unsupported legal scope: view only
+        }
+        if(enabled.Contains(SqlActQuantityCommand.FixtureKind) && details.SmrMode=="sum" &&
+            !sheet.Positions.Any(row=>!string.IsNullOrEmpty(row.LineFormula)))
+        {
+            // Bounded batches of native originals, not one SQL request per cell.
+            // Ineligible batches are left read-only, never freshly based at commit.
+            foreach(var batch in sheet.Positions.Where(row=>row.LineId.HasValue && !row.OutOfKp && row.LineQty>0.000001m)
+                .Select(row=>row.PositionId).Chunk(SqlServerActs.QuantityWriteBatchLimit))
+            {
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    var basis=SqlActQuantityCommand.Read(conn,tx,contractId,actId,batch,token);
+                    foreach(var row in basis.Rows)
+                        quantities.Add(row.PositionId,new(basis.Header,[row],
+                            basis.OtherLines.Where(other=>other.PositionId==row.PositionId).ToArray()));
+                }
+                catch(SqlWriteDependencyException) { /* unsupported batch is read-only */ }
+            }
+        }
+        return new(charges,quantities);
+    }
+
+    private void ApplyScopedInputAccess()
+    {
+        if(_scopedReadNonce is null) return;
+        var available=_scopedEditable && _scopedPending is null && !_signed && ScopedReadCursor is not null;
+        foreach(var kind in Enum.GetValues<ActChargeKind>())
+            ChargeEditor(kind).IsEnabled=available && _scopedInputs?.Charges.ContainsKey(kind)==true;
+        WriteAccessText.Text=available && _scopedInputs is { } inputs &&
+            (inputs.Charges.Count>0 || inputs.Quantities.Count>0)
+            ? "S-01: доступные суммы и объёмы · Ctrl+Z / Ctrl+Y — свои правки. Остальные операции отключены."
+            : "S-01: только просмотр. Неподдерживаемые операции отключены.";
+    }
+
+    private bool ScopedChargeHasPendingInput()
+    {
+        if(_scopedReadNonce is null || _details is null || _scopedInputs is null || _building) return false;
+        return _scopedInputs.Charges.Keys.Any(kind=>
+        {
+            var box=ChargeEditor(kind);
+            if(!box.IsKeyboardFocusWithin || !box.IsEnabled) return false;
+            var old=ChargeValue(_details,kind);
+            return box.Text!=(old==0m ? "0" : Money.Format(old));
+        });
+    }
+
+    private void CommitScopedCharge(ActChargeKind kind)
+    {
+        if(!ScopedCanSubmit || _scopedInputs?.Charges.TryGetValue(kind,out var basis)!=true || _details is null)
+            return;
+        var box=ChargeEditor(kind);
+        var raw=box.Text;
+        try
+        {
+            var value=string.IsNullOrWhiteSpace(raw) ? 0m :
+                NumberText.Parse(raw) ?? throw new InvalidOperationException("Некорректная сумма.");
+            var old=ChargeValue(_details,kind);
+            if(Math.Abs(value-old)<0.005m) { box.Text=Money.Format(old); return; }
+            var command=SqlActChargeCommand.CreateOwnedSchema32(_scopedReadNonce!,basis,Guid.NewGuid(),_scopedSession,value);
+            BeginScopedActWrite(SqlWriteExecutor.Prepare(command.Intent,command),ChargeLabel(kind)+": "+raw);
+        }
+        catch(Exception ex)
+        {
+            SetStatus("Сумма не сохранена: "+ex.Message,true);
+            // Retain entered text; it was not dispatched.
+        }
+    }
+
+    private void CommitScopedQuantity(DataGridCellEditEndingEventArgs e)
+    {
+        if(!ScopedCanSubmit || e.Row.Item is not KsRowVm row || e.EditingElement is not TextBox box ||
+            e.Column.Header?.ToString()!="В этом акте" ||
+            _scopedInputs?.Quantities.TryGetValue(row.PositionId,out var basis)!=true)
+        { e.Cancel=true; return; }
+        var raw=box.Text;
+        try
+        {
+            var parsed=ActQuantityInput.Parse(raw,RefNumbers());
+            if(!string.IsNullOrEmpty(parsed.Formula))
+                throw new InvalidOperationException("S-01: формулы пока недоступны.");
+            if(parsed.Quantity==row.NowValue) { box.Text=row.Now; DetachQuantityEditor(); return; }
+            var command=SqlActQuantityCommand.CreateOwnedSchema32(_scopedReadNonce!,basis,Guid.NewGuid(),_scopedSession,
+                new Dictionary<long,decimal>{{row.PositionId,parsed.Quantity}});
+            var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+            // WPF commits the old confirmed text, not an unacknowledged value.
+            box.Text=row.Now;
+            DetachQuantityEditor();
+            _moveAfter=0;
+            BeginScopedActWrite(prepared,row.Name+": "+raw);
+        }
+        catch(Exception ex)
+        {
+            e.Cancel=true;
+            SetStatus("Объём не сохранён: "+ex.Message,true);
+        }
+    }
+
+    private void ResetScopedActHistory(Guid? epoch)
+    {
+        if(_scopedQueue is { } queue) _=queue.SealScopedAndDrainAsync();
+        _scopedQueue=null;
+        _scopedUndo.Clear(); _scopedRedo.Clear();
+        _scopedHistoryEpoch=epoch;
+    }
+
+    private void ScopedActHistoryKeyDown(object sender,KeyEventArgs e)
+    {
+        // Leave the native TextBox editing undo intact until SQL submission.
+        if(_scopedReadNonce is null || Keyboard.Modifiers!=ModifierKeys.Control ||
+            e.Key is not (Key.Z or Key.Y) || e.OriginalSource is TextBox) return;
+        e.Handled=true;
+        _=ApplyScopedHistoryAsync(e.Key==Key.Y);
+    }
+
+    internal Task ApplyScopedHistoryAsync(bool redo)
+    {
+        var source=redo ? _scopedRedo : _scopedUndo;
+        if(!ScopedCanSubmit || source.Count==0 || GridEditInteraction.HasPendingEdit(ActGrid) ||
+            ScopedChargeHasPendingInput()) return Task.CompletedTask;
+        var step=source[^1];
+        var operation=Guid.NewGuid();
+        var prepared=step.Command.Adapter switch
+        {
+            SqlActChargeCommand charge => PrepareInverse(charge.CreateInverse(_scopedSession,step.Result,operation)),
+            SqlActQuantityCommand quantity => PrepareInverse(quantity.CreateInverse(_scopedSession,step.Result,operation)),
+            _ => throw new InvalidOperationException("Unsupported KS history command.")
+        };
+        return BeginScopedActWrite(prepared,redo ? "Повтор своей правки" : "Отмена своей правки",redo ? 1 : -1);
+
+        static SqlWritePreparedCommand PrepareInverse(ISqlWriteAdapter adapter) =>
+            SqlWriteExecutor.Prepare(adapter switch
+            {
+                SqlActChargeCommand c=>c.Intent, SqlActQuantityCommand q=>q.Intent,
+                _=>throw new InvalidOperationException("Unsupported KS inverse.")
+            },adapter);
+    }
+
+    private Task BeginScopedActWrite(SqlWritePreparedCommand command,string input,int direction=0)
+    {
+        if(!ScopedCanSubmit || command.Intent.ProtocolEpoch!=ScopedReadCursor!.ProtocolEpoch ||
+            command.Intent.ClientSessionId!=_scopedSession)
+            throw new InvalidOperationException("Контекст S-01 изменился. Обновите КС.");
+        var pending=new ScopedPending(command,input,direction);
+        _scopedPending=pending;
+        return ScopedWriteCompletion=RunScopedActWriteAsync(pending,reconcileOnly:false);
+    }
+
+    private void ScopedWriteClosing(object? sender,CancelEventArgs e)
+    {
+        if(!_inSave) return;
+        e.Cancel=true;
+        SetStatus("Дождитесь подтверждения операции S-01.",true);
+    }
+
+    private async Task RunScopedActWriteAsync(ScopedPending pending,bool reconcileOnly)
+    {
+        if(!ReferenceEquals(_scopedPending,pending) || _inSave || _scopedReadNonce is not { } nonce) return;
+        var cs=_connectionString;
+        var actId=_actId;
+        var owner=Window.GetWindow(this);
+        _inSave=true;
+        if(owner is not null) owner.Closing+=ScopedWriteClosing;
+        string? failure=null;
+        var unknown=true;
+        try
+        {
+            // Let the real WPF cell finish committing before disabling it.
+            await Task.Yield();
+            EditorRoot.IsEnabled=false;
+            SetStatus(reconcileOnly ? "Сверка SQL COMMIT…" : "Сохранение КС-2 · S-01…");
+            SqlWriteExecutionResult? result=null;
+            if(!reconcileOnly)
+            {
+                var epoch=pending.Command.Intent.ProtocolEpoch!.Value;
+                _scopedQueue ??=new ContractCellSaveQueue(new SqlWriteQueueMode(_scopedSession,epoch,
+                    command=>Task.FromResult(SqlWriteExecutor.ExecutePrepared(cs,command))));
+                var receipt=await _scopedQueue.EnqueueScoped(pending.Command,_scopedOrder.Reserve());
+                await _scopedQueue.WhenIdleAsync();
+                result=receipt.ScopedResult;
+                unknown=receipt.UnknownCommit;
+                if(!receipt.Saved)
+                {
+                    await _scopedQueue.SealScopedAndDrainAsync();
+                    _scopedQueue=null;
+                    failure=receipt.Error;
+                }
+            }
+            if(reconcileOnly || unknown)
+            {
+                // Journal read/fence only. Never replay a possibly committed edit.
+                result=await Task.Run(()=>SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,pending.Command.Intent));
+                unknown=result.State is not (SqlWriteExecutionState.ConfirmedApplied or SqlWriteExecutionState.ConfirmedFenced);
+            }
+            if(result is not null && SqlWriteReceipt.IsConfirmed(_scopedSession,pending.Command.Intent,result))
+            {
+                unknown=false;
+                failure=null;
+                if(result.Receipt!.Changes.Any(change=>!change.Before.Equals(change.After)))
+                {
+                    if(pending.Direction<0) _scopedUndo.RemoveAt(_scopedUndo.Count-1);
+                    else if(pending.Direction>0) _scopedRedo.RemoveAt(_scopedRedo.Count-1);
+                    else _scopedRedo.Clear();
+                    var history=pending.Direction<0 ? _scopedRedo : _scopedUndo;
+                    history.Add(new(pending.Command,result));
+                    if(history.Count>128) history.RemoveAt(0);
+                }
+                _scopedPending=null;
+            }
+            else
+            {
+                if(result?.State==SqlWriteExecutionState.ConfirmedApplied) unknown=true;
+                failure=unknown ? "Исход COMMIT не подтверждён. Нажмите «Обновить» для сверки." :
+                    failure ?? "Правка отклонена. Проверьте актуальные данные.";
+                if(!unknown) _scopedPending=null;
+            }
+        }
+        catch(Exception ex)
+        {
+            // Even unexpected transport errors cannot be treated as a failed
+            // write. Keep the exact intent and allow only explicit reconciliation.
+            unknown=true;
+            failure=ex.Message;
+            if(_scopedQueue is { } queue) await queue.SealScopedAndDrainAsync();
+            _scopedQueue=null;
+        }
+        finally
+        {
+            _inSave=false;
+            if(owner is not null) owner.Closing-=ScopedWriteClosing;
+        }
+        // The authoritative Snapshot replaces the display only after the
+        // physical queue drains. Unknown outcomes keep the editor locked.
+        await ReloadAsync(actId,reuseList:false,requiredReadback:true);
+        if(failure is null)
+        {
+            SetStatus(_loadFailed ? "SQL подтвердил правку; требуется повторная загрузка." :
+                "КС-2 сохранена · S-01",_loadFailed);
+            return;
+        }
+        SetStatus("S-01: "+failure,true);
+        ShowActRecoveryText($"Договор ID {_contractId}, КС-2 ID {actId}\n"+
+            $"Операция {pending.Command.Intent.OperationId:N}\n{failure}\n"+
+            (unknown ? "Не повторяйте ввод до сверки COMMIT.\n" : "Сравните с серверными данными перед повторным вводом.\n")+
+            pending.Input);
+    }
+}
