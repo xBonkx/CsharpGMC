@@ -31,18 +31,31 @@ public static class KsFinancialPolicy
     public static decimal Materials(IEnumerable<(decimal Quantity, decimal Price)> lines,
         bool rowsExact, bool roundEachRow)
     {
-        decimal total = 0m;
+        var accumulator = new MaterialAccumulator(rowsExact, roundEachRow);
         foreach (var (quantity, price) in lines)
+            accumulator.Add(quantity, price);
+        return accumulator.Total;
+    }
+
+    // The same rounding path for enumerable reports and streaming SQL reads.
+    // One running sum per act, not one retained tuple per material line.
+    internal struct MaterialAccumulator(bool rowsExact, bool roundEachRow)
+    {
+        private decimal _total;
+        public int Count { get; private set; }
+        public decimal Total => decimal.Round(_total, 2, rowsExact
+            ? MidpointRounding.AwayFromZero : MidpointRounding.ToEven);
+
+        public void Add(decimal quantity, decimal price)
         {
             var product = quantity * price;
             if (roundEachRow && !rowsExact)
                 product = decimal.Round(product, 9, MidpointRounding.ToEven);
-            total += rowsExact ? product :
+            _total += rowsExact ? product :
                 decimal.Round(product, 2, roundEachRow
                     ? MidpointRounding.AwayFromZero : MidpointRounding.ToEven);
+            Count = checked(Count + 1);
         }
-        return decimal.Round(total, 2, rowsExact
-            ? MidpointRounding.AwayFromZero : MidpointRounding.ToEven);
     }
 
     public static Amounts Calculate(decimal materials, decimal smr,
