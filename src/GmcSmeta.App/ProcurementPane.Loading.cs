@@ -36,7 +36,7 @@ public partial class ProcurementPane
     private bool CanPollScopedBuy() =>
         _scopedBuyNonce is not null && IsLoaded && IsVisible && IsEnabled &&
         Window.GetWindow(this) is { IsActive: true } &&
-        !_batchBusy && !_buyFilterPending && !_categoryRefreshPending &&
+        !_batchBusy && !_buyFilterPending && (_scopedBuySnapshot is null || !_categoryRefreshPending) &&
         _pendingScopedBuy is null && _ordinaryReloadCancellation is null &&
         _buyEditSnapshot is null && _buyCellSession is null && _historyCancellation is null &&
         !GridEditInteraction.HasPendingEdit(BuyGrid) && !HasUnsubmittedBuyDetails();
@@ -78,9 +78,36 @@ public partial class ProcurementPane
                 _scopedBuyHistoryCursor = refresh.Snapshot.Cursor;
                 return;
             }
-            // Existing full/sparse publication path owns all control updates.
-            // No second SQL read unless the local row plan cannot accept delta.
-            await ReloadAsync(preserveStatus: true, requiredReadback: false, prefetched: refresh);
+            List<(int Index, ProcurementPreviewRow Row)>? replacements = null;
+            List<ProcurementPreviewRow>? preparedRows = null;
+            if (refresh.Delta is { } delta &&
+                !TryPrepareBuyFeedReplacements(delta, out replacements))
+            {
+                // Incompatible local structure: fetch a full snapshot on the
+                // worker while editing remains available. Do not retry the same delta.
+                var full = await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(
+                    _connectionString, _scopedBuyNonce!, _contractId, token);
+                if (!CanPublish()) return;
+                if (!full.Cursor.IsCompletedContinuationOf(refresh.Snapshot.Cursor))
+                {
+                    _scopedBuyUndo.Clear();
+                    _scopedBuyRedo.Clear();
+                    _scopedBuyHistoryCursor = null;
+                }
+                refresh = new(full, null);
+                replacements = null;
+            }
+            if (refresh.Delta is null)
+            {
+                var snapshot = refresh.Snapshot.Snapshot;
+                preparedRows = await Task.Run(() => PrepareBuyRows(snapshot, token), token);
+                if (!CanPublish()) return;
+            }
+            if (refresh.Snapshot.Snapshot.Day != DateTime.Today || !CanPublish()) return;
+            // All worker work is finished. The existing publication path
+            // owns control updates, and never starts a second SQL read here.
+            await TryReloadAsync(preserveStatus: true, requiredReadback: false, prefetched: refresh,
+                preparedRows: preparedRows, preparedReplacements: replacements);
         }
         catch (Exception ex)
         {
@@ -146,7 +173,9 @@ public partial class ProcurementPane
 
     // Default remains non-cancellable for every existing post-write caller.
     private async Task<bool> ReloadAsync(bool preserveStatus = false, bool allowUnchanged = false,
-        bool requiredReadback = true, SqlServerProcurement.ScopedBuyRefresh? prefetched = null)
+        bool requiredReadback = true, SqlServerProcurement.ScopedBuyRefresh? prefetched = null,
+        List<ProcurementPreviewRow>? preparedRows = null,
+        List<(int Index, ProcurementPreviewRow Row)>? preparedReplacements = null)
     {
         if (!IsLoaded || _pendingScopedBuy is { Result: null }) return false;
         if (prefetched is null) _scopedBuyPollCancellation?.Cancel();
@@ -180,7 +209,7 @@ public partial class ProcurementPane
         _revision = "";
         _historyRevision = "";
         _scopedBuySnapshot = null;
-        if (_scopedBuyNonce is not null) BuyGrid.IsReadOnly = true;
+        if (_scopedBuyNonce is not null) UpdateScopedBuyGrid();
         _buySnapshotMayReuse = false;
         UpdateHistoryButtons();
         try
@@ -198,8 +227,9 @@ public partial class ProcurementPane
                 if (token.IsCancellationRequested || generation != _reloadGeneration || !IsLoaded || !IsVisible) return false;
                 if (GridEditInteraction.HasPendingEdit(BuyGrid) || _pendingScopedBuy is not null)
                     throw new InvalidOperationException("Завершите редактирование строки и обновите закупки.");
+                var replacements = preparedReplacements;
                 if (scoped!.Snapshot.Day == DateTime.Today && !_needsReloadAfterAttach &&
-                    TryPrepareBuyFeedReplacements(delta, out var replacements))
+                    (replacements is not null || TryPrepareBuyFeedReplacements(delta, out replacements)))
                 {
                     _applyingBuySnapshot = true;
                     try
@@ -214,6 +244,10 @@ public partial class ProcurementPane
                     StartupTrace.Sample("procurement_scoped_feed_rows", replacements.Count, _allRows.Count);
                     return true;
                 }
+                // An idle poll already prepared the replacements or full
+                // projection. Do not start a SQL read with its editor disabled.
+                if (prefetched is not null)
+                    throw new InvalidOperationException("Снимок закупок изменился перед публикацией.");
                 // A stale local row plan cannot accept even a valid server delta.
                 // Reuse the normal full publication path, without advancing cursor.
                 scoped = await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(
@@ -253,7 +287,7 @@ public partial class ProcurementPane
             readTiming?.Dispose();
             var accepted = snapshot;
             using var projectionTiming = StartupTrace.MeasureElapsed("procurement_snapshot_prepare");
-            var items = await Task.Run(() => PrepareBuyRows(accepted, token), token);
+            var items = preparedRows ?? await Task.Run(() => PrepareBuyRows(accepted, token), token);
             projectionTiming?.Dispose();
             if (token.IsCancellationRequested || generation != _reloadGeneration || !IsLoaded) return false;
             if (accepted.Day != DateTime.Today)
@@ -360,9 +394,11 @@ public partial class ProcurementPane
     }
 
     private async Task TryReloadAsync(bool preserveStatus = false, bool allowUnchanged = false,
-        bool requiredReadback = true)
+        bool requiredReadback = true, SqlServerProcurement.ScopedBuyRefresh? prefetched = null,
+        List<ProcurementPreviewRow>? preparedRows = null,
+        List<(int Index, ProcurementPreviewRow Row)>? preparedReplacements = null)
     {
-        try { await ReloadAsync(preserveStatus, allowUnchanged, requiredReadback); }
+        try { await ReloadAsync(preserveStatus, allowUnchanged, requiredReadback, prefetched, preparedRows, preparedReplacements); }
         catch (Exception ex) { SetStatus("Ошибка загрузки закупок: " + ex.Message); }
     }
 

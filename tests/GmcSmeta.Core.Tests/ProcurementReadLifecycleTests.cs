@@ -92,8 +92,12 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("if (!CanPublish()) return;", loader);
         Assert.Contains("if (refresh.Delta is { Rows.Count: 0 })", loader);
         Assert.Contains("prefetched: refresh", loader);
+        Assert.Contains("preparedRows = await Task.Run(() => PrepareBuyRows(snapshot, token), token)", loader);
+        Assert.Contains("preparedRows ?? await Task.Run(() => PrepareBuyRows(accepted, token), token)", loader);
+        Assert.Contains("preparedReplacements: replacements", loader);
+        Assert.Contains("if (prefetched is not null)", loader);
         Assert.Contains("var refresh = prefetched ??", loader);
-        Assert.Contains("TryPrepareBuyFeedReplacements(delta, out var replacements)", loader);
+        Assert.Contains("TryPrepareBuyFeedReplacements(delta, out replacements)", loader);
         Assert.Contains("if (delta.Rows.Count != 0)", loader);
         Assert.Contains("TryPrepareBuyReplacements(delta.Rows, delta.Rows.Count", loader);
         Assert.Contains("if (replacements.Count != 0) PublishBuyReplacements(replacements);", loader);

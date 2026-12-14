@@ -470,7 +470,8 @@ public static partial class SqlServerProcurement
             // Complete window proves the untouched rows and directory remain
             // valid; advancing here is NOT the sparse own-write ACK path.
             var next = ids.Length == 0 ? basis : MergeOwnedBuyDelta(basis, delta);
-            return new ScopedBuyRefresh(next with { Cursor = page.Cursor }, delta);
+            return new ScopedBuyRefresh(ReferenceEquals(next.Cursor, page.Cursor) ? next :
+                next with { Cursor = page.Cursor }, delta);
         }, token);
     }
 
