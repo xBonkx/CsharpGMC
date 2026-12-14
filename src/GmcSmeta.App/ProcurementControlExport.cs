@@ -21,6 +21,14 @@ public static class ProcurementControlExport
         return new Snapshot(report.Document, report.Rows, report.IssueDates);
     }
 
+    internal static Snapshot ReadOwned(string connectionString, string nonce, int contractId,
+        SqlWriteFeedCursor displayed)
+    {
+        var report = ProcurementRequestPlanner.ReadOwnedReportOnWorker(connectionString, nonce, contractId,
+            ProcurementRequestPlanner.ReportKind.Control, displayed);
+        return new Snapshot(report.Document, report.Rows, report.IssueDates);
+    }
+
     public static XLWorkbook CreateWorkbook(Snapshot snapshot, bool withMoney = false)
     {
         var book = new XLWorkbook();
