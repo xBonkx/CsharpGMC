@@ -67,7 +67,7 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
     private static Original Read(SqlConnection conn, SqlTransaction tx, long trashId,
         SqlServerTrash.RestoreRecord record, CancellationToken token = default)
     {
-        if (record.Kind != "contract" || record.Payload.Length > 16 * 1024 * 1024)
+        if (record.Kind != "contract" || record.Payload.Length > SqlServerTrash.MaxStageRestorePayloadChars)
             throw new SqlWriteDependencyException("Запись корзины вне проверенной области восстановления этапов.");
         using var doc = JsonDocument.Parse(record.Payload);
         var root = doc.RootElement;
@@ -104,10 +104,28 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs, string nonce, long trashId,
-        CancellationToken token = default) => SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+        CancellationToken token = default) => CaptureAsync(cs, nonce, trashId, null, null, null, token);
+
+    internal static Task<Original> CaptureOwnedEntryAsync(string cs, string nonce,
+        SqlServerTrash.TrashEntry entry, long fullId, Guid epoch, CancellationToken token = default) =>
+        CaptureAsync(cs, nonce, entry.Id, entry, fullId, epoch, token);
+
+    private static Task<Original> CaptureAsync(string cs, string nonce, long trashId,
+        SqlServerTrash.TrashEntry? displayed, long? fullId, Guid? epoch, CancellationToken token) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
-            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
-            return Read(conn, tx, trashId, SqlServerTrash.ReadRestoreRecord(conn, tx, trashId, token: ct), ct);
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
+            if (epoch is Guid expectedEpoch && cursor.ProtocolEpoch != expectedEpoch)
+                throw new SqlWriteDependencyException("Изменилось поколение протокола корзины.");
+            var record = SqlServerTrash.ReadRestoreRecord(conn, tx, trashId, token: ct, boundedStage: true);
+            if (displayed is not null && (record.Kind != displayed.Kind || record.Title != displayed.Title ||
+                record.ObjectName != displayed.ObjectName || record.Rows != displayed.Rows))
+                throw new SqlWriteDependencyException("Запись корзины изменилась. Обновите список.");
+            var original = Read(conn, tx, trashId, record, ct);
+            if (fullId is long expectedFull && original.Snapshot.FullId != expectedFull ||
+                original.Group.Epoch != cursor.ProtocolEpoch)
+                throw new SqlWriteDependencyException("Запись корзины не относится к открытому КП.");
+            return original;
         }, token);
 
     internal static SqlStageRestoreCommand CreateOwnedSchema32(string nonce, Original original, Guid operation, Guid session) =>
@@ -123,7 +141,9 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
             WHERE l.entity=N'contract' AND l.action=N'restore' AND l.contract_id=c.id AND c.stage_of=@full
               AND c.object_id=@object AND c.stage_no=@number
               AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker
+              AND NOT EXISTS(SELECT 1 FROM dbo.trash WHERE id=@trash)
             """, conn, tx);
+        cmd.Parameters.Add("@trash", SqlDbType.BigInt).Value = s.TrashId;
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = s.FullId;
         cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = s.ObjectId;
         cmd.Parameters.Add("@number", SqlDbType.Int).Value = s.Number;
@@ -148,6 +168,26 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
         }, default);
     }
 
+    internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(
+        SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    {
+        var restoredId = ReadRestoredId(conn, tx, token);
+        var after = refreshParent
+            ? SqlStageTargetCommand.ReadNative(conn, tx, original.Snapshot.FullId, restoredId, token)
+            : null;
+        return Intent.Changes.ToDictionary(c => c.Target, c => ReceiptValue(c.Target.Field, after));
+    }
+
+    private SqlWriteValue ReceiptValue(string field, SqlStageTargetCommand.NativeMoney? after) => field switch
+    {
+        "stage_restore_snapshot" => SqlWriteValue.From(null),
+        "stage_restored" => SqlWriteValue.From(Intent.OperationId.ToString("N")),
+        "smr_mode" when after is not null => after.Mode,
+        "smr_amount" when after is not null => after.Smr,
+        "transport_amount" when after is not null => after.Transport,
+        _ => throw new InvalidDataException("Unexpected stage restore receipt target.")
+    };
+
     private void RequireIntent(SqlWriteIntent intent)
     {
         if (intent.RequestFingerprint != Intent.RequestFingerprint)
@@ -160,7 +200,7 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
     {
         RequireIntent(intent);
         var s = original.Snapshot;
-        var record = SqlServerTrash.ReadRestoreRecord(conn, tx, s.TrashId, forWrite: true);
+        var record = SqlServerTrash.ReadRestoreRecord(conn, tx, s.TrashId, forWrite: true, boundedStage: true);
         var current = Read(conn, tx, s.TrashId, record);
         if (SqlActSignatureCommand.Digest(current) != SqlActSignatureCommand.Digest(original))
             throw new SqlWriteDependencyException("Корзина или исходное распределение изменились после подтверждения.");
@@ -189,16 +229,9 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
             if (saved != expected)
                 throw new InvalidDataException("Изменены посторонние денежные данные при восстановлении.");
         }
-        using var gone = new SqlCommand("SELECT id FROM dbo.trash WHERE id=@id", conn, tx);
-        gone.Parameters.Add("@id", SqlDbType.BigInt).Value = s.TrashId;
-        if (gone.ExecuteScalar() is not null) throw new InvalidDataException("Запись корзины не удалена.");
+        // ReadRestoredId already proved absence of this exact trash entry in
+        // the same transaction. Use one receipt mapping for Apply and UI readback.
         return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected,
-            c.Target.Field switch
-            {
-                "stage_restore_snapshot" => SqlWriteValue.From(null),
-                "stage_restored" => SqlWriteValue.From(intent.OperationId.ToString("N")),
-                "smr_mode" => after.Mode, "smr_amount" => after.Smr, "transport_amount" => after.Transport,
-                _ => throw new InvalidDataException("Unexpected stage restore receipt target.")
-            })));
+            ReceiptValue(c.Target.Field, after))));
     }
 }
