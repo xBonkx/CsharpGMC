@@ -1706,6 +1706,7 @@ internal static class SqlSchema32ActChargeChecks
             "Same-quantity extra literal formula was lost.");
         Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,ExtraBasis(),extraId,2m,Guid.NewGuid(),session,"=1+2"));
         Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,ExtraBasis(),extraId,2m,Guid.NewGuid(),session,"@"+annexMissing));
+        Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,ExtraBasis(),extraId,0m,Guid.NewGuid(),session));
         var freshExtraGraph=ExtraGraph();
         Check(freshExtraGraph.FixedExtras.Single(l=>l.PositionId==extraId).Formula=="=1+1",
             "Full graph omitted the exact independent extra formula.");

@@ -706,6 +706,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Связанная или неточная формула доппозиции.");
         if(qty<=0.000001m && qty>=0m)
         {
+            if(original.LinkedDeletionTarget!=positionId)
+                throw new SqlWriteDependencyException("Для нулевого ввода нужен исходный граф конкретной доппозиции.");
             if(!original.RemainingFormulaValuesExact && original.FormulaDeletion is null)
                 throw new SqlWriteDependencyException("Нужен подтверждённый граф пересчёта объёмов КС.");
             return new(nonce,original,Action.Delete,positionId,"","",0m,0m,operation,session,recalculateDeletion:true);
