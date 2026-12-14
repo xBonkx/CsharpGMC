@@ -9,13 +9,13 @@ public sealed class KsProgressProjectionTests
         new(id, "KS-" + id, new DateTime(2026, 1, 1), null, null, signed, 1, 0m);
 
     [Theory]
-    [InlineData(false, "1", "4")]
+    [InlineData(false, "1", "5")]
     [InlineData(true, "A-1", "B-2")]
     public void SummaryKeepsOrderNegativeRemainderAndPerActAmounts(bool manual, string first, string second)
     {
         var acts = new[] { Act(11, true), Act(12, false) };
         var systems = new (long, string, string, long)[]
-        { (1, "Без системы", "", 0), (2, "Parent", "Heading", 0), (3, "Child", "", 2) };
+        { (1, "Без системы", "", 0), (2, "Parent", "Heading", 0), (4, "Empty", "", 0), (3, "Child", "", 2) };
         var positions = new (long, long, string, string, string, decimal, decimal)[]
         { (1, 1, "A-1", "First", "pcs", 5m, 10m), (2, 3, "B-2", "Second", "pcs", 2m, 3m) };
         var qty = new Dictionary<(long, long), decimal> { [(1, 11)] = 6m, [(1, 12)] = 1m, [(2, 99)] = 100m };
@@ -35,6 +35,8 @@ public sealed class KsProgressProjectionTests
         Assert.Equal(1m, result.Positions[0].PerAct[12]);
         Assert.Equal(0m, result.Positions[1].Done);
         Assert.Equal(2, result.Positions[1].PerAct.Count);
+        Assert.Equal(0m, result.Positions[1].PerAct[11]);
+        Assert.Equal(0m, result.Positions[1].PerAct[12]);
     }
 
     [Fact]
@@ -43,10 +45,11 @@ public sealed class KsProgressProjectionTests
         var acts = new[] { Act(11, true), Act(12, false) }.ToDictionary(a => a.Id);
         var groups = new Dictionary<long, List<(long, decimal, decimal, decimal)>>
         { [5] = new() { (11, 2m, 10m, 20m), (12, -1m, 15m, -15m), (99, 1m, 15m, 15m) },
-          [6] = new() { (11, 1m, 1.1234561m, 1.12m), (12, 1m, 1.1234562m, 1.12m) } };
+          [6] = new() { (11, 1m, 1.1234561m, 1.12m), (12, 1m, 1.1234562m, 1.12m) },
+          [7] = new(), [8] = new() { (11, 1m, 0m, 0m), (12, 2m, 0m, 0m) } };
         var meta = new Dictionary<long, (string, string, string)> { [5] = ("S", "N", "pcs") };
         var rows = KsProgressProjection.Extras(acts, groups, meta);
-        Assert.Equal(new long[] { 5, 6 }, rows.Select(x => x.PositionId));
+        Assert.Equal(new long[] { 5, 6, 7, 8 }, rows.Select(x => x.PositionId));
         Assert.Equal(2m, rows[0].SignedQty);
         Assert.Equal(0m, rows[0].DraftQty);
         Assert.Equal(20m, rows[0].Amount);
@@ -57,6 +60,15 @@ public sealed class KsProgressProjectionTests
         Assert.Equal("", rows[0].Lines[2].Act);
         Assert.Equal(1.123456m, rows[1].Price);
         Assert.Equal("", rows[1].Name);
+        Assert.Equal(new[] { "KS-11", "KS-12", "" }, rows[0].Acts);
+        Assert.Equal(new long[] { 11, 12, 99 }, rows[0].Lines.Select(l => l.ActId));
+        Assert.Null(rows[2].Price);
+        Assert.Empty(rows[2].Acts);
+        Assert.Empty(rows[2].Lines);
+        Assert.Equal(0m, rows[2].Amount);
+        Assert.Equal(0m, rows[3].Price);
+        Assert.Equal(1m, rows[3].SignedQty);
+        Assert.Equal(2m, rows[3].DraftQty);
     }
 
     [Fact]
