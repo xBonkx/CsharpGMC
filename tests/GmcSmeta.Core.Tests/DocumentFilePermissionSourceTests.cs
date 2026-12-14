@@ -57,7 +57,14 @@ public sealed class DocumentFilePermissionSourceTests
         Assert.Contains("private sealed record DocumentFileRoute", main);
         Assert.Contains("owner.CanOpenOwnedFiles(connection, nonce)", main);
         Assert.Contains("ReferenceEquals(PageHost.Content, owner)", main);
-        Assert.Contains("PageHost.Content is not EstimateView { ScopedNonce: not null }", main);
+        Assert.Contains("var nonce = ScopedShellNonce;", main);
+        Assert.Contains("return new(connection, null, nonce, _estimateOpenGeneration);", main);
+        Assert.Contains("route.NavigationGeneration == _estimateOpenGeneration && route.Nonce == ScopedShellNonce", main);
+        Assert.Contains("route.Nonce is null || PageHost.Content is not EstimateView", main);
+        Assert.DoesNotContain("return new(connection, null, null);", main);
+        var shell = Read("GmcSmeta.App", "MainWindow.SqlServer.cs");
+        Assert.Contains("?.ScopedNonce ?? _ownedShellNonce", shell);
+        Assert.Contains("_ownedShellNonce = nonce;", shell);
         Assert.Contains("DocumentFileRouteCurrent(route)", main);
         Assert.Contains("route.Nonce", main);
         Assert.Contains("route?.Nonce is null && SqlWritesEnabled", main);
