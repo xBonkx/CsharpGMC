@@ -93,10 +93,12 @@ public partial class MainWindow
         {
             if (!await ReadMatchesAsync())
                 throw new InvalidOperationException("Карточка или документ изменились. Обновите список.");
+            if (!CurrentScopedTarget()) return;
             var path = ChooseDocumentLinkPath(doc);
             if (path is null) return;
             if (!await ReadMatchesAsync())
                 throw new InvalidOperationException("Карточка или документ изменились. Ссылка не сохранена.");
+            if (!CurrentScopedTarget()) return;
             SaveDocumentLink(doc, obj, path);
         }
         catch (Exception ex)
