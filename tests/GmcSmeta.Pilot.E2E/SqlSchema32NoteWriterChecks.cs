@@ -527,6 +527,50 @@ internal static class SqlSchema32NoteWriterChecks
             "Color inverse did not preserve original SQL values, note or revision.");
         Pass("s1_schema32_color_atomic_clear_history_peer_guard");
 
+        // Materials use a distinct SQL column from the customer's note.
+        // Capture both from the same existing bounded projection (including
+        // the additional-fields ordinal layout used by estimate receipt readback).
+        SqlNoteWriteBaseline MaterialNote() => SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
+            [(contract,row)],field:"cost_note")[0];
+        SqlNoteWriteBaseline ProjectMaterialNote(bool estimateFields) =>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(connection,transaction,token) =>
+            {
+                var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(connection,transaction,token);
+                var projected = SqlPositionFeedProjection.Read(connection,transaction,contract,
+                    [(row,SqlPositionFeedFields.Note)],token,schema32Fixture:true,
+                    includeEstimateFields:estimateFields,includeCostNote:true);
+                var note = projected.AdditionalText.Single(n=>n.Field=="cost_note");
+                Check(note.ProtocolEpoch==cursor.ProtocolEpoch &&
+                    projected.Notes.Single().Field=="note","Materials text projection identity changed.");
+                return note;
+            },default).GetAwaiter().GetResult();
+        var materialOriginal = ProjectMaterialNote(false);
+        var customerOriginal = Capture(row).OriginalNote;
+        Check(materialOriginal.OriginalNote.Equals(MaterialNote().OriginalNote) &&
+            ProjectMaterialNote(true).OriginalNote.Equals(materialOriginal.OriginalNote),
+            "Native material note differs between display and receipt layouts.");
+        var ownMaterial = Make(materialOriginal,session,"  Внутренняя пометка  ");
+        var ownMaterialAck = Execute(ownMaterial);
+        Check(SqlWriteReceipt.IsConfirmed(session,ownMaterial.Intent,ownMaterialAck) &&
+            Equals(ProjectMaterialNote(true).OriginalNote.Value,"Внутренняя пометка"),
+            "Material note write/readback lost its normalized text.");
+        var staleMaterial = Make(materialOriginal,peer,"Чужая устаревшая пометка");
+        Check(Execute(staleMaterial).State==SqlWriteExecutionState.Rejected,
+            "Stale material note overwrote confirmed text.");
+        var clearMaterial = Make(MaterialNote(),session,"");
+        var clearMaterialAck = Execute(clearMaterial);
+        Check(SqlWriteReceipt.IsConfirmed(session,clearMaterial.Intent,clearMaterialAck) &&
+            Equals(MaterialNote().OriginalNote.Value,""),"Material note clear failed.");
+        var restoreMaterial = clearMaterial.CreateInverse(session,clearMaterialAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,restoreMaterial.Intent,Execute(restoreMaterial)),
+            "Material note clear inverse failed.");
+        var undoMaterial = ownMaterial.CreateInverse(session,ownMaterialAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,undoMaterial.Intent,Execute(undoMaterial)) &&
+            MaterialNote().OriginalNote.Equals(materialOriginal.OriginalNote) &&
+            Capture(row).OriginalNote.Equals(customerOriginal) && SqlServerDatabase.Revision(conn)==rev,
+            "Material note inverse changed native original, customer note or legacy revision.");
+        Pass("s1_schema32_material_note_display_clear_conflict_and_exact_own_history");
+
         // A 32-row atomic group and exact local history through the same
         // existing FIFO. Separate rows used by the earlier checks remain intact.
         var groupTargets = Enumerable.Range(20,32).Select(i => ((long)contract,row+i)).ToArray();
