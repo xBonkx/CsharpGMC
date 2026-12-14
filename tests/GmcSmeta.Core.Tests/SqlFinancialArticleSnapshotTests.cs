@@ -87,6 +87,10 @@ public sealed class SqlFinancialArticleSnapshotTests
             new(SqlWriteEntity.Position, 9, "note"),
             new(SqlWriteEntity.Procurement, 10, "note"))));
         Assert.True(SqlFinancialArticleSnapshot.IsCompleteArticleWindow(cursor, new(cursor, [])));
+        Assert.True(SqlFinancialArticleSnapshot.IsCompleteArticleWindow(cursor,
+            Page(cursor, new SqlWriteTarget(SqlWriteEntity.Trash, 17, "snapshot"))));
+        Assert.False(SqlFinancialArticleSnapshot.IsCompleteArticleWindow(cursor,
+            Page(cursor, new SqlWriteTarget(SqlWriteEntity.Trash, 17, "unknown"))));
         foreach (var field in new[] { "pnr_amount", "transport_amount", "smr_amount", "smr_percent" })
         {
             var foreign = Page(cursor, new SqlWriteTarget(SqlWriteEntity.Contract, 8, field));
