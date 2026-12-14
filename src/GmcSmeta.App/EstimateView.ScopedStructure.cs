@@ -150,11 +150,8 @@ public partial class EstimateView
             if (pending.Adapter is SqlStageRestoreCommand stageRestore)
             {
                 var values = stageRestore.ReadReceiptValues(conn, tx, ct, out var restoredId);
-                var metadata = Workspace.ReadDocumentMetadata(conn, checked((int)restoredId), ct, tx)
-                    ?? throw new SqlWriteDependencyException("Восстановленный этап недоступен.");
-                if (metadata.StageOf != contractId)
-                    throw new SqlWriteDependencyException("Восстановленный этап изменил принадлежность.");
-                restoredIdentity = (metadata.ObjectId, restoredId);
+                // The exact receipt query already checks stage_of and object_id.
+                restoredIdentity = (stageRestore.ObjectId, restoredId);
                 return values;
             }
             if (IsScopedStageCommand(pending.Adapter))
