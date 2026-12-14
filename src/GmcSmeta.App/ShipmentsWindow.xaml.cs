@@ -6,9 +6,10 @@ namespace GmcSmeta.App;
 public partial class ShipmentsWindow : Window
 {
     public ShipmentsWindow(string connectionString, int objectId, string objectName,
-        Func<bool>? legacyAdmission = null)
+        Func<bool>? legacyAdmission = null, string? scopedNonce = null, Func<bool>? scopedAdmission = null)
     {
         InitializeComponent();
-        InlinePaneHost.Content = new ShipmentsPane(connectionString, objectId, objectName, legacyAdmission);
+        InlinePaneHost.Content = new ShipmentsPane(connectionString, objectId, objectName, legacyAdmission,
+            scopedNonce, scopedAdmission);
     }
 }
