@@ -174,7 +174,8 @@ public sealed class SqlNoteWriteBaseline
             yield return Expected(SqlWriteEntity.Contract, ContractId, "annex_number", "");
             yield return Expected(SqlWriteEntity.Contract, ContractId, "agreement_mapping_present", false);
         }
-        if (requireUnsigned) yield return Expected(SqlWriteEntity.Contract, ContractId, "locked", false);
+        if (requireUnsigned && Field is not ("cost_note" or "cost_color"))
+            yield return Expected(SqlWriteEntity.Contract, ContractId, "locked", false);
         yield return Expected(SqlWriteEntity.Contract, ContractId, "stage_rest", false);
         yield return Expected(SqlWriteEntity.Contract, ContractId, "stage_of", null);
         yield return Expected(SqlWriteEntity.Contract, ContractId, "base_contract_id", null);
