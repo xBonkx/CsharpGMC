@@ -660,8 +660,24 @@ internal static class SqlSchema32StructuralChecks
             SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,deleteStage.Intent).State==SqlWriteExecutionState.ConfirmedApplied,
             "Stage deletion, trash, remainder or journal not confirmed.");
         Pass("s1_schema32_stage_deletion_exact_trash_rest_and_stale_peer_guard");
+        var shownTrash=Await(SqlServerTrash.ReadOwnedStageEntriesAsync(cs,nonce,creationParent,epoch))
+            .Single(e=>e.Id==trash.Id);
+        Check(shownTrash.Rows==trash.Rows &&
+            !Await(SqlServerTrash.ReadOwnedStageEntriesAsync(cs,nonce,foreignContract,epoch)).Any(e=>e.Id==trash.Id),
+            "Scoped trash listing mixed parent documents.");
+        void RejectSelection(SqlServerTrash.TrashEntry entry,long parent,Guid selectedEpoch)
+        {
+            var rejected=false;
+            try { _=Await(SqlStageRestoreCommand.CaptureOwnedEntryAsync(cs,nonce,entry,parent,selectedEpoch)); }
+            catch(SqlWriteDependencyException) { rejected=true; }
+            Check(rejected,"Stale or foreign scoped trash selection was accepted.");
+        }
+        RejectSelection(shownTrash with { Title=shownTrash.Title+" changed" },creationParent,epoch);
+        RejectSelection(shownTrash with { DeletedBy=shownTrash.DeletedBy+" changed" },creationParent,epoch);
+        RejectSelection(shownTrash,foreignContract,epoch);
+        RejectSelection(shownTrash,creationParent,Guid.NewGuid());
         SqlStageRestoreCommand RestoreStage(Guid owner)=>SqlStageRestoreCommand.CreateOwnedSchema32(nonce,
-            Await(SqlStageRestoreCommand.CaptureOwnedSchema32Async(cs,nonce,trash.Id)),Guid.NewGuid(),owner);
+            Await(SqlStageRestoreCommand.CaptureOwnedEntryAsync(cs,nonce,shownTrash,creationParent,epoch)),Guid.NewGuid(),owner);
         var disabledRestore=RestoreStage(session);
         Check(Execute(disabledRestore.Intent,disabledRestore).State==SqlWriteExecutionState.Rejected,
             "Disabled stage restore executed.");
@@ -686,7 +702,15 @@ internal static class SqlSchema32StructuralChecks
         var releaseRest=Allocation(0m,null,peer);
         Applied(releaseRest.Intent,releaseRest);
         var restoreStage=RestoreStage(session);
+        var concurrentRestore=RestoreStage(peer);
         var restoreStageAck=Applied(restoreStage.Intent,restoreStage);
+        var restoreReadback=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>restoreStage.ReadReceiptValues(conn,tx,ct),default));
+        Check(restoreStageAck.Receipt!.Changes.All(c=>restoreReadback.TryGetValue(c.Target,out var value) && value.Equals(c.After)),
+            "Scoped restore readback did not match the confirmed receipt.");
+        Check(Execute(concurrentRestore.Intent,concurrentRestore).State==SqlWriteExecutionState.Rejected &&
+            !Await(SqlServerTrash.ReadOwnedStageEntriesAsync(cs,nonce,creationParent,epoch)).Any(e=>e.Id==trash.Id),
+            "Concurrent restore reused a consumed trash entry.");
         var restoredStageId=Await(restoreStage.ReadConfirmedRestoredIdAsync(cs,session,restoreStageAck));
         var afterStageRestore=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
         Check(restoreStageAck.Receipt?.Changes.Count==2 && restoredStageId!=secondId &&
