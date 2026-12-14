@@ -1154,8 +1154,13 @@ internal static class SqlSchema32ActChargeChecks
         var initialYear=decimal.Round(initialReport.YearNet,2);
         var initialEdit=SqlKsGroupCommand.CorrectInitialOwnedSchema32(nonce,initialBasis,firstKey,
             initialStart+123m,initialYear+123m,Guid.NewGuid(),session);
-        GroupApplied(initialEdit);
+        var initialAck=GroupApplied(initialEdit);
         var correctedBasis=GroupBasis(linked[0]);
+        Check(initialEdit.MatchesReadback(session,initialAck,correctedBasis) &&
+            !initialEdit.MatchesReadback(peer,initialAck,correctedBasis) &&
+            !initialEdit.MatchesReadback(session,initialAck,initialBasis) &&
+            !initialEdit.MatchesReadback(session,initialAck,correctedBasis with { Epoch=Guid.NewGuid() }),
+            "KS-3 initial readback accepted wrong owner, original values or epoch.");
         var correctedReport=GmcSmeta.Core.Domain.KsGroupReport.Calculate(correctedBasis.Scope,firstKey);
         Check(correctedBasis.Scope.InitialCosts is { StartNet:123m,YearNet:123m } &&
             decimal.Round(correctedReport.SinceStartNet,2)==initialStart+123m &&
@@ -1163,7 +1168,10 @@ internal static class SqlSchema32ActChargeChecks
             correctedReport.PeriodGross==initialReport.PeriodGross,"Initial correction changed the period.");
         GroupApplied(SqlKsGroupCommand.CorrectInitialOwnedSchema32(nonce,correctedBasis,firstKey,
             initialStart,initialYear,Guid.NewGuid(),session));
-        Check(GroupBasis(linked[0]).Initial is null,"Initial net correction did not reset.");
+        var resetInitialBasis=GroupBasis(linked[0]);
+        Check(resetInitialBasis.Initial is null &&
+            !initialEdit.MatchesReadback(session,initialAck,resetInitialBasis),
+            "Initial net correction did not reset or stale receipt passed readback.");
         var linkedResign=Signature(Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(
             cs,nonce,linked[1],linked[4])),true);
         Check(SqlWriteReceipt.IsConfirmed(session,linkedResign.Intent,ExecuteSignature(linkedResign)),
@@ -1180,15 +1188,19 @@ internal static class SqlSchema32ActChargeChecks
         Applied(groupPeer.CreateInverse(peer,groupPeerAck,Guid.NewGuid()));
         var orderGroup=GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Order,"1",
             members.Reverse().ToArray(),session);
-        GroupApplied(orderGroup);
-        Check(GroupWrite(orderGroup).AlreadyRecorded &&
-            GmcSmeta.Core.Domain.KsWorkspaceProjection.Build(GroupBasis(linked[0]).Scope.Acts)
+        var orderAck=GroupApplied(orderGroup);
+        var orderedBasis=GroupBasis(linked[0]);
+        Check(orderGroup.MatchesReadback(session,orderAck,orderedBasis) &&
+            GroupWrite(orderGroup).AlreadyRecorded &&
+            GmcSmeta.Core.Domain.KsWorkspaceProjection.Build(orderedBasis.Scope.Acts)
                 .Single(g=>g.Key=="1").Acts.Select(a=>a.Id).SequenceEqual(members.Reverse()),
             "KS-3 order or replay mismatch.");
         var deductionsGroup=GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Deductions,"1",members,
             session,deductions:new(1m,2m));
-        GroupApplied(deductionsGroup);
-        Check(GroupBasis(linked[0]).Scope.ExplicitGroups.Groups.Single(g=>g.Number=="1").Deductions==
+        var deductionAck=GroupApplied(deductionsGroup);
+        var deductionBasis=GroupBasis(linked[0]);
+        Check(deductionsGroup.MatchesReadback(session,deductionAck,deductionBasis) &&
+            deductionBasis.Scope.ExplicitGroups.Groups.Single(g=>g.Number=="1").Deductions==
             new GmcSmeta.Core.Domain.Ks3Deductions(1m,2m),"KS-3 deductions not saved.");
         GroupApplied(GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Deductions,"1",members,
             session,deductions:new(0m,0m)));
