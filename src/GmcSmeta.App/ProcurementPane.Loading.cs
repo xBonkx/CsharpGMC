@@ -333,11 +333,7 @@ public partial class ProcurementPane
             bindTiming?.Dispose();
             if (pending?.Result is not null)
             {
-                if (pendingContinuation) RecordScopedBuyHistory(pending);
-                ClearScopedBuyPending();
-                SetStatus(!pendingContinuation ? "SQL подтвердил запись в прежней истории. Загружены текущие закупки; не повторяйте запись автоматически." :
-                    matches ? "Запись закупок подтверждена SQL и перечитыванием." :
-                    "Запись подтверждена. Список уже изменён; показано текущее состояние без повторной записи.");
+                CompleteScopedBuyReadback(pending, pendingContinuation, matches);
             }
             else if (!preserveStatus)
                 FooterText.Text = scoped is null ? "" : scoped.Originals.Count == 0
