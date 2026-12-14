@@ -18,6 +18,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     internal sealed record Original(SqlActChargeOriginal.Scope Identity,long ActId,Native Values,string Projection);
     internal sealed record SectionOriginal(Original Basis,SqlServerActs.Schema31Sections Sections,string Digest);
     private readonly Original original;
+    private readonly Native desired;
     private readonly SectionOriginal? sections;
     private readonly DiscountPolicy.ActDiscount? discount;
     private readonly KsSectionEditPolicy.Validated? allocation;
@@ -30,7 +31,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
             (discount is null)==(allocation is null)) throw new ArgumentException("Exact adjustment required.");
         FixtureNonce=nonce; this.original=original; this.discount=discount; this.sections=sections; this.allocation=allocation;
         var h=original.Identity; var n=original.Values;
-        var desired=discount is not null ? n with { Override=discount.Override,Cents=discount.ManualTotalCents,Percent=(double)discount.Percent } :
+        desired=discount is not null ? n with { Override=discount.Override,Cents=discount.ManualTotalCents,Percent=(double)discount.Percent } :
             n with { Smr=h.SmrMode=="pos"?n.Smr:(double)allocation!.Smr,
                 Transport=(double)allocation!.Transport,BySystem=h.SmrMode=="pos"?n.BySystem:true,Json=allocation.Json };
         Intent=new(operation,session,FixtureKind,Changes(original.ActId,n,desired,discount is not null),
@@ -151,12 +152,14 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Разбивка не подтверждена.");
         }
         var actual=ReadNative(conn,tx,h.ContractId,act);
-        var unchanged=discount is not null ?
-            actual with { Override=n.Override,Cents=n.Cents,Percent=n.Percent } :
-            actual with { Smr=n.Smr,Transport=n.Transport,BySystem=n.BySystem,Json=n.Json };
-        if(unchanged!=n)
-            throw new InvalidDataException("Изменены посторонние финансовые поля КС.");
+        RequirePersistedAdjustment(desired,actual);
         return new(intent,Changes(act,n,actual,discount is not null)
             .Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+    }
+
+    internal static void RequirePersistedAdjustment(Native desired,Native actual)
+    {
+        if(actual!=desired)
+            throw new InvalidDataException("Сохранённые суммы или разбивка КС не совпали с подтверждённым расчётом.");
     }
 }

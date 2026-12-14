@@ -1402,6 +1402,8 @@ internal static class SqlSchema32ActChargeChecks
         var propagatedAck=RateApplied(propagated);
         Check(propagatedAck.Receipt!.Changes.Count==2 && AdjustmentBasis().Values.Percent==9d &&
             Execute(inheritedDelayed).State==SqlWriteExecutionState.Rejected,"Inherited draft rate was not atomic.");
+        SqlSchema32AdjustmentRollbackChecks.Verify(cs,nonce,linked[1],linked[3],session);
+        SqlSchema32AdjustmentRollbackChecks.Verify(cs,nonce,linked[1],linked[3],session);
         var noOpBasis=ContractRateBasis();
         var noOpRate=ContractRate(noOpBasis,9m);
         var noOpAck=RateApplied(noOpRate);
