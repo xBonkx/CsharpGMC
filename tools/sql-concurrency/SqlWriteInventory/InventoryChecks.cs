@@ -30,6 +30,15 @@ internal static class InventoryChecks
                 void LiteralOnly() { var s = "ExecuteNonQuery()"; }
                 void Helper() => SaveChanges();
                 void Read() { var sql = "SELECT * FROM dbo.positions"; cmd.ExecuteReader(); }
+                void Mixed() { var sql = $"UPDATE dbo.positions SET x=1; DELETE FROM {table}"; }
+                void DynamicSchema() { var sql = $"UPDATE dbo.{table} SET x=1"; }
+                void Into() { var sql = "SELECT id INTO [audit].[copy] FROM dbo.positions"; }
+                void Output() { var sql = "UPDATE dbo.positions SET x=1 OUTPUT inserted.id INTO @receipt"; }
+                void Bulk() { var sql = "BULK INSERT [other].[positions] FROM 'fixture.csv'"; }
+                void Procedure() { var sql = "EXEC dbo.DoWork @id"; }
+                void Guard() { var sql = "DISABLE TRIGGER dbo.Guard ON dbo.positions"; }
+                void Permission() { var sql = "GRANT UPDATE ON dbo.positions TO writer"; }
+                void InterpolatedApi() => database.ExecuteSqlInterpolatedAsync(sql);
             }
             """");
         Check(sample.Diagnostics.Length == 0, "Valid fixture parses");
@@ -48,6 +57,24 @@ internal static class InventoryChecks
         Check(sample.Methods.All(m => !m.Owner.Contains("/LiteralOnly(")), "API name in string is not a call");
         Check(sample.Methods.Single(m => m.Owner.Contains("/Helper(")).Evidence.Single().Kind == "GenericExecutionCandidate", "Generic writer API retained");
         Check(sample.Methods.Single(m => m.Owner.Contains("/Read(")).DirectTables.Length == 0, "Read is not a write assertion");
+        var mixed = sample.Methods.Single(m => m.Owner.Contains("/Mixed("));
+        Check(mixed.DirectTables.SequenceEqual(["dbo.positions"]) &&
+            mixed.Evidence.Any(e => e.Kind == "DynamicSqlWriteCandidate"), "Static and dynamic targets both retained");
+        var dynamicSchema = sample.Methods.Single(m => m.Owner.Contains("/DynamicSchema("));
+        Check(dynamicSchema.DirectTables.Length == 0 &&
+            dynamicSchema.Evidence.Any(e => e.Kind == "DynamicSqlWriteCandidate"), "Dynamic qualified target not invented");
+        Check(sample.Methods.Single(m => m.Owner.Contains("/Into(")).DirectTables.SequenceEqual(["audit.copy"]), "SELECT INTO target");
+        Check(sample.Methods.Single(m => m.Owner.Contains("/Output(")).DirectTables.SequenceEqual(["@receipt", "dbo.positions"]), "OUTPUT INTO target");
+        Check(sample.Methods.Single(m => m.Owner.Contains("/Bulk(")).DirectTables.SequenceEqual(["other.positions"]), "BULK INSERT target");
+        Check(sample.Methods.Single(m => m.Owner.Contains("/Procedure(")).Evidence.Any(e => e.Kind == "SqlExecutionCandidate"), "Procedure execution retained");
+        Check(sample.Methods.Single(m => m.Owner.Contains("/Guard(")).Evidence.Any(e => e.Kind == "SchemaLiteralCandidate"), "Trigger changes retained");
+        Check(sample.Methods.Single(m => m.Owner.Contains("/Permission(")).Evidence.Any(e => e.Kind == "SqlExecutionCandidate"), "Permission changes retained");
+        Check(sample.Methods.Single(m => m.Owner.Contains("/InterpolatedApi(")).Evidence.Single().Kind == "GenericExecutionCandidate", "Interpolated execution API retained");
+        Check(Inventory.IsScriptCandidate("bcp db.dbo.positions in file.dat") &&
+            Inventory.IsScriptCandidate("sqlpackage /Action:Publish") &&
+            Inventory.IsScriptCandidate("Invoke-DbaQuery -Query $sql") &&
+            Inventory.IsScriptCandidate("MERGE dbo.positions AS dst") &&
+            !Inventory.IsScriptCandidate("SELECT * FROM dbo.positions"), "Shared script mutation candidates");
         var malformed = Inventory.Analyze("src/Broken.cs", "class Broken { void Write(");
         Check(malformed.Diagnostics.Length > 0, "Parse errors reported");
         var inactive = Inventory.Analyze("src/Conditional.cs", "#if OTHER\nclass C { void M() => cmd.ExecuteNonQuery(); }\n#endif");
