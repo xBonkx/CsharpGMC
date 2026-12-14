@@ -254,6 +254,63 @@ internal static class SqlWriteFeedChecks
         }
         Pass("journal_feed_oversized_lookahead_and_invalid_budget_preserve_cursor");
 
+        // Malformed but bounded notification payloads must have the same
+        // recovery semantics as invalid lengths, including a valid page prefix.
+        // These synthetic rows belong exclusively to this owned Pilot probe.
+        foreach (var corruption in new[] { "version", "truncated", "target" })
+        {
+            var corruptStart = Capture();
+            var valid = Save(row + 150, "before corrupt feed " + corruption);
+            var intent = new SqlWriteIntent(Guid.NewGuid(), session, "note_probe",
+                [new(new(SqlWriteEntity.Position, row + 150, "note"), SqlWriteValue.From("old"), SqlWriteValue.From("new"))],
+                protocolEpoch: epoch);
+            var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+            var payload = SqlWriteNotificationCodec.Encode(receipt, epoch);
+            if (corruption == "version") payload[0] = 100;
+            else if (corruption == "truncated") payload = payload[..^1];
+            else payload[payload.Length - SqlWriteBinaryCodec.TargetSize(intent.Changes[0].Target)] = 255;
+
+            using (var insert = new SqlCommand("""
+                INSERT dbo.gmc_write_operations
+                  (operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,notification)
+                VALUES(@id,@session,@hash,@version,1,0x01,@payload);
+                """, conn))
+            {
+                insert.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = intent.OperationId;
+                insert.Parameters.Add("@session", SqlDbType.UniqueIdentifier).Value = session;
+                insert.Parameters.Add("@hash", SqlDbType.Binary, 32).Value = Convert.FromHexString(intent.RequestFingerprint);
+                insert.Parameters.Add("@version", SqlDbType.Int).Value = SqlWriteReceiptCodec.Version;
+                insert.Parameters.Add("@payload", SqlDbType.VarBinary, -1).Value = payload;
+                insert.ExecuteNonQuery();
+            }
+            var validPage = Poll(corruptStart, 1);
+            if (validPage.RequiresResync || !validPage.MoreInWindow || !validPage.Cursor.IsPartial ||
+                validPage.Notifications.Single().OperationId != valid.OperationId)
+                throw new Exception("Malformed lookahead hid a valid page prefix.");
+            void RequireCorrupt(SqlWriteFeedPage page, SqlWriteFeedCursor original)
+            {
+                if (!page.RequiresResync || page.Reason != "InvalidNotificationPayload" ||
+                    page.MoreInWindow || page.Notifications.Count != 0 || !ReferenceEquals(page.Cursor, original))
+                    throw new Exception("Malformed payload did not invalidate the entire unpublished page.");
+            }
+            RequireCorrupt(Poll(validPage.Cursor, 1), validPage.Cursor);
+            RequireCorrupt(Poll(corruptStart, 2), corruptStart);
+            using (var snapshot = conn.BeginTransaction(IsolationLevel.Snapshot))
+            {
+                RequireCorrupt(SqlWriteNotificationFeed.ReadCompleteWindow(conn, snapshot, corruptStart, 2), corruptStart);
+                snapshot.Commit();
+            }
+
+            var corruptGate = new SqlNoteFeedPublicationGate(new(document, [row + 150]), corruptStart);
+            var invalid = Refresh(corruptGate.TryBegin()!);
+            if (invalid.State != SqlNoteFeedRefreshState.RequiresResync ||
+                invalid.Originals.Count != 0 || corruptGate.CanPublish(invalid) ||
+                !corruptGate.Reject(invalid) || corruptGate.TryBegin() is not null ||
+                !ReferenceEquals(corruptGate.Cursor, corruptStart))
+                throw new Exception("Owner continued polling corrupt evidence or advanced its watermark.");
+        }
+        Pass("journal_feed_malformed_payload_preserves_cursor_and_requires_bootstrap");
+
         var beforeReset = Capture();
         using (var disableTracking = new SqlCommand("ALTER TABLE dbo.gmc_write_operations DISABLE CHANGE_TRACKING", conn)) disableTracking.ExecuteNonQuery();
         try
