@@ -127,6 +127,15 @@ public sealed class LettersWindowLifecycleTests
         Assert.Contains("ExportFilePublication.Write(zipPath, stream => WriteBackup(stream));", backup);
         Assert.Contains("new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true)", backup);
         Assert.Contains("AddJson(zip, \"history.json\", snapshot.History);", backup);
+        Assert.Contains("AddJson(zip, \"releases.json\", snapshot.Releases);", backup);
+        Assert.Contains("WriteCommittedFiles(zip, snapshot, Resolve);", backup);
+        Assert.Contains("CollectOriginals(snapshot.Letters, snapshot.History)", backup);
+        Assert.Contains("SHA256.HashData(manifest)", backup);
+        Assert.Contains("digest.AppendData(buffer, 0, count)", backup);
+        Assert.Contains("receipt.ManifestSha256", backup);
+        Assert.DoesNotContain("EnumerateProfileFiles", backup);
+        AssertBefore(code, "public static LettersArchive RestoreBackup", "receiptSet.SetEquals", "Directory.Move(staging, destination)");
+        AssertBefore(code, "public static LettersArchive RestoreBackup", "CollectOriginals(docs", "SqlServerLettersBackup.Restore(");
         Assert.Contains("var letters = snapshot.Letters;", backup);
         AssertBefore(backup, "private void WriteBackup", "SqlServerLettersBackup.Capture(_connectionString)", "new ZipArchive(");
         Assert.DoesNotContain("Sql.List()", backup);
@@ -138,7 +147,9 @@ public sealed class LettersWindowLifecycleTests
         Assert.Contains("state == 1 ? IsolationLevel.Snapshot : IsolationLevel.Serializable", sql);
         AssertBefore(sql, "public static ArchiveSnapshot Capture", "SqlServerLetters.ListSql + \"; \" + HistorySql", "r.NextResult()");
         AssertBefore(sql, "public static ArchiveSnapshot Capture", "history = ReadHistory(r);", "tx.Commit();");
-        AssertBefore(sql, "public static ArchiveSnapshot Capture", "tx.Commit();", "return new ArchiveSnapshot(letters, history);");
+        AssertBefore(sql, "public static ArchiveSnapshot Capture", "history = ReadHistory(r);", "releases.Add(new ReleaseRecord(");
+        AssertBefore(sql, "public static ArchiveSnapshot Capture", "releases.Add(new ReleaseRecord(", "tx.Commit();");
+        AssertBefore(sql, "public static ArchiveSnapshot Capture", "tx.Commit();", "return new ArchiveSnapshot(letters, history, releases);");
     }
 
     [Fact]
