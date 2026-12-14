@@ -11,19 +11,63 @@ public static class SqlServerLettersBackup
     public sealed record HistoryRecord(Guid LetterId, long Revision, string PayloadJson, DateTime SavedUtc);
     public sealed record ReleaseRecord(Guid LetterId, string Path, string Fingerprint, string ManifestSha256, bool Combined);
 
-    public static IReadOnlyList<HistoryRecord> ExportHistory(string connectionString)
+    public sealed record ArchiveSnapshot(IReadOnlyList<LetterDocument> Letters, IReadOnlyList<HistoryRecord> History);
+
+    private const string HistorySql =
+        "SELECT letter_id,revision,payload_json,saved_utc FROM dbo.gmc_letter_history ORDER BY letter_id,revision,id";
+
+    private static SqlConnection OpenArchive(string connectionString)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
-        using var conn = SqlServerDatabase.Open(connectionString);
+        var conn = SqlServerDatabase.Open(connectionString);
         if (!conn.Database.StartsWith("GmcSmetaPilot_", StringComparison.OrdinalIgnoreCase))
+        {
+            conn.Dispose();
             throw new InvalidOperationException("Нельзя выгружать письма из рабочей базы.");
-        using var cmd = new SqlCommand(
-            "SELECT letter_id,revision,payload_json,saved_utc " +
-            "FROM dbo.gmc_letter_history ORDER BY letter_id,revision,id", conn);
-        var result = new List<HistoryRecord>();
+        }
+        return conn;
+    }
+
+    public static IReadOnlyList<HistoryRecord> ExportHistory(string connectionString)
+    {
+        using var conn = OpenArchive(connectionString);
+        using var cmd = new SqlCommand(HistorySql, conn);
         using var r = cmd.ExecuteReader();
+        return ReadHistory(r);
+    }
+
+    private static IReadOnlyList<HistoryRecord> ReadHistory(SqlDataReader r)
+    {
+        var result = new List<HistoryRecord>();
         while (r.Read()) result.Add(new HistoryRecord(r.GetGuid(0), SqlInteger.ReadInt64(r, 1), r.GetString(2), r.GetDateTime(3)));
         return result;
+    }
+
+    /// <summary>Capture the letter revisions and history together before any ZIP/file I/O.</summary>
+    public static ArchiveSnapshot Capture(string connectionString)
+    {
+        using var conn = OpenArchive(connectionString);
+        long state;
+        using (var probe = new SqlCommand(
+            "SELECT snapshot_isolation_state FROM sys.databases WHERE database_id=DB_ID()", conn))
+            state = SqlInteger.RequireInt64(probe.ExecuteScalar());
+        // A legacy archive may predate Snapshot support. Preserve its backup
+        // using a short Serializable read, never silently downgrade scoped reads.
+        if (state == 0) SqlWriteClientAdmission.RequireLegacyWorkspace(conn);
+        else if (state != 1)
+            throw new InvalidOperationException("Режим согласованного чтения меняется. Повторите создание копии.");
+        using var tx = conn.BeginTransaction(state == 1 ? IsolationLevel.Snapshot : IsolationLevel.Serializable);
+        IReadOnlyList<LetterDocument> letters;
+        IReadOnlyList<HistoryRecord> history;
+        using (var cmd = new SqlCommand(SqlServerLetters.ListSql + "; " + HistorySql, conn, tx))
+        using (var r = cmd.ExecuteReader())
+        {
+            letters = SqlServerLetters.ReadList(r);
+            if (!r.NextResult()) throw new InvalidDataException("Отсутствует история писем в снимке.");
+            history = ReadHistory(r);
+        }
+        tx.Commit();
+        return new ArchiveSnapshot(letters, history);
     }
 
     public static void Restore(string connectionString, IReadOnlyList<LetterDocument> letters,
