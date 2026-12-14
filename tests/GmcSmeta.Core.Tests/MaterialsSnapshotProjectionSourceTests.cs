@@ -72,8 +72,13 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("row.IsSystemHeader || row.IsSub || row.IsWork",scoped);
         Assert.Contains("Equals(row.Source, _materialsById[row.PositionId])",scoped);
         Assert.Contains("_materialsMode != \"same\"",scoped);
-        Assert.Contains("!string.IsNullOrWhiteSpace(MaterialsSearch?.Text)",scoped);
-        Assert.Contains("MaterialsNoCostToggle?.IsChecked == true || MaterialsNoPriceToggle?.IsChecked == true",scoped);
+        // Filters change visibility, not the full group represented by its aggregate.
+        Assert.DoesNotContain("!string.IsNullOrWhiteSpace(MaterialsSearch?.Text)",scoped);
+        Assert.DoesNotContain("MaterialsNoCostToggle?.IsChecked == true || MaterialsNoPriceToggle?.IsChecked == true",scoped);
+        Assert.Contains("_materialsSearchProjection.IsPending || _materialsProjection.IsPending",scoped);
+        Assert.Contains("row.MemberIds.Order().ToArray()",scoped);
+        Assert.Contains("включая скрытые фильтром",code);
+        Assert.Contains("Изменение группы: все {group.MemberIds.Length} позиций",code);
         Assert.Contains("Select(p => p.Id).Order().SequenceEqual(ids)",scoped);
         Assert.Contains("SqlCostGroupOriginal.FromOwnedMaterials(rows, group.Name, group.Unit)",scoped);
         Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup",scoped);
