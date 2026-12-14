@@ -14,13 +14,14 @@ public partial class AllContractActsWindow
     private readonly Guid _groupSession=Guid.NewGuid();
     private readonly OrderedWriteGate _groupOrder=new();
     private SqlWritePreparedCommand? _pendingScopedGroup;
+    private (SqlKsGroupCommand Command, SqlWriteExecutionResult Result, SqlWriteFeedCursor? Cursor)? _confirmedGroupReadback;
     private Window? _groupWriteOwner;
     internal SqlWriteFeedCursor? ScopedOverviewCursor=>_scopedCursor;
 
     private bool HasGroupWriteSnapshot(SqlServerKsContractScope.Scope scope)=>
         _scopedNonce is null ? !string.IsNullOrWhiteSpace(scope.Revision) :
         _scopedGroupEnabled && _scopedCursor is not null && ReferenceEquals(scope,_scopedBasis?.Scope) &&
-        _pendingScopedGroup is null;
+        _pendingScopedGroup is null && _confirmedGroupReadback is null;
 
     // Existing tree mutation gate serializes dialogs and readback. Dispatch
     // through the common scoped FIFO; no new SQL worker or automatic replay.
@@ -68,7 +69,7 @@ public partial class AllContractActsWindow
                 result=await Task.Run(()=>SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString,nonce,command.Intent));
             if(SqlWriteReceipt.IsConfirmed(_groupSession,command.Intent,result))
             {
-                _pendingScopedGroup=null;
+                RememberConfirmedGroup(command,result);
                 return;
             }
             if(result.State is SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced)
@@ -76,6 +77,27 @@ public partial class AllContractActsWindow
             throw new InvalidOperationException(failure ?? "Операция КС-3 не подтверждена.");
         }
         finally { ReleaseGroupWriteOwner(); }
+    }
+
+    private void RememberConfirmedGroup(SqlKsGroupCommand command, SqlWriteExecutionResult result)
+    {
+        // Retain the acknowledged intent independently of the pending COMMIT.
+        // Refresh retries only the read; never reconcile or execute it again.
+        _confirmedGroupReadback=(command,result,_scopedCursor);
+        _pendingScopedGroup=null;
+    }
+
+    private string? CompleteConfirmedGroupReadback(SqlKsGroupCommand.Original? basis, SqlWriteFeedCursor? cursor)
+    {
+        if(_confirmedGroupReadback is not { } pending) return null;
+        var matches=basis is not null && cursor?.IsCompletedContinuationOf(pending.Cursor)==true &&
+            pending.Command.MatchesReadback(_groupSession,pending.Result,basis);
+        _confirmedGroupReadback=null;
+        if(matches) return "Запись КС-3 подтверждена; данные обновлены.";
+        // Publish the current authoritative tree, but never navigate to the
+        // assumed result of an older write if a peer or a restore superseded it.
+        _mutationResult=null;
+        return "Запись КС-3 подтверждена, но текущие данные отличаются. Не повторяйте операцию.";
     }
 
     private void ProtectGroupWrite(object? sender,CancelEventArgs e)
@@ -104,8 +126,7 @@ public partial class AllContractActsWindow
             var result=await Task.Run(()=>SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString,nonce,pending.Intent));
             if(SqlWriteReceipt.IsConfirmed(_groupSession,pending.Intent,result))
             {
-                _pendingScopedGroup=null;
-                status="Запись КС-3 подтверждена по журналу.";
+                RememberConfirmedGroup((SqlKsGroupCommand)pending.Adapter,result);
             }
             else if(result.State==SqlWriteExecutionState.ConfirmedFenced)
             {
