@@ -202,7 +202,7 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
     // than accepting a truncated original or draining an unbounded result.
     private const int MaxOriginalRows=10000;
     private const string PositionProjection="""
-            SELECT TOP(10001) p.*,
+            SELECT TOP(@maxOriginalRowsPlusOne) p.*,
                 CASE WHEN EXISTS(SELECT 1 FROM dbo.procurement l WHERE l.position_id=p.id)
                     OR EXISTS(SELECT 1 FROM dbo.movements l WHERE l.position_id=p.id)
                     OR EXISTS(SELECT 1 FROM dbo.shipment_lines l WHERE l.position_id=p.id)
@@ -315,13 +315,14 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
             FROM dbo.positions p LEFT JOIN peerAmounts peers ON peers.position_id=p.id
             JOIN dbo.systems sy ON sy.id=p.system_id AND sy.contract_id=@cid
             WHERE p.id IN ({{keys}}) ORDER BY p.id;
-            SELECT TOP(10001) a.id,a.contract_id,a.signed,l.id,l.position_id,l.qty,l.qty_formula,l.price,l.work_price
+            SELECT TOP(@maxOriginalRowsPlusOne) a.id,a.contract_id,a.signed,l.id,l.position_id,l.qty,l.qty_formula,l.price,l.work_price
             FROM dbo.act_lines l LEFT JOIN dbo.acts a ON a.id=l.act_id
             WHERE l.position_id IN ({{keys}}) AND l.act_id<>@act ORDER BY l.id;
             SELECT COUNT_BIG(*) FROM dbo.positions p WHERE p.id IN ({{keys}});
             """,conn,tx);
         cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
+        cmd.Parameters.Add("@maxOriginalRowsPlusOne",SqlDbType.Int).Value=MaxOriginalRows+1;
         for(var i=0;i<ids.Count;i++) cmd.Parameters.Add("@p"+i,SqlDbType.BigInt).Value=ids[i];
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var r=SqlReadCancellation.ExecuteReader(cmd,token);
@@ -354,19 +355,20 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
             {{PositionProjection}}
             FROM dbo.positions p LEFT JOIN peerAmounts peers ON peers.position_id=p.id
             WHERE p.system_id=@system ORDER BY p.id;
-            SELECT TOP(10001) al.id,al.position_id,al.qty,al.qty_formula,al.price,al.work_price
+            SELECT TOP(@maxOriginalRowsPlusOne) al.id,al.position_id,al.qty,al.qty_formula,al.price,al.work_price
             FROM dbo.act_lines al WHERE al.act_id=@act ORDER BY al.position_id,al.id;
-            SELECT TOP(10001) a.id,a.contract_id,a.signed,l.id,l.position_id,l.qty,l.qty_formula,l.price,l.work_price
+            SELECT TOP(@maxOriginalRowsPlusOne) a.id,a.contract_id,a.signed,l.id,l.position_id,l.qty,l.qty_formula,l.price,l.work_price
             FROM dbo.act_lines l JOIN dbo.positions p ON p.id=l.position_id
             LEFT JOIN dbo.acts a ON a.id=l.act_id
             WHERE p.system_id=@system AND p.out_of_kp=1 AND l.act_id<>@act ORDER BY l.id;
             IF EXISTS(SELECT 1 FROM dbo.act_lines WHERE act_id=@act AND DATALENGTH(qty_formula)<>0)
-                SELECT TOP(10001) p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                SELECT TOP(@maxOriginalRowsPlusOne) p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
                 WHERE sy.contract_id=@cid AND p.parent_id IS NULL AND p.out_of_kp=0 ORDER BY p.id;
             ELSE SELECT CONVERT(bigint,NULL) AS id WHERE 1=0;
             """,conn,tx);
         cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
+        cmd.Parameters.Add("@maxOriginalRowsPlusOne",SqlDbType.Int).Value=MaxOriginalRows+1;
         cmd.Parameters.Add("@system",SqlDbType.BigInt).Value=systemId;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var r=SqlReadCancellation.ExecuteReader(cmd,token);
