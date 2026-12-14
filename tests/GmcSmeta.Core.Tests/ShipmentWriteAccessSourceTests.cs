@@ -45,6 +45,12 @@ public sealed class ShipmentWriteAccessSourceTests
         Assert.Contains("CaptureDocumentFileRoute(connection)", route);
         Assert.Contains("DocumentFileRouteCurrent(route)", route);
         Assert.Contains("var nonce = route.Nonce;", route);
+        Assert.Contains("if (nonce is null)", route);
+        Assert.Contains("!CanOpenContractWorkspace(doc)", route);
+        Assert.Contains("!DocumentLocallyCurrent(doc) || !CanStartDocumentMutation(doc)", route);
+        var menu = Source("GmcSmeta.App/MainWindow.xaml.cs");
+        Assert.Contains("else if (ScopedShellNonce is not null && parent is { Archived: false }", menu);
+        Assert.Contains("RunDocumentCommand(() => OpenShipments(doc))", menu);
         Assert.Contains("() => ScopedShellNonce is null", shell[modal..]);
         Assert.Contains("() => _scopedReadNonce is null && !_detached", Source("GmcSmeta.App/EstimateView.xaml.cs"));
         var pane = Source("GmcSmeta.App/ShipmentsPane.xaml.cs");
