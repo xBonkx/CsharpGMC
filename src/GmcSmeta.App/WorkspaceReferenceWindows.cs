@@ -577,7 +577,7 @@ public sealed class TagsWindow : Window
             _tags.FirstOrDefault();
         _loading = false;
         if (_list.SelectedItem is SqlServerWorkspaceNavigation.TagEntry selected) Show(selected);
-        else New();
+        else ResetTagDraft();
         UpdateScopedControls();
     }
 
@@ -618,13 +618,18 @@ public sealed class TagsWindow : Window
                 Title, MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
+        ResetTagDraft();
+        _name.Focus();
+    }
+
+    private void ResetTagDraft()
+    {
         _loading = true; _list.SelectedIndex = -1;
         _editingId = 0; _name.Clear(); _note.Clear();
         foreach (var checkbox in _rules.Values) checkbox.IsChecked = false;
         _usage.Text = "Новый тег: сохраните, чтобы назначить его объекту или документу.";
         _dirty = false; _loading = false;
         UpdateScopedControls();
-        _name.Focus();
     }
 
     private async Task SaveAsync()
