@@ -92,6 +92,41 @@ internal static class SqlSchema32FinancialSnapshotChecks
         { wrongEpochRefused = true; }
         Check(wrongEpochRefused, "Owned startup navigation accepted a different epoch.");
         Pass("s1_schema32_startup_navigation_matches_refresh_and_rejects_wrong_epoch");
+        // A committed registry fault in this disposable fixture must block
+        // both real startup and refresh, not just a standalone SQL predicate.
+        void SetNoteAdapterVersion(int before, int after)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(System.Data.IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var cmd=new SqlCommand(
+                "UPDATE dbo.gmc_write_adapters SET protocol_version=@after WHERE kind=@kind AND protocol_version=@before;",conn,tx);
+            cmd.Parameters.Add("@before",System.Data.SqlDbType.Int).Value=before;
+            cmd.Parameters.Add("@after",System.Data.SqlDbType.Int).Value=after;
+            cmd.Parameters.Add("@kind",System.Data.SqlDbType.NVarChar,64).Value=SqlSchema32NoteCommand.CommandKind;
+            Check(cmd.ExecuteNonQuery()==1,"Exact adapter-version fault setup/restoration failed.");
+            tx.Commit();
+        }
+        void RequireRejected(Action read)
+        {
+            var rejected=false;
+            try { read(); }
+            catch (InvalidOperationException) { rejected=true; }
+            Check(rejected,"Startup or refresh admitted an incompatible adapter manifest.");
+        }
+        SetNoteAdapterVersion(2,1);
+        try
+        {
+            RequireRejected(()=>{ _=Await(Workspace.ReadOwnedStartupNavigationAsync(cs,nonce,startup.Cursor.ProtocolEpoch,default)); });
+            RequireRejected(()=>{ _=Await(Workspace.ReadOwnedNavigationAsync(cs,nonce,displayed:startup.Cursor)); });
+        }
+        finally { SetNoteAdapterVersion(1,2); }
+        var restoredStartup=Await(Workspace.ReadOwnedStartupNavigationAsync(cs,nonce,startup.Cursor.ProtocolEpoch,default));
+        Check(restoredStartup.Cursor.IsCompletedContinuationOf(startup.Cursor) &&
+            restoredStartup.Objects.SequenceEqual(startup.Objects) && restoredStartup.Documents.SequenceEqual(startup.Documents),
+            "Restored exact registry did not recover the same navigation.");
+        Pass("s1_schema32_startup_and_refresh_refuse_incompatible_adapter_registry");
         // The actual totals tab does not need the row-level delta baseline.
         // It must show precisely the same sums and retain exact article originals.
         var grid=Await(SqlServerCostTotals.CaptureOwnedTotalsAsync(cs,nonce,contract,snapshot.Cursor));
