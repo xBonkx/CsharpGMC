@@ -91,7 +91,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("displayGroup: _implementation.DisplayGroup",Read("Db/SqlSchema32NoteCommand.cs"));
         Assert.Contains("SqlSchema32NoteCommand.Create",scoped);
         Assert.Contains("target.Field is \"cost_color\" or \"basis\" or \"cost_note\"",shared);
-        Assert.Contains("includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field == \"cost_note\")",
+        Assert.Contains("includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field is \"cost_note\" or \"cost_color\")",
             Read("EstimateView.ScopedDiscount.cs","GmcSmeta.App"));
         Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogical",scoped);
         Assert.Contains("SubmitScopedCellAsync",scoped);
@@ -106,9 +106,9 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         var projectionSource=Read("Db/SqlPositionFeedProjection.cs");
         Assert.Contains("field: \"cost_color\", valueOrdinal: ordinal + 1",projectionSource);
         Assert.Contains("@supplierDependent=1",Read("Db/SqlCostGroupOriginal.cs"));
-        Assert.Contains("estimate.Locked && field != \"purchase_price\"",scoped);
+        Assert.Contains("estimate.Locked && field is not (\"purchase_price\" or \"cost_note\" or \"cost_color\")",scoped);
         Assert.Contains("data.Locked ? SqlPositionFeedFields.PurchasePrice",scoped);
-        Assert.Contains("includeCostNote: !data.Locked",scoped);
+        Assert.Contains("token, includeCostNote: true, expectedEpoch: cursor.ProtocolEpoch",scoped);
         Assert.Contains("requireInEstimate: true",scoped);
         Assert.Contains("allowSignedPurchase: fields == SqlPositionFeedFields.PurchasePrice",shared);
         Assert.Contains("includeSignedPurchase: pending?.Adapter is SqlPurchasePriceKeyCommand",Read("EstimateView.ScopedDiscount.cs","GmcSmeta.App"));
