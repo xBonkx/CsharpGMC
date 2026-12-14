@@ -5,7 +5,8 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlWriteSchemaReviewTests
 {
-    private static Header Healthy() => new("16.0.1000.6", 160, 1, true, true, "32", "AGR10-expand-1", false);
+    private static Header Healthy() => new("16.0.1000.6", 160, 1, true, true, "32", "AGR10-expand-1", false)
+        { RuntimeDatabasePrivilegesRestricted = true };
 
     private static Column[] Columns()
     {
@@ -64,6 +65,24 @@ public sealed class SqlWriteSchemaReviewTests
         var issues = Assess(Healthy(), Columns(), Composite(), Keys(), []);
         Assert.Single(issues);
         Assert.Contains("not writer admission", issues[0]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(null)]
+    public void PrivilegedOrUnknownRuntimeDatabasePrincipalIsReportedWithoutAuthorizingWrites(bool? restricted)
+    {
+        var header = Healthy() with { RuntimeDatabasePrivilegesRestricted = restricted };
+        var issues = Assess(header, Columns(), Composite(), Keys(), []);
+        Assert.Contains(issues,b => b.StartsWith("Restricted runtime database privileges not established", StringComparison.Ordinal));
+        Assert.Contains(issues,b => b.Contains("not writer admission", StringComparison.Ordinal));
+        Assert.Contains("N'ALTER ANY ROLE'", RuntimeDatabasePrivilegesPredicate);
+        Assert.Contains("N'TAKE OWNERSHIP'", RuntimeDatabasePrivilegesPredicate);
+        Assert.Contains("N'gmc_write_operations'", RuntimeDatabasePrivilegesPredicate);
+        Assert.Contains("N'UPDATE',c.name,N'COLUMN'", RuntimeDatabasePrivilegesPredicate);
+        // Owner rights are necessary for the installer, not a positive
+        // runtime-role claim. Structural validation must remain separate.
+        RequireSyntheticInstallShape(new Report(header, Columns(), Composite(), Keys(), [], issues));
     }
 
     [Fact]

@@ -11,7 +11,12 @@ namespace GmcSmeta.Core.Db;
 internal static class SqlWriteSchemaReview
 {
     internal sealed record Header(string ProductVersion, int Compatibility, int SnapshotState,
-        bool Tracking, bool MetadataVisible, string Schema, string AgreementManifest, bool ProtocolFootprint);
+        bool Tracking, bool MetadataVisible, string Schema, string AgreementManifest, bool ProtocolFootprint)
+    {
+        // Diagnostic evidence for the actual review connection, not proof of
+        // another login's rights. Null means no evidence was collected.
+        public bool? RuntimeDatabasePrivilegesRestricted { get; init; }
+    }
     internal sealed record Column(string Table, string Name, string Type, int Length, int Precision,
         int Scale, bool Nullable, bool Identity, bool Computed, string? Collation, bool HasDefault);
     internal sealed record ForeignKey(string Table, string Name, string Column, string ReferencedSchema,
@@ -23,6 +28,38 @@ internal static class SqlWriteSchemaReview
     internal sealed record Report(Header Environment, IReadOnlyList<Column> Columns,
         IReadOnlyList<ForeignKey> ForeignKeys, IReadOnlyList<IndexColumn> Indexes,
         IReadOnlyList<Trigger> Triggers, IReadOnlyList<string> Blockers);
+
+    // Read-only preflight for accidental old-client bypasses. SQL DML guards
+    // are not authorization: ALTER allows trigger suppression/TRUNCATE and
+    // ownership-like permissions can change the protocol itself. Inspect
+    // effective rights, including role inheritance and column UPDATE grants.
+    // This is database-local evidence only; server principals, impersonation
+    // and external modules still require a separately reviewed runtime role.
+    internal const string RuntimeDatabasePrivilegesPredicate =
+        SqlWriteProtocolAdmission.MetadataVisiblePredicate + " AND " + """
+        HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'CONTROL')=0
+        AND HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'ALTER')=0
+        AND HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'ALTER ANY SCHEMA')=0
+        AND HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'ALTER ANY USER')=0
+        AND HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'ALTER ANY ROLE')=0
+        AND HAS_PERMS_BY_NAME(N'dbo',N'SCHEMA',N'ALTER')=0
+        AND HAS_PERMS_BY_NAME(N'dbo',N'SCHEMA',N'CONTROL')=0
+        AND HAS_PERMS_BY_NAME(N'dbo',N'SCHEMA',N'TAKE OWNERSHIP')=0
+        AND NOT EXISTS(
+            SELECT 1 FROM sys.tables t
+            CROSS APPLY(SELECT QUOTENAME(SCHEMA_NAME(t.schema_id))+N'.'+QUOTENAME(t.name) AS qualified) q
+            WHERE t.is_ms_shipped=0 AND SCHEMA_NAME(t.schema_id)=N'dbo'
+              AND (ISNULL(HAS_PERMS_BY_NAME(q.qualified,N'OBJECT',N'ALTER'),1)<>0
+                OR ISNULL(HAS_PERMS_BY_NAME(q.qualified,N'OBJECT',N'CONTROL'),1)<>0
+                OR ISNULL(HAS_PERMS_BY_NAME(q.qualified,N'OBJECT',N'TAKE OWNERSHIP'),1)<>0
+                OR (t.name IN(N'gmc_write_protocol',N'gmc_write_adapters',N'gmc_write_guard_manifest',N'__pilot_provenance')
+                    AND ISNULL(HAS_PERMS_BY_NAME(q.qualified,N'OBJECT',N'INSERT'),1)<>0)
+                OR (t.name IN(N'gmc_write_protocol',N'gmc_write_adapters',N'gmc_write_guard_manifest',N'gmc_write_operations',N'__pilot_provenance')
+                    AND (ISNULL(HAS_PERMS_BY_NAME(q.qualified,N'OBJECT',N'UPDATE'),1)<>0
+                      OR ISNULL(HAS_PERMS_BY_NAME(q.qualified,N'OBJECT',N'DELETE'),1)<>0
+                      OR EXISTS(SELECT 1 FROM sys.columns c WHERE c.object_id=t.object_id
+                           AND ISNULL(HAS_PERMS_BY_NAME(q.qualified,N'OBJECT',N'UPDATE',c.name,N'COLUMN'),1)<>0)))))
+        """;
 
     internal const int MaximumMetadataRows = 16384;
     // Keep an explicit review surface; the report also inventories every visible
@@ -158,7 +195,10 @@ internal static class SqlWriteSchemaReview
             """ + " " + SqlWriteProtocolAdmission.MetadataVisiblePredicate + " " + """
                 THEN 1 ELSE 0 END),
                 ISNULL((SELECT CONVERT(nvarchar(32),[value]) FROM dbo.meta WHERE [key]=N'schema_version'),N''),
-                ISNULL((SELECT CONVERT(nvarchar(64),[value]) FROM dbo.meta WHERE [key]=N'agr10_schema_manifest'),N'')
+                ISNULL((SELECT CONVERT(nvarchar(64),[value]) FROM dbo.meta WHERE [key]=N'agr10_schema_manifest'),N''),
+                CONVERT(bit,CASE WHEN
+            """ + " " + RuntimeDatabasePrivilegesPredicate + " " + """
+                THEN 1 ELSE 0 END)
             FROM sys.databases d WHERE d.database_id=DB_ID();
             """ + " " + SqlWriteClientAdmission.ProtocolFootprintSql + " " + """
             SELECT TOP(16385) t.name,c.name,TYPE_NAME(c.system_type_id),CONVERT(int,c.max_length),
@@ -191,11 +231,13 @@ internal static class SqlWriteSchemaReview
         var version = reader.GetString(0); var compatibility = reader.GetInt32(1);
         var snapshot = reader.GetInt32(2); var tracking = reader.GetBoolean(3);
         var visible = reader.GetBoolean(4); var schema = reader.GetString(5); var manifest = reader.GetString(6);
+        var restrictedRuntimePrivileges = reader.GetBoolean(7);
         if (reader.Read() || !reader.NextResult() || !reader.Read())
             throw new InvalidDataException("Missing protocol footprint review.");
         var footprint = reader.GetInt32(0) != 0;
         if (reader.Read()) throw new InvalidDataException("Ambiguous protocol footprint.");
-        var header = new Header(version, compatibility, snapshot, tracking, visible, schema, manifest, footprint);
+        var header = new Header(version, compatibility, snapshot, tracking, visible, schema, manifest, footprint)
+            { RuntimeDatabasePrivilegesRestricted = restrictedRuntimePrivileges };
         List<T> Read<T>(Func<SqlDataReader,T> project)
         {
             if (!reader.NextResult()) throw new InvalidDataException("Missing schema metadata set.");
@@ -227,6 +269,9 @@ internal static class SqlWriteSchemaReview
     {
         var blockers = AssessStructuralShape(header, columns, foreignKeys, indexes, triggers);
         if (header.ProtocolFootprint) blockers.Add("Existing protocol footprint requires separate admission review.");
+        if (header.RuntimeDatabasePrivilegesRestricted != true)
+            blockers.Add("Restricted runtime database privileges not established for the review principal; " +
+                "ALTER/CONTROL or protocol metadata mutation can bypass old-client guards.");
         // Deliberate fixed non-admission result even if the shape looks right.
         blockers.Add("Schema report is not writer admission; full dependency/permission and two-client proof required.");
         return blockers.AsReadOnly();
