@@ -225,7 +225,7 @@ public partial class EstimateView
             {
                 var eligible = SqlPlainPositionRead.ReviewSchema32NoteTargets(conn, tx, nonce,
                     chunk.Select(id => ((long)contractId, id)).ToArray(), token,
-                    allowSignedPurchase: fields == SqlPositionFeedFields.PurchasePrice && !includeEstimateFields).ToArray();
+                    allowSignedPurchase: (fields & ~(SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost)) == 0 && !includeEstimateFields).ToArray();
                 foreach (var batch in SqlFeedSnapshot.Batches(eligible, fields))
                 {
                     var projection = SqlPositionFeedProjection.Read(conn, tx, contractId,

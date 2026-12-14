@@ -3,7 +3,7 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ScopedEstimateHistorySourceTests
 {
     [Fact]
-    public void ToolbarAndShortcutsRequireUnlockedEstimateAndOwnCurrentEpochHistory()
+    public void ToolbarAndShortcutsRequireOwnCurrentEpochAndRespectSignedNumericPolicy()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App")))
@@ -16,7 +16,8 @@ public sealed class ScopedEstimateHistorySourceTests
         var end = history.IndexOf("private async Task ScopedUndoRedoAsync(bool undo)", StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var guard = history[start..end];
-        Assert.Contains("_estimate is not { Locked: false }", guard);
+        Assert.Contains("estimate.Locked &&", guard);
+        Assert.Contains("SqlPositionNumericPolicy.RequiresUnsigned(number.Field)", guard);
         Assert.Contains("!ScopedEstimateReady(estimate)", guard);
         Assert.Contains("_scopedCursor is not { IsPartial: false } cursor", guard);
         Assert.Contains("var steps = undo ? _scopedUndo : _scopedRedo;", guard);

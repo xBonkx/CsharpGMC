@@ -12,31 +12,37 @@ public sealed class CostSummaryCommandScopeSourceTests
     }
 
     [Fact]
-    public void EmbeddedOwnedSummaryAdmitsOnlyExactSingleMaterialSalePrice()
+    public void EmbeddedOwnedSummaryUsesExactNativeNumericOriginalsAndFullSelectors()
     {
-        var panel = Source("EstimateSummaryPanel.xaml");
-        Assert.Contains("SortMemberPath=\"m_uprice\"", panel);
-        Assert.Contains("Text=\"{Binding PriceUnitRaw, Mode=OneWay}\"", panel);
         var source = Source("EstimateView.CostSummary.cs");
-        var gate = source.IndexOf("private bool ScopedSummaryUnitPriceReady", StringComparison.Ordinal);
+        var gate = source.IndexOf("private bool ScopedSummaryNumericReady", StringComparison.Ordinal);
         var allowed = source.IndexOf("private bool SummaryCellAllowed", StringComparison.Ordinal);
         Assert.True(gate >= 0 && allowed > gate);
         var eligibility = source[gate..allowed];
-        Assert.Contains("column == \"m_uprice\"", eligibility);
-        Assert.Contains("row.MemberIds.Length == 1 && row.MemberIds[0] == row.PositionId", eligibility);
-        Assert.Contains("SummarySnapshotReady && ScopedEstimateReady(estimate)", eligibility);
-        Assert.Contains("summary.Version == displayed.Version", eligibility);
-        Assert.Contains("_scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) == true", eligibility);
-        Assert.Contains("originals.Numbers.ContainsKey((row.PositionId, \"price\"))", eligibility);
+        Assert.Contains("SummarySnapshotReady", eligibility);
+        Assert.Contains("ScopedEstimateReady(estimate)", eligibility);
+        Assert.Contains("originals.Numbers.TryGetValue((id, field)", eligibility);
+        Assert.Contains("number.Identity.ProtocolEpoch == summary.ProtocolEpoch", eligibility);
+        Assert.Contains("!_summaryMissingOn", eligibility);
+        Assert.Contains("_summarySelectedSystems.Count == 0", eligibility);
+        Assert.Contains("string.IsNullOrWhiteSpace(SummarySearch.Text)", eligibility);
+        Assert.Contains("SqlCostGroupMode.System", eligibility);
+        Assert.Contains("SqlCostGroupMode.Same", eligibility);
+        Assert.Contains("SqlCostGroupMode.Supplier", eligibility);
+        Assert.Contains("CreateOwnedLogicalGroup", eligibility);
+        foreach (var column in new[] { "qty", "m_ucost", "m_uprice", "w_ucost", "w_usell" })
+            Assert.Contains(column, source[source.IndexOf("private static string? ScopedSummaryNumericField", StringComparison.Ordinal)..gate]);
         var commit = source.IndexOf("internal void SummaryGrid_CellEditEnding", allowed, StringComparison.Ordinal);
-        Assert.True(commit > allowed);
         var owned = source.IndexOf("if (_scopedReadNonce is not null)", commit, StringComparison.Ordinal);
         var legacy = source.IndexOf("_ = SummaryCommitAsync(column, ids, text, _summaryRevision);", commit, StringComparison.Ordinal);
         Assert.True(owned > commit && legacy > owned);
         Assert.Contains("if (!SummaryCellAllowed(row, column))", source[commit..owned]);
-        Assert.Contains("PrepareScopedNumeric(\"price\"", source[owned..legacy]);
+        Assert.Contains("PrepareScopedSummaryNumeric(row, column, text)", source[owned..legacy]);
         Assert.Contains("SubmitScopedCellAsync(prepared, ids", source[owned..legacy]);
         Assert.Contains("return;", source[owned..legacy]);
+        var readback = Source("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("pending?.Adapter is SqlPurchasePriceKeyCommand planning", readback);
+        Assert.Contains("pending.Intent.Changes.Select(change => change.Target.Id)", readback);
     }
 
     [Fact]

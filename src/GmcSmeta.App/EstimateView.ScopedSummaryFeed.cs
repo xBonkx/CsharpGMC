@@ -12,21 +12,30 @@ public partial class EstimateView
 {
     private int _summaryFeedVisit;
 
-    private static CostSummaryData ReadScopedSummarySnapshot(SqlConnection conn, SqlTransaction tx,
-        int contract, CancellationToken token)
+    private sealed record OwnedSummarySnapshot(CostSummaryData Data, ScopedCells? Numbers);
+
+    private static OwnedSummarySnapshot ReadScopedSummarySnapshot(SqlConnection conn, SqlTransaction tx,
+        string nonce, int contract, bool locked, SqlWriteFeedCursor cursor, CancellationToken token)
     {
         var summary = SqlServerCostSummary.Summary(conn, contract, out var document, out _, token,
             transaction: tx, rehearsalSchema: 32);
         if (document is null || document.Id != contract)
             throw new SqlWriteDependencyException("Документ сводной недоступен.");
-        return summary;
+        // Only fields actually editable on this tab. The same Snapshot
+        // supplies exact native values, including NULL, and the financial view.
+        var fields = SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost;
+        if (!locked) fields |= SqlPositionFeedFields.Quantity | SqlPositionFeedFields.SalePrice | SqlPositionFeedFields.WorkSell;
+        var numbers = ReadScopedCellsForIds(conn, tx, nonce, contract,
+            summary.Rows.Where(row => !row.Fact && !row.Kids).Select(row => row.Id), fields, token,
+            expectedEpoch: cursor.ProtocolEpoch, maxRows: EstimateDragPlan.MaxPositions);
+        return new(summary, numbers);
     }
 
     private void PublishLoadedSummary(CostSummaryData data, PreparedSummaryProjection prepared, string revision,
-        CellWriteBaseline? baseline, SqlWriteFeedCursor? cursor, SqlWriteFeedCursor? owner)
+        CellWriteBaseline? baseline, SqlWriteFeedCursor? cursor, SqlWriteFeedCursor? owner, ScopedCells? numbers = null)
     {
         using var bind = StartupTrace.Measure("embedded_summary_bind");
-        PublishSummaryEvidence(revision, baseline, cursor, owner);
+        PublishSummaryEvidence(revision, baseline, cursor, owner, numbers);
         _costSummaryData = data;
         _summaryPreparedProjection = prepared;
         _summaryMissingIndex = prepared.Missing;
@@ -40,12 +49,13 @@ public partial class EstimateView
     }
 
     private void PublishSummaryEvidence(string revision, CellWriteBaseline? baseline,
-        SqlWriteFeedCursor? cursor, SqlWriteFeedCursor? owner)
+        SqlWriteFeedCursor? cursor, SqlWriteFeedCursor? owner, ScopedCells? numbers)
     {
         _summaryCellBaseline = baseline;
         _summaryCellBaselineRevision = owner is null ? revision : "";
         _scopedSummaryCursor = cursor;
         _scopedSummaryOwner = owner;
+        _scopedSummaryNumbers = numbers;
     }
 
     private bool CanPollScopedSummary() =>
@@ -68,6 +78,7 @@ public partial class EstimateView
         var connection = _sqlConnectionString;
         var version = _summaryLoadVersion;
         var contract = _contractId;
+        var locked = _estimate?.Locked != false;
         var visit = _summaryFeedVisit;
         var revision = _summaryRevision;
         var options = CaptureSummaryProjectionOptions();
@@ -89,9 +100,9 @@ public partial class EstimateView
             {
                 var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
                     probeCursor: observed, probeKinds: kinds);
-                var data = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner)
-                    ? ReadScopedSummarySnapshot(conn, tx, contract, ct) : null;
-                return (Checkpoint: checkpoint, Data: data);
+                var snapshot = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner)
+                    ? ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint.Cursor, ct) : null;
+                return (Checkpoint: checkpoint, Snapshot: snapshot);
             }, token);
             if (!OriginalCurrent()) return;
             if (!result.Checkpoint.Cursor.IsCompletedContinuationOf(owner))
@@ -101,8 +112,9 @@ public partial class EstimateView
                 SetStatus("Изменилось поколение S-01. Повторно откройте документ для обновления сводной.", true);
                 return;
             }
-            if (result.Data is { } data)
+            if (result.Snapshot is { } snapshot)
             {
+                var data = snapshot.Data;
                 var prepared = await Task.Run(() =>
                     published && SqlServerCostSummary.TryReuseEqualReadback(previous, data, token) is not null
                         ? null : PrepareSummaryProjection(data, options, token, cache), token);
@@ -111,11 +123,11 @@ public partial class EstimateView
                 {
                     // The entire display, origin and totals match. Retain the
                     // settled grid but publish the actual new feed evidence.
-                    PublishSummaryEvidence(revision, null, result.Checkpoint.Cursor, owner);
+                    PublishSummaryEvidence(revision, null, result.Checkpoint.Cursor, owner, snapshot.Numbers);
                     _summaryRevision = revision;
                     SummaryUpdateTransferButton();
                 }
-                else PublishLoadedSummary(data, prepared, revision, null, result.Checkpoint.Cursor, owner);
+                else PublishLoadedSummary(data, prepared, revision, null, result.Checkpoint.Cursor, owner, snapshot.Numbers);
             }
             _summaryFeedBasis = _scopedSummaryCursor;
             _summaryFeedObserved = result.Checkpoint.Cursor;

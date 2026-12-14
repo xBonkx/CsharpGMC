@@ -28,16 +28,22 @@ public sealed class SqlCostGroupOriginal
     private readonly string? estimateKey;
     private readonly bool ownedMaterials;
     private readonly bool ownedMaterialsUnsigned;
+    internal bool IsOwnedSummary { get; }
+    private readonly bool ownedSummaryUnsigned;
     private readonly HashSet<(string Name, string Unit)>? materialKeys;
     private readonly IReadOnlyList<long>? materialGroupIds;
-    internal bool RequiresUnsigned => Mode == SqlCostGroupMode.EstimateCatalog || ownedMaterials && ownedMaterialsUnsigned;
+    internal bool RequiresUnsigned => Mode == SqlCostGroupMode.EstimateCatalog || ownedMaterials && ownedMaterialsUnsigned ||
+        IsOwnedSummary && ownedSummaryUnsigned;
 
     private SqlCostGroupOriginal(long contractId, SqlCostGroupMode mode, long? systemId,
         string? name, string? unit, string? supplier, IEnumerable<long> displayedIds, bool ownedMaterials = false, bool ownedMaterialsUnsigned = true,
-        (string Name, string Unit)[]? selectedMaterialKeys = null, long[]? selectedGroupIds = null)
+        (string Name, string Unit)[]? selectedMaterialKeys = null, long[]? selectedGroupIds = null,
+        bool ownedSummary = false, bool summaryUnsigned = true)
     {
         this.ownedMaterials = ownedMaterials;
         this.ownedMaterialsUnsigned = ownedMaterialsUnsigned;
+        IsOwnedSummary = ownedSummary;
+        ownedSummaryUnsigned = summaryUnsigned;
         if (contractId <= 0 || !Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(contractId));
         ArgumentNullException.ThrowIfNull(displayedIds);
         var ids = displayedIds.Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).Order().ToArray();
@@ -194,8 +200,41 @@ public sealed class SqlCostGroupOriginal
         { ProtocolEpoch = rows[0].ProtocolEpoch };
     }
 
+    // Reuse the full-group selector and transactional membership scan.
+    // Plain numeric originals exclude procurement, hence only the empty
+    // supplier group can be admitted by this existing narrow writer.
+    internal static SqlCostGroupOriginal FromOwnedSummary(IReadOnlyList<SqlScopedNumericCell> rows,
+        SqlCostGroupMode mode, long? systemId = null, string? name = null, string? unit = null, string? supplier = null)
+    {
+        if (rows.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
+            mode is not (SqlCostGroupMode.System or SqlCostGroupMode.Same or SqlCostGroupMode.Supplier))
+            throw new ArgumentException("Exact displayed Summary selector required.");
+        var first = rows[0].Identity;
+        var result = new SqlCostGroupOriginal(first.ContractId, mode, systemId, name, unit, supplier,
+            rows.Select(row => row.PositionId), ownedSummary: true,
+            summaryUnsigned: rows.Any(row => SqlPositionNumericPolicy.RequiresUnsigned(row.Field)))
+        { ProtocolEpoch = first.ProtocolEpoch };
+        result.RequireOwnedTargets(rows);
+        return result;
+    }
+
     internal void RequireOwnedTargets(IReadOnlyList<SqlScopedNumericCell> rows)
     {
+        if (IsOwnedSummary)
+        {
+            if (ProtocolEpoch == Guid.Empty || rows.Count == 0 ||
+                !rows.Select(row => row.PositionId).Order().SequenceEqual(PositionIds) ||
+                rows.Select(row => row.Field).Distinct().Count() != 1 ||
+                rows.Any(row => !row.Identity.Schema32Fixture || row.ContractId != ContractId ||
+                    row.Identity.ProtocolEpoch != ProtocolEpoch ||
+                    row.Field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice or
+                        SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) ||
+                    !Matches(row.Identity.SystemId, row.Identity.Name.Value as string, row.Identity.Unit.Value as string, "")) ||
+                (rows[0].Field == SqlPositionNumericField.Quantity && (Mode != SqlCostGroupMode.Same || rows.Count != 1)) ||
+                RequiresUnsigned != rows.Any(row => SqlPositionNumericPolicy.RequiresUnsigned(row.Field)))
+                throw new SqlWriteDependencyException("Originals do not exactly cover the displayed Summary selector.");
+            return;
+        }
         if (!ownedMaterials)
         {
             RequireOwnedEstimateTargets(rows);

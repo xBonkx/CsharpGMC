@@ -186,7 +186,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         if (!Guid.TryParseExact(nonce, "N", out _) || group == Guid.Empty)
             throw new InvalidOperationException("Exact owned logical original and group identity required.");
         ArgumentNullException.ThrowIfNull(inputs);
-        if (rows.Length < (group is null || mixedPart ? 1 : 2) ||
+        if (rows.Length < (group is null || mixedPart || displayGroup?.IsOwnedSummary == true ? 1 : 2) ||
             rows.Length > (group is null ? 1 : SqlPurchasePriceWriteCommand.MaxPositions) ||
             rows.Any(o => o is null || !o.Identity.Schema32Fixture) ||
             rows.Select(o => o.PositionId).Distinct().Count() != rows.Length ||

@@ -130,6 +130,21 @@ public partial class EstimateView
                 ? ReadScopedCells(conn, tx, nonce, _contractId, document, ct,
                     includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field is "cost_note" or "cost_color") == true,
                     expectedEpoch: cursor.ProtocolEpoch) : null;
+            // Planning columns are not part of the ordinary KP projection.
+            // Verify only the confirmed targets inside this same readback Snapshot.
+            if (pending?.Adapter is SqlPurchasePriceKeyCommand planning &&
+                planning.Field is SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell)
+            {
+                var field = planning.Field == SqlPositionNumericField.WorkCost
+                    ? SqlPositionFeedFields.WorkCost : SqlPositionFeedFields.WorkSell;
+                var verified = ReadScopedCellsForIds(conn, tx, nonce, _contractId,
+                    pending.Intent.Changes.Select(change => change.Target.Id), field, ct, expectedEpoch: cursor.ProtocolEpoch);
+                if (verified is not null)
+                    cells = cells is null ? verified : cells with
+                    {
+                        Numbers = cells.Numbers.Concat(verified.Numbers).ToDictionary(pair => pair.Key, pair => pair.Value)
+                    };
+            }
             (long ObjectId, long? DocumentId)? restoredIdentity = null;
             var structural = pending is null ? null :
                 ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct, out restoredIdentity);
@@ -219,10 +234,12 @@ public partial class EstimateView
 
     private bool ScopedHistoryReady(bool undo)
     {
-        if (_estimate is not { Locked: false } estimate || !ScopedEstimateReady(estimate) ||
+        if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
             _scopedCursor is not { IsPartial: false } cursor) return false;
         var steps = undo ? _scopedUndo : _scopedRedo;
         if (steps.Count == 0) return false;
+        if (estimate.Locked && (steps[^1].Command.Adapter is not SqlPurchasePriceKeyCommand number ||
+            SqlPositionNumericPolicy.RequiresUnsigned(number.Field))) return false;
         // Availability, keyboard execution and the asynchronous root history
         // recheck must all use the same local owner and snapshot generation.
         var source = steps[^1].Command.Intent;
