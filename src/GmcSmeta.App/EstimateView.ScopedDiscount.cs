@@ -31,6 +31,16 @@ public partial class EstimateView
         _sqlConnectionString == connection && _scopedReadNonce == nonce &&
         _scopedCursor is { IsPartial: false } && IsLoaded && !_detached && CanTransferDocument;
     internal SqlWriteFeedCursor? ScopedCursor => _scopedCursor;
+
+    // Reattaching an owned estimate must preserve its own Undo history but
+    // must not admit writes against the previous displayed snapshot.
+    internal void RequireScopedRefreshOnAttach()
+    {
+        if (_scopedReadNonce is null || !CanTransferDocument)
+            throw new InvalidOperationException("Редактор не готов к повторному открытию S-01.");
+        _publishedEstimateRevision = "";
+        _reloadAfterAttach = true;
+    }
     internal decimal? ScopedDiscountRate =>
         _scopedDiscountOriginal is { } original ? (decimal)original.Rate : null;
 
