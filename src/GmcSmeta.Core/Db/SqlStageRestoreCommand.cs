@@ -145,12 +145,13 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
         using var cmd = new SqlCommand("""
             SELECT TOP(2) c.id FROM dbo.change_log l JOIN dbo.contracts c ON c.id=l.entity_id
             WHERE l.entity=N'contract' AND l.action=N'restore' AND l.contract_id=c.id AND c.stage_of=@full
-              AND c.object_id=@object AND c.stage_no=@number
+              AND c.object_id=@object AND c.stage_no=@number AND c.kind=N'kp' AND c.stage_rest=0
               AND (c.agreement_id=@agreement OR (c.agreement_id IS NULL AND @agreement IS NULL))
               AND EXISTS(SELECT 1 FROM dbo.contracts f JOIN dbo.objects o ON o.id=f.object_id
                   LEFT JOIN dbo.agreements g ON g.id=f.agreement_id AND g.object_id=f.object_id
                   WHERE f.id=c.stage_of AND f.object_id=c.object_id AND o.archived=0
                     AND (f.agreement_id=c.agreement_id OR (f.agreement_id IS NULL AND c.agreement_id IS NULL))
+                    AND (f.company_id=c.company_id OR (f.company_id IS NULL AND c.company_id IS NULL))
                     AND (f.agreement_id IS NULL OR (g.id IS NOT NULL AND g.archived=0)))
               AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker
               AND NOT EXISTS(SELECT 1 FROM dbo.trash WHERE id=@trash)
