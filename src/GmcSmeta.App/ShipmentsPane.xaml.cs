@@ -157,14 +157,27 @@ public partial class ShipmentsPane : UserControl
         _scopedAdmission = scopedAdmission;
         InitializeComponent();
         CaptionText.Text = $"Выдача на объект: {objectName}";
-        Loaded += (_, _) => ResumeShipmentReadIfNeeded();
+        Loaded += (_, _) =>
+        {
+            ResumeShipmentReadIfNeeded();
+            StartScopedShipmentTimer();
+        };
         IsVisibleChanged += (_, _) =>
         {
-            if (IsVisible) ResumeShipmentReadIfNeeded();
-            else CancelOrdinaryShipmentRead();
+            if (IsVisible)
+            {
+                ResumeShipmentReadIfNeeded();
+                StartScopedShipmentTimer();
+            }
+            else
+            {
+                StopScopedShipmentTimer();
+                CancelOrdinaryShipmentRead();
+            }
         };
         Unloaded += (_, _) =>
         {
+            StopScopedShipmentTimer();
             ++_attachmentGeneration;
             CancelOrdinaryShipmentRead();
             ++_loadGeneration;
@@ -965,6 +978,7 @@ public partial class ShipmentsPane : UserControl
         }
 
         _shipmentExportBusy = true;
+        _scopedShipmentPoll?.Cancel();
         try
         {
             var saved = pdf
