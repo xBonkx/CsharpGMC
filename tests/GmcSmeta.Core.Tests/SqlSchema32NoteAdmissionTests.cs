@@ -133,6 +133,7 @@ public sealed class SqlSchema32NoteAdmissionTests
     [InlineData(SqlPositionOrderCommand.FixtureKind)]
     [InlineData(SqlActChargeCommand.FixtureKind)]
     [InlineData(SqlActQuantityCommand.FixtureKind)]
+    [InlineData(SqlActExtraCommand.FixtureKind)]
     [InlineData(SqlActSignatureCommand.FixtureKind)]
     [InlineData(SqlActLifecycleCommand.FixtureKind)]
     [InlineData(SqlKsGroupCommand.FixtureKind)]

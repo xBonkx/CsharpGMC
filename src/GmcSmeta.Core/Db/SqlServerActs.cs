@@ -1246,6 +1246,16 @@ public static partial class SqlServerActs
         var conflict = CheckQuantityDocument(conn, tx, expectedContractId, expectedRevision, rev, documentBaseline);
         if (conflict is not null) throw new DBConcurrencyException(conflict.Error);
 
+        var positionId = AddExtraLineCore(conn, tx, actId, systemId, name, unit, qty, price, expectedContractId);
+        SqlServerWorkspace.BumpRevision(conn, tx);
+        tx.Commit();
+        return positionId;
+    }
+
+    internal static long AddExtraLineCore(SqlConnection conn, SqlTransaction tx, long actId, long systemId,
+        string name, string unit, decimal qty, decimal price, long? expectedContractId,
+        Guid? operation = null)
+    {
         long contractId;
         string actNumber = "", objectName = "";
         bool signed, contractLocked;
@@ -1282,12 +1292,12 @@ public static partial class SqlServerActs
 
         long positionId;
         using (var insert = new SqlCommand(
-            "INSERT dbo.positions (system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price," +
+            "DECLARE @created TABLE(id bigint NOT NULL); INSERT dbo.positions (system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price," +
             "purchase_price,note,extra_json,source_row,[order],out_of_kp,formulas,stage_src,area_manual," +
-            "work_price,cost_note,cost_color,work_sell,work_cost) OUTPUT INSERTED.id " +
+            "work_price,cost_note,cost_color,work_sell,work_cost) OUTPUT INSERTED.id INTO @created " +
             "VALUES (@sys,NULL,NULL,N'',N'',@name,@unit,@qty,@price,NULL,N'',N'',NULL," +
             "(SELECT ISNULL(MAX([order]),-1)+1 FROM dbo.positions WHERE system_id=@sys)," +
-            "1,N'',NULL,NULL,NULL,N'',N'',NULL,NULL)", conn, tx))
+            "1,N'',NULL,NULL,NULL,N'',N'',NULL,NULL); SELECT id FROM @created;", conn, tx))
         {
             insert.Parameters.AddWithValue("@sys", systemId);
             insert.Parameters.AddWithValue("@name", name);
@@ -1304,7 +1314,8 @@ public static partial class SqlServerActs
             line.Parameters.AddWithValue("@pos", positionId);
             line.Parameters.AddWithValue("@qty", (double)qty);
             line.Parameters.AddWithValue("@price", (double)price);
-            line.ExecuteNonQuery();
+            if (SqlDmlCount.Execute(line) != 1)
+                throw new DBConcurrencyException("Не подтверждена новая строка КС.");
         }
         SqlServerDatabase.SyncActWork(conn, tx, new[] { actId });
 
@@ -1316,9 +1327,11 @@ public static partial class SqlServerActs
             log.Parameters.AddWithValue("@ts", DateTime.Now);
             log.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
             log.Parameters.AddWithValue("@id", positionId);
-            log.Parameters.AddWithValue("@details", $"Вне сметы: {name[..Math.Min(80, name.Length)]}");
+            log.Parameters.AddWithValue("@details", $"Вне сметы: {name[..Math.Min(80, name.Length)]}" +
+                (operation is Guid op ? SqlActLifecycleCommand.CreationMarker(op) : ""));
             log.Parameters.AddWithValue("@contract", contractId);
-            log.ExecuteNonQuery();
+            if (SqlDmlCount.Execute(log) != 1)
+                throw new DBConcurrencyException("Не подтверждён журнал доппозиции.");
         }
         using (var log = new SqlCommand(
             "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
@@ -1330,10 +1343,9 @@ public static partial class SqlServerActs
             log.Parameters.AddWithValue("@details",
                 $"{actTitle}: вне сметы {name[..Math.Min(60, name.Length)]} {qty:0.######} × {price:0.######}");
             log.Parameters.AddWithValue("@contract", contractId);
-            log.ExecuteNonQuery();
+            if (SqlDmlCount.Execute(log) != 1)
+                throw new DBConcurrencyException("Не подтверждён журнал доппозиции.");
         }
-        SqlServerWorkspace.BumpRevision(conn, tx);
-        tx.Commit();
         return positionId;
     }
 

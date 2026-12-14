@@ -67,7 +67,10 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         var extra = Read("GmcSmeta.Core/Db/SqlServerActs.Extras.cs");
         Assert.Contains("JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id", extra);
         Assert.Contains("AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", extra);
-        Assert.Equal(3, extra.Split("var row=LoadExtra(conn,tx,actId,positionId)").Length - 1);
+        Assert.Equal(4, extra.Split("var row=LoadExtra(conn,tx,actId,positionId)").Length - 1);
+        Assert.Contains("UpdateExtraLineCore(conn,tx", extra);
+        Assert.Contains("DeleteExtraLineCore(conn,tx", extra);
+        Assert.Contains("AddExtraLineCore(conn, tx", Read("GmcSmeta.Core/Db/SqlServerActs.cs"));
         var acts = Read("GmcSmeta.Core/Db/SqlServerActs.cs");
         var start = acts.IndexOf("public static long AddExtraLine(", StringComparison.Ordinal);
         Assert.True(start >= 0);

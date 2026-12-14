@@ -107,12 +107,13 @@ internal sealed class SqlActChargeOriginal
         """;
 
     internal static SqlActChargeOriginal Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
-        SqlActChargeField field,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false) =>
-        ReadGroup(conn,tx,contractId,actId,[field],token,requireUnstaged,expectedSigned).Single();
+        SqlActChargeField field,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false,
+        bool allowExtras=false) =>
+        ReadGroup(conn,tx,contractId,actId,[field],token,requireUnstaged,expectedSigned,allowExtras:allowExtras).Single();
 
     internal static SqlActChargeOriginal[] ReadGroup(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
         IEnumerable<SqlActChargeField> fields,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false,
-        SqlActChargeOriginal? currentInTransaction=null)
+        SqlActChargeOriginal? currentInTransaction=null,bool allowExtras=false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         if(actId<=0) throw new ArgumentOutOfRangeException(nameof(actId));
@@ -137,7 +138,7 @@ internal sealed class SqlActChargeOriginal
               AND a.discount_override IS NOT NULL AND a.section_amounts_json IS NOT NULL
               AND a.smr_by_system IS NOT NULL
               AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id
-                  WHERE al.act_id=a.id AND (p.out_of_kp<>0 OR p.stage_src IS NOT NULL))
+                  WHERE al.act_id=a.id AND ((@extras=0 AND p.out_of_kp<>0) OR p.stage_src IS NOT NULL))
               AND NOT (
             """ + SqlServerActs.InvalidActLinesPredicate + ") AND (" +
             SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ");",conn,tx);
@@ -145,6 +146,7 @@ internal sealed class SqlActChargeOriginal
         cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
         cmd.Parameters.Add("@unstaged",SqlDbType.Bit).Value=requireUnstaged;
         cmd.Parameters.Add("@signed",SqlDbType.Bit).Value=expectedSigned;
+        cmd.Parameters.Add("@extras",SqlDbType.Bit).Value=allowExtras;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         var result=new SqlActChargeOriginal[selection.Length];
         string? ledger;

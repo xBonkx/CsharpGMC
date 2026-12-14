@@ -68,7 +68,7 @@ public static partial class SqlServerActs
         cmd.Parameters.AddWithValue("@action",action);
         cmd.Parameters.AddWithValue("@details",details);
         cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=contractId;
-        cmd.ExecuteNonQuery();
+        if (SqlDmlCount.Execute(cmd)!=1) throw new DBConcurrencyException("Не подтверждён журнал доппозиции.");
     }
 
     /// <summary>
@@ -92,14 +92,14 @@ public static partial class SqlServerActs
             using var delete=new SqlCommand(
                 "DELETE FROM dbo.positions WHERE id=@id AND out_of_kp=1",conn,tx);
             delete.Parameters.Add("@id",SqlDbType.BigInt).Value=positionId;
-            return delete.ExecuteNonQuery()==1;
+            return SqlDmlCount.Execute(delete)==1;
         }
         using var update=new SqlCommand(
             "UPDATE dbo.positions SET qty=ISNULL((" +
             "SELECT ROUND(SUM(al.qty),6) FROM dbo.act_lines al WHERE al.position_id=@id),0) " +
             "WHERE id=@id AND out_of_kp=1",conn,tx);
         update.Parameters.Add("@id",SqlDbType.BigInt).Value=positionId;
-        update.ExecuteNonQuery();
+        if (SqlDmlCount.Execute(update)!=1) throw new DBConcurrencyException("Доппозиция исчезла.");
         return false;
     }
 
@@ -128,6 +128,15 @@ public static partial class SqlServerActs
         if (rev is null) throw new DBConcurrencyException("Отсутствует meta.rev.");
         var conflict = CheckQuantityDocument(conn, tx, expectedContractId, expectedRevision, rev, documentBaseline);
         if (conflict is not null) throw new DBConcurrencyException(conflict.Error);
+        var targetId=UpdateExtraLineCore(conn,tx,actId,positionId,name,unit,price,expectedContractId);
+        SqlServerDatabase.BumpPositionRevision(conn,tx);
+        tx.Commit();
+        return targetId;
+    }
+
+    internal static long UpdateExtraLineCore(SqlConnection conn,SqlTransaction tx,long actId,long positionId,
+        string name,string unit,decimal price,long? expectedContractId)
+    {
         var row=LoadExtra(conn,tx,actId,positionId)
             ?? throw new InvalidOperationException("Дополнительная строка не принадлежит этому акту.");
         if (row.Signed || row.Locked)
@@ -154,13 +163,13 @@ public static partial class SqlServerActs
                 shift.ExecuteNonQuery();
             }
             using (var clone=new SqlCommand(
-                "INSERT dbo.positions (system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price," +
+                "DECLARE @created TABLE(id bigint NOT NULL); INSERT dbo.positions (system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price," +
                 "purchase_price,note,extra_json,source_row,[order],out_of_kp,formulas,stage_src,area_manual," +
-                "work_price,cost_note,cost_color,work_sell,work_cost) OUTPUT INSERTED.id " +
+                "work_price,cost_note,cost_color,work_sell,work_cost) OUTPUT INSERTED.id INTO @created " +
                 "SELECT system_id,NULL,catalog_item_id,N'',basis,@name,@unit,@qty,@price," +
                 "purchase_price,note,extra_json,source_row,@order,1,formulas,stage_src,area_manual," +
                 "work_price,cost_note,cost_color,work_sell,work_cost FROM dbo.positions " +
-                "WHERE id=@old AND out_of_kp=1",conn,tx))
+                "WHERE id=@old AND out_of_kp=1; SELECT id FROM @created;",conn,tx))
             {
                 clone.Parameters.Add("@old",SqlDbType.BigInt).Value=positionId;
                 clone.Parameters.Add("@name",SqlDbType.NVarChar,-1).Value=name;
@@ -179,7 +188,7 @@ public static partial class SqlServerActs
                 relink.Parameters.Add("@line",SqlDbType.BigInt).Value=row.LineId;
                 relink.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
                 relink.Parameters.Add("@price",SqlDbType.Float).Value=(double)price;
-                if(relink.ExecuteNonQuery()!=1)
+                if(SqlDmlCount.Execute(relink)!=1)
                     throw new DBConcurrencyException("Позиция акта изменилась.");
             }
             CleanupOrphanExtra(conn,tx,positionId);
@@ -195,7 +204,7 @@ public static partial class SqlServerActs
                     position.Parameters.Add("@unit",SqlDbType.NVarChar,32).Value=unit;
                     position.Parameters.Add("@price",SqlDbType.Float).Value=(double)price;
                     position.Parameters.Add("@id",SqlDbType.BigInt).Value=positionId;
-                    if(position.ExecuteNonQuery()!=1) throw new DBConcurrencyException("Позиция исчезла.");
+                    if(SqlDmlCount.Execute(position)!=1) throw new DBConcurrencyException("Позиция исчезла.");
                 }
             // For a shared line price is ALWAYS local to ActLine.
             using var line=new SqlCommand(
@@ -203,12 +212,10 @@ public static partial class SqlServerActs
             line.Parameters.Add("@price",SqlDbType.Float).Value=(double)price;
             line.Parameters.Add("@id",SqlDbType.BigInt).Value=row.LineId;
             line.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
-            if(line.ExecuteNonQuery()!=1) throw new DBConcurrencyException("Строка акта исчезла.");
+            if(SqlDmlCount.Execute(line)!=1) throw new DBConcurrencyException("Строка акта исчезла.");
         }
         LogExtra(conn,tx,actId,row.ContractId,"line",
             $"Дополнительная строка КС-2: {name[..Math.Min(name.Length,80)]}, {unit}, {price:0.00}");
-        SqlServerDatabase.BumpPositionRevision(conn,tx);
-        tx.Commit();
         return targetId;
     }
 
@@ -292,21 +299,42 @@ public static partial class SqlServerActs
         if (!ActLinesMatchContract(conn, tx, actId, row.ContractId))
             return SqlServerDatabase.SaveResult.Fail("В акте есть чужие, дочерние или повторяющиеся позиции. Изменение запрещено.", rev);
 
+        DeleteExtraLineCore(conn,tx,actId,positionId,row);
+        var updated=SqlServerDatabase.BumpPositionRevision(conn,tx);
+        var receipt = QuantityDocumentReceipt(conn, tx, row.ContractId, updated, documentBaseline);
+        tx.Commit();
+        return receipt;
+    }
+
+    internal static void DeleteExtraLineCore(SqlConnection conn,SqlTransaction tx,long actId,long positionId,
+        long contractId)
+    {
+        var row=RequireExtraCore(conn,tx,actId,positionId,contractId);
+        DeleteExtraLineCore(conn,tx,actId,positionId,row);
+    }
+
+    private static ExtraContext RequireExtraCore(SqlConnection conn,SqlTransaction tx,long actId,long positionId,long contractId)
+    {
+        var row=LoadExtra(conn,tx,actId,positionId)
+            ?? throw new SqlWriteDependencyException("Дополнительная строка отсутствует.");
+        if(row.Signed || row.Locked || row.ContractId!=contractId || !ActLinesMatchContract(conn,tx,actId,contractId))
+            throw new SqlWriteDependencyException("Дополнительная строка не принадлежит редактируемому акту.");
+        return row;
+    }
+
+    private static void DeleteExtraLineCore(SqlConnection conn,SqlTransaction tx,long actId,long positionId,ExtraContext row)
+    {
         using(var delete=new SqlCommand(
             "DELETE FROM dbo.act_lines WHERE id=@id AND act_id=@act AND position_id=@pid",conn,tx))
         {
             delete.Parameters.Add("@id",SqlDbType.BigInt).Value=row.LineId;
             delete.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
             delete.Parameters.Add("@pid",SqlDbType.BigInt).Value=positionId;
-            if(delete.ExecuteNonQuery()!=1)throw new DBConcurrencyException("Строка акта была изменена.");
+            if(SqlDmlCount.Execute(delete)!=1)throw new DBConcurrencyException("Строка акта была изменена.");
         }
         CleanupOrphanExtra(conn,tx,positionId);
         SqlServerDatabase.SyncActWork(conn,tx,new[]{actId});
         LogExtra(conn,tx,actId,row.ContractId,"line",
             $"КС-2: удалена дополнительная строка «{row.Name[..Math.Min(row.Name.Length,60)]}»");
-        var updated=SqlServerDatabase.BumpPositionRevision(conn,tx);
-        var receipt = QuantityDocumentReceipt(conn, tx, row.ContractId, updated, documentBaseline);
-        tx.Commit();
-        return receipt;
     }
 }

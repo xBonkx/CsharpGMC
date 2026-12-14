@@ -34,6 +34,8 @@
 
 14.12.2026 — R15/R16/R18: exact selected section originals are captured in the allocation reader's existing SQL batch. Scoped row deletion now verifies child counts and zero auxiliary DML, refuses incoming links/deeper graphs, and prunes only the affected empty canonical section, preserving unrelated/custom sections. Own structural undo/redo of reproducible ordinary copies with an unchanged existing section uses the same allocation adapter; section lifecycle and changed copy metadata remain barriers. Rest money runs after component proof; restore reuses its distribution. Existing structural Pilot covers preserved peer empty section and multi-stage return inverse. Compile/SQL/WPF/performance not run, no DB/release.
 
+14.12.2026 — R02/R03/R04 PARTIAL: ordinary draft extra-line add/edit/delete now reuse transaction-local legacy cores in one owned adapter, exact section/act originals, native readback and operation-bound created ID, exact audit and DML counts, positional SMR via existing calculation. Shared rows, external references, formula graphs/manual totals/sections and broader legal/stage forms remain guarded; move/history/UI and runtime acceptance open. No compile/SQL/WPF/performance run; no DB/release.
+
 ## Результат для сотрудников
 
 Независимые изменения сохраняются без общего замка программы **и без замка всей сметы**. Разные сметы, разные строки одной сметы и независимые поля одной строки не получают ложных конфликтов и не выстраиваются в общую очередь. Одна ячейка и действительно связанные операции согласуются с проверкой исходных значений. Чужие изменения не теряются; конфликт одной команды не сбрасывает остальные независимые правки; Undo отменяет только собственные подтверждённые изменения.
