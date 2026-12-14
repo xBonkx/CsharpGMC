@@ -39,6 +39,23 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("AgreementPdfVersionDialog.Choose",ui);
         Assert.Contains("VerifySelected(_connection",ui);
         Assert.Contains("selected is null || !IsLoaded || !ReferenceEquals(snapshot, _snapshot)",ui);
+        Assert.Contains("SqlServerAgreementFiles.PublishOwnedSchema32",ui);
+        Assert.Contains("SqlServerAgreementFiles.VerifySelectedOwnedSchema32Async",ui);
+        Assert.Contains("queue.EnqueueScoped(prepared, _pdfOrder.Reserve())",ui);
+        Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32",ui);
+        Assert.Contains("SqlWriteReceipt.IsConfirmed(_pdfSession",ui);
+        Assert.Contains("RecoverPdf_Click",ui);
+        Assert.Contains("RequireReadback",ui);
+        Assert.Contains("pending.Published.Path",ui);
+        var host=ReadSource("src/GmcSmeta.App/AgreementCardView.xaml.cs");
+        Assert.Contains("SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async",host);
+        Assert.Contains("_scopedNonce is not null || _saving",host);
+        Assert.Contains("_pendingPdf is not null",host);
+        Assert.Contains("ShowOwnedPdfCard",host);
+        Assert.Contains("validateReadback?.Invoke(snapshot)",host);
+        Assert.Contains("host.ShowDialog();",host);
+        Assert.True(host.IndexOf("validateReadback?.Invoke(snapshot)",StringComparison.Ordinal) <
+            host.IndexOf("_snapshot = snapshot",StringComparison.Ordinal));
     }
 
     [Fact]

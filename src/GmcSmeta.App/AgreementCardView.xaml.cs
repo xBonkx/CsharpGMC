@@ -11,6 +11,7 @@ public partial class AgreementCardView : UserControl
     private readonly string _connection;
     private readonly int _objectId;
     private readonly long? _initialLegalId;
+    private readonly string? _scopedNonce;
     private SqlServerWorkspace.AgreementCardSnapshot? _snapshot;
     private bool _saving;
     private bool _loadingCard;
@@ -19,12 +20,39 @@ public partial class AgreementCardView : UserControl
     public event Action<DocRow>? EditDocumentRequested;
 
     public AgreementCardView(string connection, int objectId, long? legalId = null)
+        : this(connection, objectId, legalId, null) { }
+
+    private AgreementCardView(string connection, int objectId, long? legalId, string? scopedNonce)
     {
+        if (scopedNonce is not null) SqlWriteClientAdmission.RequireOwnedFixtureTarget(connection, scopedNonce);
+        _scopedNonce = scopedNonce;
         _connection = connection;
         _objectId = objectId;
         _initialLegalId = legalId;
         InitializeComponent();
         Loaded += LoadOnce;
+    }
+
+    // Isolated fixture entry until the ordinary card writer/startup is ported.
+    // The existing card is hosted modally so navigation cannot discard a pending PDF.
+    internal static void ShowOwnedPdfCard(Window owner, string connection, string nonce, int objectId, long? legalId = null)
+    {
+        var page = new AgreementCardView(connection, objectId, legalId, nonce);
+        var host = new Window
+        {
+            Owner = owner, Content = page, Title = "Реквизиты договора", Width = 1065, Height = 780,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        host.Closing += (_, e) =>
+        {
+            if (page._saving || page._pendingPdf is not null)
+            {
+                e.Cancel = true;
+                page.StatusText.Text = "Сначала дождитесь или сверьте запись PDF.";
+            }
+        };
+        page.BackRequested += host.Close;
+        host.ShowDialog();
     }
 
     private async void LoadOnce(object sender, RoutedEventArgs e)
@@ -33,17 +61,21 @@ public partial class AgreementCardView : UserControl
         await LoadCard(_initialLegalId);
     }
 
-    private async Task<bool> LoadCard(long? legalId)
+    private async Task<bool> LoadCard(long? legalId,
+        Action<SqlServerWorkspace.AgreementCardSnapshot>? validateReadback = null)
     {
-        if (_loadingCard) return false;
+        if (_loadingCard || _pendingPdf is not null) return false;
         _loadingCard = true;
         _snapshot = null; // never retain writable stale identity after failed load
         Fields.IsEnabled = SaveButton.IsEnabled = false;
         StatusText.Text = "Загрузка реквизитов…";
         try
         {
-            var snapshot = await Task.Run(() => SqlServerWorkspace.ReadAgreementCard(_connection, _objectId, legalId));
+            var snapshot = _scopedNonce is { } nonce
+                ? await SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async(_connection, nonce, _objectId, legalId)
+                : await Task.Run(() => SqlServerWorkspace.ReadAgreementCard(_connection, _objectId, legalId));
             if (!IsLoaded) return false;
+            validateReadback?.Invoke(snapshot);
             _snapshot = snapshot;
             var p = snapshot.Properties;
             var v = snapshot.Print;
@@ -80,10 +112,11 @@ public partial class AgreementCardView : UserControl
             WorksStartBox.Text = v.WorksStart;
             InitializeLegal(snapshot);
             Fields.IsEnabled = true;
-            SaveButton.IsEnabled = !snapshot.RequiresLegalSelection;
+            SaveButton.IsEnabled = _scopedNonce is null && !snapshot.RequiresLegalSelection;
             SetSelectionOnly(snapshot.RequiresLegalSelection);
             StatusText.Text = snapshot.RequiresLegalSelection
                 ? "Выберите юридический договор или явно создайте новый. Сохранение пока недоступно."
+                : _scopedNonce is not null ? "Тестовый режим S-01: регистрация и открытие PDF; реквизиты только для чтения."
                 : "Изменения вступят в силу после сохранения. Переход на другую карточку отменяет несохранённые правки.";
             return true;
         }
@@ -101,13 +134,24 @@ public partial class AgreementCardView : UserControl
     {
         // Keep the existing selector accessible, but do not allow edits that
         // cannot be saved until the user chooses the actual legal card.
+        var readOnly = selectionOnly || _scopedNonce is not null;
         foreach (var field in new[] { NameBox, CustomerBox, AddressBox, FolderBox, NoteBox,
             CustomerFullBox, SiteFullBox, CustOrgBox, CustPostBox, CustNameBox,
             SecondRoleBox, SecondOrgBox, SecondPostBox, SecondNameBox, WorkTitleBox, WorksStartBox })
-            field.IsReadOnly = selectionOnly;
-        TagBox.IsEnabled = !selectionOnly;
+            field.IsReadOnly = readOnly;
+        TagBox.IsEnabled = !readOnly;
         LegalDetailsPanel.IsEnabled = !selectionOnly;
-        LegalCompanySelector.IsEnabled = !selectionOnly;
+        LegalCompanySelector.IsEnabled = !readOnly;
+        NewLegalButton.IsEnabled = _scopedNonce is null;
+        BrowseFolderButton.IsEnabled = !readOnly;
+        if (_scopedNonce is not null)
+        {
+            SourceGrid.IsEnabled = false;
+            foreach (var field in new[] { AgreementNumberBox, AgreementDateBox, LegalSubjectBox,
+                LegalCustomerAddressBox, LegalContractorFullBox, LegalContractorPostBox,
+                LegalContractorNameBox, LegalWorksEndBox })
+                field.IsReadOnly = true;
+        }
         if (selectionOnly)
         {
             AgreementNumberBox.IsReadOnly = AgreementDateBox.IsReadOnly = true;
@@ -129,7 +173,7 @@ public partial class AgreementCardView : UserControl
 
     private async void Save_Click(object sender, RoutedEventArgs e)
     {
-        if (_saving || _loadingCard || _snapshot is not { } snapshot || snapshot.RequiresLegalSelection || !SaveButton.IsEnabled) return;
+        if (_scopedNonce is not null || _saving || _loadingCard || _snapshot is not { } snapshot || snapshot.RequiresLegalSelection || !SaveButton.IsEnabled) return;
         var properties = ReadProperties();
         var print = ReadPrint(snapshot.Print);
         var legal = ReadLegal(print);
@@ -176,7 +220,7 @@ public partial class AgreementCardView : UserControl
 
     private void EditDocument_Click(object sender, RoutedEventArgs e)
     {
-        if (_saving || _loadingCard || _snapshot is null || sender is not Button { DataContext: SqlServerWorkspace.AgreementCardDocument { CanEdit: true } source }) return;
+        if (_scopedNonce is not null || _saving || _loadingCard || _snapshot is null || sender is not Button { DataContext: SqlServerWorkspace.AgreementCardDocument { CanEdit: true } source }) return;
         if (HasUnsavedChanges())
         {
             StatusText.Text = "Сначала сохраните общие реквизиты или вернитесь к карточке без сохранения.";
@@ -187,7 +231,7 @@ public partial class AgreementCardView : UserControl
 
     private void Back_Click(object sender, RoutedEventArgs e)
     {
-        if (_saving || _loadingCard) return;
+        if (_saving || _loadingCard || _pendingPdf is not null) return;
         if (HasUnsavedChanges() &&
             MessageBox.Show(Window.GetWindow(this), "Вернуться без сохранения изменений?", "Реквизиты",
                 MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
@@ -196,7 +240,7 @@ public partial class AgreementCardView : UserControl
 
     private void Browse_Click(object sender, RoutedEventArgs e)
     {
-        if (_snapshot is not { RequiresLegalSelection: false } || _saving || _loadingCard) return;
+        if (_scopedNonce is not null || _snapshot is not { RequiresLegalSelection: false } || _saving || _loadingCard) return;
         var dialog = new OpenFolderDialog { Title = "Папка документов", Multiselect = false };
         if (System.IO.Path.IsPathFullyQualified(FolderBox.Text) && !FolderBox.Text.StartsWith(@"\\"))
             dialog.InitialDirectory = FolderBox.Text;
