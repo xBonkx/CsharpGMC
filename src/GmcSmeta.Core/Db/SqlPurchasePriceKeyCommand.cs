@@ -199,8 +199,8 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             throw new ArgumentException("Exact bounded homogeneous logical group required.");
         if (displayGroup is not null)
         {
-            if (group is null || mixedPart) throw new ArgumentException("Explicit KP group required.");
-            displayGroup.RequireOwnedEstimateTargets(rows);
+            if (group is null || mixedPart) throw new ArgumentException("Explicit displayed group required.");
+            displayGroup.RequireOwnedTargets(rows);
         }
         var basis = rows.OrderBy(o => o.PositionId)
             .Select(o => new Basis(o.Identity, o.Value, o.FormulaEvidence, null)).ToArray();
@@ -271,7 +271,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         }
         var dependencies = originals.SelectMany(o => SqlPositionNumericPolicy.Dependencies(o.Identity, field));
         if (displayGroup is not null) dependencies = dependencies.Append(displayGroup.Evidence);
-        if (displayGroup?.Mode == SqlCostGroupMode.EstimateCatalog)
+        if (displayGroup?.RequiresUnsigned == true)
             dependencies = dependencies.Append(new(new(SqlWriteEntity.Contract, displayGroup.ContractId, "locked"),
                 SqlWriteValue.From(false)));
         if (markupPercent is not null)
