@@ -299,8 +299,22 @@ public partial class ProcurementPane
                 action(s, args);
             else SetStatus("Данные или выбор изменились. Откройте меню заново.");
         };
-        MenuAction(menu, "Докупили (нет в смете)…", Guard(ProcurementAddExtra_Click), "Plus",
-            enabled: canWrite && (selected.Length == 0 || ids.Count == 1));
+        if (_scopedBuyNonce is null)
+            MenuAction(menu, "Докупили (нет в смете)…", Guard(ProcurementAddExtra_Click), "Plus",
+                enabled: canWrite && (selected.Length == 0 || ids.Count == 1));
+        else
+        {
+            var createBasis = _scopedBuySnapshot;
+            var createSelection = _scopedBuySelectionVersion;
+            MenuAction(menu, "Докупили (нет в смете)…", async (_, _) =>
+            {
+                if (ReferenceEquals(createBasis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
+                    generation == _reloadGeneration && createSelection == _scopedBuySelectionVersion &&
+                    CanAddScopedExtra(selected))
+                    await AddScopedExtraAsync(selected);
+                else SetStatus("Данные или выбор изменились. Откройте меню заново.");
+            }, "Plus", enabled: CanAddScopedExtra(selected));
+        }
         MenuAction(menu, "Изменить докупленное…", Guard(ProcurementEditExtra_Click), "Edit", enabled: canWrite && singleExtra);
         if (_scopedBuyNonce is null)
             MenuAction(menu, "Удалить докупленное…", Guard(ProcurementDeleteExtra_Click), "Trash", danger: true,
