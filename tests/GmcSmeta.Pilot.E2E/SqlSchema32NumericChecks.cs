@@ -175,7 +175,31 @@ internal static class SqlSchema32NumericChecks
         Applied(priceLike.CreateInverse(session,priceAck,Guid.NewGuid()));
         Value(kpIds[2],SqlPositionNumericField.PurchasePrice,11d,"10+1");
         for(var i=0;i<seeds.Length;i++) Applied(seeds[i].CreateInverse(session,seedAcks[i],Guid.NewGuid()));
+        // Material identity is trim/case invariant, not the KP/catalog key.
+        SetIdentity(kpIds[0],tag+" Ё","шт");
+        SetIdentity(kpIds[1]," "+tag.ToUpperInvariant()+" ё "," ШТ ");
+        SetIdentity(kpIds[2],tag+" Е","шт");
+        var materialOriginals = logicalGroupRows.Select(position => SqlScopedNumericCell.From(
+            Read(position,SqlPositionNumericField.PurchasePrice))).ToArray();
+        var materialGroup = SqlCostGroupOriginal.FromOwnedMaterials(materialOriginals,tag+" Ё","шт");
+        Refuse<SqlWriteDependencyException>(()=>SqlCostGroupOriginal.FromOwnedMaterials(materialOriginals,tag+" Е","шт"));
+        SqlPurchasePriceKeyCommand MakeMaterial(string input) => SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(
+            nonce,materialOriginals,Guid.NewGuid(),session,logicalGroupRows.ToDictionary(position=>position,_=>input),
+            Guid.NewGuid(),materialGroup);
+        var materialCommand=MakeMaterial("73");
+        var materialAck=Applied(materialCommand);
+        foreach(var position in logicalGroupRows) Value(position,SqlPositionNumericField.PurchasePrice,73d);
+        Applied(materialCommand.CreateInverse(session,materialAck,Guid.NewGuid()));
+        var materialStale=MakeMaterial("81");
+        SetIdentity(kpIds[2],tag+" Ё","шт");
+        Check(Execute(materialStale).State==SqlWriteExecutionState.Rejected,
+            "Material group accepted an undisplayed entering member.");
+        Check(logicalGroupRows.Select(position=>SqlScopedNumericCell.From(Read(position,SqlPositionNumericField.PurchasePrice)))
+            .Zip(materialOriginals).All(pair=>pair.First.Value.Equals(pair.Second.Value) &&
+                pair.First.FormulaEvidence.Equals(pair.Second.FormulaEvidence)), "Rejected material group changed a member.");
         for(var i=0;i<kpIds.Length;i++) SetIdentity(kpIds[i],names[i].Name.Value,names[i].Unit.Value);
+        Pass("s1_schema32_material_same_group_normalization_atomic_history_and_membership");
+
         Pass("s1_schema32_kp_group_selector_normalization_atomic_history_and_membership");
 
         // Separate signed plain KP: preserve exactly the existing two planning/
