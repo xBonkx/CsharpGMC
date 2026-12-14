@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.Data.SqlClient;
@@ -284,7 +285,11 @@ public static partial class SqlServerKsPrintData
         var ids = selectedActs.Select(a => a.Id).ToList();
         var parameters = ids.Select((id, i) => "@act" + i.ToString(CultureInfo.InvariantCulture)).ToArray();
         var lines = new List<Line>();
-        using (var command = new SqlCommand(
+        var sections = new List<Section>();
+        var docParameters = string.Join(",", docIds.Select((_, i) => "@doc" + i));
+        var sectionQuery = "SELECT id,contract_id,name FROM dbo.systems WHERE contract_id IN (" +
+            docParameters + ") ORDER BY contract_id,[order],id";
+        var lineQuery =
             "SELECT al.act_id,sy.name,p.name,p.unit,p.num,al.qty,al.price,al.work_price,p.out_of_kp,p.basis,p.extra_json,sy.id " +
             "FROM dbo.act_lines al " +
             "JOIN dbo.acts a ON a.id=al.act_id " +
@@ -292,8 +297,13 @@ public static partial class SqlServerKsPrintData
             "JOIN dbo.systems sy ON sy.id=p.system_id " +
             "WHERE al.act_id IN (" + string.Join(",",parameters) + ") " +
             "AND sy.contract_id=a.contract_id AND a.contract_id IN (" +
-            string.Join(",", docIds.Select((_,i) => "@doc"+i)) + ") " +
-            "ORDER BY a.id,sy.[order],sy.id,p.[order],p.id", conn, transaction))
+            docParameters + ") " +
+            "ORDER BY a.id,sy.[order],sy.id,p.[order],p.id";
+        // Same rows, scope and ordering; one fewer command on the owned
+        // read-only Snapshot path. Legacy retains separate executions.
+        var batched = transaction?.IsolationLevel == IsolationLevel.Snapshot;
+        using (var command = new SqlCommand(batched ? lineQuery + "; " + sectionQuery : lineQuery,
+            conn, transaction))
         {
             for (var i=0;i<ids.Count;i++)
                 command.Parameters.Add(parameters[i], SqlDbType.BigInt).Value = ids[i];
@@ -310,11 +320,13 @@ public static partial class SqlServerKsPrintData
                 token.ThrowIfCancellationRequested();
                 var basis=S(9);
                 var workCode=basis;
-                if(string.IsNullOrWhiteSpace(workCode) && !string.IsNullOrWhiteSpace(S(10)))
+                if(string.IsNullOrWhiteSpace(workCode))
                 {
+                    var extra = S(10);
+                    if (!string.IsNullOrWhiteSpace(extra))
                     try
                     {
-                        using var json=JsonDocument.Parse(S(10));
+                        using var json=JsonDocument.Parse(extra);
                         if(json.RootElement.ValueKind==JsonValueKind.Object &&
                            json.RootElement.TryGetProperty("B",out var code) &&
                            code.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
@@ -328,22 +340,40 @@ public static partial class SqlServerKsPrintData
                     !r.IsDBNull(8) && Convert.ToBoolean(r.GetValue(8),CultureInfo.InvariantCulture),
                     basis,workCode,Convert.ToInt64(r.GetValue(11),CultureInfo.InvariantCulture)));
             }
+            token.ThrowIfCancellationRequested();
+            if (batched)
+            {
+                var hasSections = r.NextResult();
+                token.ThrowIfCancellationRequested();
+                if (!hasSections)
+                    throw new InvalidDataException("Не получены разделы КС.");
+                ReadSections(r);
+                var hasMore = r.NextResult();
+                token.ThrowIfCancellationRequested();
+                if (hasMore)
+                    throw new InvalidDataException("Получен лишний набор разделов КС.");
+            }
         }
 
-        var sections=new List<Section>();
-        using(var cmd=new SqlCommand(
-            "SELECT id,contract_id,name FROM dbo.systems WHERE contract_id IN ("+
-            string.Join(",",docIds.Select((_,i)=>"@d"+i))+") ORDER BY contract_id,[order],id",conn,transaction))
+        if (!batched)
         {
-            for(var i=0;i<docIds.Length;i++)cmd.Parameters.Add("@d"+i,SqlDbType.BigInt).Value=docIds[i];
+            using var cmd = new SqlCommand(sectionQuery, conn, transaction);
+            for (var i = 0; i < docIds.Length; i++)
+                cmd.Parameters.Add("@doc" + i, SqlDbType.BigInt).Value = docIds[i];
             using var registration = SqlReadCancellation.Register(cmd, token);
-            using var reader=SqlReadCancellation.ExecuteReader(cmd, token);
-            while(reader.Read())
+            using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+            ReadSections(reader);
+        }
+
+        void ReadSections(DbDataReader reader)
+        {
+            while (reader.Read())
             {
                 token.ThrowIfCancellationRequested();
-                sections.Add(new(Convert.ToInt64(reader.GetValue(0)),Convert.ToInt64(reader.GetValue(1)),
-                    reader.IsDBNull(2)?"":reader.GetString(2)));
+                sections.Add(new(Convert.ToInt64(reader.GetValue(0)), Convert.ToInt64(reader.GetValue(1)),
+                    reader.IsDBNull(2) ? "" : reader.GetString(2)));
             }
+            token.ThrowIfCancellationRequested();
         }
         var legalSources = new Dictionary<long, KsLegalRequisites.Agreement>();
         if (SqlServerAgreements.Enabled(conn, transaction, token))
