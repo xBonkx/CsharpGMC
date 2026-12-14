@@ -796,9 +796,17 @@ public static partial class SqlServerStages
         long fullId, long stageId, string text)
     {
         RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Rename);
-        var stageName = StageMutationPolicy.ComposeName(ContractName(conn, tx, fullId), text);
+        WriteStageName(conn, tx, fullId, stageId,
+            StageMutationPolicy.ComposeName(ContractName(conn, tx, fullId), text));
+    }
+
+    // Shared DML only: caller has checked the stage's editable state and
+    // either legacy revision or the exact scoped original.
+    internal static void WriteStageName(SqlConnection conn, SqlTransaction tx,
+        long fullId, long stageId, string stageName)
+    {
         if (stageName.Length > 255)
-            throw new ArgumentException("Название этапа слишком длинное.", nameof(text));
+            throw new ArgumentException("Название этапа слишком длинное.", nameof(stageName));
         using var update = new SqlCommand(
             "UPDATE dbo.contracts SET name=@name WHERE id=@id AND stage_of=@full", conn, tx);
         update.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = stageName;

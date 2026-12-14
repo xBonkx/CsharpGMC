@@ -166,12 +166,67 @@ internal static class SqlSchema32StructuralChecks
         try { _=Section(signedContract,signedRow); throw new Exception("Signed section rename admitted."); }
         catch(SqlWriteDependencyException) { }
         Pass("s1_schema32_section_rename_exact_history_peer_conflict_signed_guard");
+        // Stage rename uses the existing stage DML, not a document snapshot.
+        var stages=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT f.id,s.id,s.stage_no FROM dbo.contracts f JOIN dbo.contracts s ON s.stage_of=f.id
+                WHERE f.name=N'S1 stage parent' ORDER BY s.stage_no
+                """,conn,tx);
+            using var reader=SqlReadCancellation.ExecuteReader(cmd,ct);
+            var result=new List<(long Full,long Stage,int No)>();
+            while(reader.Read()) result.Add((SqlInteger.ReadInt64(reader,0),SqlInteger.ReadInt64(reader,1),SqlInteger.ReadInt32(reader,2)));
+            return result.ToArray();
+        },default));
+        Check(stages.Length==4,"Missing stage fixture.");
+        SqlStageRenameCommand.Original Stage(int index)=>Await(SqlStageRenameCommand.CaptureOwnedSchema32Async(
+            cs,nonce,stages[index].Full,stages[index].Stage));
+        SqlStageRenameCommand StageRename(int index,string name,Guid owner)=>SqlStageRenameCommand.CreateOwnedSchema32(
+            nonce,Stage(index),name,Guid.NewGuid(),owner);
+        var disabledStage=StageRename(0,"disabled",session);
+        Check(Execute(disabledStage.Intent,disabledStage).State==SqlWriteExecutionState.Rejected,
+            "Disabled stage rename executed.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var enable=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=@kind AND enabled=0 AND protocol_version=2",conn,tx);
+            enable.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlStageRenameCommand.FixtureKind;
+            Check(enable.ExecuteNonQuery()==1,"Missing stage rename registration.");
+            tx.Commit();
+        }
+        var stageBasis=Stage(0);
+        var stageRename=StageRename(0,"First renamed",session);
+        var sibling=StageRename(1,"Second renamed",peer);
+        var staleStage=StageRename(0,"stale",peer);
+        Check(!stageRename.PrepareScope(stageRename.Intent).ConflictsWith(sibling.PrepareScope(sibling.Intent)) &&
+            stageRename.PrepareScope(stageRename.Intent).ConflictsWith(staleStage.PrepareScope(staleStage.Intent)),
+            "Stage rename scope is not sibling-independent.");
+        Applied(sibling.Intent,sibling);
+        var stageAck=Applied(stageRename.Intent,stageRename);
+        Check(Stage(0).Name=="S1 stage parent — First renamed" && Stage(1).Name=="S1 stage parent — Second renamed" &&
+            stageAck.Receipt?.Changes.Count==1,"Stage rename overwrote sibling or lost receipt.");
+        Check(Execute(staleStage.Intent,staleStage).State==SqlWriteExecutionState.Rejected,"Stale stage rename applied.");
+        var stageUndo=stageRename.CreateInverse(session,stageAck,Guid.NewGuid());
+        var stageUndone=Applied(stageUndo.Intent,stageUndo);
+        Check(Stage(0).Name==stageBasis.Name && Stage(1).Name=="S1 stage parent — Second renamed","Stage inverse restored foreign name.");
+        var stageRedo=stageUndo.CreateInverse(session,stageUndone,Guid.NewGuid());
+        Applied(stageRedo.Intent,stageRedo);
+        foreach(var index in new[]{2,3})
+        {
+            try { _=Stage(index); throw new Exception("Signed target or automatic rest rename admitted."); }
+            catch(SqlWriteDependencyException) { }
+        }
+        Pass("s1_schema32_stage_rename_exact_inverse_sibling_scope_and_guard");
+        var delayedStage=StageRename(0,"delayed stage",session);
         var delayedTransfer=Move(Transfer());
         var delayedRename=Rename(RenameOriginal(),"delayed name");
         return new(outcomes.ToArray(),[
             new(restore.Intent,delayedMode.Intent,delayedMode),
             new(transferRestore.Intent,delayedTransfer.Intent,delayedTransfer),
-            new(renameRedo.Intent,delayedRename.Intent,delayedRename)
+            new(renameRedo.Intent,delayedRename.Intent,delayedRename),
+            new(stageRedo.Intent,delayedStage.Intent,delayedStage)
         ]);
     }
 }
