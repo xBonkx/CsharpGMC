@@ -109,10 +109,18 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
         using (var cmd = new SqlCommand("""
             SELECT TOP(2) details FROM dbo.change_log
             WHERE entity=N'contract' AND entity_id=@stage AND action=N'delete'
-              AND CHARINDEX(@marker,details)>0;
+              AND CHARINDEX(@marker,details)>0
+              AND EXISTS(SELECT 1 FROM dbo.contracts f JOIN dbo.objects o ON o.id=f.object_id
+                  LEFT JOIN dbo.agreements g ON g.id=f.agreement_id AND g.object_id=f.object_id
+                  WHERE f.id=@full AND f.object_id=@object AND o.archived=0
+                    AND (f.agreement_id=@agreement OR (f.agreement_id IS NULL AND @agreement IS NULL))
+                    AND (f.agreement_id IS NULL OR (g.id IS NOT NULL AND g.archived=0)));
             """, conn, tx))
         {
             cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = h.StageId;
+            cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = h.FullId;
+            cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = h.ObjectId;
+            cmd.Parameters.Add("@agreement", SqlDbType.BigInt).Value = (object?)h.AgreementId ?? DBNull.Value;
             cmd.Parameters.Add("@marker", SqlDbType.NVarChar, 64).Value = marker;
             using var cancel = SqlReadCancellation.Register(cmd, token);
             using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
