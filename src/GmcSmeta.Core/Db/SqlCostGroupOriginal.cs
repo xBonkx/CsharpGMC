@@ -193,7 +193,7 @@ public sealed class SqlCostGroupOriginal
         using var cmd = new SqlCommand("""
             SELECT p.id,p.system_id,p.name,p.unit,sup.name,pm.epoch
             FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
-            LEFT JOIN dbo.procurement pr ON @estimate=0 AND pr.position_id=p.id
+            LEFT JOIN dbo.procurement pr ON @supplierDependent=1 AND pr.position_id=p.id
             LEFT JOIN dbo.suppliers sup ON sup.id=pr.supplier_id
             CROSS JOIN dbo.gmc_write_protocol pm
             WHERE pm.id=1 AND pm.protocol_version=2 AND sy.contract_id=@contract AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0
@@ -204,8 +204,8 @@ public sealed class SqlCostGroupOriginal
         cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = ContractId;
         cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = (object?)SystemId ?? DBNull.Value;
         cmd.Parameters.Add("@unsigned", SqlDbType.Bit).Value = RequiresUnsigned;
-        cmd.Parameters.Add("@estimate", SqlDbType.Bit).Value =
-            Mode is SqlCostGroupMode.EstimateSame or SqlCostGroupMode.EstimateCatalog;
+        cmd.Parameters.Add("@supplierDependent", SqlDbType.Bit).Value =
+            Mode is SqlCostGroupMode.Supplier or SqlCostGroupMode.SupplierSame;
         using var reader = cmd.ExecuteReader();
         var index = 0;
         var scanned = 0;
