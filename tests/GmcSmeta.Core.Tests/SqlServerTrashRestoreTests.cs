@@ -61,6 +61,28 @@ public sealed class SqlServerTrashRestoreTests
     }
 
     [Fact]
+    public void NativeStagePayloadPreservesJsonAndExactSqlBytes()
+    {
+        var payload = "{\"name\":\"" + new string('x', 4095) + "😀КП\"}\r\n";
+        var bytes = System.Text.Encoding.Unicode.GetBytes(payload);
+        using var source = new MemoryStream(bytes);
+        var (document, digest) = SqlServerTrash.ReadStagePayload(source);
+        using (document)
+        {
+            Assert.Equal(new string('x', 4095) + "😀КП", document.RootElement.GetProperty("name").GetString());
+            Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)), digest);
+        }
+        using var changed = new MemoryStream(System.Text.Encoding.Unicode.GetBytes(payload + " "));
+        var (changedDocument, changedDigest) = SqlServerTrash.ReadStagePayload(changed);
+        using (changedDocument) Assert.NotEqual(digest, changedDigest);
+        using var bad = new MemoryStream(System.Text.Encoding.Unicode.GetBytes("{"));
+        Assert.Throws<JsonException>(() => SqlServerTrash.ReadStagePayload(bad));
+        using var cancelled = new MemoryStream(bytes);
+        Assert.Throws<OperationCanceledException>(() =>
+            SqlServerTrash.ReadStagePayload(cancelled, new CancellationToken(true)));
+    }
+
+    [Fact]
     public void SnapshotCaptureOnlyOmitsKnownServerGeneratedRowVersion()
     {
         Assert.False(TrashRestoreSafety.ShouldStoreColumn("agreements", "row_version", new byte[8]));
