@@ -78,6 +78,7 @@ public sealed record EstimateDocument(
     // Native values are retained only for an authoritative scoped-editor snapshot.
     internal IReadOnlyDictionary<int, int?>? NativeSectionOrders { get; init; }
     internal IReadOnlyDictionary<int, long?>? NativeSectionSources { get; init; }
+    internal IReadOnlyDictionary<int, (int SystemId, int? ParentId, int? Order)>? NativePositionOrders { get; init; }
     // Print uses case-insensitive r4, unlike the editor's legacy numbering.
     public bool PrintManualNumbering { get; init; }
     // Этап подготовки КП (kp_workflow.PHASES эталона): volumes / prices / review / ready / sent.
@@ -196,6 +197,7 @@ public static partial class EstimateReader
         public bool OutOfKp;
         public string Note = "";
         public int Order;
+        public bool OrderWasNull;
         public decimal? WorkPrice;
         public double? AreaManual;
         public string Basis = "";
@@ -411,6 +413,8 @@ public static partial class EstimateReader
                 ? systems.ToDictionary(s => s.Id, s => s.OrderWasNull ? (int?)null : s.Order) : null,
             NativeSectionSources = captureNativeSectionOrders
                 ? systems.ToDictionary(s => s.Id, s => s.StageSource) : null,
+            NativePositionOrders = captureNativeSectionOrders
+                ? positions.ToDictionary(p => p.Id, p => (p.SystemId, p.ParentId, p.OrderWasNull ? (int?)null : p.Order)) : null,
             Statistics = Statistics(totals, positions),
             KpPhase = head.KpPhase,
             SupportsFinalDiscount=DiscountPolicy.SupportsDiscount(vatTop,rules.Has(head.Form,"ks_dns"),head.Form,head.ObjectName),
@@ -534,6 +538,7 @@ public static partial class EstimateReader
         OutOfKp = !r.IsDBNull(9) && Convert.ToBoolean(r.GetValue(9)),
         Note = Str(r, 10),
         Order = r.IsDBNull(11) ? 0 : SqlInteger.ReadInt32(r, 11),
+        OrderWasNull = r.IsDBNull(11),
         WorkPrice = r.IsDBNull(12) ? null : Dec(r, 12),
         AreaManual = r.IsDBNull(13) ? null : Convert.ToDouble(r.GetValue(13), CultureInfo.InvariantCulture),
         Basis = Str(r, 14),

@@ -49,14 +49,17 @@ public sealed class SqlScopedOrderTests
         IEnumerable<long> TooMany() { while(true) yield return ++count; }
         Assert.Throws<ArgumentException>(()=>SqlSectionOrderOriginal.RequirePermutation(Tree(),TooMany()));
         Assert.Equal(limit+1,count);
-        // Larger section capacity must not silently expand the position lock plan.
+        // Both reorder adapters use bounded exact native trees and a fixed
+        // parent fence, not one application lock per descendant.
         var positionLimit=SqlPositionOrderOriginal.MaxPositions;
+        Assert.Equal(limit,positionLimit);
+        Assert.True(positionLimit*5+64<SqlWriteBinaryCodec.MaxItems);
         var positions=maximum.Take(positionLimit).ToArray();
         SqlSectionOrderOriginal.RequireTree(positions,positionLimit);
         Assert.Throws<SqlWriteDependencyException>(()=>SqlSectionOrderOriginal.RequireTree(
-            maximum.Take(positionLimit+1).ToArray(),positionLimit));
+            Enumerable.Range(1,positionLimit+1).Select(id=>new SqlSectionOrderOriginal.Entry(id,null,id)).ToArray(),positionLimit));
         Assert.Throws<SqlWriteDependencyException>(()=>SqlSectionOrderOriginal.RequirePermutation(
-            maximum.Take(positionLimit+1).ToArray(),maximum.Select(e=>e.Id),positionLimit));
+            Enumerable.Range(1,positionLimit+1).Select(id=>new SqlSectionOrderOriginal.Entry(id,null,id)).ToArray(),maximum.Select(e=>e.Id),positionLimit));
     }
 
     [Fact]

@@ -1,5 +1,6 @@
 using System.Data;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 internal static class SqlSchema32PositionOrderChecks
@@ -32,6 +33,14 @@ internal static class SqlSchema32PositionOrderChecks
             return result;
         }
         var original=Capture();
+        var displayed=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var document=EstimateReader.LoadSqlAsync(conn,contract,ct,tx,includeDiscount:true,captureNativeSectionOrders:true)
+                .GetAwaiter().GetResult();
+            var identity=SqlTotalsArticleOriginal.Read(conn,tx,contract,ct,schema32Fixture:true);
+            return SqlPositionOrderOriginal.FromDisplayed(identity,document,checked((int)system));
+        },default));
+        Check(displayed.SameScope(original),"Displayed position order lost native SQL values or membership.");
         var roots=original.Entries.Where(e=>e.ParentId is null).OrderBy(e=>e.Order).ToArray();
         var children=original.Entries.Where(e=>e.ParentId==roots[0].Id).OrderBy(e=>e.Order).ToArray();
         Check(roots.Length==2 && children.Length==2,"Position tree shape changed.");
@@ -58,7 +67,7 @@ internal static class SqlSchema32PositionOrderChecks
             Check(enable.ExecuteNonQuery()==1,"Exact position order registration missing.");
             tx.Commit();
         }
-        var command=Make(original,reordered);
+        var command=Make(displayed,reordered);
         SqlSchema32NoteCommand Note(long id,string input)=>SqlSchema32NoteCommand.Create(nonce,
             SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[((long)contract,id)])[0],Guid.NewGuid(),peer,input);
         var local=Note(roots[1].Id,"local peer note");
@@ -92,8 +101,14 @@ internal static class SqlSchema32PositionOrderChecks
         var redone=Applied(redo);
         Check(Capture().Entries.OrderBy(e=>e.Order).Select(e=>e.Id).SequenceEqual(reordered),"Position redo failed.");
         var stale=redo.CreateInverse(session,redone,Guid.NewGuid());
+        var staleDisplayed=Make(displayed,reordered);
         Applied(Make(Capture(),normal,peer));
         var before=Capture().Entries.ToArray();
+        // The original displayed tree remains immutable, even when a later
+        // peer operation restored the same visual sibling order.
+        if(!displayed.Entries.SequenceEqual(before))
+            Check(Execute(staleDisplayed).State==SqlWriteExecutionState.Rejected &&
+                Capture().Entries.SequenceEqual(before),"Displayed original was silently rebased.");
         Check(Execute(stale).State==SqlWriteExecutionState.Rejected && Capture().Entries.SequenceEqual(before) &&
             SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,stale.Intent).State==SqlWriteExecutionState.ConfirmedFenced &&
             Execute(stale).State==SqlWriteExecutionState.ConfirmedFenced,"Stale position order overwrote peer or replayed.");
@@ -110,7 +125,7 @@ internal static class SqlSchema32PositionOrderChecks
             using var seed=new SqlCommand("""
                 WITH numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<@count)
                 INSERT dbo.positions(system_id,name,[order])
-                SELECT @system,@tag,1000+n FROM numbers OPTION(MAXRECURSION 100);
+                SELECT @system,@tag,1000+n FROM numbers OPTION(MAXRECURSION 0);
                 """,conn,tx);
             seed.Parameters.Add("@system",SqlDbType.BigInt).Value=system;
             seed.Parameters.Add("@tag",SqlDbType.NVarChar,64).Value=seedTag;
@@ -125,8 +140,12 @@ internal static class SqlSchema32PositionOrderChecks
             .SelectMany(root=>new[]{root}.Concat(childrenByRoot[root.Id].OrderBy(e=>e.Order).ThenBy(e=>e.Id)))
             .Select(e=>e.Id).ToArray();
         var large=Make(maximum,largeOrder);
-        Check(large.PrepareScope(large.Intent).Requests.Count+2<=SqlWriteScopeLocks.MaxRequests,
-            "Maximum reorder exceeded common scope budget.");
+        var largeScope=large.PrepareScope(large.Intent);
+        Check(largeScope.Requests.Count==scope.Requests.Count &&
+            largeScope.Requests.Count+2<=SqlWriteScopeLocks.MaxRequests &&
+            largeScope.ConflictsWith(local.PrepareScope(local.Intent)) &&
+            !largeScope.ConflictsWith(outside.PrepareScope(outside.Intent)),
+            "Maximum reorder widened the section-local scope or exceeded the common budget.");
         var largeAck=Applied(large);
         Check(largeAck.Receipt?.Changes.Count==maximum.Entries.Count &&
             Capture().Entries.OrderBy(e=>e.Order).Select(e=>e.Id).SequenceEqual(largeOrder),

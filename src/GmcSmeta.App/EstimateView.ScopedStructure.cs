@@ -116,8 +116,7 @@ public partial class EstimateView
                 if (!snapshot.Rows.Where(r => !r.IsSystem && r.SystemId != systemId).Select(r => r.Id)
                     .SequenceEqual(preview.Rows.Where(r => !r.IsSystem && r.SystemId != systemId).Select(r => r.Id)))
                     throw new SqlWriteDependencyException("Перенос между системами пока недоступен в S-01.");
-                var original = await SqlPositionOrderOriginal.CaptureOwnedSchema32Async(
-                    _sqlConnectionString, nonce, _contractId, systemId);
+                var original = SqlPositionOrderOriginal.FromDisplayed(_scopedArticleOriginal!, snapshot, systemId);
                 if (original.ProtocolEpoch != _scopedCursor?.ProtocolEpoch ||
                     !SqlSectionOrderOriginal.MatchesDisplayedTree(original.Entries, Positions(snapshot, systemId), SqlPositionOrderOriginal.MaxPositions))
                     throw new SqlWriteDependencyException("Порядок позиций изменился. Обновите смету.");

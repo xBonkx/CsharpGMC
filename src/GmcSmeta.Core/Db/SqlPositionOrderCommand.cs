@@ -1,13 +1,14 @@
 using System.Data;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-/// <summary>Complete small existing position tree in one ordinary KP section.
+/// <summary>Complete bounded existing position tree in one ordinary KP section.
 /// No move between systems, stage copy, extra or dependent act/stock rows.</summary>
 internal sealed class SqlPositionOrderOriginal
 {
-    internal const int MaxPositions = 96;
+    internal const int MaxPositions = EstimateDragPlan.MaxPositions;
     internal SqlTotalsArticleOriginal Identity { get; }
     internal long SystemId { get; }
     internal long? SystemParent { get; }
@@ -21,6 +22,34 @@ internal sealed class SqlPositionOrderOriginal
         Identity=identity; SystemId=systemId; SystemParent=systemParent;
         Entries=Array.AsReadOnly(entries.OrderBy(e=>e.Id).ToArray());
         SqlSectionOrderOriginal.RequireTree(Entries,MaxPositions);
+    }
+
+    // The full native tree is taken from the same authoritative Snapshot as
+    // the visible positions and contract identity. Never adopt later SQL order
+    // values just because their displayed sibling order happens to match.
+    internal static SqlPositionOrderOriginal FromDisplayed(SqlTotalsArticleOriginal identity,
+        EstimateDocument document, int systemId)
+    {
+        if (!identity.Schema32Fixture || identity.ContractId != document.ContractId ||
+            !identity.Locked.Equals(SqlWriteValue.From(false)) || document.Locked ||
+            document.NativePositionOrders is not { } native ||
+            document.NativeSectionSources is not { } sources ||
+            !sources.TryGetValue(systemId, out var source) || source is not null)
+            throw new SqlWriteDependencyException("Exact displayed position tree is unavailable.");
+        var section = document.Rows.SingleOrDefault(r => r.IsSystem && r.SystemId == systemId)
+            ?? throw new SqlWriteDependencyException("Displayed section is unavailable.");
+        var displayed = document.Rows.Where(r => !r.IsSystem && r.SystemId == systemId).ToArray();
+        if (displayed.Any(r => r.OutOfKp))
+            throw new SqlWriteDependencyException("Outside-KP positions cannot be reordered here.");
+        var entries = native.Where(p => p.Value.SystemId == systemId).Take(MaxPositions + 1)
+            .Select(p => p.Value.Order is int order
+                ? new SqlSectionOrderOriginal.Entry(p.Key, p.Value.ParentId, order)
+                : throw new SqlWriteDependencyException("Exact native position order is unavailable.")).ToArray();
+        var original = new SqlPositionOrderOriginal(identity, systemId, section.ParentSystemId, entries);
+        if (!SqlSectionOrderOriginal.MatchesDisplayedTree(original.Entries,
+            displayed.Select(r => ((long)r.Id, (long?)r.ParentPositionId)), MaxPositions))
+            throw new SqlWriteDependencyException("Displayed position membership or order is incomplete.");
+        return original;
     }
 
     internal static Task<SqlPositionOrderOriginal> CaptureOwnedSchema32Async(string cs,string nonce,long contractId,
@@ -59,10 +88,11 @@ internal sealed class SqlPositionOrderOriginal
             throw new SqlWriteDependencyException("Signed or ineligible section for position order.");
         var parent=reader.IsDBNull(0)?(long?)null:SqlInteger.ReadInt64(reader,0);
         if(reader.Read() || !reader.NextResult()) throw new SqlWriteDependencyException("Ambiguous section.");
-        var entries=new List<SqlSectionOrderOriginal.Entry>(MaxPositions);
+        var entries=new List<SqlSectionOrderOriginal.Entry>(Math.Min(256,MaxPositions));
         while(reader.Read())
         {
             token.ThrowIfCancellationRequested();
+            if(reader.IsDBNull(2)) throw new SqlWriteDependencyException("Exact native position order is unavailable.");
             entries.Add(new(SqlInteger.ReadInt64(reader,0),reader.IsDBNull(1)?null:SqlInteger.ReadInt64(reader,1),SqlInteger.ReadInt32(reader,2)));
             if(entries.Count>MaxPositions) throw new SqlWriteDependencyException("Position order exceeds bounded scope.");
         }
@@ -109,19 +139,17 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
     private SqlPositionOrderCommand(string nonce,SqlPositionOrderOriginal original,SqlWriteIntent intent)
     {
         FixtureNonce=nonce; this.original=original; Intent=intent;
-        // Structure of one section, not the whole estimate. All future
-        // membership writers must take these same system/position scopes.
+        // The admitted plain row writers all take the system Structure fence
+        // shared; contract/stage/act structural writers use the common parent
+        // fence. Exact membership, parent and native order are proved again in
+        // Apply under these locks. Do not acquire thousands of redundant row
+        // locks, or broaden this operation to an exclusive whole-contract lock.
+        // Future membership writers must use the same parent/system barrier.
         scope=new(original.Identity.IdentityScopes().Concat([
                 new(new(SqlWriteEntity.System,original.SystemId,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive),
                 new(new(SqlWriteEntity.System,original.SystemId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared)])
-            .Concat(original.Entries.SelectMany(e=>new SqlWriteScopeRequest[]
-            {
-                new(new(SqlWriteEntity.Position,e.Id,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive),
-                new(new(SqlWriteEntity.Position,e.Id,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive),
-                new(new(SqlWriteEntity.Position,e.Id,SqlWriteScopeRole.Identity),SqlWriteLockMode.Exclusive)
-            }))
-            .Concat(intent.Expectations.Select(e=>SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared)))
-            .Concat(intent.Changes.Select(c=>SqlPlainPositionRead.FieldScope(c.Target,SqlWriteLockMode.Exclusive))));
+            .Concat(intent.Expectations.Where(e=>e.Target.Entity!=SqlWriteEntity.Position)
+                .Select(e=>SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared))));
         if(scope.Requests.Count+2>SqlWriteScopeLocks.MaxRequests)
             throw new SqlWriteDependencyException("Complete reorder exceeds the transaction scope budget.");
     }
