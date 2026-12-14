@@ -105,7 +105,10 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
             return Read(conn, tx, record, epoch, false, ct);
         }, token);
 
-    private long ReadRestoredId(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    private long ReadRestoredId(SqlConnection conn, SqlTransaction tx, CancellationToken token) =>
+        ReadRestoredId(conn, tx, token, out _);
+
+    private long ReadRestoredId(SqlConnection conn, SqlTransaction tx, CancellationToken token, out long objectId)
     {
         // Match our own unique audit marker, never the latest similarly
         // named object. RestoreCore has already checked exact inserted rows.
@@ -115,7 +118,7 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
             : "JOIN dbo.contracts c ON c.id=l.entity_id AND c.id=l.contract_id AND c.object_id=l.object_id " +
               "JOIN dbo.objects o ON o.id=c.object_id WHERE c.kind=N'kp' AND c.stage_of IS NULL AND o.archived=0 " +
               "AND ((@existing=1 AND o.id=@object) OR (@existing=0 AND o.id<>@object)) ";
-        using var cmd = new SqlCommand("SELECT TOP(2) l.entity_id FROM dbo.change_log l " + join +
+        using var cmd = new SqlCommand("SELECT TOP(2) l.entity_id,l.object_id FROM dbo.change_log l " + join +
             "AND l.entity=@kind AND l.action=N'restore' AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker " +
             "AND NOT EXISTS(SELECT 1 FROM dbo.trash WHERE id=@trash)", conn, tx);
         cmd.Parameters.Add("@kind", SqlDbType.NVarChar, 16).Value = original.Entry.Kind;
@@ -130,7 +133,8 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         if (!reader.Read()) throw new SqlWriteDependencyException("Нет подтверждённого ID восстановления.");
         var id = SqlInteger.ReadInt64(reader, 0);
-        if (id <= 0 || id == original.RootId || reader.Read() || reader.NextResult())
+        objectId = SqlInteger.ReadInt64(reader, 1);
+        if (objectId <= 0 || id <= 0 || id == original.RootId || reader.Read() || reader.NextResult())
             throw new InvalidDataException("Неоднозначный ID восстановленной записи.");
         reader.Close();
         if (original.LinkedContracts.Length != 0)
@@ -155,8 +159,13 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
 
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(
         SqlConnection conn, SqlTransaction tx, CancellationToken token)
+        => ReadReceiptValues(conn, tx, token, out _, out _);
+
+    internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(
+        SqlConnection conn, SqlTransaction tx, CancellationToken token, out long objectId, out long? documentId)
     {
-        _ = ReadRestoredId(conn, tx, token);
+        var id = ReadRestoredId(conn, tx, token, out objectId);
+        documentId = original.Entry.Kind == "contract" ? id : null;
         return Intent.Changes.ToDictionary(c => c.Target, c => After(c.Target));
     }
 
