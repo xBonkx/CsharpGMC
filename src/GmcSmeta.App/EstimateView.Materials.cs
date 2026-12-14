@@ -161,7 +161,7 @@ public partial class EstimateView
 
         bool Eligible(long id) => id > 0 && _materialsById.TryGetValue(id, out var source) &&
             source.ParentId is null && !source.Work && !source.IsAreaSummary &&
-            (field == "cost_note" ? originals.AdditionalText.ContainsKey((id, field)) :
+            (field is "cost_note" or "cost_color" ? originals.AdditionalText.ContainsKey((id, field)) :
                 originals.Numbers.ContainsKey((id, field)));
 
         if (!row.IsGroup)
@@ -170,7 +170,7 @@ public partial class EstimateView
 
         // Supplier-dependent and filtered groups have separate semantics.
         // Do not infer their membership or silently change hidden rows.
-        if (_materialsMode != "same" || field is not ("price" or "purchase_price" or "cost_note") ||
+        if (_materialsMode != "same" || field is not ("price" or "purchase_price" or "cost_note" or "cost_color") ||
             !string.IsNullOrWhiteSpace(MaterialsSearch?.Text) ||
             MaterialsNoCostToggle?.IsChecked == true || MaterialsNoPriceToggle?.IsChecked == true ||
             (MaterialsSystemFilter?.SelectedItem as MatSystemOption)?.Id is not null ||
@@ -201,33 +201,70 @@ public partial class EstimateView
         }
         try
         {
-            SqlWritePreparedCommand prepared;
-            if (field == "cost_note")
-            {
-                var rows = ids.Select(id => originals.AdditionalText[(id, field)]).ToArray();
-                var operation = Guid.NewGuid();
-                var command = row.IsGroup
-                    ? SqlSchema32NoteCommand.CreateGroup(nonce, rows, operation, _scopedSession,
-                        ids.ToDictionary(id => id, _ => input.Trim()), Guid.NewGuid(),
-                        SqlCostGroupOriginal.FromOwnedMaterialNotes(rows, row.Name, row.Unit))
-                    : SqlSchema32NoteCommand.Create(nonce, rows[0], operation, _scopedSession, input.Trim());
-                prepared = SqlWriteExecutor.Prepare(command.Intent, command);
-            }
-            else
-            {
-                var rows = ids.Select(id => originals.Numbers[(id, field)]).ToArray();
-                var operation = Guid.NewGuid();
-                var command = row.IsGroup
-                    ? SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, rows, operation, _scopedSession,
-                        ids.ToDictionary(id => id, _ => input.Trim()), Guid.NewGuid(),
-                        SqlCostGroupOriginal.FromOwnedMaterials(rows, row.Name, row.Unit))
-                    : SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, _scopedSession, input.Trim());
-                prepared = SqlWriteExecutor.Prepare(command.Intent, command);
-            }
+            var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? row : null);
             _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input);
             return true;
         }
         catch (Exception ex) { SetStatus(ex.Message, true); return false; }
+    }
+
+    private SqlWritePreparedCommand PrepareScopedMaterialsEdit(ScopedCells originals, string nonce,
+        string field, long[] ids, string input, MaterialsRow? group)
+    {
+        var operation = Guid.NewGuid();
+        var value = input.Trim();
+        if (field is "cost_note" or "cost_color")
+        {
+            var rows = ids.Select(id => originals.AdditionalText[(id, field)]).ToArray();
+            var command = rows.Length > 1
+                ? SqlSchema32NoteCommand.CreateGroup(nonce, rows, operation, _scopedSession,
+                    ids.ToDictionary(id => id, _ => value), Guid.NewGuid(),
+                    group is null ? null : SqlCostGroupOriginal.FromOwnedMaterialNotes(rows, group.Name, group.Unit))
+                : SqlSchema32NoteCommand.Create(nonce, rows[0], operation, _scopedSession, value);
+            return SqlWriteExecutor.Prepare(command.Intent, command);
+        }
+        else
+        {
+            var rows = ids.Select(id => originals.Numbers[(id, field)]).ToArray();
+            var command = rows.Length > 1
+                ? SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, rows, operation, _scopedSession,
+                    ids.ToDictionary(id => id, _ => value), Guid.NewGuid(),
+                    group is null ? null : SqlCostGroupOriginal.FromOwnedMaterials(rows, group.Name, group.Unit))
+                : SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, _scopedSession, value);
+            return SqlWriteExecutor.Prepare(command.Intent, command);
+        }
+    }
+
+    // Fixed explicit rows, or one complete unfiltered same-group. Multiple
+    // group selectors require a wider atomic proof and remain fenced (R25/R26).
+    private MaterialsRow[]? ScopedMaterialsSelection(string field, long[] ids, DataGridColumn? column = null)
+    {
+        if (ids.Length is < 1 or > SqlNoteWriteBatchAdapter.MaxPositions || HasGridEdit(MaterialsGrid))
+            return null;
+        var rows = (column is null ? GridSelectionScope.Rows(MaterialsGrid) :
+            GridSelectionScope.Rows(MaterialsGrid, column)).OfType<MaterialsRow>().ToArray();
+        if (rows.Length == 0 || rows.Length > 1 && rows.Any(row => row.IsGroup)) return null;
+        var targets = new HashSet<long>();
+        foreach (var row in rows)
+        {
+            if (ScopedMaterialsTargets(row, field) is not { } exact) return null;
+            foreach (var id in exact) targets.Add(id);
+        }
+        return targets.SetEquals(ids) ? rows : null;
+    }
+
+    private async Task SubmitScopedMaterialsSelectionAsync(string field, long[] ids, string input,
+        MaterialsRow[] selection, string caption)
+    {
+        try
+        {
+            if (_scopedReadNonce is not { } nonce || _scopedMaterialsCells is not { } originals)
+                throw new SqlWriteDependencyException("Недоступны точные исходные значения материалов.");
+            var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input,
+                selection.Length == 1 && selection[0].IsGroup ? selection[0] : null);
+            await SubmitScopedCellAsync(prepared, ids, caption, field, input);
+        }
+        catch (Exception ex) { SetStatus(ex.Message, true); }
     }
 
     private static ScopedCells? ReadScopedMaterialsCells(
@@ -1185,8 +1222,10 @@ public partial class EstimateView
 
     private void MaterialsColor_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button button || !MaterialsCellReady) return;
+        if (sender is not Button button) return;
         var ids = MaterialsColorIds();
+        bool Ready() => _scopedReadNonce is null ? MaterialsCellReady : ScopedMaterialsSelection("cost_color", ids) is not null;
+        if (!Ready()) return;
         if (ids.Length == 0)
         {
             SetStatus("Выделите строки для изменения цвета.", true);
@@ -1196,7 +1235,7 @@ public partial class EstimateView
         var contractId = _contractId;
         var connection = _sqlConnectionString;
         var selection = GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray();
-        bool CanExecute() => MaterialsCellReady && !_detached && contractId == _contractId &&
+        bool CanExecute() => Ready() && !_detached && contractId == _contractId &&
             connection == _sqlConnectionString && revision == _materialsRevision &&
             ContextMenuTarget.MenuScopeCurrent<MaterialsRow>(MaterialsGrid, selection, null) &&
             MaterialsColorIds().SequenceEqual(ids);
@@ -1213,16 +1252,25 @@ public partial class EstimateView
     {
         var cell = ContextMenuTarget.TargetCell(MaterialsGrid, e);
         var hit = ContextMenuTarget.SelectCellRow<MaterialsRow>(MaterialsGrid, e, cell);
-        if (!MaterialsSnapshotReady || hit is null)
+        if (hit is null || _scopedReadNonce is null && !MaterialsSnapshotReady)
         {
             e.Handled = true;
             return;
         }
+        var scoped = _scopedReadNonce is not null;
         var ids = MaterialsSelectedIds();
         var clearField = cell.IsValid ? MaterialsClearField(cell.Column?.Header?.ToString()) : null;
         var clearIds = clearField is null ? Array.Empty<long>() : MaterialsClearIds(clearField.Value.Field, cell.Column);
         var colorIds = MaterialsColorIds();
-        if (ids.Count == 0 && clearIds.Length == 0 && colorIds.Length == 0)
+        if (scoped)
+        {
+            if (clearField is not { } scopedClear || cell.Column is not { } clearColumn ||
+                scopedClear.Field is not ("price" or "purchase_price" or "cost_note") ||
+                ScopedMaterialsSelection(scopedClear.Field, clearIds, clearColumn) is null)
+                clearIds = [];
+            if (ScopedMaterialsSelection("cost_color", colorIds) is null) colorIds = [];
+        }
+        if ((scoped || ids.Count == 0) && clearIds.Length == 0 && colorIds.Length == 0)
         {
             e.Handled = true;
             return;
@@ -1233,7 +1281,7 @@ public partial class EstimateView
         var contractId = _contractId;
         var revision = _materialsRevision;
         var connection = _sqlConnectionString;
-        bool CanExecute() => MaterialsSnapshotReady && !_detached && contractId == _contractId && revision == _materialsRevision &&
+        bool CanExecute() => (scoped ? _scopedReadNonce is not null : MaterialsSnapshotReady) && !_detached && contractId == _contractId && revision == _materialsRevision &&
             connection == _sqlConnectionString &&
             ContextMenuTarget.MenuScopeCurrent(MaterialsGrid, selection, hit) &&
             MaterialsSelectedIds().OrderBy(id => id).SequenceEqual(selectedIds);
@@ -1260,7 +1308,7 @@ public partial class EstimateView
             };
             menu.Items.Add(item);
         }
-        if (ids.Count > 0)
+        if (!scoped && ids.Count > 0)
         {
             if (menu.Items.Count > 0) menu.Items.Add(new Separator());
             Add("Наценка для выделенных…", MaterialsMarkup_Click, "List");
@@ -1273,7 +1321,8 @@ public partial class EstimateView
         {
             if (menu.Items.Count > 0) menu.Items.Add(new Separator());
             var colors = ContextMenuIcons.Create("Цвет строки", "Edit");
-            FillMaterialsColorItems(colors.Items, () => CanExecute() && MaterialsColorIds().SequenceEqual(colorIds));
+            FillMaterialsColorItems(colors.Items, () => CanExecute() && MaterialsColorIds().SequenceEqual(colorIds) &&
+                (!scoped || ScopedMaterialsSelection("cost_color", colorIds) is not null));
             menu.Items.Add(colors);
         }
         ContextMenuTarget.OpenRowMenu(MaterialsGrid, e, menu);
@@ -1314,6 +1363,30 @@ public partial class EstimateView
     {
         var contractId = _contractId;
         var connectionString = _sqlConnectionString;
+        if (_scopedReadNonce is not null)
+        {
+            if (field is not ("price" or "purchase_price" or "cost_note") ||
+                revision != _materialsRevision || !MaterialsClearIds(field, column).SequenceEqual(ids) ||
+                ScopedMaterialsSelection(field, ids, column) is not { } selection)
+            {
+                SetStatus("Очистка недоступна: проверьте выделение и исходные значения S-01.", true);
+                return;
+            }
+            var originals = _scopedMaterialsCells;
+            if (MessageBox.Show(Window.GetWindow(this), $"Очистить {label} у {ids.Length} позиций?",
+                    "Очистка материалов", MessageBoxButton.YesNo, MessageBoxImage.Warning,
+                    MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            if (contractId != _contractId || connectionString != _sqlConnectionString ||
+                revision != _materialsRevision || !ReferenceEquals(originals, _scopedMaterialsCells) ||
+                !MaterialsClearIds(field, column).SequenceEqual(ids) ||
+                ScopedMaterialsSelection(field, ids, column) is not { } current || !current.SequenceEqual(selection))
+            {
+                SetStatus("Выбор или данные изменились. Повторите действие.", true);
+                return;
+            }
+            await SubmitScopedMaterialsSelectionAsync(field, ids, field == "price" ? "0" : "", current, "Очистка материалов");
+            return;
+        }
         if (!MaterialsSnapshotReady || revision != _materialsRevision || ids.Length == 0 ||
             !MaterialsClearIds(field, column).SequenceEqual(ids) || (field is "price" or "cost_price") && MaterialsLocked ||
             !GridEditInteraction.TryCommitEditor(MaterialsGrid) || !MaterialsSnapshotReady ||
@@ -1427,9 +1500,14 @@ public partial class EstimateView
 
     private async void MaterialsSetColor(string color)
     {
-        if (!MaterialsCellReady) return;
         var ids = MaterialsColorIds();
-        if (ids.Length == 0) return;
+        if (_scopedReadNonce is not null)
+        {
+            if (ScopedMaterialsSelection("cost_color", ids) is { } selection)
+                await SubmitScopedMaterialsSelectionAsync("cost_color", ids, color, selection, "Цвет материалов");
+            return;
+        }
+        if (!MaterialsCellReady || ids.Length == 0) return;
         await QueueMaterialsChange(ProjectMaterialsRows(ids, p => p with { CostColor = color }),
             (connection, contract, expected) =>
             {
