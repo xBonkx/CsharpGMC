@@ -2006,6 +2006,63 @@ internal static class SqlSchema32ActChargeChecks
         Check(clearedExtra.Positions.Where(p=>p.Id!=sharedId).SequenceEqual(emptyExtra.Positions) &&
             clearedExtra.Lines.SequenceEqual(emptyExtra.Lines) && clearedExtra.Smr==emptyExtra.Smr,
             "Extra lifecycle changed other rows or SMR.");
+        var retainedExtra=AddExtra("R04 protected linked extra",session);
+        var retainedId=Await(retainedExtra.ReadConfirmedCreatedIdAsync(cs,session,ExtraApplied(retainedExtra)));
+        void RetainedFixtureSql(string sql)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var cmd=new SqlCommand(sql,conn,tx);
+            cmd.Parameters.Add("@pos",SqlDbType.BigInt).Value=retainedId;
+            cmd.Parameters.Add("@system",SqlDbType.BigInt).Value=sectionId;
+            cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=linked[1];
+            cmd.ExecuteNonQuery();
+            tx.Commit();
+        }
+        RetainedFixtureSql("""
+            INSERT dbo.procurement(position_id,note) VALUES(@pos,N'keep purchase');
+            DECLARE @shipment bigint;
+            INSERT dbo.shipments(object_id,number,fixed)
+                SELECT object_id,N'R04 protected',1 FROM dbo.contracts WHERE id=@cid;
+            SET @shipment=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.shipment_lines(shipment_id,position_id,qty,note)
+                VALUES(@shipment,@pos,1,N'keep fixed shipment');
+            INSERT dbo.movements(position_id,kind,qty,shipment_id,note)
+                VALUES(@pos,N'out',1,@shipment,N'keep movement');
+            INSERT dbo.positions(system_id,parent_id,name,qty,out_of_kp)
+                VALUES(@system,@pos,N'keep child',1,1);
+            """);
+        var retainedBasis=LinkedDeleteBasis(retainedId);
+        Check(retainedBasis.Positions.Single(p=>p.Id==retainedId) is {Unsafe:true,RetainOnDelete:true} &&
+            retainedBasis.ProtectedDeletion is {Count:4},"Missing native protected link proof.");
+        Refuse(()=>SqlActExtraCommand.Delete(nonce,ExtraBasis(),retainedId,Guid.NewGuid(),session));
+        var retainedStale=SqlActExtraCommand.Delete(nonce,retainedBasis,retainedId,Guid.NewGuid(),session);
+        RetainedFixtureSql("UPDATE dbo.procurement SET note=N'peer purchase' WHERE position_id=@pos;");
+        Check(ExtraWrite(retainedStale).State==SqlWriteExecutionState.Rejected,
+            "Same-count protected reference change was not rejected.");
+        retainedBasis=LinkedDeleteBasis(retainedId);
+        var retainedLine=retainedBasis.Lines.Single(l=>l.PositionId==retainedId);
+        var retainedCommand=SqlActExtraCommand.Delete(nonce,retainedBasis,retainedId,Guid.NewGuid(),session);
+        var retainedAck=ExtraApplied(retainedCommand);
+        var retainedAfter=VerifyDeletedExtra(new(retainedId,retainedLine.Id,true,0,true));
+        Check(retainedAfter.ProtectedDeletion==retainedBasis.ProtectedDeletion &&
+            retainedAfter.Positions.Single(p=>p.Id==retainedId)==
+                (retainedBasis.Positions.Single(p=>p.Id==retainedId) with {Qty=0d}) &&
+            retainedAfter.Lines.SequenceEqual(retainedBasis.Lines.Where(l=>l.Id!=retainedLine.Id)) &&
+            retainedAck.Receipt!.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.Position &&
+                c.Target.Id==retainedId && c.Target.Field=="qty" && Equals(c.After.Value,0d)),
+            "Deletion changed linked procurement, fixed shipment, movement or child instead of retaining the position.");
+        Pass("s1_schema32_act_extra_retains_protected_native_references");
+        RetainedFixtureSql("""
+            DECLARE @shipment bigint=(SELECT shipment_id FROM dbo.shipment_lines WHERE position_id=@pos);
+            DELETE FROM dbo.movements WHERE position_id=@pos;
+            DELETE FROM dbo.shipment_lines WHERE position_id=@pos;
+            DELETE FROM dbo.shipments WHERE id=@shipment;
+            DELETE FROM dbo.procurement WHERE position_id=@pos;
+            DELETE FROM dbo.positions WHERE parent_id=@pos;
+            DELETE FROM dbo.positions WHERE id=@pos;
+            """);
         var wholeExtra=AddExtra("Whole act owned extra",session);
         var wholeAck=ExtraApplied(wholeExtra);
         var wholeId=Await(wholeExtra.ReadConfirmedCreatedIdAsync(cs,session,wholeAck));

@@ -36,6 +36,18 @@ public sealed class SqlActExtraDeleteQuantityTests
     }
 
     [Fact]
+    public void ProtectedPositionIsRetainedOnlyWithExactAuthorizedEvidence()
+    {
+        var position=Shared with {Unsafe=true,RetainOnDelete=true,Shared=false,Qty=4d,RemainingQty=0d};
+        Assert.Throws<SqlWriteDependencyException>(()=>
+            SqlActExtraCommand.RequireExactDeletionQuantity(position,Own,[]));
+        SqlActExtraCommand.RequireExactDeletionQuantity(position,Own,[],retainProtectedReferences:true);
+        Assert.Throws<SqlWriteDependencyException>(()=>
+            SqlActExtraCommand.RequireExactDeletionQuantity(position with {RetainOnDelete=false},Own,[],
+                retainProtectedReferences:true));
+    }
+
+    [Fact]
     public void DeleteRefusesUnsafeLinksWrongAggregateAndAmbiguousPeerSet()
     {
         Assert.Throws<SqlWriteDependencyException>(() =>
