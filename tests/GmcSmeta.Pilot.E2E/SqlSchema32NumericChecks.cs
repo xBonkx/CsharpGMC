@@ -256,19 +256,33 @@ internal static class SqlSchema32NumericChecks
                 [((long)signedContract,signedRow)],ct,allowSignedPurchase:true);
             Check(ids.SequenceEqual(new[]{signedRow}),"Signed material purchase eligibility changed.");
             var projection=SqlPositionFeedProjection.Read(conn,tx,signedContract,
-                [(signedRow,SqlPositionFeedFields.PurchasePrice)],ct,schema32Fixture:true);
-            Check(projection.Notes.Count==0 && projection.AdditionalText.Count==0 &&
+                [(signedRow,SqlPositionFeedFields.PurchasePrice)],ct,schema32Fixture:true,includeCostNote:true);
+            Check(projection.Notes.Count==0 && projection.AdditionalText.Count==2 &&
+                projection.AdditionalText.All(o=>(o.Field is "cost_note" or "cost_color") && o.ProtocolEpoch==cursor.ProtocolEpoch) &&
                 projection.Numbers.Single().ProtocolEpoch==cursor.ProtocolEpoch,
                 "Signed material projection included unsigned fields or wrong epoch.");
-            return SqlScopedNumericCell.From(projection.Numbers.Single());
+            return (Number:SqlScopedNumericCell.From(projection.Numbers.Single()), Formatting:projection.AdditionalText);
         },default).GetAwaiter().GetResult();
-        var signedMaterialEdit=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,signedMaterial,
+        var signedMaterialEdit=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,signedMaterial.Number,
             Guid.NewGuid(),session,"124",requireInEstimate:true);
         var signedMaterialAck=Applied(signedMaterialEdit);
         Value(signedRow,SqlPositionNumericField.PurchasePrice,124,document:signedContract);
         Applied(signedMaterialEdit.CreateInverse(session,signedMaterialAck,Guid.NewGuid()));
         Value(signedRow,SqlPositionNumericField.PurchasePrice,123,document:signedContract);
-        Pass("s1_schema32_signed_material_purchase_projection_and_exact_inverse");
+        foreach(var originalText in signedMaterial.Formatting)
+        {
+            var inputText=originalText.Field=="cost_note" ? "Внутренняя пометка подписанного КП" : "#FFDDB3";
+            var textCommand=SqlSchema32NoteCommand.Create(nonce,originalText,Guid.NewGuid(),session,inputText);
+            var textAck=ExecuteNote(textCommand);
+            Check(SqlWriteReceipt.IsConfirmed(session,textCommand.Intent,textAck),"Signed material formatting failed.");
+            var undoText=textCommand.CreateInverse(session,textAck,Guid.NewGuid());
+            Check(SqlWriteReceipt.IsConfirmed(session,undoText.Intent,ExecuteNote(undoText)) &&
+                SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[((long)signedContract,signedRow)],field:originalText.Field)
+                    .Single().OriginalNote.Equals(originalText.OriginalNote),"Signed material formatting inverse changed exact original.");
+        }
+        Refuse<SqlWriteDependencyException>(()=>SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
+            [((long)signedContract,signedRow)],field:"note"));
+        Pass("s1_schema32_signed_material_purchase_and_formatting_projection_exact_inverse");
 
         var materialLeaf=SqlScopedNumericCell.From(Read(logicalGroupRows[0],SqlPositionNumericField.PurchasePrice));
         var staleMaterialLeaf=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,materialLeaf,
