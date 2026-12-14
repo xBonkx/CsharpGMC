@@ -27,7 +27,9 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.True(end > start);
         var load = source[start..end];
         var worker = load.IndexOf("await Task.Run(async () =>", StringComparison.Ordinal);
+        Assert.True(worker >= 0);
         var workerEnd = load.IndexOf("}, token);", worker, StringComparison.Ordinal);
+        Assert.True(workerEnd > worker);
         // The owned branch publishes separately before the legacy worker.
         // Match the corresponding legacy publication, not that earlier guard.
         var publication = load.IndexOf("!CostReadCurrent(request, version, _" + tab + "LoadVersion, contract, connection)",

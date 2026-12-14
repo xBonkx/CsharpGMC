@@ -81,13 +81,7 @@ public partial class ActsEditorView
         SqlServerActs.ActSheetData sheet,SqlServerActs.ActDetails details,ContractTotals totals,
         IReadOnlyList<SqlServerActs.ActInfo> acts,CancellationToken token)
     {
-        var enabled=new HashSet<string>(StringComparer.Ordinal);
-        using(var cmd=new SqlCommand("SELECT kind FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND enabled=1",conn,tx))
-        {
-            using var cancel=SqlReadCancellation.Register(cmd,token);
-            using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
-            while(reader.Read()) enabled.Add(reader.GetString(0));
-        }
+        var enabled=SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,token);
         var charges=new Dictionary<ActChargeKind,SqlActChargeOriginal>();
         var quantities=new Dictionary<long,SqlActQuantityCommand.Original>();
         SqlActSignatureCommand.Original? signature=null,deletion=null;
