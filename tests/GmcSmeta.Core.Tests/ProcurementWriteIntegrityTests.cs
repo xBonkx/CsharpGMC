@@ -230,6 +230,48 @@ public sealed class ProcurementWriteIntegrityTests
     }
 
     [Fact]
+    public void OwnedExtraDeletionFreezesMembershipAndRequiresExactRemainingOrder()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var cursor = new SqlWriteFeedCursor(epoch, 5, 2, 1);
+        var identity = new SqlSectionIdentity(7, 1, epoch, "", "kp", null, null, null,
+            "", null, null, null, false, true);
+        var plan = new[] { new SqlServerProcurement.ExtraInspection(
+            new(10, "Extra", "READY", ""), 3, 0) };
+        var orders = new[] { new SqlServerProcurement.ExtraOrder(3, 10, 0),
+            new SqlServerProcurement.ExtraOrder(3, 11, 1) };
+        var session = Guid.NewGuid();
+        var command = new SqlServerProcurement.OwnedExtraDelete(nonce, cursor, identity,
+            plan, new string('A', 64), orders, Guid.NewGuid(), session);
+        var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+        Assert.Equal(2, prepared.Intent.Changes.Count);
+        Assert.Contains(prepared.Intent.Changes, c => c.Target.Id == 10 &&
+            c.Target.Entity == SqlWriteEntity.Position && c.Desired.Value is null);
+        Assert.Contains(prepared.DomainScope.Requests, r => r.Key == new SqlWriteScopeKey(
+            SqlWriteEntity.Contract, 7, SqlWriteScopeRole.Structure) && r.Mode == SqlWriteLockMode.Exclusive);
+        orders[1] = orders[1] with { Order = 99 };
+        plan[0] = plan[0] with { SystemId = 99 };
+        var ack = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(c =>
+                new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
+        var row = new SqlServerProcurement.BuyRow(11, "System", "Keep", "шт", 1, 0,
+            "", "", "", "", null, "", "", "", null, null, "", "", false,
+            0, 0, false, false, [], SystemId: 3, PositionOrder: 0);
+        SqlServerProcurement.ScopedBuySnapshot Snapshot(SqlWriteFeedCursor next,
+            params SqlServerProcurement.BuyRow[] rows) =>
+            new(new(rows, [], "", DateTime.Today), next,
+                System.Collections.Immutable.ImmutableDictionary<(long, SqlProcurementField), SqlProcurementFieldOriginal>.Empty,
+                null, 7, true, true);
+        var next = new SqlWriteFeedCursor(epoch, 6, 2, 1);
+        Assert.True(command.MatchesReadback(Snapshot(next, row), session, ack));
+        Assert.False(command.MatchesReadback(Snapshot(next, row with { PositionOrder = 1 }), session, ack));
+        Assert.False(command.MatchesReadback(Snapshot(next, row, row with { PositionId = 10 }), session, ack));
+        Assert.False(command.MatchesReadback(Snapshot(new(Guid.NewGuid(), 6, 2, 1), row), session, ack));
+        Assert.Throws<InvalidOperationException>(() => command.MatchesReadback(Snapshot(next, row), Guid.NewGuid(), ack));
+    }
+
+    [Fact]
     public void ExistingBulkWritesUseOnlyExplicitChangedFieldsAndExactCost()
     {
         var source = Source("SqlServerProcurement.cs");
