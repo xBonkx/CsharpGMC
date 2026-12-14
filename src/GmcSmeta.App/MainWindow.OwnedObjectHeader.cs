@@ -49,7 +49,13 @@ public partial class MainWindow
             if(!IsCurrent()) return;
             var dialog=new ObjectDialog(basis.DisplayTags,basis.Display,mode:NavigationMode.Kp) {Owner=this};
             if(dialog.ShowDialog()!=true || dialog.Values is not { } values || !IsCurrent()) return;
-            var command=HeaderCommand.Create(nonce,basis.SelectForm(values.Form),values,Guid.NewGuid(),_objectHeaderSession);
+            var command=HeaderCommand.Create(nonce,basis.SelectForm(values.Form),values,Guid.NewGuid(),_objectHeaderSession,
+                preserveUnchangedDisplay:true);
+            if (command.Intent.Changes.All(c=>c.Expected.Equals(c.Desired)))
+            {
+                StatusText.Text="Изменений нет.";
+                return;
+            }
             var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
             var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(_objectHeaderSession,basis.Cursor.ProtocolEpoch,
                 submitted=>Task.FromResult(SqlWriteExecutor.ExecutePrepared(connection,submitted))));

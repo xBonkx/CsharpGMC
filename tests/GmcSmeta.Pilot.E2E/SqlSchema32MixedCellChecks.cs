@@ -192,6 +192,8 @@ internal static class SqlSchema32MixedCellChecks
             var displayed=Await(SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs,nonce,contract));
             return orderFields.ToDictionary(f=>f,f=>orderRows.Select(p=>displayed.Originals[(p,f)]).ToArray());
         }
+        SqlSchema32InvoiceImportChecks.Verify(cs,nonce,contract,orderRows[0],orderRows[1],session,peer);
+        Pass("s1_schema32_excel_invoice_atomic_undo_and_rollback");
         var orderBasis=OrderBasis();
         var dialogCommand=SqlMixedCellWriteCommand.CreateOwnedOrder(nonce,Guid.NewGuid(),session,Guid.NewGuid(),
             orderBasis,true,choice,"ordered","explicit order","invoice 42",day,false,"shop",day)!;

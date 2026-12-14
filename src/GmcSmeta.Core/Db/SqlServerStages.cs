@@ -894,17 +894,33 @@ public static partial class SqlServerStages
     // Shared DML only: caller has checked the stage's editable state and
     // either legacy revision or the exact scoped original.
     internal static void WriteStageName(SqlConnection conn, SqlTransaction tx,
-        long fullId, long stageId, string stageName)
+        long fullId, long stageId, string stageName, string? expectedName = null)
+    {
+        using var update = new SqlCommand("", conn, tx);
+        BindStageNameUpdate(update,fullId,stageId,stageName,expectedName);
+        if (SqlDmlCount.Execute(update) != 1)
+            throw new DBConcurrencyException(expectedName is null ? "Этап изменил принадлежность." :
+                "Этап изменил принадлежность или исходное название.");
+    }
+
+    internal static void BindStageNameUpdate(SqlCommand update,long fullId,long stageId,string stageName,string? expectedName)
     {
         if (stageName.Length > 255)
             throw new ArgumentException("Название этапа слишком длинное.", nameof(stageName));
-        using var update = new SqlCommand(
-            "UPDATE dbo.contracts SET name=@name WHERE id=@id AND stage_of=@full", conn, tx);
+        if (expectedName is {Length: > 255})
+            throw new ArgumentException("Исходное название этапа слишком длинное.", nameof(expectedName));
+        update.CommandText = "UPDATE dbo.contracts SET name=@name WHERE id=@id AND stage_of=@full";
+        if (expectedName is not null)
+        {
+            // SQL character equality pads trailing blanks and can ignore case.
+            // Compare exact stored UTF-16 bytes and lengths with the scoped original.
+            update.CommandText += " AND DATALENGTH(name)=DATALENGTH(@expectedName)" +
+                " AND CONVERT(varbinary(max),name)=CONVERT(varbinary(max),@expectedName)";
+            update.Parameters.Add("@expectedName",SqlDbType.NVarChar,255).Value=expectedName;
+        }
         update.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = stageName;
         update.Parameters.Add("@id", SqlDbType.BigInt).Value = stageId;
         update.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
-        if (SqlDmlCount.Execute(update) != 1)
-            throw new DBConcurrencyException("Этап изменил принадлежность.");
     }
 
     /// <summary>«Сумма по договору» этапа — для сверки; включает синхронизацию денег полного КП.</summary>

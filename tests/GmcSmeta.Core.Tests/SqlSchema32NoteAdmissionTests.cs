@@ -218,7 +218,8 @@ public sealed class SqlSchema32NoteAdmissionTests
     public void ExecutorRejectsImpersonatedFixtureKindBeforePreparingSql()
     {
         var kinds = SqlWriteProtocolAdmission.Fixture32Kinds.ToArray();
-        Assert.Equal(32, kinds.Length);
+        Assert.Equal(33, kinds.Length);
+        Assert.Contains(SqlServerProcurement.OwnedSheetInvoiceWrite.FixtureKind, kinds);
         Assert.Contains(SqlServerWorkspace.SqlObjectHeaderCommand.FixtureKind, kinds);
         Assert.Contains(SqlStandaloneTrashRestoreCommand.FixtureKind, kinds);
         Assert.Contains(SqlTrashForgetCommand.FixtureKind, kinds);

@@ -85,7 +85,7 @@ public partial class ProcurementPane
         int direction = 0)
     {
         if (!CanStartScopedBuyCell || !ReferenceEquals(basis, _scopedBuySnapshot) ||
-            command.Adapter is not (SqlProcurementFieldCommand or SqlMixedCellWriteCommand) ||
+            command.Adapter is not (SqlProcurementFieldCommand or SqlMixedCellWriteCommand or SqlServerProcurement.OwnedSheetInvoiceWrite) ||
             command.Intent.ClientSessionId != _scopedBuySession || command.Intent.ProtocolEpoch != basis.Cursor.ProtocolEpoch ||
             Window.GetWindow(this) is not { } owner) return false;
         if (command.Intent.Changes.All(c => c.Expected.Equals(c.Desired))) return true;
@@ -247,6 +247,11 @@ public partial class ProcurementPane
                 var group = mixed.CreateInverse(_scopedBuySession, previous.Result, Guid.NewGuid());
                 inverse = SqlWriteExecutor.Prepare(group.Intent, group);
             }
+            else if (previous.Command.Adapter is SqlServerProcurement.OwnedSheetInvoiceWrite invoice)
+            {
+                var scalar = invoice.CreateInverse(_scopedBuySession, previous.Result, Guid.NewGuid());
+                inverse = SqlWriteExecutor.Prepare(scalar.Intent, scalar);
+            }
             else throw new InvalidOperationException("Операция закупок необратима.");
             if (!SubmitScopedBuyPrepared(inverse, basis, undo ? -1 : 1))
                 SetStatus("Контекст закупок изменился.");
@@ -297,6 +302,7 @@ public partial class ProcurementPane
         {
             SqlProcurementFieldCommand command => command.AdvanceConfirmed(_scopedBuySession, result),
             SqlMixedCellWriteCommand mixed => mixed.AdvanceOwnedLogical(_scopedBuySession, result).Procurements,
+            SqlServerProcurement.OwnedSheetInvoiceWrite invoice => invoice.AdvanceConfirmed(_scopedBuySession, result),
             _ => throw new InvalidOperationException("Неизвестная операция закупок.")
         };
         return expected.All(o => current.Originals.TryGetValue((o.PositionId, o.Field), out var actual) &&

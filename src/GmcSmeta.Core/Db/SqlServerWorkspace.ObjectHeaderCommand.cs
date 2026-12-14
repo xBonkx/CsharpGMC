@@ -103,7 +103,7 @@ public static partial class SqlServerWorkspace
         }
 
         internal static SqlObjectHeaderCommand Create(string nonce,Basis basis,ObjectProperties input,
-            Guid operation,Guid owner)
+            Guid operation,Guid owner,bool preserveUnchangedDisplay=false)
         {
             var v=ValidateObject(input);
             if (basis.Id<=0 || basis.Values.Count!=Fields.Length ||
@@ -111,6 +111,18 @@ public static partial class SqlServerWorkspace
                 !ValidTag(basis.OldTag) || !ValidTag(basis.NewTag))
                 throw new SqlWriteDependencyException("Изменился выбранный тип объекта.");
             string?[] desired=[v.Name,v.Customer,v.Address,v.Folder,v.Note,v.Form];
+            if (preserveUnchangedDisplay)
+            {
+                // A text box cannot distinguish SQL NULL from empty. It
+                // also normalizes the first four fields when the form closes.
+                for (var i=0;i<Fields.Length;i++)
+                {
+                    var shown=basis.Values[i]??"";
+                    if (i<4) shown=shown.Trim();
+                    if (StringComparer.Ordinal.Equals(shown,desired[i]))
+                        desired[i]=basis.Values[i];
+                }
+            }
             return new(nonce,basis,new(operation,owner,FixtureKind,Fields.Select((f,i)=>
                 new SqlWriteChange(Target(basis.Id,f),SqlWriteValue.From(basis.Values[i]),SqlWriteValue.From(desired[i]))),
                 Dependencies(basis),protocolEpoch:basis.Epoch));

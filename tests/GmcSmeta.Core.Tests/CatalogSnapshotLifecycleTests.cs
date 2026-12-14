@@ -5,6 +5,32 @@ namespace GmcSmeta.Core.Tests;
 public sealed class CatalogSnapshotLifecycleTests
 {
     [Fact]
+    public void RetainedCatalogMutationRejectsRetiredLegacyAdmissionBeforeRevision()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerCatalog.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerCatalog.cs"));
+        Assert.Contains("SqlWriteClientAdmission.ProtocolFootprintSql, conn, tx", source);
+        Assert.Contains("SqlWriteClientAdmission.RequireLegacyFootprint(command.ExecuteScalar())", source);
+        foreach (var signature in new[] { "public static long UpdateCatalogItem", "public static void DeleteCatalogItem" })
+        {
+            var start = source.IndexOf(signature, StringComparison.Ordinal);
+            Assert.True(start >= 0);
+            var transaction = source.IndexOf("BeginTransaction(IsolationLevel.Serializable)", start, StringComparison.Ordinal);
+            var admission = source.IndexOf("RequireLegacyCatalogOperation(conn, tx)", start, StringComparison.Ordinal);
+            var legacyRevision = source.IndexOf("CheckRevision(conn, tx", start, StringComparison.Ordinal);
+            Assert.True(transaction > start && admission > transaction && legacyRevision > admission);
+        }
+        var preview = source.IndexOf("public static MergePreview PreviewMerge", StringComparison.Ordinal);
+        Assert.True(preview >= 0);
+        var firstProbe = source.IndexOf("RequireLegacyCatalogOperation(conn, null)", preview, StringComparison.Ordinal);
+        var firstRevision = source.IndexOf("SqlServerDatabase.Revision(conn)", preview, StringComparison.Ordinal);
+        Assert.True(firstProbe > preview && firstRevision > firstProbe);
+    }
+
+    [Fact]
     public void CancelledPageDoesNotConnect()
     {
         using var cancellation = new CancellationTokenSource();

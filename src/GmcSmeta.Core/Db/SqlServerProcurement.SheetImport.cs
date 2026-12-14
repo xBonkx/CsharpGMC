@@ -292,7 +292,7 @@ public static partial class SqlServerProcurement
     // Owned preview and pre-DML revalidation only. Hash exact values,
     // not the normalized comparison/preview presentation.
     private static string ReadOwnedSheetNativeProof(SqlConnection conn, SqlTransaction tx,
-        int contractId, IReadOnlySet<long> ids, CancellationToken token)
+        int contractId, IReadOnlySet<long> ids, CancellationToken token, bool preserveOthersOnly = false)
     {
         if (ids.Count == 0) return "";
         if (ids.Count > 2500 || ids.Any(id => id <= 0))
@@ -300,14 +300,22 @@ public static partial class SqlServerProcurement
         // Exact native positive integers only; no external text in SQL.
         var idList = string.Join(",",ids.OrderBy(id => id).Select(id =>
             id.ToString(CultureInfo.InvariantCulture)));
+        // Invoice writes legitimately change their text and the row's audit metadata.
+        var invoice = preserveOthersOnly ? "NULL AS invoice_ref" : "pr.invoice_ref";
+        var modified = preserveOthersOnly
+            ? "NULL AS updated_at,NULL AS updated_by" : "pr.updated_at,pr.updated_by";
         using var cmd = new SqlCommand("""
             SELECT COUNT_BIG(*),HASHBYTES('SHA2_256',CONVERT(varbinary(max),(
                 SELECT p.id,p.system_id,p.parent_id,p.stage_src,p.out_of_kp,sy.name AS system_name,
                     p.name,p.unit,CONVERT(binary(8),p.qty) AS qty,
                     CONVERT(binary(8),p.purchase_price) AS purchase_price,
-                    pr.position_id,pr.supplier_id,pr.stage,pr.order_ref,pr.invoice_ref,
+                    pr.id AS procurement_id,pr.position_id,pr.supplier_id,pr.stage,pr.order_ref,
+            """ + invoice + "," + """
+
                     CONVERT(binary(8),pr.cost_price) AS cost_price,pr.due_date,
-                    pr.replacement,pr.note,pr.source,pr.updated_at,pr.updated_by
+                    pr.replacement,pr.note,pr.source,pr.paid_date,pr.responsible,pr.direct_to_site,pr.buy_name,
+            """ + modified + " " + """
+
                 FROM dbo.positions p
             """ + " JOIN dbo.systems sy ON sy.id=p.system_id LEFT JOIN dbo.procurement pr" +
             " ON pr.position_id=p.id WHERE sy.contract_id=@id AND p.id IN (" + idList + ")" + """

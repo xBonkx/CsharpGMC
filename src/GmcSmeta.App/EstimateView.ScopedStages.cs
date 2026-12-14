@@ -272,7 +272,10 @@ public partial class EstimateView
         var byId = native.ToDictionary(n => n.Id);
         return shown.All(row => byId.TryGetValue(row.Id, out var n) &&
             n.ParentId == row.ParentPositionId && n.SystemId == row.SystemId &&
-            n.DisplayQuantity == row.Qty);
+            n.DisplayQuantity == row.Qty &&
+            // The Estimate reader normalizes SQL NULL to display-empty. A
+            // different displayed formula at the same quantity is stale.
+            string.Equals(n.RawFormulas ?? "", row.Formulas, StringComparison.Ordinal));
     }
 
     // The existing StageEditSession owns the projected input and its frozen

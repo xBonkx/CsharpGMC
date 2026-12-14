@@ -3,7 +3,7 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ProcurementOwnedSheetPreviewSourceTests
 {
     [Fact]
-    public void OwnedEntryOnlyPreviewsAndNeverCallsLegacySheetWriter()
+    public void OwnedEntryConfirmsOneJournalCommandAndNeverCallsLegacySheetWriter()
     {
         DirectoryInfo? root=new(AppContext.BaseDirectory);
         while(root is not null && !File.Exists(Path.Combine(root.FullName,"src","GmcSmeta.App","ProcurementPane.SheetImport.cs")))
@@ -21,6 +21,10 @@ public sealed class ProcurementOwnedSheetPreviewSourceTests
         Assert.Contains("visit == _controlExportVisibilityGeneration",preview);
         Assert.DoesNotContain("ApplySheet(",preview);
         Assert.DoesNotContain("BeginWrite(",preview);
+        Assert.Contains("PrepareOwnedSheetInvoicesAsync(",preview);
+        Assert.Contains("MessageBoxButton.YesNo",preview);
+        Assert.Contains("SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command), basis)",preview);
+        Assert.DoesNotContain("ExecutePrepared(",preview);
         Assert.Contains("Предпросмотр импорта контроля из Excel…",File.ReadAllText(Path.Combine(app,"ProcurementPane.Navigation.cs")));
         var sql=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlServerProcurement.SheetImport.cs"));
         var scopedStart=sql.IndexOf("internal static Task<OwnedSheetPlan> PreviewOwnedSheetAsync",StringComparison.Ordinal);

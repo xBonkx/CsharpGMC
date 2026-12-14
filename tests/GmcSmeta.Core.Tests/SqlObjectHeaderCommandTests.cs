@@ -25,4 +25,20 @@ public sealed class SqlObjectHeaderCommandTests
             protocolEpoch:basis.Epoch);
         Assert.Throws<ArgumentException>(()=>cmd.PrepareScope(forged));
     }
+
+    [Fact]
+    public void DialogNameEditDoesNotNormalizeUnchangedNativeFields()
+    {
+        var tag = new SqlServerWorkspace.SqlObjectHeaderCommand.TagEvidence("",null,null);
+        var basis = new SqlServerWorkspace.SqlObjectHeaderCommand.Basis(Guid.NewGuid(),42,
+            new string?[] { "old"," customer ",null,"",null,null },tag,tag);
+        var cmd = SqlServerWorkspace.SqlObjectHeaderCommand.Create(Guid.NewGuid().ToString("N"),basis,
+            new ObjectProperties("new","customer","","","",""),Guid.NewGuid(),Guid.NewGuid(),
+            preserveUnchangedDisplay:true);
+        var change=Assert.Single(cmd.Intent.Changes.Where(c=>!c.Expected.Equals(c.Desired)));
+        Assert.Equal("name",change.Target.Field);
+        Assert.Equal("new",change.Desired.Value);
+        Assert.Null(cmd.Intent.Changes.Single(c=>c.Target.Field=="address").Desired.Value);
+        Assert.Equal(" customer ",cmd.Intent.Changes.Single(c=>c.Target.Field=="customer").Desired.Value);
+    }
 }

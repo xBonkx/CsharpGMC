@@ -154,7 +154,8 @@ internal sealed class SqlStageRenameCommand : ISqlWriteAdapter
         if (!change.Expected.Equals(before))
             throw new SqlWriteConflictException(new(change.Target, change.Expected, before, change.Desired, false));
         if (change.Expected.Equals(change.Desired)) return new(intent, [new(change.Target, before, before)]);
-        SqlServerStages.WriteStageName(conn, tx, original.FullId, original.StageId, (string)change.Desired.Value!);
+        SqlServerStages.WriteStageName(conn, tx, original.FullId, original.StageId,
+            (string)change.Desired.Value!, expectedName: original.Name);
         var after = Read(conn, tx, original.FullId, original.StageId);
         if (after != (current with { Name = (string)change.Desired.Value! }))
             throw new InvalidDataException("Переименование этапа не подтверждено.");

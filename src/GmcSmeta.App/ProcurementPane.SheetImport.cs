@@ -146,13 +146,33 @@ public partial class ProcurementPane
             var ready = preview.Decisions.Count(d => d.State == "READY");
             var details = string.Join("\n",preview.Decisions.Where(d => d.State == "BLOCKED").Take(12)
                 .Select(d => $"Строка {d.RowNumber}: {d.Reason}"));
-            MessageBox.Show(Window.GetWindow(this),
-                $"Лист: {sheet}\nГотово: {ready}\nЗаблокировано: {blocked}\n\n" +
-                "Только предпросмотр. Сохранение импорта в режиме S-01 пока недоступно." +
-                (details.Length == 0 ? "" : "\n\n" + details) +
-                (blocked > 12 ? "\n… остальные причины не показаны." : ""),
-                "Предпросмотр импорта закупок", MessageBoxButton.OK, MessageBoxImage.Information);
-            if (IsCurrent()) SetStatus("Предпросмотр завершён. SQL не изменён.");
+            var summary = $"Лист: {sheet}\nГотово: {ready}\nЗаблокировано: {blocked}";
+            SqlServerProcurement.OwnedSheetInvoiceWrite? command = null;
+            string? why = null;
+            try
+            {
+                command = await SqlServerProcurement.PrepareOwnedSheetInvoicesAsync(
+                    _connectionString, nonce, preview, Guid.NewGuid(), _scopedBuySession, Guid.NewGuid());
+            }
+            catch (SqlWriteDependencyException ex) { why = ex.Message; }
+            if (!IsCurrent()) return;
+            if (command is null)
+            {
+                MessageBox.Show(Window.GetWindow(this),
+                    summary + "\n\nТолько предпросмотр. " + why +
+                    (details.Length == 0 ? "" : "\n\n" + details) +
+                    (blocked > 12 ? "\n… остальные причины не показаны." : ""),
+                    "Предпросмотр импорта закупок", MessageBoxButton.OK, MessageBoxImage.Information);
+                if (IsCurrent()) SetStatus("Предпросмотр завершён. SQL не изменён.");
+                return;
+            }
+            if (MessageBox.Show(Window.GetWindow(this),
+                    summary + "\n\nЗаполнить только пустые номера счетов, одним пакетом? Другие поля не меняются.",
+                    "Импорт номеров счетов", MessageBoxButton.YesNo, MessageBoxImage.Question,
+                    MessageBoxResult.No) != MessageBoxResult.Yes || !IsCurrent())
+                return;
+            if (!SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command), basis))
+                SetStatus("Контекст закупок изменился. Импорт не отправлен.");
         }
         catch (Exception ex)
         {
