@@ -255,13 +255,19 @@ public partial class EstimateView
         if (_estimate is not { } snapshot || Window.GetWindow(this) is not MainWindow main) return;
         var revision = _serverRevision;
         var document = _doc;
-        // A confirmed transfer changes the mode and financial totals. The exporter
-        // reads that exact revision directly, even while the estimate tab is unopened.
-        bool TransferConfirmed() => _summaryDocumentReadbackPending && _summaryTransferredSystemsRevision == revision;
+        var nonce = _scopedReadNonce;
+        var cursor = _scopedCursor;
+        // A confirmed legacy transfer changes the mode and financial totals.
+        // Scoped export uses its own consistent, admitted read snapshot.
+        bool TransferConfirmed() => nonce is null && _summaryDocumentReadbackPending &&
+            _summaryTransferredSystemsRevision == revision;
         bool Current() => !_detached && IsLoaded && IsEnabled && !_serverConflict &&
             CanTransferDocument && ReferenceEquals(snapshot, _estimate) && ReferenceEquals(document, _doc) &&
-            !string.IsNullOrWhiteSpace(revision) && revision == _serverRevision &&
-            (revision == _publishedEstimateRevision || TransferConfirmed()) &&
+            nonce == _scopedReadNonce &&
+            (nonce is not null
+                ? cursor is { IsPartial: false } && cursor == _scopedCursor && ScopedEstimateReady(snapshot)
+                : !string.IsNullOrWhiteSpace(revision) && revision == _serverRevision &&
+                    (revision == _publishedEstimateRevision || TransferConfirmed())) &&
             main.IsCurrentEstimatePage(_contractId, _objectId, this);
         if (!Current())
         {
@@ -277,7 +283,7 @@ public partial class EstimateView
             {
                 if (!Current()) { SetStatus("Смета изменилась. Откройте меню экспорта снова.", true); return; }
                 main.ExportKpDocument(document, internalPrices: internalPrices, positional: positional,
-                    pdf: pdf, expectedRevision: revision);
+                    pdf: pdf, expectedRevision: nonce is null ? revision : null);
             };
             menu.Items.Add(item);
         }
