@@ -270,7 +270,7 @@ public partial class ProcurementPane
             !ReferenceEquals(basis, _scopedBuySnapshot) || !ReferenceEquals(pending, _pendingScopedBuy) ||
             _snapshotDay != DateTime.Today || delta is null ||
             BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false }) return false;
-        if (delta.HistoryDiscontinuity)
+        if (delta.HistoryDiscontinuity || !delta.ObservedCursor.IsCompletedContinuationOf(pending.Cursor))
         {
             // Never revive an already disproved history after a second read.
             _scopedBuyHistoryCursor = null;
@@ -297,10 +297,7 @@ public partial class ProcurementPane
             throw;
         }
         finally { _applyingBuySnapshot = false; }
-        RecordScopedBuyHistory(pending);
-        ClearScopedBuyPending();
-        SetStatus(matches ? "Запись закупок подтверждена SQL и сверкой строк." :
-            "Запись подтверждена. Строки уже изменены; показано текущее состояние без повторной записи.");
+        CompleteScopedBuyReadback(pending, continuation: true, matches: matches);
         StartupTrace.Sample("procurement_scoped_delta_rows", ids.Length, _allRows.Count);
         if (MovementHistoryExpander?.IsExpanded == true) _ = LoadSelectedMovementHistoryAsync();
         return true;
