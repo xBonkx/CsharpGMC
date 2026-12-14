@@ -69,7 +69,8 @@ public sealed class KsReadCancellationTests
         Assert.Contains("contractIds.Chunk(ActDocumentBatchSize)", list);
         Assert.Contains("a.ContractId, \"\", sum.Ks3Net", list);
         Assert.Contains("SqlInteger.ReadInt64(r, 21)", list);
-        Assert.Contains("SqlServerActs.ActsOfDocuments(conn, scopeDocs.Select(d => d.Id).ToArray()", scope);
+        Assert.Contains("var ids=scopeDocs.Select(d=>d.Id).ToArray();", scope);
+        Assert.Contains("SqlServerActs.ActsOfDocuments(conn,ids,rehearsalSchema,token,transaction)", scope);
         Assert.Contains("SourceName = labels[act.ContractId]", scope);
     }
 }
