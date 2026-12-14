@@ -131,6 +131,21 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
         var id = SqlInteger.ReadInt64(reader, 0);
         if (id <= 0 || id == original.RootId || reader.Read() || reader.NextResult())
             throw new InvalidDataException("Неоднозначный ID восстановленной записи.");
+        reader.Close();
+        if (original.LinkedContracts.Length != 0)
+        {
+            // The common restore transaction repaired exactly these detached
+            // links. A later peer change must not be presented as our result.
+            var ids = string.Join(",", original.LinkedContracts.Select(link =>
+                link.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            using var links = new SqlCommand(
+                $"SELECT COUNT_BIG(*) FROM dbo.contracts WHERE id IN ({ids}) AND base_contract_id=@id AND object_id=@object",
+                conn, tx);
+            links.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+            links.Parameters.Add("@object", SqlDbType.BigInt).Value = original.ObjectId;
+            if (SqlInteger.RequireInt64(SqlReadCancellation.Scalar(links, token)) != original.LinkedContracts.Length)
+                throw new SqlWriteDependencyException("Связи производных КП изменились после восстановления.");
+        }
         return id;
     }
 
