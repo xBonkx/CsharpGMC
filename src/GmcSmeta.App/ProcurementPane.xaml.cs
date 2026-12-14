@@ -570,10 +570,12 @@ public partial class ProcurementPane : UserControl
     }
 
     private bool _buySelectionQueued;
+    private long _scopedBuySelectionVersion;
     private ProcurementPreviewRow? _detailTarget;
 
     private void BuyGrid_SelectionChanged(object sender, SelectedCellsChangedEventArgs e)
     {
+        if (_scopedBuyNonce is not null) ++_scopedBuySelectionVersion;
         if (_restoringBuySelection || _buySelectionQueued) return;
         _buySelectionQueued = true;
         // The details still belong to the previous selection until the deferred publication.
@@ -1047,7 +1049,7 @@ public partial class ProcurementPane : UserControl
             if (target is null || !CurrentBuyingRow(target)) return;
             var selected = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
             if (!selected.Contains(target, ReferenceEqualityComparer.Instance) ||
-                !PopulateScopedBulkStatusMenu(MovementMenu, selected)) return;
+                !PopulateScopedBulkStatusMenu(MovementMenu, selected, includeSupplier: true)) return;
             MovementMenu.PlacementTarget = BuyGrid;
             MovementMenu.Placement = e.CursorLeft < 0 && e.CursorTop < 0
                 ? System.Windows.Controls.Primitives.PlacementMode.Bottom

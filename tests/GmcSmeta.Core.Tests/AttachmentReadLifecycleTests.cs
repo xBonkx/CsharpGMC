@@ -188,11 +188,44 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("if (!pendingContinuation)", source);
         Assert.Contains("Копии не удалялись", source);
         Assert.Contains("snapshot.Scoped?.Cursor.IsCompletedContinuationOf(previousCursor)", source);
-        Assert.Contains("displayed: original.Cursor", source);
+        var add = source[source.IndexOf("private async void AddFiles()", StringComparison.Ordinal)..
+            source.IndexOf("private async Task RegisterScopedAsync", StringComparison.Ordinal)];
+        Assert.Contains("nonce, original, _signedOnly", add);
+        Assert.DoesNotContain("CaptureOwnedSchema32Async", add);
+        Assert.True(add.IndexOf("await SqlServerAttachments.PreflightRegistrationOwnedSchema32Async", StringComparison.Ordinal)
+            < add.IndexOf("FileMode.CreateNew", StringComparison.Ordinal));
+        var sql = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerAttachments.cs"));
+        var preflight = sql[sql.IndexOf("internal static Task PreflightRegistrationOwnedSchema32Async", StringComparison.Ordinal)..
+            sql.IndexOf("    // Narrow, read-only projection", StringComparison.Ordinal)];
+        Assert.Contains("ct, original.Cursor", preflight);
+        Assert.Contains("ContextSql(\"\") + (signed ?", preflight);
+        Assert.Contains("SELECT id FROM dbo.attachments", preflight);
+        Assert.DoesNotContain("ReadProjection", preflight);
         Assert.Contains("if (pending?.Result is not null) _pendingWrite = null;", source);
         Assert.Contains("Список уже отличается от результата записи", source);
         var refresh = source[source.IndexOf("private async Task ReloadAsync", StringComparison.Ordinal)..source.IndexOf("private static AttachmentRow ToRow", StringComparison.Ordinal)];
         Assert.True(refresh.IndexOf("_scopedBasis = snapshot.Scoped;", StringComparison.Ordinal) <
             refresh.IndexOf("if (pending?.Result is not null) _pendingWrite = null;", StringComparison.Ordinal));
     }
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("2,5", true)]
+    [InlineData("2", false)]
+    [InlineData("2,5,7", false)]
+    [InlineData("2,7", false)]
+    public void RegistrationPrimaryReadRequiresExactOrderedIds(string rows, bool matches)
+    {
+        using var table = new System.Data.DataTable();
+        table.Columns.Add("id", typeof(long));
+        foreach (var row in rows.Split(',', StringSplitOptions.RemoveEmptyEntries))
+            table.Rows.Add(long.Parse(row));
+        using var reader = table.CreateDataReader();
+        var expected = rows.Length == 0 ? Array.Empty<long>() : new long[] { 2, 5 };
+        if (matches)
+            SqlServerAttachments.RequireSignedPrimaryIds(reader, expected);
+        else
+            Assert.Throws<SqlWriteDependencyException>(() =>
+                SqlServerAttachments.RequireSignedPrimaryIds(reader, expected));
+    }
+
 }

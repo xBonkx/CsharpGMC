@@ -541,13 +541,8 @@ public sealed class AttachmentWindow : Window
                 if (_scopedNonce is { } nonce)
                 {
                     if (original is null) throw new InvalidOperationException("Нет исходного снимка вложений.");
-                    var confirmed = await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId,
-                        displayed: original.Cursor);
-                    if (confirmed.Archived || confirmed.ObjectId != original.ObjectId ||
-                        confirmed.Cursor.ProtocolEpoch != original.Cursor.ProtocolEpoch ||
-                        !string.Equals(confirmed.Folder, original.Folder, StringComparison.Ordinal) ||
-                        (_signedOnly && !PrimaryIds(confirmed).SequenceEqual(PrimaryIds(original))))
-                        throw new InvalidOperationException("Карточка, папка или основной PDF изменились. Обновите список.");
+                    await SqlServerAttachments.PreflightRegistrationOwnedSchema32Async(
+                        _connectionString, nonce, original, _signedOnly);
                 }
                 else
                 {
@@ -624,10 +619,6 @@ public sealed class AttachmentWindow : Window
         }
         finally { await ReloadAsync(); }
     }
-
-    private static IEnumerable<long> PrimaryIds(SqlServerAttachments.ScopedSnapshot snapshot) =>
-        snapshot.Entries.Where(row => row.Role == "signed_contract" && row.IsPrimary)
-            .Select(row => row.Id).OrderBy(id => id);
 
     // Called on the existing background file worker; the window's mutation
     // gate remains held until journal resolution and authoritative reload.

@@ -32,6 +32,33 @@ public sealed class SearchAndExcelPreviewCancellationTests
     }
 
     [Fact]
+    public async Task OwnedSearchRejectsUnownedTargetsBeforeSql()
+    {
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await SqlServerWorkspaceNavigation.SearchOwnedAsync(
+                "Server=localhost;Database=master;Integrated Security=true",
+                "unowned", null, "Договор", CancellationToken.None));
+    }
+
+    [Fact]
+    public void OwnedSearchKeepsSnapshotAndContextThroughResultNavigation()
+    {
+        var sql = Source("GmcSmeta.Core/Db/SqlServerWorkspaceNavigation.cs");
+        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", sql);
+        Assert.Contains("SearchOnConnectionAsync(conn, tx, query, ct)", sql);
+        Assert.Contains("ReadAgreementHitsAsync(conn, tx, words, hits, cancellationToken)", sql);
+        var ui = Source("GmcSmeta.App/WorkspaceQueryWindows.cs");
+        Assert.Contains("if (_closed || !request.IsCurrent) return;\n            if (!CheckContext()) return;", ui);
+        Assert.Contains("if (!CheckContext() || _searchRequest.IsPending", ui);
+        var shell = Source("GmcSmeta.App/MainWindow.Navigation.cs");
+        Assert.Contains("DocumentFileRouteCurrent(route) &&", shell);
+        Assert.Contains("ReferenceEquals(PageHost.Content, host) &&", shell);
+        Assert.Contains("ReloadNavigationDataAsync(Current, dialog.SearchCursor)", shell);
+        Assert.Contains("Workspace.ReadOwnedNavigationAsync(connection, nonce, token, displayed)", shell);
+        Assert.Contains("contextCurrent?.Invoke() == false || nonce != ScopedShellNonce", shell);
+    }
+
+    [Fact]
     public void CancelledPreviewStopsBeforeSqlOrHashing()
     {
         using var cancellation = new CancellationTokenSource();

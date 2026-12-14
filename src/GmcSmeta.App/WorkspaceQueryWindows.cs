@@ -142,11 +142,23 @@ public sealed class GlobalSearchWindow : Window
     private readonly GridSearchRequestSlot _searchRequest = new();
     private readonly SemaphoreSlim _searchGate = new(1, 1);
     private bool _closed;
+    private readonly string? _scopedNonce;
+    internal SqlWriteFeedCursor? SearchCursor { get; private set; }
+    private bool _contextLost;
+    private readonly Func<bool>? _contextCurrent;
 
     public SqlServerWorkspaceNavigation.SearchHit? SelectedResult { get; private set; }
 
-    public GlobalSearchWindow(string connectionString)
+    public GlobalSearchWindow(string connectionString) : this(connectionString, null, null, null) { }
+
+    internal GlobalSearchWindow(string connectionString, string? nonce, SqlWriteFeedCursor? displayed,
+        Func<bool>? contextCurrent)
     {
+        if (nonce is not null && contextCurrent is null)
+            throw new ArgumentNullException(nameof(contextCurrent));
+        _scopedNonce = nonce;
+        SearchCursor = displayed;
+        _contextCurrent = contextCurrent;
         _connectionString = connectionString;
         Title = "Найти везде"; Width = 720; Height = 520;
         MinWidth = 520; MinHeight = 360; WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -215,6 +227,7 @@ public sealed class GlobalSearchWindow : Window
             if (e.Key == Key.Escape) { DialogResult = false; e.Handled = true; }
         };
         Loaded += async (_, _) => { _input.Focus(); await SearchAsync(); };
+        Activated += (_, _) => CheckContext();
         Closed += (_, _) =>
         {
             _closed = true;
@@ -223,9 +236,22 @@ public sealed class GlobalSearchWindow : Window
         };
     }
 
+    private bool CheckContext()
+    {
+        if (_closed || _contextLost) return false;
+        if (_contextCurrent?.Invoke() != false) return true;
+        _contextLost = true;
+        _delay.Stop();
+        _searchRequest.Cancel();
+        _results.ItemsSource = null;
+        _input.IsEnabled = false;
+        _status.Text = "Исходное окно изменилось. Откройте поиск заново.";
+        return false;
+    }
+
     private async Task SearchAsync()
     {
-        if (_closed) return;
+        if (!CheckContext()) return;
         _delay.Stop();
         using var request = _searchRequest.Begin();
         var ct = request.Token;
@@ -234,14 +260,21 @@ public sealed class GlobalSearchWindow : Window
         try
         {
             IReadOnlyList<SqlServerWorkspaceNavigation.SearchHit> hits;
+            var cursor = SearchCursor;
             await _searchGate.WaitAsync(ct);
             try
             {
                 ct.ThrowIfCancellationRequested();
-                hits = await SqlServerWorkspaceNavigation.SearchAsync(_connectionString, query, ct);
+                if (!CheckContext()) return;
+                if (_scopedNonce is { } nonce)
+                    (hits, cursor) = await SqlServerWorkspaceNavigation.SearchOwnedAsync(_connectionString, nonce, cursor, query, ct);
+                else
+                    hits = await SqlServerWorkspaceNavigation.SearchAsync(_connectionString, query, ct);
             }
             finally { _searchGate.Release(); }
             if (_closed || !request.IsCurrent) return;
+            if (!CheckContext()) return;
+            SearchCursor = cursor;
             _results.ItemsSource = hits;
             var view = CollectionViewSource.GetDefaultView(_results.ItemsSource);
             view.GroupDescriptions.Add(new PropertyGroupDescription("KindTitle"));
@@ -254,14 +287,17 @@ public sealed class GlobalSearchWindow : Window
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            if (!_closed && request.IsCurrent)
+            if (!_closed && request.IsCurrent && CheckContext())
+            {
+                _results.ItemsSource = null;
                 _status.Text = "Ошибка поиска: " + ex.Message;
+            }
         }
     }
 
     private void OpenSelected()
     {
-        if (_closed || _searchRequest.IsPending || _delay.IsEnabled ||
+        if (!CheckContext() || _searchRequest.IsPending || _delay.IsEnabled ||
             _results.SelectedItem is not SqlServerWorkspaceNavigation.SearchHit hit) return;
         SelectedResult = hit;
         DialogResult = true;

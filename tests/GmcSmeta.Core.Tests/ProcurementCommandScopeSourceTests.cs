@@ -122,6 +122,24 @@ public sealed class ProcurementCommandScopeSourceTests
     }
 
     [Fact]
+    public void OwnedRightClickSupplierReusesExactPickerAndFencesSelectionChanges()
+    {
+        var navigation = Source("GmcSmeta.App/ProcurementPane.Navigation.cs");
+        var pane = Source("GmcSmeta.App/ProcurementPane.xaml.cs");
+        var owner = Source("GmcSmeta.App/ProcurementPane.ScopedCells.cs");
+        Assert.Contains("PopulateScopedBulkStatusMenu(MovementMenu, selected, includeSupplier: true)", pane);
+        Assert.Contains("includeSupplier && TryGetScopedSupplierSelection(selection, out suppliers)", navigation);
+        Assert.Contains("selectionVersion == _scopedBuySelectionVersion", navigation);
+        Assert.Contains("AssignScopedBuySupplier(selection)", navigation);
+        var eventStart = pane.IndexOf("private void BuyGrid_SelectionChanged", StringComparison.Ordinal);
+        var bump = pane.IndexOf("++_scopedBuySelectionVersion", eventStart, StringComparison.Ordinal);
+        var coalesce = pane.IndexOf("if (_restoringBuySelection || _buySelectionQueued)", eventStart, StringComparison.Ordinal);
+        Assert.True(bump >= eventStart && bump < coalesce);
+        Assert.Contains("selectionVersion != _scopedBuySelectionVersion", owner);
+        Assert.Contains("!originals.SequenceEqual(current)", owner);
+    }
+
+    [Fact]
     public void DirectoryNameResolutionRejectsAmbiguousAndIncompleteChoices()
     {
         var epoch = Guid.NewGuid();
@@ -151,7 +169,7 @@ public sealed class ProcurementCommandScopeSourceTests
         // R32: toolbar and context menu use the same exact captured group;
         // the modal due-date prompt cannot silently acquire a new baseline.
         var pane = Source("GmcSmeta.App/ProcurementPane.xaml.cs");
-        Assert.Contains("PopulateScopedBulkStatusMenu(MovementMenu, selected)", pane);
+        Assert.Contains("PopulateScopedBulkStatusMenu(MovementMenu, selected, includeSupplier: true)", pane);
         Assert.Contains("PopulateScopedBulkStatusMenu(scopedMenu,", nav);
         Assert.Contains("selected.Length is < 1 or > SqlProcurementFieldCommand.MaxPositions", nav);
         Assert.Contains("original.ProtocolEpoch != basis.Cursor.ProtocolEpoch", nav);

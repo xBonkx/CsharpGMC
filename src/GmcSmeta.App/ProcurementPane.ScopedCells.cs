@@ -103,7 +103,8 @@ public partial class ProcurementPane
         out SqlProcurementFieldOriginal[] originals)
     {
         originals = [];
-        if (!CanStartScopedBuyCell || _scopedBuySnapshot is not { } basis ||
+        if (!CanStartScopedBuyCell || GridEditInteraction.HasPendingEdit(BuyGrid) ||
+            _scopedBuySnapshot is not { } basis ||
             selected.Length is < 1 or > SqlProcurementFieldCommand.MaxPositions ||
             !CurrentBuyingSelection(selected)) return false;
         var found = new List<SqlProcurementFieldOriginal>(selected.Length);
@@ -128,20 +129,22 @@ public partial class ProcurementPane
                 TryGetScopedBulkField(selected, SqlProcurementField.DueDate, out _);
     }
 
-    private void AssignScopedBuySupplier()
+    private void AssignScopedBuySupplier(ProcurementPreviewRow[]? selection = null)
     {
         if (_scopedBuySnapshot is not { } basis) return;
-        var selected = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
+        var selected = selection ?? GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
         if (!TryGetScopedSupplierSelection(selected, out var originals)) return;
         var initial = originals.Select(o => o.SupplierName ?? "").Distinct(StringComparer.Ordinal).ToArray();
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
+        var selectionVersion = _scopedBuySelectionVersion;
         var dialog = new PromptDialog("Поставщик для выделенных", "Существующий поставщик (пусто — очистить):",
             initial.Length == 1 ? initial[0] : "") { Owner = Window.GetWindow(this) };
         dialog.EnableSupplierCompletion(ScopedSupplierNames(basis));
         if (dialog.ShowDialog() != true) return;
         if (!ReferenceEquals(basis, _scopedBuySnapshot) || attachment != _attachmentGeneration ||
-            generation != _reloadGeneration || !TryGetScopedSupplierSelection(selected, out var current) ||
+            generation != _reloadGeneration || selectionVersion != _scopedBuySelectionVersion ||
+            !TryGetScopedSupplierSelection(selected, out var current) ||
             !originals.SequenceEqual(current))
         { SetStatus("Выбор или данные изменились. Повторите назначение поставщика."); return; }
         try

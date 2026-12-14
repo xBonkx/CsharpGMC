@@ -759,6 +759,39 @@ internal static partial class PilotCases
             "SELECT COUNT_BIG(*) FROM dbo.positions WHERE system_id=@system",
             ("@system", system)) == 9, "Stale clipboard retry duplicated rows");
 
+        // OUTPUT can report an ID even though an AFTER trigger moved its child.
+        // Fail before commit rather than hand Undo a receipt for a broken kit.
+        PilotRunner.Execute(conn, """
+            CREATE TRIGGER dbo.pilot_clipboard_reparents_child ON dbo.positions AFTER INSERT AS
+            BEGIN
+                SET NOCOUNT ON;
+                UPDATE p SET parent_id=NULL
+                FROM dbo.positions p JOIN inserted i ON i.id=p.id
+                WHERE i.name=N'QA clipboard receipt fault child' AND i.parent_id IS NOT NULL;
+            END
+            """);
+        try
+        {
+            var beforeFault = p.Revision();
+            var rejected = false;
+            try
+            {
+                SqlServerDatabase.InsertCopiedRows(cs, full, system, actualIds[3],
+                    [new CopiedRow("QA clipboard receipt fault root", "шт", 2m, 3m, null, "", "",
+                        [new CopiedChild("QA clipboard receipt fault child", "шт", 1m, "")])], beforeFault);
+            }
+            catch (DBConcurrencyException ex) when (ex.Message.StartsWith(
+                "Список ID вставленных строк неполный.", StringComparison.Ordinal))
+            {
+                rejected = true;
+            }
+            PilotRunner.Check(rejected && p.Revision() == beforeFault && PilotRunner.Long(conn, """
+                SELECT COUNT_BIG(*) FROM dbo.positions
+                WHERE system_id=@system AND (name LIKE N'QA clipboard receipt fault %' OR [order]>=9)
+                """, ("@system", system)) == 0, "Clipboard accepted fake child relationship or failed to roll back");
+        }
+        finally { PilotRunner.Execute(conn, "DROP TRIGGER dbo.pilot_clipboard_reparents_child"); }
+
         // Insert into the middle (not just append). Existing IDs and their
         // display order must survive the fused repack + gap update.
         var copied = SqlServerDatabase.InsertCopiedRows(cs, full, system, actualIds[3],

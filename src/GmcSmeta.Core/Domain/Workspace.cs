@@ -289,10 +289,10 @@ public static class Workspace
     // refresh needs the whole navigation list. Reuse the canonical batches
     // within one owned snapshot, not the legacy global revision fence.
     internal static Task<(List<ObjectRow> Objects, List<DocRow> Documents)> ReadOwnedNavigationAsync(
-        string connection, string nonce, CancellationToken token = default) =>
+        string connection, string nonce, CancellationToken token = default, SqlWriteFeedCursor? displayed = null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
-            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
+            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
             var totals = Totals.ReadSqlBatch(conn, null, out _, rehearsalSchema: 32, token: ct, transaction: tx)
                 .ToDictionary(t => t.Id);
             return ReadNavigationMetadata(conn, null, totals, ct, tx);

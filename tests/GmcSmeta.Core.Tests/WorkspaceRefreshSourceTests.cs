@@ -47,7 +47,7 @@ public sealed class WorkspaceRefreshSourceTests
         Assert.Contains("_directorView.RequestRefresh()", code);
         Assert.Contains("++_navigationDataGeneration", code);
         // Post-write refresh: только worker + revision fence, без синхронного чтения.
-        Assert.Contains("private async Task ReloadNavigationDataAsync()", code);
+        Assert.Contains("private async Task ReloadNavigationDataAsync(", code);
         Assert.Contains("Workspace.ReadConsistentNavigation(read, token)", code);
         Assert.DoesNotContain("Workspace.ReadNavigation(", code);
     }

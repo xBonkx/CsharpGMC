@@ -60,7 +60,7 @@ public sealed class SparseAndNavigationSourceTests
                 Assert.Contains("Task.Run(() =>", text);
                 // Синхронного post-write reload больше нет.
                 Assert.DoesNotContain("private void ReloadNavigationData()", text);
-                Assert.Contains("private async Task ReloadNavigationDataAsync()", text);
+                Assert.Contains("private async Task ReloadNavigationDataAsync(", text);
             }
         }
     }

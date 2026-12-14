@@ -124,9 +124,24 @@ internal sealed class SqlActChargeOriginal
         bool allowExtras=false) =>
         ReadGroup(conn,tx,contractId,actId,[field],token,requireUnstaged,expectedSigned,allowExtras:allowExtras).Single();
 
+    // These are independent editor capabilities, not a grouped write.
+    // Keep an eligible scalar available when a different native amount
+    // cannot be edited or reversed; all header/legal checks still apply.
+    internal static SqlActChargeOriginal[] ReadEditable(SqlConnection conn,SqlTransaction tx,long contractId,
+        long actId,IEnumerable<SqlActChargeField> fields,CancellationToken token=default) =>
+        ReadGroupCore(conn,tx,contractId,actId,fields,token,requireUnstaged:false,expectedSigned:false,
+            currentInTransaction:null,allowExtras:true,captureUnselected:false,independentEditors:true);
+
     internal static SqlActChargeOriginal[] ReadGroup(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
         IEnumerable<SqlActChargeField> fields,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false,
-        SqlActChargeOriginal? currentInTransaction=null,bool allowExtras=false,bool captureUnselected=false)
+        SqlActChargeOriginal? currentInTransaction=null,bool allowExtras=false,bool captureUnselected=false) =>
+        ReadGroupCore(conn,tx,contractId,actId,fields,token,requireUnstaged,expectedSigned,currentInTransaction,
+            allowExtras,captureUnselected,independentEditors:false);
+
+    private static SqlActChargeOriginal[] ReadGroupCore(SqlConnection conn,SqlTransaction tx,long contractId,
+        long actId,IEnumerable<SqlActChargeField> fields,CancellationToken token,bool requireUnstaged,
+        bool expectedSigned,SqlActChargeOriginal? currentInTransaction,bool allowExtras,bool captureUnselected,
+        bool independentEditors)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         if(actId<=0) throw new ArgumentOutOfRangeException(nameof(actId));
@@ -167,6 +182,7 @@ internal sealed class SqlActChargeOriginal
         cmd.Parameters.Add("@extras",SqlDbType.Bit).Value=allowExtras;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         var result=new SqlActChargeOriginal[selection.Length];
+        var resultCount=0;
         string? ledger;
         using(var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token))
         {
@@ -196,16 +212,23 @@ internal sealed class SqlActChargeOriginal
             }
             for(var i=0;i<selection.Length;i++)
             {
-                if(reader.IsDBNull(15+i) || !SupportsMode(selection[i],scope.SmrMode,scope.SectionJson.Length>0))
+                var amount=reader.IsDBNull(15+i)? double.NaN : reader.GetDouble(15+i);
+                if(!SupportsMode(selection[i],scope.SmrMode,scope.SectionJson.Length>0) ||
+                    !double.IsFinite(amount) || amount<0 || amount>1_000_000_000_000d)
+                {
+                    if(independentEditors) continue;
                     throw new SqlWriteDependencyException("Exact reversible native charge unavailable.");
-                var amount=reader.GetDouble(15+i);
-                if(!double.IsFinite(amount) || amount<0 || amount>1_000_000_000_000d)
-                    throw new SqlWriteDependencyException("Exact reversible native charge unavailable.");
-                result[i]=new(scope,actId,selection[i],SqlWriteValue.From(amount),allowExtras,unselectedAmounts);
+                }
+                result[resultCount++]=new(scope,actId,selection[i],SqlWriteValue.From(amount),allowExtras,unselectedAmounts);
             }
             ledger=reader.IsDBNull(15+selection.Length)?null:reader.GetString(15+selection.Length);
             if(reader.Read() || reader.NextResult())
                 throw new SqlWriteDependencyException("Ambiguous act charge original.");
+        }
+        if(resultCount==0)
+        {
+            token.ThrowIfCancellationRequested();
+            return [];
         }
         // Check the existing legal membership projection without rereading
         // all financial lines. Only the edited act's explicit group is a
@@ -241,14 +264,14 @@ internal sealed class SqlActChargeOriginal
             {
                 var identity=result[0].Identity with { ExplicitGroup=group.Number,
                     GroupFingerprint=SqlActSignatureCommand.Digest(group) };
-                for(var i=0;i<result.Length;i++)
+                for(var i=0;i<resultCount;i++)
                     result[i]=new(identity,actId,result[i].Field,result[i].Value,allowExtras,result[i].UnselectedAmounts);
             }
         }
         if(currentInTransaction is not null && result[0].Identity!=currentInTransaction.Identity)
             throw new SqlWriteDependencyException("Состав КС-3 изменился во время записи.");
         token.ThrowIfCancellationRequested();
-        return result;
+        return resultCount==result.Length? result : result[..resultCount];
     }
 
     internal IEnumerable<SqlWriteExpectation> Dependencies()

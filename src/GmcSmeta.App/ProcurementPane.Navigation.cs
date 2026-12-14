@@ -97,20 +97,39 @@ public partial class ProcurementPane
         return true;
     }
 
-    private bool PopulateScopedBulkStatusMenu(ContextMenu menu, ProcurementPreviewRow[] selection)
+    private bool PopulateScopedBulkStatusMenu(ContextMenu menu, ProcurementPreviewRow[] selection,
+        bool includeSupplier = false)
     {
         if (_scopedBuySnapshot is not { } basis) return false;
         var hasStage = TryGetScopedBulkField(selection, SqlProcurementField.Stage, out var stages);
         var hasDue = TryGetScopedBulkField(selection, SqlProcurementField.DueDate, out var dates);
         var hasOrder = TryGetScopedOrderOriginals(selection, out _);
-        if (!hasStage && !hasDue && !hasOrder) return false;
+        SqlProcurementFieldOriginal[] suppliers = [];
+        var hasSupplier = includeSupplier && TryGetScopedSupplierSelection(selection, out suppliers);
+        if (!hasStage && !hasDue && !hasOrder && !hasSupplier) return false;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
+        var selectionVersion = _scopedBuySelectionVersion;
+
+        bool IsCurrentContext() => ReferenceEquals(basis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
+            generation == _reloadGeneration &&
+            selectionVersion == _scopedBuySelectionVersion;
 
         bool IsCurrent(SqlProcurementField field, SqlProcurementFieldOriginal[] originals) =>
-            ReferenceEquals(basis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
-            generation == _reloadGeneration && TryGetScopedBulkField(selection, field, out var current) &&
+            IsCurrentContext() && TryGetScopedBulkField(selection, field, out var current) &&
             originals.SequenceEqual(current);
+
+        if (includeSupplier)
+        {
+            MenuAction(menu, "Поставщик для выделенных…", (_, _) =>
+            {
+                if (IsCurrentContext() && TryGetScopedSupplierSelection(selection, out var current) &&
+                    suppliers.SequenceEqual(current))
+                    AssignScopedBuySupplier(selection);
+                else SetStatus("Данные или выбор изменились. Откройте меню заново.");
+            }, "Building", enabled: hasSupplier);
+            menu.Items.Add(new Separator());
+        }
 
         void Submit(SqlProcurementField field, SqlProcurementFieldOriginal[] originals, string input)
         {
@@ -145,15 +164,13 @@ public partial class ProcurementPane
         }, "History", enabled: hasDue);
         MenuAction(menu, "Заказ / оплата…", (_, _) =>
         {
-            if (ReferenceEquals(basis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
-                generation == _reloadGeneration && CurrentBuyingSelection(selection))
+            if (IsCurrentContext() && CurrentBuyingSelection(selection))
                 OpenScopedBuyOrder(selection);
             else SetStatus("Данные или выбор изменились. Откройте меню заново.");
         }, "File", shortcut: "F4", enabled: hasOrder);
         MenuAction(menu, "Отдать в цех…", (_, _) =>
         {
-            if (ReferenceEquals(basis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
-                generation == _reloadGeneration && CurrentBuyingSelection(selection))
+            if (IsCurrentContext() && CurrentBuyingSelection(selection))
                 OpenScopedBuyShop(selection);
             else SetStatus("Данные или выбор изменились. Откройте меню заново.");
         }, "Settings", enabled: hasOrder);

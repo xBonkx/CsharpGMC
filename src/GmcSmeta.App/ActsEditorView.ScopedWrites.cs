@@ -113,7 +113,7 @@ public partial class ActsEditorView
             if(fields.Length>0)
                 try
                 {
-                    foreach(var original in SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,fields,token,allowExtras:true))
+                    foreach(var original in SqlActChargeOriginal.ReadEditable(conn,tx,contractId,actId,fields,token))
                         charges.Add(Enum.Parse<ActChargeKind>(original.Field.ToString()),original);
                 }
                 catch(SqlWriteDependencyException) { charges.Clear(); } // unsupported legal scope: view only

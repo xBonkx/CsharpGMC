@@ -25,7 +25,9 @@ public sealed class NavigationMutationFenceSourceTests
             var project = nav.IndexOf("Workspace.ReadConsistentNavigation(read, token)", open, StringComparison.Ordinal);
             Assert.True(guard > open && project > guard);
         }
-        Assert.Equal(2, nav.Split("await Workspace.ReadOwnedNavigationAsync(connection, nonce, token)", StringSplitOptions.None).Length - 1);
+        Assert.Contains("await Workspace.ReadOwnedNavigationAsync(connection, nonce, token)", nav);
+        Assert.Contains("await Workspace.ReadOwnedNavigationAsync(connection, nonce, token, displayed)", nav);
+        Assert.Equal(2, nav.Split("await Workspace.ReadOwnedNavigationAsync(", StringSplitOptions.None).Length - 1);
     }
 
     [Fact]

@@ -187,8 +187,22 @@ public static partial class SqlServerDatabase
             if (SqlDmlCount.Execute(insertKids) != total - rows.Count)
                 throw new DBConcurrencyException("Вставка комплектующих неполная. Транзакция отменена.");
         }
-        var insertedIds = ReadBatchInsertedIds(conn, tx,
-            "SELECT idx,id FROM #made UNION ALL SELECT idx-@at,id FROM #made_kids ORDER BY idx", insertAt, total);
+        // OUTPUT is pre-trigger. Prove the actual destination and exact parent
+        // edges using those IDs, not a reconstruction from names or row order.
+        var insertedIds = ReadBatchInsertedIds(conn, tx, """
+            WITH made AS (
+                SELECT idx,id FROM #made
+                UNION ALL SELECT idx-@at,id FROM #made_kids
+            )
+            SELECT m.idx,m.id
+            FROM made m
+            JOIN #copy_rows expected ON expected.idx=m.idx
+            JOIN dbo.positions p ON p.id=m.id AND p.system_id=@section AND p.[order]=@at+m.idx
+            LEFT JOIN #made parent ON parent.idx=expected.parent_idx
+            WHERE (expected.parent_idx IS NULL AND p.parent_id IS NULL)
+               OR (expected.parent_idx IS NOT NULL AND p.parent_id=parent.id)
+            ORDER BY m.idx
+            """, insertAt, total, sectionId);
         using (var cleanup = new SqlCommand("DROP TABLE #copy_rows; DROP TABLE #made; DROP TABLE #made_kids;", conn, tx))
             cleanup.ExecuteNonQuery();
         return insertedIds;
@@ -197,10 +211,12 @@ public static partial class SqlServerDatabase
     // Never infer identity from names, identity allocation order or a later SQL
     // reload. Validate OUTPUT ordinals while the same transaction is still held.
     private static IReadOnlyList<long> ReadBatchInsertedIds(SqlConnection conn, SqlTransaction tx,
-        string sql, int insertAt, int expectedCount)
+        string sql, int insertAt, int expectedCount, long? sectionId = null)
     {
         using var cmd = new SqlCommand(sql, conn, tx);
         cmd.Parameters.Add("@at", SqlDbType.Int).Value = insertAt;
+        if (sectionId is long section)
+            cmd.Parameters.Add("@section", SqlDbType.BigInt).Value = section;
         using var reader = cmd.ExecuteReader();
         var ids = new List<long>(expectedCount);
         var unique = new HashSet<long>();

@@ -47,8 +47,8 @@ internal static class SqlSchema32ActChargeChecks
             try { action(); } catch(SqlWriteDependencyException) { return; }
             throw new InvalidOperationException("Ineligible KS charge original accepted.");
         }
-        SqlServerActs.ActInfo ReadAct(long id)=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
-            SqlServerActs.ActsOfVersion(conn,contract,tx,32,ct).Single(a=>a.Id==id),default));
+        SqlServerActs.ActInfo ReadAct(long id,int? document=null)=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            SqlServerActs.ActsOfVersion(conn,document??contract,tx,32,ct).Single(a=>a.Id==id),default));
         SqlServerActs.ActInfo Canonical()=>ReadAct(act);
         var signedOriginal=ReadAct(earlierSigned);
         var peerOriginal=ReadAct(peerAct);
@@ -733,6 +733,34 @@ internal static class SqlSchema32ActChargeChecks
         // Positional SMR is calculated by the same SQL sync and exact
         // planner, and is one actual change in the quantity receipt.
         var positionalAct=Act(signedContract,"2");
+        // The positional fixture already has derived SMR. Deliberately
+        // ask for both fields to exercise the editor reader's native-mode
+        // check independently of earlier UI hints. No guarded seed DML.
+        var independentBaseline=ReadAct(positionalAct,signedContract);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlActChargeField[] fields=[SqlActChargeField.Pnr,SqlActChargeField.Smr];
+            Refuse(()=>SqlActChargeOriginal.ReadGroup(conn,tx,signedContract,positionalAct,fields,allowExtras:true));
+            var original=SqlActChargeOriginal.ReadEditable(conn,tx,signedContract,positionalAct,fields).Single();
+            Check(original.Field==SqlActChargeField.Pnr,"Independent charge editor admission is incorrect.");
+            SqlActChargeOriginal Witness()=>SqlActChargeOriginal.ReadGroup(conn,tx,signedContract,positionalAct,
+                [SqlActChargeField.Pnr],allowExtras:true,captureUnselected:true).Single();
+            var before=Witness();
+            var edit=Make(original,709m);
+            var prepared=SqlWriteExecutor.Prepare(edit.Intent,edit);
+            var prior=SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,prepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Independent charge requires exact admission.");
+            var receipt=edit.Apply(conn,tx,prepared.Intent);
+            Check(receipt.Changes.Count==1 && Equals(receipt.Changes.Single().After.Value,709d) &&
+                Witness().UnselectedAmounts.SequenceEqual(before.UnselectedAmounts),
+                "Independent PNR write changed derived SMR or transport.");
+            tx.Rollback();
+        }
+        Check(ReadAct(positionalAct,signedContract)==independentBaseline,"Independent editor probe escaped rollback.");
+        Pass("s1_schema32_act_charge_independent_editor_admission");
         var posIds=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             using var cmd=new SqlCommand("SELECT p.id FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@cid AND p.parent_id IS NULL AND p.out_of_kp=0 ORDER BY p.id",conn,tx);

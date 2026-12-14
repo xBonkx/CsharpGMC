@@ -58,7 +58,7 @@ public sealed class WorkspaceNavigationPolicyTests
     public void PostWriteRefreshFencesPublicationAndCacheRechecksCurrentMetadata()
     {
         var nav = Source("MainWindow.Navigation.cs");
-        var start = nav.IndexOf("private async Task ReloadNavigationDataAsync()", StringComparison.Ordinal);
+        var start = nav.IndexOf("private async Task ReloadNavigationDataAsync(", StringComparison.Ordinal);
         var end = nav.IndexOf("private async Task ReloadNavigationAfterWriteAsync", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var read = nav[start..end];

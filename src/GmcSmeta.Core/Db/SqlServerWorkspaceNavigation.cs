@@ -74,14 +74,28 @@ public static class SqlServerWorkspaceNavigation
         string connectionString, string? query, CancellationToken cancellationToken = default)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
+        using var conn = await SqlServerDatabase.OpenAsync(connectionString, cancellationToken).ConfigureAwait(false);
+        return await SearchOnConnectionAsync(conn, null, query, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static Task<(IReadOnlyList<SearchHit> Hits, SqlWriteFeedCursor Cursor)> SearchOwnedAsync(string connectionString, string nonce,
+        SqlWriteFeedCursor? displayed, string? query, CancellationToken token) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            return (SearchOnConnectionAsync(conn, tx, query, ct).GetAwaiter().GetResult(), cursor);
+        }, token);
+
+    private static async Task<IReadOnlyList<SearchHit>> SearchOnConnectionAsync(SqlConnection conn,
+        SqlTransaction? tx, string? query, CancellationToken cancellationToken)
+    {
         var words = Words(query);
         var hits = new List<SearchHit>(240);
-        using var conn = await SqlServerDatabase.OpenAsync(connectionString, cancellationToken).ConfigureAwait(false);
 
         using (var cmd = new SqlCommand(
             "SELECT TOP (60) id,name,archived FROM dbo.objects WHERE " +
             (words.Length == 0 ? "archived=0" : MatchSql(["name", "customer", "address"], words)) +
-            " ORDER BY archived,name,id", conn) { CommandTimeout = 15 })
+            " ORDER BY archived,name,id", conn, tx) { CommandTimeout = 15 })
         {
             AddWords(cmd, words);
             using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -96,9 +110,9 @@ public static class SqlServerWorkspaceNavigation
 
         // The independent legal card is searchable even before its first annex.
         // Legacy schemas never reference agreement tables or annex_number.
-        var legalEnabled = await AgreementSearchEnabledAsync(conn, cancellationToken).ConfigureAwait(false);
+        var legalEnabled = await AgreementSearchEnabledAsync(conn, tx, cancellationToken).ConfigureAwait(false);
         if (legalEnabled)
-            await ReadAgreementHitsAsync(conn, words, hits, cancellationToken).ConfigureAwait(false);
+            await ReadAgreementHitsAsync(conn, tx, words, hits, cancellationToken).ConfigureAwait(false);
 
         using (var cmd = new SqlCommand(
             "SELECT TOP (60) c.id,c.object_id,c.kind,c.name,c.number,c.[date],o.name," +
@@ -106,7 +120,7 @@ public static class SqlServerWorkspaceNavigation
             "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id WHERE " +
             MatchSql(legalEnabled ? ["c.name", "c.number", "c.[date]", "o.name", "c.annex_number"] :
                 ["c.name", "c.number", "c.[date]", "o.name"], words) +
-            " ORDER BY c.id DESC", conn) { CommandTimeout = 15 })
+            " ORDER BY c.id DESC", conn, tx) { CommandTimeout = 15 })
         {
             AddWords(cmd, words);
             using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -128,7 +142,7 @@ public static class SqlServerWorkspaceNavigation
             "FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id " +
             "JOIN dbo.contracts c ON c.id=s.contract_id JOIN dbo.objects o ON o.id=c.object_id " +
             "WHERE NULLIF(LTRIM(RTRIM(p.name)),N'') IS NOT NULL AND " +
-            MatchSql(["p.name"], words) + " ORDER BY p.id DESC", conn) { CommandTimeout = 20 })
+            MatchSql(["p.name"], words) + " ORDER BY p.id DESC", conn, tx) { CommandTimeout = 20 })
         {
             AddWords(cmd, words);
             using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -140,17 +154,17 @@ public static class SqlServerWorkspaceNavigation
         return hits;
     }
 
-    private static async Task<bool> AgreementSearchEnabledAsync(SqlConnection conn, CancellationToken token)
+    private static async Task<bool> AgreementSearchEnabledAsync(SqlConnection conn, SqlTransaction? tx, CancellationToken token)
     {
         using var cmd = new SqlCommand("SELECT CASE WHEN OBJECT_ID(N'dbo.agreements',N'U') IS NOT NULL " +
             "AND COL_LENGTH(N'dbo.contracts',N'agreement_id') IS NOT NULL " +
-            "AND COL_LENGTH(N'dbo.contracts',N'annex_number') IS NOT NULL THEN 1 ELSE 0 END", conn)
+            "AND COL_LENGTH(N'dbo.contracts',N'annex_number') IS NOT NULL THEN 1 ELSE 0 END", conn, tx)
             { CommandTimeout = 15 };
         return Convert.ToInt32(await cmd.ExecuteScalarAsync(token).ConfigureAwait(false),
             CultureInfo.InvariantCulture) == 1;
     }
 
-    private static async Task ReadAgreementHitsAsync(SqlConnection conn, string[] words,
+    private static async Task ReadAgreementHitsAsync(SqlConnection conn, SqlTransaction? tx, string[] words,
         List<SearchHit> hits, CancellationToken token)
     {
         using var cmd = new SqlCommand(
@@ -159,7 +173,7 @@ public static class SqlServerWorkspaceNavigation
             "WHERE a.archived=0 AND o.archived=0 AND " +
             MatchSql(["a.number", "CONVERT(nvarchar(10),a.agreement_date,104)", "a.subject",
                 "a.customer_full", "a.cust_org", "a.contractor_full", "o.name"], words) +
-            " ORDER BY a.id DESC", conn) { CommandTimeout = 15 };
+            " ORDER BY a.id DESC", conn, tx) { CommandTimeout = 15 };
         AddWords(cmd, words);
         using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
         while (await reader.ReadAsync(token).ConfigureAwait(false))

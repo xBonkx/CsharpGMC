@@ -76,8 +76,9 @@ public sealed class WorkspaceLifecyclePolicyTests
             var end = nav.IndexOf("\n    private ", start + 1, StringComparison.Ordinal);
             var code = end < 0 ? nav[start..] : nav[start..end];
             var capture = code.IndexOf("var navigation = _estimateOpenGeneration;", StringComparison.Ordinal);
-            var read = code.IndexOf("await ReloadNavigationDataAsync();", StringComparison.Ordinal);
-            var guard = code.IndexOf("if (!Current()) return;", StringComparison.Ordinal);
+            var read = code.IndexOf("await ReloadNavigationDataAsync(", StringComparison.Ordinal);
+            Assert.True(read > capture);
+            var guard = code.IndexOf("if (!Current()) return;", read, StringComparison.Ordinal);
             Assert.True(capture >= 0 && read > capture && guard > read);
         }
     }
