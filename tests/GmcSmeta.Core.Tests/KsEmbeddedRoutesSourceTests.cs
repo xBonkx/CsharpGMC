@@ -28,7 +28,12 @@ public sealed class KsEmbeddedRoutesSourceTests
 
         var workspace = Source("ContractActsWorkspace.xaml.cs");
         Assert.Contains("if (!_bound || !IsLoaded || !IsVisible || _allActs is not null) return;", workspace);
-        Assert.Contains("_ownedKs2Nonce is null && mode == \"progress\"", workspace);
+        Assert.Contains("var progress = mode == \"progress\";", workspace);
+        Assert.Contains("EmbeddedEditor.ScopedReadCursor is not { IsPartial: false } cursor", workspace);
+        Assert.Contains("_ownedProgressEpoch = cursor.ProtocolEpoch;", workspace);
+        Assert.Contains("await RefreshOwnedProgressAsync(nonce);", workspace);
+        Assert.Contains("SettingsButton.Visibility = _ownedKs2Nonce is null ? Visibility.Visible : Visibility.Collapsed;", workspace);
+        Assert.Contains("CanOpenSettings => _ownedKs2Nonce is null", Source("ContractActsWorkspace.Commands.cs"));
         var ownedWorkspace = Source("ContractActsWorkspace.OwnedKs2.cs");
         var admission = ownedWorkspace.IndexOf("RequireOwnedFixtureTarget", StringComparison.Ordinal);
         var binding = ownedWorkspace.IndexOf("BindOwnedSchema32EditableAsync", StringComparison.Ordinal);
