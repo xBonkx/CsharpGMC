@@ -98,8 +98,8 @@ internal static class SqlSchema32NumericChecks
         // numeric edit whose unrelated physical formula key was rewritten.
         // The row and audit must be unchanged after rolling back either fault.
         var faultNote=SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(contract,id)])[0];
-        var noteCommand=SqlSchema32NoteCommand.Create(nonce,faultNote,Guid.NewGuid(),session,"S1 trigger note");
-        RejectPostTrigger(noteCommand.Intent,noteCommand,"""
+        var faultNoteCommand=SqlSchema32NoteCommand.Create(nonce,faultNote,Guid.NewGuid(),session,"S1 trigger note");
+        RejectPostTrigger(faultNoteCommand.Intent,faultNoteCommand,"""
             CREATE TRIGGER dbo.s1_fixture_note_after_audit ON dbo.change_log AFTER INSERT AS
             BEGIN
                 SET NOCOUNT ON;
