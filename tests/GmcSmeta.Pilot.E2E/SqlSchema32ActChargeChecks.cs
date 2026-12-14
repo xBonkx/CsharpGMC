@@ -497,6 +497,26 @@ internal static class SqlSchema32ActChargeChecks
         var plainPeer=Quantity(quantity,0.5m,peer);
         Check(formula.PrepareScope(formula.Intent).ConflictsWith(plainPeer.PrepareScope(plainPeer.Intent)),
             "Formula graph must fence direct quantities.");
+        // Planning-only large historical graph: retain every exact native
+        // target in the intent without redundant logical field locks.
+        var largeGraphRows=Enumerable.Range(0,SqlActQuantityCommand.MaxFormulaRows).Select(i=>
+            graphBefore.Rows[0] with { PositionId=1_000_000L+i,Quantity=SqlWriteValue.From(1d),
+                Limit=SqlWriteValue.From(10d),Formula="",HistoricalPrice=13.125d,HistoricalWorkPrice=2.875d }).ToArray();
+        var largeGraphBasis=graphBefore with { Rows=largeGraphRows,OtherLines=[],ExtraLines=null };
+        var largeGraphCommand=Formula(largeGraphBasis,session,
+            new SqlServerActs.ActQuantityEdit(largeGraphRows[0].PositionId,2m,"=1+1",false));
+        var largeScope=largeGraphCommand.PrepareScope(largeGraphCommand.Intent);
+        Check(largeScope.Requests.Count+2<=SqlWriteScopeLocks.MaxRequests &&
+            largeGraphRows.All(row=>largeGraphCommand.Intent.Changes.Any(c=>c.Target==row.HistoricalWorkTarget) &&
+                largeScope.TryGetMode(new(SqlWriteEntity.Position,row.PositionId,SqlWriteScopeRole.Aggregate),out var mode) &&
+                mode==SqlWriteLockMode.Exclusive &&
+                largeScope.TryGetMode(new(SqlWriteEntity.Position,row.PositionId,SqlWriteScopeRole.Field,"price"),out var priceMode) &&
+                priceMode==SqlWriteLockMode.Shared &&
+                !largeScope.TryGetMode(new(SqlWriteEntity.Act,row.ActId,SqlWriteScopeRole.Field,row.FormulaTarget.Field),out _)),
+            "Large exact historical graph lost evidence or retained redundant logical locks.");
+        var largePeer=Quantity(new(largeGraphBasis.Header,[largeGraphRows[0]],[]),2m,peer);
+        Check(largeScope.ConflictsWith(largePeer.PrepareScope(largePeer.Intent)),
+            "Compact full graph lost direct quantity fencing.");
         var formulaAck=Queue(formula);
         var graphAfter=Graph();
         try

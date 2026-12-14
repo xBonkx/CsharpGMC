@@ -56,7 +56,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     // Keep the actual domain lock plan within the common SQL budget;
     // ordinary group limits no longer depend on the legacy typing burst.
     internal const int MaxSelectionRows = 72;
-    internal const int MaxFormulaRows = MaxSelectionRows;
+    internal const int MaxFormulaRows = 96;
     internal sealed record Original(SqlActChargeOriginal Header, Row[] Rows, OtherLine[] OtherLines,
         bool FullFormulaScope = false, SqlWriteValue? PositionalSmr = null,FixedExtra[]? ExtraLines = null)
     {
@@ -143,6 +143,19 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // acquire three per-other-line read locks for the same protected data.
         var covered=original.OtherLines.SelectMany(OtherLineDependencies)
             .Select(dependency=>dependency.Target).ToHashSet();
+        // Full graphs exclusively own the act's quantity_graph gate; every
+        // ordinary quantity writer also takes the selected position aggregates.
+        // Logical quantity/formula/history targets remain exact journal/CAS
+        // evidence, not separate native fields. Do not lock them a second time.
+        // Keep real position fields, positional SMR and direct charges locked.
+        if(original.FullFormulaScope)
+            foreach(var row in original.Rows)
+            {
+                covered.Add(row.Target);
+                covered.Add(row.FormulaTarget);
+                covered.Add(row.HistoricalPriceTarget);
+                covered.Add(row.HistoricalWorkTarget);
+            }
         scope = new(SqlActChargeCommand.SharedScopeRequests(original.Header)
             .Append(new(new(SqlWriteEntity.Act,original.Header.ActId,SqlWriteScopeRole.Aggregate,"quantity_graph"),
                 original.FullFormulaScope ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared))
@@ -178,7 +191,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             }))
             .Concat(intent.Expectations.Where(e=>!covered.Contains(e.Target))
                 .Select(e => SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
-            .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
+            .Concat(intent.Changes.Where(c=>!covered.Contains(c.Target))
+                .Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
         // The executor adds the reserved operation and protocol locks.
         if(scope.Requests.Count+2>SqlWriteScopeLocks.MaxRequests)
             throw new SqlWriteDependencyException("Exact KS batch exceeds the transaction scope budget.");
