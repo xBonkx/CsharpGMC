@@ -93,6 +93,16 @@ public sealed class SqlNoteFeedReadbackTests
     {
         var gate = new SqlNoteFeedPublicationGate(new(7, [1, 2], SqlPositionFeedFields.All), Cursor());
         var ticket = gate.TryBegin()!;
+        // Same numeric ID as a displayed position is still a different entity.
+        var unrelatedNote = SqlNoteFeedReadback.Plan(ticket,
+            Page(ticket, [new(SqlWriteEntity.Procurement, 1, "note")]));
+        Assert.Equal(SqlNoteFeedRefreshState.Ready, unrelatedNote.State);
+        Assert.Empty(unrelatedNote.Targets);
+        Assert.Empty(unrelatedNote.ProcurementTargets);
+        var mixedNotes = SqlNoteFeedReadback.Plan(ticket,
+            Page(ticket, [new(SqlWriteEntity.Procurement, 1, "note"), Note(2)]));
+        Assert.Equal(SqlNoteFeedRefreshState.Ready, mixedNotes.State);
+        Assert.Equal(new[] { (2L, SqlPositionFeedFields.Note) }, mixedNotes.Targets);
         var page = Page(ticket, [new(SqlWriteEntity.Procurement, 99, "cost_price"), Note(1)]);
         var plan = SqlNoteFeedReadback.Plan(ticket, page);
         Assert.Equal(SqlNoteFeedRefreshState.RequiresResync, plan.State);
