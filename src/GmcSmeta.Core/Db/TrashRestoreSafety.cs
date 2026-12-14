@@ -74,6 +74,7 @@ public static class TrashRestoreSafety
         {
             if (kind != "object") throw new InvalidDataException("Договор должен восстанавливаться вместе со своим объектом.");
             MustReference(legal, "object_id", objectIds);
+            if (HasReference(legal, "company_id")) RequirePositiveReference(legal, "company_id");
             if (!IsFalse(legal, "archived"))
                 throw new InvalidOperationException("Архивный или неполный юридический договор не восстанавливается автоматически.");
         }
