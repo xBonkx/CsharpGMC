@@ -34,7 +34,8 @@ public partial class ShipmentsPane
         List<SqlServerShipments.ShipmentInfo> Shipments,
         List<SqlServerShipments.ShipmentDocument> Documents,
         List<SqlServerShipments.IssuableRow> Candidates,
-        IReadOnlyDictionary<long, string> DocumentTitles, SqlWriteFeedCursor? Cursor = null);
+        IReadOnlyDictionary<long, string> DocumentTitles, SqlWriteFeedCursor? Cursor = null,
+        IReadOnlySet<string>? EnabledKinds = null, DateTime? Day = null);
 
     private sealed record ShipmentSnapshot(ObjectSnapshot Object, long ShipmentId,
         List<ShipmentPreviewRow> Rows, int LineCount, ShipmentSummaryCounts Counts);
@@ -83,15 +84,26 @@ public partial class ShipmentsPane
     }
 
     private ShipmentSnapshot ReadScopedSnapshot(string nonce, long requestedId, SqlWriteFeedCursor? displayed,
-        CancellationToken token)
+        ObjectSnapshot? cached, CancellationToken token)
     {
         var data = SqlFeedSnapshot.RunOwnedSchema32OnWorker(_connectionString, nonce, (conn, tx, ct) =>
         {
-            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
-            var obj = ReadObjectSnapshot(conn, "", false, ct, tx) with { Cursor = cursor };
+            var day = DateTime.Today;
+            var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
+                probeCursor: cached?.Day == day ? cached.Cursor : null, probeKinds: cached?.EnabledKinds);
+            if (displayed is not null)
+                SqlWorkspaceStartupAdmission.RequireEpoch(displayed.ProtocolEpoch, checkpoint.Cursor.ProtocolEpoch);
+            // Reuse object-wide candidates only after proving the whole feed
+            // window unchanged. Selected shipment lines still come from this tx.
+            var reuse = cached is not null && checkpoint.Unchanged &&
+                (displayed is null || checkpoint.Cursor.IsCompletedContinuationOf(displayed));
+            var obj = (reuse ? cached! : ReadObjectSnapshot(conn, "", false, ct, tx)) with
+            { Cursor = checkpoint.Cursor, EnabledKinds = checkpoint.EnabledKinds, Day = day };
             var current = obj.Shipments.FirstOrDefault(s => s.Id == requestedId) ?? obj.Shipments.LastOrDefault();
             var lines = current is null ? new List<SqlServerShipments.ShipmentLineRow>() :
                 SqlServerShipments.LinesOf(conn, current.Id, token: ct, transaction: tx);
+            if (DateTime.Today != day)
+                throw new InvalidOperationException("Дата изменилась во время загрузки ведомости.");
             return (Object: obj, Current: current, Lines: lines);
         }, token);
         return BuildShipmentSnapshot(data.Object, data.Current, data.Lines, 0, token);
@@ -210,7 +222,7 @@ public partial class ShipmentsPane
             StartupTrace.Mark("shipment_load_begin");
             var snapshot = await Task.Run(() => nonce is null
                 ? ReadSnapshot(targetId, editingFixedId, cached, reusableRevision, token)
-                : ReadScopedSnapshot(nonce, targetId, displayed, token), token);
+                : ReadScopedSnapshot(nonce, targetId, displayed, cached, token), token);
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
             if (!ReadAdmissionCurrent)
             {
@@ -252,7 +264,8 @@ public partial class ShipmentsPane
             if (Current is not null)
                 ApplyShipment(snapshot, snapshot.ShipmentId == targetId ? gridState : null);
             else
-                ClearShipment("Ведомостей пока нет — создайте «+ Ведомость».");
+                ClearShipment(nonce is null ? "Ведомостей пока нет — создайте «+ Ведомость»." :
+                    "Ведомостей пока нет. Создание в S-01 ещё не подключено.");
             _objectSnapshot = snapshot.Object;
             _revision = snapshot.Object.Revision;
             _shipmentSnapshotMayReuse = true;
