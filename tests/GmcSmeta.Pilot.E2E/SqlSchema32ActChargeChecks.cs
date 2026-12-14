@@ -10,7 +10,8 @@ internal static class SqlSchema32ActChargeChecks
         SqlActLifecycleCommand LifecycleConfirmed,SqlActLifecycleCommand LifecycleDelayed,
         SqlKsGroupCommand GroupConfirmed,SqlKsGroupCommand GroupDelayed,
         SqlActPropertiesCommand PropertiesConfirmed,SqlActPropertiesCommand PropertiesDelayed,
-        SqlActAdjustmentCommand AdjustmentConfirmed,SqlActAdjustmentCommand AdjustmentDelayed);
+        SqlActAdjustmentCommand AdjustmentConfirmed,SqlActAdjustmentCommand AdjustmentDelayed,
+        SqlContractDiscountCommand ContractDiscountConfirmed,SqlContractDiscountCommand ContractDiscountDelayed);
     internal static Result Run(string cs,string nonce,Guid session,Guid peer,int contract,int signedContract)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
@@ -1160,13 +1161,95 @@ internal static class SqlSchema32ActChargeChecks
         var adjustAck=Adjust(adjust);
         Check(SqlWriteReceipt.IsConfirmed(session,adjust.Intent,adjustAck) && Adjust(adjust).AlreadyRecorded &&
             AdjustmentBasis().Values is { Override:true,Percent:10d,Cents:-1 },"Discount receipt or readback failed.");
+        // A new native header must carry the actual financial originals.
+        var adjustedPnr=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,
+            linked[1],linked[3],SqlActChargeField.Pnr)),33m,session);
+        var adjustedPnrAck=Applied(adjustedPnr);
+        Check(AdjustmentBasis().Values.Percent==10d,"Charge changed individual discount.");
+        Applied(adjustedPnr.CreateInverse(session,adjustedPnrAck,Guid.NewGuid()));
+        var discountedQtyBasis=LinkedBasis(false);
+        var discountedQty=Quantity(discountedQtyBasis,2m,session);
+        var discountedQtyAck=LinkedApply(discountedQty);
+        LinkedApply(discountedQty.CreateInverse(session,discountedQtyAck,Guid.NewGuid()));
+        Check(LinkedBasis(false).Rows.SequenceEqual(discountedQtyBasis.Rows) &&
+            AdjustmentBasis().Values.Percent==10d,"Discounted quantity inverse failed.");
+
+        SqlContractDiscountCommand.Original ContractRateBasis()=>Await(
+            SqlContractDiscountCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1]));
+        SqlContractDiscountCommand ContractRate(SqlContractDiscountCommand.Original basis,decimal rate)=>
+            SqlContractDiscountCommand.CreateOwnedSchema32(nonce,basis,rate,Guid.NewGuid(),session);
+        SqlWriteExecutionResult RateWrite(SqlContractDiscountCommand command)=>SqlWriteExecutor.Execute(cs,command.Intent,command);
+        SqlWriteExecutionResult RateApplied(SqlContractDiscountCommand command)
+        {
+            var result=RateWrite(command);
+            Check(SqlWriteReceipt.IsConfirmed(session,command.Intent,result),"Contract rate failed: "+result.ErrorType);
+            return result;
+        }
+        var rateOriginal=ContractRateBasis();
+        var rateDisabled=ContractRate(rateOriginal,7m);
+        Check(RateWrite(rateDisabled).State==SqlWriteExecutionState.Rejected,"Disabled contract rate admitted.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var enable=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=@kind AND enabled=0 AND protocol_version=2",conn,tx);
+            enable.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlContractDiscountCommand.FixtureKind;
+            Check(enable.ExecuteNonQuery()==1,"Exact contract discount registration missing.");
+            tx.Commit();
+        }
+        var staleRate=ContractRate(rateOriginal,7m);
+        var ratePeer=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,
+            linked[1],linked[3],SqlActChargeField.Pnr)),34m,peer);
+        var ratePeerAck=Applied(ratePeer);
+        Check(RateWrite(staleRate).State==SqlWriteExecutionState.Rejected,"Stale contract discount admitted.");
+        Applied(ratePeer.CreateInverse(peer,ratePeerAck,Guid.NewGuid()));
+        var ownRate=ContractRate(ContractRateBasis(),7m);
+        RateApplied(ownRate);
+        Check(RateWrite(ownRate).AlreadyRecorded && ContractRateBasis().Rate==7d &&
+            AdjustmentBasis().Values.Percent==10d &&
+            ContractRateBasis().Acts.Single(a=>a.Id==linked[4])==rateOriginal.Acts.Single(a=>a.Id==linked[4]),
+            "Contract rate changed protected acts.");
         var manual=Adjustment(AdjustmentBasis(),"total",123.45m);
         Check(SqlWriteReceipt.IsConfirmed(session,manual.Intent,Adjust(manual)) &&
             AdjustmentBasis().Values.Cents==12345 &&
             GroupBasis(linked[1]).Scope.Acts.Single(a=>a.Id==linked[3]).Total==123.45m,"Manual total not canonical.");
+        RateApplied(ContractRate(ContractRateBasis(),8m));
+        Check(AdjustmentBasis().Values.Cents==12345,"Contract rate changed manual total.");
         var reset=Adjustment(AdjustmentBasis(),"contract",null);
         Check(SqlWriteReceipt.IsConfirmed(session,reset.Intent,Adjust(reset)) &&
-            AdjustmentBasis().Values==adjustOriginal.Values,"Discount reset failed.");
+            AdjustmentBasis().Values is { Override:false,Cents:-1,Percent:8d,ContractRate:8d },
+            "Discount did not inherit current contract rate.");
+        var inheritedDelayed=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,
+            linked[1],linked[3],SqlActChargeField.Pnr)),35m,peer);
+        var propagated=ContractRate(ContractRateBasis(),9m);
+        var propagatedAck=RateApplied(propagated);
+        Check(propagatedAck.Receipt!.Changes.Count==2 && AdjustmentBasis().Values.Percent==9d &&
+            Execute(inheritedDelayed).State==SqlWriteExecutionState.Rejected,"Inherited draft rate was not atomic.");
+        var inheritedCreation=Create(Creation(linked[1]),session);
+        var inheritedCreationAck=Lifecycle(inheritedCreation);
+        Check(SqlWriteReceipt.IsConfirmed(session,inheritedCreation.Intent,inheritedCreationAck),
+            "Creation with inherited discount failed.");
+        var inheritedCreatedId=Await(inheritedCreation.ReadConfirmedCreatedIdAsync(cs,session,inheritedCreationAck));
+        var inheritedCreated=ContractRateBasis().Acts.Single(a=>a.Id==inheritedCreatedId);
+        Check(inheritedCreated.Inherits && inheritedCreated.Rate==9d,"New KS did not inherit current rate.");
+        var inheritedDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,
+            Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],inheritedCreatedId)),
+            Guid.NewGuid(),session);
+        Check(SqlWriteReceipt.IsConfirmed(session,inheritedDelete.Intent,Lifecycle(inheritedDelete)),
+            "Inherited act cleanup failed.");
+        var earlierBasis=Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[4]));
+        var reopenedRate=Signature(earlierBasis,false);
+        var reopenedRateAck=ExecuteSignature(reopenedRate);
+        Check(SqlWriteReceipt.IsConfirmed(session,reopenedRate.Intent,reopenedRateAck) &&
+            reopenedRateAck.Receipt!.Changes.Any(c=>c.Target.Field=="discount_percent") &&
+            ContractRateBasis().Acts.Single(a=>a.Id==linked[4]).Rate==9d,
+            "Unsign did not include inherited discount in the receipt.");
+        RateApplied(ContractRate(ContractRateBasis(),(decimal)rateOriginal.Rate));
+        var restoreSignedRate=Signature(Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(
+            cs,nonce,linked[1],linked[4])),true);
+        Check(SqlWriteReceipt.IsConfirmed(session,restoreSignedRate.Intent,ExecuteSignature(restoreSignedRate)) &&
+            AdjustmentBasis().Values==adjustOriginal.Values,"Rate or signed fixture restoration failed.");
         var sectionBasis=Await(SqlActAdjustmentCommand.CaptureSectionsAsync(cs,nonce,linked[1],linked[3]));
         var sectionId=sectionBasis.Sections.Systems.First().Id;
         var sectionAmounts=new GmcSmeta.Core.Domain.KsActAllocation.SectionAmounts(
@@ -1198,10 +1281,30 @@ internal static class SqlSchema32ActChargeChecks
             throw new InvalidOperationException("Section overrun admitted.");
         }
         catch(ArgumentException) { }
+        var allocatedQtyBasis=LinkedBasis(false);
+        var allocatedQty=Quantity(allocatedQtyBasis,2m,session);
+        var allocatedQtyAck=LinkedApply(allocatedQty);
+        LinkedApply(allocatedQty.CreateInverse(session,allocatedQtyAck,Guid.NewGuid()));
+        var allocatedPnr=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,
+            linked[1],linked[3],SqlActChargeField.Pnr)),36m,session);
+        var allocatedPnrAck=Applied(allocatedPnr);
+        Applied(allocatedPnr.CreateInverse(session,allocatedPnrAck,Guid.NewGuid()));
+        Refuse(()=>Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3],SqlActChargeField.Smr)));
+        Refuse(()=>Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3],SqlActChargeField.Transport)));
+        Check(AdjustmentBasis().Values.Json==sectionReadback.Basis.Values.Json,
+            "Ordinary quantity or PNR edited manual section allocation.");
+        var allocatedSign=Signature(Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3])),true);
+        Check(SqlWriteReceipt.IsConfirmed(session,allocatedSign.Intent,ExecuteSignature(allocatedSign)),
+            "Allocated act could not be signed.");
+        var allocatedUnsign=Signature(Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3])),false);
+        Check(SqlWriteReceipt.IsConfirmed(session,allocatedUnsign.Intent,ExecuteSignature(allocatedUnsign)),
+            "Allocated act could not be reopened.");
         var adjustedDelayed=Adjustment(AdjustmentBasis(),"total",1m);
+        var delayedRate=ContractRate(ContractRateBasis(),5m);
+        Pass("s1_schema32_contract_discount_inheritance_protected_acts_exact_receipts_and_adjusted_editors");
         Pass("s1_schema32_act_adjustments_discount_manual_total_reset_sections_and_peer_conflict");
         Pass("s1_schema32_ks_group_exact_order_deductions_rename_dissolve_merge_transfer_signed_peer_conflict_and_replay");
         return new(outcomes.ToArray(),redo,delayedCharge,qtyRedo,delayedQty,
-            sign,delayedSignature,create,delayedCreation,orderGroup,groupDelayed,props,delayedProps,adjust,adjustedDelayed);
+            sign,delayedSignature,create,delayedCreation,orderGroup,groupDelayed,props,delayedProps,adjust,adjustedDelayed,ownRate,delayedRate);
     }
 }

@@ -79,7 +79,8 @@ public partial class ActsEditorView
         if(!details.Signed && enabled.Contains(SqlActChargeCommand.FixtureKind))
         {
             var fields=Enum.GetValues<SqlActChargeField>()
-                .Where(field=>SqlActChargeOriginal.SupportsMode(field,details.SmrMode)).ToArray();
+                .Where(field=>SqlActChargeOriginal.SupportsMode(field,details.SmrMode,
+                    !string.IsNullOrEmpty(details.SectionAmountsJson))).ToArray();
             if(fields.Length>0)
                 try
                 {

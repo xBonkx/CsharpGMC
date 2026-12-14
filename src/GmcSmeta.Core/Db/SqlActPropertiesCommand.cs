@@ -186,7 +186,10 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         var readback=ReadNative(conn,tx,h.ContractId,n.ActId);
         if(readback.DsNo!=edit.DsNo || readback.DsDate!=edit.DsDate || readback.DsExtra!=edit.DsExtra ||
             readback.Identity.ActNumber!=edit.Number || readback.Identity.Date!=edit.Date ||
-            readback.Identity.From!=edit.PeriodFrom || readback.Identity.To!=edit.PeriodTo)
+            readback.Identity.From!=edit.PeriodFrom || readback.Identity.To!=edit.PeriodTo ||
+            readback.Identity.ContractDiscount!=h.ContractDiscount || readback.Identity.Discount!=h.Discount ||
+            readback.Identity.DiscountOverride!=h.DiscountOverride || readback.Identity.ManualTotalCents!=h.ManualTotalCents ||
+            readback.Identity.SectionJson!=h.SectionJson || readback.Identity.SmrBySystem!=h.SmrBySystem)
             throw new InvalidDataException("Точные реквизиты КС-2 не подтверждены.");
         if(legal is not null && groupPlan is null)
             KsExplicitGroups.RequireSignedHistoryUnchanged(legal,

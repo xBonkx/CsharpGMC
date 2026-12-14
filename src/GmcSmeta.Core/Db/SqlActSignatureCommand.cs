@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -26,8 +27,15 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
     {
         FixtureNonce=nonce; this.original=original; this.desired=desired;
         var h=original.Header;
-        Intent=new(operation,session,FixtureKind,
-            [new(Target(h.ActId),SqlWriteValue.From(h.Identity.Signed),SqlWriteValue.From(desired))],
+        var changes=new List<SqlWriteChange>
+        {
+            new(Target(h.ActId),SqlWriteValue.From(h.Identity.Signed),SqlWriteValue.From(desired))
+        };
+        var rate=ResultRate(h.Identity,desired);
+        if(!SqlWriteValue.From(rate).Equals(SqlWriteValue.From(h.Identity.Discount)))
+            changes.Add(new(new(SqlWriteEntity.Act,h.ActId,"discount_percent"),
+                SqlWriteValue.From(h.Identity.Discount),SqlWriteValue.From(rate)));
+        Intent=new(operation,session,FixtureKind,changes,
             h.Dependencies().Append(new(SqlActChargeCommand.Target(h),h.Value))
                 .Append(new(new(SqlWriteEntity.Act,h.ActId,"signature_snapshot"),
                     SqlWriteValue.From(original.Digest))),protocolEpoch:h.Identity.Epoch);
@@ -37,8 +45,12 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
             .Append(new(new(SqlWriteEntity.Contract,h.Identity.ContractId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive))
             .Append(new(new(SqlWriteEntity.Act,h.ActId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive))
             .Concat(Intent.Expectations.Select(e=>SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared)))
-            .Append(SqlPlainPositionRead.FieldScope(Target(h.ActId),SqlWriteLockMode.Exclusive)));
+            .Concat(Intent.Changes.Select(change=>SqlPlainPositionRead.FieldScope(change.Target,SqlWriteLockMode.Exclusive))));
     }
+
+    private static double ResultRate(SqlActChargeOriginal.Scope identity,bool signed)=>
+        DiscountPolicy.InheritsContractRate(signed,identity.DiscountOverride,identity.ManualTotalCents)
+            ? identity.ContractDiscount : identity.Discount;
 
     internal static Original FromProjection(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
         SqlServerActs.ActInfo act,SqlServerActs.ActDetails details,SqlServerActs.ActSheetData sheet,
@@ -122,12 +134,14 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         if(SqlServerActs.ApplySignature(conn,tx,h.ActId,h.Identity.ContractId,h.Identity.ActNumber,
             h.Identity.Signed,desired,schema31:true) is { } error)
             throw new SqlWriteDependencyException(error);
-        // In the admitted shape both act and contract discounts are zero;
-        // the shared unsign rule cannot change any financial field.
+        // Reopening an inherited-rate act deliberately refreshes its
+        // discount. Signed history and explicit/manual rates stay immutable.
         var after=SqlActChargeOriginal.Read(conn,tx,h.Identity.ContractId,h.ActId,SqlActChargeField.Pnr,
             requireUnstaged:true,expectedSigned:desired);
-        if(after.Identity!=(h.Identity with { Signed=desired }) || !after.Value.Equals(h.Value))
+        if(after.Identity!=(h.Identity with { Signed=desired,Discount=ResultRate(h.Identity,desired) }) ||
+            !after.Value.Equals(h.Value))
             throw new InvalidDataException("Signature changed an unjournaled dependency.");
-        return new(intent,[new(Target(h.ActId),SqlWriteValue.From(h.Identity.Signed),SqlWriteValue.From(desired))]);
+        return new(intent,intent.Changes.Select(change=>new SqlWriteAppliedChange(change.Target,change.Expected,
+            change.Target==Target(h.ActId)?SqlWriteValue.From(after.Identity.Signed):SqlWriteValue.From(after.Identity.Discount))));
     }
 }

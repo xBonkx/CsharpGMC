@@ -689,6 +689,13 @@ internal static class SqlSchema32NoteWriterChecks
             SqlWriteExecutor.Execute(cs,ksCharge.AdjustmentDelayed.Intent,ksCharge.AdjustmentDelayed).State==SqlWriteExecutionState.ConfirmedFenced,
             "Frozen KS adjustment lost receipt or admitted replay.");
         Pass("s1_schema32_act_adjustment_freeze_and_terminal_evidence");
+        Check(SqlWriteExecutor.Execute(cs,ksCharge.ContractDiscountDelayed.Intent,ksCharge.ContractDiscountDelayed).State==SqlWriteExecutionState.Rejected &&
+            SqlWriteReceipt.IsConfirmed(session,ksCharge.ContractDiscountConfirmed.Intent,
+                SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,ksCharge.ContractDiscountConfirmed.Intent)) &&
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,ksCharge.ContractDiscountDelayed.Intent).State==SqlWriteExecutionState.ConfirmedFenced &&
+            SqlWriteExecutor.Execute(cs,ksCharge.ContractDiscountDelayed.Intent,ksCharge.ContractDiscountDelayed).State==SqlWriteExecutionState.ConfirmedFenced,
+            "Frozen contract discount lost receipt or admitted replay.");
+        Pass("s1_schema32_contract_discount_freeze_and_terminal_evidence");
         Check(SqlWriteExecutor.Execute(cs,mixed.Delayed.Intent,mixed.Delayed).State==SqlWriteExecutionState.Rejected &&
             SqlWriteReceipt.IsConfirmed(session,mixed.Confirmed.Intent,
                 SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,mixed.Confirmed.Intent)) &&

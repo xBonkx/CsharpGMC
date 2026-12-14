@@ -138,6 +138,7 @@ public sealed class SqlSchema32NoteAdmissionTests
     [InlineData(SqlKsGroupCommand.FixtureKind)]
     [InlineData(SqlActPropertiesCommand.FixtureKind)]
     [InlineData(SqlActAdjustmentCommand.FixtureKind)]
+    [InlineData(SqlContractDiscountCommand.FixtureKind)]
     public void Schema32FinancialKindsRequireOwnedTransportAndExactAdapters(string kind)
     {
         var intent = Intent(kind);
@@ -165,6 +166,7 @@ public sealed class SqlSchema32NoteAdmissionTests
         Assert.Throws<InvalidOperationException>(() => SqlKsGroupCommand.CaptureOverviewOwnedSchema32Async(cs,Nonce,7));
         Assert.Throws<InvalidOperationException>(() => SqlActAdjustmentCommand.CaptureOwnedSchema32Async(cs,Nonce,7,8));
         Assert.Throws<InvalidOperationException>(() => SqlActAdjustmentCommand.CaptureSectionsAsync(cs,Nonce,7,8));
+        Assert.Throws<InvalidOperationException>(() => SqlContractDiscountCommand.CaptureOwnedSchema32Async(cs,Nonce,7));
     }
 
     private sealed class WrongAdapter(string kind = SqlSchema32NoteCommand.CommandKind) : ISqlWriteAdapter
@@ -179,7 +181,7 @@ public sealed class SqlSchema32NoteAdmissionTests
     public void ExecutorRejectsImpersonatedFixtureKindBeforePreparingSql()
     {
         var kinds = SqlWriteProtocolAdmission.Fixture32Kinds.ToArray();
-        Assert.Equal(17, kinds.Length);
+        Assert.Equal(18, kinds.Length);
         Assert.Equal(kinds.Length, kinds.Distinct(StringComparer.Ordinal).Count());
         foreach (var kind in kinds)
         {

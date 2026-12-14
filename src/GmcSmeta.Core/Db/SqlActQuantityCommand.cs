@@ -93,7 +93,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var expected=h.Identity.SmrMode=="pos"
             ? new[]{SqlActChargeField.Pnr,SqlActChargeField.Transport}
             : new[]{SqlActChargeField.Pnr,SqlActChargeField.Transport,SqlActChargeField.Smr};
-        if(!graph.FullFormulaScope || totals.Id!=h.Identity.ContractId ||
+        if(!graph.FullFormulaScope || h.Identity.SectionJson.Length!=0 || totals.Id!=h.Identity.ContractId ||
             acts.Count>64 || acts.Any(a=>a.ContractId!=h.Identity.ContractId) ||
             acts.Select(a=>a.Id).Distinct().Count()!=acts.Count || acts.Count(a=>a.Id==h.ActId)!=1 ||
             !selected.Select(c=>c.Field).SequenceEqual(expected) ||

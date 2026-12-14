@@ -9,13 +9,15 @@ internal enum SqlActChargeField { Pnr, Transport, Smr }
 /// <summary>Direct KS-2 charge original for an ordinary legal main or explicitly
 /// linked annex. Quantity and full-rest callers additionally exclude staged
 /// documents. Exact draft act, including validated saved KS-3 membership;
-/// no special forms, allocations or financial overrides.</summary>
+/// ordinary discount and allocation fields are exact dependencies.</summary>
 internal sealed class SqlActChargeOriginal
 {
     internal sealed record Scope(Guid Epoch,long ObjectId,long ContractId,long AgreementId,string AgreementVersion,
         string DocumentNumber,string Form,string ActNumber,DateTime Date,DateTime From,DateTime To,string SmrMode,
         string DocumentKind,long? BaseContractId,string AnnexNumber,string? BaseNumber,bool Signed,
-        string? ExplicitGroup=null,string? GroupFingerprint=null);
+        string? ExplicitGroup=null,string? GroupFingerprint=null,
+        double ContractDiscount=0d,double Discount=0d,bool DiscountOverride=false,
+        long ManualTotalCents=-1,string SectionJson="",bool SmrBySystem=false);
     internal Scope Identity { get; }
     internal long ActId { get; }
     internal SqlActChargeField Field { get; }
@@ -28,10 +30,10 @@ internal sealed class SqlActChargeOriginal
 
     // Contract calculation mode is not act allocation mode. The ordinary
     // draft stores manual SMR in sum/percent/systems; only pos recalculates
-    // the act's stored SMR from its rows. The SQL guard still excludes
-    // manual section amounts and smr_by_system.
-    internal static bool SupportsMode(SqlActChargeField field,string mode) =>
-        ActCommandPolicy.CanEditCharge(field.ToString(),mode,manualSections:false) &&
+    // the act's stored SMR from its rows. Manual allocations use their
+    // dedicated atomic writer; quantities and PNR remain editable.
+    internal static bool SupportsMode(SqlActChargeField field,string mode,bool manualSections=false) =>
+        ActCommandPolicy.CanEditCharge(field.ToString(),mode,manualSections) &&
         (field!=SqlActChargeField.Smr || mode is "sum" or "percent" or "systems");
 
     internal static SqlWriteValue Prepare(decimal amount)
@@ -77,10 +79,10 @@ internal sealed class SqlActChargeOriginal
             LEFT JOIN dbo.contracts b ON b.id=c.base_contract_id
             CROSS JOIN dbo.gmc_write_protocol pm
         """;
-    internal const string DocumentEligibility = LegalDocumentEligibility + " AND c.discount_percent=0 ";
-    private const string LegalDocumentEligibility = """
+    internal const string DocumentEligibility = """
          AND pm.id=1 AND pm.protocol_version=2 AND o.archived=0 AND g.archived=0
               AND DATALENGTH(c.number)>0 AND c.form=N''
+              AND c.discount_percent BETWEEN 0 AND 100
               AND (c.company_id=g.company_id OR (c.company_id IS NULL AND g.company_id IS NULL))
               AND c.stage_of IS NULL AND c.stage_rest=0
               AND ((c.kind=N'main' AND c.base_contract_id IS NULL AND DATALENGTH(c.annex_number)=0)
@@ -105,35 +107,35 @@ internal sealed class SqlActChargeOriginal
         """;
 
     internal static SqlActChargeOriginal Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
-        SqlActChargeField field,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false,
-        bool adjustmentOnly=false) =>
-        ReadGroup(conn,tx,contractId,actId,[field],token,requireUnstaged,expectedSigned,adjustmentOnly:adjustmentOnly).Single();
+        SqlActChargeField field,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false) =>
+        ReadGroup(conn,tx,contractId,actId,[field],token,requireUnstaged,expectedSigned).Single();
 
     internal static SqlActChargeOriginal[] ReadGroup(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
         IEnumerable<SqlActChargeField> fields,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false,
-        SqlActChargeOriginal? currentInTransaction=null,bool adjustmentOnly=false)
+        SqlActChargeOriginal? currentInTransaction=null)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         if(actId<=0) throw new ArgumentOutOfRangeException(nameof(actId));
         var selection=RequireFields(fields);
-        if(adjustmentOnly && (selection.Length!=1 || selection[0]!=SqlActChargeField.Pnr))
-            throw new ArgumentException("Adjustment-only legal header must not admit charge edits.");
         using var cmd=new SqlCommand("""
             SELECT pm.epoch,c.object_id,c.agreement_id,CONVERT(varchar(16),g.row_version,2),
                    c.number,c.form,a.number,a.[date],a.period_from,a.period_to,
             """ + " ISNULL(c.smr_mode,N''),c.kind,c.base_contract_id,c.annex_number,b.number," +
             string.Join(",",selection.Select(field=>"a.["+Column(field)+"]")) + ", " + """
-            (SELECT m.[value] FROM dbo.meta m WHERE m.[key]=N'ks3_explicit:v1:'+CONVERT(nvarchar(32),c.agreement_id))
+            (SELECT m.[value] FROM dbo.meta m WHERE m.[key]=N'ks3_explicit:v1:'+CONVERT(nvarchar(32),c.agreement_id)),
+            c.discount_percent,a.discount_percent,a.discount_override,a.manual_total_cents,a.section_amounts_json,a.smr_by_system
             FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
             """ + " " + DocumentJoins + " " + """
             WHERE a.id=@act AND c.id=@cid
               AND a.signed=@signed
-            """ + " " + (adjustmentOnly?LegalDocumentEligibility:DocumentEligibility) + " " + """
+            """ + " " + DocumentEligibility + " " + """
               AND a.[date] IS NOT NULL AND a.period_from IS NOT NULL AND a.period_to IS NOT NULL
               AND a.period_from<=a.period_to AND a.period_to<=a.[date] AND DATALENGTH(a.number)>0
               AND a.gross_adjustment_cents=0
-              AND (@adjustment=1 OR (a.discount_override=0 AND a.manual_total_cents=-1
-                  AND DATALENGTH(a.section_amounts_json)=0 AND a.smr_by_system=0 AND a.discount_percent=0))
+              AND a.discount_percent BETWEEN 0 AND 100
+              AND a.manual_total_cents BETWEEN -1 AND 100000000000000
+              AND a.discount_override IS NOT NULL AND a.section_amounts_json IS NOT NULL
+              AND a.smr_by_system IS NOT NULL
               AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id
                   WHERE al.act_id=a.id AND (p.out_of_kp<>0 OR p.stage_src IS NOT NULL))
               AND NOT (
@@ -143,7 +145,6 @@ internal sealed class SqlActChargeOriginal
         cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
         cmd.Parameters.Add("@unstaged",SqlDbType.Bit).Value=requireUnstaged;
         cmd.Parameters.Add("@signed",SqlDbType.Bit).Value=expectedSigned;
-        cmd.Parameters.Add("@adjustment",SqlDbType.Bit).Value=adjustmentOnly;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         var result=new SqlActChargeOriginal[selection.Length];
         string? ledger;
@@ -156,9 +157,20 @@ internal sealed class SqlActChargeOriginal
                 reader.GetDateTime(7),reader.GetDateTime(8),reader.GetDateTime(9),reader.GetString(10),
                 reader.GetString(11),reader.IsDBNull(12)?null:SqlInteger.ReadInt64(reader,12),reader.GetString(13),
                 reader.IsDBNull(14)?null:reader.GetString(14),expectedSigned);
+            var financial=16+selection.Length;
+            scope=scope with { ContractDiscount=reader.GetDouble(financial),Discount=reader.GetDouble(financial+1),
+                DiscountOverride=reader.GetBoolean(financial+2),ManualTotalCents=SqlInteger.ReadInt64(reader,financial+3),
+                SectionJson=reader.GetString(financial+4),SmrBySystem=reader.GetBoolean(financial+5) };
+            if(!double.IsFinite(scope.ContractDiscount) || !double.IsFinite(scope.Discount) ||
+                scope.SectionJson.Length>SqlWriteBinaryCodec.MaxTextLength)
+                throw new SqlWriteDependencyException("Некорректные финансовые реквизиты КС-2.");
+            if(scope.SectionJson.Length>0 && currentInTransaction is null)
+                try { _=KsActAllocation.ReadManual(scope.SectionJson); }
+                catch(Exception ex) when(ex is FormatException or System.Text.Json.JsonException or InvalidOperationException or OverflowException)
+                { throw new SqlWriteDependencyException("Некорректная разбивка КС-2."); }
             for(var i=0;i<selection.Length;i++)
             {
-                if(reader.IsDBNull(15+i) || !SupportsMode(selection[i],scope.SmrMode))
+                if(reader.IsDBNull(15+i) || !SupportsMode(selection[i],scope.SmrMode,scope.SectionJson.Length>0))
                     throw new SqlWriteDependencyException("Exact reversible native charge unavailable.");
                 var amount=reader.GetDouble(15+i);
                 if(!double.IsFinite(amount) || amount<0 || amount>1_000_000_000_000d)
@@ -241,9 +253,12 @@ internal sealed class SqlActChargeOriginal
         yield return new(new(SqlWriteEntity.Act,ActId,"date"),SqlWriteValue.From(s.Date));
         yield return new(new(SqlWriteEntity.Act,ActId,"period_from"),SqlWriteValue.From(s.From));
         yield return new(new(SqlWriteEntity.Act,ActId,"period_to"),SqlWriteValue.From(s.To));
-        yield return new(new(SqlWriteEntity.Act,ActId,"manual_total_cents"),SqlWriteValue.From(-1L));
-        yield return new(new(SqlWriteEntity.Act,ActId,"discount_override"),SqlWriteValue.From(false));
-        yield return new(new(SqlWriteEntity.Act,ActId,"section_amounts_json"),SqlWriteValue.From(""));
+        yield return new(new(SqlWriteEntity.Contract,s.ContractId,"discount_percent"),SqlWriteValue.From(s.ContractDiscount));
+        yield return new(new(SqlWriteEntity.Act,ActId,"discount_percent"),SqlWriteValue.From(s.Discount));
+        yield return new(new(SqlWriteEntity.Act,ActId,"manual_total_cents"),SqlWriteValue.From(s.ManualTotalCents));
+        yield return new(new(SqlWriteEntity.Act,ActId,"discount_override"),SqlWriteValue.From(s.DiscountOverride));
+        yield return new(new(SqlWriteEntity.Act,ActId,"section_amounts_json"),SqlWriteValue.From(s.SectionJson));
+        yield return new(new(SqlWriteEntity.Act,ActId,"smr_by_system"),SqlWriteValue.From(s.SmrBySystem));
     }
 
     internal SqlActChargeOriginal Advance(SqlWriteValue value)=>new(Identity,ActId,Field,value);

@@ -21,7 +21,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     private readonly SqlWriteScopePlan scope;
 
     internal sealed record CreationOriginal(Guid Epoch,long AgreementId,string AgreementVersion,
-        SqlServerKsContractScope.Scope Scope,DateTime? ContractStart,string Digest)
+        SqlServerKsContractScope.Scope Scope,DateTime? ContractStart,string Digest,double ContractDiscount=0d)
     {
         internal long ContractId=>Scope.SelectedDocumentId;
     }
@@ -39,6 +39,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             Intent=new(operation,session,FixtureKind,
                 [new(target,SqlWriteValue.From(null),SqlWriteValue.From(operation.ToString("N")))],
                 [new(new(SqlWriteEntity.Contract,doc.Id,"ks_creation_snapshot"),SqlWriteValue.From(create.Digest)),
+                 new(new(SqlWriteEntity.Contract,doc.Id,"discount_percent"),SqlWriteValue.From(create.ContractDiscount)),
                  new(new(SqlWriteEntity.Contract,doc.Id,"ks_creation_period"),SqlWriteValue.From(
                     SqlActSignatureCommand.Digest(period)))],protocolEpoch:create.Epoch);
             scope=new(new SqlWriteScopeRequest[]
@@ -90,11 +91,11 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         }
     }
 
-    private static (Guid Epoch,long Agreement,string Version) ReadIdentity(SqlConnection conn,SqlTransaction tx,
+    private static (Guid Epoch,long Agreement,string Version,double Discount) ReadIdentity(SqlConnection conn,SqlTransaction tx,
         long contractId,CancellationToken token,bool requireEnabled=false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
-        using var cmd=new SqlCommand("SELECT pm.epoch,g.id,CONVERT(varchar(16),g.row_version,2) FROM dbo.contracts c "+
+        using var cmd=new SqlCommand("SELECT pm.epoch,g.id,CONVERT(varchar(16),g.row_version,2),c.discount_percent FROM dbo.contracts c "+
             SqlActChargeOriginal.DocumentJoins+" WHERE c.id=@cid AND 1=1 "+
             SqlActChargeOriginal.DocumentEligibility+" AND ("+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+")"+
             (requireEnabled ? " AND EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2 AND enabled=1)" : ""),conn,tx);
@@ -104,7 +105,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         using var cancel=SqlReadCancellation.Register(cmd,token);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
         if(!reader.Read()) throw new SqlWriteDependencyException("Документ вне проверенного состава КС.");
-        var result=(reader.GetGuid(0),SqlInteger.ReadInt64(reader,1),reader.GetString(2));
+        var result=(reader.GetGuid(0),SqlInteger.ReadInt64(reader,1),reader.GetString(2),reader.GetDouble(3));
         if(reader.Read() || reader.NextResult()) throw new SqlWriteDependencyException("Неоднозначная принадлежность КС.");
         return result;
     }
@@ -128,9 +129,9 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         // Hash once on the read worker; the UI submits the bounded digest,
         // not another serialization of the entire agreement on confirmation.
         var digest=SqlActSignatureCommand.Digest(new {
-            identity.Agreement,identity.Version,scope.SelectedDocumentId,scope.AgreementNumber,
+            identity.Agreement,identity.Version,identity.Discount,scope.SelectedDocumentId,scope.AgreementNumber,
             scope.Documents,scope.Acts,scope.Storage,Start=start });
-        return new(identity.Epoch,identity.Agreement,identity.Version,scope,start,digest);
+        return new(identity.Epoch,identity.Agreement,identity.Version,scope,start,digest,identity.Discount);
     }
 
     internal static Task<CreationOriginal> CaptureCreationAsync(string cs,string nonce,long contractId,
@@ -213,6 +214,11 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 created.Smr!=0m || created.Transport!=0m || created.Pnr!=0m ||
                 ReadCreatedId(conn,tx,creation.ContractId,intent.OperationId,requireAct:true)!=id)
                 throw new InvalidDataException("Новая КС не соответствует подтверждённой операции.");
+            var createdHeader=SqlActChargeOriginal.Read(conn,tx,creation.ContractId,id,SqlActChargeField.Pnr,requireUnstaged:true);
+            if(createdHeader.Identity.Discount!=current.ContractDiscount || createdHeader.Identity.ContractDiscount!=current.ContractDiscount ||
+                createdHeader.Identity.DiscountOverride || createdHeader.Identity.ManualTotalCents!=-1 ||
+                createdHeader.Identity.SectionJson.Length!=0 || createdHeader.Identity.SmrBySystem)
+                throw new InvalidDataException("Новая КС не унаследовала скидку договора.");
             // Native numbering may create a new natural group, but must
             // never pull a new act into an existing saved group.
             if(current.Scope.ExplicitGroups.Groups.Length>0)

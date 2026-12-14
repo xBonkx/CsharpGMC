@@ -1,0 +1,171 @@
+using System.Data;
+using System.Globalization;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>One document's final discount, including its inheriting drafts.
+/// The existing propagation SQL is reused; protected act rates and exact
+/// financial confirmation are rechecked in the caller's scoped transaction.</summary>
+internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
+{
+    internal const string FixtureKind="fixture32_contract_discount";
+    internal string FixtureNonce { get; }
+    internal SqlWriteIntent Intent { get; }
+    public string Kind=>FixtureKind;
+
+    internal sealed record ActRate(long Id,bool Signed,bool Override,long ManualCents,double Rate)
+    {
+        internal bool Inherits=>DiscountPolicy.InheritsContractRate(Signed,Override,ManualCents);
+    }
+    internal sealed record Original(Guid Epoch,long ContractId,long ObjectId,long AgreementId,
+        string AgreementVersion,long? BaseId,double Rate,ActRate[] Acts,string FinancialDigest);
+    private readonly Original original;
+    private readonly decimal percent;
+    private readonly SqlWriteScopePlan scope;
+
+    private SqlContractDiscountCommand(string nonce,Original original,decimal percent,Guid operation,Guid session)
+    {
+        if(!Guid.TryParseExact(nonce,"N",out _) || percent is <0m or >100m ||
+            AsDecimal((double)percent)!=percent)
+            throw new ArgumentException("Точная скидка договора должна быть от 0 до 100%.");
+        // Freeze the exact membership at submission. A later UI refresh
+        // cannot replace the original array behind an already prepared command.
+        original=original with { Acts=original.Acts.ToArray() };
+        FixtureNonce=nonce; this.original=original; this.percent=percent;
+        var desired=(double)percent;
+        var changes=new List<SqlWriteChange>
+        {
+            new(new(SqlWriteEntity.Contract,original.ContractId,"discount_percent"),
+                SqlWriteValue.From(original.Rate),SqlWriteValue.From(desired))
+        };
+        if(original.Rate!=desired)
+            changes.AddRange(original.Acts.Where(a=>a.Inherits).Select(a=>
+                new SqlWriteChange(new(SqlWriteEntity.Act,a.Id,"discount_percent"),
+                    SqlWriteValue.From(a.Rate),SqlWriteValue.From(desired))));
+        Intent=new(operation,session,FixtureKind,changes,
+            [new(new(SqlWriteEntity.Contract,original.ContractId,"discount_snapshot"),
+                SqlWriteValue.From(SqlActSignatureCommand.Digest(original)))],protocolEpoch:original.Epoch);
+        var requests=new List<SqlWriteScopeRequest>
+        {
+            new(new(SqlWriteEntity.Object,original.ObjectId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Object,original.ObjectId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Agreement,original.AgreementId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Agreement,original.AgreementId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Agreement,original.AgreementId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Agreement,original.AgreementId,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Contract,original.ContractId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive),
+            new(new(SqlWriteEntity.Contract,original.ContractId,SqlWriteScopeRole.Structure),SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Contract,original.ContractId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared)
+        };
+        if(original.BaseId is long baseId)
+            requests.AddRange([
+                new(new(SqlWriteEntity.Contract,baseId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
+                new(new(SqlWriteEntity.Contract,baseId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
+                new(new(SqlWriteEntity.Contract,baseId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared)]);
+        scope=new(requests);
+    }
+
+    private static decimal AsDecimal(double value)=>decimal.Parse(value.ToString("R",CultureInfo.InvariantCulture),
+        NumberStyles.Float,CultureInfo.InvariantCulture);
+
+    private static ActRate[] ReadRates(SqlConnection conn,SqlTransaction tx,long contract,CancellationToken token)
+    {
+        using var cmd=new SqlCommand("SELECT id,signed,discount_override,manual_total_cents,discount_percent "+
+            "FROM dbo.acts WHERE contract_id=@id ORDER BY id",conn,tx);
+        cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contract;
+        using var cancellation=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        var result=new List<ActRate>();
+        while(reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if(result.Count>=4096 || Enumerable.Range(0,5).Any(reader.IsDBNull))
+                throw new SqlWriteDependencyException("Нет полного исходного состава ставок КС.");
+            var row=new ActRate(SqlInteger.ReadInt64(reader,0),reader.GetBoolean(1),reader.GetBoolean(2),
+                SqlInteger.ReadInt64(reader,3),reader.GetDouble(4));
+            if(!double.IsFinite(row.Rate) || row.Rate is <0 or >100 ||
+                row.ManualCents is <-1 or >100000000000000L)
+                throw new SqlWriteDependencyException("Некорректная ставка КС.");
+            result.Add(row);
+        }
+        return result.ToArray();
+    }
+
+    private static Original Read(SqlConnection conn,SqlTransaction tx,long contract,CancellationToken token=default)
+    {
+        SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contract,token);
+        using var cmd=new SqlCommand("SELECT pm.epoch,c.object_id,g.id,CONVERT(varchar(16),g.row_version,2),"+
+            "c.base_contract_id,c.discount_percent,o.name,t.rules FROM dbo.contracts c "+
+            SqlActChargeOriginal.DocumentJoins+" LEFT JOIN dbo.tags t ON t.[key]=c.form "+
+            "WHERE c.id=@id AND c.locked=0 "+SqlActChargeOriginal.DocumentEligibility+
+            " AND ("+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+")",conn,tx);
+        cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contract;
+        cmd.Parameters.Add("@unstaged",SqlDbType.Bit).Value=true;
+        using var cancellation=SqlReadCancellation.Register(cmd,token);
+        Guid epoch; long objectId,agreement; string version; long? baseId; double rate;
+        using(var reader=SqlReadCancellation.ExecuteReader(cmd,token))
+        {
+            if(!reader.Read()) throw new SqlWriteDependencyException("Договор вне проверенного состава скидки.");
+            epoch=reader.GetGuid(0); objectId=SqlInteger.ReadInt64(reader,1); agreement=SqlInteger.ReadInt64(reader,2);
+            version=reader.GetString(3); baseId=reader.IsDBNull(4)?null:SqlInteger.ReadInt64(reader,4); rate=reader.GetDouble(5);
+            var name=reader.IsDBNull(6)?"":reader.GetString(6);
+            var rules=reader.IsDBNull(7)?"":reader.GetString(7);
+            if(!double.IsFinite(rate) || !DiscountPolicy.SupportsDiscount(
+                KsFinancialPolicy.HasRule(rules,"vat_top"),KsFinancialPolicy.HasRule(rules,"ks_dns"),"",name) ||
+                reader.Read() || reader.NextResult())
+                throw new SqlWriteDependencyException("Скидка доступна только для обычной формы КС.");
+        }
+        var rates=ReadRates(conn,tx,contract,token);
+        var (totals,rulesSnapshot)=Totals.ReadOneWithRules(conn,checked((int)contract),token,tx,32);
+        var acts=SqlServerActs.ActsOfVersion(conn,contract,tx,32,token);
+        if(totals is null || totals.Id!=contract || !rates.Select(a=>a.Id).SequenceEqual(acts.Select(a=>a.Id).OrderBy(id=>id)))
+            throw new SqlWriteDependencyException("Нет точного финансового снимка договора.");
+        return new(epoch,contract,objectId,agreement,version,baseId,rate,rates,
+            SqlActSignatureCommand.Digest(new { totals,rulesSnapshot,Acts=acts }));
+    }
+
+    internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contract,
+        CancellationToken token=default)=>SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            _=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
+            return Read(conn,tx,contract,ct);
+        },token);
+
+    internal static SqlContractDiscountCommand CreateOwnedSchema32(string nonce,Original original,decimal percent,
+        Guid operation,Guid session)=>new(nonce,original,percent,operation,session);
+
+    // A contract-rate change is a structural financial confirmation, not
+    // a cell inverse: reopening or creating acts can change its affected set.
+    // Reversal requires a fresh reviewed confirmation of that set.
+    private void RequireIntent(SqlWriteIntent intent)
+    {
+        if(intent.RequestFingerprint!=Intent.RequestFingerprint) throw new ArgumentException("Exact contract discount intent required.");
+    }
+    public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent){RequireIntent(intent);return scope;}
+    public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>RequireIntent(intent);
+
+    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    {
+        RequireIntent(intent);
+        var current=Read(conn,tx,original.ContractId);
+        if(current with { Acts=original.Acts }!=original || !current.Acts.SequenceEqual(original.Acts))
+            throw new SqlWriteDependencyException("Скидка, суммы или состав КС изменились после подтверждения.");
+        var changed=current.Rate!=(double)percent;
+        if(SqlServerActs.ApplyContractDiscount(conn,tx,current.ContractId,AsDecimal(current.Rate),percent,
+            current.Acts.Count(a=>a.Inherits)) is { } error)
+            throw new SqlWriteDependencyException(error);
+        using var cmd=new SqlCommand("SELECT discount_percent FROM dbo.contracts WHERE id=@id",conn,tx);
+        cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=current.ContractId;
+        if(cmd.ExecuteScalar() is not double rate || rate!=(double)percent)
+            throw new InvalidDataException("Скидка договора не подтверждена.");
+        var after=ReadRates(conn,tx,current.ContractId,default);
+        var expected=current.Acts.Select(a=>changed && a.Inherits?a with { Rate=rate }:a);
+        if(!after.SequenceEqual(expected))
+            throw new InvalidDataException("Изменены подписанные, индивидуальные или ручные ставки КС.");
+        var afterById=after.ToDictionary(a=>a.Id);
+        return new(intent,intent.Changes.Select(change=>new SqlWriteAppliedChange(change.Target,change.Expected,
+            SqlWriteValue.From(change.Target.Entity==SqlWriteEntity.Contract?rate:afterById[change.Target.Id].Rate))));
+    }
+}

@@ -69,6 +69,20 @@ public static partial class SqlServerActs
                 return SqlServerDatabase.SaveResult.Fail("Скидка доступна только для обычной формы КС.",rev);
         }
         if(old==percent) return new SqlServerDatabase.SaveResult(true,null,rev);
+        if(ApplyContractDiscount(conn,tx,contractId,old,percent) is { } error)
+            return SqlServerDatabase.SaveResult.Fail(error,rev);
+        var updated=SqlServerDatabase.BumpPositionRevision(conn,tx);
+        tx.Commit();
+        return new SqlServerDatabase.SaveResult(true,null,updated);
+    }
+
+    // Shared business DML. Caller supplies the transaction and proves the
+    // current legal scope and original rate. Scoped callers also know the
+    // exact number of affected drafts.
+    internal static string? ApplyContractDiscount(SqlConnection conn,SqlTransaction tx,long contractId,
+        decimal old,decimal percent,int? expectedAffected=null)
+    {
+        if(old==percent) return null;
         // Only drafts inheriting this discount are affected; signed and overridden acts remain historical.
         using (var integrity = new SqlCommand("""
             SELECT CASE WHEN EXISTS (
@@ -88,7 +102,7 @@ public static partial class SqlServerActs
         {
             integrity.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;
             if(SqlInteger.RequireInt32(integrity.ExecuteScalar())!=1)
-                return SqlServerDatabase.SaveResult.Fail("В черновиках КС есть некорректные позиции. Изменение скидки запрещено.",rev);
+                return "В черновиках КС есть некорректные позиции. Изменение скидки запрещено.";
         }
         using(var update=new SqlCommand("""
             UPDATE dbo.contracts SET discount_percent=@percent WHERE id=@id AND locked=0 AND stage_of IS NULL
@@ -96,8 +110,8 @@ public static partial class SqlServerActs
         {
             update.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;
             update.Parameters.Add("@percent",SqlDbType.Float).Value=(double)percent;
-            if(update.ExecuteNonQuery()!=1)
-                return SqlServerDatabase.SaveResult.Fail("Договор изменён или удалён.",rev);
+            if(SqlDmlCount.Execute(update)!=1)
+                return "Договор изменён или удалён.";
         }
         int affected;
         using(var propagate=new SqlCommand("""
@@ -107,7 +121,9 @@ public static partial class SqlServerActs
         {
             propagate.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;
             propagate.Parameters.Add("@percent",SqlDbType.Float).Value=(double)percent;
-            affected=propagate.ExecuteNonQuery();
+            affected=SqlDmlCount.Execute(propagate);
+            if(expectedAffected is int expected && affected!=expected)
+                throw new InvalidDataException("Состав черновиков КС изменился.");
         }
         using(var log=new SqlCommand("""
             INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id)
@@ -119,10 +135,9 @@ public static partial class SqlServerActs
             log.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;
             log.Parameters.Add("@details",SqlDbType.NVarChar,-1).Value=
                 $"Скидка договора: {old}% → {percent}%; обновлено черновиков КС: {affected}";
-            log.ExecuteNonQuery();
+            if(SqlDmlCount.Execute(log)!=1)
+                throw new InvalidDataException("Журнал скидки договора не подтверждён.");
         }
-        var updated=SqlServerDatabase.BumpPositionRevision(conn,tx);
-        tx.Commit();
-        return new SqlServerDatabase.SaveResult(true,null,updated);
+        return null;
     }
 }

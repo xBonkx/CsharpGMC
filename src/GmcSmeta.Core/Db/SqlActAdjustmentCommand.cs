@@ -84,7 +84,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
             details.Signed || details.ContractLocked || !details.SupportsAdjustment)
             throw new SqlWriteDependencyException("Корректировка КС недоступна.");
         var header=SqlActChargeOriginal.Read(conn,tx,contract,act,SqlActChargeField.Pnr,token,
-            requireUnstaged:true,adjustmentOnly:true);
+            requireUnstaged:true);
         return new(header.Identity,act,ReadNative(conn,tx,contract,act,token),
             SqlActSignatureCommand.ProjectionDigest(info,details,sheet));
     }
