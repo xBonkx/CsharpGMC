@@ -31,13 +31,13 @@ public partial class EstimateView
     // Exact eligible roots and feed cursor belong to the same displayed Snapshot.
     // Reuse the bounded reader and keep only logical numeric keys, not raw maps.
     private static ScopedCells? ReadScopedCells(SqlConnection conn, SqlTransaction tx, string nonce,
-        int contractId, EstimateDocument? document, CancellationToken token)
+        int contractId, EstimateDocument? document, CancellationToken token, bool includeCostNote = false)
     {
         if (document is null || document.Locked) return null;
         return ReadScopedCellsForIds(conn, tx, nonce, contractId,
             document.Rows.Where(r => !r.IsSystem && !r.IsSub && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id),
             SqlPositionFeedFields.Note | SqlPositionFeedFields.FormulaNumeric, token,
-            includeEstimateFields: true, includeCostNote: true);
+            includeEstimateFields: true, includeCostNote: includeCostNote);
     }
 
     private static ScopedCells? ReadScopedCellsForIds(SqlConnection conn, SqlTransaction tx, string nonce,
