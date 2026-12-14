@@ -15,6 +15,15 @@ public sealed class SqlWriteFeedCursor
     internal long AfterVersion { get; }
     internal Guid? AfterOperation { get; }
 
+    // Full snapshots may replace their data after a discontinuity, but must
+    // not inherit Undo/receipt evidence from a different journal generation.
+    internal bool IsCompletedContinuationOf(SqlWriteFeedCursor? previous) =>
+        previous is not null && !previous.IsPartial && !IsPartial &&
+        ProtocolEpoch == previous.ProtocolEpoch &&
+        TrackingStartVersion == previous.TrackingStartVersion &&
+        JournalTableObjectId == previous.JournalTableObjectId &&
+        Version >= previous.Version;
+
     public SqlWriteFeedCursor(Guid protocolEpoch, long version, long trackingStartVersion, int journalTableObjectId)
         : this(protocolEpoch, version, trackingStartVersion, journalTableObjectId, null, version, null) { }
     internal SqlWriteFeedCursor(Guid epoch, long version, long trackingStartVersion, int tableObjectId, long? upper, long after, Guid? operation)
