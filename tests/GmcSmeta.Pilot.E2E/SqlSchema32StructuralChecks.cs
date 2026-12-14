@@ -1268,39 +1268,56 @@ internal static class SqlSchema32StructuralChecks
             Await(SqlStageCreationCommand.CaptureOwnedSchema32Async(cs,nonce,legalParent,false)),Guid.NewGuid(),session);
         var signedSiblingId=Await(signedSibling.ReadConfirmedCreatedIdAsync(cs,session,
             Applied(signedSibling.Intent,signedSibling)));
-        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
-        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        var lifecycleStage=restoredLegalStage;
+        foreach(var mode in new[]{ "percent", "pos", "systems" })
         {
-            AdmitFixtureDrift(conn,tx,SqlStageDeleteCommand.FixtureKind,legalParent);
-            using var cmd=new SqlCommand("""
-                UPDATE dbo.contracts SET stage_sum=100,smr_mode=N'sum',smr_amount=11,transport_amount=0 WHERE id=@signed;
-                UPDATE dbo.contracts SET smr_mode=N'percent',smr_percent=10,transport_amount=0 WHERE id=@rest;
-                UPDATE dbo.contracts SET smr_mode=N'percent',smr_percent=20,transport_amount=0 WHERE id=@stage;
-                """,conn,tx);
-            cmd.Parameters.Add("@signed",SqlDbType.BigInt).Value=signedSiblingId;
-            cmd.Parameters.Add("@rest",SqlDbType.BigInt).Value=legalRest;
-            cmd.Parameters.Add("@stage",SqlDbType.BigInt).Value=restoredLegalStage;
-            cmd.ExecuteNonQuery();
-            tx.Commit();
+            using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+            using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                AdmitFixtureDrift(conn,tx,SqlStageDeleteCommand.FixtureKind,legalParent);
+                using var cmd=new SqlCommand("""
+                    UPDATE dbo.contracts SET stage_sum=100,smr_mode=N'sum',smr_amount=11,transport_amount=0 WHERE id=@signed;
+                    UPDATE dbo.contracts SET smr_mode=@mode,smr_percent=10,transport_amount=0 WHERE id=@rest;
+                    UPDATE dbo.contracts SET smr_mode=@mode,smr_percent=20,transport_amount=0 WHERE id=@stage;
+                    UPDATE p SET work_price=CASE WHEN sy.contract_id=@stage THEN 5 ELSE 4 END
+                    FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                    WHERE sy.contract_id IN(@full,@rest,@stage) AND p.parent_id IS NULL;
+                    UPDATE dbo.systems SET smr_amount=9 WHERE contract_id=@rest;
+                    UPDATE dbo.systems SET smr_amount=12 WHERE contract_id=@stage;
+                    """,conn,tx);
+                cmd.Parameters.Add("@signed",SqlDbType.BigInt).Value=signedSiblingId;
+                cmd.Parameters.Add("@rest",SqlDbType.BigInt).Value=legalRest;
+                cmd.Parameters.Add("@stage",SqlDbType.BigInt).Value=lifecycleStage;
+                cmd.Parameters.Add("@full",SqlDbType.BigInt).Value=legalParent;
+                cmd.Parameters.Add("@mode",SqlDbType.NVarChar,16).Value=mode;
+                cmd.ExecuteNonQuery();
+                tx.Commit();
+            }
+            var calculatedDelete=SqlStageDeleteCommand.CreateOwnedSchema32(nonce,
+                Await(SqlStageDeleteCommand.CaptureOwnedSchema32Async(cs,nonce,legalParent,lifecycleStage)),Guid.NewGuid(),session);
+            var calculatedAck=Applied(calculatedDelete.Intent,calculatedDelete);
+            var calculatedValues=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+                (conn,tx,ct)=>calculatedDelete.ReadReceiptValues(conn,tx,ct),default));
+            var parentSmr=new SqlWriteTarget(SqlWriteEntity.Contract,legalParent,"smr_amount");
+            var expectedDeleted=mode switch { "percent"=>13d, "pos"=>51d, _=>20d };
+            Check(calculatedAck.Receipt!.Changes.All(c=>calculatedValues[c.Target].Equals(c.After)) &&
+                calculatedValues[parentSmr].Equals(SqlWriteValue.From(expectedDeleted)),
+                "Calculated remainder deletion failed exact parent money receipt: "+mode);
+            var calculatedTrash=Await(SqlServerTrash.ReadOwnedStageEntriesAsync(cs,nonce,legalParent,epoch)).Single();
+            var calculatedRestore=SqlStageRestoreCommand.CreateOwnedSchema32(nonce,
+                Await(SqlStageRestoreCommand.CaptureOwnedEntryAsync(cs,nonce,calculatedTrash,legalParent,epoch)),Guid.NewGuid(),peer);
+            var calculatedRestoreAck=Applied(calculatedRestore.Intent,calculatedRestore);
+            var calculatedRestored=Await(calculatedRestore.ReadConfirmedRestoredIdAsync(cs,peer,calculatedRestoreAck));
+            var calculatedRestoreValues=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+                (conn,tx,ct)=>calculatedRestore.ReadReceiptValues(conn,tx,ct),default));
+            var expectedRestored=mode switch { "percent"=>13.6d, "pos"=>54d, _=>32d };
+            Check(calculatedRestored!=lifecycleStage &&
+                calculatedRestoreAck.Receipt!.Changes.All(c=>calculatedRestoreValues[c.Target].Equals(c.After)) &&
+                calculatedRestoreValues[parentSmr].Equals(SqlWriteValue.From(expectedRestored)) &&
+                Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,legalParent)).Rows.Single().PerStage.Sum()==3m,
+                "Calculated remainder restoration failed exact parent money or quantity receipt: "+mode);
+            lifecycleStage=calculatedRestored;
         }
-        var calculatedDelete=SqlStageDeleteCommand.CreateOwnedSchema32(nonce,
-            Await(SqlStageDeleteCommand.CaptureOwnedSchema32Async(cs,nonce,legalParent,restoredLegalStage)),Guid.NewGuid(),session);
-        var calculatedAck=Applied(calculatedDelete.Intent,calculatedDelete);
-        var calculatedValues=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
-            (conn,tx,ct)=>calculatedDelete.ReadReceiptValues(conn,tx,ct),default));
-        Check(calculatedAck.Receipt!.Changes.All(c=>calculatedValues[c.Target].Equals(c.After)),
-            "Calculated remainder deletion failed exact parent money receipt.");
-        var calculatedTrash=Await(SqlServerTrash.ReadOwnedStageEntriesAsync(cs,nonce,legalParent,epoch)).Single();
-        var calculatedRestore=SqlStageRestoreCommand.CreateOwnedSchema32(nonce,
-            Await(SqlStageRestoreCommand.CaptureOwnedEntryAsync(cs,nonce,calculatedTrash,legalParent,epoch)),Guid.NewGuid(),peer);
-        var calculatedRestoreAck=Applied(calculatedRestore.Intent,calculatedRestore);
-        var calculatedRestored=Await(calculatedRestore.ReadConfirmedRestoredIdAsync(cs,peer,calculatedRestoreAck));
-        var calculatedRestoreValues=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
-            (conn,tx,ct)=>calculatedRestore.ReadReceiptValues(conn,tx,ct),default));
-        Check(calculatedRestored!=restoredLegalStage &&
-            calculatedRestoreAck.Receipt!.Changes.All(c=>calculatedRestoreValues[c.Target].Equals(c.After)) &&
-            Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,legalParent)).Rows.Single().PerStage.Sum()==3m,
-            "Calculated remainder restoration failed exact parent money or quantity receipt.");
         Pass("s1_schema32_signed_sibling_calculated_rest_stage_delete_restore");
         var delayedAllocation=Allocation(2m,null,session);
         var delayedCreation=CreateStage(false,session);
