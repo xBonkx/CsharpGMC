@@ -100,6 +100,45 @@ internal static class SqlSchema32ActChargeChecks
         Applied(undoSmr);
         Check(Canonical()==beforeSmr,"Manual SMR inverse changed peer amounts or canonical totals.");
         Pass("s1_schema32_act_manual_sum_smr_uses_existing_charge_writer_and_own_inverse");
+        // A common Snapshot captures all requested originals in one query.
+        SqlActChargeOriginal[] CaptureGroup()=>Await(SqlActChargeOriginal.CaptureGroupOwnedSchema32Async(
+            cs,nonce,contract,act,[SqlActChargeField.Pnr,SqlActChargeField.Transport,SqlActChargeField.Smr]));
+        SqlActChargeCommand Group(SqlActChargeOriginal[] basis,decimal pnrValue,decimal transportValue,decimal smrValue)=>
+            SqlActChargeCommand.CreateGroupOwnedSchema32(nonce,basis.Select(row=>(row,row.Field switch
+            {
+                SqlActChargeField.Pnr=>pnrValue,SqlActChargeField.Transport=>transportValue,_=>smrValue
+            })),Guid.NewGuid(),session,Guid.NewGuid());
+        var groupBaseline=Canonical();
+        var groupBasis=CaptureGroup();
+        var group=Group(groupBasis,81m,92m,103m);
+        var groupAck=Applied(group);
+        var groupTotals=Canonical();
+        Check(groupAck.Receipt?.Changes.Count==3 && groupTotals.Pnr==81m && groupTotals.Transport==92m &&
+            groupTotals.Smr==103m && groupTotals.Materials==groupBaseline.Materials && groupTotals.Lines==groupBaseline.Lines &&
+            Execute(group).AlreadyRecorded,"Atomic charge group lost exact values or changed lines.");
+        var groupUndo=group.CreateInverse(session,groupAck,Guid.NewGuid());
+        var groupUndone=Applied(groupUndo);
+        Check(Canonical()==groupBaseline,"Atomic charge undo failed.");
+        var groupRedo=groupUndo.CreateInverse(session,groupUndone,Guid.NewGuid());
+        var groupRedone=Applied(groupRedo);
+        Check(Canonical()==groupTotals,"Atomic charge redo failed.");
+        Applied(groupRedo.CreateInverse(session,groupRedone,Guid.NewGuid()));
+        Pass("s1_schema32_act_atomic_charge_group_exact_receipt_undo_redo");
+
+        var staleGroup=Group(CaptureGroup(),111m,122m,133m);
+        Applied(Make(Capture(SqlActChargeField.Transport),222m,peer));
+        var peerTotals=Canonical();
+        Check(Execute(staleGroup).State==SqlWriteExecutionState.Rejected && Canonical()==peerTotals,
+            "Stale charge group partially applied.");
+        var noChangeGroup=Group(CaptureGroup(),peerTotals.Pnr,233m,peerTotals.Smr);
+        var noChangeAck=Applied(noChangeGroup);
+        Check(noChangeAck.Receipt?.Changes.Count==3,"Unchanged group guard omitted from receipt.");
+        var guardedUndo=noChangeGroup.CreateInverse(session,noChangeAck,Guid.NewGuid());
+        Applied(Make(Capture(SqlActChargeField.Pnr),333m,peer));
+        var beforeReject=Canonical();
+        Check(Execute(guardedUndo).State==SqlWriteExecutionState.Rejected && Canonical()==beforeReject,
+            "Group undo lost unchanged peer guard.");
+        Pass("s1_schema32_act_atomic_charge_stale_and_unchanged_member_guards");
         return new(outcomes.ToArray(),redo,Make(Capture(SqlActChargeField.Pnr),55m));
     }
 }

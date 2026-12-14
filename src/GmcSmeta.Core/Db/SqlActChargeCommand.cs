@@ -45,15 +45,39 @@ internal sealed class SqlActChargeOriginal
             (conn,tx,ct)=>Read(conn,tx,contractId,actId,field,ct),token);
     }
 
+    internal static Task<SqlActChargeOriginal[]> CaptureGroupOwnedSchema32Async(string cs,string nonce,long contractId,
+        long actId,IEnumerable<SqlActChargeField> fields,CancellationToken token=default)
+    {
+        var selection=RequireFields(fields);
+        if(contractId<=0 || actId<=0) throw new ArgumentOutOfRangeException(nameof(actId));
+        return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>ReadGroup(conn,tx,contractId,actId,selection,ct),token);
+    }
+
+    private static SqlActChargeField[] RequireFields(IEnumerable<SqlActChargeField> fields)
+    {
+        ArgumentNullException.ThrowIfNull(fields);
+        var selection=fields.Take(4).ToArray();
+        if(selection.Length is <1 or >3 || selection.Distinct().Count()!=selection.Length ||
+            selection.Any(field=>!Enum.IsDefined(field)))
+            throw new ArgumentException("Exact bounded act charge selection required.",nameof(fields));
+        return selection;
+    }
+
     internal static SqlActChargeOriginal Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
-        SqlActChargeField field,CancellationToken token=default)
+        SqlActChargeField field,CancellationToken token=default) =>
+        ReadGroup(conn,tx,contractId,actId,[field],token).Single();
+
+    internal static SqlActChargeOriginal[] ReadGroup(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
+        IEnumerable<SqlActChargeField> fields,CancellationToken token=default)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         if(actId<=0) throw new ArgumentOutOfRangeException(nameof(actId));
+        var selection=RequireFields(fields);
         using var cmd=new SqlCommand("""
             SELECT pm.epoch,c.object_id,c.agreement_id,CONVERT(varchar(16),g.row_version,2),
                    c.number,c.form,a.number,a.[date],a.period_from,a.period_to,
-            """ + " a.[" + Column(field) + "],ISNULL(c.smr_mode,N'') " + """
+            """ + " ISNULL(c.smr_mode,N'')," + string.Join(",",selection.Select(field=>"a.["+Column(field)+"]")) + " " + """
             FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
             JOIN dbo.objects o ON o.id=c.object_id
             JOIN dbo.agreements g ON g.id=c.agreement_id AND g.object_id=c.object_id
@@ -89,19 +113,25 @@ internal sealed class SqlActChargeOriginal
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
         cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
-        SqlActChargeOriginal result;
+        var result=new SqlActChargeOriginal[selection.Length];
         using(var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token))
         {
-            if(!reader.Read() || reader.IsDBNull(10))
+            if(!reader.Read())
                 throw new SqlWriteDependencyException("Act or legal scope is outside the narrow direct charge candidate.");
             var scope=new Scope(reader.GetGuid(0),SqlInteger.ReadInt64(reader,1),contractId,
                 SqlInteger.ReadInt64(reader,2),reader.GetString(3),reader.GetString(4),reader.GetString(5),reader.GetString(6),
-                reader.GetDateTime(7),reader.GetDateTime(8),reader.GetDateTime(9),reader.GetString(11));
-            var amount=reader.GetDouble(10);
-            if(!SupportsMode(field,scope.SmrMode) || !double.IsFinite(amount) || amount<0 || amount>1_000_000_000_000d ||
-                reader.Read() || reader.NextResult())
-                throw new SqlWriteDependencyException("Exact reversible native charge unavailable.");
-            result=new(scope,actId,field,SqlWriteValue.From(amount));
+                reader.GetDateTime(7),reader.GetDateTime(8),reader.GetDateTime(9),reader.GetString(10));
+            for(var i=0;i<selection.Length;i++)
+            {
+                if(reader.IsDBNull(11+i) || !SupportsMode(selection[i],scope.SmrMode))
+                    throw new SqlWriteDependencyException("Exact reversible native charge unavailable.");
+                var amount=reader.GetDouble(11+i);
+                if(!double.IsFinite(amount) || amount<0 || amount>1_000_000_000_000d)
+                    throw new SqlWriteDependencyException("Exact reversible native charge unavailable.");
+                result[i]=new(scope,actId,selection[i],SqlWriteValue.From(amount));
+            }
+            if(reader.Read() || reader.NextResult())
+                throw new SqlWriteDependencyException("Ambiguous act charge original.");
         }
         token.ThrowIfCancellationRequested();
         return result;
@@ -140,12 +170,13 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
     internal string FixtureNonce { get; }
     internal SqlWriteIntent Intent { get; }
     public string Kind=>FixtureKind;
-    private readonly SqlActChargeOriginal original;
+    private readonly SqlActChargeOriginal[] originals;
     private readonly SqlWriteScopePlan scope;
 
-    private SqlActChargeCommand(string nonce,SqlActChargeOriginal original,SqlWriteIntent intent)
+    private SqlActChargeCommand(string nonce,SqlActChargeOriginal[] originals,SqlWriteIntent intent)
     {
-        FixtureNonce=nonce; this.original=original; Intent=intent;
+        FixtureNonce=nonce; this.originals=originals; Intent=intent;
+        var original=originals[0];
         var s=original.Identity;
         // Future agreement/KS lifecycle and membership writers must take
         // these same scopes exclusively; direct charge fields are independent.
@@ -172,16 +203,41 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         Guid operation,Guid session,decimal amount)
     {
         ArgumentNullException.ThrowIfNull(original);
-        if(!Guid.TryParseExact(nonce,"N",out _)) throw new InvalidOperationException("Exact owned fixture nonce required.");
-        return new(nonce,original,new(operation,session,FixtureKind,
-            [new(new(SqlWriteEntity.Act,original.ActId,SqlActChargeOriginal.Column(original.Field)),original.Value,SqlActChargeOriginal.Prepare(amount))],
-            original.Dependencies(),protocolEpoch:original.Identity.Epoch));
+        return CreateCore(nonce,[(original,amount)],operation,session,null);
     }
+
+    internal static SqlActChargeCommand CreateGroupOwnedSchema32(string nonce,
+        IEnumerable<(SqlActChargeOriginal Original,decimal Amount)> edits,Guid operation,Guid session,Guid group)
+    {
+        if(group==Guid.Empty) throw new ArgumentException("Exact atomic group identity required.",nameof(group));
+        ArgumentNullException.ThrowIfNull(edits);
+        var selected=edits.Take(4).ToArray();
+        if(selected.Length is <2 or >3) throw new ArgumentException("Two or three exact charges required.",nameof(edits));
+        return CreateCore(nonce,selected,operation,session,group);
+    }
+
+    private static SqlActChargeCommand CreateCore(string nonce,(SqlActChargeOriginal Original,decimal Amount)[] edits,
+        Guid operation,Guid session,Guid? group)
+    {
+        if(!Guid.TryParseExact(nonce,"N",out _)) throw new InvalidOperationException("Exact owned fixture nonce required.");
+        if(edits.Any(e=>e.Original is null) ||
+            edits.Select(e=>(e.Original.Identity,e.Original.ActId)).Distinct().Count()!=1 ||
+            edits.Select(e=>e.Original.Field).Distinct().Count()!=edits.Length)
+            throw new ArgumentException("Charges must belong to one exact act and legal scope.",nameof(edits));
+        var originals=edits.Select(e=>e.Original).ToArray();
+        return new(nonce,originals,new(operation,session,FixtureKind,
+            edits.Select(e=>new SqlWriteChange(Target(e.Original),e.Original.Value,SqlActChargeOriginal.Prepare(e.Amount))),
+            originals[0].Dependencies(),group,originals[0].Identity.Epoch));
+    }
+
+    private static SqlWriteTarget Target(SqlActChargeOriginal original) =>
+        new(SqlWriteEntity.Act,original.ActId,SqlActChargeOriginal.Column(original.Field));
 
     internal SqlActChargeCommand CreateInverse(Guid owner,SqlWriteExecutionResult result,Guid operation)
     {
         var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
-        return new(FixtureNonce,original.Advance(receipt.Changes.Single().After),
+        return new(FixtureNonce,originals.Select(original=>original.Advance(
+                receipt.Changes.Single(change=>change.Target==Target(original)).After)).ToArray(),
             SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind));
     }
 
@@ -195,34 +251,58 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
     public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
         RequireIntent(intent);
-        var current=SqlActChargeOriginal.Read(conn,tx,original.Identity.ContractId,original.ActId,original.Field);
-        if(current.Identity!=original.Identity) throw new SqlWriteDependencyException("Act or legal identity changed.");
-        var change=intent.Changes.Single();
-        if(!change.Expected.Equals(current.Value))
-            throw new SqlWriteConflictException(new(change.Target,change.Expected,current.Value,change.Desired,Isolated:false));
-        if(change.Expected.Equals(change.Desired)) return new(intent,[new(change.Target,current.Value,current.Value)]);
-        var column=SqlActChargeOriginal.Column(original.Field);
-        using var cmd=new SqlCommand("SET NOCOUNT ON; DECLARE @actual TABLE(before_amount float,after_amount float); " +
-            "UPDATE dbo.acts SET ["+column+"]=@next OUTPUT deleted.["+column+"],inserted.["+column+"] INTO @actual " +
-            "WHERE id=@act AND contract_id=@contract AND signed=0 AND CONVERT(binary(8),["+column+"])=CONVERT(binary(8),@old); " + """
-            IF @@ROWCOUNT<>1 THROW 51007,'Act charge CAS incomplete',1;
-            INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
-                VALUES(@time,@user,N'act',@act,N'edit',@details,@contract,@object);
-            IF @@ROWCOUNT<>1 THROW 51007,'Act charge audit incomplete',1;
-            SELECT before_amount,after_amount FROM @actual;
-            """,conn,tx);
+        var original=originals[0];
+        var current=SqlActChargeOriginal.ReadGroup(conn,tx,original.Identity.ContractId,original.ActId,
+            originals.Select(o=>o.Field));
+        if(current.Any(o=>o.Identity!=original.Identity))
+            throw new SqlWriteDependencyException("Act or legal identity changed.");
+        var actual=new List<SqlWriteAppliedChange>(originals.Length);
+        var changed=new List<SqlWriteChange>(originals.Length);
+        foreach(var row in current)
+        {
+            var change=intent.Changes.Single(c=>c.Target==Target(row));
+            if(!change.Expected.Equals(row.Value))
+                throw new SqlWriteConflictException(new(change.Target,change.Expected,row.Value,change.Desired,Isolated:false));
+            if(change.Expected.Equals(change.Desired)) actual.Add(new(change.Target,row.Value,row.Value));
+            else changed.Add(change);
+        }
+        if(changed.Count==0) return new(intent,actual);
+
+        // Only changed whitelisted columns are assigned; unchanged selected
+        // fields remain exact original guards. One SQL row/OUTPUT, one audit
+        // entry per changed field, one outer transactional receipt.
+        var columns=changed.Select(c=>"["+c.Target.Field+"]").ToArray();
+        var indexes=Enumerable.Range(0,columns.Length).ToArray();
+        var declarations=string.Join(",",indexes.Select(i=>$"b{i} float,a{i} float"));
+        var assignments=string.Join(",",indexes.Select(i=>$"{columns[i]}=@next{i}"));
+        var output=string.Join(",",columns.Select(column=>$"deleted.{column},inserted.{column}"));
+        var guards=string.Join(" AND ",indexes.Select(i=>$"CONVERT(binary(8),{columns[i]})=CONVERT(binary(8),@old{i})"));
+        var auditValues=string.Join(",",indexes.Select(i=>$"(@time,@user,N'act',@act,N'edit',@details{i},@contract,@object)"));
+        using var cmd=new SqlCommand("SET NOCOUNT ON; DECLARE @actual TABLE("+declarations+"); "+
+            "UPDATE dbo.acts SET "+assignments+" OUTPUT "+output+" INTO @actual "+
+            "WHERE id=@act AND contract_id=@contract AND signed=0 AND "+guards+"; "+
+            "IF @@ROWCOUNT<>1 THROW 51007,'Act charge CAS incomplete',1; "+
+            "INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id) VALUES "+auditValues+"; "+
+            "IF @@ROWCOUNT<>"+changed.Count+" THROW 51007,'Act charge audit incomplete',1; "+
+            "SELECT "+string.Join(",",indexes.Select(i=>$"b{i},a{i}"))+" FROM @actual;",conn,tx);
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=original.ActId;
         cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=original.Identity.ContractId;
         cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=original.Identity.ObjectId;
-        cmd.Parameters.Add("@old",SqlDbType.Float).Value=change.Expected.Value!;
-        cmd.Parameters.Add("@next",SqlDbType.Float).Value=change.Desired.Value!;
         cmd.Parameters.Add("@time",SqlDbType.DateTime2).Value=DateTime.Now;
         cmd.Parameters.Add("@user",SqlDbType.NVarChar,64).Value=Environment.UserName;
-        cmd.Parameters.Add("@details",SqlDbType.NVarChar,-1).Value=$"{column}: {change.Expected.Value} → {change.Desired.Value}; op={intent.OperationId:N}";
+        foreach(var i in indexes)
+        {
+            var change=changed[i];
+            cmd.Parameters.Add("@old"+i,SqlDbType.Float).Value=change.Expected.Value!;
+            cmd.Parameters.Add("@next"+i,SqlDbType.Float).Value=change.Desired.Value!;
+            cmd.Parameters.Add("@details"+i,SqlDbType.NVarChar,-1).Value=
+                $"{change.Target.Field}: {change.Expected.Value} → {change.Desired.Value}; op={intent.OperationId:N}";
+        }
         using var reader=cmd.ExecuteReader();
         if(!reader.Read()) throw new InvalidDataException("Missing act charge receipt.");
-        var actual=new SqlWriteAppliedChange(change.Target,SqlWriteValue.From(reader.GetDouble(0)),SqlWriteValue.From(reader.GetDouble(1)));
+        foreach(var i in indexes)
+            actual.Add(new(changed[i].Target,SqlWriteValue.From(reader.GetDouble(i*2)),SqlWriteValue.From(reader.GetDouble(i*2+1))));
         if(reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous act charge receipt.");
-        return new(intent,[actual]);
+        return new(intent,actual);
     }
 }
