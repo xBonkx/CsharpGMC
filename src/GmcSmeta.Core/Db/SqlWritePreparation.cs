@@ -13,7 +13,7 @@ internal static class SqlWritePreparation
         using var command = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
         // The canonical first two locks are the exact operation and shared
         // protocol barrier. Terminal evidence must not wait on business rows.
-        const int prefixCount = 2;
+        const int prefixCount = SqlWriteScopeLocks.ReservedExecutorRequests;
         if (plan.Requests.Count < prefixCount ||
             plan.Requests[0] != new SqlWriteScopeRequest(SqlWriteScopeKey.ForOperation(intent.OperationId), SqlWriteLockMode.Exclusive) ||
             plan.Requests[1] != new SqlWriteScopeRequest(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Shared) ||
