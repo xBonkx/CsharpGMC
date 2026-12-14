@@ -731,6 +731,12 @@ internal static class SqlSchema32StructuralChecks
         RejectSelection(shownTrash with { DeletedBy=shownTrash.DeletedBy+" changed" },creationParent,epoch);
         RejectSelection(shownTrash,foreignContract,epoch);
         RejectSelection(shownTrash,creationParent,Guid.NewGuid());
+        try
+        {
+            _=Await(SqlTrashForgetCommand.CaptureOwnedEntryAsync(cs,nonce,shownTrash,epoch));
+            throw new Exception("Protected stage snapshot admitted for permanent deletion.");
+        }
+        catch(InvalidOperationException) { }
         SqlStageRestoreCommand RestoreStage(Guid owner)=>SqlStageRestoreCommand.CreateOwnedSchema32(nonce,
             Await(SqlStageRestoreCommand.CaptureOwnedEntryAsync(cs,nonce,shownTrash,creationParent,epoch)),Guid.NewGuid(),owner);
         var disabledRestore=RestoreStage(session);
@@ -819,6 +825,89 @@ internal static class SqlSchema32StructuralChecks
         },default));
         Check(restoredLinks==2,"Restore lost a shared catalog reference or exact root/component source link.");
         Pass("s1_schema32_stage_restore_exact_snapshot_new_ids_and_overrun_rollback");
+        // Independent, already-deleted records are the only permanent-discard
+        // candidates. Seed them as explicit synthetic fixture evidence.
+        long discardId, objectDiscardId, protectedId;
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlStageRestoreCommand.FixtureKind,creationParent);
+            long Seed(string kind,string payload)
+            {
+                using var cmd=new SqlCommand("""
+                    DECLARE @ids TABLE(id bigint NOT NULL);
+                    INSERT dbo.trash(kind,title,object_name,[rows],deleted_at,deleted_by,data)
+                    OUTPUT INSERTED.id INTO @ids
+                    VALUES(@kind,N'S1 discard',N'S1 fixture',0,SYSUTCDATETIME(),N'fixture',@payload);
+                    SELECT id FROM @ids;
+                    """,conn,tx);
+                cmd.Parameters.Add("@kind",SqlDbType.NVarChar,16).Value=kind;
+                cmd.Parameters.Add("@payload",SqlDbType.NVarChar,-1).Value=payload;
+                return SqlInteger.RequireInt64(cmd.ExecuteScalar());
+            }
+            discardId=Seed("contract","""
+                {"contracts":[{"id":900000001,"object_id":900000003,"kind":"kp","locked":false}]}
+                """);
+            objectDiscardId=Seed("object","""
+                {"objects":[{"id":900000003,"archived":false}],"contracts":[]}
+                """);
+            protectedId=Seed("contract","""
+                {"contracts":[{"id":900000002,"object_id":900000003,"kind":"kp","locked":false}],"acts":[{"id":1}]}
+                """);
+            tx.Commit();
+        }
+        SqlServerTrash.TrashEntry Shown(long id)=>Await(SqlServerTrash.ReadOwnedStageEntriesAsync(
+            cs,nonce,creationParent,epoch,includeStandalone:true)).Single(e=>e.Id==id);
+        SqlTrashForgetCommand Forget(long id,Guid owner)=>SqlTrashForgetCommand.CreateOwnedSchema32(nonce,
+            Await(SqlTrashForgetCommand.CaptureOwnedEntryAsync(cs,nonce,Shown(id),epoch)),Guid.NewGuid(),owner);
+        try
+        {
+            _=Forget(protectedId,session);
+            throw new Exception("Protected act snapshot admitted for permanent deletion.");
+        }
+        catch(InvalidOperationException) { }
+        var disabledForget=Forget(discardId,session);
+        Check(Execute(disabledForget.Intent,disabledForget).State==SqlWriteExecutionState.Rejected,
+            "Disabled permanent discard executed.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var enable=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=@kind AND enabled=0 AND protocol_version=2",conn,tx);
+            enable.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlTrashForgetCommand.FixtureKind;
+            Check(enable.ExecuteNonQuery()==1,"Missing permanent discard registration.");
+            tx.Commit();
+        }
+        var staleForget=Forget(discardId,session);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlTrashForgetCommand.FixtureKind,creationParent);
+            using var drift=new SqlCommand("UPDATE dbo.trash SET title=title+N' peer' WHERE id=@id",conn,tx);
+            drift.Parameters.Add("@id",SqlDbType.BigInt).Value=discardId;
+            Check(SqlDmlCount.Execute(drift)==1,"Missing standalone trash.");
+            tx.Commit();
+        }
+        Check(Execute(staleForget.Intent,staleForget).State==SqlWriteExecutionState.Rejected,
+            "Stale permanent discard ignored changed metadata.");
+        var forget=Forget(discardId,session);
+        var duplicateForget=Forget(discardId,peer);
+        var forgetObject=Forget(objectDiscardId,peer);
+        Check(!forget.PrepareScope(forget.Intent).ConflictsWith(forgetObject.PrepareScope(forgetObject.Intent)),
+            "Independent trash records acquired the same logical scope.");
+        var forgetAck=Applied(forget.Intent,forget);
+        var forgetReadback=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>forget.ReadReceiptValues(conn,tx,ct),default));
+        Check(forgetAck.Receipt!.Changes.All(c=>forgetReadback.TryGetValue(c.Target,out var value) && value.Equals(c.After)) &&
+            Execute(duplicateForget.Intent,duplicateForget).State==SqlWriteExecutionState.Rejected &&
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,forget.Intent).State==SqlWriteExecutionState.ConfirmedApplied,
+            "Permanent discard receipt, duplicate exclusion or journal reconciliation failed.");
+        Applied(forgetObject.Intent,forgetObject);
+        var remainingTrash=Await(SqlServerTrash.ReadOwnedStageEntriesAsync(cs,nonce,creationParent,epoch,includeStandalone:true));
+        Check(!remainingTrash.Any(e=>e.Id==discardId || e.Id==objectDiscardId) &&
+            remainingTrash.Any(e=>e.Id==protectedId),"Permanent discard changed another protected snapshot.");
+        Pass("s1_schema32_trash_forget_exact_standalone_receipt_and_protected_snapshot");
         var delayedAllocation=Allocation(2m,null,session);
         var delayedCreation=CreateStage(false,session);
         var delayedTransfer=Move(Transfer());
