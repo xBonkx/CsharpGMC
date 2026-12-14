@@ -19,6 +19,7 @@
     <Resource Include="Assets\app.ico" Link="Assets\app.ico" />
     <None Update="demo-capability.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Always" />
     <InternalsVisibleTo Include="GmcSmeta.App.Checks" />
+    <InternalsVisibleTo Include="GmcSmeta.Letters.Checks" />
     <EmbeddedResource Include="Assets\templates\ks_dns_template.xlsx" LogicalName="GmcSmeta.App.Templates.ks_dns_template.xlsx" />
     <EmbeddedResource Include="Assets\templates\ks_r4_template.xlsx" LogicalName="GmcSmeta.App.Templates.ks_r4_template.xlsx" />
     <EmbeddedResource Include="Assets\templates\ks_standard_template.xlsx" LogicalName="GmcSmeta.App.Templates.ks_standard_template.xlsx" />
