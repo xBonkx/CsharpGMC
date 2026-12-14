@@ -147,7 +147,8 @@ public static partial class SqlServerTrash
         return restored;
     }
 
-    internal sealed record RestoreRecord(string Kind, string Title, string ObjectName, string Payload, long Rows);
+    internal sealed record RestoreRecord(string Kind, string Title, string ObjectName, string Payload, long Rows,
+        DateTime? DeletedAt, string DeletedBy);
     internal const int MaxStageRestorePayloadChars = 16 * 1024 * 1024;
 
     internal static RestoreRecord ReadRestoreRecord(SqlConnection conn, SqlTransaction tx, long trashId,
@@ -160,7 +161,7 @@ public static partial class SqlServerTrash
             ? "CASE WHEN DATALENGTH(data) BETWEEN 2 AND @maxBytes THEN data END"
             : "data";
         using var cmd = new SqlCommand(
-            "SELECT kind,title,object_name," + data + ",[rows] FROM dbo.trash" + hint + " WHERE id=@id", conn, tx);
+            "SELECT kind,title,object_name," + data + ",[rows],deleted_at,deleted_by FROM dbo.trash" + hint + " WHERE id=@id", conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = trashId;
         if (boundedStage)
             cmd.Parameters.Add("@maxBytes", SqlDbType.Int).Value = MaxStageRestorePayloadChars * 2;
@@ -171,7 +172,8 @@ public static partial class SqlServerTrash
             throw new SqlWriteDependencyException("Снимок этапа пуст или превышает допустимый размер восстановления.");
         string Text(int i) => r.IsDBNull(i) ? "" : Convert.ToString(r.GetValue(i), CultureInfo.InvariantCulture) ?? "";
         var record = new RestoreRecord(Text(0), Text(1), Text(2), Text(3),
-            r.IsDBNull(4) ? 0 : SqlInteger.ReadInt64(r, 4));
+            r.IsDBNull(4) ? 0 : SqlInteger.ReadInt64(r, 4),
+            r.IsDBNull(5) ? null : Convert.ToDateTime(r.GetValue(5), CultureInfo.InvariantCulture), Text(6));
         if (r.Read() || r.NextResult()) throw new InvalidDataException("Неоднозначная запись корзины.");
         token.ThrowIfCancellationRequested();
         return record;
@@ -182,7 +184,7 @@ public static partial class SqlServerTrash
     internal static RestoredItem RestoreCore(SqlConnection conn, SqlTransaction tx, long trashId,
         RestoreRecord record, long? intoObjectId, Guid? scopedStageOperation = null)
     {
-        var (kind, title, objectName, payload, _) = record;
+        var (kind, title, objectName, payload, _, _, _) = record;
         var scoped = scopedStageOperation is not null;
         if (kind is not ("object" or "contract"))
             throw new InvalidOperationException($"Неизвестный тип записи корзины: {kind}");
