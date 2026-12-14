@@ -96,6 +96,29 @@ internal static class SqlSchema32FinancialFieldsChecks
             cs,nonce,linkedContract,historyRow,screen.Cursor)
             .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult());
         Pass("s1_schema32_procurement_history_batch_parity_and_stale_refusal");
+        // Force two bounded document batches in the same owned Snapshot.
+        // Missing high IDs are deliberately synthetic: no fixture writes.
+        var rulesParity=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var sample=new[]{contract,linkedContract};
+            var selection=sample.Concat(Enumerable.Range(int.MaxValue-ContractReadScope.BatchSize,ContractReadScope.BatchSize)).ToArray();
+            var expected=GmcSmeta.Core.Domain.Totals.ReadSelected(conn,sample,ct,tx,32);
+            var actual=GmcSmeta.Core.Domain.Totals.ReadSelected(conn,selection,ct,tx,32);
+            var expectedFinance=GmcSmeta.Core.Domain.FinanceReader.ReadSelected(conn,sample,out var expectedTotals,ct,tx,32);
+            var actualFinance=GmcSmeta.Core.Domain.FinanceReader.ReadSelected(conn,selection,out var actualTotals,ct,tx,32);
+            var first=GmcSmeta.Core.Domain.Totals.ReadSqlBatch(conn,new ContractReadScope([contract]),out var rules,
+                rehearsalSchema:32,token:ct,transaction:tx);
+            var second=GmcSmeta.Core.Domain.Totals.ReadSqlBatch(conn,new ContractReadScope([linkedContract]),out var reused,
+                rehearsalSchema:32,token:ct,transaction:tx,knownSnapshotRules:rules);
+            return expected.Count==2 && first.Count==1 && second.Count==1 && ReferenceEquals(rules,reused) &&
+                first.Concat(second).OrderBy(t=>t.Id).SequenceEqual(expected) &&
+                actual.SequenceEqual(expected) && actualTotals.SequenceEqual(expectedTotals) &&
+                expectedFinance.OrderBy(p=>p.Key).SequenceEqual(actualFinance.OrderBy(p=>p.Key));
+        },default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        Check(rulesParity,"Snapshot tag reuse changed totals, finance or document order.");
+        Refuse<InvalidOperationException>(()=>GmcSmeta.Core.Domain.Totals.ReadSqlBatch(null!,null,out _,
+            knownSnapshotRules:new GmcSmeta.Core.Domain.TagRules()));
+        Pass("s1_schema32_totals_finance_snapshot_rules_parity");
         var linkedScreen=SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs,nonce,linkedContract)
             .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
         Check(linkedScreen.Snapshot.Rows.Count>0 && linkedScreen.Originals.Count==0 && !linkedScreen.Snapshot.CanWrite,
