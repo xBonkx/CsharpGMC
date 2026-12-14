@@ -126,7 +126,7 @@ public partial class EstimateView
     private bool _materialsSearchDirty;
     private bool _materialsBusy;
     private string _materialsRevision = "";
-    private IReadOnlyDictionary<(long Id, string Field), SqlScopedNumericCell>? _scopedMaterialsNumbers;
+    private ScopedCells? _scopedMaterialsCells;
     private SqlWriteFeedCursor? _scopedMaterialsCursor;
 
     // Separate admission from the legacy toolbar/queue. Unsupported scoped
@@ -136,6 +136,7 @@ public partial class EstimateView
         "Кол-во" => "qty",
         "Цена клиенту" => "price",
         "Закуп за ед." => "purchase_price",
+        "Пометки" => "cost_note",
         _ => null
     };
 
@@ -153,16 +154,18 @@ public partial class EstimateView
         _materialsById.TryGetValue(row.PositionId, out var source) &&
         source.ParentId is null && !source.IsAreaSummary && Equals(row.Source, source) &&
         ScopedMaterialsField(column) is { } field &&
-        _scopedMaterialsNumbers?.ContainsKey((row.PositionId, field)) == true;
+        _scopedMaterialsCells is { } originals &&
+        (field == "cost_note" ? originals.AdditionalText.ContainsKey((row.PositionId, field)) :
+            originals.Numbers.ContainsKey((row.PositionId, field)));
 
     private bool TrySubmitScopedMaterialsCell(MaterialsRow row, string column, string input)
     {
         if (!CanEditScopedMaterialsCell(row, column) || _scopedReadNonce is not { } nonce ||
-            ScopedMaterialsField(column) is not { } field || _scopedMaterialsNumbers is not { } originals)
+            ScopedMaterialsField(column) is not { } field || _scopedMaterialsCells is not { } originals)
             return false;
         // The visible numeric editor has the same no-op rule as the legacy
         // grid, including a formatted zero or empty plan and retained formula.
-        if (input == (field switch { "qty" => row.QtyRaw, "price" => row.PriceRaw, _ => row.CostRaw }))
+        if (input == (field switch { "qty" => row.QtyRaw, "price" => row.PriceRaw, "cost_note" => row.NoteText, _ => row.CostRaw }))
             return true;
         var validation = MaterialsEditPolicy.Validate(column, input);
         if (!validation.Handled || !validation.Allowed)
@@ -172,50 +175,34 @@ public partial class EstimateView
         }
         try
         {
-            var original = originals[(row.PositionId, field)];
-            var command = SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, original,
-                Guid.NewGuid(), _scopedSession, input.Trim());
-            _ = SubmitScopedCellAsync(SqlWriteExecutor.Prepare(command.Intent, command),
+            SqlWritePreparedCommand prepared;
+            if (field == "cost_note")
+            {
+                var command = SqlSchema32NoteCommand.Create(nonce, originals.AdditionalText[(row.PositionId, field)],
+                    Guid.NewGuid(), _scopedSession, input.Trim());
+                prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+            }
+            else
+            {
+                var command = SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, originals.Numbers[(row.PositionId, field)],
+                    Guid.NewGuid(), _scopedSession, input.Trim());
+                prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+            }
+            _ = SubmitScopedCellAsync(prepared,
                 new[] { row.PositionId }, "Материалы: " + row.Name, field, input);
             return true;
         }
         catch (Exception ex) { SetStatus(ex.Message, true); return false; }
     }
 
-    private static IReadOnlyDictionary<(long Id, string Field), SqlScopedNumericCell> ReadScopedMaterialsNumbers(
+    private static ScopedCells? ReadScopedMaterialsCells(
         Microsoft.Data.SqlClient.SqlConnection conn, Microsoft.Data.SqlClient.SqlTransaction tx,
-        string nonce, int contract, CostMaterialsData data, SqlWriteFeedCursor cursor, CancellationToken token)
-    {
-        const SqlPositionFeedFields fields = SqlPositionFeedFields.Quantity |
-            SqlPositionFeedFields.SalePrice | SqlPositionFeedFields.PurchasePrice;
-        var result = new Dictionary<(long, string), SqlScopedNumericCell>();
-        if (data.Locked) return result;
-        var ids = data.Positions.Where(p => p.ParentId is null && !p.Work && !p.IsAreaSummary)
-            .Select(p => p.Id).Distinct().Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
-        if (ids.Length == 0 || ids.Length > SqlFeedSnapshot.MaxLargeRows ||
-            !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, fields, token)) return result;
-        var budget = new SqlFeedProjectionBudget();
-        try
-        {
-            foreach (var candidates in ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
-            {
-                var eligible = SqlPlainPositionRead.ReviewSchema32NoteTargets(conn, tx, nonce,
-                    candidates.Select(id => ((long)contract, id)).ToArray(), token).ToArray();
-                foreach (var batch in SqlFeedSnapshot.Batches(eligible, fields))
-                {
-                    var projection = SqlPositionFeedProjection.Read(conn, tx, contract,
-                        batch.Select(id => (id, fields)).ToArray(), token, budget, schema32Fixture: true);
-                    if (projection.Numbers.Count != batch.Count * 3 ||
-                        projection.Numbers.Any(n => n.ProtocolEpoch != cursor.ProtocolEpoch))
-                        throw new SqlWriteDependencyException("Недоступны точные исходные значения материалов.");
-                    foreach (var number in SqlScopedNumericCell.FromProjection(projection.Numbers, token))
-                        result.Add((number.PositionId, SqlPositionNumericPolicy.Column(number.Field)), number);
-                }
-            }
-        }
-        catch (SqlWriteDependencyException) { result.Clear(); } // no partial publication
-        return result;
-    }
+        string nonce, int contract, CostMaterialsData data, SqlWriteFeedCursor cursor, CancellationToken token) =>
+        data.Locked ? null : ReadScopedCellsForIds(conn, tx, nonce, contract,
+            data.Positions.Where(p => p.ParentId is null && !p.Work && !p.IsAreaSummary).Select(p => p.Id),
+            SqlPositionFeedFields.Quantity | SqlPositionFeedFields.SalePrice | SqlPositionFeedFields.PurchasePrice,
+            token, includeCostNote: true, expectedEpoch: cursor.ProtocolEpoch);
+
     private bool MaterialsWriteContextCurrent => ActiveEstimateWriter() &&
         _visibleEstimateMode == "materials" && !_cellSaveQueue.Blocked &&
         !_saveAwaitingReadback && _saveError is null;
@@ -280,7 +267,7 @@ public partial class EstimateView
         CancelMaterialsViewProjection();
         _materialsLoading = true;
         _materialsRevision = "";
-        _scopedMaterialsNumbers = null;
+        _scopedMaterialsCells = null;
         _scopedMaterialsCursor = null;
         var version = ++_materialsLoadVersion;
         using var request = _materialsLoadRequest.Begin();
@@ -302,8 +289,8 @@ public partial class EstimateView
                     // One Snapshot for display, exact logical inputs and feed generation.
                     var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, owner);
                     var data = SqlServerCostSummary.MaterialsDataInSnapshot(conn, tx, contract, ct);
-                    var numbers = ReadScopedMaterialsNumbers(conn, tx, nonce, contract, data, cursor, ct);
-                    return (Cursor: cursor, Data: data, Numbers: numbers);
+                    var cells = ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, ct);
+                    return (Cursor: cursor, Data: data, Cells: cells);
                 }, token);
                 // Release the SQL Snapshot before CPU-heavy UI projection.
                 var prepared = await Task.Run(() =>
@@ -316,7 +303,7 @@ public partial class EstimateView
                 _materialsPreparedProjection = prepared;
                 _materialsCellBaseline = null;
                 _materialsCellBaselineRevision = "";
-                _scopedMaterialsNumbers = scoped.Numbers;
+                _scopedMaterialsCells = scoped.Cells;
                 _scopedMaterialsCursor = scoped.Cursor;
                 MaterialsPrepareCache();
                 MaterialsRebuild(preserveRows: true);
