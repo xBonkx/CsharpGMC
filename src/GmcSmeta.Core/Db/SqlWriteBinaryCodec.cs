@@ -107,7 +107,12 @@ internal static class SqlWriteBinaryCodec
         {
             0 => null,
             1 => Text(reader),
-            2 => reader.ReadBoolean(),
+            2 => reader.ReadByte() switch
+            {
+                0 => false,
+                1 => true,
+                _ => throw new InvalidDataException("Invalid Boolean scalar encoding.")
+            },
             3 => reader.ReadByte(),
             4 => reader.ReadInt16(),
             5 => reader.ReadInt32(),
