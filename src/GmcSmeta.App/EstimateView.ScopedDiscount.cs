@@ -455,10 +455,20 @@ public partial class EstimateView
             var queue = GetOrCreateScopedQueue(connectionString, epoch);
             unknown = true; // once handed to the queue, do not assume rejection on exception
             var receipt = await queue.EnqueueScoped(prepared, _scopedOrder.Reserve());
-            await queue.WhenIdleAsync();
             var execution = receipt.ScopedResult;
-            unknown = receipt.UnknownCommit || execution is null;
-            if (unknown || execution is null)
+            unknown = receipt.UnknownCommit || execution?.State == SqlWriteExecutionState.Unconfirmed ||
+                receipt.Saved && (execution is null ||
+                    !SqlWriteReceipt.IsConfirmed(_scopedSession, prepared.Intent, execution));
+            // An explicit FIFO refusal has no SQL dispatch and no possible
+            // COMMIT. Preserve the entered input without inserting a fence.
+            // Retire a failed queue even if journal reconciliation later fails.
+            if (!receipt.Saved || unknown)
+            {
+                await queue.SealScopedAndDrainAsync();
+                if (ReferenceEquals(_scopedQueue, queue)) _scopedQueue = null;
+            }
+            else await queue.WhenIdleAsync();
+            if (unknown)
             {
                 // Journal lookup/fence only; a possible COMMIT is never replayed.
                 execution = await Task.Run(() =>
@@ -466,16 +476,11 @@ public partial class EstimateView
                 unknown = execution.State != SqlWriteExecutionState.ConfirmedFenced &&
                     !SqlWriteReceipt.IsConfirmed(_scopedSession, prepared.Intent, execution);
             }
-            if (execution is not null &&
+            if (!unknown && execution is not null &&
                 SqlWriteReceipt.IsConfirmed(_scopedSession, prepared.Intent, execution))
                 confirmed = execution;
             else
                 failure = receipt.Error ?? "SQL Server не подтвердил запись.";
-            if (!receipt.Saved)
-            {
-                await queue.SealScopedAndDrainAsync();
-                if (ReferenceEquals(_scopedQueue, queue)) _scopedQueue = null;
-            }
         }
         catch (Exception ex) { failure = ex.Message; }
         return new(confirmed, unknown, failure);
