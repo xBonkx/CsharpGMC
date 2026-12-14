@@ -58,7 +58,16 @@ public sealed class ProcurementReportReadTests
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "ProcurementRequestPlanner.ReportRead.cs"));
         Assert.Contains("expectedRevision is not null && revision != expectedRevision", source);
-        Assert.Contains("using (var cmd = new SqlCommand(query, conn))", source);
+        Assert.Contains("using (var cmd = new SqlCommand(query, conn, transaction))", source);
+        Assert.Contains("ReadReportProjection(conn, null, contractId, kind, query, day, token, revision)", source);
+        var scoped = source[source.IndexOf("internal static ReportSnapshot ReadOwnedReportOnWorker", StringComparison.Ordinal)..
+            source.IndexOf("private static ReportSnapshot ReadReportProjection", StringComparison.Ordinal)];
+        Assert.Contains("kind is not (ReportKind.Control or ReportKind.Shop) || displayed.IsPartial", scoped);
+        Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", scoped);
+        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", scoped);
+        Assert.Contains("ReadReportProjection(conn, tx, contractId, kind, query, day, ct, \"\")", scoped);
+        Assert.DoesNotContain("Revision()", scoped);
+        Assert.DoesNotContain("ReadCellWriteBaseline", scoped);
         Assert.Contains("SqlServerProcurement.ReadBuyRows(reader, day, token)", source);
         Assert.Contains("if (Revision() != revision || DateTime.Today != day)", source);
         Assert.DoesNotContain("BuyRows(connectionString", source);
