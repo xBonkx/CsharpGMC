@@ -1,5 +1,7 @@
 using System.Data;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -179,26 +181,98 @@ public static partial class SqlServerTrash
         return record;
     }
 
-    // Same restore implementation for both transaction owners; scoped
-    // callers prove the exact trash record and parent before invoking it.
+    internal sealed record StageRestoreRecord(TrashEntry Entry, JsonDocument Document, string Digest) : IDisposable
+    {
+        public void Dispose() => Document.Dispose();
+    }
+
+    // Hash the exact native SQL bytes, not a second serialization of the
+    // JSON string. Decode UTF-16LE to UTF-8 directly into the JSON parser.
+    // The parser still retains its document; no second full text buffer.
+    internal static (JsonDocument Document, string Digest) ReadStagePayload(Stream source,
+        CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        using var sha = SHA256.Create();
+        using var hashed = new CryptoStream(source, sha, CryptoStreamMode.Read, leaveOpen: true);
+        using var utf8 = Encoding.CreateTranscodingStream(hashed,
+            new UnicodeEncoding(false, false, true), new UTF8Encoding(false, true), leaveOpen: true);
+        var document = token.CanBeCanceled
+            ? JsonDocument.ParseAsync(utf8, cancellationToken: token).GetAwaiter().GetResult()
+            : JsonDocument.Parse(utf8);
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            return (document, Convert.ToHexString(sha.Hash ??
+                throw new InvalidDataException("Снимок корзины прочитан не полностью.")));
+        }
+        catch { document.Dispose(); throw; }
+    }
+
+    internal static StageRestoreRecord ReadStageRestoreRecord(SqlConnection conn, SqlTransaction tx, long trashId,
+        bool forWrite = false, CancellationToken token = default)
+    {
+        var hint = forWrite ? " WITH (UPDLOCK,HOLDLOCK)" : "";
+        using var cmd = new SqlCommand(
+            "SELECT kind,title,object_name,[rows],deleted_at,deleted_by,CONVERT(varbinary(max),data) " +
+            "FROM dbo.trash" + hint + " WHERE id=@id", conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = trashId;
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        token.ThrowIfCancellationRequested();
+        using var reader = token.CanBeCanceled
+            ? cmd.ExecuteReaderAsync(CommandBehavior.SequentialAccess, token).GetAwaiter().GetResult()
+            : cmd.ExecuteReader(CommandBehavior.SequentialAccess);
+        if (!reader.Read()) throw new SqlWriteDependencyException("Запись корзины не найдена.");
+        string Text(int i) => reader.IsDBNull(i) ? "" : reader.GetString(i);
+        var entry = new TrashEntry(trashId, Text(0), Text(1), Text(2),
+            reader.IsDBNull(3) ? 0 : SqlInteger.ReadInt64(reader, 3),
+            reader.IsDBNull(4) ? null : Convert.ToDateTime(reader.GetValue(4), CultureInfo.InvariantCulture), Text(5));
+        if (entry.Kind != "contract" || reader.IsDBNull(6))
+            throw new SqlWriteDependencyException("Запись корзины вне проверенной области восстановления этапов.");
+        JsonDocument document;
+        string digest;
+        using (var stream = reader.GetStream(6))
+            (document, digest) = ReadStagePayload(stream, token);
+        try
+        {
+            if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Неоднозначная запись корзины.");
+            token.ThrowIfCancellationRequested();
+            return new(entry, document, SqlActSignatureCommand.Digest(new { Entry = entry, PayloadDigest = digest }));
+        }
+        catch { document.Dispose(); throw; }
+    }
+
+    // Both transaction owners share the exact same restore implementation.
     internal static RestoredItem RestoreCore(SqlConnection conn, SqlTransaction tx, long trashId,
         RestoreRecord record, long? intoObjectId, Guid? scopedStageOperation = null)
     {
-        var (kind, title, objectName, payload, _, _, _) = record;
+        using var document = JsonDocument.Parse(record.Payload);
+        return RestoreCore(conn, tx, trashId, record.Kind, record.Title, record.ObjectName,
+            record.Rows, document.RootElement, intoObjectId, scopedStageOperation);
+    }
+
+    internal static RestoredItem RestoreCore(SqlConnection conn, SqlTransaction tx, StageRestoreRecord record,
+        long intoObjectId, Guid scopedStageOperation) =>
+        RestoreCore(conn, tx, record.Entry.Id, record.Entry.Kind, record.Entry.Title, record.Entry.ObjectName,
+            record.Entry.Rows, record.Document.RootElement, intoObjectId, scopedStageOperation);
+
+    private static RestoredItem RestoreCore(SqlConnection conn, SqlTransaction tx, long trashId,
+        string kind, string title, string objectName, long rowCount, JsonElement root,
+        long? intoObjectId, Guid? scopedStageOperation)
+    {
         var scoped = scopedStageOperation is not null;
         if (kind is not ("object" or "contract"))
             throw new InvalidOperationException($"Неизвестный тип записи корзины: {kind}");
         if (intoObjectId is long destination && (kind != "contract" || !Exists(conn, tx, "objects", destination)))
             throw new ArgumentException("Объект назначения не найден или не подходит для восстановления.");
 
-        using var snapshot = JsonDocument.Parse(payload);
-        if (snapshot.RootElement.ValueKind != JsonValueKind.Object)
+        if (root.ValueKind != JsonValueKind.Object)
             throw new InvalidOperationException("Неверный формат снимка корзины.");
         // P1 #67: no partial restoration that silently drops protected history or FK.
         // Runs under the existing SERIALIZABLE/meta.rev transaction, before INSERT.
-        TrashRestoreSafety.ValidateSnapshot(snapshot.RootElement, kind, allowStage: true);
-        ValidateCurrentKpSourceLinks(conn, tx, snapshot.RootElement, restoring: true);
-        var verifiedReferences = RequireNoExternalDependencies(conn, tx, snapshot.RootElement);
+        TrashRestoreSafety.ValidateSnapshot(root, kind, allowStage: true);
+        ValidateCurrentKpSourceLinks(conn, tx, root, restoring: true);
+        var verifiedReferences = RequireNoExternalDependencies(conn, tx, root);
         // Only transaction-local, exact keys. The directory preflight retains
         // read protection until commit; stage sources are fenced by the
         // existing stage group scope (legacy uses SERIALIZABLE).
@@ -206,12 +280,12 @@ public static partial class SqlServerTrash
             verifiedReferences.Contains((table, id)) || Exists(conn, tx, table, id);
 
         var legalEnabled = SqlServerAgreements.Enabled(conn, tx);
-        TrashRestoreSafety.ValidateLegalSchema(snapshot.RootElement, legalEnabled);
+        TrashRestoreSafety.ValidateLegalSchema(root, legalEnabled);
         var restoreOrder = RestoreOrder.Where(t => t != "agreements" || legalEnabled).ToArray();
         var columns = LoadColumns(conn, tx, restoreOrder);
         if (legalEnabled)
-            TrashRestoreSafety.ValidateLegalColumns(snapshot.RootElement, columns["agreements"].Select(c => c.Name));
-        var decoded = restoreOrder.ToDictionary(t => t, t => SnapshotRows(snapshot.RootElement, t, columns[t]));
+            TrashRestoreSafety.ValidateLegalColumns(root, columns["agreements"].Select(c => c.Name));
+        var decoded = restoreOrder.ToDictionary(t => t, t => SnapshotRows(root, t, columns[t]));
         var maps = restoreOrder.ToDictionary(t => t, _ => new Dictionary<long, long>());
         var copied = decoded.ToDictionary(p => p.Key,
             p => p.Value.Select(r => Convert.ToInt64(r["id"]!, CultureInfo.InvariantCulture)).ToHashSet());
@@ -225,7 +299,7 @@ public static partial class SqlServerTrash
             ValidateStageRestore(conn, tx, fullId, decoded, intoObjectId, verifiedReferences);
         if (scoped)
         {
-            if (stageParent is null || intoObjectId is null || record.Rows != decoded["positions"].Count)
+            if (stageParent is null || intoObjectId is null || rowCount != decoded["positions"].Count)
                 throw new SqlWriteDependencyException("Восстановление вне подтверждённого этапа.");
             foreach (var table in new[] { "contracts", "systems", "positions" })
             {
@@ -342,10 +416,10 @@ public static partial class SqlServerTrash
 
         // Связи строк за пределами копии (trash.restore, финальный блок): «держатель» удалённой
         // стороны обнулялся при удалении — восстанавливаем ссылку, если поле до сих пор пусто.
-        RestoreKpSourceLinks(conn, tx, snapshot.RootElement, maps["contracts"]);
-        Relink(conn, tx, snapshot.RootElement, "contract_links", "contracts", "base_contract_id", maps["contracts"]);
-        Relink(conn, tx, snapshot.RootElement, "price_links", "price_history", "contract_id", maps["contracts"]);
-        Relink(conn, tx, snapshot.RootElement, "metal_links", "metal_entries", "object_id", maps["objects"]);
+        RestoreKpSourceLinks(conn, tx, root, maps["contracts"]);
+        Relink(conn, tx, root, "contract_links", "contracts", "base_contract_id", maps["contracts"]);
+        Relink(conn, tx, root, "price_links", "price_history", "contract_id", maps["contracts"]);
+        Relink(conn, tx, root, "metal_links", "metal_entries", "object_id", maps["objects"]);
 
         if (stageParent is long restoredParent)
         {
