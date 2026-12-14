@@ -293,7 +293,8 @@ public static class Workspace
     // Snapshot. Only the affected object's documents/totals are read.
     internal static ScopedObjectNavigation ReadScopedObjectNavigation(
         Microsoft.Data.SqlClient.SqlConnection conn, Microsoft.Data.SqlClient.SqlTransaction tx,
-        int objectId, int? restoredDocumentId, SqlWriteFeedCursor cursor, CancellationToken token)
+        int objectId, int? restoredDocumentId, SqlWriteFeedCursor cursor, CancellationToken token,
+        NavigationMode? requestedMode = null)
     {
         if (tx.IsolationLevel != System.Data.IsolationLevel.Snapshot || cursor.IsPartial ||
             !ReferenceEquals(tx.Connection, conn) || objectId <= 0)
@@ -301,14 +302,14 @@ public static class Workspace
         var metadata = ReadNavigationMetadata(conn, objectId, null, token, tx);
         var obj = metadata.Objects.SingleOrDefault() ??
             throw new SqlWriteDependencyException("Восстановленный объект недоступен.");
-        if (obj.Archived || (restoredDocumentId is int target &&
+        if ((obj.Archived && requestedMode is null) || (restoredDocumentId is int target &&
             !metadata.Documents.Any(d => d.Id == target && d.ObjectId == objectId && !d.IsKpArchived)))
             throw new SqlWriteDependencyException("Восстановленный документ или объект изменился.");
         // Whole-object restoration opens the existing card page. Reuse its
         // totals for navigation; only read totals of documents outside the
         // visible card mode separately.
         var cardMode = restoredDocumentId is null
-            ? WorkspaceNavigationPolicy.ForObject(false, NavigationMode.Kp,
+            ? requestedMode ?? WorkspaceNavigationPolicy.ForObject(false, NavigationMode.Kp,
                 metadata.Documents.Select(d => d.Kind), obj.EmptyMode)
             : (NavigationMode?)null;
         var cards = cardMode is { } mode
