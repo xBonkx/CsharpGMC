@@ -105,6 +105,7 @@ public static class SqlNoteFeedReadback
         SqlWriteEntity.Position => target.Field != "formulas" && SqlPositionFeedProjection.GroupFor(target.Field) != 0,
         SqlWriteEntity.Procurement => SqlProcurementFeedProjection.GroupFor(target.Field) != 0,
         SqlWriteEntity.Contract => SqlTotalsArticleFeed.GroupFor(target.Field) != 0,
+        SqlWriteEntity.Trash => SqlTrashForgetCommand.IsTrashOnlyTarget(target),
         _ => false
     };
 
