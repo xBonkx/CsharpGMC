@@ -20,27 +20,18 @@ public static class KsProgressProjection
         // Preserve the SQL ordering inside each system, including for KP numbering.
         var positionsBySystem = positions.ToLookup(p => p.SystemId);
 
-        // «№» — как kp_numbers: разделы считаются тоже
-        var kp = new Dictionary<long, string>();
+        // «№» — как kp_numbers: даже пустые разделы считаются.
+        // Number and project in the same ordered pass, without a second
+        // position-sized dictionary.
         var n = 1;
-        foreach (var sy in systemRows)
-        {
-            token.ThrowIfCancellationRequested();
-            if (sy.Name != "Без системы")
-                n += 1;
-            foreach (var p in positionsBySystem[sy.Id])
-            {
-                kp[p.Id] = numManual ? p.Num : n.ToString(CultureInfo.InvariantCulture);
-                n += 1;
-            }
-        }
-
-        var rows = new List<SummaryRow>();
+        var rows = new List<SummaryRow>(positions.Count);
         var systemsOut = new List<(SummarySystem, bool)>();
         var shown = new HashSet<long>();
         foreach (var sy in systemRows)
         {
             token.ThrowIfCancellationRequested();
+            if (sy.Name != "Без системы")
+                n += 1;
             var mine = positionsBySystem[sy.Id];
             if (!mine.Any())
                 continue;
@@ -57,7 +48,9 @@ public static class KsProgressProjection
             foreach (var p in mine)
             {
                 token.ThrowIfCancellationRequested();
-                var per = new Dictionary<long, decimal>();
+                var number = numManual ? p.Num : n.ToString(CultureInfo.InvariantCulture);
+                n += 1;
+                var per = new Dictionary<long, decimal>(acts.Count);
                 decimal done = 0m, doneSum = 0m;
                 foreach (var act in acts)
                 {
@@ -68,7 +61,7 @@ public static class KsProgressProjection
                     doneSum += sumByAct.GetValueOrDefault((p.Id, act.Id));
                 }
                 var left = p.Qty - done;
-                rows.Add(new SummaryRow(p.Id, p.SystemId, kp.GetValueOrDefault(p.Id, ""),
+                rows.Add(new SummaryRow(p.Id, p.SystemId, number,
                     p.Name, p.Unit, p.Qty, p.Price, done, decimal.Round(doneSum, 2), left,
                     decimal.Round(left * p.Price, 2), issued.GetValueOrDefault(p.Id), per));
             }
@@ -88,17 +81,38 @@ public static class KsProgressProjection
         {
             token.ThrowIfCancellationRequested();
             var (system, name, unit) = meta.GetValueOrDefault(pid, ("", "", ""));
-            var signed = lines.Where(l => actById.GetValueOrDefault(l.ActId)?.Signed == true).ToList();
-            var draft = lines.Where(l => actById.GetValueOrDefault(l.ActId)?.Signed != true).ToList();
-            var prices = lines.Select(l => decimal.Round(l.Price, 6)).Distinct().ToList();
-            result.Add(new ExtraRow(pid, system, name, unit,
-                signed.Sum(l => l.Qty), draft.Sum(l => l.Qty),
-                prices.Count == 1 ? prices[0] : null,
-                lines.Sum(l => l.Amount),
-                signed.Sum(l => l.Amount), draft.Sum(l => l.Amount),
-                lines.Select(l => actById.GetValueOrDefault(l.ActId)?.Number ?? "").ToList(),
-                lines.Select(l => (l.ActId, actById.GetValueOrDefault(l.ActId)?.Number ?? "",
-                    actById.GetValueOrDefault(l.ActId)?.Signed == true, l.Qty, l.Price, l.Amount)).ToList()));
+            decimal signedQty = 0m, draftQty = 0m, signedSum = 0m, draftSum = 0m, amount = 0m;
+            decimal? firstPrice = null;
+            var mixedPrices = false;
+            var numbers = new List<string>(lines.Count);
+            var details = new List<(long ActId, string Act, bool Signed, decimal Qty, decimal Price, decimal Amount)>(lines.Count);
+            foreach (var line in lines)
+            {
+                token.ThrowIfCancellationRequested();
+                var act = actById.GetValueOrDefault(line.ActId);
+                var isSigned = act?.Signed == true;
+                var number = act?.Number ?? "";
+                if (isSigned)
+                {
+                    signedQty += line.Qty;
+                    signedSum += line.Amount;
+                }
+                else
+                {
+                    draftQty += line.Qty;
+                    draftSum += line.Amount;
+                }
+                amount += line.Amount;
+                var roundedPrice = decimal.Round(line.Price, 6);
+                if (firstPrice is null)
+                    firstPrice = roundedPrice;
+                else if (firstPrice.Value != roundedPrice)
+                    mixedPrices = true;
+                numbers.Add(number);
+                details.Add((line.ActId, number, isSigned, line.Qty, line.Price, line.Amount));
+            }
+            result.Add(new ExtraRow(pid, system, name, unit, signedQty, draftQty,
+                mixedPrices ? null : firstPrice, amount, signedSum, draftSum, numbers, details));
         }
         token.ThrowIfCancellationRequested();
         return result;
