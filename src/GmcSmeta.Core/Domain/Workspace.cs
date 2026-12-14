@@ -285,15 +285,48 @@ public static class Workspace
         return data;
     }
 
+    internal sealed record ScopedObjectNavigation(ObjectRow Object, IReadOnlyList<DocRow> Documents,
+        int? RestoredDocumentId, SqlWriteFeedCursor Cursor);
+
+    // Reuse the canonical navigation projection inside the caller's owned
+    // Snapshot. Only the affected object's documents/totals are read.
+    internal static ScopedObjectNavigation ReadScopedObjectNavigation(
+        Microsoft.Data.SqlClient.SqlConnection conn, Microsoft.Data.SqlClient.SqlTransaction tx,
+        int objectId, int? restoredDocumentId, SqlWriteFeedCursor cursor, CancellationToken token)
+    {
+        if (tx.IsolationLevel != System.Data.IsolationLevel.Snapshot || cursor.IsPartial ||
+            !ReferenceEquals(tx.Connection, conn) || objectId <= 0)
+            throw new InvalidOperationException("Требуется подтверждённый снимок навигации S-01.");
+        var metadata = ReadNavigationMetadata(conn, objectId, null, token, tx);
+        var obj = metadata.Objects.SingleOrDefault() ??
+            throw new SqlWriteDependencyException("Восстановленный объект недоступен.");
+        if (obj.Archived || (restoredDocumentId is int target &&
+            !metadata.Documents.Any(d => d.Id == target && d.ObjectId == objectId && !d.IsKpArchived)))
+            throw new SqlWriteDependencyException("Восстановленный документ или объект изменился.");
+        var totals = Totals.ReadSelected(conn, metadata.Documents.Select(d => d.Id), token, tx, rehearsalSchema: 32)
+            .ToDictionary(t => t.Id);
+        if (totals.Count != metadata.Documents.Count)
+            throw new SqlWriteDependencyException("Не подтверждён состав восстановленного объекта.");
+        var documents = metadata.Documents.Select(d =>
+        {
+            var t = totals[d.Id];
+            return d with { Materials = t.Materials, Smr = t.Smr, Total = t.Total, Positions = t.Positions };
+        }).ToArray();
+        return new(obj, documents, restoredDocumentId, cursor);
+    }
+
     private static (List<ObjectRow> Objects, List<DocRow> Documents) ReadNavigationMetadata(
         Microsoft.Data.SqlClient.SqlConnection conn, int? objectId,
-        IReadOnlyDictionary<int, ContractTotals>? totals, CancellationToken token = default)
+        IReadOnlyDictionary<int, ContractTotals>? totals, CancellationToken token = default,
+        Microsoft.Data.SqlClient.SqlTransaction? tx = null)
     {
         token.ThrowIfCancellationRequested();
         using var timing = StartupTrace.Measure("navigation_sql_metadata");
         using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = ObjectQuery(objectId, sqlServer: true) + ";" +
-            DocumentQuery(objectId, legal: LegalMetadataEnabled(conn, token), sqlServer: true);
+            DocumentQuery(objectId, legal: tx is null ? LegalMetadataEnabled(conn, token) :
+                SqlServerAgreements.Enabled(conn, tx, token), sqlServer: true);
         if (objectId is int id) AddObjectParameter(cmd, id);
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
