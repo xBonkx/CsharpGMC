@@ -141,16 +141,32 @@ public partial class EstimateView
     // One bounded native readback only for the confirmed structural operation.
     // Raw order values must not be inferred from the flattened WPF SortKey.
     private static IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadScopedStructureReceipt(
-        SqlConnection conn, SqlTransaction tx, int contractId, SqlWritePreparedCommand pending, CancellationToken ct)
+        SqlConnection conn, SqlTransaction tx, int contractId, SqlWritePreparedCommand pending, CancellationToken ct,
+        out (long ObjectId, long? DocumentId)? restoredIdentity)
     {
+        restoredIdentity = null;
         try
         {
+            if (pending.Adapter is SqlStageRestoreCommand stageRestore)
+            {
+                var values = stageRestore.ReadReceiptValues(conn, tx, ct, out var restoredId);
+                var metadata = Workspace.ReadDocumentMetadata(conn, checked((int)restoredId), ct, tx)
+                    ?? throw new SqlWriteDependencyException("Восстановленный этап недоступен.");
+                if (metadata.StageOf != contractId)
+                    throw new SqlWriteDependencyException("Восстановленный этап изменил принадлежность.");
+                restoredIdentity = (metadata.ObjectId, restoredId);
+                return values;
+            }
             if (IsScopedStageCommand(pending.Adapter))
                 return ReadScopedStageReceipt(conn, tx, contractId, pending, ct);
             if (pending.Adapter is SqlTrashForgetCommand forget)
                 return forget.ReadReceiptValues(conn, tx, ct);
             if (pending.Adapter is SqlStandaloneTrashRestoreCommand restore)
-                return restore.ReadReceiptValues(conn, tx, ct);
+            {
+                var values = restore.ReadReceiptValues(conn, tx, ct, out var objectId, out var documentId);
+                restoredIdentity = (objectId, documentId);
+                return values;
+            }
             if (pending.Adapter is SqlSectionRenameCommand)
             {
                 var target = pending.Intent.Changes.Single().Target;
