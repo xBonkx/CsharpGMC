@@ -290,8 +290,11 @@ public sealed class CatalogWindow : Window
     private string _revision = "";
 
     private bool CanWrite => !_closed && !_writing && !_previewing && !_delay.IsEnabled &&
-        _writablePilot && !string.IsNullOrWhiteSpace(_revision);
+        _writablePilot && _catalogRouteCurrent() && !string.IsNullOrWhiteSpace(_revision);
     private readonly bool _writablePilot;
+    private readonly string? _catalogNonce;
+    private SqlWriteFeedCursor? _catalogCursor;
+    private readonly Func<bool> _catalogRouteCurrent;
 
     private void InvalidatePage()
     {
@@ -303,11 +306,17 @@ public sealed class CatalogWindow : Window
         _prev.IsEnabled = _next.IsEnabled = false;
     }
 
-    public CatalogWindow(string connectionString)
+    public CatalogWindow(string connectionString) : this(connectionString,null,static()=>true) { }
+
+    internal CatalogWindow(string connectionString,string? ownedNonce,Func<bool> routeCurrent)
     {
         _connectionString = connectionString;
+        _catalogNonce=ownedNonce;
+        _catalogRouteCurrent=routeCurrent;
+        if(ownedNonce is not null) SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString,ownedNonce);
         var builder = new SqlConnectionStringBuilder(connectionString);
-        _writablePilot = SqlSchemaCompatibility.IsWritablePilot(builder.InitialCatalog, builder.DataSource);
+        _writablePilot = ownedNonce is null &&
+            SqlSchemaCompatibility.IsWritablePilot(builder.InitialCatalog, builder.DataSource);
         Title = "Справочник номенклатуры"; Width = 1180; Height = 680;
         MinWidth = 780; MinHeight = 480; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         WorkspaceWindowUi.ApplyChrome(this);
@@ -317,7 +326,9 @@ public sealed class CatalogWindow : Window
         var heading = WorkspaceWindowUi.Heading("Справочник");
         DockPanel.SetDock(heading, Dock.Top);
         root.Children.Add(heading);
-        var hint = WorkspaceWindowUi.Hint("Наполняется из КП. Цена — последняя записанная; история содержит источник и дату.");
+        var hint = WorkspaceWindowUi.Hint(_catalogNonce is null
+            ? "Наполняется из КП. Цена — последняя записанная; история содержит источник и дату."
+            : "Только просмотр: цены и их история. Изменение справочника в режиме S-01 не допущено.");
         DockPanel.SetDock(hint, Dock.Top); root.Children.Add(hint);
         var search = ReferenceWindowUi.Search(_filter,"Поиск: несколько слов в любом порядке, например «клапан 500 250»");
         DockPanel.SetDock(search, Dock.Top); search.Margin = LayoutSpacing.Get("LayoutCompactSectionGap");
@@ -355,7 +366,11 @@ public sealed class CatalogWindow : Window
         var historyActions=WorkspaceWindowUi.Buttons(
             WorkspaceWindowUi.Button("Переименовать / объединить", async (_,_)=>await RenameAsync()),
             WorkspaceWindowUi.Button("Удалить", async (_,_)=>await DeleteAsync()));
-        DockPanel.SetDock(historyActions,Dock.Right);historyBar.Children.Add(historyActions);
+        if(_catalogNonce is null)
+        {
+            DockPanel.SetDock(historyActions,Dock.Right);
+            historyBar.Children.Add(historyActions);
+        }
         historyBar.Children.Add(WorkspaceWindowUi.Heading("История цен"));
         DockPanel.SetDock(historyBar,Dock.Top);historyPanel.Children.Add(historyBar);
         _history.Columns.Add(WorkspaceWindowUi.Column("Объект", "Object"));
@@ -407,7 +422,7 @@ public sealed class CatalogWindow : Window
 
     private async Task ReloadAsync()
     {
-        if (_closed || _writing) return;
+        if (_closed || _writing || !_catalogRouteCurrent()) return;
         _delay.Stop();
         InvalidatePage();
         _items.ItemsSource = null;
@@ -419,11 +434,23 @@ public sealed class CatalogWindow : Window
             var search = _filter.Text;
             var skip = _page * 200;
             // 201st row is a cheap look-ahead; no expensive COUNT over a 50k-item catalog.
-            var result = await Task.Run(() => SqlServerWorkspaceNavigation.CatalogSnapshot(
-                _connectionString, search, skip, 201, token: token), token);
-            if (_closed || !request.IsCurrent) return;
-            var rows = result.Rows;
-            _revision = result.Revision;
+            IReadOnlyList<SqlServerWorkspaceNavigation.CatalogEntry> rows;
+            if(_catalogNonce is { } nonce)
+            {
+                var result=await SqlServerWorkspaceNavigation.CatalogOwnedPageAsync(
+                    _connectionString,nonce,search,skip,201,_catalogCursor,token);
+                if(_closed || !request.IsCurrent || !_catalogRouteCurrent()) return;
+                _catalogCursor=result.Cursor;
+                rows=result.Rows;
+            }
+            else
+            {
+                var result=await Task.Run(()=>SqlServerWorkspaceNavigation.CatalogSnapshot(
+                    _connectionString,search,skip,201,token:token),token);
+                if(_closed || !request.IsCurrent || !_catalogRouteCurrent()) return;
+                _revision=result.Revision;
+                rows=result.Rows;
+            }
             _items.ItemsSource = rows.Take(200).ToArray();
             _prev.IsEnabled = _page > 0;
             _next.IsEnabled = rows.Count > 200;
@@ -431,10 +458,12 @@ public sealed class CatalogWindow : Window
         }
         catch (Exception ex)
         {
-            if (_closed || !request.IsCurrent) return;
+            if (_closed || !request.IsCurrent || !_catalogRouteCurrent()) return;
             InvalidatePage();
             _items.ItemsSource = null;
-            _count.Text = "Не удалось загрузить справочник. Нажмите «Обновить».";
+            _count.Text = _catalogNonce is null
+                ? "Не удалось загрузить справочник. Нажмите «Обновить»."
+                : "Снимок недоступен. Обновите справочник или откройте его заново.";
             WorkspaceWindowUi.Error(this, ex, "Справочник");
         }
     }
@@ -443,16 +472,20 @@ public sealed class CatalogWindow : Window
     {
         _historyRequest.Cancel();
         _history.ItemsSource = null;
-        if (_closed || _writing || string.IsNullOrWhiteSpace(_revision) || Selected is not { } entry) return;
+        if(_closed || _writing || !_catalogRouteCurrent() || Selected is not { } entry) return;
+        var cursor=_catalogCursor;
+        if(_catalogNonce is null ? string.IsNullOrWhiteSpace(_revision) : cursor is null) return;
         var id = entry.Id;
         var revision = _revision;
         using var request = _historyRequest.Begin();
         var token = request.Token;
         bool IsCurrent() => !_closed && !_writing && request.IsCurrent &&
-            revision == _revision && Selected?.Id == id;
+            _catalogRouteCurrent() && revision == _revision && ReferenceEquals(cursor,_catalogCursor) && ReferenceEquals(Selected,entry);
         try
         {
-            var rows = await Task.Run(() => SqlServerWorkspaceNavigation.PriceHistory(_connectionString, id, revision, token), token);
+            var rows=_catalogNonce is { } nonce
+                ? await SqlServerWorkspaceNavigation.CatalogOwnedHistoryAsync(_connectionString,nonce,entry,cursor!,token)
+                : await Task.Run(()=>SqlServerWorkspaceNavigation.PriceHistory(_connectionString, id, revision, token), token);
             if (IsCurrent()) _history.ItemsSource = rows;
         }
         catch (System.Data.DBConcurrencyException)

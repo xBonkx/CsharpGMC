@@ -202,11 +202,39 @@ public static class SqlServerWorkspaceNavigation
         return (rows, before);
     }
 
+    internal static Task<(IReadOnlyList<CatalogEntry> Rows,SqlWriteFeedCursor Cursor)> CatalogOwnedPageAsync(
+        string cs,string nonce,string? query,int skip,int take,SqlWriteFeedCursor? displayed,CancellationToken token)
+    {
+        if(skip<0 || take is <1 or >500) throw new ArgumentOutOfRangeException(nameof(take));
+        return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
+            return (ReadCatalogPage(conn,query,skip,take,true,ct,tx),cursor);
+        },token);
+    }
+
+    internal static Task<IReadOnlyList<PriceHistoryEntry>> CatalogOwnedHistoryAsync(string cs,string nonce,
+        CatalogEntry displayed,SqlWriteFeedCursor cursor,CancellationToken token)
+    {
+        if(displayed.Id<=0) throw new ArgumentOutOfRangeException(nameof(displayed));
+        return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            _=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,cursor);
+            var current=ReadCatalogPage(conn,null,0,1,true,ct,tx,displayed.Id);
+            // The currently selected row is re-read by ID because the global
+            // protocol cursor alone does not witness catalog identity/usage.
+            if(current.Count!=1 || current[0]!=displayed)
+                throw new DBConcurrencyException("Каталог изменился. Обновите страницу.");
+            return ReadPriceHistory(conn,tx,displayed.Id,ct);
+        },token);
+    }
+
     // Resolve the stable catalog page before calculating its position-dependent
     // projections. Preserve both prices from the same latest priced position.
-    internal static string CatalogPageSql(string[] words, bool includeUsageCount) =>
+    internal static string CatalogPageSql(string[] words, bool includeUsageCount,bool exactItem=false) =>
         ";WITH catalog_page AS (SELECT c.id,c.name,c.unit FROM dbo.catalog_items c WHERE " +
         MatchSql(["c.name"], words) +
+        (exactItem ? " AND c.id=@catalog_id" : "") +
         " ORDER BY c.name,c.id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY) " +
         "SELECT c.id,c.name,c.unit,COALESCE(latest.price,0),COALESCE(latest.purchase_price,0)," +
         (includeUsageCount ? "(SELECT COUNT_BIG(*) FROM dbo.positions p WHERE p.catalog_item_id=c.id) " : "CAST(0 AS bigint) ") +
@@ -216,11 +244,12 @@ public static class SqlServerWorkspaceNavigation
         "ORDER BY c.name,c.id";
 
     private static IReadOnlyList<CatalogEntry> ReadCatalogPage(SqlConnection conn, string? query,
-        int skip, int take, bool includeUsageCount, CancellationToken token)
+        int skip, int take, bool includeUsageCount, CancellationToken token,SqlTransaction? tx=null,long? exactItem=null)
     {
         token.ThrowIfCancellationRequested();
         var words = Words(query);
-        using var cmd = new SqlCommand(CatalogPageSql(words, includeUsageCount), conn) { CommandTimeout = 30 };
+        using var cmd = new SqlCommand(CatalogPageSql(words, includeUsageCount,exactItem.HasValue), conn,tx) { CommandTimeout = 30 };
+        if(exactItem is long id) cmd.Parameters.Add("@catalog_id",SqlDbType.BigInt).Value=id;
         AddWords(cmd, words);
         cmd.Parameters.Add("@skip", SqlDbType.Int).Value = skip;
         cmd.Parameters.Add("@take", SqlDbType.Int).Value = take;
@@ -261,6 +290,16 @@ public static class SqlServerWorkspaceNavigation
         var before = Revision();
         if (string.IsNullOrWhiteSpace(before) || (expectedRevision is not null && before != expectedRevision))
             throw new DBConcurrencyException("Каталог изменился. Обновите страницу.");
+        var rows=ReadPriceHistory(conn,null,catalogId,token);
+        if (before != Revision())
+            throw new DBConcurrencyException("История цен изменилась. Обновите страницу.");
+        token.ThrowIfCancellationRequested();
+        return rows;
+    }
+
+    private static IReadOnlyList<PriceHistoryEntry> ReadPriceHistory(SqlConnection conn,SqlTransaction? tx,
+        long catalogId,CancellationToken token)
+    {
         using var cmd = new SqlCommand(
             "SELECT TOP (500) p.id,COALESCE(o.name,N'')," +
             "CONCAT(CASE c.kind WHEN N'main' THEN N'Договор' WHEN N'dop' THEN N'ДС' ELSE N'КП' END," +
@@ -270,7 +309,7 @@ public static class SqlServerWorkspaceNavigation
             "COALESCE(s.name,N''),p.qty,COALESCE(p.price,0),COALESCE(p.purchase_price,0) " +
             "FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id " +
             "JOIN dbo.contracts c ON c.id=s.contract_id JOIN dbo.objects o ON o.id=c.object_id " +
-            "WHERE p.catalog_item_id=@id ORDER BY p.id DESC", conn) { CommandTimeout = 30 };
+            "WHERE p.catalog_item_id=@id ORDER BY p.id DESC", conn,tx) { CommandTimeout = 30 };
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = catalogId;
         using var registration = SqlReadCancellation.Register(cmd, token);
         var rows = new List<PriceHistoryEntry>();
@@ -285,9 +324,6 @@ public static class SqlServerWorkspaceNavigation
                 Convert.ToDecimal(r.GetValue(6), CultureInfo.InvariantCulture),
                 Convert.ToDecimal(r.GetValue(7), CultureInfo.InvariantCulture)));
         }
-        token.ThrowIfCancellationRequested();
-        if (before != Revision())
-            throw new DBConcurrencyException("История цен изменилась. Обновите страницу.");
         token.ThrowIfCancellationRequested();
         return rows;
     }

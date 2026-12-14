@@ -97,8 +97,12 @@ public static partial class SqlServerWorkspace
                 var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
                 if (!cursor.IsCompletedContinuationOf(originalCursor)) return false;
                 var values=Read(conn,tx,original.Id,false);
-                return Fields.Select((f,i)=>receipt.Changes.Single(c=>c.Target==Target(original.Id,f))
-                    .After.Equals(SqlWriteValue.From(values[i]))).All(x=>x);
+                if(!Fields.Select((f,i)=>receipt.Changes.Single(c=>c.Target==Target(original.Id,f))
+                    .After.Equals(SqlWriteValue.From(values[i]))).All(x=>x)) return false;
+                // The same form key is not enough: a peer may replace its
+                // catalog entry or edit the rules without touching dbo.objects.
+                try { return ReadTag(conn,tx,original.NewTag.Key,false)==original.NewTag; }
+                catch(SqlWriteDependencyException) { return false; }
             },token);
         }
 

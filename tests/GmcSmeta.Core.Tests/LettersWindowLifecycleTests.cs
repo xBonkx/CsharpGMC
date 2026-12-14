@@ -12,6 +12,27 @@ public sealed class LettersWindowLifecycleTests
     }
 
     [Fact]
+    public void LetterMutationsRecheckLegacyAdmissionInsideBothWriteTransactions()
+    {
+        var save = Source(Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerLetters.cs"));
+        var restore = Source(Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerLettersBackup.cs"));
+        AssertBefore(save, "private void SaveCore", "RequireLegacyWriteAdmission(conn, tx);", "GMC.Letters.Number.");
+        AssertBefore(restore, "public static void Restore", "SqlServerLetters.RequireLegacyWriteAdmission(conn, tx);", "TABLOCKX");
+        AssertBefore(save, "internal static void RequireLegacyWriteAdmission", "SqlWriteLockMode.Shared", "ProtocolFootprintSql");
+        Assert.Contains("SqlWriteClientAdmission.RequireLegacyFootprint(command.ExecuteScalar());", save);
+        Assert.Contains("ProtocolFootprintSql, conn, tx", save);
+    }
+
+    private static void AssertBefore(string source, string anchor, string first, string second)
+    {
+        var start = source.IndexOf(anchor, StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var a = source.IndexOf(first, start, StringComparison.Ordinal);
+        var b = source.IndexOf(second, start, StringComparison.Ordinal);
+        Assert.True(a > start && b > a, $"Expected {first} before {second} in {anchor}.");
+    }
+
+    [Fact]
     public void AdvisoryNumberPreviewNeverReservesWriterYearLock()
     {
         var source = Source(Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerLetters.cs"));

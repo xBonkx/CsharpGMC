@@ -55,8 +55,17 @@ public partial class MainWindow
                 else StatusText.Text = "Сначала выберите карточку";
             }, "Building"));
             top.Items.Add(Item("Себестоимость и маржа (сводка)", ShowHome, "Building"));
-            top.Items.Add(Item("Справочник номенклатуры…", () =>
-                new CatalogWindow(_sqlConnectionString!) { Owner = this }.ShowDialog(), "Book", writes: true));
+            var catalog=Item("Справочник номенклатуры…", () =>
+            {
+                var nonce=ScopedShellNonce;
+                if(_sqlConnectionString is not { } connection || (nonce is null && !SqlWritesEnabled)) return;
+                bool Current()=>!_startupClosed && connection==_sqlConnectionString &&
+                    nonce==ScopedShellNonce && (nonce is not null || SqlWritesEnabled);
+                new CatalogWindow(connection,nonce,Current) { Owner=this }.ShowDialog();
+            },"Book",local: true);
+            catalog.IsEnabled=SqlWritesEnabled || ScopedShellNonce is not null;
+            top.Items.Add(catalog);
+            top.SubmenuOpened+=(_,_)=>catalog.IsEnabled=SqlWritesEnabled || ScopedShellNonce is not null;
             top.Items.Add(Item("Наши организации…", () =>
                 new CompanyWindow(_sqlConnectionString!) { Owner = this }.ShowDialog(), "File", writes: true));
             top.Items.Add(Item("Теги заказчиков (правила)…", () =>

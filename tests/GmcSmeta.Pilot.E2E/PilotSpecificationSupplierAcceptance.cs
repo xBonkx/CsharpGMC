@@ -371,6 +371,28 @@ internal static class PilotSpecificationSupplierAcceptance
             var diff = plan.Differences.Single(d => d.Source is not null);
             PilotRunner.Check(diff.SafeToApply && !diff.SafeForBulk, "Rename-only manual mapping requires explicit approval");
             diff.Apply = true;
+            // Deliberately omit the document baseline to reach the locked row comparison.
+            // Neither mutation bumps the revision or changes the displayed row.
+            var originalMetadata = snapshot.Rows.Single().ExtraJson;
+            foreach (var changedMetadata in new[] { originalMetadata + " ",
+                originalMetadata.Replace("\"src\"", "\"Src\"", StringComparison.Ordinal) })
+            {
+                PilotRunner.Check(changedMetadata != originalMetadata, "Fixture must change raw provenance");
+                PilotRunner.Execute(conn, "UPDATE dbo.positions SET extra_json=@extra WHERE id=@id",
+                    ("@extra", changedMetadata), ("@id", initial.Id));
+                var rejected = false;
+                try { SqlServerExcelExistingUpdate.Apply(cs, file, plan); }
+                catch (DBConcurrencyException) { rejected = true; }
+                var unchanged = SqlServerExcelExistingUpdate.Read(cs, contract).Rows.Single();
+                PilotRunner.Check(rejected && unchanged.ExtraJson == changedMetadata &&
+                    unchanged.Name == "Марка коллеги" && unchanged.Quantity == 10 &&
+                    unchanged.Price == 5400 && unchanged.PurchasePrice == 3000 && unchanged.WorkPrice == 400,
+                    "Exact provenance conflict leaves the colleague's row intact");
+                PilotRunner.Check(!SqlServerExcelExistingUpdate.WasCommitted(cs, contract, plan.OperationId()),
+                    "Refused provenance CAS must not leave an applied receipt");
+                PilotRunner.Execute(conn, "UPDATE dbo.positions SET extra_json=@extra WHERE id=@id",
+                    ("@extra", originalMetadata), ("@id", initial.Id));
+            }
             var applied = SqlServerExcelExistingUpdate.Apply(cs, file, plan);
             PilotRunner.Check(applied.Saved, "Rename-only import");
             var after = SqlServerExcelExistingUpdate.Read(cs, contract).Rows.Single();
@@ -389,7 +411,12 @@ internal static class PilotSpecificationSupplierAcceptance
             PilotRunner.Check(undone.Saved, "Rename-only undo");
             var restored = SqlServerExcelExistingUpdate.Read(cs, contract).Rows.Single();
             PilotRunner.Check(restored.ExtraJson == snapshot.Rows.Single().ExtraJson &&
-                restored.Name == "Марка коллеги" && restored.Quantity == 10, "Undo restores original provenance");
+                restored.Name == "Марка коллеги" && restored.Quantity == 10 &&
+                restored.Price == 5400 && restored.PurchasePrice == 3000 && restored.WorkPrice == 400,
+                "Undo restores provenance without changing prices or the colleague's name");
+            PilotRunner.Check(PilotRunner.Long(conn,
+                "SELECT COUNT_BIG(*) FROM dbo.procurement WHERE position_id=@id AND supplier_id=@supplier",
+                ("@id", initial.Id), ("@supplier", supplier)) == 1, "Undo preserves supplier");
         }
         finally { File.Delete(file); }
     }

@@ -238,6 +238,37 @@ internal static class Program
             var historyEntries = SqlServerLettersBackup.ExportHistory(connection);
             var releases = new[] { new SqlServerLettersBackup.ReleaseRecord(primary.Id, relPath,
                 snapshot, new string('a', 64), false) };
+            // The archive is already installed. Exercise direct write calls, not
+            // the missing-schema installer, against a partial protocol footprint.
+            var emptyRestore = new SqlServerLetters(restoreConnection);
+            Check(emptyRestore.List().Count == 0, "archive fixture was not installed empty");
+            using (var probe = new SqlConnection(restoreConnection))
+            {
+                probe.Open();
+                using (var create = new SqlCommand("CREATE TABLE dbo.gmc_write_operations(probe_id int NOT NULL);", probe))
+                    create.ExecuteNonQuery();
+                try
+                {
+                    void RequireProtocolRejection(Action mutate)
+                    {
+                        try { mutate(); }
+                        catch (InvalidOperationException error) when (
+                            error.Message.Contains("неполную установку", StringComparison.Ordinal)) { return; }
+                        throw new InvalidOperationException("The ready archive writer skipped legacy protocol admission.");
+                    }
+                    var attempted = new LetterDocument { Subject = "Partial protocol must refuse this draft" };
+                    RequireProtocolRejection(() => emptyRestore.Save(attempted));
+                    RequireProtocolRejection(() => SqlServerLettersBackup.Restore(
+                        restoreConnection, archive, historyEntries, releases));
+                    Check(emptyRestore.List().Count == 0, "denied writes changed the ready archive");
+                }
+                finally
+                {
+                    using var remove = new SqlCommand("DROP TABLE dbo.gmc_write_operations;", probe);
+                    remove.ExecuteNonQuery();
+                }
+            }
+            passed++;
             SqlServerLettersBackup.Restore(restoreConnection, archive, historyEntries, releases);
             var restored = new SqlServerLetters(restoreConnection);
             Check(restored.List().Count == archive.Count &&

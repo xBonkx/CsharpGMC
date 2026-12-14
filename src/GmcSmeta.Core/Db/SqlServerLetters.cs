@@ -151,14 +151,31 @@ BEGIN
 END;
 """;
 
-    private static void Lock(SqlConnection conn, SqlTransaction tx, string name)
+    private static void Lock(SqlConnection conn, SqlTransaction tx, string name,
+        SqlWriteLockMode mode = SqlWriteLockMode.Exclusive)
     {
         using var cmd = new SqlCommand(
             "DECLARE @result int; EXEC @result=sys.sp_getapplock " +
-            "@Resource=@name,@LockMode='Exclusive',@LockOwner='Transaction',@LockTimeout=12000; SELECT @result;", conn, tx);
+            "@Resource=@name,@LockMode=@mode,@LockOwner='Transaction',@LockTimeout=12000; SELECT @result;", conn, tx);
         cmd.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = name;
+        cmd.Parameters.Add("@mode", SqlDbType.NVarChar, 32).Value = mode switch
+        {
+            SqlWriteLockMode.Shared => "Shared",
+            SqlWriteLockMode.Exclusive => "Exclusive",
+            _ => throw new ArgumentOutOfRangeException(nameof(mode))
+        };
         if (SqlInteger.RequireInt64(cmd.ExecuteScalar()) < 0)
-            throw new TimeoutException("Не удалось получить блокировку нумерации писем.");
+            throw new TimeoutException("Не удалось получить блокировку архива писем.");
+    }
+
+    internal static void RequireLegacyWriteAdmission(SqlConnection conn, SqlTransaction tx)
+    {
+        // Match the installer/freeze resource. Shared mode lets legacy writers
+        // coexist, but the absence check stays valid until this transaction ends.
+        Lock(conn, tx, SqlWriteScopeKey.ForProtocol().Resource, SqlWriteLockMode.Shared);
+        using var command = new SqlCommand(SqlWriteClientAdmission.ProtocolFootprintSql, conn, tx)
+            { CommandTimeout = 5 };
+        SqlWriteClientAdmission.RequireLegacyFootprint(command.ExecuteScalar());
     }
 
     private static LetterDocument? Read(SqlConnection conn, SqlTransaction? tx, Guid id, bool forUpdate)
@@ -299,6 +316,7 @@ END;
         LettersRules.Validate(document);
         using var conn = Open();
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        RequireLegacyWriteAdmission(conn, tx);
         var day = LettersRules.ParseDate(document.Date);
         Lock(conn, tx, "GMC.Letters.Number." + day.Year);
         if (copySource is not null)

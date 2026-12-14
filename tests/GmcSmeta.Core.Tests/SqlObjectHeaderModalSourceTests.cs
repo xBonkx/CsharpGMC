@@ -29,6 +29,17 @@ public sealed class SqlObjectHeaderModalSourceTests
     }
 
     [Fact]
+    public void ConfirmedReadbackChecksSelectedFormEvidenceInTheSameSnapshot()
+    {
+        var file=Source("../GmcSmeta.Core/Db/SqlServerWorkspace.ObjectHeaderCommand.cs");
+        var start=file.IndexOf("internal Task<bool> IsConfirmedCurrentAsync",StringComparison.Ordinal);
+        var end=file.IndexOf("internal static SqlObjectHeaderCommand Create(",start,StringComparison.Ordinal);
+        var readback=file[start..end];
+        Assert.Contains("ReadTag(conn,tx,original.NewTag.Key,false)",readback);
+        Assert.Contains("==original.NewTag",readback);
+    }
+
+    [Fact]
     public void AmbiguousObjectOperationIsRetainedAcrossNavigationAndOnlyReconciled()
     {
         var file=Source("MainWindow.OwnedObjectHeader.cs");

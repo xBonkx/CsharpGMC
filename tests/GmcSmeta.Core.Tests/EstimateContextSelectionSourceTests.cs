@@ -12,6 +12,24 @@ public sealed class EstimateContextSelectionSourceTests
     }
 
     [Fact]
+    public void KpColorSubmenuUsesTheSameExactGuardAsPaletteCommands()
+    {
+        var menu = Source("EstimateView.TemporaryView.cs");
+        Assert.Contains("colors.IsEnabled = FillEstimateColorItems(colors.Items, document, revision, selection, SelectionCurrent);", menu);
+        Assert.DoesNotContain("colors.IsEnabled = canWrite", menu);
+        var guardStart = menu.IndexOf("private bool FillEstimateColorItems(", StringComparison.Ordinal);
+        Assert.True(guardStart >= 0);
+        var guard = menu[guardStart..menu.IndexOf("private void EstimateColor_Click(", guardStart, StringComparison.Ordinal)];
+        Assert.Contains("selectionCurrent() && EstimateColorIds(snapshot, selection).SequenceEqual(ids)", guard);
+        Assert.Contains("EstimateWriteStateCurrent() && !GridEditInteraction.HasActiveCellEditor(EstimateGrid)", guard);
+        Assert.Contains("ScopedColorReady(snapshot, ids)", guard);
+        Assert.Contains(": CanAppendImport(revision) && !HasUnsettledCacheWrites", guard);
+        Assert.Contains("if (!CanApply()) return;", guard);
+        Assert.Contains("}, CanApply);", guard);
+        Assert.Contains("return CanApply();", guard);
+    }
+
+    [Fact]
     public void EmptyFilteredGridCannotUseHiddenAnchor()
     {
         var menu = Source("EstimateView.TemporaryView.cs");

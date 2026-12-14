@@ -137,12 +137,23 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     private static SqlWriteTarget Target(long stage, long source, string field) =>
         new(SqlWriteEntity.Position, source, "stage_" + stage.ToString(CultureInfo.InvariantCulture) + "_" + field);
 
+    // Quantity edits can legitimately refresh derived section money. Fence
+    // the physical section and parent edges without comparing derived values.
+    private static (long? SourceSection, long? SourceParent, long? TargetSection, long? TargetParent)
+        InPlaceSectionEvidence(Original snapshot, Row row, Input input)
+    {
+        var system = row.Source[0].SystemId;
+        var source = snapshot.SectionFor(snapshot.Group.FullId, system);
+        var target = snapshot.SectionFor(input.StageId, system);
+        return (source?.Id, source?.ParentId, target?.Id, target?.ParentId);
+    }
+
     private static string Evidence(Original snapshot, Row row, IEnumerable<Input> requested)
     {
         var inputs = requested.ToArray();
         var removal = inputs.Where(Removes).Select(x => x.StageId).ToHashSet();
         var sourceSystem = row.Source[0].SystemId;
-        return SqlActSignatureCommand.Digest(new
+        var existing = new
         {
             row.Source,
             Destinations = row.Destinations.OrderBy(p => p.Key).Select(p => new
@@ -158,7 +169,16 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                     Source = snapshot.SectionFor(snapshot.Group.FullId, sourceSystem),
                     Target = snapshot.SectionFor(x.StageId, sourceSystem)
                 })
-        });
+        };
+        var inPlaceSections = inputs.Where(x => x.Inline && !Removes(x) && row.Destination(x.StageId).Count != 0)
+            .Select(x =>
+            {
+                var path = InPlaceSectionEvidence(snapshot, row, x);
+                return new { x.StageId, path.SourceSection, path.SourceParent, path.TargetSection, path.TargetParent };
+            }).ToArray();
+        // Keep the existing request fingerprint for other allocation routes.
+        return inPlaceSections.Length == 0 ? SqlActSignatureCommand.Digest(existing) :
+            SqlActSignatureCommand.Digest(new { Existing = existing, InPlaceSections = inPlaceSections });
     }
 
     private static string GroupEvidence(Original x) => SqlActSignatureCommand.Digest(new
@@ -447,6 +467,9 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             foreach (var input in requested)
             {
                 var destination = saved.Destination(input.StageId);
+                if (input.Inline && !Removes(input) && before.Destination(input.StageId).Count != 0 &&
+                    InPlaceSectionEvidence(current, before, input) != InPlaceSectionEvidence(after, saved, input))
+                    throw new InvalidDataException("Положение раздела изменилось при записи количества этапа.");
                 if (Removes(input) ? destination.Count != 0 : destination.Count != before.Source.Count)
                     throw new InvalidDataException("Не подтверждён состав распределения.");
                 var old = before.Destination(input.StageId).ToDictionary(n => n.SourceId!.Value);

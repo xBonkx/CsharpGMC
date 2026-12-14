@@ -69,16 +69,24 @@ internal static class SqlSchema32ObjectHeaderChecks
             },default).GetAwaiter().GetResult();
             Check(rolledBackJournal==0,"Object header rollback leaked a terminal journal row.");
 
+            var cursor=Command.CaptureDialogAsync(cs,nonce,original.Id).GetAwaiter().GetResult().Cursor;
             var result=SqlWriteExecutor.Execute(cs,active.Intent,active);
             _=SqlWriteReceipt.RequireConfirmed(session,active.Intent,result);
             applied=true;
+            Check(active.IsConfirmedCurrentAsync(cs,cursor,session,result).GetAwaiter().GetResult(),
+                "Confirmed object header was not found in the same journal generation.");
             MustRefuse(()=>active.CreateInverse(peer,result,Guid.NewGuid()));
             Check(SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,active.Intent).State==SqlWriteExecutionState.ConfirmedApplied,
                 "Owned object receipt was not recoverable.");
             Check(SqlWriteExecutor.Execute(cs,stale.Intent,stale).State==SqlWriteExecutionState.Rejected,
                 "Stale object original overwrote another confirmed writer.");
             var undo=active.CreateInverse(session,result,Guid.NewGuid());
-            _=SqlWriteReceipt.RequireConfirmed(session,undo.Intent,SqlWriteExecutor.Execute(cs,undo.Intent,undo));
+            var undoResult=SqlWriteExecutor.Execute(cs,undo.Intent,undo);
+            _=SqlWriteReceipt.RequireConfirmed(session,undo.Intent,undoResult);
+            Check(undo.IsConfirmedCurrentAsync(cs,cursor,session,undoResult).GetAwaiter().GetResult(),
+                "Confirmed undo could not be verified against exact restored fields.");
+            Check(!active.IsConfirmedCurrentAsync(cs,cursor,session,result).GetAwaiter().GetResult(),
+                "Superseded object header receipt was shown as current.");
             applied=false;
             Check(AtBefore(),"Own undo failed to restore all six exact object fields.");
         }

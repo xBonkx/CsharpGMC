@@ -271,8 +271,7 @@ public partial class EstimateView
         if (document is not null && EstimateColorIds(document, selection).Length > 0)
         {
             var colors = ContextMenuIcons.Create("Цвет строки", "Edit");
-            colors.IsEnabled = canWrite && !_doc.IsStage;
-            FillEstimateColorItems(colors.Items, document, revision, selection, SelectionCurrent);
+            colors.IsEnabled = FillEstimateColorItems(colors.Items, document, revision, selection, SelectionCurrent);
             menu.Items.Add(colors);
         }
         menu.Items.Add(new Separator());
@@ -451,7 +450,7 @@ public partial class EstimateView
         return ids.Order().ToArray();
     }
 
-    private void FillEstimateColorItems(ItemCollection items, EstimateDocument snapshot, string revision,
+    private bool FillEstimateColorItems(ItemCollection items, EstimateDocument snapshot, string revision,
         EditableEstimateRow[] selection, Func<bool> selectionCurrent)
     {
         var ids = EstimateColorIds(snapshot, selection);
@@ -461,7 +460,10 @@ public partial class EstimateView
             contract == _contractId && connection == _sqlConnectionString && revision == _serverRevision &&
             selectionCurrent() && EstimateColorIds(snapshot, selection).SequenceEqual(ids);
         bool CanApply() => ids.Length > 0 && Current() &&
-            (_scopedReadNonce is not null ? ScopedColorReady(snapshot, ids) : CanAppendImport(revision));
+            (_scopedReadNonce is not null
+                ? EstimateWriteStateCurrent() && !GridEditInteraction.HasActiveCellEditor(EstimateGrid) &&
+                    ScopedColorReady(snapshot, ids)
+                : CanAppendImport(revision) && !HasUnsettledCacheWrites);
         FillRowColorItems(items, async color =>
         {
             if (!CanApply()) return;
@@ -486,6 +488,7 @@ public partial class EstimateView
                 return result.WriteReceipt ?? new SqlServerDatabase.SaveResult(true, null, result.Revision);
             }, color.Length == 0 ? "Цвет снят" : "Цвет строк сохранён", Current);
         }, CanApply);
+        return CanApply();
     }
 
     private void EstimateColor_Click(object sender, RoutedEventArgs e)
