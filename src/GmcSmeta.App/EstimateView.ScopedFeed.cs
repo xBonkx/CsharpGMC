@@ -82,8 +82,11 @@ public partial class EstimateView
     // Also used during reload: CanTransferDocument is false while this read owns the gate.
     private bool ScopedEstimateFeedContextCurrent() =>
         _scopedReadNonce is not null && IsLoaded && IsVisible && IsEnabled && !_detached &&
-        EstimateTablePanel.IsVisible && _visibleEstimateMode == "estimate" && !_inlineStagesOn &&
+        EstimateTablePanel.IsVisible && _visibleEstimateMode == "estimate" &&
+        (!_inlineStagesOn || (!_inlineStagesLoading && !_inlineStageCommandBusy &&
+            _stageEditSession is null && !_stageReadbackRequired)) &&
         Window.GetWindow(this) is { IsActive: true } && !_serverConflict &&
+        !System.Windows.Interop.ComponentDispatcher.IsThreadModal && Mouse.LeftButton == MouseButtonState.Released &&
         !_reloadTimer.IsEnabled && !_reloadAfterAttach &&
         !_searchPending && !_estimateSearchRequest.IsPending &&
         !DraftDeleteConfirmationOpen && _stageCellConfirmation is null &&
@@ -117,12 +120,20 @@ public partial class EstimateView
         var displayed = _scopedCursor;
         var observed = _scopedFeedCursor;
         var publishedRevision = _publishedEstimateRevision;
+        var stagesOn = _inlineStagesOn;
+        var stageVersion = _inlineStagesVersion;
+        var stages = _inlineStagesData;
         bool Current() => !token.IsCancellationRequested && CanPollScopedEstimate() &&
             ReferenceEquals(document, _estimate) && ReferenceEquals(displayed, _scopedCursor) &&
-            ReferenceEquals(observed, _scopedFeedCursor) && _publishedEstimateRevision == publishedRevision;
+            ReferenceEquals(observed, _scopedFeedCursor) && _publishedEstimateRevision == publishedRevision &&
+            stagesOn == _inlineStagesOn && stageVersion == _inlineStagesVersion &&
+            ReferenceEquals(stages, _inlineStagesData);
         try
         {
-            var canReuse = CanReusePublishedEstimate(publishedRevision);
+            var stageSnapshotSettled = !stagesOn ||
+                (stages is not null && stages.Revision == publishedRevision &&
+                    stages.ScopedCursor?.IsCompletedContinuationOf(displayed) == true);
+            var canReuse = stageSnapshotSettled && CanReusePublishedEstimate(publishedRevision, allowInlineStages: stagesOn);
             // Both the complete feed and the fallback projection are read
             // under the same owned Snapshot, while the editor remains usable.
             var loaded = await ReadOwnedEstimateSnapshotAsync(_scopedReadNonce!, token,
