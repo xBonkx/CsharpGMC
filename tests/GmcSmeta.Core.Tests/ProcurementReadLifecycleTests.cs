@@ -189,6 +189,11 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("ProcurementRequestPlanner.ReadOwnedReportOnWorker", exports);
         Assert.Contains("observed.IsCompletedContinuationOf(basis.Cursor)", exports);
         Assert.Contains("ReferenceEquals(observed, _scopedBuyHistoryCursor)", exports);
+        Assert.Equal(2, exports.Split("visit == _controlExportVisibilityGeneration", StringSplitOptions.None).Length - 1);
+        Assert.Contains("InvalidateBuyReportVisit();", Read("ProcurementPane.Loading.cs"));
+        Assert.Contains("private void InvalidateBuyReportVisit() => ++_controlExportVisibilityGeneration;", exports);
+        Assert.Contains("var previewAccepted = preview.ShowDialog() == true;", exports);
+        Assert.Contains("var fileAccepted = file.ShowDialog(Window.GetWindow(this)) == true;", exports);
         Assert.Contains("!selectedIds.IsSubsetOf(report.Rows.Select(row => row.PositionId))", exports);
         Assert.Contains("!HasUnsubmittedBuyDetails()", exports);
         Assert.Contains("!_batchBusy && !_controlExportBusy", Read("ProcurementPane.Loading.cs"));
