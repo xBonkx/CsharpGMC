@@ -13,7 +13,7 @@ internal sealed class SqlActChargeOriginal
 {
     internal sealed record Scope(Guid Epoch,long ObjectId,long ContractId,long AgreementId,string AgreementVersion,
         string DocumentNumber,string Form,string ActNumber,DateTime Date,DateTime From,DateTime To,string SmrMode,
-        string DocumentKind,long? BaseContractId,string AnnexNumber,string? BaseNumber);
+        string DocumentKind,long? BaseContractId,string AnnexNumber,string? BaseNumber,bool Signed);
     internal Scope Identity { get; }
     internal long ActId { get; }
     internal SqlActChargeField Field { get; }
@@ -68,11 +68,11 @@ internal sealed class SqlActChargeOriginal
     }
 
     internal static SqlActChargeOriginal Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
-        SqlActChargeField field,CancellationToken token=default,bool requireUnstaged=false) =>
-        ReadGroup(conn,tx,contractId,actId,[field],token,requireUnstaged).Single();
+        SqlActChargeField field,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false) =>
+        ReadGroup(conn,tx,contractId,actId,[field],token,requireUnstaged,expectedSigned).Single();
 
     internal static SqlActChargeOriginal[] ReadGroup(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
-        IEnumerable<SqlActChargeField> fields,CancellationToken token=default,bool requireUnstaged=false)
+        IEnumerable<SqlActChargeField> fields,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         if(actId<=0) throw new ArgumentOutOfRangeException(nameof(actId));
@@ -88,7 +88,7 @@ internal sealed class SqlActChargeOriginal
             LEFT JOIN dbo.contracts b ON b.id=c.base_contract_id
             CROSS JOIN dbo.gmc_write_protocol pm
             WHERE a.id=@act AND c.id=@cid AND pm.id=1 AND pm.protocol_version=2
-              AND a.signed=0 AND o.archived=0 AND g.archived=0
+              AND a.signed=@signed AND o.archived=0 AND g.archived=0
               AND DATALENGTH(c.number)>0 AND c.form=N''
               AND (c.company_id=g.company_id OR (c.company_id IS NULL AND g.company_id IS NULL))
               AND c.stage_of IS NULL AND c.stage_rest=0
@@ -126,6 +126,7 @@ internal sealed class SqlActChargeOriginal
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
         cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
         cmd.Parameters.Add("@unstaged",SqlDbType.Bit).Value=requireUnstaged;
+        cmd.Parameters.Add("@signed",SqlDbType.Bit).Value=expectedSigned;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         var result=new SqlActChargeOriginal[selection.Length];
         using(var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token))
@@ -136,7 +137,7 @@ internal sealed class SqlActChargeOriginal
                 SqlInteger.ReadInt64(reader,2),reader.GetString(3),reader.GetString(4),reader.GetString(5),reader.GetString(6),
                 reader.GetDateTime(7),reader.GetDateTime(8),reader.GetDateTime(9),reader.GetString(10),
                 reader.GetString(11),reader.IsDBNull(12)?null:SqlInteger.ReadInt64(reader,12),reader.GetString(13),
-                reader.IsDBNull(14)?null:reader.GetString(14));
+                reader.IsDBNull(14)?null:reader.GetString(14),expectedSigned);
             for(var i=0;i<selection.Length;i++)
             {
                 if(reader.IsDBNull(15+i) || !SupportsMode(selection[i],scope.SmrMode))
@@ -176,7 +177,7 @@ internal sealed class SqlActChargeOriginal
         yield return new(new(SqlWriteEntity.Contract,s.ContractId,"number"),SqlWriteValue.From(s.DocumentNumber));
         yield return new(new(SqlWriteEntity.Contract,s.ContractId,"smr_mode"),SqlWriteValue.From(s.SmrMode));
         yield return new(new(SqlWriteEntity.Act,ActId,"contract_id"),SqlWriteValue.From(s.ContractId));
-        yield return new(new(SqlWriteEntity.Act,ActId,"signed"),SqlWriteValue.From(false));
+        yield return new(new(SqlWriteEntity.Act,ActId,"signed"),SqlWriteValue.From(s.Signed));
         yield return new(new(SqlWriteEntity.Act,ActId,"number"),SqlWriteValue.From(s.ActNumber));
         yield return new(new(SqlWriteEntity.Act,ActId,"date"),SqlWriteValue.From(s.Date));
         yield return new(new(SqlWriteEntity.Act,ActId,"period_from"),SqlWriteValue.From(s.From));
@@ -256,7 +257,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         Guid operation,Guid session,Guid? group)
     {
         if(!Guid.TryParseExact(nonce,"N",out _)) throw new InvalidOperationException("Exact owned fixture nonce required.");
-        if(edits.Any(e=>e.Original is null) ||
+        if(edits.Any(e=>e.Original is null || e.Original.Identity.Signed) ||
             edits.Select(e=>(e.Original.Identity,e.Original.ActId)).Distinct().Count()!=1 ||
             edits.Select(e=>e.Original.Field).Distinct().Count()!=edits.Length)
             throw new ArgumentException("Charges must belong to one exact act and legal scope.",nameof(edits));

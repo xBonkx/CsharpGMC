@@ -69,6 +69,27 @@ public sealed class KsPreSignAuditTests
     }
 
     [Fact]
+    public void SignatureProjectionIsStableAndRejectsChangedReviewedValues()
+    {
+        var date=new DateTime(2026,12,14);
+        var act=new SqlServerActs.ActInfo(7,"1",date,date,date,false,1,250m,8);
+        var details=new SqlServerActs.ActDetails(7,8,"1",date,date,date,false,false,0m,0m,0m,false,"sum");
+        var row=Row(1);
+        var sheet=new SqlServerActs.ActSheetData([new(1,"Система",false,0)],[row],
+            new Dictionary<long,string>(),new Dictionary<long,string>(),false,"");
+        string Digest(SqlServerActs.ActInfo a,SqlServerActs.ActDetails d,SqlServerActs.ActSheetData sh)=>
+            SqlActSignatureCommand.ProjectionDigest(a,d,sh);
+        var expected=Digest(act,details,sheet);
+        Assert.Equal(expected,Digest(act with { },details with { },sheet with { Positions=new[]{row with { }} }));
+        foreach(var changed in new[]{row with { LineQty=3m },row with { LinePrice=126m },
+            row with { LineFormula="=1+1" },row with { Issued=1m },row with { ClosedByOthers=2m }})
+            Assert.NotEqual(expected,Digest(act,details,sheet with { Positions=new[]{changed} }));
+        Assert.NotEqual(expected,Digest(act with { Signed=true },details,sheet));
+        Assert.NotEqual(expected,Digest(act,details with { Pnr=1m },sheet));
+        Assert.NotEqual(expected,Digest(act,details with { PeriodFrom=date.AddDays(-1) },sheet));
+    }
+
+    [Fact]
     public void LargeReportIsBoundedAndCountsAllIssues()
     {
         var rows = Enumerable.Range(1, 2500).Select(i =>

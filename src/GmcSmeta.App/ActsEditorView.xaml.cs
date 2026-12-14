@@ -1538,6 +1538,11 @@ public partial class ActsEditorView : UserControl
         if (_building) return;
         var signed = SignedCheck.IsChecked == true;
         if (signed == _signed) return;
+        if(_scopedReadNonce is not null)
+        {
+            await ChangeScopedSignatureAsync(signed);
+            return;
+        }
         if (ActWritePending)
         {
             RevertSignedCheck();

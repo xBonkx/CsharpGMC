@@ -163,7 +163,7 @@ public partial class ActsEditorView
             var (totals,rules)=Totals.ReadOneWithRules(conn,contractId,ct,tx,32);
             if(totals is null) throw new InvalidOperationException("Договор КС не найден.");
             var (sheet,details,shared)=ReadActProjection(conn,contractId,id,totals,rules,ct,tx,32);
-            var inputs=editable && sheet is not null && details is { Signed:false, ContractLocked:false }
+            var inputs=editable && sheet is not null && details is { ContractLocked:false }
                 ? ReadScopedActInputs(conn,tx,contractId,id,sheet,details,totals,acts,ct) : null;
             return new ActLoadSnapshot(acts,id,"",sheet,details,totals,rules,shared,false,
                 ScopedCursor:cursor,ScopedInputs:inputs);

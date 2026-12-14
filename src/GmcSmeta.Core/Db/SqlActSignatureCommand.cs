@@ -1,0 +1,123 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>Explicit lifecycle change for an ordinary legal act. Confirm the
+/// complete displayed signing projection under the document/act fences, then
+/// reuse the ordinary signature DML and audit. No global revision, commit or
+/// automatic cell inverse; reopening requires fresh explicit confirmation.</summary>
+internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
+{
+    internal const string FixtureKind="fixture32_act_signature";
+    internal string FixtureNonce { get; }
+    internal SqlWriteIntent Intent { get; }
+    public string Kind=>FixtureKind;
+
+    internal sealed record Original(SqlActChargeOriginal Header,string Digest,string AuditText);
+    private readonly Original original;
+    private readonly SqlWriteScopePlan scope;
+    private readonly bool desired;
+    private static SqlWriteTarget Target(long actId)=>new(SqlWriteEntity.Act,actId,"signed");
+
+    private SqlActSignatureCommand(string nonce,Original original,Guid operation,Guid session,bool desired)
+    {
+        FixtureNonce=nonce; this.original=original; this.desired=desired;
+        var h=original.Header;
+        Intent=new(operation,session,FixtureKind,
+            [new(Target(h.ActId),SqlWriteValue.From(h.Identity.Signed),SqlWriteValue.From(desired))],
+            h.Dependencies().Append(new(SqlActChargeCommand.Target(h),h.Value))
+                .Append(new(new(SqlWriteEntity.Act,h.ActId,"signature_snapshot"),
+                    SqlWriteValue.From(original.Digest))),protocolEpoch:h.Identity.Epoch);
+        // Signature reads the entire displayed act and its current audit
+        // dependencies. Other document edits keep the usual shared fences.
+        scope=new(SqlActChargeCommand.SharedScopeRequests(h)
+            .Append(new(new(SqlWriteEntity.Contract,h.Identity.ContractId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive))
+            .Append(new(new(SqlWriteEntity.Act,h.ActId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive))
+            .Concat(Intent.Expectations.Select(e=>SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared)))
+            .Append(SqlPlainPositionRead.FieldScope(Target(h.ActId),SqlWriteLockMode.Exclusive)));
+    }
+
+    internal static Original FromProjection(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
+        SqlServerActs.ActInfo act,SqlServerActs.ActDetails details,SqlServerActs.ActSheetData sheet,
+        CancellationToken token=default,bool includeAudit=true)
+    {
+        if(act.Id!=actId || details.Id!=actId || act.ContractId!=contractId || details.ContractId!=contractId ||
+            act.Signed!=details.Signed || details.ContractLocked)
+            throw new SqlWriteDependencyException("Exact displayed signature target required.");
+        var header=SqlActChargeOriginal.Read(conn,tx,contractId,actId,SqlActChargeField.Pnr,token,
+            requireUnstaged:true,expectedSigned:act.Signed);
+        if(header.Identity.ActNumber!=act.Number || header.Identity.Date!=act.Date ||
+            header.Identity.Form!=sheet.Form)
+            throw new SqlWriteDependencyException("Signature projection identity changed.");
+        token.ThrowIfCancellationRequested();
+        var digest=ProjectionDigest(act,details,sheet);
+        var audit=includeAudit ? KsPreSignAudit.Check(sheet.Positions).Format() : "";
+        token.ThrowIfCancellationRequested();
+        return new(header,digest,audit);
+    }
+
+    internal static string ProjectionDigest(SqlServerActs.ActInfo act,SqlServerActs.ActDetails details,
+        SqlServerActs.ActSheetData sheet)
+    {
+        // Streaming hash of the same stable ordered rows, headers and totals
+        // already loaded by the UI. No duplicate retained sheet or huge JSON
+        // string in the journal. Reference maps derive from these same rows.
+        using var sha=SHA256.Create();
+        using var stream=new CryptoStream(Stream.Null,sha,CryptoStreamMode.Write);
+        JsonSerializer.Serialize(stream,new { Act=act,Details=details,sheet.Systems,sheet.Positions,sheet.NumManual,sheet.Form });
+        stream.FlushFinalBlock();
+        return Convert.ToHexString(sha.Hash!);
+    }
+
+    private static Original Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
+        CancellationToken token=default,bool includeAudit=true)
+    {
+        var details=SqlServerActs.ReadDetails(conn,actId,token,tx,32);
+        var act=SqlServerActs.ActsOfVersion(conn,contractId,tx,32,token).SingleOrDefault(a=>a.Id==actId)
+            ?? throw new SqlWriteDependencyException("Act no longer belongs to the reviewed document.");
+        var sheet=SqlServerActs.ActSheet(conn,actId,contractId,token,transaction:tx);
+        return FromProjection(conn,tx,contractId,actId,act,details,sheet,token,includeAudit);
+    }
+
+    internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contractId,long actId,
+        CancellationToken token=default)=>
+        SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>Read(conn,tx,contractId,actId,ct),token);
+
+    internal static SqlActSignatureCommand CreateOwnedSchema32(string nonce,Original original,Guid operation,
+        Guid session,bool desired)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        if(!Guid.TryParseExact(nonce,"N",out _) || original.Header.Identity.Signed==desired)
+            throw new ArgumentException("Exact owned signature transition required.");
+        return new(nonce,original,operation,session,desired);
+    }
+
+    private void RequireIntent(SqlWriteIntent intent)
+    {
+        if(intent.RequestFingerprint!=Intent.RequestFingerprint) throw new ArgumentException("Exact signature intent required.");
+    }
+    public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
+    public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>RequireIntent(intent);
+
+    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    {
+        RequireIntent(intent);
+        var h=original.Header;
+        var current=Read(conn,tx,h.Identity.ContractId,h.ActId,includeAudit:false);
+        if(current.Header.Identity!=h.Identity || !current.Header.Value.Equals(h.Value) ||
+            current.Digest!=original.Digest)
+            throw new SqlWriteDependencyException("КС-2 изменилась после проверки. Обновите акт и подтвердите подпись заново.");
+        if(SqlServerActs.ApplySignature(conn,tx,h.ActId,h.Identity.ContractId,h.Identity.ActNumber,
+            h.Identity.Signed,desired,schema31:true) is { } error)
+            throw new SqlWriteDependencyException(error);
+        // In the admitted shape both act and contract discounts are zero;
+        // the shared unsign rule cannot change any financial field.
+        var after=SqlActChargeOriginal.Read(conn,tx,h.Identity.ContractId,h.ActId,SqlActChargeField.Pnr,
+            requireUnstaged:true,expectedSigned:desired);
+        if(after.Identity!=(h.Identity with { Signed=desired }) || !after.Value.Equals(h.Value))
+            throw new InvalidDataException("Signature changed an unjournaled dependency.");
+        return new(intent,[new(Target(h.ActId),SqlWriteValue.From(h.Identity.Signed),SqlWriteValue.From(desired))]);
+    }
+}

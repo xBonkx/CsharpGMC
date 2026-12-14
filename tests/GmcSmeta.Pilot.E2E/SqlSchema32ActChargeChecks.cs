@@ -5,7 +5,8 @@ using Microsoft.Data.SqlClient;
 internal static class SqlSchema32ActChargeChecks
 {
     internal sealed record Result(string[] Outcomes,SqlActChargeCommand Confirmed,SqlActChargeCommand Delayed,
-        SqlActQuantityCommand QuantityConfirmed,SqlActQuantityCommand QuantityDelayed);
+        SqlActQuantityCommand QuantityConfirmed,SqlActQuantityCommand QuantityDelayed,
+        SqlActSignatureCommand SignatureConfirmed,SqlActSignatureCommand SignatureDelayed);
     internal static Result Run(string cs,string nonce,Guid session,Guid peer,int contract,int signedContract)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
@@ -681,6 +682,80 @@ internal static class SqlSchema32ActChargeChecks
         Applied(unrelated.CreateInverse(peer,unrelatedAck,Guid.NewGuid()));
         Pass("s1_schema32_ks_print_vor_all_shared_snapshot_and_exact_target");
         Pass("s1_schema32_ks_saved_group_member_read_and_signed_preview_guard");
-        return new(outcomes.ToArray(),redo,Make(Capture(SqlActChargeField.Pnr),55m),qtyRedo,delayedQty);
+        // A signature is tied to the exact reviewed projection, not merely
+        // the prior Boolean. A peer can edit before confirmation, but cannot
+        // be silently signed over; after signing queued edits are refused.
+        SqlActSignatureCommand.Original SignatureBasis()=>Await(
+            SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,contract,act));
+        SqlActSignatureCommand Signature(SqlActSignatureCommand.Original basis,bool desired)=>
+            SqlActSignatureCommand.CreateOwnedSchema32(nonce,basis,Guid.NewGuid(),session,desired);
+        SqlWriteExecutionResult ExecuteSignature(SqlActSignatureCommand command)=>
+            SqlWriteExecutor.Execute(cs,command.Intent,command);
+        var signatureDisabled=Signature(SignatureBasis(),true);
+        Check(ExecuteSignature(signatureDisabled).State==SqlWriteExecutionState.Rejected,
+            "Disabled signature adapter admitted.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var enable=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=@kind AND enabled=0 AND protocol_version=2",conn,tx);
+            enable.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlActSignatureCommand.FixtureKind;
+            Check(enable.ExecuteNonQuery()==1,"Exact signature registration missing.");
+            tx.Commit();
+        }
+        var staleSign=Signature(SignatureBasis(),true);
+        var peerBeforeSign=Make(Capture(SqlActChargeField.Pnr),66m,peer);
+        var peerBeforeSignAck=Applied(peerBeforeSign);
+        Check(ExecuteSignature(staleSign).State==SqlWriteExecutionState.Rejected && !Canonical().Signed &&
+            Canonical().Pnr==66m &&
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,staleSign.Intent).State==SqlWriteExecutionState.ConfirmedFenced,
+            "Stale signature changed a peer's act or was not fenced.");
+        Applied(peerBeforeSign.CreateInverse(peer,peerBeforeSignAck,Guid.NewGuid()));
+        var staleQtySign=Signature(SignatureBasis(),true);
+        var signaturePeerQty=Quantity(Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,
+            contract,act,positions)),0.5m,peer);
+        var signaturePeerQtyAck=SqlWriteExecutor.Execute(cs,signaturePeerQty.Intent,signaturePeerQty);
+        Check(SqlWriteReceipt.IsConfirmed(peer,signaturePeerQty.Intent,signaturePeerQtyAck) &&
+            ExecuteSignature(staleQtySign).State==SqlWriteExecutionState.Rejected && !Canonical().Signed,
+            "Signature accepted a changed quantity projection.");
+        var signaturePeerQtyUndo=signaturePeerQty.CreateInverse(peer,signaturePeerQtyAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(peer,signaturePeerQtyUndo.Intent,
+            SqlWriteExecutor.Execute(cs,signaturePeerQtyUndo.Intent,signaturePeerQtyUndo)),
+            "Signature peer quantity restoration failed.");
+        var signatureBefore=Canonical();
+        var sign=Signature(SignatureBasis(),true);
+        var pendingCharge=Make(Capture(SqlActChargeField.Transport),77m,peer);
+        var pendingQuantity=Quantity(Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,contract,act,positions)),0.5m,peer);
+        Check(sign.PrepareScope(sign.Intent).ConflictsWith(pendingCharge.PrepareScope(pendingCharge.Intent)) &&
+            sign.PrepareScope(sign.Intent).ConflictsWith(pendingQuantity.PrepareScope(pendingQuantity.Intent)),
+            "Signature did not fence the selected document's editors.");
+        var otherSignature=Signature(Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(
+            cs,nonce,signedContract,positionalAct)),true);
+        Check(!sign.PrepareScope(sign.Intent).ConflictsWith(otherSignature.PrepareScope(otherSignature.Intent)),
+            "Independent document signatures share an exclusive scope.");
+        var independentSignAck=ExecuteSignature(otherSignature);
+        Check(SqlWriteReceipt.IsConfirmed(session,otherSignature.Intent,independentSignAck),
+            "Independent signature did not commit.");
+        var signAck=ExecuteSignature(sign);
+        Check(SqlWriteReceipt.IsConfirmed(session,sign.Intent,signAck) &&
+            Canonical()==(signatureBefore with { Signed=true }) &&
+            ExecuteSignature(sign).AlreadyRecorded,"Signature did not preserve the exact act or receipt.");
+        Check(Execute(pendingCharge).State==SqlWriteExecutionState.Rejected &&
+            SqlWriteExecutor.Execute(cs,pendingQuantity.Intent,pendingQuantity).State==SqlWriteExecutionState.Rejected &&
+            Canonical()==(signatureBefore with { Signed=true }),"Signed act admitted delayed edits.");
+        Refuse(()=>Capture(SqlActChargeField.Pnr));
+        Refuse(()=>Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,contract,act,positions)));
+        var unsign=Signature(SignatureBasis(),false);
+        var unsignAck=ExecuteSignature(unsign);
+        Check(SqlWriteReceipt.IsConfirmed(session,unsign.Intent,unsignAck) && Canonical()==signatureBefore,
+            "Explicit signature reversal did not restore original status and amounts.");
+        var independentUnsign=Signature(Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(
+            cs,nonce,signedContract,positionalAct)),false);
+        Check(SqlWriteReceipt.IsConfirmed(session,independentUnsign.Intent,ExecuteSignature(independentUnsign)),
+            "Independent signature reversal failed.");
+        Pass("s1_schema32_act_signature_exact_projection_peer_conflict_status_reversal_and_receipt");
+        return new(outcomes.ToArray(),redo,Make(Capture(SqlActChargeField.Pnr),55m),qtyRedo,delayedQty,
+            sign,Signature(SignatureBasis(),true));
     }
 }

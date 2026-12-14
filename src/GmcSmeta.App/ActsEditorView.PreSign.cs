@@ -50,6 +50,34 @@ public partial class ActsEditorView
         return KsPreSignAudit.Check(snapshot.Sheet.Positions);
     }
 
+    private async Task ChangeScopedSignatureAsync(bool signed)
+    {
+        RevertSignedCheck();
+        var target=CaptureScopedReadTarget();
+        var basis=_scopedInputs?.Signature;
+        if(!ScopedSignatureCanSubmit || target is null || basis is null)
+        {
+            SetStatus("Завершите ввод и обновите КС-2 перед изменением подписи.",true);
+            return;
+        }
+        try
+        {
+            if(signed)
+            {
+                if(!Confirm("Проверка перед подписанием КС-2",basis.AuditText+
+                    "\n\nОтметить этот акт как подписанный и заблокировать его редактирование?")) return;
+            }
+            else if(!Confirm("Акт подписан","Снять отметку «Подписан» и разрешить изменения?")) return;
+            if(!ScopedSignatureCanSubmit || !IsCurrentReadCommand(target) ||
+                !ReferenceEquals(basis,_scopedInputs?.Signature)) return;
+            var command=SqlActSignatureCommand.CreateOwnedSchema32(target.ScopedNonce!,basis,
+                Guid.NewGuid(),_scopedSession,signed);
+            await BeginScopedActWrite(SqlWriteExecutor.Prepare(command.Intent,command),
+                signed?"Отметить КС-2 как подписанную":"Снять отметку «Подписан»");
+        }
+        catch(Exception ex) { SetStatus("Не удалось изменить подпись КС-2: "+ex.Message,true); }
+    }
+
     private void RevertSignedCheck()
     {
         var previous = _building;

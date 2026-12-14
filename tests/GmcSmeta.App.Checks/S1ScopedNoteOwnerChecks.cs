@@ -119,7 +119,7 @@ internal static class S1ScopedNoteOwnerChecks
                     var pnr=(TextBox)view.FindName("PnrInput");
                     var grid=(DataGrid)view.FindName("ActGrid");
                     Check(pnr.IsEnabled && !view.CanCreateAct &&
-                        view.FindName("SignedCheck") is CheckBox { IsEnabled:false } &&
+                        view.FindName("SignedCheck") is CheckBox { IsEnabled:true } &&
                         string.IsNullOrEmpty(view.ActsSnapshotRevision),"Scoped write binding exposed legacy actions.");
                     var oldPnr=view.ActsSnapshot.Single(a=>a.Id==selected.Id).Pnr;
                     pnr.Text=(oldPnr+1m).ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -186,7 +186,9 @@ internal static class S1ScopedNoteOwnerChecks
                         "Actual formula undo did not restore absence.");
                     view.SelectAct(acts.Single(a=>a.Number=="0").Id);
                     Program.PumpUntil(()=>view.ScopedReadCursor is not null,"signed scoped navigation");
-                    Check(!pnr.IsEnabled && !view.CanCreateAct,"Signed act became editable.");
+                    Check(!pnr.IsEnabled && !view.CanCreateAct &&
+                        view.FindName("SignedCheck") is CheckBox { IsEnabled:true, IsChecked:true },
+                        "Signed act must permit only explicit reopening, not cell or create operations.");
                     Console.WriteLine("PASS s1_schema32_wpf_actual_ks_editor_scoped_charge_quantity_history");
                 }
                 finally { ksHost.Close(); }

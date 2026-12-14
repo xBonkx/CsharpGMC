@@ -1137,6 +1137,19 @@ public static partial class SqlServerActs
         if (!ActLinesMatchContract(conn, tx, actId, contractId))
             return SqlServerDatabase.SaveResult.Fail("В акте есть чужие, дочерние или повторяющиеся позиции. Изменение запрещено.", rev);
 
+        if (ApplySignature(conn,tx,actId,contractId,number,oldSigned,signed,schema31) is { } error)
+            return SqlServerDatabase.SaveResult.Fail(error,rev);
+        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        var receipt = QuantityDocumentReceipt(conn, tx, contractId, updated, documentBaseline);
+        tx.Commit();
+        return receipt;
+    }
+
+    // Shared business DML. Caller owns the transaction, exact identity,
+    // legal/line guards and confirmed original state; no revision or commit.
+    internal static string? ApplySignature(SqlConnection conn,SqlTransaction tx,long actId,long contractId,
+        string number,bool oldSigned,bool signed,bool schema31)
+    {
         using (var update = new SqlCommand(
             "UPDATE dbo.acts SET signed=@signed" +
             (schema31 && !signed
@@ -1150,7 +1163,7 @@ public static partial class SqlServerActs
             update.Parameters.Add("@id", SqlDbType.BigInt).Value = actId;
             update.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             if (SqlDmlCount.Execute(update) != 1)
-                return SqlServerDatabase.SaveResult.Fail("Акт изменился; перечитайте данные.", rev);
+                return "Акт изменился; перечитайте данные.";
         }
         using (var log = new SqlCommand(
             "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
@@ -1163,12 +1176,10 @@ public static partial class SqlServerActs
             log.Parameters.AddWithValue("@details",
                 $"КС-2 № {number}: " + (signed ? "Отмечен как подписанный" : "Снята отметка «Подписан»"));
             log.Parameters.AddWithValue("@contract", contractId);
-            log.ExecuteNonQuery();
+            if (SqlDmlCount.Execute(log) != 1)
+                throw new InvalidDataException("Запись журнала подписи КС-2 не подтверждена.");
         }
-        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
-        var receipt = QuantityDocumentReceipt(conn, tx, contractId, updated, documentBaseline);
-        tx.Commit();
-        return receipt;
+        return null;
     }
 
     /// <summary>

@@ -17,7 +17,8 @@ public partial class ActsEditorView
     private sealed record ScopedActInputs(
         Dictionary<ActChargeKind,SqlActChargeOriginal> Charges,
         Dictionary<long,SqlActQuantityCommand.Original> Quantities,
-        SqlActQuantityCommand.Original? FormulaGraph,SqlActQuantityCommand.FullRestOriginal? FullRest);
+        SqlActQuantityCommand.Original? FormulaGraph,SqlActQuantityCommand.FullRestOriginal? FullRest,
+        SqlActSignatureCommand.Original? Signature);
     private bool _scopedEditable;
     private ScopedActInputs? _scopedInputs;
     private readonly Guid _scopedSession=Guid.NewGuid();
@@ -30,9 +31,11 @@ public partial class ActsEditorView
     private ScopedPending? _scopedPending;
     internal Task? ScopedWriteCompletion { get; private set; }
 
-    private bool ScopedCanSubmit => _scopedEditable && _scopedReadNonce is not null &&
+    private bool ScopedCommandReady => _scopedEditable && _scopedReadNonce is not null &&
         ScopedReadCursor is not null && _scopedInputs is not null && _scopedPending is null &&
-        IsLoaded && !_building && !_loadingAct && !_loadFailed && !ActWritePending && !_signed;
+        IsLoaded && IsVisible && !_building && !_loadingAct && !_loadFailed && !ActWritePending && !_exportInProgress;
+    private bool ScopedCanSubmit => ScopedCommandReady && !_signed;
+    private bool ScopedSignatureCanSubmit => ScopedCommandReady && _scopedInputs?.Signature is not null;
 
     private static ScopedActInputs ReadScopedActInputs(SqlConnection conn,SqlTransaction tx,int contractId,long actId,
         SqlServerActs.ActSheetData sheet,SqlServerActs.ActDetails details,ContractTotals totals,
@@ -47,7 +50,15 @@ public partial class ActsEditorView
         }
         var charges=new Dictionary<ActChargeKind,SqlActChargeOriginal>();
         var quantities=new Dictionary<long,SqlActQuantityCommand.Original>();
-        if(enabled.Contains(SqlActChargeCommand.FixtureKind))
+        SqlActSignatureCommand.Original? signature=null;
+        if(enabled.Contains(SqlActSignatureCommand.FixtureKind))
+            try
+            {
+                signature=SqlActSignatureCommand.FromProjection(conn,tx,contractId,actId,
+                    acts.Single(a=>a.Id==actId),details,sheet,token);
+            }
+            catch(SqlWriteDependencyException) { /* unsupported lifecycle scope */ }
+        if(!details.Signed && enabled.Contains(SqlActChargeCommand.FixtureKind))
         {
             var fields=Enum.GetValues<SqlActChargeField>()
                 .Where(field=>SqlActChargeOriginal.SupportsMode(field,details.SmrMode)).ToArray();
@@ -61,7 +72,7 @@ public partial class ActsEditorView
         }
         SqlActQuantityCommand.Original? graph=null;
         var manualSmr=SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,details.SmrMode);
-        if(enabled.Contains(SqlActQuantityCommand.FixtureKind) && (manualSmr || details.SmrMode=="pos"))
+        if(!details.Signed && enabled.Contains(SqlActQuantityCommand.FixtureKind) && (manualSmr || details.SmrMode=="pos"))
         {
             var ids=sheet.Positions.Where(row=>!row.OutOfKp).Select(row=>row.PositionId).ToArray();
             var hasFormula=sheet.Positions.Any(row=>!string.IsNullOrEmpty(row.LineFormula));
@@ -98,19 +109,21 @@ public partial class ActsEditorView
         if(graph is not null && charges.Count>0)
             try { fullRest=SqlActQuantityCommand.CaptureFullRest(graph,totals,acts,charges.Values); }
             catch(SqlWriteDependencyException) { /* incomplete balance: do not enable full-rest */ }
-        return new(charges,quantities,graph,fullRest);
+        return new(charges,quantities,graph,fullRest,signature);
     }
 
     private void ApplyScopedInputAccess()
     {
         if(_scopedReadNonce is null) return;
-        var available=_scopedEditable && _scopedPending is null && !_signed && ScopedReadCursor is not null;
+        var admitted=_scopedEditable && _scopedPending is null && ScopedReadCursor is not null;
+        var available=admitted && !_signed;
+        SignedCheck.IsEnabled=admitted && _scopedInputs?.Signature is not null;
         foreach(var kind in Enum.GetValues<ActChargeKind>())
             ChargeEditor(kind).IsEnabled=available && _scopedInputs?.Charges.ContainsKey(kind)==true;
         CloseVolumesButton.IsEnabled=available && _scopedInputs?.Quantities.Count>0;
-        WriteAccessText.Text=available && _scopedInputs is { } inputs &&
-            (inputs.Charges.Count>0 || inputs.Quantities.Count>0)
-            ? "S-01: доступные суммы и объёмы · Ctrl+Z / Ctrl+Y — свои правки. Остальные операции отключены."
+        WriteAccessText.Text=admitted && _scopedInputs is { } inputs &&
+            (inputs.Signature is not null || available && (inputs.Charges.Count>0 || inputs.Quantities.Count>0))
+            ? "S-01: доступны проверенные операции. Ctrl+Z / Ctrl+Y — свои правки; статус подписи меняется отдельно."
             : "S-01: только просмотр. Неподдерживаемые операции отключены.";
     }
 
@@ -287,7 +300,8 @@ public partial class ActsEditorView
 
     private Task BeginScopedActWrite(SqlWritePreparedCommand command,string input,int direction=0)
     {
-        if(!ScopedCanSubmit || command.Intent.ProtocolEpoch!=ScopedReadCursor!.ProtocolEpoch ||
+        if(!(command.Adapter is SqlActSignatureCommand ? ScopedSignatureCanSubmit : ScopedCanSubmit) ||
+            command.Intent.ProtocolEpoch!=ScopedReadCursor!.ProtocolEpoch ||
             command.Intent.ClientSessionId!=_scopedSession)
             throw new InvalidOperationException("Контекст S-01 изменился. Обновите КС.");
         var pending=new ScopedPending(command,input,direction);
@@ -345,7 +359,13 @@ public partial class ActsEditorView
             {
                 unknown=false;
                 failure=null;
-                if(result.Receipt!.Changes.Any(change=>!change.Before.Equals(change.After)))
+                // Signing is an explicit lifecycle barrier, not a cell undo.
+                // Reopen only through the confirmed checkbox, with fresh evidence.
+                if(pending.Command.Adapter is SqlActSignatureCommand)
+                {
+                    _scopedUndo.Clear(); _scopedRedo.Clear();
+                }
+                else if(result.Receipt!.Changes.Any(change=>!change.Before.Equals(change.After)))
                 {
                     if(pending.Direction<0) _scopedUndo.RemoveAt(_scopedUndo.Count-1);
                     else if(pending.Direction>0) _scopedRedo.RemoveAt(_scopedRedo.Count-1);
