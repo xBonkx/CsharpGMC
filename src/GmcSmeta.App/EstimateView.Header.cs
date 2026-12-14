@@ -157,7 +157,7 @@ public partial class EstimateView
     }
 
     private bool CanChangeHeader(EstimateDocument snapshot, string revision, bool allowLocked) =>
-        !_detached && IsLoaded && IsEnabled && !_serverConflict && !_doc.StageRest &&
+        _scopedReadNonce is null && !_detached && IsLoaded && IsEnabled && !_serverConflict && !_doc.StageRest &&
         ReferenceEquals(snapshot, _estimate) && (allowLocked || !snapshot.Locked) &&
         !string.IsNullOrWhiteSpace(revision) && revision == _serverRevision &&
         revision == _publishedEstimateRevision && CanTransferDocument &&
@@ -443,6 +443,13 @@ public partial class EstimateView
         SmrModeCombo.IsEnabled = !est.Locked && !est.MoneyFromStages;
         TransportEdit.IsReadOnly = est.Locked || est.MoneyFromStages;
         PnrEdit.IsReadOnly = est.Locked;
+        if (_scopedReadNonce is not null)
+        {
+            SmrEdit.IsReadOnly |= !ScopedArticleAvailable(_scopedArticleOriginal, pct ? SqlTotalsArticle.SmrPercent : SqlTotalsArticle.SmrAmount);
+            TransportEdit.IsReadOnly |= !ScopedArticleAvailable(_scopedArticleOriginal, SqlTotalsArticle.TransportAmount);
+            PnrEdit.IsReadOnly |= !ScopedArticleAvailable(_scopedArticleOriginal, SqlTotalsArticle.PnrAmount);
+            SmrModeCombo.IsEnabled &= _scopedModeOriginal is not null;
+        }
     }
 
     private void TotalsEdit_KeyDown(object sender, KeyEventArgs e)
@@ -496,6 +503,13 @@ public partial class EstimateView
             return;
         }
         if (value == current || (value is null && current == 0m)) return;
+        if (_scopedReadNonce is not null)
+        {
+            if (text == (current is decimal displayed
+                ? field == "smr_percent" ? NumberText.QtyText(displayed) : N2(displayed) : "")) return;
+            await ApplyScopedArticleAsync(_scopedArticleOriginal, field, value, caption, box.Text);
+            return;
+        }
         if (!CanChangeHeader(snapshot, displayedRevision, false))
         {
             SetStatus("Итоги не изменены: сначала дождитесь сверки сметы с сервером.", true);
@@ -575,6 +589,11 @@ public partial class EstimateView
         if (SmrModeCombo.SelectedItem is not ComboBoxItem item || item.Tag is not string mode) return;
         if (mode == snapshot.SmrMode) return;
         var revision = _publishedEstimateRevision;
+        if (_scopedReadNonce is not null)
+        {
+            await ApplyScopedModeAsync(snapshot, mode);
+            return;
+        }
         if (snapshot.MoneyFromStages || !CanChangeHeader(snapshot, revision, false))
         {
             SetStatus("Режим СМР недоступен: проверьте блокировку, этапы и сверку с сервером.", true);

@@ -21,6 +21,12 @@ public partial class EstimateView
 {
     private void UpdateUndoButtons()
     {
+        if (_scopedReadNonce is not null)
+        {
+            UndoButton.IsEnabled = ScopedHistoryReady(true);
+            RedoButton.IsEnabled = ScopedHistoryReady(false);
+            return;
+        }
         var canEdit = _estimate?.Locked == false && !_serverConflict &&
             Volatile.Read(ref _pendingWrites) == 0 && !HasUnsettledCacheWrites && !_materialsBusy && !_summaryBusy &&
             !_materialsViewProjection.IsPending && !_summarySearchProjection.IsPending &&
@@ -75,6 +81,11 @@ public partial class EstimateView
 
     private async Task UndoRedoAsync(bool undo)
     {
+        if (_scopedReadNonce is not null)
+        {
+            await ScopedUndoRedoAsync(undo);
+            return;
+        }
         if (MainWindow.Undo is null || _estimate?.Locked != false || _serverConflict)
         {
             SetStatus("Отмена недоступна: документ заблокирован или есть конфликт SQL.", true);

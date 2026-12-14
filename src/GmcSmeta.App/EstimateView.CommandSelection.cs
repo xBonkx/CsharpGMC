@@ -38,7 +38,7 @@ public partial class EstimateView
 
     private bool ActiveEstimateWriter() => EstimateWriteStateCurrent() && ActiveEstimateDeleteWriter();
 
-    private bool ActiveEstimateDeleteWriter() => !_detached && IsLoaded && IsEnabled && !_doc.StageRest &&
+    private bool ActiveEstimateDeleteWriter() => _scopedReadNonce is null && !_detached && IsLoaded && IsEnabled && !_doc.StageRest &&
         Window.GetWindow(this) is MainWindow main &&
         main.IsCurrentEstimatePage(_contractId, _objectId, this) &&
         main.CanEditEstimateHeader(_contractId, _objectId);

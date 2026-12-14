@@ -15,6 +15,8 @@ public partial class EstimateView
     private Task TotalsCommitAsync(string key, string column, string field, decimal? value, string input)
     {
         if (!TotalsSnapshotReady || _costTotalsData is not { } data) return Task.CompletedTask;
+        if (_scopedReadNonce is not null)
+            return ApplyScopedArticleAsync(_scopedTotalsGridOriginal, field, value, "Итоги", input);
         return QueueCostTabEdit("totals", "Итоги", _totalEdits, data,
             snapshot => snapshot.PreviewLine(key, column, value),
             (connection, contract, revision) => RequireCostTabSaved(

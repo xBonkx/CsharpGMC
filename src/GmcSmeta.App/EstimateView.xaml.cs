@@ -973,6 +973,8 @@ public partial class EstimateView : UserControl
             try
             {
                 var scopedNonce = _scopedReadNonce;
+                if (scopedNonce is not null && !await ReconcileScopedFinancialAsync(scopedNonce)) return;
+                token.ThrowIfCancellationRequested();
                 var loaded = await Task.Run(async () =>
                 {
                     // Explicit owned route: no legacy connection, revision or
@@ -1138,8 +1140,12 @@ public partial class EstimateView : UserControl
 
                 if (loaded.ScopedCursor is not null)
                 {
+                    if (_scopedCursor?.ProtocolEpoch != loaded.ScopedCursor.ProtocolEpoch)
+                    { _scopedUndo.Clear(); _scopedRedo.Clear(); }
                     _scopedCursor = loaded.ScopedCursor;
                     _scopedDiscountOriginal = loaded.DiscountOriginal;
+                    _scopedArticleOriginal = loaded.ArticleOriginal;
+                    _scopedModeOriginal = loaded.ModeOriginal;
                     ResetScopedQueue();
                 }
                 // A remote revision must never become a new local Undo step.
@@ -1204,6 +1210,7 @@ public partial class EstimateView : UserControl
                     _stageReadbackRequired = false;
                     RefreshInlineStagesSelectionButtons();
                 }
+                if (loaded.ScopedCursor is not null && !VerifyScopedFinancialReadback(loaded)) return;
                 if (_saveError is not null)
                     SetStatus("Ошибка записи: " + _saveError +
                         ". Данные перечитаны с сервера; неподтверждённые правки не повторялись.", true);
@@ -1257,7 +1264,10 @@ public partial class EstimateView : UserControl
         finally
         {
             if (ReferenceEquals(_reloadCancellation, cancellation))
+            {
                 _reloadCancellation = null;
+                if (_scopedReadNonce is not null) UpdateUndoButtons();
+            }
             if (acquired) _reloadLock.Release();
         }
     }

@@ -114,6 +114,21 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("var scoped=_scopedReadNonce is not null;", cells);
         Assert.Contains("await ApplyScopedDiscountAsync(estimate,result,targetConnection,targetContract);", cells);
         Assert.Contains("totalOnly:scoped", cells);
+        Assert.Contains("SqlTotalsArticleCommand.CreateOwnedSchema32", scoped);
+        Assert.Contains("SqlSmrModeCommand.CreateOwnedSchema32", scoped);
+        Assert.Contains("article.CreateInverse(_scopedSession", scoped);
+        Assert.Contains("mode.CreateInverse(_scopedSession", scoped);
+        Assert.Contains("_cellRecovery.RecordFailure(recovery, unknown", scoped);
+        Assert.Contains("else if (result.State == SqlWriteExecutionState.ConfirmedFenced)", scoped);
+        Assert.Contains("await ReconcileScopedFinancialAsync(scopedNonce)", Source("EstimateView.xaml.cs"));
+        Assert.Contains("VerifyScopedFinancialReadback(loaded)", Source("EstimateView.xaml.cs"));
+        Assert.Contains("pending.Receipt.Changes.All(Matches)", scoped);
+        Assert.Contains("UndoManager.MaxSteps", scoped);
+        Assert.Contains("await ApplyScopedArticleAsync(_scopedArticleOriginal", Source("EstimateView.Header.cs"));
+        Assert.Contains("await ApplyScopedModeAsync(snapshot, mode)", Source("EstimateView.Header.cs"));
+        Assert.Contains("SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async", Source("EstimateView.CostTotals.cs"));
+        Assert.Contains("ApplyScopedArticleAsync(_scopedTotalsGridOriginal", Source("EstimateView.CostTotals.Queue.cs"));
+        Assert.Contains("await ScopedUndoRedoAsync(undo)", Source("EstimateView.Undo.cs"));
         Assert.Contains("SaveContractDiscount(targetConnection,targetContract,result.Percent,baselineRevision)", cells);
     }
 

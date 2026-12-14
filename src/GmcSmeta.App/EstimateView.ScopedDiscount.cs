@@ -7,10 +7,16 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     // Explicit owned schema32 binding. Ordinary EstimateView construction keeps
-    // the legacy route; only this exact nonce may use the scoped discount FIFO.
+    // the legacy route; only this exact nonce may use the scoped financial FIFO.
     private string? _scopedReadNonce;
     private SqlWriteFeedCursor? _scopedCursor;
     private SqlContractDiscountCommand.Original? _scopedDiscountOriginal;
+    private SqlTotalsArticleOriginal? _scopedArticleOriginal, _scopedTotalsGridOriginal;
+    private SqlSmrModeOriginal? _scopedModeOriginal;
+    private readonly List<(SqlWritePreparedCommand Command, SqlWriteExecutionResult Result)> _scopedUndo = new(), _scopedRedo = new();
+    private (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt)? _scopedConfirmedReadback;
+    private sealed record ScopedFinancialPending(SqlWritePreparedCommand Command, CellEditRecoveryLedger.Attempt Recovery, int Direction);
+    private ScopedFinancialPending? _scopedUnresolved;
     private readonly Guid _scopedSession = Guid.NewGuid();
     private readonly OrderedWriteGate _scopedOrder = new();
     private ContractCellSaveQueue? _scopedQueue;
@@ -22,13 +28,14 @@ public partial class EstimateView
         _scopedDiscountOriginal is { } original ? (decimal)original.Rate : null;
 
     private int ScopedQueuePending => _scopedQueue?.PendingCount ?? 0;
-    private bool ScopedQueueBlocked => _scopedWritePending || _scopedQueue?.Blocked == true;
+    private bool ScopedQueueBlocked => _scopedWritePending || _scopedUnresolved is not null || _scopedQueue?.Blocked == true;
 
     private sealed record EstimateLoad(
         EstimateDocument? Estimate, string Revision, UndoSnapshot? Undo, SpecRevisionHead? SpecHead,
         DocRow? Metadata, DocRow? StageParent, CellWriteBaseline? CellBaseline,
         SqlWriteFeedCursor? ScopedCursor = null,
-        SqlContractDiscountCommand.Original? DiscountOriginal = null);
+        SqlContractDiscountCommand.Original? DiscountOriginal = null,
+        SqlTotalsArticleOriginal? ArticleOriginal = null, SqlSmrModeOriginal? ModeOriginal = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -43,18 +50,160 @@ public partial class EstimateView
             SqlContractDiscountCommand.Original? discount = null;
             try { discount = SqlContractDiscountCommand.CaptureInSnapshot(conn, tx, _contractId, ct); }
             catch (SqlWriteDependencyException) { /* unsupported forms stay read-only */ }
+            SqlTotalsArticleOriginal? articles = null;
+            SqlSmrModeOriginal? mode = null;
+            // Reuse the identity returned with the canonical safe-mode proof.
+            // Unsupported legal/staged documents do not acquire a KP writer.
+            if (metadata.Kind == "kp" && !metadata.IsStage && !metadata.StageRest)
+            {
+                try { mode = SqlSmrModeOriginal.Read(conn, tx, _contractId, ct, schema32Fixture: true); }
+                catch (Exception ex) when (ex is SqlWriteDependencyException or FormatException or OverflowException)
+                { /* unsafe mode switch remains unavailable */ }
+                if (mode is not null) articles = mode.Identity;
+                else
+                    try { articles = SqlTotalsArticleOriginal.Read(conn, tx, _contractId, ct, schema32Fixture: true); }
+                    catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
+            }
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                null, null, metadata, null, null, cursor, discount);
+                null, null, metadata, null, null, cursor, discount, articles, mode);
         }, token);
 
-    private bool ScopedDiscountReady(EstimateDocument estimate) =>
+    private bool ScopedEstimateReady(EstimateDocument estimate) =>
         _scopedReadNonce is not null && _scopedCursor is not null &&
+        ReferenceEquals(estimate, _estimate) && !_detached &&
+        IsLoaded && IsVisible && IsEnabled && !_serverConflict && !ScopedQueueBlocked &&
+        _saveError is null && !_saveAwaitingReadback &&
+        _publishedEstimateRevision == _serverRevision &&
+        Volatile.Read(ref _pendingWrites) == 0 && _reloadCancellation is null && !_refreshing;
+
+    private bool ScopedDiscountReady(EstimateDocument estimate) =>
+        ScopedEstimateReady(estimate) && !estimate.Locked &&
         _scopedDiscountOriginal is { } original && original.ContractId == _contractId &&
-        ReferenceEquals(estimate, _estimate) && !estimate.Locked && !_detached &&
-        IsLoaded && IsEnabled && !_serverConflict && !_scopedWritePending &&
-        _scopedQueue?.Blocked != true && _saveError is null && !_saveAwaitingReadback &&
-        Volatile.Read(ref _pendingWrites) == 0 && _reloadCancellation is null && !_refreshing &&
         original.Rate == (double)estimate.Totals.DiscountPercent;
+
+    private bool ScopedArticleAvailable(SqlTotalsArticleOriginal? original, SqlTotalsArticle article)
+    {
+        if (original is null || original.ContractId != _contractId ||
+            original.ProtocolEpoch != _scopedCursor?.ProtocolEpoch) return false;
+        try { original.RequireEditable([article]); return true; }
+        catch (SqlWriteDependencyException) { return false; }
+    }
+
+    private async Task ApplyScopedArticleAsync(SqlTotalsArticleOriginal? original,
+        string field, decimal? value, string caption, string input)
+    {
+        try
+        {
+            if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
+                !SqlTotalsArticlePolicy.TryFind(field, out var article) || !ScopedArticleAvailable(original, article))
+                throw new InvalidOperationException("Статья недоступна: обновите документ S-01.");
+            var command = SqlTotalsArticleCommand.CreateOwnedSchema32(_scopedReadNonce!, original!,
+                Guid.NewGuid(), _scopedSession, new Dictionary<SqlTotalsArticle, decimal?> { [article] = value });
+            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command), caption, field, input);
+        }
+        catch (Exception ex)
+        {
+            _cellRecovery.RecordFailure(_cellRecovery.BeginContract(_contractId, field, input, caption), false, ex.Message);
+            SetStatus(caption + ": " + ex.Message, true);
+            ScheduleCellRecoveryReport();
+        }
+    }
+
+    private async Task ApplyScopedModeAsync(EstimateDocument estimate, string mode)
+    {
+        try
+        {
+            if (!ScopedEstimateReady(estimate) || _scopedModeOriginal is not { } original ||
+                original.ProtocolEpoch != _scopedCursor?.ProtocolEpoch || original.ContractId != _contractId)
+                throw new InvalidOperationException("Режим недоступен: обновите документ S-01.");
+            var command = SqlSmrModeCommand.CreateOwnedSchema32(_scopedReadNonce!, original,
+                Guid.NewGuid(), _scopedSession, mode);
+            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command), "Режим СМР", "smr_mode", mode);
+        }
+        catch (Exception ex) { SetStatus(ex.Message, true); }
+        finally { if (_estimate is { } current) SetSmrControls(current); }
+    }
+
+    private bool ScopedHistoryReady(bool undo) => _estimate is { } estimate &&
+        ScopedEstimateReady(estimate) && (undo ? _scopedUndo : _scopedRedo).Count > 0;
+
+    private async Task ScopedUndoRedoAsync(bool undo)
+    {
+        if (!ScopedHistoryReady(undo)) return;
+        var previous = (undo ? _scopedUndo : _scopedRedo)[^1];
+        try
+        {
+            var operation = Guid.NewGuid();
+            var prepared = previous.Command.Adapter switch
+            {
+                SqlTotalsArticleCommand article => PrepareInverse(article.CreateInverse(_scopedSession, previous.Result, operation)),
+                SqlSmrModeCommand mode => PrepareInverse(mode.CreateInverse(_scopedSession, previous.Result, operation)),
+                _ => throw new InvalidOperationException("Операция необратима.")
+            };
+            await SubmitScopedEstimateAsync(prepared, undo ? "Отмена" : "Повтор",
+                prepared.Intent.Changes[0].Target.Field, prepared.Intent.Changes[0].Desired.Value?.ToString() ?? "", undo ? -1 : 1);
+        }
+        catch (Exception ex) { SetStatus(ex.Message, true); }
+        finally { UpdateUndoButtons(); }
+
+        static SqlWritePreparedCommand PrepareInverse(ISqlWriteAdapter adapter) => adapter switch
+        {
+            SqlTotalsArticleCommand article => SqlWriteExecutor.Prepare(article.Intent, article),
+            SqlSmrModeCommand mode => SqlWriteExecutor.Prepare(mode.Intent, mode),
+            _ => throw new InvalidOperationException()
+        };
+    }
+
+    private void RecordScopedFinancialHistory(SqlWritePreparedCommand prepared, SqlWriteExecutionResult confirmed, int direction)
+    {
+        _scopedConfirmedReadback = (prepared, confirmed.Receipt!);
+        if (!confirmed.Receipt!.Changes.Any(c => !c.Before.Equals(c.After))) return;
+        if (direction != 0)
+        {
+            var source = direction < 0 ? _scopedUndo : _scopedRedo;
+            source.RemoveAt(source.Count - 1);
+            Append(direction < 0 ? _scopedRedo : _scopedUndo);
+        }
+        else
+        {
+            _scopedRedo.Clear();
+            if (prepared.Adapter is SqlTotalsArticleCommand or SqlSmrModeCommand)
+                Append(_scopedUndo);
+            else _scopedUndo.Clear(); // explicit irreversible financial barrier
+        }
+
+        void Append(List<(SqlWritePreparedCommand Command, SqlWriteExecutionResult Result)> history)
+        {
+            history.Add((prepared, confirmed));
+            if (history.Count > UndoManager.MaxSteps) history.RemoveAt(0);
+        }
+    }
+
+    // Only reconcile the original operation, never submit it again.
+    private async Task<bool> ReconcileScopedFinancialAsync(string nonce)
+    {
+        if (_scopedUnresolved is not { } pending) return true;
+        var connectionString = _sqlConnectionString;
+        var result = await Task.Run(() =>
+            SqlWriteExecutor.ReconcileOwnedSchema32(connectionString, nonce, pending.Command.Intent));
+        if (SqlWriteReceipt.IsConfirmed(_scopedSession, pending.Command.Intent, result))
+        {
+            RecordScopedFinancialHistory(pending.Command, result, pending.Direction);
+            _saveError = null;
+        }
+        else if (result.State == SqlWriteExecutionState.ConfirmedFenced)
+        {
+            _cellRecovery.RecordFailure(pending.Recovery, false, "Операция не применена; повтор заблокирован.");
+            _saveError = "Операция не применена.";
+        }
+        else
+        {
+            SetStatus("Результат COMMIT ещё неизвестен. Запись заблокирована; повторите сверку F5.", true);
+            return false;
+        }
+        _scopedUnresolved = null;
+        return true;
+    }
 
     // The scoped queue belongs to one published snapshot. A fresh snapshot
     // must never inherit an earlier burst policy, block or epoch.
@@ -83,6 +232,25 @@ public partial class EstimateView
             return;
         }
 
+        try
+        {
+            var command = SqlContractDiscountCommand.CreateOwnedSchema32(nonce, original,
+                result.Percent, Guid.NewGuid(), _scopedSession);
+            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command), "Скидка",
+                "discount_percent", result.Percent.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+        catch (Exception ex) { SetStatus(ex.Message, true); }
+    }
+
+    private async Task SubmitScopedEstimateAsync(SqlWritePreparedCommand prepared, string caption,
+        string field, string input, int historyDirection = 0)
+    {
+        if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
+            _scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
+            prepared.Intent.ProtocolEpoch != cursor.ProtocolEpoch)
+            throw new InvalidOperationException(caption + ": контекст изменился.");
+        var connectionString = _sqlConnectionString;
+        var recovery = _cellRecovery.BeginContract(_contractId, field, input, caption);
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
         _scopedWritePending = true;
@@ -91,32 +259,33 @@ public partial class EstimateView
         SetStatus($"Сохранение… ({pending})", false);
 
         string? failure = null;
-        var confirmed = false;
+        SqlWriteExecutionResult? confirmed = null;
+        var unknown = false;
         try
         {
-            var command = SqlContractDiscountCommand.CreateOwnedSchema32(nonce, original,
-                result.Percent, Guid.NewGuid(), _scopedSession);
-            var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
             // Keep the local reference: tab unload may drop the field while
             // this exact command is still in the shared FIFO.
             var queue = _scopedQueue ??= new ContractCellSaveQueue(new SqlWriteQueueMode(
                 _scopedSession, cursor.ProtocolEpoch,
                 submitted => Task.FromResult(SqlWriteExecutor.ExecutePrepared(connectionString, submitted))));
+            unknown = true; // once handed to the queue, do not assume rejection on exception
             var receipt = await queue.EnqueueScoped(prepared, _scopedOrder.Reserve());
             await queue.WhenIdleAsync();
             var execution = receipt.ScopedResult;
-            var unknown = receipt.UnknownCommit;
+            unknown = receipt.UnknownCommit || execution is null;
             if (unknown || execution is null)
             {
                 // Journal lookup/fence only; a possible COMMIT is never replayed.
                 execution = await Task.Run(() =>
                     SqlWriteExecutor.ReconcileOwnedSchema32(connectionString, nonce, prepared.Intent));
+                unknown = execution.State != SqlWriteExecutionState.ConfirmedFenced &&
+                    !SqlWriteReceipt.IsConfirmed(_scopedSession, prepared.Intent, execution);
             }
             if (execution is not null &&
                 SqlWriteReceipt.IsConfirmed(_scopedSession, prepared.Intent, execution))
-                confirmed = true;
+                confirmed = execution;
             else
-                failure = receipt.Error ?? "SQL Server не подтвердил скидку.";
+                failure = receipt.Error ?? "SQL Server не подтвердил запись.";
             if (!receipt.Saved)
             {
                 await queue.SealScopedAndDrainAsync();
@@ -129,15 +298,18 @@ public partial class EstimateView
             _scopedWritePending = false;
             if (Interlocked.Decrement(ref _pendingWrites) == 0)
             {
-                if (confirmed)
+                if (confirmed is not null)
                 {
+                    RecordScopedFinancialHistory(prepared, confirmed, historyDirection);
                     _saveAwaitingReadback = true;
                     _saveError = null;
-                    SetStatus("Скидка записана, идёт сверка…", false);
+                    SetStatus(caption + ": записано, идёт сверка…", false);
                 }
                 else
                 {
-                    _saveError = failure ?? "Скидка не применена";
+                    _saveError = failure ?? caption + ": запись не применена";
+                    if (unknown) _scopedUnresolved = new(prepared, recovery, historyDirection);
+                    else _cellRecovery.RecordFailure(recovery, unknown, _saveError);
                     _serverConflict = true;
                     _saveAwaitingReadback = true;
                     SetStatus("Ошибка: " + _saveError, true);
@@ -146,16 +318,43 @@ public partial class EstimateView
             }
         }
 
-        if (!confirmed) return;
-        // Mandatory authoritative readback of the displayed document. The
-        // exact original is refreshed inside the same owned Snapshot.
+        if (confirmed is null) { UpdateUndoButtons(); return; }
+        // A delayed/reconciled commit follows exactly the same publication
+        // check as an immediate receipt. Keep the receipt if reload is deferred.
         await ReloadDocumentAsync();
-        if (_scopedDiscountOriginal is not { } after || (decimal)after.Rate != result.Percent)
+        if (_scopedConfirmedReadback is not null) _reloadTimer.Start();
+        UpdateUndoButtons();
+    }
+
+    private bool VerifyScopedFinancialReadback(EstimateLoad loaded)
+    {
+        if (_scopedConfirmedReadback is not { } pending) return true;
+        bool Matches(SqlWriteAppliedChange change)
         {
-            _saveError = "SQL не подтвердил скидку после повторного чтения.";
-            _saveAwaitingReadback = true;
-            _serverConflict = true;
-            SetStatus("Ошибка: " + _saveError, true);
+            if (pending.Command.Adapter is SqlContractDiscountCommand)
+            {
+                if (loaded.DiscountOriginal is not { } discount || discount.ContractId != _contractId) return false;
+                if (change.Target.Entity == SqlWriteEntity.Contract)
+                    return change.Target.Id == discount.ContractId &&
+                        change.After.Equals(SqlWriteValue.From(discount.Rate));
+                return discount.Acts.Any(act => act.Id == change.Target.Id &&
+                    change.After.Equals(SqlWriteValue.From(act.Rate)));
+            }
+            if (loaded.ArticleOriginal is not { } articles || articles.ContractId != _contractId ||
+                change.Target.Entity != SqlWriteEntity.Contract || change.Target.Id != articles.ContractId) return false;
+            if (change.Target.Field == "smr_mode") return change.After.Equals(articles.SmrMode);
+            return SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var article) &&
+                change.After.Equals(articles.Value(article));
         }
+        _scopedConfirmedReadback = null;
+        if (loaded.ScopedCursor?.ProtocolEpoch == pending.Command.Intent.ProtocolEpoch &&
+            pending.Receipt.Changes.All(Matches)) return true;
+        // The receipt still proves the original commit. A later peer change
+        // or missing authoritative target is not a reason to replay it.
+        _saveError = "Запись подтверждена журналом, но текущие данные отличаются. Обновите документ.";
+        _saveAwaitingReadback = true;
+        _serverConflict = true;
+        SetStatus(_saveError, true);
+        return false;
     }
 }

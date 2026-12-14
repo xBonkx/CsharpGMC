@@ -42,7 +42,9 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("!MaterialsWriteContextCurrent || _materialsLoading", material);
         Assert.Contains("ids.Any(id => id <= 0 || !_materialsById.ContainsKey(id))", material);
         var totals = Source("EstimateView.CostTotals.cs");
-        Assert.Contains("TotalsSnapshotReady => ActiveEstimateWriter() && _visibleEstimateMode == \"totals\"", totals);
+        Assert.Contains("TotalsSnapshotReady => _visibleEstimateMode == \"totals\"", totals);
+        Assert.Contains("ActiveEstimateWriter() && CostTabCanQueue(\"totals\")", totals);
+        Assert.Contains("ScopedEstimateReady(estimate) && _scopedTotalsGridOriginal is not null", totals);
         Assert.Contains("TotalsGrid?.Items.Contains(row) != true", totals);
     }
 

@@ -56,9 +56,12 @@ public partial class EstimateView
     private CostTotalsData? _costTotalsData;
     private CostSummaryData? _totalsSourceSummary;
     private string _totalsRevision = "";
-    private bool TotalsSnapshotReady => ActiveEstimateWriter() && _visibleEstimateMode == "totals" &&
-        !_totalsLoading && !_serverConflict && CostTabCanQueue("totals") &&
-        !string.IsNullOrWhiteSpace(_totalsRevision) && _totalsRevision == _serverRevision;
+    private bool TotalsSnapshotReady => _visibleEstimateMode == "totals" &&
+        !_totalsLoading && !_serverConflict &&
+        !string.IsNullOrWhiteSpace(_totalsRevision) && _totalsRevision == _serverRevision &&
+        (_scopedReadNonce is not null
+            ? _estimate is { } estimate && ScopedEstimateReady(estimate) && _scopedTotalsGridOriginal is not null
+            : ActiveEstimateWriter() && CostTabCanQueue("totals"));
     private bool _totalsLoading;
     private int _totalsLoadVersion;
     private readonly GridSearchRequestSlot _totalsLoadRequest = new();
@@ -117,6 +120,7 @@ public partial class EstimateView
     {
         SupersedeTotalsRead();
         _costTotalsData = null;
+        _scopedTotalsGridOriginal = null;
         _totalsSourceSummary = null;
         _totalsRevision = "";
         SyncTotalsEditAvailability();
@@ -148,6 +152,21 @@ public partial class EstimateView
         try
         {
             EnsureTotalsView();
+            if (_scopedReadNonce is { } nonce)
+            {
+                _scopedTotalsGridOriginal = null;
+                var financial = await SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async(connection, nonce, contract, token);
+                if (!CostReadCurrent(request, version, _totalsLoadVersion, contract, connection) ||
+                    _detached || _visibleEstimateMode != "totals" || expected != _serverRevision ||
+                    financial.Cursor.ProtocolEpoch != _scopedCursor?.ProtocolEpoch ||
+                    Volatile.Read(ref _pendingWrites) != 0 || HasGridEdit(TotalsGrid)) return;
+                _scopedTotalsGridOriginal = financial.Original;
+                _costTotalsData = financial.Totals;
+                _totalsSourceSummary = null;
+                TotalsShow(preserveRows: true);
+                _totalsRevision = expected; // local publication generation, not a SQL CAS
+                return;
+            }
             var result = await Task.Run(async () =>
             {
                 using var conn = await SqlServerDatabase.OpenAsync(connection, token).ConfigureAwait(false);
