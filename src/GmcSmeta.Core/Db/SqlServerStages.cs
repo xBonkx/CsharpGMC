@@ -200,7 +200,7 @@ public static partial class SqlServerStages
         long fullId, long stageId, long srcPositionId, decimal qty,
         decimal? expectedStageQty, decimal? expectedRest, string? qtyFormula)
     {
-        string stageTitle, srcName, srcSystemPath;
+        string stageTitle, srcName;
         var srcSystemId = 0L;
         decimal srcQty, oldQty = 0m;
         using (var read = new SqlCommand(
@@ -218,8 +218,7 @@ public static partial class SqlServerStages
             srcSystemId = SqlInteger.ReadInt64(r, 2);
             stageTitle = r.IsDBNull(3) ? "" : r.GetString(3);
         }
-        srcSystemPath = SystemPath(conn, tx, srcSystemId);
-
+ 
         // Существующая строка этапа по stage_src.
         var current = StageExistingRowReader.Read(conn, tx, stageId, srcPositionId);
         long? currentId = current?.Id;
@@ -252,7 +251,7 @@ public static partial class SqlServerStages
                 return "Распределение по этапам изменилось. Сначала обнови смету.";
         }
 
-        SetQtyCore(conn, tx, stageId, srcPositionId, srcSystemId, srcSystemPath,
+        SetQtyCore(conn, tx, stageId, fullId, srcPositionId, srcSystemId,
             srcQty, qty, currentId, qtyFormula, inlineEdit: true);
 
         if (Math.Abs(oldQty - qty) > (decimal)Eps)
@@ -311,19 +310,6 @@ public static partial class SqlServerStages
         return node.ToJsonString();
     }
 
-    private static string SystemPath(SqlConnection conn, SqlTransaction tx, long systemId)
-    {
-        using var cmd = new SqlCommand(
-            "SELECT sy.name, sy.parent_id FROM dbo.systems sy WHERE sy.id=@id", conn, tx);
-        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = systemId;
-        using var r = cmd.ExecuteReader();
-        if (!r.Read()) return "";
-        var name = r.IsDBNull(0) ? "" : r.GetString(0);
-        var parent = r.IsDBNull(1) ? (long?)null : SqlInteger.ReadInt64(r, 1);
-        r.Close();
-        return parent is null ? name : SystemPath(conn, tx, parent.Value) + " › " + name;
-    }
-
     private static List<long> ChildrenOfStage(SqlConnection conn, SqlTransaction tx, long stageRowId)
     {
         var ids = new List<long>();
@@ -345,41 +331,46 @@ public static partial class SqlServerStages
 
     /// <summary>Раздел этапа по источнику: создаются недостающие с привязкой stage_sys_src.</summary>
     private static long StageSystemFor(SqlConnection conn, SqlTransaction tx, long stageId,
-        long srcSystemId, string srcPath)
+        long fullId, long srcSystemId, HashSet<long>? creating = null)
     {
-        using var existing = new SqlCommand(
-            "SELECT id FROM dbo.systems WHERE contract_id=@stage AND stage_sys_src=@src", conn, tx);
-        existing.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
-        existing.Parameters.Add("@src", SqlDbType.BigInt).Value = srcSystemId;
-        var found = existing.ExecuteScalar();
-        if (found is not null and not DBNull)
-            return Convert.ToInt64(found, CultureInfo.InvariantCulture);
-
-        long? parentStageId = null;
-        long? srcParentId = null;
-        using (var read = new SqlCommand("SELECT parent_id FROM dbo.systems WHERE id=@id", conn, tx))
+        creating ??= new HashSet<long>();
+        if (creating.Count >= 128 || !creating.Add(srcSystemId))
+            throw new SqlWriteDependencyException("Некорректная иерархия разделов полного КП.");
+        long? srcParentId;
+        // The source identity and existing mapping are read together. The
+        // old recursively computed source path was never consumed.
+        using (var read = new SqlCommand("""
+            SELECT TOP(2) src.parent_id,dst.id
+            FROM dbo.systems src LEFT JOIN dbo.systems dst
+                ON dst.contract_id=@stage AND dst.stage_sys_src=src.id
+            WHERE src.id=@src AND src.contract_id=@full
+            """, conn, tx))
         {
-            read.Parameters.Add("@id", SqlDbType.BigInt).Value = srcSystemId;
-            var value = read.ExecuteScalar();
-            if (value is not null and not DBNull) srcParentId = Convert.ToInt64(value, CultureInfo.InvariantCulture);
+            read.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
+            read.Parameters.Add("@src", SqlDbType.BigInt).Value = srcSystemId;
+            read.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+            using var r = read.ExecuteReader();
+            if (!r.Read()) throw new SqlWriteDependencyException("Раздел не принадлежит полному КП.");
+            srcParentId = r.IsDBNull(0) ? null : SqlInteger.ReadInt64(r, 0);
+            var found = r.IsDBNull(1) ? (long?)null : SqlInteger.ReadInt64(r, 1);
+            if (r.Read()) throw new SqlWriteDependencyException("Повторная привязка раздела этапа.");
+            if (found is long id) return id;
         }
-        if (srcParentId is long parent)
-        {
-            var parentPath = SystemPath(conn, tx, parent);
-            parentStageId = StageSystemFor(conn, tx, stageId, parent, parentPath);
-        }
+        long? parentStageId = srcParentId is long parent
+            ? StageSystemFor(conn, tx, stageId, fullId, parent, creating) : null;
         // Копия раздела: имя/порядок/заголовок от источника, привязка stage_sys_src.
         long newId;
         using (var insert = new SqlCommand(
             @"DECLARE @created TABLE(id bigint NOT NULL); INSERT dbo.systems (contract_id,parent_id,name,[order],smr_amount,heading,source_num,stage_sys_src)
               OUTPUT INSERTED.id INTO @created
               SELECT @stage,@parent,sy.name,sy.[order],NULL,sy.heading,N'',sy.id
-              FROM dbo.systems sy WHERE sy.id=@src; SELECT id FROM @created;", conn, tx))
+              FROM dbo.systems sy WHERE sy.id=@src AND sy.contract_id=@full; SELECT id FROM @created;", conn, tx))
         {
             insert.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
             insert.Parameters.Add("@parent", SqlDbType.BigInt).Value =
                 parentStageId is null ? DBNull.Value : parentStageId.Value;
             insert.Parameters.Add("@src", SqlDbType.BigInt).Value = srcSystemId;
+            insert.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
             newId = SqlInteger.RequireInt64(insert.ExecuteScalar());
         }
         return newId;
@@ -975,7 +966,7 @@ public static partial class SqlServerStages
             {
                 if (want > 0m)
                 {
-                    var stageSystemId = StageSystemFor(conn, tx, restId, row.SystemId, row.SystemName);
+                    var stageSystemId = StageSystemFor(conn, tx, restId, fullId, row.SystemId);
                     var restParent = CopyStageRow(conn, tx, restId, stageSystemId, row.SrcId, want, null);
                     SyncStageChildren(conn, tx, restId, row.SrcId, restParent, stageSystemId, row.Qty, want);
                     changed++;
@@ -1095,7 +1086,7 @@ public static partial class SqlServerStages
 
     private static void SetQtyCore(SqlConnection conn, SqlTransaction tx, long stageId,
         long fullId, StageTableRow row, decimal qty, long? currentId) =>
-        SetQtyCore(conn, tx, stageId, row.SrcId, row.SystemId, row.SystemName,
+        SetQtyCore(conn, tx, stageId, fullId, row.SrcId, row.SystemId,
             row.Qty, qty, currentId, qtyFormula: null, inlineEdit: false);
 
     // One caller-transaction allocation mutation for inline and bulk paths.
@@ -1103,7 +1094,7 @@ public static partial class SqlServerStages
     // and prunes empty systems; bulk uses exact zero and no inline pruning.
     // The caller must prove admission, ownership and dependent effects.
     private static void SetQtyCore(SqlConnection conn, SqlTransaction tx, long stageId,
-        long sourceId, long sourceSystemId, string sourceSystemPath, decimal sourceQty,
+        long fullId, long sourceId, long sourceSystemId, decimal sourceQty,
         decimal qty, long? currentId, string? qtyFormula, bool inlineEdit)
     {
         if (currentId is long protectedRow)
@@ -1119,7 +1110,7 @@ public static partial class SqlServerStages
         }
         else if (currentId is null)
         {
-            var stageSystemId = StageSystemFor(conn, tx, stageId, sourceSystemId, sourceSystemPath);
+            var stageSystemId = StageSystemFor(conn, tx, stageId, fullId, sourceSystemId);
             currentId = CopyStageRow(conn, tx, stageId, stageSystemId, sourceId, qty, null);
             if (!string.IsNullOrEmpty(qtyFormula))
             {
@@ -1141,7 +1132,7 @@ public static partial class SqlServerStages
             update.Parameters.Add("@id", SqlDbType.BigInt).Value = currentId.Value;
             if (SqlDmlCount.Execute(update) != 1)
                 throw new DBConcurrencyException("Позиция этапа изменилась.");
-            var parentSystem = StageSystemFor(conn, tx, stageId, sourceSystemId, sourceSystemPath);
+            var parentSystem = StageSystemFor(conn, tx, stageId, fullId, sourceSystemId);
             SyncStageChildren(conn, tx, stageId, sourceId, currentId.Value,
                 parentSystem, sourceQty, qty);
         }

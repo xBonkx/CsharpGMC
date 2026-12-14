@@ -73,7 +73,7 @@ public sealed class StageAndPaletteMenuSnapshotSourceTests
         var code = Read("GmcSmeta.Core", "Db/SqlServerStages.cs");
         Assert.Contains("srcQty, qty, currentId, qtyFormula, inlineEdit: true);", code);
         Assert.Contains("row.Qty, qty, currentId, qtyFormula: null, inlineEdit: false);", code);
-        var start = code.IndexOf("long sourceId, long sourceSystemId, string sourceSystemPath, decimal sourceQty,", StringComparison.Ordinal);
+        var start = code.IndexOf("long fullId, long sourceId, long sourceSystemId, decimal sourceQty,", StringComparison.Ordinal);
         Assert.True(start >= 0);
         var end = code.IndexOf("    private static decimal CurrentQty", start, StringComparison.Ordinal);
         Assert.True(end > start);

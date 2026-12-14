@@ -412,6 +412,18 @@ internal static class SqlSchema32StructuralChecks
         Check(Execute(staleReturn.Intent,staleReturn).State==SqlWriteExecutionState.Rejected,
             "Stale multi-stage return applied.");
         Pass("s1_schema32_stage_batch_transfer_multi_stage_return_and_atomic_receipt");
+        var forClear=Allocation(2m,null,session);
+        Applied(forClear.Intent,forClear);
+        var wholeStage=Await(SqlStageAllocationCommand.CaptureOwnedSelectionAsync(
+            cs,nonce,creationParent,[createdId],null));
+        var clearWhole=SqlStageAllocationCommand.CreateClearOwnedSchema32(
+            nonce,wholeStage,createdId,Guid.NewGuid(),session)
+            ?? throw new InvalidOperationException("Missing whole-stage clear.");
+        var clearWholeAck=Applied(clearWhole.Intent,clearWhole);
+        Check(clearWholeAck.Receipt?.Changes.Count==4 &&
+            Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent))
+                .Rows.Single().PerStage.SequenceEqual(new[]{0m,0m}),
+            "Whole-stage clear did not preserve the linked-allocation boundary.");
         var delayedAllocation=Allocation(2m,null,session);
         var delayedCreation=CreateStage(false,session);
         var delayedTransfer=Move(Transfer());
@@ -423,7 +435,7 @@ internal static class SqlSchema32StructuralChecks
             new(stageRedo.Intent,delayedStage.Intent,delayedStage),
             new(assignTarget.Intent,delayedTarget.Intent,delayedTarget),
             new(createRest.Intent,delayedCreation.Intent,delayedCreation),
-            new(returning.Intent,delayedAllocation.Intent,delayedAllocation)
+            new(clearWhole.Intent,delayedAllocation.Intent,delayedAllocation)
         ]);
     }
 }

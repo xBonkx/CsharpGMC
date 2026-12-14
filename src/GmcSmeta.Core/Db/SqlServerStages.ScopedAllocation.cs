@@ -27,7 +27,7 @@ public static partial class SqlServerStages
             if (removes && prior is not null)
                 RequireNoAllocationCascade(conn, tx, prior.Id);
             if (removes && prior is null) continue;
-            SetQtyCore(conn, tx, stageId, root.Id, root.SystemId, "", root.DisplayQuantity,
+            SetQtyCore(conn, tx, stageId, fullId, root.Id, root.SystemId, root.DisplayQuantity,
                 input.Quantity, prior?.Id, input.Formula, input.Inline);
             audit.Add((root.Id, $"Распределение: {names[stageId]} / {prior?.DisplayQuantity ?? 0m:0.######} → {input.Quantity:0.######}"));
             if (audit.Count == 250)

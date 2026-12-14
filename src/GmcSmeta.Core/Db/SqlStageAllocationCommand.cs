@@ -189,6 +189,18 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             new Input(stages[c.StageIndex], c.PositionId, c.After, Inline: false)), operation, session);
     }
 
+    // Legacy ClearStage removes existing linked allocations, including tiny
+    // and zero quantities. Independent stage-only rows are not allocations.
+    internal static SqlStageAllocationCommand? CreateClearOwnedSchema32(string nonce, Original original,
+        long stageId, Guid operation, Guid session)
+    {
+        if (!original.WholeDocument || original.TargetStages.Count != 1 || original.TargetStages[0] != stageId)
+            throw new ArgumentException("Для очистки нужен полный снимок выбранного этапа.");
+        var edits = original.Rows.Where(r => r.Destination(stageId).Count != 0)
+            .Select(r => new Input(stageId, r.Id, 0m, Inline: false)).ToArray();
+        return edits.Length == 0 ? null : new(nonce, original, edits, operation, session);
+    }
+
     private static Original Read(SqlConnection conn, SqlTransaction tx, long fullId,
         IReadOnlyList<long> requestedStages, IReadOnlyList<long>? selected, CancellationToken token = default)
     {
