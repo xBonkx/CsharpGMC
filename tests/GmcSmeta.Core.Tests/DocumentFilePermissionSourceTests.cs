@@ -65,6 +65,7 @@ public sealed class DocumentFilePermissionSourceTests
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async", projection);
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", projection);
         Assert.Contains("ReadNavigationMetadata(conn, objectId, null, ct, tx, contractId)", projection);
+        Assert.Contains("id == contractId ? document : ReadDocumentMetadata(conn, id, ct, tx)", projection);
         Assert.Contains("DocumentQuery(objectId, contractId", projection);
         Assert.Contains("cmd.Parameters.Add(\"@contract\"", projection);
     }
