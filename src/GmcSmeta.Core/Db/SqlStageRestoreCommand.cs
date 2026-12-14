@@ -11,6 +11,7 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind = "fixture32_stage_restore";
     internal string FixtureNonce { get; }
+    internal long ObjectId => original.Snapshot.ObjectId;
     internal SqlWriteIntent Intent { get; }
     public string Kind => FixtureKind;
 
