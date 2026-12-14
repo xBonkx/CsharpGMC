@@ -21,6 +21,8 @@ public static partial class SqlServerTrash
     public sealed record TrashEntry(long Id, string Kind, string Title, string ObjectName,
         long Rows, DateTime? DeletedAt, string DeletedBy)
     {
+        // Only a scoped list projection; persisted evidence is compared separately.
+        internal long? StageOf { get; init; }
         public int DaysLeft => DeletedAt is DateTime deleted
             ? Math.Max(0, Days - (DateTime.Now - deleted).Days)
             : Days;
@@ -88,24 +90,27 @@ public static partial class SqlServerTrash
     }
 
     internal static Task<IReadOnlyList<TrashEntry>> ReadOwnedStageEntriesAsync(string cs, string nonce,
-        long fullId, Guid epoch, CancellationToken token = default) =>
+        long fullId, Guid epoch, CancellationToken token = default, bool includeStandalone = false) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
             if (SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct).ProtocolEpoch != epoch)
                 throw new SqlWriteDependencyException("Изменилось поколение протокола корзины.");
-            return List(conn, ct, tx, fullId);
+            return List(conn, ct, tx, fullId, includeStandalone);
         }, token);
 
     private static IReadOnlyList<TrashEntry> List(SqlConnection conn, CancellationToken token = default,
-        SqlTransaction? tx = null, long? fullId = null)
+        SqlTransaction? tx = null, long? fullId = null, bool includeStandalone = false)
     {
         var entries = new List<TrashEntry>();
+        var scoped = fullId is not null;
         using var cmd = new SqlCommand(
-            "SELECT id,kind,title,object_name,[rows],deleted_at,deleted_by FROM dbo.trash " +
-            (fullId is not null ? """
-                WHERE kind=N'contract' AND TRY_CONVERT(bigint,JSON_VALUE(
-                  CASE WHEN ISJSON(data)=1 THEN data ELSE N'{}' END,'$.contracts[0].stage_of'))=@full
-                """ + " " : "") +
+            "SELECT id,kind,title,object_name,[rows],deleted_at,deleted_by" +
+            (scoped ? ",stage.parent_id" : "") + " FROM dbo.trash " +
+            (scoped ? """
+                CROSS APPLY (VALUES(TRY_CONVERT(bigint,JSON_VALUE(
+                  CASE WHEN ISJSON(data)=1 THEN data ELSE N'{}' END,'$.contracts[0].stage_of')))) stage(parent_id)
+                WHERE (kind=N'contract' AND stage.parent_id=@full)
+                """ + (includeStandalone ? " OR (kind IN(N'object',N'contract') AND stage.parent_id IS NULL) " : " ") : "") +
             "ORDER BY deleted_at DESC, id DESC", conn, tx);
         if (fullId is long parent)
             cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = parent;
@@ -119,7 +124,8 @@ public static partial class SqlServerTrash
                 Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture), Text(1), Text(2), Text(3),
                 r.IsDBNull(4) ? 0 : Convert.ToInt64(r.GetValue(4), CultureInfo.InvariantCulture),
                 r.IsDBNull(5) ? null : Convert.ToDateTime(r.GetValue(5), CultureInfo.InvariantCulture),
-                Text(6)));
+                Text(6))
+            { StageOf = scoped && !r.IsDBNull(7) ? SqlInteger.ReadInt64(r, 7) : null });
         }
         token.ThrowIfCancellationRequested();
         return entries;
