@@ -118,9 +118,14 @@ public partial class ProcurementPane
 
     private void UpdateScopedSupplierButton()
     {
-        if (_scopedBuyNonce is not null && ProcurementSupplierButton is not null)
-            ProcurementSupplierButton.IsEnabled = TryGetScopedSupplierSelection(
-                GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray(), out _);
+        if (_scopedBuyNonce is null) return;
+        var selected = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
+        if (ProcurementSupplierButton is not null)
+            ProcurementSupplierButton.IsEnabled = TryGetScopedSupplierSelection(selected, out _);
+        if (ProcurementStatusButton is not null)
+            ProcurementStatusButton.IsEnabled =
+                TryGetScopedBulkField(selected, SqlProcurementField.Stage, out _) ||
+                TryGetScopedBulkField(selected, SqlProcurementField.DueDate, out _);
     }
 
     private void AssignScopedBuySupplier()
