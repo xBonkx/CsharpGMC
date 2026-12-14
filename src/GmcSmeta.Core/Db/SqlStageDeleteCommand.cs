@@ -1,7 +1,5 @@
 using System.Data;
 using System.Globalization;
-using System.Security.Cryptography;
-using System.Text;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -121,10 +119,24 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
                 CultureInfo.InvariantCulture, out trashId) || trashId <= 0 || reader.Read() || reader.NextResult())
                 throw new SqlWriteDependencyException("Неоднозначная запись корзины этапа.");
         }
-        var trash = SqlServerTrash.ReadRestoreRecord(conn, tx, trashId, token: token);
-        var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(trash.Payload)));
-        if (trash.Kind != "contract" || trash.Rows != original.Proof.Positions || digest != original.Proof.Digest)
-            throw new SqlWriteDependencyException("Снимок удалённого этапа в корзине изменился.");
+        string digest;
+        using (var cmd = new SqlCommand("SELECT kind,[rows],data FROM dbo.trash WHERE id=@id", conn, tx))
+        {
+            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = trashId;
+            using var cancel = SqlReadCancellation.Register(cmd, token);
+            token.ThrowIfCancellationRequested();
+            using var reader = token.CanBeCanceled
+                ? cmd.ExecuteReaderAsync(CommandBehavior.SequentialAccess, token).GetAwaiter().GetResult()
+                : cmd.ExecuteReader(CommandBehavior.SequentialAccess);
+            if (!reader.Read() || reader.IsDBNull(0) || reader.GetString(0) != "contract" ||
+                reader.IsDBNull(1) || SqlInteger.ReadInt64(reader, 1) != original.Proof.Positions || reader.IsDBNull(2))
+                throw new SqlWriteDependencyException("Снимок удалённого этапа в корзине изменился.");
+            using (var source = reader.GetTextReader(2))
+                digest = SqlServerTrash.DigestPayload(source, token);
+            if (digest != original.Proof.Digest || reader.Read() || reader.NextResult())
+                throw new SqlWriteDependencyException("Снимок удалённого этапа в корзине изменился.");
+            token.ThrowIfCancellationRequested();
+        }
         var after = SqlStageTargetCommand.ReadNative(conn, tx, h, token, expectStage: false);
         return Intent.Changes.ToDictionary(c => c.Target, c => c.Target.Field switch
         {
