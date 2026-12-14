@@ -32,7 +32,7 @@ public sealed class KsWorkspaceReuseSourceTests
         Assert.Contains("await RefreshActsAsync(allowRevisionHit: false)", tree);
         Assert.Contains("RequestRefresh(force: true)", tree);
         Assert.Contains("_forceRefreshRequested |= force;", tree);
-        Assert.Contains("force |= _forceRefreshRequested;", tree);
+        Assert.Contains("force |= _forceRefreshRequested || _confirmedGroupReadback is not null;", tree);
         Assert.Contains("RequestRefresh(force: _forceRefreshRequested);", tree);
         Assert.Contains("if (CanReadOverview is null || _scope is null || _readCancellation?.IsCancellationRequested == true)", tree);
         Assert.Contains("KsReadRevisionPolicy.IsStable(cachedScope.Revision, observed)", tree);
@@ -68,7 +68,6 @@ public sealed class KsWorkspaceReuseSourceTests
         Assert.Contains("pending.Command.MatchesReadback(_groupSession,pending.Result,basis)", scoped);
         Assert.Contains("_mutationResult=null;", scoped);
         Assert.Contains("_confirmedGroupReadback is null", tree);
-        Assert.Contains("force |= _forceRefreshRequested || _confirmedGroupReadback is not null", tree);
         var publish = tree.IndexOf("PublishTreeRows();", replace, StringComparison.Ordinal);
         var verify = tree.IndexOf("CompleteConfirmedGroupReadback(basis,cursor)", replace, StringComparison.Ordinal);
         Assert.True(publish >= replace && verify > publish);
