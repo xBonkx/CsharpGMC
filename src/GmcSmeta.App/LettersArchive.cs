@@ -282,8 +282,9 @@ public sealed class LettersArchive
 
     private void WriteBackup(Stream stream)
     {
+        var snapshot = SqlServerLettersBackup.Capture(_connectionString);
+        var letters = snapshot.Letters;
         using var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true);
-        var letters = Sql.List();
         static void AddJson(ZipArchive archive, string name, object value)
         {
             var entry = archive.CreateEntry(name, CompressionLevel.Optimal);
@@ -292,7 +293,7 @@ public sealed class LettersArchive
         }
         AddJson(zip, "letters.json", letters);
         AddJson(zip, "revisions.json", letters.ToDictionary(d => d.Id.ToString("N"), d => d.Revision));
-        AddJson(zip, "history.json", SqlServerLettersBackup.ExportHistory(_connectionString));
+        AddJson(zip, "history.json", snapshot.History);
         foreach (var folder in new[] { "files", "exports" })
         {
             foreach (var file in GmcSmeta.Core.Demo.DemoArchivePaths.EnumerateProfileFiles(Path.Combine(Root, folder)))
