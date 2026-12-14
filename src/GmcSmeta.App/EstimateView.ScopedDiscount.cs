@@ -469,11 +469,11 @@ public partial class EstimateView
         return new(confirmed, unknown, failure);
     }
 
-    private bool VerifyScopedFinancialReadback(EstimateLoad loaded)
+    private bool VerifyScopedFinancialReadback(EstimateLoad loaded, bool scopedContinuation)
     {
         if (_scopedStageReadbacks.Count != 0)
         {
-            var matches = loaded.StageBurstReadback == true;
+            var matches = scopedContinuation && loaded.StageBurstReadback == true;
             _scopedStageReadbacks.Clear();
             if (!matches)
             {
@@ -509,7 +509,7 @@ public partial class EstimateView
                 change.After.Equals(articles.Value(article));
         }
         _scopedConfirmedReadback = null;
-        if (loaded.ScopedCursor?.ProtocolEpoch == pending.Command.Intent.ProtocolEpoch &&
+        if (scopedContinuation && loaded.ScopedCursor?.ProtocolEpoch == pending.Command.Intent.ProtocolEpoch &&
             pending.Receipt.Changes.All(Matches))
         {
             if (pending.Command.Adapter is SqlStageRestoreCommand or SqlStandaloneTrashRestoreCommand &&
