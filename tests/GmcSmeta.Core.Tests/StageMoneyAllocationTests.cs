@@ -71,6 +71,15 @@ public sealed class StageMoneyAllocationTests
         Assert.Contains("ReadStageMoneyCore(conn, tx, stageId, token)", scoped);
         Assert.Contains("ReadNativeStageSystems(conn, tx, stageId, token", scoped);
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct)", scoped);
+        Assert.Contains("MaxSystems = EstimateDragPlan.MaxPositions", scoped);
+        Assert.Contains("limit: MaxSystems", scoped);
+        Assert.Contains("money.Stages.Select(s => s.Id).Append(h.FullId)", scoped);
+        Assert.Contains("SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive", scoped);
+        Assert.Contains("Intent.Changes.Where(c => c.Target.Entity != SqlWriteEntity.System)", scoped);
+        Assert.Contains("FROM dbo.act_lines al", scoped);
+        Assert.Contains("sy.contract_id IN (@full,@stage)", scoped);
+        Assert.Contains("scope.Requests.Count + 2 > SqlWriteScopeLocks.MaxRequests", scoped);
+        Assert.Contains("amounts.Chunk(500)", Source("SqlServerStages.SystemMoney.cs"));
         foreach (var core in new[] { "SaveStageMoneyCore", "SaveStageSystemsCore" })
         {
             var start = money.IndexOf("internal static IReadOnlyList<ParentMoneyPart>? " + core, StringComparison.Ordinal);

@@ -354,6 +354,72 @@ internal static class SqlSchema32StructuralChecks
         Check(StageMoneyBasis().Finance!.Systems.All(s=>s.Amount.Equals(SqlWriteValue.From(23.75d))),
             "Own systems redo did not restore exact native amounts.");
         Pass("s1_schema32_stage_independent_money_and_systems_atomic_receipt");
+
+        // Stage-system money already owns the exclusive parent/member State
+        // fences. Increasing the exact native system list must not allocate a
+        // separate app-lock or exceed the executor's SQL parameter budget.
+        var maxFinance = StageMoneyBasis();
+        var maxSystems = Enumerable.Range(1, SqlStageTargetCommand.MaxSystems)
+            .Select(i => new SqlServerStages.StageSystemMoneyOriginal(10000000L+i, "S"+i, SqlWriteValue.From(0d))).ToArray();
+        var maxBasis = maxFinance with { Finance = maxFinance.Finance! with { Systems = maxSystems } };
+        var maxCommand = SqlStageTargetCommand.CreateSystemsOwnedSchema32(nonce,maxBasis,
+            maxSystems.ToDictionary(s=>s.Id,_=>1m),Guid.NewGuid(),session);
+        var maxScope = maxCommand.PrepareScope(maxCommand.Intent);
+        Check(maxCommand.Intent.Changes.Count==SqlStageTargetCommand.MaxSystems+7 &&
+            maxScope.Requests.Count==systemMoney.PrepareScope(systemMoney.Intent).Requests.Count &&
+            maxScope.Requests.Count+2<=SqlWriteScopeLocks.MaxRequests &&
+            maxScope.ConflictsWith(stageRename.PrepareScope(stageRename.Intent)) &&
+            !maxScope.ConflictsWith(foreign.PrepareScope(foreign.Intent)),
+            "Maximum stage-system money widened the local fence or lost receipt targets.");
+
+        const int extraSystemCount=1001;
+        var extraTag="S1 stage money batch "+Guid.NewGuid().ToString("N");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlStageTargetCommand.FixtureKind,stages[1].Full);
+            using var seed=new SqlCommand("""
+                WITH numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<@count)
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num,smr_amount)
+                SELECT @stage,@tag,10000+n,N'',N'',0 FROM numbers OPTION(MAXRECURSION 0);
+                """,conn,tx);
+            seed.Parameters.Add("@count",SqlDbType.Int).Value=extraSystemCount;
+            seed.Parameters.Add("@stage",SqlDbType.BigInt).Value=stages[1].Stage;
+            seed.Parameters.Add("@tag",SqlDbType.NVarChar,100).Value=extraTag;
+            Check(seed.ExecuteNonQuery()==extraSystemCount,"Missing large stage-system fixture.");
+            tx.Commit();
+        }
+        var largeBasis=StageMoneyBasis();
+        var largeAmounts=largeBasis.Finance!.Systems.ToDictionary(s=>s.Id,
+            s=>s.Name==extraTag?0.25m:s.Presentation.Amount);
+        Check(largeAmounts.Count==systemAmounts.Count+extraSystemCount,"Incomplete large native stage system capture.");
+        var large=SqlStageTargetCommand.CreateSystemsOwnedSchema32(nonce,largeBasis,largeAmounts,Guid.NewGuid(),session);
+        var largeStale=SqlStageTargetCommand.CreateSystemsOwnedSchema32(nonce,largeBasis,largeAmounts,Guid.NewGuid(),peer);
+        var largeAck=Applied(large.Intent,large);
+        var largeReadback=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>large.ReadReceiptValues(conn,tx,ct),default));
+        var largeAfter=StageMoneyBasis();
+        Check(largeAck.Receipt!.Changes.Count==largeAmounts.Count+7 &&
+            largeAck.Receipt.Changes.All(c=>largeReadback.TryGetValue(c.Target,out var value)&&value.Equals(c.After)) &&
+            largeAfter.Money.Stages.Where(s=>s.Id!=stages[1].Stage)
+                .SequenceEqual(largeBasis.Money.Stages.Where(s=>s.Id!=stages[1].Stage)) &&
+            largeAfter.ParentSmr==largeBasis.ParentSmr+extraSystemCount*0.25m &&
+            Execute(largeStale.Intent,largeStale).State==SqlWriteExecutionState.Rejected,
+            "Multi-batch stage-system money lost native receipt, changed a sibling, or accepted stale input.");
+        var largeUndo=large.CreateInverse(session,largeAck,Guid.NewGuid());
+        Applied(largeUndo.Intent,largeUndo);
+        Check(StageMoneyBasis().Digest==largeBasis.Digest,"Large system inverse did not restore native amounts.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlStageTargetCommand.FixtureKind,stages[1].Full);
+            using var remove=new SqlCommand("DELETE dbo.systems WHERE contract_id=@stage AND name=@tag AND smr_amount=0",conn,tx);
+            remove.Parameters.Add("@stage",SqlDbType.BigInt).Value=stages[1].Stage;
+            remove.Parameters.Add("@tag",SqlDbType.NVarChar,100).Value=extraTag;
+            Check(remove.ExecuteNonQuery()==extraSystemCount,"Large stage-system fixture cleanup failed.");
+            tx.Commit();
+        }
+        Pass("s1_schema32_stage_systems_bounded_large_atomic_native_receipt_and_inverse");
         var beforeAct=SetStageMoney(70m,5m,session);
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))

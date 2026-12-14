@@ -10,6 +10,7 @@ namespace GmcSmeta.Core.Db;
 internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind = "fixture32_stage_target";
+    internal const int MaxSystems = EstimateDragPlan.MaxPositions;
     internal string FixtureNonce { get; }
     internal SqlWriteIntent Intent { get; }
     public string Kind => FixtureKind;
@@ -64,7 +65,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         };
         if (moneyEdit is not null || systemEdit is not null)
         {
-            if (original.Finance is not { } finance ||
+            if (original.Finance is not { } finance || finance.Systems.Count > MaxSystems ||
                 moneyEdit is not null && systemEdit is not null || !refreshParent && systemEdit is not null)
                 throw new SqlWriteDependencyException("Самостоятельные суммы этапа или связанные документы вне проверенной области.");
             var part = original.Parts.Single(p => p.Id == h.StageId);
@@ -143,9 +144,16 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         requests.Add(new(new(SqlWriteEntity.Contract, h.FullId, SqlWriteScopeRole.Aggregate), SqlWriteLockMode.Exclusive));
         if (h.AgreementId is long agreement)
             requests.Add(new(new(SqlWriteEntity.Agreement, agreement, SqlWriteScopeRole.Aggregate), SqlWriteLockMode.Exclusive));
+        // All existing section, stage-allocation and finance writers take
+        // the member Contract State fence at least shared. We already hold it
+        // exclusively for every member because the parent aggregate depends
+        // on all of them. The exact system list and all native values remain
+        // in the intent/readback; thousands of additional system field locks
+        // are redundant under this fence. Future system writers must honor it.
         scope = new(requests.Concat(Intent.Expectations.Select(e => SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
-            .Concat(Intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
-        if (scope.Requests.Count > SqlWriteScopeLocks.MaxRequests)
+            .Concat(Intent.Changes.Where(c => c.Target.Entity != SqlWriteEntity.System)
+                .Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
+        if (scope.Requests.Count + 2 > SqlWriteScopeLocks.MaxRequests)
             throw new ArgumentException("Состав денежных изменений превышает допустимую область блокировок.");
     }
 
@@ -164,6 +172,10 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
             SELECT smr_mode,smr_amount,transport_amount,
                 CASE WHEN EXISTS(SELECT 1 FROM dbo.acts WHERE contract_id IN (@full,@stage))
                     OR EXISTS(SELECT 1 FROM dbo.contracts WHERE base_contract_id IN (@full,@stage))
+                    OR EXISTS(SELECT 1 FROM dbo.act_lines al
+                        JOIN dbo.positions p ON p.id=al.position_id
+                        JOIN dbo.systems sy ON sy.id=p.system_id
+                        WHERE sy.contract_id IN (@full,@stage))
                     THEN 1 ELSE 0 END
             FROM dbo.contracts WHERE id=@full;
             SELECT s.id,s.stage_rest,s.locked,s.form,s.stage_sum,s.smr_mode,s.smr_percent,s.smr_amount,s.transport_amount,s.pnr_amount,
@@ -209,7 +221,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         var display = SqlServerStages.ReadStageMoneyCore(conn, tx, stageId, token);
         if (display.StageId != stageId || display.FullId != fullId)
             throw new SqlWriteDependencyException("Этап изменил принадлежность.");
-        return new(SqlServerStages.ReadNativeStageSystems(conn, tx, stageId, token, limit: 500), display);
+        return new(SqlServerStages.ReadNativeStageSystems(conn, tx, stageId, token, limit: MaxSystems), display);
     }
 
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long fullId, long stageId,
@@ -343,7 +355,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         var current = ReadNative(conn, tx, h, token);
         var stage = current.Stages.Single(s => s.Id == h.StageId);
         var systems = Intent.Changes.Any(c => c.Target.Entity == SqlWriteEntity.System)
-            ? SqlServerStages.ReadNativeStageSystems(conn, tx, h.StageId, token, limit: 500)
+            ? SqlServerStages.ReadNativeStageSystems(conn, tx, h.StageId, token, limit: MaxSystems)
                 .ToDictionary(s => s.Id, s => s.Amount) : null;
         return Intent.Changes.ToDictionary(c => c.Target, c => c.Target.Entity == SqlWriteEntity.System
             ? systems!.GetValueOrDefault(c.Target.Id) ?? throw new SqlWriteDependencyException("Система этапа исчезла.")
