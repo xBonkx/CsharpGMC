@@ -65,13 +65,17 @@ public static partial class SqlServerTrash
         foreach (var link in links.EnumerateArray())
         {
             var id = link.GetProperty("id").GetInt64();
-            using var cmd = new SqlCommand("""
-                SELECT COUNT_BIG(*) FROM dbo.contracts linked WITH(HOLDLOCK)
-                JOIN dbo.objects o ON o.id=linked.object_id
+            // Capture may run in a read-only preview; only restoration
+            // intends to change the detached link. Protect that row and the
+            // absence of acts until commit, including under READ COMMITTED.
+            var hint = restoring ? " WITH(UPDLOCK,HOLDLOCK)" : " WITH(HOLDLOCK)";
+            using var cmd = new SqlCommand($"""
+                SELECT COUNT_BIG(*) FROM dbo.contracts linked{hint}
+                JOIN dbo.objects o WITH(HOLDLOCK) ON o.id=linked.object_id
                 WHERE linked.id=@id AND linked.object_id=@object AND linked.kind=@kind
                 AND o.archived=0 AND linked.stage_of IS NULL AND ISNULL(linked.stage_rest,0)=0
                 AND ISNULL(linked.locked,0)=0
-                AND NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=linked.id)
+                AND NOT EXISTS(SELECT 1 FROM dbo.acts a WITH(HOLDLOCK) WHERE a.contract_id=linked.id)
                 AND (linked.base_contract_id IS NULL OR (@restore=0 AND linked.base_contract_id=@source))
                 """, conn, tx);
             cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
