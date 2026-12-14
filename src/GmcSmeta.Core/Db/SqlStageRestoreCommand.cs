@@ -185,7 +185,13 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(
         SqlConnection conn, SqlTransaction tx, CancellationToken token)
     {
-        var restoredId = ReadRestoredId(conn, tx, token);
+        return ReadReceiptValues(conn, tx, token, out _);
+    }
+
+    internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(
+        SqlConnection conn, SqlTransaction tx, CancellationToken token, out long restoredId)
+    {
+        restoredId = ReadRestoredId(conn, tx, token);
         var after = refreshParent
             ? SqlStageTargetCommand.ReadNative(conn, tx, original.Snapshot.FullId, restoredId, token)
             : null;
