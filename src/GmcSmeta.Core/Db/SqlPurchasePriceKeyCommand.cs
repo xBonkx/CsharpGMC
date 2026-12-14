@@ -145,6 +145,32 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             operation, session, inputs, atomicGroupId, displayGroup: displayGroup, requireInEstimate: requireInEstimate);
     }
 
+    // The displayed owner already holds both native planning values from
+    // one Snapshot. Reuse the same markup calculator, exact dependencies,
+    // physical writer and inverse as the reviewed schema28 path.
+    internal static SqlPurchasePriceKeyCommand CreateOwnedLogicalMarkup(string nonce,
+        IReadOnlyList<(SqlScopedNumericCell Sell, SqlScopedNumericCell Cost)> rows,
+        Guid operation, Guid session, decimal percent, Guid atomicGroupId,
+        SqlCostGroupOriginal? displayGroup = null)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        SqlPositionNumericPolicy.RequireMarkupPercent(percent);
+        if (!Guid.TryParseExact(nonce, "N", out _) || atomicGroupId == Guid.Empty ||
+            rows.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
+            rows.Any(row => row.Sell is null || row.Cost is null ||
+                row.Sell.Field != SqlPositionNumericField.WorkSell || row.Cost.Field != SqlPositionNumericField.WorkCost ||
+                !row.Sell.Identity.Schema32Fixture || !SqlPlainPositionRead.SameIdentity(row.Sell.Identity, row.Cost.Identity)) ||
+            rows.Select(row => row.Sell.PositionId).Distinct().Count() != rows.Count ||
+            rows.Select(row => row.Sell.ContractId).Distinct().Count() != 1 ||
+            rows.Select(row => row.Sell.Identity.ProtocolEpoch).Distinct().Count() != 1)
+            throw new ArgumentException("Exact bounded displayed work sell/cost pairs required.");
+        displayGroup?.RequireOwnedTargets(rows.Select(row => row.Sell).ToArray());
+        var basis = rows.OrderBy(row => row.Sell.PositionId)
+            .Select(row => new Basis(row.Sell.Identity, row.Sell.Value, row.Sell.FormulaEvidence, row.Cost.Value)).ToArray();
+        return Build(basis, SqlPositionNumericField.WorkSell, operation, session, null,
+            atomicGroupId, displayGroup, percent, nonce, requireInEstimate: true);
+    }
+
     // Copy only differing prices. The source and already-equal rows remain
     // exact no-op witnesses (including formula keys) in the same receipt.
     internal static SqlPurchasePriceKeyCommand CreateOwnedLogicalPriceLike(string nonce,
@@ -379,7 +405,8 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         displayGroup?.RequireCurrent(connection, transaction);
         var targets = originals.Select(o => (o.Identity.ContractId, o.Identity.PositionId)).ToArray();
         var current = FixtureNonce is not null
-            ? SqlPurchasePriceOriginal.ReadCurrentSchema32(connection, transaction, targets, Field, requireInEstimate: RequiresInEstimate)
+            ? SqlPurchasePriceOriginal.ReadCurrentSchema32(connection, transaction, targets, Field,
+                requireInEstimate: RequiresInEstimate, includeMarkupCost: markup)
             : SqlPurchasePriceOriginal.ReadCurrentTargets(connection, transaction, targets, Field, includeMarkupCost: markup);
         var column = SqlPositionNumericPolicy.Column(Field);
         var edits = new SqlPurchasePricePhysicalEdit[originals.Length];

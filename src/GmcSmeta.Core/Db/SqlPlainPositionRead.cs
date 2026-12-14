@@ -132,8 +132,8 @@ internal static class SqlPlainPositionRead
     {
         if (numericField == SqlPositionNumericField.ManualArea && !schema32Fixture)
             throw new ArgumentException("Manual area requires the reviewed owned schema32 route.");
-        if (schema32Fixture && (field != SqlPlainPositionField.Numeric || includeMarkupCost))
-            throw new ArgumentException("Only direct fixture32 numeric fields are admitted.");
+        if (schema32Fixture && field != SqlPlainPositionField.Numeric)
+            throw new ArgumentException("Only reviewed fixture32 numeric fields are admitted.");
         if (includeMarkupCost && (field != SqlPlainPositionField.Numeric || numericField != SqlPositionNumericField.WorkSell))
             throw new ArgumentException("Markup cost is only read with work sell.");
         if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions)

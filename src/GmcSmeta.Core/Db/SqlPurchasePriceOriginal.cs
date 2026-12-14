@@ -148,8 +148,9 @@ public sealed class SqlPurchasePriceOriginal
     }
 
     internal static IReadOnlyList<SqlPurchasePriceOriginal> ReadCurrentSchema32(SqlConnection conn, SqlTransaction tx,
-        IReadOnlyList<(long ContractId, long PositionId)> targets, SqlPositionNumericField field, bool requireInEstimate = false) =>
-        ReadBounded(conn, tx, targets, field, schema32Fixture: true, requireInEstimate: requireInEstimate);
+        IReadOnlyList<(long ContractId, long PositionId)> targets, SqlPositionNumericField field,
+        bool requireInEstimate = false, bool includeMarkupCost = false) =>
+        ReadBounded(conn, tx, targets, field, includeMarkupCost, schema32Fixture: true, requireInEstimate: requireInEstimate);
 
     internal SqlWriteTarget Target(string field) => new(SqlWriteEntity.Position, PositionId, field);
 

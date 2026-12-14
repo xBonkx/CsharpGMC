@@ -299,6 +299,64 @@ internal static class SqlSchema32NumericChecks
         Check(singletonAfter.Price.Equals(singleton.Value) && singletonAfter.FormulaEvidence.Equals(singleton.FormulaEvidence),
             "Singleton Summary inverse lost native quantity/formula.");
         Pass("s1_schema32_summary_group_planning_and_singleton_exact_membership");
+        // Markup owns work_sell, but the displayed work_cost remains an exact
+        // read-only dependency, including SQL NULL and every member's identity.
+        var markupSeeds=logicalGroupRows.Select((position,index)=>Make(
+            Read(position,SqlPositionNumericField.WorkCost),index==0 ? "100" : "")).ToArray();
+        var markupSeedAcks=markupSeeds.Select(Applied).ToArray();
+        var markupPairs=logicalGroupRows.Select(position=>(
+            Sell:SqlScopedNumericCell.From(Read(position,SqlPositionNumericField.WorkSell)),
+            Cost:SqlScopedNumericCell.From(Read(position,SqlPositionNumericField.WorkCost)))).ToArray();
+        var markupSelector=SqlCostGroupOriginal.FromOwnedSummary(markupPairs.Select(pair=>pair.Sell).ToArray(),
+            SqlCostGroupMode.Same,name:tag+" Ё",unit:"шт");
+        SqlPurchasePriceKeyCommand MakeSummaryMarkup()=>SqlPurchasePriceKeyCommand.CreateOwnedLogicalMarkup(
+            nonce,markupPairs,Guid.NewGuid(),session,20m,Guid.NewGuid(),markupSelector);
+        Refuse<ArgumentException>(()=>SqlPurchasePriceKeyCommand.CreateOwnedLogicalMarkup(nonce,
+            [(markupPairs[0].Sell,markupPairs[1].Cost)],Guid.NewGuid(),session,20m,Guid.NewGuid()));
+        var markupStale=MakeSummaryMarkup();
+        var peerMarkupCost=Make(Read(logicalGroupRows[0],SqlPositionNumericField.WorkCost),"101",peer);
+        var peerMarkupAck=Applied(peerMarkupCost);
+        Check(Execute(markupStale).State==SqlWriteExecutionState.Rejected,
+            "Markup accepted a changed source cost.");
+        Check(logicalGroupRows.Select(position=>Read(position,SqlPositionNumericField.WorkSell).Price)
+            .SequenceEqual(markupPairs.Select(pair=>pair.Sell.Value)),"Rejected markup changed a target.");
+        Applied(peerMarkupCost.CreateInverse(peer,peerMarkupAck,Guid.NewGuid()));
+        // Fault after business/audit DML must not silently change a source.
+        // Force a real sell update even if the fixture already has 120.
+        var markupFault=SqlPurchasePriceKeyCommand.CreateOwnedLogicalMarkup(nonce,markupPairs,Guid.NewGuid(),
+            session,markupPairs[0].Sell.Value.Equals(SqlWriteValue.From(121d)) ? 22m : 21m,Guid.NewGuid(),markupSelector);
+        RejectPostTrigger(markupFault.Intent,markupFault,"""
+            CREATE TRIGGER dbo.s1_fixture_markup_after_audit ON dbo.change_log AFTER INSERT AS
+            BEGIN
+                SET NOCOUNT ON;
+                UPDATE p SET work_cost=999 FROM dbo.positions p JOIN inserted i ON i.entity_id=p.id
+                WHERE i.entity=N'position' AND p.work_cost=100;
+            END;
+            """,ex=>ex is InvalidDataException && ex.Message=="Physical numeric evidence mismatch.");
+        Check(logicalGroupRows.Select(position=>Read(position,SqlPositionNumericField.WorkCost).Price)
+            .SequenceEqual(markupPairs.Select(pair=>pair.Cost.Value)) &&
+            logicalGroupRows.Select(position=>Read(position,SqlPositionNumericField.WorkSell).Price)
+                .SequenceEqual(markupPairs.Select(pair=>pair.Sell.Value)), "Faulted markup was not rolled back.");
+        // Choose a non-no-op result so the exact inverse is always available.
+        var markupPercent=markupPairs[0].Sell.Value.Equals(SqlWriteValue.From(120d)) ? 21m : 20m;
+        var summaryMarkup=SqlPurchasePriceKeyCommand.CreateOwnedLogicalMarkup(nonce,markupPairs,Guid.NewGuid(),
+            session,markupPercent,Guid.NewGuid(),markupSelector);
+        var summaryMarkupAck=Applied(summaryMarkup);
+        Value(logicalGroupRows[0],SqlPositionNumericField.WorkSell,(double)(100m+markupPercent));
+        Check(Read(logicalGroupRows[1],SqlPositionNumericField.WorkSell).Price.Equals(markupPairs[1].Sell.Value),
+            "Markup modified a NULL-cost target.");
+        var summaryMarkupUndo=summaryMarkup.CreateInverse(session,summaryMarkupAck,Guid.NewGuid());
+        var nextMarkupPeer=Make(Read(logicalGroupRows[0],SqlPositionNumericField.WorkCost),"102",peer);
+        var nextMarkupPeerAck=Applied(nextMarkupPeer);
+        Check(Execute(summaryMarkupUndo).State==SqlWriteExecutionState.Rejected,"Markup inverse ignored changed cost.");
+        Applied(nextMarkupPeer.CreateInverse(peer,nextMarkupPeerAck,Guid.NewGuid()));
+        Applied(summaryMarkup.CreateInverse(session,summaryMarkupAck,Guid.NewGuid()));
+        Check(logicalGroupRows.Select(position=>Read(position,SqlPositionNumericField.WorkSell).Price)
+            .SequenceEqual(markupPairs.Select(pair=>pair.Sell.Value)), "Markup inverse lost native sell values.");
+        for(var i=0;i<markupSeeds.Length;i++)
+            if(markupSeedAcks[i].Receipt!.Changes.Any(change=>!change.Before.Equals(change.After)))
+                Applied(markupSeeds[i].CreateInverse(session,markupSeedAcks[i],Guid.NewGuid()));
+        Pass("s1_schema32_summary_markup_exact_cost_dependency_and_post_trigger_rollback");
         var materialNotes = SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
             logicalGroupRows.Select(position=>((long)contract,position)),field:"cost_note").ToArray();
         var noteGroup = SqlCostGroupOriginal.FromOwnedMaterialNotes(materialNotes,tag+" Ё","шт");
