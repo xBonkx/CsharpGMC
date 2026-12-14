@@ -75,7 +75,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("!string.IsNullOrWhiteSpace(MaterialsSearch?.Text)",scoped);
         Assert.Contains("MaterialsNoCostToggle?.IsChecked == true || MaterialsNoPriceToggle?.IsChecked == true",scoped);
         Assert.Contains("Select(p => p.Id).Order().SequenceEqual(ids)",scoped);
-        Assert.Contains("SqlCostGroupOriginal.FromOwnedMaterials(rows, row.Name, row.Unit)",scoped);
+        Assert.Contains("SqlCostGroupOriginal.FromOwnedMaterials(rows, group.Name, group.Unit)",scoped);
         Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup",scoped);
         Assert.Contains("cursor.ProtocolEpoch == owner.ProtocolEpoch",scoped);
         var shared=Read("EstimateView.ScopedCells.cs","GmcSmeta.App");
@@ -85,7 +85,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("SqlScopedNumericCell.FromProjection",shared);
         Assert.Contains("originals.Numbers[(id, field)]",scoped);
         Assert.Contains("originals.AdditionalText[(id, field)]",scoped);
-        Assert.Contains("SqlCostGroupOriginal.FromOwnedMaterialNotes(rows, row.Name, row.Unit)",scoped);
+        Assert.Contains("SqlCostGroupOriginal.FromOwnedMaterialNotes(rows, group.Name, group.Unit)",scoped);
         Assert.Contains("SqlSchema32NoteCommand.CreateGroup",scoped);
         Assert.Contains("DisplayGroup?.RequireCurrent(connection, transaction)",Read("Db/SqlNoteWriteBatchAdapter.cs"));
         Assert.Contains("displayGroup: _implementation.DisplayGroup",Read("Db/SqlSchema32NoteCommand.cs"));
@@ -97,6 +97,15 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("SubmitScopedCellAsync",scoped);
         Assert.DoesNotContain("QueueMaterialsCells",scoped);
         Assert.DoesNotContain("SaveSummaryCells",scoped);
+        Assert.Contains("targets.SetEquals(ids)",scoped);
+        Assert.Contains("rows.Length > 1 && rows.Any(row => row.IsGroup)",scoped);
+        Assert.Contains("!ReferenceEquals(originals, _scopedMaterialsCells)",code);
+        Assert.Contains("!current.SequenceEqual(selection)",code);
+        Assert.Contains("await SubmitScopedMaterialsSelectionAsync(field, ids, field == \"price\" ? \"0\" : \"\", current",code);
+        Assert.Contains("await SubmitScopedMaterialsSelectionAsync(\"cost_color\", ids, color, selection",code);
+        var projectionSource=Read("Db/SqlPositionFeedProjection.cs");
+        Assert.Contains("field: \"cost_color\", valueOrdinal: ordinal + 1",projectionSource);
+        Assert.Contains("@supplierDependent=1",Read("Db/SqlCostGroupOriginal.cs"));
         Assert.Contains("!TrySubmitScopedMaterialsCell(scopedRow",code);
         Assert.Contains("ActiveEstimateDeleteWriter() => _scopedReadNonce is null",
             Read("EstimateView.CommandSelection.cs","GmcSmeta.App"));
