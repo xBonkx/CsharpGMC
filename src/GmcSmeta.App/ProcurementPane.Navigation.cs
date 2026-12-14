@@ -302,8 +302,22 @@ public partial class ProcurementPane
         MenuAction(menu, "Докупили (нет в смете)…", Guard(ProcurementAddExtra_Click), "Plus",
             enabled: canWrite && (selected.Length == 0 || ids.Count == 1));
         MenuAction(menu, "Изменить докупленное…", Guard(ProcurementEditExtra_Click), "Edit", enabled: canWrite && singleExtra);
-        MenuAction(menu, "Удалить докупленное…", Guard(ProcurementDeleteExtra_Click), "Trash", danger: true,
-            enabled: canWrite && extraSelected);
+        if (_scopedBuyNonce is null)
+            MenuAction(menu, "Удалить докупленное…", Guard(ProcurementDeleteExtra_Click), "Trash", danger: true,
+                enabled: canWrite && extraSelected);
+        else
+        {
+            var deleteBasis = _scopedBuySnapshot;
+            var deleteSelection = _scopedBuySelectionVersion;
+            MenuAction(menu, "Удалить докупленное…", async (_, _) =>
+            {
+                if (ReferenceEquals(deleteBasis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
+                    generation == _reloadGeneration && deleteSelection == _scopedBuySelectionVersion &&
+                    CanDeleteScopedExtras(selected))
+                    await DeleteScopedExtrasAsync(selected);
+                else SetStatus("Данные или выбор изменились. Откройте меню заново.");
+            }, "Trash", danger: true, enabled: CanDeleteScopedExtras(selected));
+        }
         MenuAction(menu, "Допсоглашение из докупленного…", Guard(ProcurementExtraDop_Click), "FilePlus",
             enabled: canWrite && _allRows.Any(row => row.OutOfKp && !row.IsSub));
         if (_scopedBuyNonce is null)
