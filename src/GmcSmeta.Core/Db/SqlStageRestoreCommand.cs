@@ -110,7 +110,7 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
         if (money.Stages.Any(s => !s.Rest && s.Target.Value is not null))
         {
             var rest = money.Stages.SingleOrDefault(s => s.Rest);
-            if (rest is not null)
+            if (rest is not null && rest.Mode.Value is ("percent" or "pos"))
             {
                 var allocations = root.GetProperty("positions").EnumerateArray()
                     .Where(p => IsIncludedRoot(p) && p.GetProperty("stage_src").ValueKind != JsonValueKind.Null)
