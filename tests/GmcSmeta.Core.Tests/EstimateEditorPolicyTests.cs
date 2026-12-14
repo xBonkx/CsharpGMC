@@ -73,7 +73,12 @@ public sealed class EstimateEditorPolicyTests
         Assert.True(scoped >= 0 && scoped < grid.IndexOf("QueueGroupSave(row, field, input)", StringComparison.Ordinal));
         var owner = Source("EstimateView.ScopedCells.cs");
         Assert.Contains("SqlPositionFeedProjection.Read", owner);
-        Assert.Contains("includeEstimateFields: true", owner);
+        Assert.Contains("includeEstimateFields: !document.Locked", owner);
+        Assert.Contains("maxRows: EstimateDragPlan.MaxPositions", owner);
+        Assert.Contains("document.Locked ? SqlPositionFeedFields.PurchasePrice", owner);
+        Assert.Contains("estimate.Locked && field != \"purchase_price\"", owner);
+        Assert.Contains("requireInEstimate: true", owner);
+        Assert.Contains("if (_serverConflict) RunRequestedRefreshNow();", owner);
         Assert.Contains("originals.AdditionalText[(row.Id, field)]", owner);
         Assert.Contains("SqlSchema32NoteCommand.CreateGroup", owner);
         Assert.Contains("await SaveScopedColorAsync(snapshot, ids, color)", Source("EstimateView.TemporaryView.cs"));

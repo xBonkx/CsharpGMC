@@ -75,12 +75,14 @@ internal static class SqlSchema32NumericChecks
         // exact own receipt, even when a peer changes a different formula key.
         var logicalId=row+230;
         var logical=SqlScopedNumericCell.From(Read(logicalId,SqlPositionNumericField.Quantity));
-        var logicalCommand=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,logical,Guid.NewGuid(),session,"2*3");
+        var logicalCommand=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,logical,Guid.NewGuid(),session,"2*3",requireInEstimate:true);
         var logicalAck=Applied(logicalCommand);
         var next=logicalCommand.AdvanceOwnedLogical(session,logicalAck);
         Check(Equals(next.Value.Value,6d) && next.InputText=="2*3","Logical ACK did not preserve formula.");
         Applied(Make(Read(logicalId,SqlPositionNumericField.SalePrice),"7*8",peer));
-        var nextCommand=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,next,Guid.NewGuid(),session,"3*4");
+        var nextCommand=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,next,Guid.NewGuid(),session,"3*4",requireInEstimate:true);
+        Check(nextCommand.Intent.Expectations.Any(e=>e.Target.Field=="out_of_kp" &&
+            e.Equals(new SqlWriteExpectation(new(SqlWriteEntity.Position,logicalId,"out_of_kp"),SqlWriteValue.From(false)))),"Repeated KP cell lost exact membership.");
         var nextAck=Applied(nextCommand);
         Check(nextCommand.AdvanceOwnedLogical(session,nextAck).InputText=="3*4","Next logical edit lost exact formula.");
         Value(logicalId,SqlPositionNumericField.SalePrice,56d,"7*8");

@@ -120,7 +120,7 @@ public partial class EstimateView
             var cells = metadata.Kind == "kp" && !metadata.IsStage && !metadata.StageRest
                 ? ReadScopedCells(conn, tx, nonce, _contractId, document, ct,
                     includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field is "cost_note" or "cost_color") == true,
-                    includeSignedPurchase: pending?.Adapter is SqlPurchasePriceKeyCommand { Field: SqlPositionNumericField.PurchasePrice }) : null;
+                    expectedEpoch: cursor.ProtocolEpoch) : null;
             (long ObjectId, long? DocumentId)? restoredIdentity = null;
             var structural = pending is null ? null :
                 ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct, out restoredIdentity);

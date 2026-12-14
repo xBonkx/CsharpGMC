@@ -185,31 +185,35 @@ public partial class EstimateView
             // The common reload defers while the next editor is active.
             // Retain this burst until authoritative publication so an edit
             // already started can still join the same exact context.
-            RunRequestedRefreshNow();
+            if (_serverConflict) RunRequestedRefreshNow();
         }
     }
 
     // Exact eligible roots and feed cursor belong to the same displayed Snapshot.
     // Reuse the bounded reader and keep only logical numeric keys, not raw maps.
     private static ScopedCells? ReadScopedCells(SqlConnection conn, SqlTransaction tx, string nonce,
-        int contractId, EstimateDocument? document, CancellationToken token, bool includeCostNote = false, bool includeSignedPurchase = false)
+        int contractId, EstimateDocument? document, CancellationToken token, bool includeCostNote = false,
+        Guid? expectedEpoch = null)
     {
-        if (document is null || document.Locked && !includeSignedPurchase && !includeCostNote) return null;
+        if (document is null) return null;
         return ReadScopedCellsForIds(conn, tx, nonce, contractId,
             document.Rows.Where(r => !r.IsSystem && !r.IsSub && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id),
             document.Locked ? SqlPositionFeedFields.PurchasePrice : SqlPositionFeedFields.Note | SqlPositionFeedFields.FormulaNumeric, token,
-            includeEstimateFields: !document.Locked, includeCostNote: includeCostNote);
+            includeEstimateFields: !document.Locked, includeCostNote: includeCostNote, expectedEpoch: expectedEpoch,
+            maxRows: EstimateDragPlan.MaxPositions);
     }
 
     private static ScopedCells? ReadScopedCellsForIds(SqlConnection conn, SqlTransaction tx, string nonce,
         int contractId, IEnumerable<long> candidates, SqlPositionFeedFields fields, CancellationToken token,
-        bool includeEstimateFields = false, bool includeCostNote = false, Guid? expectedEpoch = null)
+        bool includeEstimateFields = false, bool includeCostNote = false, Guid? expectedEpoch = null,
+        int maxRows = SqlFeedSnapshot.MaxLargeRows)
     {
-        var ids = candidates.Distinct().Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
+        if (maxRows is < 1 or > EstimateDragPlan.MaxPositions) throw new ArgumentOutOfRangeException(nameof(maxRows));
+        var ids = candidates.Distinct().Take(maxRows + 1).ToArray();
         // Internal material notes use the same owned note adapter, without
         // fetching the unrelated customer note in the materials projection.
         var admission = includeCostNote ? fields | SqlPositionFeedFields.Note : fields;
-        if (ids.Length == 0 || ids.Length > SqlFeedSnapshot.MaxLargeRows ||
+        if (ids.Length == 0 || ids.Length > maxRows ||
             !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, admission, token)) return null;
         var notes = new Dictionary<long, SqlNoteWriteBaseline>();
         var numbers = new Dictionary<(long, string), SqlScopedNumericCell>();
@@ -250,7 +254,8 @@ public partial class EstimateView
 
     private bool CanEditScopedCell(EditableEstimateRow row, string? field)
     {
-        if (_estimate is not { Locked: false } estimate || !ScopedCellInputReady(estimate, row, field) ||
+        if (_estimate is not { } estimate || estimate.Locked && field != "purchase_price" ||
+            !ScopedCellInputReady(estimate, row, field) ||
             _visibleEstimateMode != "estimate" || _inlineStagesOn || _scopedCells is not { } originals ||
             field is null || row.IsSystem || row.IsSub || row.IsAreaSummary || row.OutOfKp ||
             !(row.IsGroup ? EstimateGrid.Items.Contains(row) : !row.IsVirtual && _rows.Contains(row)) ||
@@ -278,9 +283,11 @@ public partial class EstimateView
         var rows = inputs.Keys.Select(id => originals.Numbers[(id, field)]).ToArray();
         var operation = Guid.NewGuid();
         var command = rows.Length == 1 && groupKey is null
-            ? SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, _scopedSession, inputs[rows[0].PositionId])
+            ? SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, _scopedSession, inputs[rows[0].PositionId],
+                requireInEstimate: true)
             : SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, rows, operation, _scopedSession,
-                inputs, Guid.NewGuid(), groupKey is null ? null : SqlCostGroupOriginal.FromOwnedEstimate(rows, groupKey));
+                inputs, Guid.NewGuid(), groupKey is null ? null : SqlCostGroupOriginal.FromOwnedEstimate(rows, groupKey),
+                requireInEstimate: true);
         return SqlWriteExecutor.Prepare(command.Intent, command);
     }
 
@@ -327,7 +334,8 @@ public partial class EstimateView
             }
             else if (!row.IsGroup && TryGetConfirmedBurstNumber(row.Id, field, out var latest))
             {
-                var command = SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, latest, Guid.NewGuid(), _scopedSession, input);
+                var command = SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, latest, Guid.NewGuid(), _scopedSession, input,
+                    requireInEstimate: true);
                 prepared = SqlWriteExecutor.Prepare(command.Intent, command);
             }
             else
