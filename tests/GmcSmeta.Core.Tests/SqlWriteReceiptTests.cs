@@ -71,6 +71,38 @@ public sealed class SqlWriteReceiptTests
     }
 
     [Fact]
+    public void ReceiptRejectsNoncanonicalTargetAndDecimalEvidence()
+    {
+        var intent = Intent(1m, 1m);
+        var encoded = SqlWriteReceiptCodec.Encode(Actual(intent));
+        // Header 72, target entity/id/length 16, then UTF-16 field.
+        var alias = (byte[])encoded.Clone();
+        Assert.Equal((byte)'n', alias[88]);
+        alias[88] = (byte)'N';
+        Assert.Throws<InvalidDataException>(() => SqlWriteReceiptCodec.Decode(alias, intent));
+
+        // Replace the final scalar (tag + int32 length + UTF-16 '1').
+        Assert.Equal(new byte[] { 7, 1, 0, 0, 0, 49, 0 }, encoded[^7..]);
+        foreach (var invalid in new[] { "1.0", " 1", "1E+00",
+                     "1.00000000000000000000000000001", new string('1', 41) })
+        {
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream);
+            writer.Write(encoded[..^7]);
+            writer.Write((byte)7);
+            SqlWriteBinaryCodec.Text(writer, invalid);
+            Assert.Throws<InvalidDataException>(() => SqlWriteReceiptCodec.Decode(stream.ToArray(), intent));
+        }
+        foreach (var value in new[] { decimal.MinValue, decimal.MaxValue, 0.0000000000000000000000000001m,
+                     -0.0000000000000000000000000001m, 7.2500m, 0m })
+        {
+            var exact = Intent(value, value);
+            Assert.Equal(exact.Changes[0].Desired,
+                SqlWriteReceiptCodec.Decode(SqlWriteReceiptCodec.Encode(Actual(exact)), exact).Changes[0].After);
+        }
+    }
+
+    [Fact]
     public void UnreadableTerminalIdentityDoesNotProveRejection()
     {
         var intent = Intent("old", "new");
