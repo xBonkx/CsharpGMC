@@ -25,10 +25,15 @@ public static class SqlServerKpRequisites
         public LegalHeading? Legal { get; init; }
     }
 
-    public static Values Read(SqlConnection connection, long documentId)
+    public static Values Read(SqlConnection connection, long documentId) =>
+        Read(connection, documentId, null, default);
+
+    internal static Values Read(SqlConnection connection, long documentId, SqlTransaction? transaction,
+        CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(connection);
-        var legalSchema = SqlServerAgreements.Enabled(connection);
+        token.ThrowIfCancellationRequested();
+        var legalSchema = SqlServerAgreements.Enabled(connection, transaction, token);
         using var cmd = new SqlCommand(
             "SELECT co.name,co.address,co.inn_kpp,co.phone,co.email,co.logo," +
             "co.signer_post,co.signer_name,o.customer_full,o.customer,o.cust_org,o.cust_post," +
@@ -42,9 +47,10 @@ public static class SqlServerKpRequisites
                 "LEFT JOIN dbo.companies co ON co.id=c.company_id ") +
             "LEFT JOIN dbo.contracts base ON base.id=c.base_contract_id " +
             "AND base.object_id=c.object_id AND base.kind=N'main' " +
-            "WHERE c.id=@id", connection);
+            "WHERE c.id=@id", connection, transaction);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = documentId;
-        using var r = cmd.ExecuteReader();
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var r = SqlReadCancellation.ExecuteReader(cmd, token);
         if (!r.Read()) throw new InvalidOperationException("Документ больше не существует.");
         string S(int i) => r.IsDBNull(i) ? "" :
             Convert.ToString(r.GetValue(i), CultureInfo.InvariantCulture)?.Trim() ?? "";
