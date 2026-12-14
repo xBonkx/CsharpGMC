@@ -109,7 +109,7 @@ public static partial class SqlServerTrash
             (scoped ? """
                 CROSS APPLY (VALUES(TRY_CONVERT(bigint,JSON_VALUE(
                   CASE WHEN ISJSON(data)=1 THEN data ELSE N'{}' END,'$.contracts[0].stage_of')))) stage(parent_id)
-                WHERE (kind=N'contract' AND stage.parent_id=@full)
+                WHERE (kind=N'contract' AND stage.parent_id>0 AND (@full=0 OR stage.parent_id=@full))
                 """ + (includeStandalone ? " OR (kind IN(N'object',N'contract') AND stage.parent_id IS NULL) " : " ") : "") +
             "ORDER BY deleted_at DESC, id DESC", conn, tx);
         if (fullId is long parent)
