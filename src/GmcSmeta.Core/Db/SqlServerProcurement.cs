@@ -966,18 +966,25 @@ public static partial class SqlServerProcurement
         SqlTransaction? tx = null)
     {
         token.ThrowIfCancellationRequested();
-        using var cmd = new SqlCommand(
-            "SELECT m.id,m.position_id,m.kind,m.qty,m.[date],ISNULL(m.doc,N'')," +
-            "ISNULL(m.note,N''),ISNULL(m.[user],N''),m.shipment_id " +
-            "FROM dbo.movements m " +
-            "JOIN dbo.positions p ON p.id=m.position_id " +
-            "JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "WHERE sy.contract_id=@contract AND m.position_id=@position " +
-            "ORDER BY m.[date] DESC,m.id DESC", conn, tx);
-        cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-        cmd.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
+        using var cmd = new SqlCommand(MovementHistoryQuery, conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+        cmd.Parameters.Add("@pos0", SqlDbType.BigInt).Value = positionId;
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        return ReadMovementHistory(reader, token);
+    }
+
+    private const string MovementHistoryQuery =
+        "SELECT m.id,m.position_id,m.kind,m.qty,m.[date],ISNULL(m.doc,N'')," +
+        "ISNULL(m.note,N''),ISNULL(m.[user],N''),m.shipment_id " +
+        "FROM dbo.movements m " +
+        "JOIN dbo.positions p ON p.id=m.position_id " +
+        "JOIN dbo.systems sy ON sy.id=p.system_id " +
+        "WHERE sy.contract_id=@id AND m.position_id=@pos0 " +
+        "ORDER BY m.[date] DESC,m.id DESC";
+
+    private static IReadOnlyList<MovementHistoryRow> ReadMovementHistory(IDataReader reader, CancellationToken token)
+    {
         var movements = new List<MovementHistoryRow>();
         while (reader.Read())
         {
@@ -997,21 +1004,25 @@ public static partial class SqlServerProcurement
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
             _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, cursor);
-            IReadOnlyList<BuyRow> rows;
-            using (var cmd = new SqlCommand(BuyRowsQuery(1), conn, tx))
-            {
-                cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-                cmd.Parameters.Add("@pos0", SqlDbType.BigInt).Value = displayed.PositionId;
-                using var registration = SqlReadCancellation.Register(cmd, ct);
-                using var reader = SqlReadCancellation.ExecuteReader(cmd, ct);
-                rows = ReadBuyRows(reader, DateTime.Today, ct);
-            }
+            using var cmd = new SqlCommand(BuyRowsQuery(1) + ";\nIF @@ROWCOUNT = 1 " + MovementHistoryQuery, conn, tx);
+            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+            cmd.Parameters.Add("@pos0", SqlDbType.BigInt).Value = displayed.PositionId;
+            using var registration = SqlReadCancellation.Register(cmd, ct);
+            using var reader = SqlReadCancellation.ExecuteReader(cmd, ct);
+            var rows = ReadBuyRows(reader, DateTime.Today, ct);
+            ct.ThrowIfCancellationRequested();
             if (rows.Count != 1 || rows[0].Structure != displayed.Structure ||
                 rows[0].Name != displayed.Name || rows[0].Unit != displayed.Unit ||
                 rows[0].Qty != displayed.Qty || rows[0].Received != displayed.Received ||
                 rows[0].Issued != displayed.Issued || rows[0].LastIssueDate != displayed.LastIssueDate)
                 throw new SqlWriteDependencyException("Позиция или остатки изменились. Обновите закупки.");
-            return MovementsForPosition(conn, contractId, displayed.PositionId, ct, tx);
+            if (!reader.NextResult())
+                throw new InvalidDataException("Не получена история движений.");
+            var movements = ReadMovementHistory(reader, ct);
+            if (reader.NextResult())
+                throw new InvalidDataException("Неоднозначная история движений.");
+            ct.ThrowIfCancellationRequested();
+            return movements;
         }, token);
     }
 
