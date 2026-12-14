@@ -393,9 +393,9 @@ public partial class MainWindow : Window
         else ShowEmptyPage();
     }
 
-    private DirectorView CreateDirectorView()
+    private DirectorView CreateDirectorView(string? nonce, SqlWriteFeedCursor? displayed)
     {
-        var view = new DirectorView(_sqlConnectionString!);
+        var view = new DirectorView(_sqlConnectionString!, nonce, displayed);
         view.ObjectOpenRequested += id =>
         {
             var obj = _objects.FirstOrDefault(o => o.Id == id);
@@ -407,9 +407,16 @@ public partial class MainWindow : Window
     private void ShowHome()
     {
         if (_serverConn is null) return;
+        var nonce = ScopedShellNonce;
+        if (nonce is not null && PageHost.Content is EstimateView editing && !editing.CanTransferDocument)
+        {
+            StatusText.Text = "Завершите текущие правки и сверку перед переходом.";
+            return;
+        }
         ActivateDocumentsWorkspace();
         if (NavigationTree.SelectedItem is TreeViewItem node) node.IsSelected = false;
-        _directorView ??= CreateDirectorView();
+        if (_directorView is null || _directorView.OwnedNonce != nonce)
+            _directorView = CreateDirectorView(nonce, (PageHost.Content as EstimateView)?.ScopedCursor);
         ResetPageSelection();
         ShowPage(_directorView);
         StatusText.Text = "Сводка по объектам · SQL Server";
