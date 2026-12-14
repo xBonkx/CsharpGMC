@@ -354,8 +354,16 @@ internal static class SqlSchema32ActChargeChecks
             cs,nonce,signedContract,positionalAct,posIds,fullFormulaScope:true));
         var posBefore=PosGraph();
         var posRow=posBefore.Rows.Single(row=>row.Quantity.Value is not null);
-        Check(Equals(posBefore.PositionalSmr?.Value,7.5d),"Missing positional original.");
+        Check(Equals(posBefore.PositionalSmr?.Value,7.5d) && posBefore.Rows.Length>32 &&
+            posBefore.OtherLines.Length>32,"Missing larger positional original and signed evidence.");
         var posEdit=Formula(posBefore,session,new SqlServerActs.ActQuantityEdit(posRow.PositionId,3m,"=1+2",false));
+        var posScope=posEdit.PrepareScope(posEdit.Intent);
+        Check(posBefore.OtherLines.All(line=>
+            posEdit.Intent.Expectations.Any(e=>e.Target==new SqlWriteTarget(SqlWriteEntity.ActLine,line.LineId,"act_id")) &&
+            posScope.TryGetMode(new(SqlWriteEntity.Position,line.PositionId,SqlWriteScopeRole.Aggregate),out var mode) &&
+            mode==SqlWriteLockMode.Exclusive &&
+            !posScope.TryGetMode(new(SqlWriteEntity.ActLine,line.LineId,SqlWriteScopeRole.Field,"act_id"),out _)),
+            "Other-act exact evidence lost or redundant lock not covered by position aggregate.");
         var posCharge=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,signedContract,
             positionalAct,SqlActChargeField.Pnr)),21m,peer);
         Check(!posEdit.PrepareScope(posEdit.Intent).ConflictsWith(posCharge.PrepareScope(posCharge.Intent)),

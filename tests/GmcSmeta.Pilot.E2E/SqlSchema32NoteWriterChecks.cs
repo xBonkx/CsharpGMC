@@ -163,6 +163,22 @@ internal static class SqlSchema32NoteWriterChecks
                 INSERT dbo.act_lines(act_id,position_id,qty,price,work_price)
                     SELECT id,@signedRow,2,17.5,3.75 FROM dbo.acts WHERE contract_id=@signed AND number=N'2';
                 IF @@ROWCOUNT<>1 THROW 51007,'Missing positional KS fixture',1;
+                -- Exercise a graph above the old 32-root limit. These roots
+                -- are absent from the editable act, but closed partly in its
+                -- signed predecessor; their exact native evidence remains.
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
+                    SELECT p.system_id,N'S1 positional graph '+CONVERT(nvarchar(8),n.i),10,1,0,1000+n.i
+                    FROM dbo.positions p CROSS JOIN
+                    (SELECT a.i+10*b.i+1 i FROM (VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) a(i)
+                        CROSS JOIN (VALUES(0),(1),(2),(3),(4)) b(i)) n
+                    WHERE p.id=@signedRow;
+                IF @@ROWCOUNT<>50 THROW 51007,'Missing larger positional graph fixture',1;
+                INSERT dbo.act_lines(act_id,position_id,qty,price,work_price)
+                    SELECT a.id,p.id,1,1,0 FROM dbo.acts a
+                    JOIN dbo.systems s ON s.contract_id=a.contract_id
+                    JOIN dbo.positions p ON p.system_id=s.id AND p.name LIKE N'S1 positional graph %'
+                    WHERE a.contract_id=@signed AND a.number=N'1';
+                IF @@ROWCOUNT<>50 THROW 51007,'Missing signed graph evidence',1;
                 """,conn,tx))
             {
                 ks.Parameters.Add("@draft",SqlDbType.BigInt).Value=ksContract;

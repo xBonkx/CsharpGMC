@@ -75,9 +75,9 @@ public partial class ActsEditorView
             // formula-free sheets keep the existing bounded batch capture.
             if(graph is not null)
             {
+                var otherByPosition=graph.OtherLines.ToLookup(other=>other.PositionId);
                 foreach(var row in graph.Rows)
-                    quantities.Add(row.PositionId,new(graph.Header,[row],
-                        graph.OtherLines.Where(other=>other.PositionId==row.PositionId).ToArray()));
+                    quantities.Add(row.PositionId,new(graph.Header,[row],otherByPosition[row.PositionId].ToArray()));
             }
             else if(!hasFormula && details.SmrMode=="sum")
             foreach(var batch in ids.Chunk(SqlServerActs.QuantityWriteBatchLimit))
@@ -86,9 +86,9 @@ public partial class ActsEditorView
                 try
                 {
                     var basis=SqlActQuantityCommand.Read(conn,tx,contractId,actId,batch,token);
+                    var otherByPosition=basis.OtherLines.ToLookup(other=>other.PositionId);
                     foreach(var row in basis.Rows)
-                        quantities.Add(row.PositionId,new(basis.Header,[row],
-                            basis.OtherLines.Where(other=>other.PositionId==row.PositionId).ToArray()));
+                        quantities.Add(row.PositionId,new(basis.Header,[row],otherByPosition[row.PositionId].ToArray()));
                 }
                 catch(SqlWriteDependencyException) { /* unsupported batch is read-only */ }
             }
@@ -191,7 +191,7 @@ public partial class ActsEditorView
                 Guid.NewGuid(),_scopedSession,edits,Guid.NewGuid());
             return SqlWriteExecutor.Prepare(formulaCommand.Intent,formulaCommand);
         }
-        if(edits.Count>SqlServerActs.QuantityWriteBatchLimit ||
+        if(edits.Count>SqlActQuantityCommand.MaxSelectionRows ||
             edits.Select(edit=>edit.PositionId).Distinct().Count()!=edits.Count)
             throw new InvalidOperationException("S-01: недопустимый размер или состав пакета; ничего не сохранено.");
         var originals=edits.Select(edit=>_scopedInputs!.Quantities.TryGetValue(edit.PositionId,out var basis)

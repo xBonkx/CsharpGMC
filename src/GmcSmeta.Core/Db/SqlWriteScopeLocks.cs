@@ -24,6 +24,7 @@ public sealed class SqlWriteScopeLockException : InvalidOperationException
 /// </summary>
 public static class SqlWriteScopeLocks
 {
+    internal const int MaxRequests=1000;
     public static void Acquire(SqlConnection connection, SqlTransaction transaction,
         SqlWriteScopePlan plan, int lockTimeoutMs = 15000)
     {
@@ -43,7 +44,7 @@ public static class SqlWriteScopeLocks
         ArgumentNullException.ThrowIfNull(transaction);
         ArgumentNullException.ThrowIfNull(plan);
         if (lockTimeoutMs is < 0 or > 15000) throw new ArgumentOutOfRangeException(nameof(lockTimeoutMs));
-        if (plan.Requests.Count > 1000) throw new ArgumentException("Scope plan exceeds the bounded SQL parameter budget.", nameof(plan));
+        if (plan.Requests.Count > MaxRequests) throw new ArgumentException("Scope plan exceeds the bounded SQL parameter budget.", nameof(plan));
         if (!ReferenceEquals(transaction.Connection, connection))
             throw new InvalidOperationException("Scope locks require the caller's active transaction on this connection.");
         SqlWriteClientAdmission.RequireScopedPilot(connection);
@@ -59,7 +60,7 @@ public static class SqlWriteScopeLocks
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(plan);
         if (lockTimeoutMs is < 0 or > 15000) throw new ArgumentOutOfRangeException(nameof(lockTimeoutMs));
-        if (plan.Requests.Count > 1000) throw new ArgumentException("Scope plan exceeds the bounded SQL parameter budget.", nameof(plan));
+        if (plan.Requests.Count > MaxRequests) throw new ArgumentException("Scope plan exceeds the bounded SQL parameter budget.", nameof(plan));
         var count = prefixCount ?? plan.Requests.Count;
         if (count < 1 || count > plan.Requests.Count) throw new ArgumentOutOfRangeException(nameof(prefixCount));
         command.Parameters.Add("@timeout", SqlDbType.Int).Value = lockTimeoutMs;
@@ -70,7 +71,7 @@ public static class SqlWriteScopeLocks
     // reserved prefix and journal lookup. Reuse the same lock SQL and indices.
     internal static void AppendRemainingAcquisition(SqlCommand command, SqlWriteScopePlan plan, int prefixCount)
     {
-        if (prefixCount < 1 || prefixCount >= plan.Requests.Count || plan.Requests.Count > 1000 ||
+        if (prefixCount < 1 || prefixCount >= plan.Requests.Count || plan.Requests.Count > MaxRequests ||
             !command.Parameters.Contains("@timeout"))
             throw new ArgumentException("An exact initial scope prefix is required.");
         command.CommandText += BindRange(command, plan, prefixCount, plan.Requests.Count);

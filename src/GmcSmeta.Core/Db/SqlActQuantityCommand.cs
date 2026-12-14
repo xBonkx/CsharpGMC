@@ -35,11 +35,13 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     // Other acts' existing lines participate in the ordinary remaining-KP
     // calculation, irrespective of signature. Retain their exact identity
     // and native quantity, not merely a potentially equal rounded sum.
-    private const int MaxOtherLines = 200; // bounded field-lock parameter budget
+    private const int MaxOtherLines = 4096; // bounded exact evidence, independent of lock count
     internal sealed record OtherLine(long LineId, long ActId, long PositionId, SqlWriteValue Quantity);
     // A linked graph is admitted only with the entire ordinary root set.
-    // The limit also bounds the existing 1000-lock SQL parameter budget.
-    internal const int MaxFormulaRows = 32;
+    // Keep the actual domain lock plan within the common SQL budget;
+    // ordinary group limits no longer depend on the legacy typing burst.
+    internal const int MaxSelectionRows = 72;
+    internal const int MaxFormulaRows = MaxSelectionRows;
     internal sealed record Original(SqlActChargeOriginal Header, Row[] Rows, OtherLine[] OtherLines,
         bool FullFormulaScope = false, SqlWriteValue? PositionalSmr = null)
     {
@@ -47,6 +49,16 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         internal decimal ClosedElsewhere(long positionId) => OtherLines
             .Where(line => line.PositionId == positionId)
             .Sum(line => Money.FromDouble((double)line.Quantity.Value!));
+
+        // One decimal sum per position for a batch, not a rescan of every
+        // other act for each formula/row. Keep exact native evidence separately.
+        internal Dictionary<long,decimal> ClosedTotals()
+        {
+            var result=new Dictionary<long,decimal>();
+            foreach(var line in OtherLines)
+                result[line.PositionId]=result.GetValueOrDefault(line.PositionId)+Amount(line.Quantity);
+            return result;
+        }
     }
     internal sealed record OtherCharge(long ActId,decimal Smr,decimal Transport,decimal Pnr);
     internal sealed record FullRestOriginal(decimal Smr,decimal Transport,decimal Pnr,
@@ -99,6 +111,18 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     private SqlActQuantityCommand(string nonce, Original original, SqlWriteIntent intent,FullRestOriginal? fullRest=null)
     {
         FixtureNonce = nonce; this.original = original; Intent = intent; this.fullRest=fullRest;
+        var selected=original.Rows.Select(row=>row.PositionId).ToHashSet();
+        if(original.OtherLines.Length>MaxOtherLines || original.OtherLines.Any(line=>!selected.Contains(line.PositionId)))
+            throw new SqlWriteDependencyException("Other-act evidence outside the selected position scope.");
+
+        // All admitted quantity mutations take the same exclusive Position
+        // Aggregate, including inserts/deletes in another act. Contract
+        // structure/membership gates protect moves and lifecycle changes.
+        // Keep every exact native other-line expectation in the intent and
+        // re-read the complete set inside the transaction, but do not also
+        // acquire three per-other-line read locks for the same protected data.
+        var covered=original.OtherLines.SelectMany(OtherLineDependencies)
+            .Select(dependency=>dependency.Target).ToHashSet();
         scope = new(SqlActChargeCommand.SharedScopeRequests(original.Header)
             .Append(new(new(SqlWriteEntity.Act,original.Header.ActId,SqlWriteScopeRole.Aggregate,"quantity_graph"),
                 original.FullFormulaScope ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared))
@@ -118,14 +142,18 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 new(new(SqlWriteEntity.Position,row.PositionId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared),
                 new(new(SqlWriteEntity.Position,row.PositionId,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive)
             }))
-            .Concat(intent.Expectations.Select(e => SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
+            .Concat(intent.Expectations.Where(e=>!covered.Contains(e.Target))
+                .Select(e => SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
             .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
+        // The executor adds the reserved operation and protocol locks.
+        if(scope.Requests.Count+2>SqlWriteScopeLocks.MaxRequests)
+            throw new SqlWriteDependencyException("Exact KS batch exceeds the transaction scope budget.");
     }
 
     private static long[] Selection(IEnumerable<long> ids,bool fullFormulaScope=false)
     {
         ArgumentNullException.ThrowIfNull(ids);
-        var limit=fullFormulaScope ? MaxFormulaRows : SqlServerActs.QuantityWriteBatchLimit;
+        var limit=fullFormulaScope ? MaxFormulaRows : MaxSelectionRows;
         var selected = ids.Take(limit + 1).ToArray();
         if (selected.Length < 1 || selected.Length > limit ||
             selected.Any(id => id <= 0) || selected.Distinct().Count() != selected.Length)
@@ -257,8 +285,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Stored positional SMR does not match the ordinary line calculation.");
         }
         var original=new Original(header,rows.ToArray(),otherLines.ToArray(),fullFormulaScope,smr);
+        var closed=original.ClosedTotals();
         if(rows.Any(row=>ActQuantityPolicy.ExceedsKp(Amount(row.Quantity),
-            Amount(row.Limit),original.ClosedElsewhere(row.PositionId),0m)))
+            Amount(row.Limit),closed.GetValueOrDefault(row.PositionId),0m)))
             throw new SqlWriteDependencyException("Existing quantity is above the remaining KP balance.");
         token.ThrowIfCancellationRequested();
         return original;
@@ -285,11 +314,14 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             yield return new(new(SqlWriteEntity.Position,row.PositionId,"work_price"),row.WorkPrice);
         }
         foreach(var line in original.OtherLines)
-        {
-            yield return new(new(SqlWriteEntity.ActLine,line.LineId,"act_id"),SqlWriteValue.From(line.ActId));
-            yield return new(new(SqlWriteEntity.ActLine,line.LineId,"position_id"),SqlWriteValue.From(line.PositionId));
-            yield return new(LogicalQuantity(line.ActId,line.PositionId),line.Quantity);
-        }
+            foreach(var dependency in OtherLineDependencies(line)) yield return dependency;
+    }
+
+    private static IEnumerable<SqlWriteExpectation> OtherLineDependencies(OtherLine line)
+    {
+        yield return new(new(SqlWriteEntity.ActLine,line.LineId,"act_id"),SqlWriteValue.From(line.ActId));
+        yield return new(new(SqlWriteEntity.ActLine,line.LineId,"position_id"),SqlWriteValue.From(line.PositionId));
+        yield return new(LogicalQuantity(line.ActId,line.PositionId),line.Quantity);
     }
 
     internal static SqlActQuantityCommand CreateOwnedSchema32(string nonce, Original captured,
@@ -307,13 +339,14 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             throw new ArgumentException("Exact selected quantity inputs and group identity required.",nameof(inputs));
         // Freeze the original array; no caller mutation after submission.
         var original = new Original(captured.Header,captured.Rows.ToArray(),captured.OtherLines.ToArray());
+        var closed=original.ClosedTotals();
         var changes = original.Rows.Select(row=>
         {
             var qty=inputs[row.PositionId];
             if(qty<0m || qty>1_000_000_000_000m ||
                 Money.FromDouble((double)qty)!=qty ||
                 ActQuantityPolicy.ExceedsKp(qty,Amount(row.Limit),
-                    original.ClosedElsewhere(row.PositionId),0m))
+                    closed.GetValueOrDefault(row.PositionId),0m))
                 throw new ArgumentOutOfRangeException(nameof(inputs),"Only exact ordinary quantities within KP balance are admitted.");
             return new SqlWriteChange(row.Target,row.Quantity,
                 SqlWriteValue.From(qty<=0.000001m ? null : (object)(double)qty));
@@ -330,8 +363,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         FullRestOriginal balance,Guid operation,Guid session,Guid group)
     {
         ArgumentNullException.ThrowIfNull(balance);
+        var closed=graph.ClosedTotals();
         var plan=KsClosePlan.AllRemaining(graph.Rows.Select(row=>(row.PositionId,Amount(row.Limit),
-            graph.ClosedElsewhere(row.PositionId),Amount(row.Quantity),Amount(row.Price),false,row.Formula)));
+            closed.GetValueOrDefault(row.PositionId),Amount(row.Quantity),Amount(row.Price),false,row.Formula)));
         var quantities=CreateGraphCore(nonce,graph,operation,session,
             plan.Edits.Select(edit=>new SqlServerActs.ActQuantityEdit(edit.PositionId,edit.Qty,"",false)).ToArray(),group,true);
         var charges=balance.Charges.ToArray();
@@ -368,6 +402,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             throw new ArgumentException("Exact formula edit selection without overruns required.",nameof(edits));
         var original=captured with { Rows=captured.Rows.ToArray(),OtherLines=captured.OtherLines.ToArray() };
         var byId=original.Rows.ToDictionary(row=>row.PositionId);
+        var closed=original.ClosedTotals();
         var lines=original.Rows.Where(row=>row.Quantity.Value is not null).ToDictionary(row=>row.PositionId,
             row=>(QtyFormula:row.Formula,Qty:Amount(row.Quantity)));
 
@@ -393,7 +428,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 var row=byId[pid];
                 var old=lines.GetValueOrDefault(pid).Qty;
                 if(newQty<0m || newQty>1_000_000_000_000m ||
-                    ActQuantityPolicy.ExceedsKp(newQty,Amount(row.Limit),original.ClosedElsewhere(pid),old))
+                    ActQuantityPolicy.ExceedsKp(newQty,Amount(row.Limit),closed.GetValueOrDefault(pid),old))
                     throw new ArgumentOutOfRangeException(nameof(edits),"Formula quantity exceeds remaining KP balance.");
                 if(newQty<=0.000001m) lines.Remove(pid);
                 else lines[pid]=(formula,Money.FromDouble((double)newQty));
