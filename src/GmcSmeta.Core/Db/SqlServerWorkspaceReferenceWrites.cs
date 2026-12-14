@@ -19,38 +19,59 @@ public static class SqlServerWorkspaceReferenceWrites
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision);
-        long id;
-        using (var cmd = new SqlCommand(company.Id == 0
-            ? "INSERT dbo.companies(name,address,inn_kpp,phone,email,vat_rate,legal_full,signer_post,signer_name,[order],logo) " +
-              "OUTPUT INSERTED.id VALUES(@name,@address,@inn,@phone,@email,@vat,@legal,@post,@signer,@order,@logo)"
-            : "UPDATE dbo.companies SET name=@name,address=@address,inn_kpp=@inn,phone=@phone,email=@email," +
-              "vat_rate=@vat,legal_full=@legal,signer_post=@post,signer_name=@signer,[order]=@order,logo=@logo WHERE id=@id", conn, tx))
-        {
-            cmd.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = company.Name.Trim();
-            cmd.Parameters.Add("@address", SqlDbType.NVarChar, -1).Value = company.Address;
-            cmd.Parameters.Add("@inn", SqlDbType.NVarChar, 255).Value = company.InnKpp;
-            cmd.Parameters.Add("@phone", SqlDbType.NVarChar, 255).Value = company.Phone;
-            cmd.Parameters.Add("@email", SqlDbType.NVarChar, 255).Value = company.Email;
-            cmd.Parameters.Add("@vat", SqlDbType.Float).Value = (double)company.VatRate;
-            cmd.Parameters.Add("@legal", SqlDbType.NVarChar, -1).Value = company.LegalFull;
-            cmd.Parameters.Add("@post", SqlDbType.NVarChar, 128).Value = company.SignerPost;
-            cmd.Parameters.Add("@signer", SqlDbType.NVarChar, 128).Value = company.SignerName;
-            cmd.Parameters.Add("@order", SqlDbType.Int).Value = company.Order;
-            cmd.Parameters.Add("@logo", SqlDbType.VarBinary, -1).Value =
-                company.Logo is null ? DBNull.Value : company.Logo;
-            if (company.Id == 0)
-                id = SqlInteger.RequireInt64(cmd.ExecuteScalar());
-            else
-            {
-                cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = company.Id;
-                if (cmd.ExecuteNonQuery() != 1)
-                    throw new DBConcurrencyException("Организация больше не существует.");
-                id = company.Id;
-            }
-        }
+        var id = ApplyCompanySave(conn, tx, company);
         Log(conn, tx, "company", id, company.Id == 0 ? "create" : "update", company.Name);
         SqlServerWorkspace.BumpRevision(conn, tx);
         tx.Commit();
+        return id;
+    }
+
+    // The caller owns authorization, transaction and journal. Legacy and scoped
+    // writers must use the same typed parameters and post-trigger confirmation.
+    internal static long ApplyCompanySave(SqlConnection conn, SqlTransaction tx,
+        SqlServerWorkspaceNavigation.CompanyEntry company)
+    {
+        WorkspaceReferencePolicy.ValidateCompany(company);
+        if (company.Id < 0) throw new ArgumentOutOfRangeException(nameof(company));
+        const string fields = "name,address,inn_kpp,phone,email,vat_rate,legal_full,signer_post,signer_name,[order],logo";
+        const string values = "@name,@address,@inn,@phone,@email,@vat,@legal,@post,@signer,@order,@logo";
+        // Exact text/binary equality, including length and NULL, rather than
+        // collation-based equality (which can ignore case/trailing spaces).
+        static string Exact(string column, string parameter) =>
+            $"((c.{column} IS NULL AND {parameter} IS NULL) OR " +
+            $"(DATALENGTH(c.{column})=DATALENGTH({parameter}) AND " +
+            $"CONVERT(varbinary(max),c.{column})=CONVERT(varbinary(max),{parameter})))";
+        var exact = string.Join(" AND ", new (string Column, string Parameter)[]
+        {
+            ("name","@name"),("address","@address"),("inn_kpp","@inn"),("phone","@phone"),
+            ("email","@email"),("legal_full","@legal"),("signer_post","@post"),
+            ("signer_name","@signer"),("logo","@logo")
+        }.Select(p => Exact(p.Column,p.Parameter)));
+        var dml = company.Id == 0
+            ? "INSERT dbo.companies("+fields+") OUTPUT INSERTED.id INTO @changed VALUES("+values+");"
+            : "UPDATE dbo.companies SET name=@name,address=@address,inn_kpp=@inn,phone=@phone,email=@email," +
+              "vat_rate=@vat,legal_full=@legal,signer_post=@post,signer_name=@signer,[order]=@order,logo=@logo " +
+              "OUTPUT INSERTED.id INTO @changed WHERE id=@id;";
+        using var cmd = new SqlCommand("SET NOCOUNT ON; DECLARE @changed TABLE(id bigint NOT NULL); " +
+            dml + " SELECT c.id FROM dbo.companies c JOIN @changed a ON a.id=c.id WHERE " +
+            exact + " AND c.vat_rate=@vat AND c.[order]=@order;", conn, tx);
+        cmd.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = company.Name.Trim();
+        cmd.Parameters.Add("@address", SqlDbType.NVarChar, -1).Value = company.Address;
+        cmd.Parameters.Add("@inn", SqlDbType.NVarChar, 255).Value = company.InnKpp;
+        cmd.Parameters.Add("@phone", SqlDbType.NVarChar, 255).Value = company.Phone;
+        cmd.Parameters.Add("@email", SqlDbType.NVarChar, 255).Value = company.Email;
+        cmd.Parameters.Add("@vat", SqlDbType.Float).Value = (double)company.VatRate;
+        cmd.Parameters.Add("@legal", SqlDbType.NVarChar, -1).Value = company.LegalFull;
+        cmd.Parameters.Add("@post", SqlDbType.NVarChar, 128).Value = company.SignerPost;
+        cmd.Parameters.Add("@signer", SqlDbType.NVarChar, 128).Value = company.SignerName;
+        cmd.Parameters.Add("@order", SqlDbType.Int).Value = company.Order;
+        cmd.Parameters.Add("@logo", SqlDbType.VarBinary, -1).Value = (object?)company.Logo ?? DBNull.Value;
+        if (company.Id != 0) cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = company.Id;
+        using var reader = cmd.ExecuteReader();
+        if (!reader.Read()) throw new DBConcurrencyException("SQL не подтвердил точные реквизиты организации.");
+        var id = SqlInteger.ReadInt64(reader, 0);
+        if (id <= 0 || (company.Id != 0 && id != company.Id) || reader.Read() || reader.NextResult())
+            throw new DBConcurrencyException("SQL не подтвердил единственный ID организации.");
         return id;
     }
 
@@ -65,11 +86,21 @@ public static class SqlServerWorkspaceReferenceWrites
             "SELECT name FROM dbo.companies WITH (UPDLOCK,HOLDLOCK) WHERE id=@id", conn, tx))
         {
             cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-            name = Convert.ToString(cmd.ExecuteScalar()) ??
-                throw new ArgumentException("Организация не найдена.");
+            name = cmd.ExecuteScalar() as string ??
+                throw new DBConcurrencyException("Организация не найдена.");
         }
+        ApplyCompanyDelete(conn,tx,id);
+        Log(conn, tx, "company", id, "delete", name);
+        SqlServerWorkspace.BumpRevision(conn, tx);
+        tx.Commit();
+    }
+
+    // Reference checks and deletion remain in the caller's single transaction.
+    internal static void ApplyCompanyDelete(SqlConnection conn,SqlTransaction tx,long id)
+    {
+        if (id <= 0) throw new ArgumentOutOfRangeException(nameof(id));
         using (var check = new SqlCommand(
-            "SELECT COUNT_BIG(*) FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE company_id=@id", conn, tx))
+            "SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE company_id=@id) THEN 1 ELSE 0 END", conn, tx))
         {
             check.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
             if (SqlInteger.RequireInt64(check.ExecuteScalar()) > 0)
@@ -80,19 +111,20 @@ public static class SqlServerWorkspaceReferenceWrites
         if (SqlServerAgreements.Enabled(conn, tx))
         {
             using var check = new SqlCommand(
-                "SELECT COUNT_BIG(*) FROM dbo.agreements WITH (UPDLOCK,HOLDLOCK) WHERE company_id=@id", conn, tx);
+                "SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.agreements WITH (UPDLOCK,HOLDLOCK) WHERE company_id=@id) THEN 1 ELSE 0 END", conn, tx);
             check.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
             if (SqlInteger.RequireInt64(check.ExecuteScalar()) > 0)
                 throw new InvalidOperationException("Организация используется юридическими договорами. Удаление запрещено.");
         }
-        using (var cmd = new SqlCommand("DELETE dbo.companies WHERE id=@id", conn, tx))
-        {
-            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-            if (cmd.ExecuteNonQuery() != 1) throw new DBConcurrencyException("Организация уже удалена.");
-        }
-        Log(conn, tx, "company", id, "delete", name);
-        SqlServerWorkspace.BumpRevision(conn, tx);
-        tx.Commit();
+        using var cmd = new SqlCommand("""
+            SET NOCOUNT ON;
+            DECLARE @removed TABLE(id bigint NOT NULL);
+            DELETE dbo.companies OUTPUT DELETED.id INTO @removed WHERE id=@id;
+            SELECT COUNT_BIG(*) FROM @removed WHERE id=@id AND NOT EXISTS(SELECT 1 FROM dbo.companies WHERE id=@id);
+            """,conn,tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+        if (SqlInteger.RequireInt64(cmd.ExecuteScalar()) != 1)
+            throw new DBConcurrencyException("SQL не подтвердил удаление организации.");
     }
 
     public static long SaveTag(string connectionString,
