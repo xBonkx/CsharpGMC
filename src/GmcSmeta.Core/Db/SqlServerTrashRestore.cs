@@ -276,7 +276,7 @@ public static partial class SqlServerTrash
         // P1 #67: no partial restoration that silently drops protected history or FK.
         // Runs before INSERT under either the legacy SERIALIZABLE transaction
         // or the admitted scoped lifecycle transaction.
-        TrashRestoreSafety.ValidateSnapshot(root, kind, allowStage: true);
+        TrashRestoreSafety.ValidateSnapshot(root, kind, allowStage: true, allowStageAgreement: scoped);
         ValidateCurrentKpSourceLinks(conn, tx, root, restoring: true);
         var verifiedReferences = RequireNoExternalDependencies(conn, tx, root);
         // Only transaction-local, exact keys. The directory preflight retains
@@ -302,7 +302,7 @@ public static partial class SqlServerTrash
         long? stageParent = kind == "contract" && decoded["contracts"][0].GetValueOrDefault("stage_of") is object parentLink
             ? Convert.ToInt64(parentLink, CultureInfo.InvariantCulture) : null;
         if (stageParent is long fullId)
-            ValidateStageRestore(conn, tx, fullId, decoded, intoObjectId, verifiedReferences);
+            ValidateStageRestore(conn, tx, fullId, decoded, intoObjectId, verifiedReferences, scoped);
         if (scoped)
         {
             if ((stageParent is not null && intoObjectId is null) || rowCount != decoded["positions"].Count)
@@ -523,26 +523,42 @@ public static partial class SqlServerTrash
 
     private static void ValidateStageRestore(SqlConnection conn, SqlTransaction tx, long fullId,
         Dictionary<string, List<Dictionary<string, object?>>> rows, long? destination,
-        HashSet<(string Table, long Id)> verifiedReferences)
+        HashSet<(string Table, long Id)> verifiedReferences, bool scoped)
     {
         var contract = rows["contracts"].Single();
         var objectId = RequiredId(contract, "object_id");
+        // Schema32 permits only the same active external legal card and
+        // company as the full KP. Hold the card and parent until commit.
+        // Legacy schemas keep their original, agreement-free policy.
+        var legal = scoped ? """
+              AND (c.agreement_id=@agreement OR (c.agreement_id IS NULL AND @agreement IS NULL))
+              AND (c.company_id=@company OR (c.company_id IS NULL AND @company IS NULL))
+              AND (@agreement IS NULL OR EXISTS(SELECT 1 FROM dbo.agreements g WITH(HOLDLOCK)
+                  WHERE g.id=@agreement AND g.object_id=c.object_id AND g.archived=0))
+            """ : "";
         using (var check = new SqlCommand("""
-            SELECT COUNT(*) FROM dbo.contracts c
-            JOIN dbo.objects o ON o.id=c.object_id
+            SELECT COUNT(*) FROM dbo.contracts c WITH(UPDLOCK,HOLDLOCK)
+            JOIN dbo.objects o WITH(HOLDLOCK) ON o.id=c.object_id
             WHERE c.id=@full AND c.object_id=@object AND c.kind=N'kp' AND c.stage_of IS NULL
               AND c.locked=0 AND o.archived=0
-              AND NOT EXISTS (SELECT 1 FROM dbo.contracts s WHERE s.stage_of=c.id AND s.stage_no=@number)
-            """, conn, tx))
+              AND NOT EXISTS (SELECT 1 FROM dbo.contracts s WITH(HOLDLOCK) WHERE s.stage_of=c.id AND s.stage_no=@number)
+            """ + "\n" + legal, conn, tx))
         {
             check.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
             check.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
             check.Parameters.Add("@number", SqlDbType.BigInt).Value = RequiredId(contract, "stage_no");
+            if (scoped)
+            {
+                check.Parameters.Add("@agreement", SqlDbType.BigInt).Value = contract.GetValueOrDefault("agreement_id") ?? DBNull.Value;
+                check.Parameters.Add("@company", SqlDbType.BigInt).Value = contract.GetValueOrDefault("company_id") ?? DBNull.Value;
+            }
             if ((destination.HasValue && destination != objectId) || SqlInteger.RequireInt32(check.ExecuteScalar()) != 1)
                 throw new InvalidOperationException("Исходное КП недоступно или номер этапа уже занят.");
         }
 
         verifiedReferences.Add(("contracts", fullId));
+        if (scoped && contract.GetValueOrDefault("agreement_id") is object agreement)
+            verifiedReferences.Add(("agreements", Convert.ToInt64(agreement, CultureInfo.InvariantCulture)));
         var sourceSystems = new HashSet<long>();
         var sourcePositions = new HashSet<long>();
         using (var sources = new SqlCommand("""
