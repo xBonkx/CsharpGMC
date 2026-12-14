@@ -411,7 +411,10 @@ public sealed partial class SqlServerPeopleAccess
     private static void Bulk(SqlConnection conn, SqlTransaction tx, string table, DataTable data)
     {
         if (data.Rows.Count == 0) return;
-        using var copy = new SqlBulkCopy(conn, SqlBulkCopyOptions.CheckConstraints, tx)
+        // This is a direct business-table bulk import, not a temp-table stage.
+        // Never skip an installed write guard (including on privileged legacy
+        // sessions). Keep the existing transaction and constraint checks.
+        using var copy = new SqlBulkCopy(conn, SqlBulkCopyOptions.CheckConstraints | SqlBulkCopyOptions.FireTriggers, tx)
         {
             DestinationTableName = table, BatchSize = 500, BulkCopyTimeout = 120
         };

@@ -239,6 +239,8 @@ internal static class SqlWriteAdmissionChecks
             if (!Equals(verify.ExecuteScalar(), "executor note")) throw new InvalidOperationException("Legacy rejection did not preserve data.");
         }
         Pass("legacy_writer_rejected_without_overwriting_new_data");
+        CheckRestrictedLegacyDmlAndBulk(conn, nonce);
+        Pass("legacy_restricted_principal_cannot_bypass_guards_with_insert_update_delete_or_bulk");
         var rejected = SqlWriteExecutor.Execute(cs, Intent("executor note", "wrong epoch", Guid.NewGuid()), adapter);
         if (rejected.State != SqlWriteExecutionState.Rejected || adapter.ApplyCount != 1)
             throw new InvalidOperationException("Wrong epoch reached the domain adapter.");
@@ -380,6 +382,92 @@ internal static class SqlWriteAdmissionChecks
                 throw new InvalidOperationException("Independent SQL values were not preserved.");
             Pass(name);
         }
+    }
+
+    // The trigger is a protocol fence, not a privilege boundary. Exercise
+    // a non-owner business writer on the same disposable owned fixture,
+    // with real INSERT/UPDATE/DELETE grants but no ALTER or CONTROL.
+    private static void CheckRestrictedLegacyDmlAndBulk(SqlConnection conn, string nonce)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(conn.ConnectionString, nonce);
+        using (var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
+            tx.Rollback();
+        }
+
+        const string user = "s1_legacy_bulk_probe";
+        var key = "s1probe_" + Guid.NewGuid().ToString("N")[..16];
+        void Execute(string sql)
+        {
+            using var command = new SqlCommand(sql, conn) { CommandTimeout = 5 };
+            command.ExecuteNonQuery();
+        }
+        void Refuse(Action<SqlTransaction> attempt, params int[] expectedErrors)
+        {
+            using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            var refused = false;
+            try { attempt(tx); }
+            catch (SqlException ex) when (ex.Errors.Cast<SqlError>().Any(error => expectedErrors.Contains(error.Number)))
+            { refused = true; }
+            finally { if (tx.Connection is not null) tx.Rollback(); }
+            if (!refused) throw new InvalidOperationException("Restricted legacy DML unexpectedly reached a protected table.");
+        }
+        void Direct(string sql, params int[] expectedErrors) => Refuse(tx =>
+        {
+            using var command = new SqlCommand(sql, conn, tx) { CommandTimeout = 5 };
+            command.Parameters.Add("@key", SqlDbType.NVarChar, 32).Value = key;
+            command.ExecuteNonQuery();
+        }, expectedErrors);
+        void Bulk(SqlBulkCopyOptions options, params int[] expectedErrors) => Refuse(tx =>
+        {
+            using var table = new DataTable();
+            table.Columns.Add("key", typeof(string));
+            table.Rows.Add(key);
+            using var copy = new SqlBulkCopy(conn, options, tx)
+            {
+                DestinationTableName = "dbo.tags", BatchSize = 1, BulkCopyTimeout = 5
+            };
+            copy.ColumnMappings.Add("key", "key");
+            copy.WriteToServer(table);
+        }, expectedErrors);
+
+        Execute("CREATE USER [" + user + "] WITHOUT LOGIN;");
+        try
+        {
+            Execute("GRANT SELECT, INSERT, UPDATE, DELETE ON OBJECT::dbo.tags TO [" + user + "];");
+            Execute("EXECUTE AS USER = '" + user + "';");
+            try
+            {
+                using (var rights = new SqlCommand("""
+                    SELECT CASE WHEN HAS_PERMS_BY_NAME(N'dbo.tags',N'OBJECT',N'INSERT')=1
+                        AND HAS_PERMS_BY_NAME(N'dbo.tags',N'OBJECT',N'UPDATE')=1
+                        AND HAS_PERMS_BY_NAME(N'dbo.tags',N'OBJECT',N'DELETE')=1
+                        AND HAS_PERMS_BY_NAME(N'dbo.tags',N'OBJECT',N'ALTER')=0
+                        AND HAS_PERMS_BY_NAME(N'dbo.tags',N'OBJECT',N'CONTROL')=0
+                        THEN 1 ELSE 0 END;
+                    """, conn))
+                    if (!Equals(rights.ExecuteScalar(), 1))
+                        throw new InvalidOperationException("Probe principal does not have the intended restricted DML permissions.");
+
+                // Even statements affecting zero rows invoke the statement-level
+                // guard. A valid insert tests actual rows without relying on FK errors.
+                Direct("INSERT dbo.tags([key]) VALUES(@key);", 51005);
+                Direct("UPDATE dbo.tags SET note=N'legacy' WHERE [key]=@key;", 51005);
+                Direct("DELETE dbo.tags WHERE [key]=@key;", 51005);
+                // Old SqlBulkCopy skipped triggers; SQL Server must require
+                // ALTER TABLE for that option. FireTriggers must reach the guard.
+                Bulk(SqlBulkCopyOptions.CheckConstraints, 5301, 5304);
+                Bulk(SqlBulkCopyOptions.CheckConstraints | SqlBulkCopyOptions.FireTriggers, 51005);
+            }
+            finally { Execute("REVERT;"); }
+
+            using var verify = new SqlCommand("SELECT COUNT(*) FROM dbo.tags WHERE [key]=@key", conn);
+            verify.Parameters.Add("@key", SqlDbType.NVarChar, 32).Value = key;
+            if (!Equals(verify.ExecuteScalar(), 0))
+                throw new InvalidOperationException("Restricted legacy attempt left business data.");
+        }
+        finally { Execute("DROP USER [" + user + "];"); }
     }
 
     internal sealed class HeldProbeAdapter(ISqlWriteAdapter inner, ManualResetEventSlim entered, ManualResetEventSlim release) : ISqlWriteAdapter

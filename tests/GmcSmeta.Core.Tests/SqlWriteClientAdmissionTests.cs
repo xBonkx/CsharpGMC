@@ -89,6 +89,25 @@ public sealed class SqlWriteClientAdmissionTests
     }
 
     [Fact]
+    public void DirectBusinessBulkImportFiresGuardsAndExcelBulkStagesOnly()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        var db = Path.Combine("src", "GmcSmeta.Core", "Db");
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, db))) root = root.Parent;
+        Assert.NotNull(root);
+        string Read(string name) => File.ReadAllText(Path.Combine(root!.FullName, db, name));
+        var people = Read("SqlServerPeopleAccess.cs");
+        Assert.Contains("SqlBulkCopyOptions.CheckConstraints | SqlBulkCopyOptions.FireTriggers", people);
+        Assert.Contains("Bulk(conn, tx, \"dbo.people\", addPeople);", people);
+        Assert.Contains("Bulk(conn, tx, \"dbo.cars\", addCars);", people);
+        var excel = Read("SqlServerExcelExistingUpdate.cs");
+        var gate = excel.IndexOf("destination is not (\"#excel_changes\" or \"#excel_new\" or \"#excel_undo_qty\" or \"#excel_area_moves\")", StringComparison.Ordinal);
+        Assert.True(gate >= 0 && excel.IndexOf("new SqlBulkCopy", gate, StringComparison.Ordinal) > gate);
+        Assert.Contains("BulkCopy(conn, tx, \"#excel_undo_qty\", table)", Read("SqlServerExcelExistingUpdate.Undo.cs"));
+        Assert.Contains("BulkCopy(conn, tx, \"#excel_area_moves\", moves)", Read("SqlServerExcelExistingUpdate.AreaAdditions.cs"));
+    }
+
+    [Fact]
     public void IndependentTechnicalWritersAndRuntimeSchemaInstallersUseCommonAdmission()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

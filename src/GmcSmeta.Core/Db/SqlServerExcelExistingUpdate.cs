@@ -575,6 +575,10 @@ public static partial class SqlServerExcelExistingUpdate
 
     private static void BulkCopy(SqlConnection conn, SqlTransaction tx, string destination, DataTable source)
     {
+        // This helper stages data only. Business DML must follow through the
+        // guarded SQL statements, not through a trigger-skipping bulk target.
+        if (destination is not ("#excel_changes" or "#excel_new" or "#excel_undo_qty" or "#excel_area_moves"))
+            throw new ArgumentException("Expected a reviewed temporary Excel staging table.", nameof(destination));
         using var copy = new SqlBulkCopy(conn, SqlBulkCopyOptions.Default, tx)
         {
             DestinationTableName = destination, BatchSize = 500, BulkCopyTimeout = 180
