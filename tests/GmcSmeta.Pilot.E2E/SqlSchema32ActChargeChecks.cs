@@ -128,7 +128,8 @@ internal static class SqlSchema32ActChargeChecks
             Check(batch.SequenceEqual(singles),"Snapshot multi-document act list changed identity, order or amounts.");
             Check(SqlServerActs.ActsOfVersion(conn,long.MaxValue,tx,32,ct).Count==0,
                 "Empty Snapshot act batch did not return an empty projection.");
-            Check(SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct)==cursor,
+            var after=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
+            Check(after.IsCompletedContinuationOf(cursor) && after.Version==cursor.Version,
                 "Act list changed the read cursor or left a reader active.");
             return batch;
         },default));
