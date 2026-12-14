@@ -27,6 +27,13 @@ public static partial class SqlServerProcurement
         return SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed.Cursor);
+            using (var admission = new SqlCommand(
+                "SELECT COUNT_BIG(*) FROM dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2 AND enabled=1", conn, tx))
+            {
+                admission.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = OwnedExtraDelete.FixtureKind;
+                if (SqlInteger.RequireInt64(SqlReadCancellation.Scalar(admission, ct)) != 1)
+                    throw new SqlWriteDependencyException("Удаление дополнительных закупок ещё не допущено.");
+            }
             var contract = displayed.ContractId;
             var identity = ReadExtraDeleteOwner(conn, tx, contract, ct);
             if (identity.ProtocolEpoch != cursor.ProtocolEpoch)
@@ -193,6 +200,7 @@ public static partial class SqlServerProcurement
             if (!Guid.TryParseExact(nonce, "N", out _) || cursor.IsPartial ||
                 identity.ProtocolEpoch != cursor.ProtocolEpoch || identity.StageOf is not null ||
                 identity.Locked || !identity.Schema32Fixture || plan.Length is < 1 or > 2500 ||
+                proof.Length != 64 || !proof.All(Uri.IsHexDigit) ||
                 plan.Any(p => p.Decision.State != "READY" || p.SystemId <= 0 || p.ProcurementCount is < 0 or > 1))
                 throw new SqlWriteDependencyException("Не подтверждён исходный состав удаления.");
             FixtureNonce = nonce;
@@ -206,6 +214,8 @@ public static partial class SqlServerProcurement
             var selected = ids.ToHashSet();
             var byId = originalOrders.ToDictionary(r => r.PositionId);
             if (ids.Length != selected.Count || ids.Any(id => id <= 0) ||
+                originalOrders.Any(r => r.PositionId <= 0 || r.SystemId <= 0) ||
+                !originalOrders.SequenceEqual(originalOrders.OrderBy(r => r.SystemId).ThenBy(r => r.Order).ThenBy(r => r.PositionId)) ||
                 this.plan.Any(p => !byId.TryGetValue(p.Decision.PositionId, out var row) || row.SystemId != p.SystemId) ||
                 !systems.ToHashSet().SetEquals(originalOrders.Select(r => r.SystemId)))
                 throw new SqlWriteDependencyException("Исходный порядок не соответствует удалению.");
