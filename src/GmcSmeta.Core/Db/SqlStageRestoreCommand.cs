@@ -1,5 +1,6 @@
 using System.Data;
 using System.Text.Json;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -21,7 +22,7 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
         string Name, string Mode, decimal Smr, decimal Transport, string Digest, long? AgreementId);
     internal sealed record Original(Snapshot Snapshot, SqlStageCreationCommand.Original Group,
         SqlStageTargetCommand.NativeMoney Money, IReadOnlyList<SqlServerStages.ParentMoneyPart> Parts,
-        string DistributionDigest);
+        string DistributionDigest, decimal ParentSmrAfter, decimal ParentTransportAfter);
     private readonly Original original;
     private readonly SqlWriteScopePlan scope;
     private readonly bool refreshParent;
@@ -36,7 +37,7 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
         var s = original.Snapshot;
         var money = original.Money;
         refreshParent = money.Stages.Any(stage => !stage.Rest && stage.Target.Value is not null);
-        expectedParent = SqlServerStages.TotalParentMoney(original.Parts.Append(new(s.OldId, s.Smr, s.Transport)));
+        expectedParent = (original.ParentSmrAfter, original.ParentTransportAfter);
         var changes = new List<SqlWriteChange>
         {
             new(Target(s.OldId, "stage_restore_snapshot"), SqlWriteValue.From(s.Digest), SqlWriteValue.From(null)),
@@ -101,16 +102,62 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Старый ID этапа уже занят.");
         }
         var money = SqlStageTargetCommand.ReadNative(conn, tx, snapshot.FullId, snapshot.OldId, token, expectStage: false);
-        if (money.HasProtectedDocuments || money.Stages.Any(s => !s.Rest && s.Target.Value is not null) &&
-            (snapshot.Mode != "sum" || money.Stages.Any(s => s.Rest && s.Mode.Value is not "sum")))
-            throw new SqlWriteDependencyException("Связанные КС или расчётный СМР подписанной группы требуют отдельной проверки.");
+        if (money.HasProtectedDocuments)
+            throw new SqlWriteDependencyException("Связанные КС или документы требуют отдельной проверки.");
         var parts = SqlServerStages.ReadParentMoneyParts(conn, tx, snapshot.FullId, force: true)
             ?? Array.Empty<SqlServerStages.ParentMoneyPart>();
+        IEnumerable<SqlServerStages.ParentMoneyPart> expectedParts = parts;
+        if (money.Stages.Any(s => !s.Rest && s.Target.Value is not null))
+        {
+            var rest = money.Stages.SingleOrDefault(s => s.Rest);
+            if (rest is not null)
+            {
+                var allocations = root.GetProperty("positions").EnumerateArray()
+                    .Where(p => p.GetProperty("parent_id").ValueKind == JsonValueKind.Null &&
+                        !SqlServerTrash.IsSnapshotFlagSet(p.GetProperty("out_of_kp")) &&
+                        p.GetProperty("stage_src").ValueKind != JsonValueKind.Null)
+                    .ToDictionary(p => p.GetProperty("stage_src").GetInt64(),
+                        p => JsonAmount(p, "qty"));
+                var projected = SqlServerStages.ProjectLifecycleRestPart(conn, tx, snapshot.FullId, rest,
+                    parts.Single(p => p.Id == rest.Id), null, allocations, token);
+                expectedParts = expectedParts.Select(p => p.Id == rest.Id ? projected : p);
+            }
+            var restoredSmr = ReadSnapshotSmr(conn, tx, root, stage, snapshot, token);
+            expectedParts = expectedParts.Append(new(snapshot.OldId, restoredSmr, snapshot.Transport));
+        }
+        var expected = SqlServerStages.TotalParentMoney(expectedParts);
         var distribution = SqlStageCreationCommand.ReadRestDigest(conn, tx, snapshot.FullId, token, includeExistingRest: true);
-        return new(snapshot, group, money, parts, distribution);
+        return new(snapshot, group, money, parts, distribution, expected.Smr, expected.Transport);
 
         decimal Amount(string field) => stage.GetProperty(field).ValueKind == JsonValueKind.Null
             ? 0m : Money.FromDouble(stage.GetProperty(field).GetDouble());
+    }
+
+    private static double JsonNumber(JsonElement row, string field) =>
+        row.GetProperty(field).ValueKind == JsonValueKind.Null ? 0d : row.GetProperty(field).GetDouble();
+
+    private static decimal JsonAmount(JsonElement row, string field) => Money.FromDouble(JsonNumber(row, field));
+
+    private static decimal ReadSnapshotSmr(SqlConnection conn, SqlTransaction tx, JsonElement root,
+        JsonElement stage, Snapshot snapshot, CancellationToken token)
+    {
+        if (snapshot.Mode is "systems")
+            return StageMoneyAllocation.RoundParent(Money.FromDouble(root.GetProperty("systems").EnumerateArray()
+                .Sum(s => JsonNumber(s, "smr_amount"))));
+        if (snapshot.Mode is not ("percent" or "pos")) return snapshot.Smr;
+        var roots = root.GetProperty("positions").EnumerateArray().Where(p =>
+            p.GetProperty("parent_id").ValueKind == JsonValueKind.Null &&
+            !SqlServerTrash.IsSnapshotFlagSet(p.GetProperty("out_of_kp")));
+        if (snapshot.Mode is "pos")
+            return StageMoneyAllocation.RoundParent(Money.FromDouble(
+                roots.Sum(p => JsonNumber(p, "qty") * JsonNumber(p, "work_price"))));
+        using var cmd = new SqlCommand("SELECT rules FROM dbo.tags WHERE [key]=@form", conn, tx);
+        cmd.Parameters.Add("@form", SqlDbType.NVarChar, 64).Value = stage.GetProperty("form").GetString() ?? "";
+        var rules = SqlReadCancellation.Scalar(cmd, token) as string;
+        var roundRows = KsFinancialPolicy.HasRule(rules, "round_rows");
+        var materials = Money.Round2(roots.Sum(p =>
+            StageMoneyAllocation.MaterialLine(JsonAmount(p, "qty"), JsonAmount(p, "price"), roundRows)));
+        return StageMoneyAllocation.ParentPercent(materials, JsonAmount(stage, "smr_percent"));
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs, string nonce, long trashId,
