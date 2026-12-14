@@ -227,5 +227,23 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("CompleteScopedBuyReadback(pending, continuation: true, matches: matches);", incremental);
         Assert.Contains("basis.Originals.SetItems", sql);
         Assert.Contains("ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)", sql);
+        var extras = Source("GmcSmeta.App/ProcurementPane.BulkExtras.cs");
+        var navigation = Source("GmcSmeta.App/ProcurementPane.Navigation.cs");
+        var deletion = Source("GmcSmeta.Core/Db/SqlServerProcurement.OwnedExtraDelete.cs");
+        Assert.Contains("CaptureOwnedExtraDeleteAsync(_connectionString, nonce, basis", extras);
+        Assert.Contains("!Current() || !SubmitScopedBuyPrepared(prepared, basis)", extras);
+        Assert.Contains("MessageBoxImage.Warning, MessageBoxResult.No", extras);
+        Assert.Contains("deleteSelection == _scopedBuySelectionVersion", navigation);
+        Assert.Contains("await DeleteScopedExtrasAsync(selected)", navigation);
+        Assert.Contains("if (pending.Command.Adapter is SqlServerProcurement.OwnedExtraDelete) return false;", incremental);
+        Assert.Contains("deletion.MatchesReadback(current, _scopedBuySession, result)", owner);
+        Assert.Contains("if (!historyRetained || irreversible)", owner);
+        Assert.Contains("ReadExtraDeleteProof(conn, tx, contract, plan, default) != proof", deletion);
+        Assert.Contains("SequenceEqual(originalOrders)", deletion);
+        Assert.Contains("SequenceEqual(expectedOrders)", deletion);
+        Assert.Contains("ApplyExtraDeletion(conn, tx, contract, plan)", deletion);
+        Assert.DoesNotContain("LockRevision", deletion);
+        Assert.DoesNotContain("BumpPositionRevision", deletion);
+        Assert.DoesNotContain("tx.Commit()", deletion);
     }
 }
