@@ -116,9 +116,12 @@ public partial class EstimateView
                     try { mode = SqlSmrModeOriginal.Read(conn, tx, _contractId, ct, schema32Fixture: true); }
                     catch (Exception ex) when (ex is SqlWriteDependencyException or FormatException or OverflowException)
                     { /* unsafe mode switch remains unavailable */ }
-                if (mode is not null) articles = mode.Identity;
+                var transportReadback = pending?.Adapter is SqlTotalsArticleCommand &&
+                    pending.Intent.Changes.Any(change => change.Target.Field == "transport_note");
+                if (mode is not null && !transportReadback) articles = mode.Identity;
                 else if (articlesAdmitted || pending?.Adapter is SqlTotalsArticleCommand or SqlSmrModeCommand)
-                    try { articles = SqlTotalsArticleOriginal.Read(conn, tx, _contractId, ct, schema32Fixture: true); }
+                    try { articles = SqlTotalsArticleOriginal.Read(conn, tx, _contractId, ct,
+                        schema32Fixture: true, includeTransportNote: transportReadback); }
                     catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
             }
             // Section identity is independent of financial eligibility and
@@ -240,8 +243,14 @@ public partial class EstimateView
             _scopedCursor is not { IsPartial: false } cursor) return false;
         var steps = undo ? _scopedUndo : _scopedRedo;
         if (steps.Count == 0) return false;
-        if (estimate.Locked && (steps[^1].Command.Adapter is not SqlPurchasePriceKeyCommand number ||
-            SqlPositionNumericPolicy.RequiresUnsigned(number.Field))) return false;
+        if (estimate.Locked && (steps[^1].Command.Adapter switch
+        {
+            SqlPurchasePriceKeyCommand number => SqlPositionNumericPolicy.RequiresUnsigned(number.Field),
+            SqlTotalsArticleCommand => steps[^1].Command.Intent.Changes.Any(change =>
+                change.Target.Field != "transport_note" &&
+                (!SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var article) || SqlTotalsArticlePolicy.IsClient(article))),
+            _ => true
+        })) return false;
         // Availability, keyboard execution and the asynchronous root history
         // recheck must all use the same local owner and snapshot generation.
         var source = steps[^1].Command.Intent;
@@ -575,6 +584,7 @@ public partial class EstimateView
             if (loaded.ArticleOriginal is not { } articles || articles.ContractId != _contractId ||
                 change.Target.Entity != SqlWriteEntity.Contract || change.Target.Id != articles.ContractId) return false;
             if (change.Target.Field == "smr_mode") return change.After.Equals(articles.SmrMode);
+            if (change.Target == articles.TransportNoteTarget) return change.After.Equals(articles.TransportNote);
             return SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var article) &&
                 change.After.Equals(articles.Value(article));
         }

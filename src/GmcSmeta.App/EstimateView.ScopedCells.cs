@@ -379,10 +379,12 @@ public partial class EstimateView
 
     private async Task SubmitScopedCellAsync(SqlWritePreparedCommand prepared, IReadOnlyList<long> ids, string name, string field, string input)
     {
-        try { await SubmitScopedEstimateAsync(prepared, name, field, input, recoveryPositions: ids); }
+        try { await SubmitScopedEstimateAsync(prepared, name, field, input, recoveryPositions: ids.Count == 0 ? null : ids); }
         catch (Exception ex)
         {
-            _cellRecovery.RecordFailure(_cellRecovery.Begin(ids, field, input, name), false, ex.Message);
+            var recovery = ids.Count == 0 ? _cellRecovery.BeginContract(_contractId, field, input, name) :
+                _cellRecovery.Begin(ids, field, input, name);
+            _cellRecovery.RecordFailure(recovery, false, ex.Message);
             SetStatus(ex.Message, true);
             ScheduleCellRecoveryReport();
         }

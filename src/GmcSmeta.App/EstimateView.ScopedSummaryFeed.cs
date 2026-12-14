@@ -12,10 +12,10 @@ public partial class EstimateView
 {
     private int _summaryFeedVisit;
 
-    private sealed record OwnedSummarySnapshot(CostSummaryData Data, ScopedCells? Numbers);
+    private sealed record OwnedSummarySnapshot(CostSummaryData Data, ScopedCells? Numbers, SqlTotalsArticleOriginal? Articles);
 
     private static OwnedSummarySnapshot ReadScopedSummarySnapshot(SqlConnection conn, SqlTransaction tx,
-        string nonce, int contract, bool locked, SqlWriteFeedCursor cursor, CancellationToken token)
+        string nonce, int contract, bool locked, SqlWriteFeedCursor cursor, IReadOnlySet<string> enabledKinds, CancellationToken token)
     {
         var summary = SqlServerCostSummary.Summary(conn, contract, out var document, out _, token,
             transaction: tx, rehearsalSchema: 32);
@@ -25,17 +25,27 @@ public partial class EstimateView
         // supplies exact native values, including NULL, and the financial view.
         var fields = SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost;
         if (!locked) fields |= SqlPositionFeedFields.Quantity | SqlPositionFeedFields.SalePrice | SqlPositionFeedFields.WorkSell;
-        var numbers = ReadScopedCellsForIds(conn, tx, nonce, contract,
-            summary.Rows.Where(row => !row.Fact && !row.Kids).Select(row => row.Id), fields, token,
-            expectedEpoch: cursor.ProtocolEpoch, maxRows: EstimateDragPlan.MaxPositions);
-        return new(summary, numbers);
+        var numbers = enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)
+            ? ReadScopedCellsForIds(conn, tx, nonce, contract,
+                summary.Rows.Where(row => !row.Fact && !row.Kids).Select(row => row.Id), fields, token,
+                expectedEpoch: cursor.ProtocolEpoch, maxRows: EstimateDragPlan.MaxPositions)
+            : null;
+        SqlTotalsArticleOriginal? articles = null;
+        if (enabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind))
+            try { articles = SqlTotalsArticleOriginal.Read(conn, tx, contract, token,
+                schema32Fixture: true, includeTransportNote: true); }
+            catch (SqlWriteDependencyException) { /* unsupported document remains read-only */ }
+        if (articles is not null && articles.ProtocolEpoch != cursor.ProtocolEpoch)
+            throw new SqlWriteDependencyException("Transport originals belong to another protocol epoch.");
+        return new(summary, numbers, articles);
     }
 
     private void PublishLoadedSummary(CostSummaryData data, PreparedSummaryProjection prepared, string revision,
-        CellWriteBaseline? baseline, SqlWriteFeedCursor? cursor, SqlWriteFeedCursor? owner, ScopedCells? numbers = null)
+        CellWriteBaseline? baseline, SqlWriteFeedCursor? cursor, SqlWriteFeedCursor? owner,
+        OwnedSummarySnapshot? owned = null, IReadOnlySet<string>? kinds = null)
     {
         using var bind = StartupTrace.Measure("embedded_summary_bind");
-        PublishSummaryEvidence(revision, baseline, cursor, owner, numbers);
+        PublishSummaryEvidence(revision, baseline, cursor, owner, owned, kinds);
         _costSummaryData = data;
         _summaryPreparedProjection = prepared;
         _summaryMissingIndex = prepared.Missing;
@@ -49,13 +59,17 @@ public partial class EstimateView
     }
 
     private void PublishSummaryEvidence(string revision, CellWriteBaseline? baseline,
-        SqlWriteFeedCursor? cursor, SqlWriteFeedCursor? owner, ScopedCells? numbers)
+        SqlWriteFeedCursor? cursor, SqlWriteFeedCursor? owner, OwnedSummarySnapshot? owned,
+        IReadOnlySet<string>? kinds)
     {
         _summaryCellBaseline = baseline;
         _summaryCellBaselineRevision = owner is null ? revision : "";
         _scopedSummaryCursor = cursor;
         _scopedSummaryOwner = owner;
-        _scopedSummaryNumbers = numbers;
+        _scopedSummaryNumbers = owned?.Numbers;
+        _scopedSummaryArticles = owned?.Articles;
+        _summaryFeedBasis = _summaryFeedObserved = cursor;
+        _summaryFeedKinds = kinds;
     }
 
     private bool CanPollScopedSummary() =>
@@ -101,7 +115,7 @@ public partial class EstimateView
                 var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
                     probeCursor: observed, probeKinds: kinds);
                 var snapshot = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner)
-                    ? ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint.Cursor, ct) : null;
+                    ? ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint.Cursor, checkpoint.EnabledKinds, ct) : null;
                 return (Checkpoint: checkpoint, Snapshot: snapshot);
             }, token);
             if (!OriginalCurrent()) return;
@@ -123,11 +137,11 @@ public partial class EstimateView
                 {
                     // The entire display, origin and totals match. Retain the
                     // settled grid but publish the actual new feed evidence.
-                    PublishSummaryEvidence(revision, null, result.Checkpoint.Cursor, owner, snapshot.Numbers);
+                    PublishSummaryEvidence(revision, null, result.Checkpoint.Cursor, owner, snapshot, result.Checkpoint.EnabledKinds);
                     _summaryRevision = revision;
                     SummaryUpdateTransferButton();
                 }
-                else PublishLoadedSummary(data, prepared, revision, null, result.Checkpoint.Cursor, owner, snapshot.Numbers);
+                else PublishLoadedSummary(data, prepared, revision, null, result.Checkpoint.Cursor, owner, snapshot, result.Checkpoint.EnabledKinds);
             }
             _summaryFeedBasis = _scopedSummaryCursor;
             _summaryFeedObserved = result.Checkpoint.Cursor;

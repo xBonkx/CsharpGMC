@@ -159,6 +159,7 @@ public partial class EstimateView
     private SqlWriteFeedCursor? _scopedSummaryCursor;
     private SqlWriteFeedCursor? _scopedSummaryOwner;
     private ScopedCells? _scopedSummaryNumbers;
+    private SqlTotalsArticleOriginal? _scopedSummaryArticles;
     private bool SummarySnapshotReady => !_detached && !_summaryLoading && !_summaryBusy && !_summarySearchDirty &&
         !_serverConflict && !_refreshing && (Volatile.Read(ref _pendingWrites) == 0 ||
             _summaryCellWorkerActive && Volatile.Read(ref _pendingWrites) == 1) &&
@@ -201,6 +202,7 @@ public partial class EstimateView
         _summaryRevision = "";
         _scopedSummaryCursor = _scopedSummaryOwner = null;
         _scopedSummaryNumbers = null;
+        _scopedSummaryArticles = null;
         _costSummaryData = null;
         _summaryPublishedAmounts = null;
         _summaryPublishedKpGroups = null;
@@ -248,6 +250,7 @@ public partial class EstimateView
         _summaryRevision = "";
         _scopedSummaryCursor = _scopedSummaryOwner = null;
         _scopedSummaryNumbers = null;
+        _scopedSummaryArticles = null;
         SummaryUpdateTransferButton();
         var version = ++_summaryLoadVersion;
         using var request = _summaryLoadRequest.Begin();
@@ -264,15 +267,15 @@ public partial class EstimateView
                         throw new InvalidOperationException("Сначала обновите документ S-01.");
                     var scopedData = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connection, nonce, (conn, tx, ct) =>
                     {
-                        var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
-                        var owned = ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, cursor, ct);
-                        return (owned.Data, owned.Numbers, Cursor: cursor);
+                        var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct, displayed);
+                        var owned = ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint.Cursor, checkpoint.EnabledKinds, ct);
+                        return (owned.Data, Owned: owned, Cursor: checkpoint.Cursor, Kinds: checkpoint.EnabledKinds);
                     }, token);
                     var scopedPrepared = PrepareSummaryProjection(scopedData.Data, options, token, cache);
                     return (Data: (CostSummaryData?)scopedData.Data, Revision: expected, Missing: (CostMissingPriceIndex?)scopedPrepared.Missing,
                         Labels: (Dictionary<long, string>?)scopedPrepared.Input.Labels, Search: (CostSummarySearchIndex?)scopedPrepared.Input.Index,
                         Baseline: (CellWriteBaseline?)null, Prepared: (PreparedSummaryProjection?)scopedPrepared,
-                        Cursor: (SqlWriteFeedCursor?)scopedData.Cursor, Numbers: scopedData.Numbers);
+                        Cursor: (SqlWriteFeedCursor?)scopedData.Cursor, Owned: (OwnedSummarySnapshot?)scopedData.Owned, Kinds: (IReadOnlySet<string>?)scopedData.Kinds);
                 }
                 using var conn = await SqlServerDatabase.OpenAsync(connection, token).ConfigureAwait(false);
                 var before = await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false);
@@ -280,7 +283,7 @@ public partial class EstimateView
                 if (before != expected || CostTabRevisionPolicy.CanReuse(expected, ownRevision, before, force))
                     return (Data: (CostSummaryData?)null, Revision: before, Missing: (CostMissingPriceIndex?)null,
                         Labels: (Dictionary<long, string>?)null, Search: (CostSummarySearchIndex?)null, Baseline: (CellWriteBaseline?)null,
-                        Prepared: (PreparedSummaryProjection?)null, Cursor: (SqlWriteFeedCursor?)null, Numbers: (ScopedCells?)null);
+                        Prepared: (PreparedSummaryProjection?)null, Cursor: (SqlWriteFeedCursor?)null, Owned: (OwnedSummarySnapshot?)null, Kinds: (IReadOnlySet<string>?)null);
                 var data = CostFinancialSnapshot.CanReuse(cachedSummary, cachedRevision, before)
                     ? cachedSummary! : SqlServerCostSummary.Summary(conn, contract, token);
                 var baseline = publishedBaseline ?? SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract, token);
@@ -292,7 +295,7 @@ public partial class EstimateView
                 var prepared = PrepareSummaryProjection(data, options, token, cache);
                 return (Data: (CostSummaryData?)data, Revision: before, Missing: (CostMissingPriceIndex?)prepared.Missing,
                     Labels: (Dictionary<long, string>?)prepared.Input.Labels, Search: (CostSummarySearchIndex?)prepared.Input.Index,
-                    Baseline: (CellWriteBaseline?)baseline, Prepared: (PreparedSummaryProjection?)prepared, Cursor: (SqlWriteFeedCursor?)null, Numbers: (ScopedCells?)null);
+                    Baseline: (CellWriteBaseline?)baseline, Prepared: (PreparedSummaryProjection?)prepared, Cursor: (SqlWriteFeedCursor?)null, Owned: (OwnedSummarySnapshot?)null, Kinds: (IReadOnlySet<string>?)null);
             }, token);
             if (!CostReadCurrent(request, version, _summaryLoadVersion, contract, connection) || _detached ||
                 _scopedReadNonce != nonce) return;
@@ -312,7 +315,7 @@ public partial class EstimateView
                 return;
             }
             PublishLoadedSummary(snapshot.Data, snapshot.Prepared!, snapshot.Revision, snapshot.Baseline,
-                snapshot.Cursor, nonce is not null ? displayed : null, snapshot.Numbers);
+                snapshot.Cursor, nonce is not null ? displayed : null, snapshot.Owned, snapshot.Kinds);
         }
         catch (Exception) when (token.IsCancellationRequested)
         {
@@ -923,7 +926,7 @@ public partial class EstimateView
             row.MemberIds.Any(id => id <= 0) || row.MemberIds.Distinct().Count() != row.MemberIds.Length ||
             !ScopedSummaryInputReady(estimate) ||
             _scopedSummaryCursor is not { } summary || _scopedSummaryNumbers is not { } originals ||
-            _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true ||
+            _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true ||
             !row.MemberIds.All(id => ScopedSummaryHasNumber(id, field, summary, originals) &&
                 (column != "markup" || ScopedSummaryHasNumber(id, "work_cost", summary, originals)))) return false;
         // A merged row, even a singleton in "same" mode, represents a selector.
@@ -962,6 +965,38 @@ public partial class EstimateView
         return SqlWriteExecutor.Prepare(command.Intent, command);
     }
 
+    private static SqlTotalsArticle? ScopedSummaryTransportArticle(string column) => column switch
+    {
+        "m_mcost" or "t_cost" => SqlTotalsArticle.TransportCost,
+        "m_msell" or "t_sell" => SqlTotalsArticle.TransportAmount,
+        _ => null
+    };
+
+    private bool ScopedSummaryTransportReady(SummaryRow row, string column, EstimateDocument estimate) =>
+        row.Kind == "extra" && row.IsTransport && ScopedSummaryInputReady(estimate) &&
+        _summaryFeedKinds?.Contains(SqlTotalsArticleCommand.FixtureKind) == true &&
+        ScopedSummaryTransportArticle(column) is { } article &&
+        _scopedSummaryArticles is { } original && original.ProtocolEpoch == _scopedSummaryCursor?.ProtocolEpoch &&
+        (article != SqlTotalsArticle.TransportCost || original.TransportNote is not null) &&
+        ScopedArticleAvailable(original, article);
+
+    private SqlWritePreparedCommand PrepareScopedSummaryTransport(SummaryRow row, string column, string input)
+    {
+        if (!SummaryCellAllowed(row, column) || ScopedSummaryTransportArticle(column) is not { } article ||
+            _scopedSummaryArticles is not { } original || _scopedReadNonce is not { } nonce)
+            throw new SqlWriteDependencyException("Недоступны исходные данные транспорта S-01.");
+        var amount = string.IsNullOrWhiteSpace(input)
+            ? article == SqlTotalsArticle.TransportAmount ? 0m : (decimal?)null
+            : NumberText.Parse(input) ?? throw new ArgumentException("Недопустимое число.");
+        var operation = Guid.NewGuid();
+        var command = article == SqlTotalsArticle.TransportCost
+            ? SqlTotalsArticleCommand.CreateOwnedSummaryTransportCost(nonce, original, operation,
+                _scopedSession, amount, Guid.NewGuid())
+            : SqlTotalsArticleCommand.CreateOwnedSchema32(nonce, original, operation, _scopedSession,
+                new Dictionary<SqlTotalsArticle, decimal?> { [article] = amount });
+        return SqlWriteExecutor.Prepare(command.Intent, command);
+    }
+
     private bool SummaryCellAllowed(SummaryRow row, string column)
     {
         if (_estimate is not { } estimate ||
@@ -970,7 +1005,8 @@ public partial class EstimateView
         if (column == "supplier" && (row.MemberIds.Length == 0 || row.MemberIds.Any(id => id <= 0))) return false;
         if (!SummaryCommandPolicy.CanEdit(row.Kind, column, row.IsTransport, row.IsWork,
                 row.MemberIds.Length, row.PositionId, estimate.Locked)) return false;
-        return _scopedReadNonce is null ? SummaryWriteReady : ScopedSummaryNumericReady(row, column, estimate);
+        return _scopedReadNonce is null ? SummaryWriteReady : row.IsTransport
+            ? ScopedSummaryTransportReady(row, column, estimate) : ScopedSummaryNumericReady(row, column, estimate);
     }
 
     internal void SummaryGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
@@ -1093,9 +1129,11 @@ public partial class EstimateView
         {
             try
             {
-                var prepared = PrepareScopedSummaryNumeric(row, column, text);
-                _ = SubmitScopedCellAsync(prepared, ids, row.Name,
-                    column == "markup" ? "markup" : ScopedSummaryNumericField(column)!, text);
+                var prepared = row.IsTransport ? PrepareScopedSummaryTransport(row, column, text) :
+                    PrepareScopedSummaryNumeric(row, column, text);
+                var field = row.IsTransport ? SqlTotalsArticlePolicy.Column(ScopedSummaryTransportArticle(column)!.Value) :
+                    column == "markup" ? "markup" : ScopedSummaryNumericField(column)!;
+                _ = SubmitScopedCellAsync(prepared, ids, row.Name, field, text);
             }
             catch (Exception ex)
             {
@@ -1368,7 +1406,7 @@ public partial class EstimateView
     {
         if (_estimate is not { Locked: false } estimate || !ScopedSummaryInputReady(estimate) ||
             _scopedSummaryCursor is not { } cursor || _scopedSummaryNumbers is not { } originals ||
-            _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true ||
+            _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true ||
             ids.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
             ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Count ||
             !ids.All(id => ScopedSummaryHasNumber(id, "work_sell", cursor, originals) &&

@@ -32,6 +32,9 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.Contains("SqlCostGroupMode.Same", eligibility);
         Assert.Contains("SqlCostGroupMode.Supplier", eligibility);
         Assert.Contains("CreateOwnedLogicalGroup", eligibility);
+        Assert.Contains("CreateOwnedSummaryTransportCost", eligibility);
+        Assert.Contains("original.TransportNote is not null", eligibility);
+        Assert.Contains("ScopedArticleAvailable(original, article)", eligibility);
         Assert.Contains("ScopedSummaryHasNumber(id, \"work_cost\"", eligibility);
         Assert.Contains("PrepareScopedSummaryMarkup(row.MemberIds", eligibility);
         foreach (var column in new[] { "qty", "m_ucost", "m_uprice", "w_ucost", "w_usell" })
@@ -42,11 +45,14 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.True(owned > commit && legacy > owned);
         Assert.Contains("if (!SummaryCellAllowed(row, column))", source[commit..owned]);
         Assert.Contains("PrepareScopedSummaryNumeric(row, column, text)", source[owned..legacy]);
+        Assert.Contains("PrepareScopedSummaryTransport(row, column, text)", source[owned..legacy]);
         Assert.Contains("SubmitScopedCellAsync(prepared, ids", source[owned..legacy]);
         Assert.Contains("return;", source[owned..legacy]);
         var readback = Source("EstimateView.ScopedDiscount.cs");
         Assert.Contains("pending?.Adapter is SqlPurchasePriceKeyCommand planning", readback);
         Assert.Contains("pending.Intent.Changes.Select(change => change.Target.Id)", readback);
+        Assert.Contains("includeTransportNote: transportReadback", readback);
+        Assert.Contains("change.After.Equals(articles.TransportNote)", readback);
         var markup = source[source.IndexOf("private bool ScopedSummaryMarkupReady", StringComparison.Ordinal)..
             source.IndexOf("private string? _summaryTransferredSystemsRevision", StringComparison.Ordinal)];
         Assert.Contains("SqlCostGroupMode.SummaryAll", markup);
