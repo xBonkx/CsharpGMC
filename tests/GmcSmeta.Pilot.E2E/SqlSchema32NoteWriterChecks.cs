@@ -53,6 +53,7 @@ internal static class SqlSchema32NoteWriterChecks
             SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
             Exec(SqlSchema32ReviewChecks.SyntheticShapeDdl, tx);
             filesFixture.SeedAgreements(conn,tx);
+            SqlSchema32EmptyAgreementCreateChecks.SeedBeforeGuards(conn,tx,nonce);
             // The other contract is deliberately linked. It must not be
             // admitted merely because its row has an otherwise valid identity.
             Exec("""
@@ -839,6 +840,7 @@ internal static class SqlSchema32NoteWriterChecks
         var files = SqlSchema32FileChecks.Run(cs,nonce,session,peer,filesFixture);
         results.AddRange(files.Outcomes);
         results.Add(SqlSchema32ObjectHeaderChecks.Run(cs,nonce,session,peer,contract));
+        results.Add(SqlSchema32EmptyAgreementCreateChecks.Run(cs,nonce,session,peer));
         var wpf = Environment.GetEnvironmentVariable("GMC_S1_WPF_CHECK_EXE");
         if (!string.IsNullOrWhiteSpace(wpf))
         {

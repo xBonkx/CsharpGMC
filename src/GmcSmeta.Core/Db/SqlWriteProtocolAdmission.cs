@@ -124,6 +124,7 @@ internal static class SqlWriteProtocolAdmission
         { SqlAgreementPdfRegisterCommand.FixtureKind, adapter => (adapter as SqlAgreementPdfRegisterCommand)?.FixtureNonce },
         { SqlTagUpdateCommand.FixtureKind, adapter => (adapter as SqlTagUpdateCommand)?.FixtureNonce },
         { SqlServerWorkspace.SqlObjectHeaderCommand.FixtureKind, adapter => (adapter as SqlServerWorkspace.SqlObjectHeaderCommand)?.FixtureNonce },
+        { SqlOwnedEmptyAgreementCreate.FixtureKind, adapter => (adapter as SqlOwnedEmptyAgreementCreate)?.FixtureNonce },
     };
 
     internal static IEnumerable<string> Fixture32Kinds => Fixture32.Keys;
