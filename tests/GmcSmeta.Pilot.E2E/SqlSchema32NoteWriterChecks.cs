@@ -346,6 +346,26 @@ internal static class SqlSchema32NoteWriterChecks
                 notes.Parameters.Add("@third",SqlDbType.BigInt).Value=row+22;
                 Check(notes.ExecuteNonQuery()==3,"Missing exact history seed rows.");
             }
+            // Isolated form-rule dependency fixture. Keep ordinary and stage documents unchanged.
+            Exec("""
+                INSERT dbo.tags([key],name,rules) VALUES(N'kp',N'S1 basis form',N'{"basis":true}');
+                INSERT dbo.objects(name,customer,address,folder,note,created_at,customer_full,site_full,
+                    cust_org,cust_post,cust_name,second_role,second_org,second_post,second_name,work_title,
+                    archived,form,works_start)
+                    VALUES(N'S1 basis object',N'',N'',N'',N'',SYSUTCDATETIME(),N'',N'',N'',N'',N'',N'',N'',N'',N'',N'',0,N'kp',N'');
+                DECLARE @basisObject bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by)
+                    VALUES(@basisObject,N'kp',N'S1 basis document',N'',N'',N'',22,0,0,N'',N'',0,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'kp',N'',0,N'',0,N'');
+                DECLARE @basisDocument bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                    VALUES(@basisDocument,N'S1 basis section',0,N'',N'');
+                DECLARE @basisSystem bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
+                    VALUES(@basisSystem,N'S1 basis row',1,2,0,0);
+                """,tx);
             Exec(SqlWriteProtocolSchema.JournalDdl, tx);
             Exec("ALTER TABLE dbo.gmc_write_operations ENABLE CHANGE_TRACKING;", tx);
             tx.Commit();
@@ -382,6 +402,63 @@ internal static class SqlSchema32NoteWriterChecks
         }
         catch (SqlException ex) when (ex.Number == 51005) { }
         Pass("s1_schema32_note_fixture_installs_disabled_and_refuses_legacy_startup_and_dml");
+
+        // A form rule used to validate an editable field must remain stable
+        // through the write transaction, but not lock out other writers
+        // during the ordinary read-only Snapshot capture.
+        long basisDocument, basisRow;
+        using (var identify = new SqlCommand("""
+            SELECT c.id,p.id FROM dbo.contracts c JOIN dbo.systems s ON s.contract_id=c.id
+            JOIN dbo.positions p ON p.system_id=s.id
+            WHERE c.name=N'S1 basis document' AND p.name=N'S1 basis row'
+            """,conn))
+        using (var reader = identify.ExecuteReader())
+        {
+            Check(reader.Read(),"Missing isolated basis fixture.");
+            basisDocument=SqlInteger.ReadInt64(reader,0);
+            basisRow=SqlInteger.ReadInt64(reader,1);
+            Check(!reader.Read() && !reader.NextResult(),"Ambiguous basis fixture.");
+        }
+        using (var rulePeer = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        {
+            using (var timeout = new SqlCommand("SET LOCK_TIMEOUT 0",rulePeer)) timeout.ExecuteNonQuery();
+            void RequireRuleLock(bool blocked)
+            {
+                using var peerTx=rulePeer.BeginTransaction(IsolationLevel.ReadCommitted);
+                using var probe=new SqlCommand(
+                    "SELECT rules FROM dbo.tags WITH (XLOCK,HOLDLOCK) WHERE [key]=N'kp'",rulePeer,peerTx);
+                var actualBlocked=false;
+                try { Check(Equals(probe.ExecuteScalar(),"{\"basis\":true}"),"Missing basis rule."); }
+                catch(SqlException ex) when(ex.Number==1222) { actualBlocked=true; }
+                Check(actualBlocked==blocked,"Unexpected concurrent rule lock outcome.");
+                peerTx.Rollback();
+            }
+            using (var capture=conn.BeginTransaction(IsolationLevel.Snapshot))
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(conn,capture,nonce);
+                Check(SqlPlainPositionRead.ReadSchema32Notes(conn,capture,[(basisDocument,basisRow)],field:"basis").Count==1,
+                    "Basis Snapshot not admitted.");
+                RequireRuleLock(false);
+                capture.Rollback();
+            }
+            using (var write=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(conn,write,nonce);
+                Check(SqlPlainPositionRead.ReadSchema32Notes(conn,write,[(basisDocument,basisRow)],field:"basis").Count==1,
+                    "Basis validation not admitted.");
+                RequireRuleLock(true);
+                write.Rollback();
+            }
+            RequireRuleLock(false);
+            using (var ordinary=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                Check(SqlPlainPositionRead.ReadSchema32Notes(conn,ordinary,[(basisDocument,basisRow)]).Count==1,
+                    "Ordinary note validation not admitted.");
+                RequireRuleLock(false);
+                ordinary.Rollback();
+            }
+        }
+        Pass("s1_schema32_basis_rule_stable_until_rollback_without_locking_snapshot_or_note");
 
         // A self-consistent manifest for an older guard must not admit writes
         // or a new authoritative read. Alter only a fresh owned fixture inside
