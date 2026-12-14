@@ -1753,7 +1753,33 @@ internal static class SqlSchema32ActChargeChecks
         LinkedApply(positionalExtraFormula.CreateInverse(session,positionalExtraFormulaAck,Guid.NewGuid()));
         Check(Equals(PosGraph().PositionalSmr?.Value,12.5d) &&
             PosGraph().Rows.SequenceEqual(positionalExtraGraph.Rows),"Positional extra graph inverse failed.");
-        ExtraApplied(SqlActExtraCommand.Delete(nonce,PosExtraBasis(),positionalExtraId,Guid.NewGuid(),session));
+        // Numeric zero also removes a dependent extra recalculated to
+        // zero and restores positional SMR using historical work prices.
+        var positionalDependent=SqlActExtraCommand.Add(nonce,PosExtraBasis(),"R04 positional dependent","шт",1m,10m,Guid.NewGuid(),session);
+        var positionalDependentId=Await(positionalDependent.ReadConfirmedCreatedIdAsync(cs,session,ExtraApplied(positionalDependent)));
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var seed=new SqlCommand("""
+                UPDATE dbo.act_lines SET work_price=2.5,qty_formula=@formula WHERE act_id=@act AND position_id=@pos
+                """,conn,tx);
+            seed.Parameters.Add("@formula",SqlDbType.NVarChar,-1).Value="@"+posRow.PositionId+"*0";
+            seed.Parameters.Add("@act",SqlDbType.BigInt).Value=positionalAct;
+            seed.Parameters.Add("@pos",SqlDbType.BigInt).Value=positionalDependentId;
+            Check(seed.ExecuteNonQuery()==1,"Missing positional formula dependent.");
+            SqlServerDatabase.SyncActWork(conn,tx,[positionalAct]);
+            tx.Commit();
+        }
+        var positionalDeletionBasis=Await(SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,signedContract,
+            positionalAct,posRow.SystemId,linkedDeletionTarget:positionalExtraId,captureFormulaEffects:true));
+        Check(positionalDeletionBasis.Smr==15d && positionalDeletionBasis.FormulaDeletion is {Edits.Count:1},
+            "Numeric zero omitted the positional formula dependent.");
+        var positionalDeleteAck=ExtraApplied(SqlActExtraCommand.SetQuantity(nonce,positionalDeletionBasis,
+            positionalExtraId,0m,Guid.NewGuid(),session));
+        Check(positionalDeleteAck.Receipt!.Changes.Any(c=>c.Target.Field=="smr_amount" &&
+            c.Before.Equals(SqlWriteValue.From(15d)) && c.After.Equals(posBefore.PositionalSmr)),
+            "Numeric zero did not confirm the exact positional SMR.");
         Check(PosGraph().FixedExtras.Count==0 && PosGraph().Rows.SequenceEqual(posBefore.Rows) &&
             Equals(PosGraph().PositionalSmr,posBefore.PositionalSmr),"Fixed positional extra fixture restoration failed.");
         var beforeExtraSign=ExtraBasis();
@@ -2078,6 +2104,7 @@ internal static class SqlSchema32ActChargeChecks
         // A numeric or linked expression evaluating to zero follows the
         // old graph recalculation policy. The explicit menu command does not.
         var graphTarget=CreateMovementProbe("R04 graph target");
+        var graphMenuTarget=CreateMovementProbe("R04 explicit menu deletion");
         var graphZero=CreateMovementProbe("R04 graph dependent zero");
         var graphRetain=CreateMovementProbe("R04 graph dependent retained");
         long GraphSection()
@@ -2127,6 +2154,12 @@ internal static class SqlSchema32ActChargeChecks
             SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId,sectionId,
                 linkedDeletionTarget:graphTarget,captureFormulaEffects:true,deletionInputFormula:expression));
         Refuse(()=>GraphDeleteBasis()); // Remaining KP blocks the entire graph, not just one dependent row.
+        var menuBasis=LinkedDeleteBasis(graphMenuTarget);
+        var menuAck=ExtraApplied(SqlActExtraCommand.Delete(nonce,menuBasis,graphMenuTarget,Guid.NewGuid(),session));
+        var afterMenu=LinkedDeleteBasis(graphTarget);
+        Check(menuAck.Receipt!.Changes.Count==2 &&
+            afterMenu.Lines.SequenceEqual(menuBasis.Lines.Where(l=>l.PositionId!=graphMenuTarget)),
+            "Explicit deletion unexpectedly recalculated a stale unrelated formula.");
         SeedExtraFormula(extraActId,annexMissing,"@"+linked[5]+"*0+0.5");
         Refuse(()=>GraphDeleteBasis("@"+annexMissing+"*0+1")); // Positive linked quantity is not deletion.
         var graphExpression="@"+annexMissing+"*0";
@@ -2141,6 +2174,38 @@ internal static class SqlSchema32ActChargeChecks
         graphBasis=GraphDeleteBasis(graphExpression);
         var graphCommand=SqlActExtraCommand.SetQuantity(nonce,graphBasis,graphTarget,0m,Guid.NewGuid(),session,graphExpression);
         var graphPeer=SqlActExtraCommand.SetQuantity(nonce,graphBasis,graphTarget,0m,Guid.NewGuid(),peer,graphExpression);
+        // Rollback-only fault after the target DELETE and dependent UPDATE:
+        // the authoritative readback must reject even a same-count price change.
+        var graphPrepared=SqlWriteExecutor.Prepare(graphCommand.Intent,graphCommand);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prior=SqlWritePreparation.Read(conn,fault,graphPrepared.ExecutionScope,graphPrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Formula deletion fault requires exact admission.");
+            var dependentId=graphBasis.Lines.Single(l=>l.PositionId==annexMissing).Id
+                .ToString(System.Globalization.CultureInfo.InvariantCulture);
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_extra_formula_collateral ON dbo.act_lines AFTER UPDATE AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    IF TRIGGER_NESTLEVEL()>1 RETURN;
+                    IF NOT UPDATE(qty) RETURN;
+                    UPDATE l SET price=l.price+1
+                    FROM dbo.act_lines l JOIN inserted i ON i.id=l.id WHERE l.id={dependentId};
+                END;
+                """,conn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=graphCommand.Apply(conn,fault,graphPrepared.Intent); }
+            catch(InvalidDataException ex) when(ex.Message=="Изменены посторонние строки или финансовые реквизиты КС.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Formula deletion accepted unjournaled native price collateral.");
+        }
+        Check(GraphDeleteBasis(graphExpression).Digest==graphBasis.Digest,
+            "Rollback of formula deletion did not restore all graph rows and protected links.");
         var graphAck=ExtraApplied(graphCommand);
         var graphAfter=LinkedDeleteBasis(graphTarget);
         var otherAfter=Await(SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId,graphSection,
@@ -2157,6 +2222,24 @@ internal static class SqlSchema32ActChargeChecks
             ExtraWrite(graphCommand).AlreadyRecorded && ExtraWrite(graphPeer).State==SqlWriteExecutionState.Rejected,
             "Atomic formula deletion lost ordinary prices, cross-section values, protected rows, exact receipt or replay.");
         Pass("s1_schema32_act_extra_zero_recalculates_complete_exact_formula_graph");
+        // The second zero-input batch removes an ordinary formula line but
+        // must never delete its estimate position or historical peer rows.
+        // Clear the cross-section extra's linked formula before using Add.
+        SeedExtraFormula(extraActId,graphOtherId,"");
+        var ordinaryZeroTarget=CreateMovementProbe("R04 ordinary zero dependent");
+        SeedExtraFormula(extraActId,annexMissing,"@"+linked[5]+"*0");
+        var ordinaryZeroBasis=Await(SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId,
+            sectionId,linkedDeletionTarget:ordinaryZeroTarget,captureFormulaEffects:true));
+        var ordinaryZeroLine=ordinaryZeroBasis.Lines.Single(l=>l.PositionId==annexMissing);
+        var ordinaryZeroAck=ExtraApplied(SqlActExtraCommand.SetQuantity(nonce,ordinaryZeroBasis,
+            ordinaryZeroTarget,0m,Guid.NewGuid(),session));
+        var ordinaryZeroAfter=ExtraBasis();
+        Check(ordinaryZeroAfter.Lines.All(l=>l.Id!=ordinaryZeroLine.Id) &&
+            ordinaryZeroAck.Receipt!.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.ActLine &&
+                c.Target.Id==ordinaryZeroLine.Id && c.Target.Field=="line_exists" && Equals(c.After.Value,false)) &&
+            ordinaryZeroAck.Receipt.Changes.All(c=>c.Target.Entity!=SqlWriteEntity.Position || c.Target.Id!=annexMissing),
+            "Dependent ordinary zero removed the estimate position or failed to prove line absence.");
+        Pass("s1_schema32_act_extra_zero_removes_only_ordinary_act_line");
         // Remove synthetic probes without changing the existing signed peer.
         GraphFixtureSql("""
             DELETE FROM dbo.act_lines WHERE act_id=@act AND position_id IN(@ordinary,@other);

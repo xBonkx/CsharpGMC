@@ -158,8 +158,13 @@ internal sealed partial class SqlActExtraCommand
                 update.Qty<0m || update.Qty>NumberText.MaxNumber ||
                 others.Any(p=>!double.IsFinite(p.Line.Qty)||p.Line.Qty<0d||!double.IsFinite(p.Line.Price)||!double.IsFinite(p.Line.WorkPrice)))
                 throw new SqlWriteDependencyException("Неподтверждённый исходный объём формулы.");
-            foreach(var peer in others.Where(p=>p.Line.Formula.Contains('@')))
-                ActQuantityFormulas.RequireAllowedStoredReferences(peer.Line.Formula,sources);
+            try
+            {
+                foreach(var peer in others.Where(p=>p.Line.Formula.Contains('@')))
+                    ActQuantityFormulas.RequireAllowedStoredReferences(peer.Line.Formula,sources);
+            }
+            catch(Exception ex) when(ex is InvalidOperationException or FormatException or OverflowException)
+            { throw new SqlWriteDependencyException("Неподтверждённая формула строки другого акта."); }
             Position? afterPosition=position;
             var remaining=others.Sum(p=>Money.FromDouble(p.Line.Qty));
             if(position.Extra)
