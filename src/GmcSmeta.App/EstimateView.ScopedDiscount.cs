@@ -191,6 +191,9 @@ public partial class EstimateView
     private void RecordScopedFinancialHistory(SqlWritePreparedCommand prepared, SqlWriteExecutionResult confirmed, int direction)
     {
         _scopedConfirmedReadback = (prepared, confirmed.Receipt!);
+        // Discard changes only a separate trash snapshot, not any live
+        // estimate field. Keep the existing local edit history intact.
+        if (prepared.Adapter is SqlTrashForgetCommand) return;
         if (!confirmed.Receipt!.Changes.Any(c => !c.Before.Equals(c.After))) return;
         if (direction != 0)
         {
@@ -388,7 +391,7 @@ public partial class EstimateView
                 return discount.Acts.Any(act => act.Id == change.Target.Id &&
                     change.After.Equals(SqlWriteValue.From(act.Rate)));
             }
-            if (pending.Command.Adapter is SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand ||
+            if (pending.Command.Adapter is SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlTrashForgetCommand ||
                 IsScopedStageCommand(pending.Command.Adapter))
                 return loaded.StructuralReadback is { } native &&
                     native.TryGetValue(change.Target, out var value) && change.After.Equals(value);
