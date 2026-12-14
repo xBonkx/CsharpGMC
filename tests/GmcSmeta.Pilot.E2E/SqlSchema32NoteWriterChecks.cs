@@ -35,6 +35,7 @@ internal static class SqlSchema32NoteWriterChecks
             SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
             tx.Rollback();
         }
+        var filesFixture = SqlSchema32FileChecks.SeedBeforeSchema32(cs,nonce,conn);
         // Database options are fixture-only and must be applied outside a
         // transaction. The exact catalog name was checked above.
         var catalog = conn.Database;
@@ -50,6 +51,7 @@ internal static class SqlSchema32NoteWriterChecks
         {
             SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
             Exec(SqlSchema32ReviewChecks.SyntheticShapeDdl, tx);
+            filesFixture.SeedAgreements(conn,tx);
             // The other contract is deliberately linked. It must not be
             // admitted merely because its row has an otherwise valid identity.
             Exec("""
@@ -703,6 +705,8 @@ internal static class SqlSchema32NoteWriterChecks
         results.AddRange(positionOrder.Outcomes);
         var ksCharge=SqlSchema32ActChargeChecks.Run(cs,nonce,session,peer,ksContract,signedKsContract);
         results.AddRange(ksCharge.Outcomes);
+        var files = SqlSchema32FileChecks.Run(cs,nonce,session,peer,filesFixture);
+        results.AddRange(files.Outcomes);
         var wpf = Environment.GetEnvironmentVariable("GMC_S1_WPF_CHECK_EXE");
         if (!string.IsNullOrWhiteSpace(wpf))
         {
@@ -745,6 +749,13 @@ internal static class SqlSchema32NoteWriterChecks
                 "Frozen financial route lost receipt or admitted replay.");
         }
         Pass("s1_schema32_financial_fields_freeze_preserves_receipts_and_fences_delayed_writes");
+        Check(SqlWriteExecutor.Execute(cs,files.Delayed.Intent,files.Delayed).State==SqlWriteExecutionState.Rejected &&
+            SqlWriteReceipt.IsConfirmed(session,files.Confirmed.Intent,
+                SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,files.Confirmed.Intent)) &&
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,files.Delayed.Intent).State==SqlWriteExecutionState.ConfirmedFenced &&
+            SqlWriteExecutor.Execute(cs,files.Delayed.Intent,files.Delayed).State==SqlWriteExecutionState.ConfirmedFenced,
+            "Frozen PDF registration lost receipt or admitted replay.");
+        Pass("s1_schema32_file_freeze_preserves_receipt_and_fences_delayed_registration");
         foreach (var pair in structural.Recovery)
         {
             var blocked = SqlWriteExecutor.Execute(cs,pair.DelayedIntent,pair.DelayedAdapter);

@@ -182,4 +182,22 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("Повторите сверку записи PDF",ui);
         Assert.DoesNotContain("File.Delete",ui);
     }
+
+    [Fact]
+    public void SyntheticPdfStorageDoesNotShareTechnicalAttachmentPartition()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        const string cs = @"Server=(localdb)\GmcSqlConcur_12345678;Database=GmcSmetaPilot_SqlConcur_abcdef012345;Integrated Security=True";
+        var cursor = new GmcSmeta.Core.Db.SqlWriteFeedCursor(Guid.NewGuid(),10,2,1);
+        var unc = @"\\s1-fixture.invalid\never-open";
+        var original = new GmcSmeta.Core.Db.SqlServerAgreementFiles.ScopedOriginal(7,1,unc,cursor);
+        var pdf = GmcSmeta.Core.Db.SqlServerAgreementFiles.OwnedSignedFolder(cs,nonce,original);
+        var attachment = GmcSmeta.Core.Db.SqlServerAttachments.StorageFolder(cs,7,unc);
+        Assert.NotEqual(attachment,pdf);
+        Assert.Equal(Path.Combine(Path.GetDirectoryName(attachment)!,"Соглашения","7"),pdf);
+        var source=ReadSource("src/GmcSmeta.Core/Db/SqlServerAgreementFiles.cs");
+        Assert.Contains("displayed:original.Cursor",source);
+        Assert.Contains("CaptureSchema32ReadCursor(conn,tx,ct,displayed)",source);
+    }
 }

@@ -226,10 +226,10 @@ public static class SqlServerAgreementFiles
     internal sealed record PublishedPdf(string Name,string Path,string Hash);
 
     internal static Task<ScopedOriginal> CaptureOwnedSchema32Async(string connection,string nonce,
-        long objectId,long agreementId,CancellationToken token=default) =>
+        long objectId,long agreementId,CancellationToken token=default,SqlWriteFeedCursor? displayed=null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
         {
-            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
             var folder=ReadActiveFolder(conn,tx,agreementId,objectId,false,ct);
             return new ScopedOriginal(agreementId,objectId,folder,cursor);
         },token);
@@ -251,7 +251,7 @@ public static class SqlServerAgreementFiles
             string.IsNullOrWhiteSpace(original.Folder) || !Path.IsPathFullyQualified(original.Folder))
             throw new ArgumentException("Некорректная исходная карточка PDF.");
         var catalog=new SqlConnectionStringBuilder(connection).InitialCatalog;
-        return Path.GetFullPath(Path.Combine(original.Folder,"Договоры",catalog,
+        return Path.GetFullPath(Path.Combine(original.Folder,"Договоры",catalog,"Соглашения",
             original.AgreementId.ToString(System.Globalization.CultureInfo.InvariantCulture)));
     }
 
@@ -270,8 +270,8 @@ public static class SqlServerAgreementFiles
     {
         ArgumentNullException.ThrowIfNull(submit);
         var folder=OwnedSignedFolder(connection,nonce,original);
-        var confirmed=CaptureOwnedSchema32Async(connection,nonce,original.ObjectId,original.AgreementId)
-            .GetAwaiter().GetResult();
+        var confirmed=CaptureOwnedSchema32Async(connection,nonce,original.ObjectId,original.AgreementId,
+            displayed:original.Cursor).GetAwaiter().GetResult();
         if(confirmed.Cursor.ProtocolEpoch!=original.Cursor.ProtocolEpoch ||
             !string.Equals(confirmed.Folder,original.Folder,StringComparison.Ordinal))
             throw new SqlWriteDependencyException("Карточка или папка PDF изменились.");

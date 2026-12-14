@@ -20,6 +20,11 @@ internal static class SqlSchema32ReviewChecks
                 ALTER TABLE dbo.contracts ADD CONSTRAINT FK_s1_review_contract_agreement_object
                     FOREIGN KEY(agreement_id,object_id) REFERENCES dbo.agreements(id,object_id);
                 CREATE TABLE dbo.agreement_migration_links(document_id bigint NOT NULL PRIMARY KEY,agreement_id bigint NOT NULL);
+                -- Short leading owner keys only; nvarchar(max) paths are not index keys.
+                -- Synthetic evidence, not a migration or a physical-lock guarantee.
+                CREATE INDEX IX_s1_attachments_owner ON dbo.attachments(contract_id,is_primary,id);
+                CREATE INDEX IX_s1_agreement_files_hash ON dbo.agreement_files(agreement_id,role,sha256);
+                CREATE INDEX IX_s1_agreement_files_history ON dbo.agreement_files(agreement_id,role,signed,id);
                 INSERT dbo.meta([key],[value]) VALUES(N'agr10_schema_manifest',N'AGR10-expand-1');
                 UPDATE dbo.meta SET [value]=N'32' WHERE [key]=N'schema_version';
                 """;

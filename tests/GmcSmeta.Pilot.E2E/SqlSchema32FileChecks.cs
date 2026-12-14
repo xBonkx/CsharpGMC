@@ -1,0 +1,255 @@
+using System.Data;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+/// <summary>Owned synthetic file evidence. Legal PDFs are real local copies;
+/// technical attachment registration is metadata-only (no UNC access).
+/// The runner retains the synthetic database and evidence directory.</summary>
+internal static class SqlSchema32FileChecks
+{
+    internal sealed record Fixture(long ObjectId,long TechnicalObjectId,long FirstContract,long SecondContract,string Root)
+    {
+        internal long Agreement { get; private set; }
+        internal long OtherAgreement { get; private set; }
+
+        internal void SeedAgreements(SqlConnection conn,SqlTransaction tx)
+        {
+            using var cmd=new SqlCommand("""
+                SET NOCOUNT ON;
+                INSERT dbo.agreements(object_id,number) OUTPUT INSERTED.id
+                    VALUES(@object,N'S1 file agreement');
+                INSERT dbo.agreements(object_id,number) OUTPUT INSERTED.id
+                    VALUES(@object,N'S1 file peer');
+                """,conn,tx);
+            cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=ObjectId;
+            using var reader=cmd.ExecuteReader();
+            Check(reader.Read(),"Missing file agreement.");
+            Agreement=SqlInteger.ReadInt64(reader,0);
+            Check(!reader.Read() && reader.NextResult() && reader.Read(),"Missing peer file agreement.");
+            OtherAgreement=SqlInteger.ReadInt64(reader,0);
+            Check(!reader.Read() && !reader.NextResult(),"Unexpected file fixture rows.");
+        }
+    }
+
+    internal sealed record Result(string[] Outcomes,SqlAgreementPdfRegisterCommand Confirmed,SqlAgreementPdfRegisterCommand Delayed);
+
+    private static void Check(bool ok,string message)
+    {
+        if(!ok) throw new InvalidOperationException(message);
+    }
+
+    internal static Fixture SeedBeforeSchema32(string cs,string nonce,SqlConnection conn)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            tx.Rollback();
+        }
+        var root=Path.Combine(Path.GetTempPath(),"GmcSmetaS1Pdf_"+nonce);
+        if(Directory.Exists(root)) throw new InvalidOperationException("Synthetic PDF evidence already exists.");
+        Directory.CreateDirectory(root);
+        Console.WriteLine("Synthetic PDF evidence: "+root);
+        string Rev()=>SqlServerDatabase.Revision(conn);
+        var obj=SqlServerWorkspace.CreateObject(cs,new ObjectProperties("Synthetic legal PDF",Folder:root),Rev());
+        var technical=SqlServerWorkspace.CreateObject(cs,new ObjectProperties("Synthetic attachment metadata",
+            Folder:@"\\s1-fixture.invalid\never-open"),Rev());
+        long Doc(string name)=>SqlServerWorkspace.CreateEmptyContract(cs,technical,
+            new("kp",name,"13.12.2026",name,null,null),Rev());
+        return new(obj,technical,Doc("S1 file A"),Doc("S1 file B"),root);
+    }
+
+    internal static Result Run(string cs,string nonce,Guid session,Guid peer,Fixture fixture)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
+        var outcomes=new List<string>();
+        void Pass(string name){outcomes.Add(name);Console.WriteLine("PASS "+name);}
+        T Await<T>(Task<T> task)=>task.WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        SqlServerAttachments.ScopedSnapshot Attach(long contract)=>
+            Await(SqlServerAttachments.CaptureOwnedSchema32Async(cs,nonce,contract));
+        SqlServerAgreementFiles.ScopedHistory History(long agreement)=>
+            Await(SqlServerAgreementFiles.CaptureOwnedHistoryAsync(cs,nonce,fixture.ObjectId,agreement));
+        SqlServerWorkspace.AgreementCardSnapshot Card(long agreement)=>
+            Await(SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async(cs,nonce,checked((int)fixture.ObjectId),agreement));
+        SqlWriteExecutionResult Execute(SqlWriteIntent intent,ISqlWriteAdapter adapter)=>SqlWriteExecutor.Execute(cs,intent,adapter);
+        SqlWriteExecutionResult Applied(SqlWriteIntent intent,ISqlWriteAdapter adapter)
+        {
+            var result=Execute(intent,adapter);
+            Check(SqlWriteReceipt.IsConfirmed(intent.ClientSessionId,intent,result),
+                "File write failed: "+result.ErrorType+"/"+result.SqlErrorNumber);
+            return result;
+        }
+
+        SqlAttachmentRegisterCommand Register(SqlServerAttachments.ScopedSnapshot original,Guid owner,params string[] names)
+        {
+            var folder=SqlServerAttachments.StorageFolder(cs,original.ContractId,original.Folder);
+            var files=names.Select(name=>new SqlServerAttachments.NewFile(name,Path.Combine(folder,name),12L)).ToArray();
+            return SqlAttachmentRegisterCommand.CreateOwnedSchema32(cs,nonce,original,files,true,Guid.NewGuid(),owner);
+        }
+        var first=Attach(fixture.FirstContract);
+        var second=Attach(fixture.SecondContract);
+        Check(first.Entries.Count==0 && second.Entries.Count==0 && first.ObjectId==fixture.TechnicalObjectId,
+            "Unexpected attachment fixture.");
+        var disabled=Register(first,session,"a.pdf");
+        Check(Execute(disabled.Intent,disabled).State==SqlWriteExecutionState.Rejected,
+            "Disabled attachment kind executed.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var enable=new SqlCommand("""
+                UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE protocol_version=2 AND enabled=0
+                AND kind IN (@register,@metadata,@pdf);
+                """,conn,tx);
+            enable.Parameters.Add("@register",SqlDbType.NVarChar,64).Value=SqlAttachmentRegisterCommand.FixtureKind;
+            enable.Parameters.Add("@metadata",SqlDbType.NVarChar,64).Value=SqlAttachmentMetadataCommand.FixtureKind;
+            enable.Parameters.Add("@pdf",SqlDbType.NVarChar,64).Value=SqlAgreementPdfRegisterCommand.FixtureKind;
+            Check(enable.ExecuteNonQuery()==3,"Missing file fixture admissions.");
+            tx.Commit();
+        }
+        var register=Register(first,session,"a.pdf","b.pdf");
+        var foreign=Register(second,peer,"a.pdf","b.pdf");
+        Check(!register.PrepareScope(register.Intent).ConflictsWith(foreign.PrepareScope(foreign.Intent)),
+            "Independent attachment logical scopes overlap.");
+        Applied(register.Intent,register);
+        Applied(foreign.Intent,foreign);
+        var before=Attach(fixture.FirstContract);
+        Check(before.Entries.Count==2 && before.Entries.Single(x=>x.Name=="a.pdf").IsPrimary &&
+            !before.Entries.Single(x=>x.Name=="b.pdf").IsPrimary,"Incorrect registered PDF primary.");
+        // Real SQL independence gate: keep the first registration's actual
+        // DML and range locks uncommitted; a different document's metadata
+        // update must finish while those locks are still held. Never record a
+        // synthetic ACK for the held transaction; roll it back unconditionally.
+        var held=Register(before,session,"held.pdf");
+        var peerBefore=Attach(fixture.SecondContract);
+        var peerRow=peerBefore.Entries.Single(x=>x.Name=="b.pdf");
+        var peerEdit=SqlAttachmentMetadataCommand.CreateRole(cs,nonce,peerBefore,peerRow.Id,
+            false,false,Guid.NewGuid(),peer);
+        Task<SqlWriteExecutionResult> peerTask;
+        bool completedWhileHeld;
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            try
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+                var prepared=SqlWriteExecutor.Prepare(held.Intent,held);
+                var prior=SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,held.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce);
+                Check(prior.State==SqlWriteJournalState.NotRecorded,"Unexpected held file evidence.");
+                held.Validate(conn,tx,held.Intent);
+                _=held.Apply(conn,tx,held.Intent);
+                peerTask=Task.Run(()=>Execute(peerEdit.Intent,peerEdit));
+                completedWhileHeld=Task.WhenAny(peerTask,Task.Delay(TimeSpan.FromSeconds(20)))
+                    .GetAwaiter().GetResult()==peerTask;
+            }
+            finally
+            {
+                tx.Rollback();
+                SqlWriteProtocolAdmission.Clear(conn);
+            }
+        }
+        // Drain even on a timeout; no detached test SQL worker.
+        var peerResult=Await(peerTask);
+        Check(completedWhileHeld && SqlWriteReceipt.IsConfirmed(peer,peerEdit.Intent,peerResult),
+            "Independent attachment write blocked by held registration: "+peerResult.ErrorType+"/"+peerResult.SqlErrorNumber);
+        Check(Attach(fixture.FirstContract).Entries.SequenceEqual(before.Entries) &&
+            Attach(fixture.SecondContract).Entries.Single(x=>x.Id==peerRow.Id).Role=="",
+            "Held registration rollback or independent metadata write lost exact state.");
+        Pass("s1_schema32_attachment_physical_independent_write_while_registration_uncommitted");
+        var duplicate=Register(before,peer,"a.pdf");
+        Check(Execute(duplicate.Intent,duplicate).State==SqlWriteExecutionState.Rejected &&
+            Attach(fixture.FirstContract).Entries.SequenceEqual(before.Entries),"Duplicate path changed rows.");
+        var a=before.Entries.Single(x=>x.Name=="a.pdf");
+        var b=before.Entries.Single(x=>x.Name=="b.pdf");
+        var stale=SqlAttachmentMetadataCommand.CreateRole(cs,nonce,before,a.Id,false,false,Guid.NewGuid(),session);
+        var promote=SqlAttachmentMetadataCommand.CreateRole(cs,nonce,before,b.Id,true,true,Guid.NewGuid(),peer);
+        Applied(promote.Intent,promote);
+        Check(Execute(stale.Intent,stale).State==SqlWriteExecutionState.Rejected,"Stale attachment unmark accepted.");
+        var promoted=Attach(fixture.FirstContract);
+        Check(promoted.Entries.Single(x=>x.IsPrimary).Id==b.Id,"Primary PDF not promoted.");
+        var delete=SqlAttachmentMetadataCommand.CreateDelete(cs,nonce,promoted,[b.Id],Guid.NewGuid(),session);
+        Applied(delete.Intent,delete);
+        Check(Attach(fixture.FirstContract).Entries.Single().Id==a.Id &&
+            !Attach(fixture.FirstContract).Entries.Single().IsPrimary &&
+            Attach(fixture.SecondContract).Entries.Single(x=>x.Name=="a.pdf").IsPrimary &&
+            Attach(fixture.SecondContract).Entries.Single(x=>x.Name=="b.pdf").Role=="",
+            "Delete changed another PDF or document.");
+        Check(SqlWriteReceipt.IsConfirmed(session,register.Intent,
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,register.Intent)),"Attachment journal receipt lost.");
+        Pass("s1_schema32_attachment_registration_primary_exact_conflict_and_metadata_only_delete");
+
+        // Publish real tiny synthetic PDFs; no user or network files.
+        string Input(string name,string content)
+        {
+            var path=Path.Combine(fixture.Root,name);
+            using var stream=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+            stream.Write(System.Text.Encoding.ASCII.GetBytes("%PDF-1.4\n"+content+"\n%%EOF\n"));
+            return path;
+        }
+        var input=Input("source-a.pdf","synthetic A");
+        var original=History(fixture.Agreement);
+        SqlAgreementPdfRegisterCommand? saved=null;
+        SqlWriteExecutionResult? receipt=null;
+        SqlServerAgreementFiles.PublishOwnedSchema32(cs,nonce,original.Original,input,Guid.NewGuid(),session,command=>
+        {
+            saved=command;
+            return receipt=Applied(command.Intent,command);
+        });
+        Check(saved is not null && receipt is not null,"PDF publication did not submit.");
+        var confirmed=saved!;
+        var selected=confirmed.RequireReadback(Card(fixture.Agreement),receipt!);
+        Check(File.Exists(selected.Path) && selected.Path!=input,"Published PDF copy missing.");
+        var displayed=History(fixture.Agreement);
+        var inputB=Input("source-b.pdf","synthetic B");
+        SqlServerAgreementFiles.PublishOwnedSchema32(cs,nonce,displayed.Original,inputB,Guid.NewGuid(),peer,
+            command=>Applied(command.Intent,command));
+        Check(Await(SqlServerAgreementFiles.VerifySelectedOwnedSchema32Async(cs,nonce,displayed,selected))==selected.Path,
+            "Older immutable PDF version invalidated by new version.");
+        string? rejectedPath=null;
+        try
+        {
+            SqlServerAgreementFiles.PublishOwnedSchema32(cs,nonce,History(fixture.Agreement).Original,input,
+                Guid.NewGuid(),peer,command=>
+                {
+                    rejectedPath=command.Published.Path;
+                    return Execute(command.Intent,command);
+                });
+            throw new Exception("Duplicate PDF content accepted.");
+        }
+        catch(InvalidOperationException ex) when(ex is not SqlServerAgreementFiles.RegistrationUnconfirmedException)
+        {
+            Check(rejectedPath is not null && !File.Exists(rejectedPath),"Rejected PDF copy was not cleaned.");
+        }
+        Check(History(fixture.Agreement).Files.Count==2 && File.Exists(selected.Path),"Duplicate changed PDF history.");
+        // Simulate lost ACK at the caller boundary, after a real committed transaction.
+        SqlAgreementPdfRegisterCommand? lost=null;
+        var peerHistory=History(fixture.OtherAgreement);
+        try
+        {
+            SqlServerAgreementFiles.PublishOwnedSchema32(cs,nonce,peerHistory.Original,input,Guid.NewGuid(),peer,command=>
+            {
+                lost=command;
+                Applied(command.Intent,command);
+                return new(SqlWriteExecutionState.Unconfirmed,errorType:"SyntheticLostAck");
+            });
+            throw new Exception("Lost ACK was reported as confirmed.");
+        }
+        catch(SqlServerAgreementFiles.RegistrationUnconfirmedException)
+        {
+            Check(lost is not null && File.Exists(lost.Published.Path),"Uncertain PDF copy deleted.");
+        }
+        var lostCommand=lost??throw new InvalidOperationException("Lost ACK command missing.");
+        var recovered=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,lostCommand.Intent);
+        lostCommand.RequireReadback(Card(fixture.OtherAgreement),recovered);
+        Check(History(fixture.OtherAgreement).Files.Count==1,"Recovery duplicated PDF metadata.");
+        var delayedOriginal=History(fixture.OtherAgreement).Original;
+        var delayed=SqlAgreementPdfRegisterCommand.Create(cs,nonce,delayedOriginal,
+            new("delayed.pdf",Path.Combine(SqlServerAgreementFiles.OwnedSignedFolder(cs,nonce,delayedOriginal),"delayed.pdf"),
+                new string('C',64)),Guid.NewGuid(),session);
+        Pass("s1_schema32_agreement_pdf_real_copy_hash_duplicate_lost_ack_and_exact_readback");
+        return new(outcomes.ToArray(),confirmed,delayed);
+    }
+}
