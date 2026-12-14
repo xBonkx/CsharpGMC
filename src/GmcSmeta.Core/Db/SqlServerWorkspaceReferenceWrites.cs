@@ -159,7 +159,7 @@ public static class SqlServerWorkspaceReferenceWrites
             // Rules affect financial forms. Preserve the existing signed-document
             // predicate and transaction-duration range protection.
             using var check = new SqlCommand(
-                "SELECT COUNT_BIG(*) FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE form=@key AND locked=1", conn, tx);
+                "SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE form=@key AND locked=1) THEN 1 ELSE 0 END", conn, tx);
             check.Parameters.Add("@key", SqlDbType.NVarChar, 32).Value = before.Key;
             if (SqlInteger.RequireInt64(check.ExecuteScalar()) > 0)
                 throw new InvalidOperationException(
@@ -234,20 +234,30 @@ public static class SqlServerWorkspaceReferenceWrites
     internal sealed record TagObject(long Id,string Form);
 
     internal static TagObject[] ReadTagObjects(SqlConnection conn,SqlTransaction tx,string key,
-        bool forWrite,CancellationToken token=default)
+        bool forWrite,CancellationToken token=default,int? expectedCount=null)
     {
+        if (expectedCount is < 0) throw new ArgumentOutOfRangeException(nameof(expectedCount));
         var hint=forWrite ? " WITH (UPDLOCK,HOLDLOCK)" : "";
-        using var cmd=new SqlCommand("SELECT id,form FROM dbo.objects"+hint+" WHERE form=@key ORDER BY id",conn,tx);
+        // A displayed count is only a bound, never proof of membership.
+        // On the write path preserve the full range predicate and its locks.
+        var boundedRead=!forWrite && expectedCount.HasValue;
+        using var cmd=new SqlCommand("SELECT "+(boundedRead ? "TOP (@limit) " : "")+
+            "id,form FROM dbo.objects"+hint+" WHERE form=@key ORDER BY id",conn,tx);
         cmd.Parameters.Add("@key",SqlDbType.NVarChar,32).Value=key;
+        if(boundedRead) cmd.Parameters.Add("@limit",SqlDbType.Int).Value=checked(expectedCount!.Value+1);
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
         var rows=new List<TagObject>();
         while(reader.Read())
         {
             token.ThrowIfCancellationRequested();
+            if(expectedCount.HasValue && rows.Count==expectedCount.Value)
+                throw new SqlWriteDependencyException("Состав объектов с тегом изменился. Обновите список.");
             rows.Add(new(SqlInteger.ReadInt64(reader,0),reader.GetString(1)));
         }
         if(reader.NextResult()) throw new InvalidDataException("Лишний результат списка объектов.");
+        if(expectedCount.HasValue && rows.Count!=expectedCount.Value)
+            throw new SqlWriteDependencyException("Состав объектов с тегом изменился. Обновите список.");
         return rows.ToArray();
     }
 
@@ -255,7 +265,7 @@ public static class SqlServerWorkspaceReferenceWrites
         bool forWrite,CancellationToken token=default)
     {
         var hint=forWrite ? " WITH (UPDLOCK,HOLDLOCK)" : "";
-        using var cmd=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.contracts"+hint+" WHERE form=@key",conn,tx);
+        using var cmd=new SqlCommand("SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts"+hint+" WHERE form=@key) THEN 1 ELSE 0 END",conn,tx);
         cmd.Parameters.Add("@key",SqlDbType.NVarChar,32).Value=key;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         if(SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,token))!=0)
@@ -268,7 +278,7 @@ public static class SqlServerWorkspaceReferenceWrites
         IReadOnlyList<TagObject>? confirmed)
     {
         RequireNoTagDocuments(conn,tx,tag.Key,true);
-        var expected=ReadTagObjects(conn,tx,tag.Key,true);
+        var expected=ReadTagObjects(conn,tx,tag.Key,true,expectedCount:confirmed?.Count);
         if(confirmed is not null && !confirmed.SequenceEqual(expected))
             throw new SqlWriteDependencyException("Состав объектов с тегом изменился. Подтвердите удаление заново.");
         if(expected.Length>0)
