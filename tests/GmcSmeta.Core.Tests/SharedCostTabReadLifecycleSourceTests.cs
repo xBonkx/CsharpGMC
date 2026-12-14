@@ -56,10 +56,25 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.Contains("ReferenceEquals(document, _estimate) && ReferenceEquals(displayed, _scopedCursor)", source);
         var guard = source.IndexOf("if (!ScopedContextCurrent() || displayed is null) return;", StringComparison.Ordinal);
         var read = source.IndexOf("await SqlServerCostTotals.CaptureOwnedTotalsAsync", guard, StringComparison.Ordinal);
-        var publish = source.IndexOf("_costTotalsData = financial.Totals;", read, StringComparison.Ordinal);
+        var publish = source.IndexOf("PublishScopedTotals(financial, displayed, expected);", read, StringComparison.Ordinal);
         Assert.True(guard >= 0 && read > guard && publish > read);
         Assert.Contains("!financial.Cursor.IsCompletedContinuationOf(displayed)", source[read..publish]);
         Assert.Contains("if (nonce is not null ? ScopedContextCurrent() :", source);
+        Assert.Contains("ReferenceEquals(_totalsFeedOwner, _scopedCursor)", source);
+        var poll = source[source.IndexOf("private async Task PollScopedTotalsAsync()", StringComparison.Ordinal)..
+            source.IndexOf("// ------------------------------------------------------------------ show", StringComparison.Ordinal)];
+        Assert.Contains("CanPollScopedTotals()", poll);
+        Assert.Contains("_totalsFeedVisit == visit", poll);
+        Assert.Contains("ReferenceEquals(original, _scopedTotalsGridOriginal)", poll);
+        Assert.Contains("ReferenceEquals(observed, _totalsFeedObserved)", poll);
+        Assert.Contains("if (!Current()) return;", poll);
+        Assert.Contains("PublishScopedTotals(financial, owner, revision)", poll);
+        Assert.Contains("_totalsFeedObserved = result.Checkpoint.Cursor;", poll);
+        Assert.Contains("_scopedTotalsGridOriginal = null;", poll);
+        Assert.Equal(2, source.Split("await _totalsReadGate.WaitAsync(token)").Length - 1);
+        Assert.Equal(2, source.Split("finally { _totalsReadGate.Release(); }").Length - 1);
+        Assert.Contains("TotalsPanel.IsVisibleChanged", Read("EstimateView.ScopedFeed.cs"));
+        Assert.Contains("await PollScopedTotalsAsync();", Read("EstimateView.ScopedFeed.cs"));
     }
 
     [Fact]
