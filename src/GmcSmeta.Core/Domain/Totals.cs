@@ -58,10 +58,11 @@ public static partial class Totals
             : Calculate(TagRules.Load(conn), ReadContracts(conn), ReadSystems(conn),
                 ReadPositions(conn), ReadPositionCounts(conn));
 
-    /// <summary>Selected documents only; caller owns a revision fence across batches.</summary>
+    /// <summary>Selected documents only; caller owns a revision fence or a validated snapshot across batches.</summary>
     public static IReadOnlyList<ContractTotals> ReadSelected(
         Microsoft.Data.SqlClient.SqlConnection conn, IEnumerable<int> contractIds,
-        CancellationToken token = default)
+        CancellationToken token = default,
+        Microsoft.Data.SqlClient.SqlTransaction? transaction = null, int? rehearsalSchema = null)
     {
         token.ThrowIfCancellationRequested();
         var ids = contractIds.Distinct().OrderBy(id => id).ToArray();
@@ -72,7 +73,8 @@ public static partial class Totals
         foreach (var batch in ids.Chunk(ContractReadScope.BatchSize))
         {
             token.ThrowIfCancellationRequested();
-            result.AddRange(ReadSqlBatch(conn, new ContractReadScope(batch), out _, token: token));
+            result.AddRange(ReadSqlBatch(conn, new ContractReadScope(batch), out _, token: token,
+                transaction: transaction, rehearsalSchema: rehearsalSchema));
         }
         token.ThrowIfCancellationRequested();
         return result;

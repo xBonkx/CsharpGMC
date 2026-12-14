@@ -552,17 +552,26 @@ public static partial class SqlServerStages
         ReadStageDistribution(conn, fullId, CancellationToken.None);
 
     public static (List<StageInfo> Stages, List<StageTableRow> Rows, StageInfo? Remaining) ReadStageDistribution(
-        SqlConnection conn, long fullId, CancellationToken token)
+        SqlConnection conn, long fullId, CancellationToken token) =>
+        ReadStageDistributionCore(conn, fullId, null, token);
+
+    // Both protocols use the same allocation projection. The scoped caller
+    // owns a read-only Snapshot across stages, allocations, totals and cursor.
+    private static (List<StageInfo> Stages, List<StageTableRow> Rows, StageInfo? Remaining) ReadStageDistributionCore(
+        SqlConnection conn, long fullId, SqlTransaction? transaction, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var all = ReadStagesOf(conn, fullId, true, null, token);
+        var all = ReadStagesOf(conn, fullId, true, transaction, token);
+        if (transaction is not null && all.Count(stage => stage.Rest) > 1)
+            throw new SqlWriteDependencyException("Неоднозначный документ остатка.");
         var stages = all.Where(stage => !stage.Rest).ToList();
-        return (stages, ReadStageTableRows(conn, fullId, stages, null, token: token),
-            all.FirstOrDefault(stage => stage.Rest));
+        return (stages, ReadStageTableRows(conn, fullId, stages, transaction, token: token,
+            requireCompleteMembership: transaction is not null), all.FirstOrDefault(stage => stage.Rest));
     }
 
     private static List<StageTableRow> ReadStageTableRows(SqlConnection conn, long fullId,
-        List<StageInfo> stages, SqlTransaction? tx, CancellationToken token = default)
+        List<StageInfo> stages, SqlTransaction? tx, CancellationToken token = default,
+        bool requireCompleteMembership = false)
     {
         token.ThrowIfCancellationRequested();
         var maps = stages.Select(_ => new Dictionary<long, decimal>()).ToList();
@@ -584,7 +593,12 @@ public static partial class SqlServerStages
             {
                 token.ThrowIfCancellationRequested();
                 var stageId = SqlInteger.ReadInt64(r, 0);
-                if (!byId.TryGetValue(stageId, out var map)) continue;
+                if (!byId.TryGetValue(stageId, out var map))
+                {
+                    if (requireCompleteMembership)
+                        throw new SqlWriteDependencyException("Позиция вне прочитанного состава этапов.");
+                    continue;
+                }
                 var srcId = SqlInteger.ReadInt64(r, 1);
                 var qty = r.IsDBNull(2) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(2), CultureInfo.InvariantCulture));
                 // Multiple physical rows for one stage/source are ambiguous.
@@ -622,6 +636,12 @@ public static partial class SqlServerStages
             }
         }
         token.ThrowIfCancellationRequested();
+        if (requireCompleteMembership)
+        {
+            var sourceIds = rows.Select(row => row.SrcId).ToHashSet();
+            if (maps.Any(map => map.Keys.Any(id => !sourceIds.Contains(id))))
+                throw new SqlWriteDependencyException("В этапе обнаружена позиция чужого полного КП.");
+        }
         return rows;
     }
 

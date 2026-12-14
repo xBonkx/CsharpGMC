@@ -76,8 +76,10 @@ public static partial class SqlServerStages
     private static string? FullMutationProblem(SqlConnection conn, SqlTransaction? tx,
         long fullId, CancellationToken token)
     {
-        var contractHint = tx is null ? "" : " WITH (UPDLOCK,HOLDLOCK)";
-        var objectHint = tx is null ? "" : " WITH (HOLDLOCK)";
+        // A scoped read-only snapshot must not acquire the writer's locks.
+        var writing = tx is not null && tx.IsolationLevel != IsolationLevel.Snapshot;
+        var contractHint = writing ? " WITH (UPDLOCK,HOLDLOCK)" : "";
+        var objectHint = writing ? " WITH (HOLDLOCK)" : "";
         using var cmd = new SqlCommand(
             "SELECT c.kind,c.stage_of,c.locked,o.archived FROM dbo.contracts c" + contractHint +
             " JOIN dbo.objects o" + objectHint + " ON o.id=c.object_id WHERE c.id=@id",

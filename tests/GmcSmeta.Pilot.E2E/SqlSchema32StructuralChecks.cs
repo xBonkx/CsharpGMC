@@ -179,6 +179,15 @@ internal static class SqlSchema32StructuralChecks
             return result.ToArray();
         },default));
         Check(stages.Length==4,"Missing stage fixture.");
+        var distribution=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,stages[0].Full));
+        Check(distribution.Cursor.ProtocolEpoch==epoch && distribution.FullName=="S1 stage parent" &&
+            distribution.Stages.Count==3 && distribution.Remaining?.Id==stages[3].Stage &&
+            distribution.Rows.Count==1 && distribution.Rows[0].Qty==10m &&
+            distribution.Rows[0].PerStage.SequenceEqual(new[]{2m,3m,0m}) && distribution.Rows[0].Rest==5m &&
+            distribution.Totals.Count==4 &&
+            distribution.Totals.Single(t=>t.Id==stages[0].Stage).Materials==4m &&
+            distribution.Totals.Single(t=>t.Id==stages[3].Stage).Materials==10m,
+            "Scoped distribution lost allocations, remainder or canonical totals.");
         SqlStageRenameCommand.Original Stage(int index)=>Await(SqlStageRenameCommand.CaptureOwnedSchema32Async(
             cs,nonce,stages[index].Full,stages[index].Stage));
         SqlStageRenameCommand StageRename(int index,string name,Guid owner)=>SqlStageRenameCommand.CreateOwnedSchema32(
@@ -256,6 +265,16 @@ internal static class SqlSchema32StructuralChecks
         catch(SqlWriteDependencyException) { }
         var recompute=StageTarget(1,null,session);
         Applied(recompute.Intent,recompute);
+        var currentDistribution=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(
+            cs,nonce,stages[0].Full,distribution.Cursor));
+        Check(currentDistribution.Cursor.ProtocolEpoch==epoch &&
+            currentDistribution.Cursor.Version>=distribution.Cursor.Version &&
+            currentDistribution.Stages[0].Name=="S1 stage parent — First renamed" &&
+            currentDistribution.Stages[0].StageSum==123m &&
+            currentDistribution.Rows[0].PerStage.SequenceEqual(distribution.Rows[0].PerStage) &&
+            currentDistribution.Rows[0].Rest==distribution.Rows[0].Rest,
+            "Scoped distribution did not converge to confirmed stage changes.");
+        Pass("s1_schema32_stage_distribution_coherent_cursor_allocations_and_totals");
         Pass("s1_schema32_stage_target_atomic_parent_money_and_signed_barrier");
         var delayedTarget=StageTarget(1,222m,session);
         var delayedTransfer=Move(Transfer());

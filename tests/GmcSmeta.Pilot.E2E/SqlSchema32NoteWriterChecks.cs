@@ -262,6 +262,20 @@ internal static class SqlSchema32NoteWriterChecks
                     (@obj,N'kp',N'S1 stage parent — Two',N'',N'',N'',22,20,3,N'',N'',2,SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@full,2,NULL),
                     (@obj,N'kp',N'S1 stage parent — Locked',N'',N'',N'',22,30,4,N'',N'',3,SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',1,N'',@full,3,NULL),
                     (@obj,N'kp',N'Остаток',N'',N'',N'',22,40,5,N'',N'',4,SYSUTCDATETIME(),N'sum',0,N'',N'',1,N'',N'',0,N'',0,N'',@full,4,NULL);
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                    VALUES(@full,N'S1 stage system',0,N'',N'');
+                DECLARE @sys bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
+                    VALUES(@sys,N'S1 stage source',10,2,0,0);
+                DECLARE @src bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num,stage_sys_src)
+                    SELECT id,N'S1 stage system',0,N'',N'',@sys FROM dbo.contracts
+                    WHERE stage_of=@full AND stage_no IN (1,2,4);
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order],stage_src)
+                    SELECT sy.id,N'S1 stage source',CASE s.stage_no WHEN 1 THEN 2 WHEN 2 THEN 3 ELSE 5 END,2,0,0,@src
+                    FROM dbo.systems sy JOIN dbo.contracts s ON s.id=sy.contract_id
+                    WHERE s.stage_of=@full AND sy.stage_sys_src=@sys;
+                IF @@ROWCOUNT<>3 THROW 51007,'Missing stage allocation evidence',1;
                 """, tx);
             // Exact text originals for the owned history rehearsal, before guards.
             using (var notes = new SqlCommand("""

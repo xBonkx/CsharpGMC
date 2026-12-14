@@ -184,7 +184,9 @@ public sealed class StagesDialogLifecycleTests
     {
         var sql = Source("GmcSmeta.Core/Db/SqlServerStages.cs");
         Assert.Contains("ReadStageTableRows(conn, fullId, stages, tx)", sql);
-        Assert.Contains("ReadStageTableRows(conn, fullId, stages, null, token: token)", sql);
+        Assert.Contains("ReadStageDistributionCore(conn, fullId, null, token)", sql);
+        Assert.Contains("ReadStageTableRows(conn, fullId, stages, transaction, token: token,", sql);
+        Assert.Contains("requireCompleteMembership: transaction is not null", sql);
         Assert.Contains("WHERE c.stage_of=@full AND ISNULL(c.stage_rest,0)=0", sql);
         Assert.Contains("!map.TryAdd(srcId, qty)", sql);
         Assert.Contains("p.parent_id IS NULL AND p.out_of_kp=0", sql);
