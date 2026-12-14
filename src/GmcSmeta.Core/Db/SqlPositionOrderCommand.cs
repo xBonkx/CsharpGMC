@@ -37,7 +37,7 @@ internal sealed class SqlPositionOrderOriginal
                   WHERE root.id=sy.parent_id AND root.contract_id=@id AND root.parent_id IS NULL AND root.stage_sys_src IS NULL))
               AND NOT EXISTS(SELECT 1 FROM dbo.systems linked WHERE linked.stage_sys_src=sy.id)
               AND NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=@id);
-            SELECT TOP(33) p.id,p.parent_id,p.[order] FROM dbo.positions p
+            SELECT TOP(@limit) p.id,p.parent_id,p.[order] FROM dbo.positions p
             WHERE p.system_id=@system
               AND NOT EXISTS(SELECT 1 FROM dbo.positions bad WHERE bad.system_id=@system AND
                   (bad.stage_src IS NOT NULL OR bad.out_of_kp<>0 OR EXISTS(SELECT 1 FROM dbo.positions linked WHERE linked.stage_src=bad.id)
@@ -50,6 +50,7 @@ internal sealed class SqlPositionOrderOriginal
             """,conn,tx);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;
         cmd.Parameters.Add("@system",SqlDbType.BigInt).Value=systemId;
+        cmd.Parameters.Add("@limit",SqlDbType.Int).Value=SqlSectionOrderOriginal.MaxSections+1;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token);
         var identity=SqlTotalsArticleOriginal.ReadCurrentResult(reader,contractId,token,true);
@@ -120,6 +121,8 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
             }))
             .Concat(intent.Expectations.Select(e=>SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared)))
             .Concat(intent.Changes.Select(c=>SqlPlainPositionRead.FieldScope(c.Target,SqlWriteLockMode.Exclusive))));
+        if(scope.Requests.Count+2>SqlWriteScopeLocks.MaxRequests)
+            throw new SqlWriteDependencyException("Complete reorder exceeds the transaction scope budget.");
     }
 
     internal static SqlPositionOrderCommand CreateOwnedSchema32(string nonce,SqlPositionOrderOriginal original,

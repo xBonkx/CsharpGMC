@@ -38,8 +38,17 @@ internal static class SqlSchema32PositionOrderChecks
         var normal=new[]{roots[0].Id,children[0].Id,children[1].Id,roots[1].Id};
         var reordered=new[]{roots[1].Id,roots[0].Id,children[1].Id,children[0].Id};
         Check(Execute(Make(original,reordered)).State==SqlWriteExecutionState.Rejected,"Disabled position order executed.");
-        try { _=Capture(largeSystem); throw new Exception("Oversized position scope admitted."); }
-        catch(SqlWriteDependencyException) { }
+        var largeCount=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("SELECT COUNT(*) FROM dbo.positions WHERE system_id=@id",conn,tx);
+            cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=largeSystem;
+            return Convert.ToInt32(cmd.ExecuteScalar());
+        },default));
+        if(largeCount>SqlSectionOrderOriginal.MaxSections)
+        {
+            try { _=Capture(largeSystem); throw new Exception("Oversized position scope admitted."); }
+            catch(SqlWriteDependencyException) { }
+        }
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
@@ -89,6 +98,53 @@ internal static class SqlSchema32PositionOrderChecks
             SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,stale.Intent).State==SqlWriteExecutionState.ConfirmedFenced &&
             Execute(stale).State==SqlWriteExecutionState.ConfirmedFenced,"Stale position order overwrote peer or replayed.");
         Pass("s1_schema32_position_order_exact_history_peer_overlap_and_fence");
+
+        // Extend the same owned fixture to the exact common limit, exercise
+        // one complete atomic reorder and inverse, then restore its shape.
+        var count=SqlSectionOrderOriginal.MaxSections-before.Length;
+        var seedTag="S1 order "+Guid.NewGuid().ToString("N");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var seed=new SqlCommand("""
+                WITH numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<@count)
+                INSERT dbo.positions(system_id,name,[order])
+                SELECT @system,@tag,1000+n FROM numbers OPTION(MAXRECURSION 100);
+                """,conn,tx);
+            seed.Parameters.Add("@system",SqlDbType.BigInt).Value=system;
+            seed.Parameters.Add("@tag",SqlDbType.NVarChar,64).Value=seedTag;
+            seed.Parameters.Add("@count",SqlDbType.Int).Value=count;
+            Check(seed.ExecuteNonQuery()==count,"Incomplete maximum reorder fixture.");
+            tx.Commit();
+        }
+        var maximum=Capture();
+        Check(maximum.Entries.Count==SqlSectionOrderOriginal.MaxSections,"Missing maximum reorder tree.");
+        var childrenByRoot=maximum.Entries.ToLookup(e=>e.ParentId);
+        var largeOrder=childrenByRoot[null].OrderByDescending(e=>e.Order).ThenByDescending(e=>e.Id)
+            .SelectMany(root=>new[]{root}.Concat(childrenByRoot[root.Id].OrderBy(e=>e.Order).ThenBy(e=>e.Id)))
+            .Select(e=>e.Id).ToArray();
+        var large=Make(maximum,largeOrder);
+        Check(large.PrepareScope(large.Intent).Requests.Count+2<=SqlWriteScopeLocks.MaxRequests,
+            "Maximum reorder exceeded common scope budget.");
+        var largeAck=Applied(large);
+        Check(largeAck.Receipt?.Changes.Count==maximum.Entries.Count &&
+            Capture().Entries.OrderBy(e=>e.Order).Select(e=>e.Id).SequenceEqual(largeOrder),
+            "Maximum reorder lost atomic receipt.");
+        Applied(large.CreateInverse(session,largeAck,Guid.NewGuid()));
+        Check(Capture().Entries.SequenceEqual(maximum.Entries),"Maximum reorder inverse lost native order.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var cleanup=new SqlCommand("DELETE dbo.positions WHERE system_id=@system AND name=@tag",conn,tx);
+            cleanup.Parameters.Add("@system",SqlDbType.BigInt).Value=system;
+            cleanup.Parameters.Add("@tag",SqlDbType.NVarChar,64).Value=seedTag;
+            Check(cleanup.ExecuteNonQuery()==count,"Maximum reorder fixture cleanup failed.");
+            tx.Commit();
+        }
+        Check(Capture().Entries.SequenceEqual(before),"Maximum reorder fixture changed existing positions.");
+        Pass("s1_schema32_position_order_maximum_tree_atomic_receipt_and_inverse");
         return new(outcomes.ToArray(),redo,Make(Capture(),reordered));
     }
 }

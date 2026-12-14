@@ -7,7 +7,10 @@ namespace GmcSmeta.Core.Db;
 /// stage or act references. Names and monetary values are not order originals.</summary>
 internal sealed class SqlSectionOrderOriginal
 {
-    internal const int MaxSections = 32;
+    // Position order has the larger plan: at most 8 scopes per row plus
+    // document/system identity and the two executor reservations. 96 keeps
+    // both complete trees below the common 1000-scope and SQL parameter limits.
+    internal const int MaxSections = 96;
     internal sealed record Entry(long Id, long? ParentId, int Order);
     internal SqlTotalsArticleOriginal Identity { get; }
     internal IReadOnlyList<Entry> Entries { get; }
@@ -25,7 +28,7 @@ internal sealed class SqlSectionOrderOriginal
     {
         if (entries.Count is < 2 or > MaxSections || entries.Any(e => e.Id <= 0) ||
             entries.Select(e => e.Id).Distinct().Count() != entries.Count)
-            throw new SqlWriteDependencyException("Exact complete section tree of 2–32 entries required.");
+            throw new SqlWriteDependencyException($"Exact complete section tree of 2–{MaxSections} entries required.");
         var roots = entries.Where(e => e.ParentId is null).Select(e => e.Id).ToHashSet();
         if (entries.Any(e => e.ParentId is long parent && !roots.Contains(parent)))
             throw new SqlWriteDependencyException("Only a two-level section tree is admitted.");
@@ -73,7 +76,7 @@ internal sealed class SqlSectionOrderOriginal
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         using var cmd=new SqlCommand(SqlPlainPositionRead.WithSchema32Eligibility(SqlTotalsArticleOriginal.OriginalSql) + "\n" + """
-            SELECT TOP(33) sy.id,sy.parent_id,sy.[order] FROM dbo.systems sy
+            SELECT TOP(@limit) sy.id,sy.parent_id,sy.[order] FROM dbo.systems sy
             WHERE sy.contract_id=@id AND sy.stage_sys_src IS NULL
               AND NOT EXISTS(SELECT 1 FROM dbo.systems bad WHERE bad.contract_id=@id AND bad.stage_sys_src IS NOT NULL)
               AND NOT EXISTS(SELECT 1 FROM dbo.systems linked JOIN dbo.systems src ON linked.stage_sys_src=src.id WHERE src.contract_id=@id)
@@ -88,6 +91,7 @@ internal sealed class SqlSectionOrderOriginal
             ORDER BY sy.id;
             """,conn,tx);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;
+        cmd.Parameters.Add("@limit",SqlDbType.Int).Value=MaxSections+1;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token);
         var identity=SqlTotalsArticleOriginal.ReadCurrentResult(reader,contractId,token,true);
@@ -152,6 +156,8 @@ internal sealed class SqlSectionOrderCommand : ISqlWriteAdapter
             }))
             .Concat(intent.Expectations.Select(e=>SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared)))
             .Concat(intent.Changes.Select(c=>SqlPlainPositionRead.FieldScope(c.Target,SqlWriteLockMode.Exclusive))));
+        if(scope.Requests.Count+2>SqlWriteScopeLocks.MaxRequests)
+            throw new SqlWriteDependencyException("Complete reorder exceeds the transaction scope budget.");
     }
 
     internal static SqlSectionOrderCommand CreateOwnedSchema32(string nonce,SqlSectionOrderOriginal original,

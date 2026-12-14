@@ -33,12 +33,18 @@ public sealed class SqlScopedOrderTests
             [new(10,null,0),new(11,10,1),new(12,11,2)]));
         Assert.Throws<SqlWriteDependencyException>(()=>SqlSectionOrderOriginal.RequireTree(
             [new(10,null,0),new(11,99,1)]));
+        var limit=SqlSectionOrderOriginal.MaxSections;
+        var maximum=Enumerable.Range(1,limit).Select(id=>new SqlSectionOrderOriginal.Entry(id,null,id)).ToArray();
+        SqlSectionOrderOriginal.RequireTree(maximum);
+        Assert.True(SqlSectionOrderOriginal.MatchesDisplayedTree(maximum,maximum.Select(e=>(e.Id,e.ParentId))));
+        Assert.Equal(maximum.Reverse().Select(e=>e.Id),
+            SqlSectionOrderOriginal.RequirePermutation(maximum,maximum.Reverse().Select(e=>e.Id)));
         Assert.Throws<SqlWriteDependencyException>(()=>SqlSectionOrderOriginal.RequireTree(
-            Enumerable.Range(1,33).Select(id=>new SqlSectionOrderOriginal.Entry(id,null,id)).ToArray()));
+            Enumerable.Range(1,limit+1).Select(id=>new SqlSectionOrderOriginal.Entry(id,null,id)).ToArray()));
         var count=0;
         IEnumerable<long> TooMany() { while(true) yield return ++count; }
         Assert.Throws<ArgumentException>(()=>SqlSectionOrderOriginal.RequirePermutation(Tree(),TooMany()));
-        Assert.Equal(33,count);
+        Assert.Equal(limit+1,count);
     }
 
     [Fact]
