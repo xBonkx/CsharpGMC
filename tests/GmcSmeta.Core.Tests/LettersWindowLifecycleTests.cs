@@ -126,8 +126,19 @@ public sealed class LettersWindowLifecycleTests
         Assert.Contains("zipPath.StartsWith(Root.TrimEnd", backup);
         Assert.Contains("ExportFilePublication.Write(zipPath, stream => WriteBackup(stream));", backup);
         Assert.Contains("new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true)", backup);
-        Assert.Contains("AddJson(zip, \"history.json\"", backup);
+        Assert.Contains("AddJson(zip, \"history.json\", snapshot.History);", backup);
+        Assert.Contains("var letters = snapshot.Letters;", backup);
+        AssertBefore(backup, "private void WriteBackup", "SqlServerLettersBackup.Capture(_connectionString)", "new ZipArchive(");
+        Assert.DoesNotContain("Sql.List()", backup);
+        Assert.DoesNotContain("SqlServerLettersBackup.ExportHistory", backup);
         Assert.DoesNotContain("ZipFile.Open(zipPath", backup);
+
+        var sql = Source(Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerLettersBackup.cs"));
+        AssertBefore(sql, "public static ArchiveSnapshot Capture", "SqlWriteClientAdmission.RequireLegacyWorkspace(conn)", "conn.BeginTransaction(");
+        Assert.Contains("state == 1 ? IsolationLevel.Snapshot : IsolationLevel.Serializable", sql);
+        AssertBefore(sql, "public static ArchiveSnapshot Capture", "SqlServerLetters.ListSql + \"; \" + HistorySql", "r.NextResult()");
+        AssertBefore(sql, "public static ArchiveSnapshot Capture", "history = ReadHistory(r);", "tx.Commit();");
+        AssertBefore(sql, "public static ArchiveSnapshot Capture", "tx.Commit();", "return new ArchiveSnapshot(letters, history);");
     }
 
     [Fact]
