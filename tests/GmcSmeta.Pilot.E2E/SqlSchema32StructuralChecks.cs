@@ -367,6 +367,26 @@ internal static class SqlSchema32StructuralChecks
             using var cmd=new SqlCommand("SELECT id FROM dbo.contracts WHERE name=N'S1 creation parent'",conn,tx);
             return SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct));
         },default));
+        // Repeated external directory references must survive deletion and
+        // restoration without losing the root/component source relationships.
+        long creationCatalog;
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var seed=new SqlCommand("""
+                INSERT dbo.catalog_items([key],name,unit) VALUES(@key,N'S1 restore reference',N'шт');
+                DECLARE @catalog bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                UPDATE p SET catalog_item_id=@catalog FROM dbo.positions p
+                JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=@full;
+                IF @@ROWCOUNT<>2 THROW 51007,'Unexpected stage source fixture',1;
+                SELECT @catalog;
+                """,conn,tx);
+            seed.Parameters.Add("@key",SqlDbType.NVarChar,600).Value="S1 restore "+Guid.NewGuid().ToString("N");
+            seed.Parameters.Add("@full",SqlDbType.BigInt).Value=creationParent;
+            creationCatalog=SqlInteger.RequireInt64(seed.ExecuteScalar());
+            tx.Commit();
+        }
         SqlStageCreationCommand CreateStage(bool rest,Guid owner)=>SqlStageCreationCommand.CreateOwnedSchema32(
             nonce,Await(SqlStageCreationCommand.CaptureOwnedSchema32Async(cs,nonce,creationParent,rest)),Guid.NewGuid(),owner);
         var disabledCreation=CreateStage(false,session);
@@ -727,6 +747,24 @@ internal static class SqlSchema32StructuralChecks
             afterStageRestore.Rows.Single().Rest==8m &&
             SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,restoreStage.Intent).State==SqlWriteExecutionState.ConfirmedApplied,
             "Stage restoration, new identity, remainder or journal not confirmed.");
+        var restoredLinks=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT COUNT_BIG(*) FROM dbo.positions p
+                JOIN dbo.systems sy ON sy.id=p.system_id
+                JOIN dbo.positions src ON src.id=p.stage_src
+                JOIN dbo.systems sourceSystem ON sourceSystem.id=src.system_id
+                WHERE sy.contract_id=@stage AND sourceSystem.contract_id=@full
+                  AND p.catalog_item_id=@catalog AND src.catalog_item_id=@catalog
+                  AND (p.parent_id IS NULL AND src.parent_id IS NULL OR EXISTS(
+                      SELECT 1 FROM dbo.positions root WHERE root.id=p.parent_id AND root.stage_src=src.parent_id));
+                """,conn,tx);
+            cmd.Parameters.Add("@stage",SqlDbType.BigInt).Value=restoredStageId;
+            cmd.Parameters.Add("@full",SqlDbType.BigInt).Value=creationParent;
+            cmd.Parameters.Add("@catalog",SqlDbType.BigInt).Value=creationCatalog;
+            return SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct));
+        },default));
+        Check(restoredLinks==2,"Restore lost a shared catalog reference or exact root/component source link.");
         Pass("s1_schema32_stage_restore_exact_snapshot_new_ids_and_overrun_rollback");
         var delayedAllocation=Allocation(2m,null,session);
         var delayedCreation=CreateStage(false,session);
