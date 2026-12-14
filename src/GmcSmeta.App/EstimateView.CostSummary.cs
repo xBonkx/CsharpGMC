@@ -156,10 +156,14 @@ public partial class EstimateView
     private int _summaryLoadVersion;
     private readonly GridSearchRequestSlot _summaryLoadRequest = new();
     private string _summaryRevision = "";
+    private SqlWriteFeedCursor? _scopedSummaryCursor;
+    private SqlWriteFeedCursor? _scopedSummaryOwner;
     private bool SummarySnapshotReady => !_detached && !_summaryLoading && !_summaryBusy && !_summarySearchDirty &&
         !_serverConflict && !_refreshing && (Volatile.Read(ref _pendingWrites) == 0 ||
             _summaryCellWorkerActive && Volatile.Read(ref _pendingWrites) == 1) &&
-        !string.IsNullOrWhiteSpace(_summaryRevision) && _summaryRevision == _serverRevision;
+        !string.IsNullOrWhiteSpace(_summaryRevision) && _summaryRevision == _serverRevision &&
+        (_scopedReadNonce is null || (_scopedSummaryCursor is { IsPartial: false } cursor &&
+            ReferenceEquals(_scopedSummaryOwner, _scopedCursor) && cursor.IsCompletedContinuationOf(_scopedCursor)));
     private List<MenuItem> _summaryMissingItems = new();
 
     private static readonly (string Key, string Text)[] SummaryMissingKinds =
@@ -194,6 +198,7 @@ public partial class EstimateView
         _summaryExcelCancellation?.Cancel();
         CancelSummaryRead();
         _summaryRevision = "";
+        _scopedSummaryCursor = _scopedSummaryOwner = null;
         _costSummaryData = null;
         _summaryPublishedAmounts = null;
         _summaryPublishedKpGroups = null;
@@ -238,6 +243,7 @@ public partial class EstimateView
         CancelSummarySearchProjection();
         _summaryLoading = true;
         _summaryRevision = "";
+        _scopedSummaryCursor = _scopedSummaryOwner = null;
         SummaryUpdateTransferButton();
         var version = ++_summaryLoadVersion;
         using var request = _summaryLoadRequest.Begin();
@@ -254,17 +260,18 @@ public partial class EstimateView
                         throw new InvalidOperationException("Сначала обновите документ S-01.");
                     var scopedData = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connection, nonce, (conn, tx, ct) =>
                     {
-                        _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+                        var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
                         var summary = SqlServerCostSummary.Summary(conn, contract, out var document, out _, ct,
                             transaction: tx, rehearsalSchema: 32);
                         if (document is null || document.Id != contract)
                             throw new SqlWriteDependencyException("Документ сводной недоступен.");
-                        return summary;
+                        return (Data: summary, Cursor: cursor);
                     }, token);
-                    var scopedPrepared = PrepareSummaryProjection(scopedData, options, token, cache);
-                    return (Data: (CostSummaryData?)scopedData, Revision: expected, Missing: (CostMissingPriceIndex?)scopedPrepared.Missing,
+                    var scopedPrepared = PrepareSummaryProjection(scopedData.Data, options, token, cache);
+                    return (Data: (CostSummaryData?)scopedData.Data, Revision: expected, Missing: (CostMissingPriceIndex?)scopedPrepared.Missing,
                         Labels: (Dictionary<long, string>?)scopedPrepared.Input.Labels, Search: (CostSummarySearchIndex?)scopedPrepared.Input.Index,
-                        Baseline: (CellWriteBaseline?)null, Prepared: (PreparedSummaryProjection?)scopedPrepared);
+                        Baseline: (CellWriteBaseline?)null, Prepared: (PreparedSummaryProjection?)scopedPrepared,
+                        Cursor: (SqlWriteFeedCursor?)scopedData.Cursor);
                 }
                 using var conn = await SqlServerDatabase.OpenAsync(connection, token).ConfigureAwait(false);
                 var before = await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false);
@@ -272,7 +279,7 @@ public partial class EstimateView
                 if (before != expected || CostTabRevisionPolicy.CanReuse(expected, ownRevision, before, force))
                     return (Data: (CostSummaryData?)null, Revision: before, Missing: (CostMissingPriceIndex?)null,
                         Labels: (Dictionary<long, string>?)null, Search: (CostSummarySearchIndex?)null, Baseline: (CellWriteBaseline?)null,
-                        Prepared: (PreparedSummaryProjection?)null);
+                        Prepared: (PreparedSummaryProjection?)null, Cursor: (SqlWriteFeedCursor?)null);
                 var data = CostFinancialSnapshot.CanReuse(cachedSummary, cachedRevision, before)
                     ? cachedSummary! : SqlServerCostSummary.Summary(conn, contract, token);
                 var baseline = publishedBaseline ?? SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract, token);
@@ -284,15 +291,16 @@ public partial class EstimateView
                 var prepared = PrepareSummaryProjection(data, options, token, cache);
                 return (Data: (CostSummaryData?)data, Revision: before, Missing: (CostMissingPriceIndex?)prepared.Missing,
                     Labels: (Dictionary<long, string>?)prepared.Input.Labels, Search: (CostSummarySearchIndex?)prepared.Input.Index,
-                    Baseline: baseline, Prepared: (PreparedSummaryProjection?)prepared);
+                    Baseline: (CellWriteBaseline?)baseline, Prepared: (PreparedSummaryProjection?)prepared, Cursor: (SqlWriteFeedCursor?)null);
             }, token);
             if (!CostReadCurrent(request, version, _summaryLoadVersion, contract, connection) || _detached ||
                 _scopedReadNonce != nonce) return;
             if (nonce is not null)
             {
                 if (_visibleEstimateMode != "summary" || expected != _serverRevision ||
-                    !ReferenceEquals(displayed, _scopedCursor) || Volatile.Read(ref _pendingWrites) != 0 ||
-                    HasGridEdit(SummaryGrid)) return;
+                    !ReferenceEquals(displayed, _scopedCursor) ||
+                    snapshot.Cursor?.IsCompletedContinuationOf(displayed) != true ||
+                    Volatile.Read(ref _pendingWrites) != 0 || HasGridEdit(SummaryGrid)) return;
             }
             else if (!ConfirmCostTabRevision(expected, snapshot.Revision)) return;
             if (snapshot.Data is null)
@@ -304,7 +312,9 @@ public partial class EstimateView
             }
             using var bind = StartupTrace.Measure("embedded_summary_bind");
             _summaryCellBaseline = snapshot.Baseline;
-            _summaryCellBaselineRevision = snapshot.Revision;
+            _summaryCellBaselineRevision = nonce is null ? snapshot.Revision : "";
+            _scopedSummaryCursor = snapshot.Cursor;
+            _scopedSummaryOwner = nonce is not null ? displayed : null;
             _costSummaryData = snapshot.Data;
             _summaryPreparedProjection = snapshot.Prepared;
             _summaryMissingIndex = snapshot.Missing!;
