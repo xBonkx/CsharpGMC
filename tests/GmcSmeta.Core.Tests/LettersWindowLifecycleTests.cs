@@ -93,6 +93,18 @@ public sealed class LettersWindowLifecycleTests
         Assert.Contains("MatchesList(item, query, status) && (belongs is null || belongs(item))", code);
         Assert.Contains("StringComparison.CurrentCultureIgnoreCase", code);
         Assert.Contains("ORDER BY updated_utc DESC,id DESC", code);
+        var ensure = code[code.IndexOf("public void EnsureSchema()", StringComparison.Ordinal)..
+            code.IndexOf("private const string Schema =", StringComparison.Ordinal)];
+        var fastPath = ensure.IndexOf("SqlInteger.RequireInt64(ready.ExecuteScalar()) == 1) return;", StringComparison.Ordinal);
+        var transaction = ensure.IndexOf("conn.BeginTransaction()", StringComparison.Ordinal);
+        var schemaLock = ensure.IndexOf("GMC.Letters.Schema", StringComparison.Ordinal);
+        var recheck = ensure.IndexOf("SchemaReadyPredicate", schemaLock, StringComparison.Ordinal);
+        var visibility = ensure.IndexOf("SqlWriteProtocolAdmission.MetadataVisiblePredicate", StringComparison.Ordinal);
+        var protocol = ensure.IndexOf("OBJECT_ID(N'dbo.gmc_write_protocol') IS NOT NULL", StringComparison.Ordinal);
+        var ddl = ensure.IndexOf(" + Schema, conn, tx)", StringComparison.Ordinal);
+        Assert.True(fastPath >= 0 && fastPath < transaction && transaction < schemaLock &&
+            schemaLock < recheck && recheck < visibility && visibility < protocol && protocol < ddl);
+        Assert.Contains("THROW 51006,'Letter schema requires explicit migration',1;", ensure);
     }
 
     [Fact]
