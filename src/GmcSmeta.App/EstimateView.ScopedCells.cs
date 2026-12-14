@@ -34,25 +34,46 @@ public partial class EstimateView
         int contractId, EstimateDocument? document, CancellationToken token)
     {
         if (document is null || document.Locked) return null;
-        const SqlPositionFeedFields fields = SqlPositionFeedFields.Note | SqlPositionFeedFields.FormulaNumeric;
-        var ids = document.Rows.Where(r => !r.IsSystem && !r.IsSub && !r.OutOfKp && r.Id > 0)
-            .Select(r => (long)r.Id).Distinct().Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
+        return ReadScopedCellsForIds(conn, tx, nonce, contractId,
+            document.Rows.Where(r => !r.IsSystem && !r.IsSub && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id),
+            SqlPositionFeedFields.Note | SqlPositionFeedFields.FormulaNumeric, token,
+            includeEstimateFields: true, includeCostNote: true);
+    }
+
+    private static ScopedCells? ReadScopedCellsForIds(SqlConnection conn, SqlTransaction tx, string nonce,
+        int contractId, IEnumerable<long> candidates, SqlPositionFeedFields fields, CancellationToken token,
+        bool includeEstimateFields = false, bool includeCostNote = false, Guid? expectedEpoch = null)
+    {
+        var ids = candidates.Distinct().Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
+        // Internal material notes use the same owned note adapter, without
+        // fetching the unrelated customer note in the materials projection.
+        var admission = includeCostNote ? fields | SqlPositionFeedFields.Note : fields;
         if (ids.Length == 0 || ids.Length > SqlFeedSnapshot.MaxLargeRows ||
-            !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, fields, token)) return null;
+            !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, admission, token)) return null;
         var notes = new Dictionary<long, SqlNoteWriteBaseline>();
         var numbers = new Dictionary<(long, string), SqlScopedNumericCell>();
         var additionalText = new Dictionary<(long, string), SqlNoteWriteBaseline>();
         var budget = new SqlFeedProjectionBudget();
         try
         {
-            foreach (var candidates in ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+            foreach (var chunk in ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
             {
                 var eligible = SqlPlainPositionRead.ReviewSchema32NoteTargets(conn, tx, nonce,
-                    candidates.Select(id => ((long)contractId, id)).ToArray(), token).ToArray();
+                    chunk.Select(id => ((long)contractId, id)).ToArray(), token).ToArray();
                 foreach (var batch in SqlFeedSnapshot.Batches(eligible, fields))
                 {
                     var projection = SqlPositionFeedProjection.Read(conn, tx, contractId,
-                        batch.Select(id => (id, fields)).ToArray(), token, budget, schema32Fixture: true, includeEstimateFields: true, includeCostNote: true);
+                        batch.Select(id => (id, fields)).ToArray(), token, budget, schema32Fixture: true,
+                        includeEstimateFields: includeEstimateFields, includeCostNote: includeCostNote);
+                    var requiredNumbers = batch.Count * System.Numerics.BitOperations.PopCount((uint)(fields & SqlPositionFeedFields.Numeric));
+                    if (projection.Numbers.Count < requiredNumbers ||
+                        (!includeEstimateFields && projection.Numbers.Count != requiredNumbers) ||
+                        (includeCostNote && projection.AdditionalText.Count(t => t.Field == "cost_note") != batch.Count) ||
+                        (expectedEpoch is Guid epoch &&
+                            (projection.Numbers.Any(n => n.ProtocolEpoch != epoch) ||
+                             projection.Notes.Any(n => n.ProtocolEpoch != epoch) ||
+                             projection.AdditionalText.Any(n => n.ProtocolEpoch != epoch))))
+                        throw new SqlWriteDependencyException("Недоступны точные исходные значения S-01.");
                     foreach (var note in projection.Notes) notes.Add(note.PositionId, note);
                     foreach (var text in projection.AdditionalText) additionalText.Add((text.PositionId, text.Field), text);
                     foreach (var number in SqlScopedNumericCell.FromProjection(projection.Numbers, token))
