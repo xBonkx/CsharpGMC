@@ -132,85 +132,121 @@ public static partial class SqlServerStages
         bool verify = false) =>
         RefreshMoneyForStages(conn, tx, fullId, [stageId], verify);
 
-    // The full KP values/materials are invariant during this refresh: only
-    // stage contract money and linked system amounts are written. No cache
-    // survives the caller's transaction or any subsequent quantity change.
+    internal sealed record StageMoneyRefresh(long StageId, double? Smr, double Transport, double Pnr,
+        IReadOnlyDictionary<long, decimal>? Systems);
+
+    // One transaction-local plan for both the legacy refresh and the scoped
+    // confirmation. It is never cached across a change of quantities.
     private static void RefreshMoneyForStages(SqlConnection conn, SqlTransaction tx, long fullId,
         IEnumerable<long> stageIds, bool verify = false)
     {
         foreach (var ids in stageIds.Distinct().Chunk(250))
-        {
-            var eligible = new List<long>();
-            string fullMode = "";
-            decimal fullSmr = 0m, fullTransport = 0m, fullPnr = 0m;
-            using (var read = new SqlCommand { Connection = conn, Transaction = tx })
-            {
-                read.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
-                var names = AddStageMoneyIds(read, ids);
-                read.CommandText = """
-                    SELECT f.smr_mode,f.smr_amount,f.transport_amount,f.pnr_amount,s.id
-                    FROM dbo.contracts f CROSS JOIN dbo.contracts s
-                    WHERE f.id=@full AND s.stage_of=f.id AND s.object_id=f.object_id AND s.stage_sum IS NULL
-                      AND (ISNULL(s.locked,0)=0 OR ISNULL(s.stage_rest,0)=1)
-                      AND NOT EXISTS (SELECT 1 FROM dbo.contracts signed WHERE signed.stage_of=@full
-                          AND signed.stage_sum IS NOT NULL AND ISNULL(signed.stage_rest,0)=0)
-                      AND s.id IN (
-                    """ + names + ") ORDER BY s.id";
-                using var reader = read.ExecuteReader();
-                while (reader.Read())
-                {
-                    fullMode = reader.IsDBNull(0) ? "" : reader.GetString(0);
-                    fullSmr = Amount(reader, 1);
-                    fullTransport = Amount(reader, 2);
-                    fullPnr = Amount(reader, 3);
-                    eligible.Add(SqlInteger.ReadInt64(reader, 4));
-                }
-            }
-            if (eligible.Count == 0) continue;
-            var materials = MaterialsOfMany(conn, tx, eligible.Prepend(fullId));
-            var fullMaterials = materials[fullId];
-            var updateSmr = fullMode == "sum";
-            var systemAmounts = fullMode == "systems"
-                ? ReadSystemMoneyForStages(conn, tx, fullId, eligible) : null;
-            var pending = new List<SqlBatchCommand>(128);
-            var expected = verify ? new Dictionary<long, (double? Smr, double Transport, double Pnr)>() : null;
-            foreach (var stageId in eligible)
-            {
-                var share = StageMoneyAllocation.Share(fullMaterials, materials[stageId]);
-                var amounts = (Smr: updateSmr ? (double?)StageMoneyAllocation.Proportional(fullSmr, share) : null,
-                    Transport: (double)StageMoneyAllocation.Proportional(fullTransport, share),
-                    Pnr: (double)StageMoneyAllocation.Proportional(fullPnr, share));
-                expected?.Add(stageId, amounts);
-                // System-level refresh retains its original ordering relative to
-                // the contract update. Flush before the next system refresh.
-                if (fullMode == "systems")
-                {
-                    FlushWrites();
-                    WriteStageSystemAmounts(conn, tx, stageId, systemAmounts![stageId]);
-                }
-                var update = new SqlBatchCommand(
-                    "UPDATE dbo.contracts SET " + (updateSmr ? "smr_amount=@smr, " : "") +
-                    "transport_amount=@tr, pnr_amount=@pnr WHERE id=@id2 AND stage_of=@full");
-                if (amounts.Smr is double smr)
-                    update.Parameters.Add("@smr", SqlDbType.Float).Value = smr;
-                update.Parameters.Add("@tr", SqlDbType.Float).Value = amounts.Transport;
-                update.Parameters.Add("@pnr", SqlDbType.Float).Value = amounts.Pnr;
-                update.Parameters.Add("@id2", SqlDbType.BigInt).Value = stageId;
-                update.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
-                pending.Add(update);
-                if (pending.Count == 128) FlushWrites();
-            }
-            FlushWrites();
-            if (expected is not null)
-                VerifyRefreshedStageMoney(conn, tx, expected, systemAmounts);
+            ApplyStageMoneyRefresh(conn, tx, fullId, ReadStageMoneyRefresh(conn, tx, fullId, ids), verify);
+    }
 
-            void FlushWrites()
+    private static IReadOnlyList<StageMoneyRefresh> ReadStageMoneyRefresh(SqlConnection conn, SqlTransaction tx,
+        long fullId, long[] ids)
+    {
+        var eligible = new List<long>();
+        string fullMode = "";
+        decimal fullSmr = 0m, fullTransport = 0m, fullPnr = 0m;
+        using (var read = new SqlCommand { Connection = conn, Transaction = tx })
+        {
+            read.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+            var names = AddStageMoneyIds(read, ids);
+            read.CommandText = """
+                SELECT f.smr_mode,f.smr_amount,f.transport_amount,f.pnr_amount,s.id
+                FROM dbo.contracts f CROSS JOIN dbo.contracts s
+                WHERE f.id=@full AND s.stage_of=f.id AND s.object_id=f.object_id AND s.stage_sum IS NULL
+                  AND (ISNULL(s.locked,0)=0 OR ISNULL(s.stage_rest,0)=1)
+                  AND NOT EXISTS (SELECT 1 FROM dbo.contracts signed WHERE signed.stage_of=@full
+                      AND signed.stage_sum IS NOT NULL AND ISNULL(signed.stage_rest,0)=0)
+                  AND s.id IN (
+                """ + names + ") ORDER BY s.id";
+            using var reader = read.ExecuteReader();
+            while (reader.Read())
             {
-                if (pending.Count == 0) return;
-                if (SqlDmlCount.ExecuteBatch(conn, tx, pending).Any(count => count != 1))
-                    throw new DBConcurrencyException("Этап больше не существует или изменил принадлежность.");
-                pending.Clear();
+                fullMode = reader.IsDBNull(0) ? "" : reader.GetString(0);
+                fullSmr = Amount(reader, 1);
+                fullTransport = Amount(reader, 2);
+                fullPnr = Amount(reader, 3);
+                eligible.Add(SqlInteger.ReadInt64(reader, 4));
             }
+        }
+        if (eligible.Count == 0) return Array.Empty<StageMoneyRefresh>();
+        var materials = MaterialsOfMany(conn, tx, eligible.Prepend(fullId));
+        var fullMaterials = materials[fullId];
+        var updateSmr = fullMode == "sum";
+        var systemAmounts = fullMode == "systems"
+            ? ReadSystemMoneyForStages(conn, tx, fullId, eligible) : null;
+        var result = new List<StageMoneyRefresh>(eligible.Count);
+        foreach (var stageId in eligible)
+        {
+            var share = StageMoneyAllocation.Share(fullMaterials, materials[stageId]);
+            result.Add(new(stageId, updateSmr ? (double?)StageMoneyAllocation.Proportional(fullSmr, share) : null,
+                (double)StageMoneyAllocation.Proportional(fullTransport, share),
+                (double)StageMoneyAllocation.Proportional(fullPnr, share),
+                systemAmounts is null ? null : new SortedDictionary<long, decimal>(
+                    systemAmounts[stageId].ToDictionary(p => p.Key, p => p.Value))));
+        }
+        return result.AsReadOnly();
+    }
+
+    internal static StageMoneyRefresh ReadProportionalStageMoney(SqlConnection conn, SqlTransaction tx,
+        long fullId, long stageId) =>
+        ReadStageMoneyRefresh(conn, tx, fullId, [stageId]).SingleOrDefault()
+            ?? throw new SqlWriteDependencyException("Этап больше не допускает пропорциональный расчёт.");
+
+    internal static void ApplyProportionalStageMoney(SqlConnection conn, SqlTransaction tx, long fullId,
+        StageMoneyRefresh plan)
+    {
+        RequireEditableStage(conn, tx, fullId, plan.StageId, StageMutationPolicy.Operation.Target);
+        if (HasSignedStage(conn, tx, fullId))
+            throw new SqlWriteDependencyException("Денежный режим этапа изменился.");
+        ApplyStageMoneyRefresh(conn, tx, fullId, [plan], verify: true);
+    }
+
+    private static void ApplyStageMoneyRefresh(SqlConnection conn, SqlTransaction tx, long fullId,
+        IReadOnlyList<StageMoneyRefresh> plans, bool verify)
+    {
+        if (plans.Count == 0) return;
+        var pending = new List<SqlBatchCommand>(128);
+        var expected = verify ? new Dictionary<long, (double? Smr, double Transport, double Pnr)>() : null;
+        var systemAmounts = verify && plans.Any(p => p.Systems is not null)
+            ? new Dictionary<long, IReadOnlyDictionary<long, decimal>>() : null;
+        foreach (var amounts in plans)
+        {
+            var stageId = amounts.StageId;
+            expected?.Add(stageId, (amounts.Smr, amounts.Transport, amounts.Pnr));
+            // Preserve the original ordering of system and contract writes.
+            if (amounts.Systems is { } systems)
+            {
+                FlushWrites();
+                WriteStageSystemAmounts(conn, tx, stageId, systems);
+                systemAmounts?.Add(stageId, systems);
+            }
+            var update = new SqlBatchCommand(
+                "UPDATE dbo.contracts SET " + (amounts.Smr is not null ? "smr_amount=@smr, " : "") +
+                "transport_amount=@tr, pnr_amount=@pnr WHERE id=@id2 AND stage_of=@full");
+            if (amounts.Smr is double smr)
+                update.Parameters.Add("@smr", SqlDbType.Float).Value = smr;
+            update.Parameters.Add("@tr", SqlDbType.Float).Value = amounts.Transport;
+            update.Parameters.Add("@pnr", SqlDbType.Float).Value = amounts.Pnr;
+            update.Parameters.Add("@id2", SqlDbType.BigInt).Value = stageId;
+            update.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+            pending.Add(update);
+            if (pending.Count == 128) FlushWrites();
+        }
+        FlushWrites();
+        if (expected is not null)
+            VerifyRefreshedStageMoney(conn, tx, expected, systemAmounts);
+
+        void FlushWrites()
+        {
+            if (pending.Count == 0) return;
+            if (SqlDmlCount.ExecuteBatch(conn, tx, pending).Any(count => count != 1))
+                throw new DBConcurrencyException("Этап больше не существует или изменил принадлежность.");
+            pending.Clear();
         }
     }
 

@@ -60,6 +60,8 @@ public sealed class StageMoneyAllocationTests
         Assert.Contains("reader.NextResult() != (index + 1 < chunk.Length)", source);
         Assert.Contains("KsFinancialPolicy.HasRule(json, \"round_rows\")", source);
         Assert.Contains("ReadSystemMoneyForStages(conn, tx, fullId, eligible)", source);
+        Assert.Contains("ApplyStageMoneyRefresh(conn, tx, fullId, ReadStageMoneyRefresh", source);
+        Assert.Contains("ApplyStageMoneyRefresh(conn, tx, fullId, [plan], verify: true)", source);
         var money = Source("SqlServerStages.Money.cs");
         Assert.Contains("ReadStageSmrMany(conn, tx, [(stageId, mode)])", money);
         Assert.Contains("if (mode == \"pos\") smr = Money.Round2(smr)", money);

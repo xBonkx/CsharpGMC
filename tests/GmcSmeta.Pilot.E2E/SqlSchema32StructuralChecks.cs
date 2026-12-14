@@ -417,6 +417,34 @@ internal static class SqlSchema32StructuralChecks
             "Allocation, components, formula or derived money not confirmed.");
         Check(Execute(staleAllocation.Intent,staleAllocation).State==SqlWriteExecutionState.Rejected,
             "Stale stage allocation applied.");
+        SqlStageTargetCommand Proportional(Guid owner)=>SqlStageTargetCommand.CreateMoneyOwnedSchema32(
+            nonce,Await(SqlStageTargetCommand.CaptureOwnedMoneyAsync(cs,nonce,creationParent,createdId)),
+            999m,999m,null,Guid.NewGuid(),owner);
+        var staleProportional=Proportional(peer);
+        // Deliberate owned-fixture drift of derived money, not a legacy writer.
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var driftMoney=new SqlCommand(
+                "UPDATE dbo.contracts SET smr_amount=99,transport_amount=99,pnr_amount=99 WHERE id=@stage",conn,tx);
+            driftMoney.Parameters.Add("@stage",SqlDbType.BigInt).Value=createdId;
+            Check(driftMoney.ExecuteNonQuery()==1,"Missing owned proportional stage.");
+            tx.Commit();
+        }
+        Check(Execute(staleProportional.Intent,staleProportional).State==SqlWriteExecutionState.Rejected,
+            "Stale proportional money command applied.");
+        var proportional=Proportional(session);
+        var proportionalAck=Applied(proportional.Intent,proportional);
+        var proportionalAfter=Await(SqlStageTargetCommand.CaptureOwnedMoneyAsync(cs,nonce,creationParent,createdId));
+        var proportionalStage=proportionalAfter.Money.Stages.Single(s=>s.Id==createdId);
+        Check(proportionalAck.Receipt?.Changes.Count==5 &&
+            proportionalStage.Smr.Equals(SqlWriteValue.From(30d)) &&
+            proportionalStage.Transport.Equals(SqlWriteValue.From(6d)) &&
+            proportionalStage.Pnr.Equals(SqlWriteValue.From(3d)) &&
+            proportionalAfter.Money.Smr.Equals(SqlWriteValue.From(100d)),
+            "Unsigned proportional refresh used manual values or changed parent.");
+        Pass("s1_schema32_stage_unsigned_proportional_exact_receipt");
         // Owned fixture only: simulate a drifted derived component whose
         // parent quantity remains correct. A formula-only edit must repair
         // it in the same transaction, without a second allocation writer.

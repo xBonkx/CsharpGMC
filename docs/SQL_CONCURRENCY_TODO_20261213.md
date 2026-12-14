@@ -24,6 +24,8 @@
 
 14.12.2026 — R17 follow-up: exact own undo/redo for reversible independent stage SMR/transport and existing systems-mode amounts from the same transactional parent calculation/readback; no second aggregate read for history. Reject lifecycle/mode transitions, non-reproducible native originals and stale aggregate inverse. Existing structural Pilot covers undo/redo and rejection after a later mode change; existing source check adjusted to the shared transaction-local core return. No compile/SQL/WPF/performance run; no DB/release.
 
+14.12.2026 — R17: unsigned proportional stage money now uses the same transaction-local refresh plan and DML as legacy, including exact PNR and system amounts; confirms native original and recomputed desired values, rejects stale/protected state, leaves parent and siblings unchanged. The derived refresh is not undone to an inconsistent state. Existing structural Pilot covers stale derived values and recalculation without applying manual inputs. Normal UI R20 and runtime acceptance open; compile/SQL/WPF/performance not run, no DB/release.
+
 ## Результат для сотрудников
 
 Независимые изменения сохраняются без общего замка программы **и без замка всей сметы**. Разные сметы, разные строки одной сметы и независимые поля одной строки не получают ложных конфликтов и не выстраиваются в общую очередь. Одна ячейка и действительно связанные операции согласуются с проверкой исходных значений. Чужие изменения не теряются; конфликт одной команды не сбрасывает остальные независимые правки; Undo отменяет только собственные подтверждённые изменения.
