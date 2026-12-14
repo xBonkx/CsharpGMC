@@ -33,11 +33,11 @@ public partial class EstimateView
     private static ScopedCells? ReadScopedCells(SqlConnection conn, SqlTransaction tx, string nonce,
         int contractId, EstimateDocument? document, CancellationToken token, bool includeCostNote = false, bool includeSignedPurchase = false)
     {
-        if (document is null || document.Locked && !includeSignedPurchase) return null;
+        if (document is null || document.Locked && !includeSignedPurchase && !includeCostNote) return null;
         return ReadScopedCellsForIds(conn, tx, nonce, contractId,
             document.Rows.Where(r => !r.IsSystem && !r.IsSub && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id),
             document.Locked ? SqlPositionFeedFields.PurchasePrice : SqlPositionFeedFields.Note | SqlPositionFeedFields.FormulaNumeric, token,
-            includeEstimateFields: !document.Locked, includeCostNote: !document.Locked && includeCostNote);
+            includeEstimateFields: !document.Locked, includeCostNote: includeCostNote);
     }
 
     private static ScopedCells? ReadScopedCellsForIds(SqlConnection conn, SqlTransaction tx, string nonce,
@@ -60,7 +60,7 @@ public partial class EstimateView
             {
                 var eligible = SqlPlainPositionRead.ReviewSchema32NoteTargets(conn, tx, nonce,
                     chunk.Select(id => ((long)contractId, id)).ToArray(), token,
-                    allowSignedPurchase: fields == SqlPositionFeedFields.PurchasePrice && !includeEstimateFields && !includeCostNote).ToArray();
+                    allowSignedPurchase: fields == SqlPositionFeedFields.PurchasePrice && !includeEstimateFields).ToArray();
                 foreach (var batch in SqlFeedSnapshot.Batches(eligible, fields))
                 {
                     var projection = SqlPositionFeedProjection.Read(conn, tx, contractId,
