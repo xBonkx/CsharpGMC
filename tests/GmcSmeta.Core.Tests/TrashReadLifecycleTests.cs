@@ -56,6 +56,8 @@ public sealed class TrashReadLifecycleTests
         Assert.Contains("dialog.ScopedSelection is not { } original", stages);
         Assert.Contains("SqlStageRestoreCommand.CreateOwnedSchema32(nonce, original", stages);
         Assert.Contains("SqlTrashForgetCommand.CreateOwnedSchema32(nonce, discard", stages);
+        Assert.Contains("SqlStandaloneTrashRestoreCommand.CreateOwnedSchema32(nonce, standalone", stages);
+        Assert.Contains("await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(restore.Intent, restore)", stages);
         Assert.Contains("await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(forget.Intent, forget)", stages);
         Assert.Contains("await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command)", stages);
         Assert.Contains("restoration.ReadReceiptValues(conn, tx, token)", stages);
