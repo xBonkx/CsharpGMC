@@ -521,6 +521,23 @@ public static partial class SqlServerTrash
         }
     }
 
+    // Scoped lifecycle callers hold the agreement's logical scope before
+    // this read. Retain the native card until commit too, so its reviewed
+    // rowversion cannot change between the original comparison and DML.
+    internal static void RequireActiveStageAgreement(SqlConnection conn, SqlTransaction tx,
+        long objectId, long? agreementId)
+    {
+        if (agreementId is not long id) return;
+        using var cmd = new SqlCommand("""
+            SELECT id FROM dbo.agreements WITH(HOLDLOCK)
+            WHERE id=@id AND object_id=@object AND archived=0;
+            """, conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+        cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
+        if (SqlInteger.RequireInt64(cmd.ExecuteScalar() ?? 0L) != id)
+            throw new SqlWriteDependencyException("Юридическая карточка этапа изменена или архивирована.");
+    }
+
     private static void ValidateStageRestore(SqlConnection conn, SqlTransaction tx, long fullId,
         Dictionary<string, List<Dictionary<string, object?>>> rows, long? destination,
         HashSet<(string Table, long Id)> verifiedReferences, bool scoped)
