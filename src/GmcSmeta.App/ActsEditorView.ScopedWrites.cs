@@ -59,7 +59,7 @@ public partial class ActsEditorView
                 catch(SqlWriteDependencyException) { charges.Clear(); } // unsupported legal scope: view only
         }
         SqlActQuantityCommand.Original? graph=null;
-        if(enabled.Contains(SqlActQuantityCommand.FixtureKind) && details.SmrMode=="sum")
+        if(enabled.Contains(SqlActQuantityCommand.FixtureKind) && details.SmrMode is "sum" or "pos")
         {
             var ids=sheet.Positions.Where(row=>!row.OutOfKp).Select(row=>row.PositionId).ToArray();
             var hasFormula=sheet.Positions.Any(row=>!string.IsNullOrEmpty(row.LineFormula));
@@ -78,7 +78,7 @@ public partial class ActsEditorView
                     quantities.Add(row.PositionId,new(graph.Header,[row],
                         graph.OtherLines.Where(other=>other.PositionId==row.PositionId).ToArray()));
             }
-            else if(!hasFormula)
+            else if(!hasFormula && details.SmrMode=="sum")
             foreach(var batch in ids.Chunk(SqlServerActs.QuantityWriteBatchLimit))
             {
                 token.ThrowIfCancellationRequested();
@@ -177,7 +177,7 @@ public partial class ActsEditorView
     {
         if(!ScopedCanSubmit || edits.Count==0)
             throw new InvalidOperationException("S-01: контекст изменился; ничего не сохранено.");
-        if(edits.Any(edit=>edit.Formula.Length!=0) ||
+        if(_details?.SmrMode=="pos" || edits.Any(edit=>edit.Formula.Length!=0) ||
             _sheet?.Positions.Any(row=>!string.IsNullOrEmpty(row.LineFormula))==true)
         {
             var graph=_scopedInputs!.FormulaGraph ??

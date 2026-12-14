@@ -553,11 +553,20 @@ public static partial class SqlServerDatabase
     /// СМР «по позициям» (acts.sync_work): у неподписанных актов смр-сумма — работы их строк.
     /// Округление каждой строки и суммы — как Python round (half-even).
     /// </summary>
+    // One deterministic calculation for the ordinary SQL sync and scoped
+    // exact receipt planning. Callers supply rows in stable position order.
+    internal static double CalculateActWork(IEnumerable<(double Qty,double WorkPrice)> lines)
+    {
+        double sum=0;
+        foreach(var (qty,work) in lines) sum+=FinanceReader.PythonRound(qty*work);
+        return FinanceReader.PythonRound(sum);
+    }
+
     internal static void SyncActWork(SqlConnection conn, SqlTransaction tx, IEnumerable<long> actIds)
     {
         foreach (var actId in actIds.Distinct())
         {
-            double sum = 0;
+            double amount;
             // Keep the original line scan and Python per-line/final rounding.
             // Read the mode and its conditional lines in one provider command;
             // the binary/length check preserves the exact C# "pos" comparison.
@@ -567,7 +576,7 @@ public static partial class SqlServerDatabase
                     WHERE a.id=@id AND a.signed=0;
                 SELECT @mode;
                 IF @mode COLLATE Latin1_General_100_BIN2=N'pos' AND DATALENGTH(@mode)=DATALENGTH(N'pos')
-                    SELECT qty, work_price FROM dbo.act_lines WHERE act_id=@id;
+                    SELECT qty, work_price FROM dbo.act_lines WHERE act_id=@id ORDER BY position_id,id;
                 """, conn, tx))
             {
                 read.Parameters.Add("@id", SqlDbType.BigInt).Value = actId;
@@ -577,17 +586,19 @@ public static partial class SqlServerDatabase
                 if (r.Read() || r.NextResult() != positional)
                     throw new InvalidDataException("Unexpected act work mode result.");
                 if (!positional) continue;
-                while (r.Read())
-                {
-                    var qty = r.IsDBNull(0) ? 0d : Convert.ToDouble(r.GetValue(0), CultureInfo.InvariantCulture);
-                    var work = r.IsDBNull(1) ? 0d : Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture);
-                    sum += FinanceReader.PythonRound(qty * work);
-                }
+                amount=CalculateActWork(ReadRows());
                 if (r.NextResult()) throw new InvalidDataException("Unexpected act work lines result.");
+
+                IEnumerable<(double Qty,double WorkPrice)> ReadRows()
+                {
+                    while(r.Read())
+                        yield return (r.IsDBNull(0)?0d:Convert.ToDouble(r.GetValue(0),CultureInfo.InvariantCulture),
+                            r.IsDBNull(1)?0d:Convert.ToDouble(r.GetValue(1),CultureInfo.InvariantCulture));
+                }
             }
             using var update = new SqlCommand(
                 "UPDATE dbo.acts SET smr_amount=@v WHERE id=@id AND signed=0", conn, tx);
-            update.Parameters.Add("@v", SqlDbType.Float).Value = FinanceReader.PythonRound(sum);
+            update.Parameters.Add("@v", SqlDbType.Float).Value = amount;
             update.Parameters.Add("@id", SqlDbType.BigInt).Value = actId;
             if (SqlDmlCount.Execute(update) != 1)
                 throw new DBConcurrencyException("Акт изменился во время пересчёта СМР.");

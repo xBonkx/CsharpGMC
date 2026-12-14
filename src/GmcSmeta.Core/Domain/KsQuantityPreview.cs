@@ -76,8 +76,8 @@ public sealed class KsQuantityPreview
         var materials = KsFinancialPolicy.Materials(lines.Select(p => (p.LineQty, p.LinePrice)),
             current.RowsExact, current.RoundRows);
         var smr = details.SmrMode == "pos"
-            ? Money.FromDouble(FinanceReader.PythonRound(lines.Sum(p =>
-                FinanceReader.PythonRound((double)p.LineQty * (double)p.LineWorkPrice))))
+            ? Money.FromDouble(SqlServerDatabase.CalculateActWork(lines.OrderBy(p=>p.PositionId)
+                .Select(p=>((double)p.LineQty,(double)p.LineWorkPrice))))
             : details.Smr;
         return KsFinancialPolicy.Calculate(materials, smr, details.Transport, details.Pnr,
             current.VatRate, current.VatOnTop, current.GrossAdjustmentCents,

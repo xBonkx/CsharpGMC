@@ -256,6 +256,12 @@ internal static class SqlSchema32ActChargeChecks
             "Formula graph must fence direct quantities.");
         var formulaAck=Queue(formula);
         var graphAfter=Graph();
+        try
+        {
+            _=Formula(graphAfter,session,new SqlServerActs.ActQuantityEdit(positions.Single(),0m,"@"+missing,false));
+            throw new Exception("Cycle was accepted.");
+        }
+        catch(InvalidOperationException) { }
         Check(graphAfter.Rows.Single(r=>r.PositionId==missing).Formula==expression &&
             Equals(graphAfter.Rows.Single(r=>r.PositionId==missing).Quantity.Value,2d),
             "Linked formula was not calculated by ordinary planner.");
@@ -276,6 +282,67 @@ internal static class SqlSchema32ActChargeChecks
         Check(Graph().Rows.SequenceEqual(graphBefore.Rows),"Formula restoration failed.");
         Pass("s1_schema32_act_formula_graph_atomic_recalculation_and_own_history");
         queue.SealScopedAndDrainAsync().WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+
+        // A peer can change a source after display; never re-plan against the
+        // new value and silently commit the user's stale formula.
+        var staleFormula=Formula(Graph(),session,new SqlServerActs.ActQuantityEdit(missing,0m,expression,false));
+        var peerSource=Quantity(Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,contract,act,positions)),0.75m,peer);
+        var peerSourceAck=SqlWriteExecutor.Execute(cs,peerSource.Intent,peerSource);
+        Check(SqlWriteReceipt.IsConfirmed(peer,peerSource.Intent,peerSourceAck),"Peer source failed.");
+        var peerGraph=Graph();
+        Check(SqlWriteExecutor.Execute(cs,staleFormula.Intent,staleFormula).State==SqlWriteExecutionState.Rejected &&
+            Graph().Rows.SequenceEqual(peerGraph.Rows),"Stale formula graph overwrote peer or partially inserted.");
+        var peerSourceInverse=peerSource.CreateInverse(peer,peerSourceAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(peer,peerSourceInverse.Intent,
+            SqlWriteExecutor.Execute(cs,peerSourceInverse.Intent,peerSourceInverse)) &&
+            Graph().Rows.SequenceEqual(graphBefore.Rows),"Peer source inverse failed.");
+        Pass("s1_schema32_act_formula_graph_rejects_stale_source");
+
+        // Positional SMR is calculated by the same SQL sync and exact
+        // planner, and is one actual change in the quantity receipt.
+        var positionalAct=Act(signedContract,"2");
+        var posIds=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("SELECT p.id FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@cid AND p.parent_id IS NULL AND p.out_of_kp=0 ORDER BY p.id",conn,tx);
+            cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=signedContract;
+            using var reader=cmd.ExecuteReader();
+            var ids=new List<long>();
+            while(reader.Read()) ids.Add(SqlInteger.ReadInt64(reader,0));
+            return ids.ToArray();
+        },default));
+        SqlActQuantityCommand.Original PosGraph()=>Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(
+            cs,nonce,signedContract,positionalAct,posIds,fullFormulaScope:true));
+        var posBefore=PosGraph();
+        var posRow=posBefore.Rows.Single(row=>row.Quantity.Value is not null);
+        Check(Equals(posBefore.PositionalSmr?.Value,7.5d),"Missing positional original.");
+        var posEdit=Formula(posBefore,session,new SqlServerActs.ActQuantityEdit(posRow.PositionId,3m,"=1+2",false));
+        var posCharge=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,signedContract,
+            positionalAct,SqlActChargeField.Pnr)),21m,peer);
+        Check(!posEdit.PrepareScope(posEdit.Intent).ConflictsWith(posCharge.PrepareScope(posCharge.Intent)),
+            "Independent PNR and positional quantity scope overlap.");
+        Applied(posCharge);
+        var posAck=SqlWriteExecutor.Execute(cs,posEdit.Intent,posEdit);
+        var posAfter=PosGraph();
+        Check(SqlWriteReceipt.IsConfirmed(session,posEdit.Intent,posAck) &&
+            Equals(posAfter.PositionalSmr?.Value,11.25d) &&
+            posAck.Receipt!.Changes.Any(change=>change.Target==posBefore.SmrTarget &&
+                Equals(change.Before.Value,7.5d) && Equals(change.After.Value,11.25d)),
+            "Calculated SMR missing from atomic quantity receipt.");
+        var posUndo=posEdit.CreateInverse(session,posAck,Guid.NewGuid());
+        var posUndoAck=SqlWriteExecutor.Execute(cs,posUndo.Intent,posUndo);
+        Check(SqlWriteReceipt.IsConfirmed(session,posUndo.Intent,posUndoAck) &&
+            PosGraph().Rows.SequenceEqual(posBefore.Rows) &&
+            Equals(PosGraph().PositionalSmr?.Value,7.5d) &&
+            Equals(PosGraph().Header.Value.Value,21d),"Positional inverse changed peer PNR or lost SMR.");
+        var posRedo=posUndo.CreateInverse(session,posUndoAck,Guid.NewGuid());
+        var posRedoAck=SqlWriteExecutor.Execute(cs,posRedo.Intent,posRedo);
+        Check(SqlWriteReceipt.IsConfirmed(session,posRedo.Intent,posRedoAck) &&
+            PosGraph().Rows.SequenceEqual(posAfter.Rows) && Equals(PosGraph().PositionalSmr?.Value,11.25d),
+            "Positional redo failed.");
+        var posRestore=posRedo.CreateInverse(session,posRedoAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,posRestore.Intent,SqlWriteExecutor.Execute(cs,posRestore.Intent,posRestore)),
+            "Positional fixture restoration failed.");
+        Pass("s1_schema32_act_positional_smr_atomic_quantity_formula_inverse_and_peer_charge");
         var fresh=Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,contract,act,positions));
         var staleQty=Quantity(fresh,0.75m,session);
         var peerQty=Quantity(fresh,0.25m,peer);

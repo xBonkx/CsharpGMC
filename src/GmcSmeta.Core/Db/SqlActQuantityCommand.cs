@@ -5,7 +5,7 @@ using Microsoft.Data.SqlClient;
 namespace GmcSmeta.Core.Db;
 
 /// <summary>Exact ordinary KS-2 logical line membership and quantity,
-/// including insertion/deletion and bounded formula graphs, without calculated SMR effects.
+/// including insertion/deletion, bounded formula graphs and their exact positional SMR.
 /// Uses the ordinary batch mutation/audit and common protocol/inverse.
 /// The logical line key is (act,position), not the disposable identity of
 /// a row in act_lines. Only the reviewed leaf schema without inbound FKs
@@ -41,8 +41,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     // The limit also bounds the existing 1000-lock SQL parameter budget.
     internal const int MaxFormulaRows = 32;
     internal sealed record Original(SqlActChargeOriginal Header, Row[] Rows, OtherLine[] OtherLines,
-        bool FullFormulaScope = false)
+        bool FullFormulaScope = false, SqlWriteValue? PositionalSmr = null)
     {
+        internal SqlWriteTarget SmrTarget => new(SqlWriteEntity.Act,Header.ActId,"smr_amount");
         internal decimal ClosedElsewhere(long positionId) => OtherLines
             .Where(line => line.PositionId == positionId)
             .Sum(line => Money.FromDouble((double)line.Quantity.Value!));
@@ -95,8 +96,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // are read below as exact remaining-quantity dependencies.
         ids=Selection(ids,fullFormulaScope);
         var header = SqlActChargeOriginal.Read(conn, tx, contractId, actId, SqlActChargeField.Pnr, token);
-        if (header.Identity.SmrMode != "sum")
-            throw new SqlWriteDependencyException("Quantity candidate requires independent sum-mode SMR.");
+        var positional=header.Identity.SmrMode=="pos";
+        if(header.Identity.SmrMode!="sum" && !(positional && fullFormulaScope))
+            throw new SqlWriteDependencyException("Positional SMR requires the complete reviewed quantity graph.");
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
         cmd.Parameters.Add("@act", SqlDbType.BigInt).Value = actId;
         cmd.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
@@ -128,7 +130,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             "SELECT TOP (" + (MaxOtherLines + 1) + ") al.id,al.act_id,al.position_id,al.qty " +
             "FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id " +
             "WHERE a.contract_id=@cid AND a.id<>@act AND al.position_id IN (" +
-            string.Join(",",names) + ") ORDER BY al.id;";
+            string.Join(",",names) + ") ORDER BY al.id;" +
+            (positional ? " SELECT smr_amount FROM dbo.acts WHERE id=@act AND contract_id=@cid AND signed=0;" : "");
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
         var rows = new List<Row>(ids.Length);
@@ -183,14 +186,38 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             otherLines.Add(new(SqlInteger.ReadInt64(reader,0),SqlInteger.ReadInt64(reader,1),
                 SqlInteger.ReadInt64(reader,2),SqlWriteValue.From(amount)));
         }
-        if(reader.NextResult() || otherLines.Select(line=>(line.ActId,line.PositionId)).Distinct().Count()!=otherLines.Count)
+        if(reader.NextResult()!=positional || otherLines.Select(line=>(line.ActId,line.PositionId)).Distinct().Count()!=otherLines.Count)
             throw new SqlWriteDependencyException("Ambiguous other-act line membership.");
-        var original=new Original(header,rows.ToArray(),otherLines.ToArray(),fullFormulaScope);
+        SqlWriteValue? smr=null;
+        if(positional)
+        {
+            if(!reader.Read() || reader.IsDBNull(0))
+                throw new SqlWriteDependencyException("Missing native positional SMR.");
+            var stored=reader.GetDouble(0);
+            if(!double.IsFinite(stored) || Math.Abs(stored)>1_000_000_000_000d ||
+                reader.Read() || reader.NextResult())
+                throw new SqlWriteDependencyException("Ambiguous or unsupported positional SMR.");
+            smr=SqlWriteValue.From(stored);
+            var expected=CalculatedSmr(rows.Select(row=>(row,row.Quantity)));
+            if(!smr.Equals(expected))
+                throw new SqlWriteDependencyException("Stored positional SMR does not match the ordinary line calculation.");
+        }
+        var original=new Original(header,rows.ToArray(),otherLines.ToArray(),fullFormulaScope,smr);
         if(rows.Any(row=>ActQuantityPolicy.ExceedsKp(Amount(row.Quantity),
             Amount(row.Limit),original.ClosedElsewhere(row.PositionId),0m)))
             throw new SqlWriteDependencyException("Existing quantity is above the remaining KP balance.");
         token.ThrowIfCancellationRequested();
         return original;
+    }
+
+    private static SqlWriteValue CalculatedSmr(IEnumerable<(Row Row,SqlWriteValue Quantity)> lines)
+    {
+        var amount=SqlServerDatabase.CalculateActWork(lines.Where(line=>line.Quantity.Value is not null)
+            .OrderBy(line=>line.Row.PositionId)
+            .Select(line=>((double)line.Quantity.Value!,(double)line.Row.WorkPrice.Value!)));
+        if(!double.IsFinite(amount) || Math.Abs(amount)>1_000_000_000_000d)
+            throw new SqlWriteDependencyException("Calculated positional SMR outside reviewed bounds.");
+        return SqlWriteValue.From(amount);
     }
 
     private static IEnumerable<SqlWriteExpectation> Dependencies(Original original)
@@ -217,7 +244,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         ArgumentNullException.ThrowIfNull(captured);
         ArgumentNullException.ThrowIfNull(inputs);
         if(!Guid.TryParseExact(nonce,"N",out _)) throw new InvalidOperationException("Exact owned fixture nonce required.");
-        if(captured.FullFormulaScope || captured.Rows.Any(row=>row.Formula.Length!=0))
+        if(captured.FullFormulaScope || captured.Header.Identity.SmrMode!="sum" ||
+            captured.Rows.Any(row=>row.Formula.Length!=0))
             throw new ArgumentException("Formula graphs require the shared graph planner.",nameof(captured));
         var ids = Selection(captured.Rows.Select(row=>row.PositionId));
         if(inputs.Count!=ids.Length || ids.Any(id=>!inputs.ContainsKey(id)) ||
@@ -285,15 +313,21 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 else lines[pid]=(formula,Money.FromDouble((double)newQty));
             }
         }
-        var changes=original.Rows.SelectMany(row=>
+        SqlWriteValue DesiredQuantity(Row row)=>SqlWriteValue.From(
+            lines.TryGetValue(row.PositionId,out var planned) ? (object)(double)planned.Qty : null);
+        var changes=original.Rows.SelectMany(row=>new SqlWriteChange[]
         {
-            var exists=lines.TryGetValue(row.PositionId,out var planned);
-            return new SqlWriteChange[]
-            {
-                new(row.Target,row.Quantity,SqlWriteValue.From(exists ? (object)(double)planned.Qty : null)),
-                new(row.FormulaTarget,SqlWriteValue.From(row.Formula),SqlWriteValue.From(exists ? planned.QtyFormula : ""))
-            };
-        });
+            new(row.Target,row.Quantity,DesiredQuantity(row)),
+            new(row.FormulaTarget,SqlWriteValue.From(row.Formula),
+                SqlWriteValue.From(lines.TryGetValue(row.PositionId,out var planned) ? planned.QtyFormula : ""))
+        }).ToList();
+        if(original.Header.Identity.SmrMode=="pos")
+        {
+            if(original.PositionalSmr is null)
+                throw new ArgumentException("Exact positional SMR original required.",nameof(captured));
+            changes.Add(new(original.SmrTarget,original.PositionalSmr,
+                CalculatedSmr(original.Rows.Select(row=>(row,DesiredQuantity(row))))));
+        }
         return new(nonce,original,new(operation,session,FixtureKind,changes,
             Dependencies(original),group,original.Header.Identity.Epoch));
     }
@@ -306,7 +340,10 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             Quantity=receipt.Changes.Single(c=>c.Target==row.Target).After,
             Formula=original.FullFormulaScope
                 ? (string)receipt.Changes.Single(c=>c.Target==row.FormulaTarget).After.Value! : row.Formula
-        }).ToArray() };
+        }).ToArray(),
+            PositionalSmr=original.PositionalSmr is null ? null :
+                receipt.Changes.Single(c=>c.Target==original.SmrTarget).After
+        };
         return new(FixtureNonce,next,SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind));
     }
 
@@ -323,8 +360,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var header=original.Header;
         var ids=original.Rows.Select(row=>row.PositionId).ToArray();
         var current=Read(conn,tx,header.Identity.ContractId,header.ActId,ids,fullFormulaScope:original.FullFormulaScope);
-        if(current.Header.Identity!=header.Identity || !current.OtherLines.SequenceEqual(original.OtherLines))
-            throw new SqlWriteDependencyException("Act legal identity or other-act remaining quantity changed.");
+        if(current.Header.Identity!=header.Identity || !current.OtherLines.SequenceEqual(original.OtherLines) ||
+            !Equals(current.PositionalSmr,original.PositionalSmr))
+            throw new SqlWriteDependencyException("Act legal identity, positional SMR or other-act remaining quantity changed.");
         var desired=new List<(long PositionId,decimal Qty)>();
         var formulas=original.FullFormulaScope ? new Dictionary<long,string>() : null;
         var beforeById=original.Rows.ToDictionary(row=>row.PositionId);
@@ -356,9 +394,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         if(desired.Count==0)
             return Receipt(intent,current,current);
 
-        // No fallback or positional SMR effects. The ordinary set-based
-        // batch applies the exact graph plan or direct quantities, including
-        // logical absence, under the same membership and balance checks.
+        // No fallback. The ordinary set-based batch applies the exact graph
+        // plan or direct quantities and calls the same positional SMR sync.
+        // Its actual amount is part of the same receipt and transaction.
         if(!SqlServerActs.TryApplyPlainQuantityBatch(conn,tx,header.ActId,header.Identity.ContractId,desired,
             allowSingle:true,plannedFormulas:formulas))
             throw new SqlWriteDependencyException("Ordinary quantity batch no longer eligible.");
@@ -374,7 +412,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     private static SqlWriteReceipt Receipt(SqlWriteIntent intent,Original before,Original after)
     {
         var previous=before.Rows.ToDictionary(row=>row.PositionId);
-        return new(intent,after.Rows.SelectMany(row=>
+        var changes=after.Rows.SelectMany(row=>
         {
             var prior=previous[row.PositionId];
             var quantity=new SqlWriteAppliedChange(row.Target,prior.Quantity,row.Quantity);
@@ -382,6 +420,10 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 ? new[]{quantity,new SqlWriteAppliedChange(row.FormulaTarget,
                     SqlWriteValue.From(prior.Formula),SqlWriteValue.From(row.Formula))}
                 : new[]{quantity};
-        }));
+        });
+        if(before.PositionalSmr is not null)
+            changes=changes.Append(new(before.SmrTarget,before.PositionalSmr,
+                after.PositionalSmr ?? throw new InvalidDataException("Missing actual positional SMR.")));
+        return new(intent,changes);
     }
 }

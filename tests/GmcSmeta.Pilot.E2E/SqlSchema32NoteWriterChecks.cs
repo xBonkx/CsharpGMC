@@ -152,6 +152,16 @@ internal static class SqlSchema32NoteWriterChecks
                 INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
                     SELECT system_id,N'S1 ordinary missing KS line',4,17.5,0,999 FROM dbo.positions WHERE id=@draftRow;
                 IF @@ROWCOUNT<>1 THROW 51007,'Missing ordinary unclosed line fixture',1;
+                -- A separate ordinary positional document with signed history.
+                UPDATE dbo.contracts SET smr_mode=N'pos' WHERE id=@signed;
+                UPDATE dbo.positions SET work_price=3.75 WHERE id=@signedRow;
+                UPDATE dbo.act_lines SET work_price=3.75 WHERE position_id=@signedRow;
+                UPDATE dbo.acts SET smr_amount=3.75 WHERE contract_id=@signed AND number=N'1';
+                INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed,smr_amount)
+                    VALUES(@signed,N'2',CONVERT(date,'20261228'),CONVERT(date,'20261215'),CONVERT(date,'20261228'),0,7.5);
+                INSERT dbo.act_lines(act_id,position_id,qty,price,work_price)
+                    SELECT id,@signedRow,2,17.5,3.75 FROM dbo.acts WHERE contract_id=@signed AND number=N'2';
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing positional KS fixture',1;
                 """,conn,tx))
             {
                 ks.Parameters.Add("@draft",SqlDbType.BigInt).Value=ksContract;
