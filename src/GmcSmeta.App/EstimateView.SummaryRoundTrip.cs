@@ -19,6 +19,13 @@ public partial class EstimateView
     internal void SummaryExcelMenu_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button || _summaryExcelCancellation is not null || !SummarySnapshotReady || _summaryCellWorkerActive) return;
+        // The displayed report is read-only and already captured from the owned
+        // snapshot. Editable round-trip Excel still requires its own migration.
+        if (_scopedReadNonce is not null)
+        {
+            SummaryExcel_Click(sender, e);
+            return;
+        }
         var target = new SummaryRoundTripUi.Target(_sqlConnectionString, _contractId, _summaryRevision);
         if (!SummaryRoundTripCurrent(target)) return;
         SummaryRoundTripUi.OpenMenu(button, SummaryRoundTripCanImport(target),
@@ -29,7 +36,7 @@ public partial class EstimateView
 
     private async Task SummaryRoundTripAsync(SummaryRoundTripUi.Target target, bool import)
     {
-        if (_summaryExcelCancellation is not null || !SummaryRoundTripCurrent(target) ||
+        if (_scopedReadNonce is not null || _summaryExcelCancellation is not null || !SummaryRoundTripCurrent(target) ||
             import && !SummaryRoundTripCanImport(target)) return;
         if (!GridEditInteraction.TryCommitEditor(SummaryGrid) || !SummaryRoundTripCurrent(target)) return;
         using var cancellation = new CancellationTokenSource();
