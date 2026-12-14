@@ -58,53 +58,83 @@ public static partial class SqlServerTrash
         cmd.ExecuteNonQuery();
     }
 
+    // Four parameters per link, bounded below SQL Server's 2100-parameter
+    // limit. Preserve canonical IDs and use the same typed relation for
+    // capture/restore validation and remapped UPDATE.
+    private static string BindKpSourceLinks(SqlCommand cmd, JsonElement[] batch,
+        IReadOnlyDictionary<long, long>? restored = null)
+    {
+        var tuples = new string[batch.Length];
+        for (var i = 0; i < batch.Length; i++)
+        {
+            var link = batch[i];
+            var source = link.GetProperty("base_contract_id").GetInt64();
+            if (restored is not null && !restored.TryGetValue(source, out source))
+                throw new InvalidDataException("Исходное КП не восстановлено.");
+            cmd.Parameters.Add("@id" + i, SqlDbType.BigInt).Value = link.GetProperty("id").GetInt64();
+            cmd.Parameters.Add("@object" + i, SqlDbType.BigInt).Value = link.GetProperty("object_id").GetInt64();
+            cmd.Parameters.Add("@source" + i, SqlDbType.BigInt).Value = source;
+            cmd.Parameters.Add("@kind" + i, SqlDbType.NVarChar, 16).Value = link.GetProperty("kind").GetString()!;
+            tuples[i] = $"(@id{i},@object{i},@source{i},@kind{i})";
+        }
+        return "(VALUES " + string.Join(",", tuples) + ") wanted(id,object_id,source_id,kind)";
+    }
+
+    private static IEnumerable<JsonElement[]> KpSourceLinkBatches(JsonElement snapshot) =>
+        snapshot.TryGetProperty("kp_source_links", out var links)
+            ? links.EnumerateArray().OrderBy(link => link.GetProperty("id").GetInt64()).Chunk(256)
+            : [];
+
     private static void ValidateCurrentKpSourceLinks(SqlConnection conn, SqlTransaction tx,
         JsonElement snapshot, bool restoring)
     {
-        if (!snapshot.TryGetProperty("kp_source_links", out var links)) return;
-        foreach (var link in links.EnumerateArray())
+        // Only restoration intends to change the detached links. Retain the
+        // protected rows and the absence of acts until commit.
+        var hint = restoring ? " WITH(UPDLOCK,HOLDLOCK)" : " WITH(HOLDLOCK)";
+        foreach (var batch in KpSourceLinkBatches(snapshot))
         {
-            var id = link.GetProperty("id").GetInt64();
-            // Capture may run in a read-only preview; only restoration
-            // intends to change the detached link. Protect that row and the
-            // absence of acts until commit, including under READ COMMITTED.
-            var hint = restoring ? " WITH(UPDLOCK,HOLDLOCK)" : " WITH(HOLDLOCK)";
-            using var cmd = new SqlCommand($"""
-                SELECT COUNT_BIG(*) FROM dbo.contracts linked{hint}
+            using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
+            var wanted = BindKpSourceLinks(cmd, batch);
+            cmd.Parameters.Add("@restore", SqlDbType.Bit).Value = restoring;
+            cmd.CommandText = $"""
+                SELECT linked.id FROM {wanted}
+                JOIN dbo.contracts linked{hint} ON linked.id=wanted.id
+                    AND linked.object_id=wanted.object_id AND linked.kind=wanted.kind
                 JOIN dbo.objects o WITH(HOLDLOCK) ON o.id=linked.object_id
-                WHERE linked.id=@id AND linked.object_id=@object AND linked.kind=@kind
-                AND o.archived=0 AND linked.stage_of IS NULL AND ISNULL(linked.stage_rest,0)=0
+                WHERE o.archived=0 AND linked.stage_of IS NULL AND ISNULL(linked.stage_rest,0)=0
                 AND ISNULL(linked.locked,0)=0
                 AND NOT EXISTS(SELECT 1 FROM dbo.acts a WITH(HOLDLOCK) WHERE a.contract_id=linked.id)
-                AND (linked.base_contract_id IS NULL OR (@restore=0 AND linked.base_contract_id=@source))
-                """, conn, tx);
-            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-            cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = link.GetProperty("object_id").GetInt64();
-            cmd.Parameters.Add("@source", SqlDbType.BigInt).Value = link.GetProperty("base_contract_id").GetInt64();
-            cmd.Parameters.Add("@kind", SqlDbType.NVarChar, 16).Value = link.GetProperty("kind").GetString()!;
-            cmd.Parameters.Add("@restore", SqlDbType.Bit).Value = restoring;
-            if (SqlInteger.RequireInt64(cmd.ExecuteScalar()) != 1)
-                throw new InvalidOperationException($"Производный документ ID {id} изменён, удалён, заблокирован или связан с актами. Связь с исходным КП не будет перезаписана.");
+                AND (linked.base_contract_id IS NULL OR (@restore=0 AND linked.base_contract_id=wanted.source_id))
+                """;
+            var missing = batch.Select(link => link.GetProperty("id").GetInt64()).ToHashSet();
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+                if (!missing.Remove(SqlInteger.ReadInt64(reader, 0)))
+                    throw new InvalidDataException("Неоднозначная связь производного КП.");
+            if (reader.NextResult())
+                throw new InvalidDataException("Неоднозначный результат проверки производных КП.");
+            if (missing.Count != 0)
+                throw new InvalidOperationException($"Производный документ ID {missing.Min()} изменён, удалён, заблокирован или связан с актами. Связь с исходным КП не будет перезаписана.");
         }
     }
 
     private static void RestoreKpSourceLinks(SqlConnection conn, SqlTransaction tx, JsonElement snapshot,
         IReadOnlyDictionary<long, long> restored)
     {
-        if (!snapshot.TryGetProperty("kp_source_links", out var links)) return;
-        foreach (var link in links.EnumerateArray())
+        foreach (var batch in KpSourceLinkBatches(snapshot))
         {
-            if (!restored.TryGetValue(link.GetProperty("base_contract_id").GetInt64(), out var newId))
-                throw new InvalidDataException("Исходное КП не восстановлено.");
-            using var cmd = new SqlCommand("""
-                UPDATE linked SET base_contract_id=@source FROM dbo.contracts linked
-                JOIN dbo.contracts source ON source.id=@source AND source.kind=N'kp'
+            using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
+            var wanted = BindKpSourceLinks(cmd, batch, restored);
+            cmd.CommandText = $"""
+                UPDATE linked SET base_contract_id=wanted.source_id
+                FROM dbo.contracts linked
+                JOIN {wanted} ON wanted.id=linked.id AND wanted.object_id=linked.object_id AND wanted.kind=linked.kind
+                JOIN dbo.contracts source ON source.id=wanted.source_id AND source.kind=N'kp'
                     AND source.object_id=linked.object_id
-                WHERE linked.id=@id AND linked.base_contract_id IS NULL
-                """, conn, tx);
-            cmd.Parameters.Add("@source", SqlDbType.BigInt).Value = newId;
-            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = link.GetProperty("id").GetInt64();
-            if (SqlDmlCount.Execute(cmd) != 1) throw new DBConcurrencyException("Связь производного документа изменилась или выбран другой объект для восстановления КП.");
+                WHERE linked.base_contract_id IS NULL
+                """;
+            if (SqlDmlCount.Execute(cmd) != batch.Length)
+                throw new DBConcurrencyException("Связь производного документа изменилась или выбран другой объект для восстановления КП.");
         }
     }
 }
