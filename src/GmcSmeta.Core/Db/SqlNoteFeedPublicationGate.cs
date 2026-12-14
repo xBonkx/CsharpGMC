@@ -136,10 +136,12 @@ public sealed class SqlNoteFeedReadTicket
     public SqlNoteFeedView View { get; }
     public SqlWriteFeedCursor Cursor { get; }
     internal FrozenSet<(long Id, SqlPositionFeedFields Field)> Pending { get; }
+    internal const int DefaultPageSize = 64;
+    internal int PageSize { get; }
 
     internal SqlNoteFeedReadTicket(SqlNoteFeedView view, SqlWriteFeedCursor cursor,
-        FrozenSet<(long Id, SqlPositionFeedFields Field)> pending)
-    { View = view; Cursor = cursor; Pending = pending; }
+        FrozenSet<(long Id, SqlPositionFeedFields Field)> pending, int pageSize = DefaultPageSize)
+    { View = view; Cursor = cursor; Pending = pending; PageSize = pageSize; }
 }
 
 /// <summary>
@@ -152,6 +154,7 @@ public sealed class SqlNoteFeedPublicationGate
     private readonly int _ownerThread = Environment.CurrentManagedThreadId;
     private readonly SqlNoteFeedView _view;
     private SqlWriteFeedCursor _cursor;
+    private int _pageSize = SqlNoteFeedReadTicket.DefaultPageSize;
     private SqlNoteFeedReadTicket? _active;
     private bool _retired;
     private readonly HashSet<(long Id, SqlPositionFeedFields Field)> _pending = [];
@@ -178,7 +181,7 @@ public sealed class SqlNoteFeedPublicationGate
         _retired = false;
         return _active = new(_view, _cursor, _pendingSnapshot ??= _pendingLeases.Count == 0
             ? _pending.ToFrozenSet()
-            : _pending.Concat(_pendingLeases.Keys).ToFrozenSet());
+            : _pending.Concat(_pendingLeases.Keys).ToFrozenSet(), _pageSize);
     }
 
     /// <summary>Protect a whole financial row while its editor/input is pending.
@@ -447,6 +450,9 @@ public sealed class SqlNoteFeedPublicationGate
     {
         if (!CanPublish(result)) return false;
         _cursor = result.Page.Cursor;
+        // Keep the smaller page until the accepted window has been consumed.
+        // Reset only after authoritative publication, not on retirement or error.
+        if (!_cursor.IsPartial) _pageSize = SqlNoteFeedReadTicket.DefaultPageSize;
         _active = null;
         return true;
     }
@@ -481,6 +487,9 @@ public sealed class SqlNoteFeedPublicationGate
         ArgumentNullException.ThrowIfNull(result);
         if (!ReferenceEquals(_active, result.Ticket) || _retired || result.State == SqlNoteFeedRefreshState.Ready) return false;
         if (result.State == SqlNoteFeedRefreshState.RequiresResync) _requiresResync = true;
+        else if (result.State == SqlNoteFeedRefreshState.ReducePageSize)
+            _pageSize = Math.Max(1, _pageSize / 2);
+        // Rejecting an oversized page never advances its original cursor.
         _active = null;
         return true;
     }

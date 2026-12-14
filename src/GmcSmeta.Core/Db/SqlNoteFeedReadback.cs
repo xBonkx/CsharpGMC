@@ -56,7 +56,7 @@ public static class SqlNoteFeedReadback
     /// retains the physical slot until the returned task has completed.
     /// </summary>
     public static Task<SqlNoteFeedRefreshResult> ReadAsync(string connectionString,
-        SqlNoteFeedReadTicket ticket, CancellationToken token, int pageSize = 64)
+        SqlNoteFeedReadTicket ticket, CancellationToken token, int? pageSize = null)
     {
         ArgumentNullException.ThrowIfNull(ticket);
         return SqlFeedSnapshot.RunAsync(connectionString,
@@ -64,7 +64,7 @@ public static class SqlNoteFeedReadback
     }
 
     public static SqlNoteFeedRefreshResult Read(SqlConnection connection, SqlTransaction transaction,
-        SqlNoteFeedReadTicket ticket, int pageSize = 64, CancellationToken token = default,
+        SqlNoteFeedReadTicket ticket, int? pageSize = null, CancellationToken token = default,
         bool requireCompleteGuardCoverage = false)
     {
         ArgumentNullException.ThrowIfNull(ticket);
@@ -72,7 +72,7 @@ public static class SqlNoteFeedReadback
         if (ticket.View.FinancialRows is not null)
             throw new InvalidOperationException("Financial row tickets require the complete financial snapshot reader.");
         // Feed validates Snapshot, connection and Pilot scope, including on an empty page.
-        var page = SqlWriteNotificationFeed.Read(connection, transaction, ticket.Cursor, pageSize, token, requireCompleteGuardCoverage);
+        var page = SqlWriteNotificationFeed.Read(connection, transaction, ticket.Cursor, pageSize ?? ticket.PageSize, token, requireCompleteGuardCoverage);
         return ReadFromPage(connection, transaction, ticket, page, token);
     }
 
@@ -80,18 +80,19 @@ public static class SqlNoteFeedReadback
     // ticket. Only narrow position, procurement and direct article views;
     // no computed financial/aggregate projection or ordinary WPF fallback.
     internal static Task<SqlNoteFeedRefreshResult> ReadOwnedSchema32Async(string connectionString,
-        string nonce, SqlNoteFeedReadTicket ticket, CancellationToken token = default, int pageSize = 64)
+        string nonce, SqlNoteFeedReadTicket ticket, CancellationToken token = default, int? pageSize = null)
     {
         ArgumentNullException.ThrowIfNull(ticket);
         if (ticket.View.FinancialRows is not null || ticket.View.Positions.Count == 0)
             throw new ArgumentException("Exact narrow schema32 view required.", nameof(ticket));
-        if (pageSize is < 1 or > 256) throw new ArgumentOutOfRangeException(nameof(pageSize));
+        var size = pageSize ?? ticket.PageSize;
+        if (size is < 1 or > 256) throw new ArgumentOutOfRangeException(nameof(pageSize));
         return SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
         {
             if (!SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, ticket.View.Fields, ct))
                 return new SqlNoteFeedRefreshResult(ticket, new(ticket.Cursor, [], reason: "Schema32ProjectionAdmissionChanged"),
                     SqlNoteFeedRefreshState.RequiresResync, [], "Schema32ProjectionAdmissionChanged");
-            var page = SqlWriteNotificationFeed.Read(conn, tx, ticket.Cursor, pageSize, ct, requireCompleteGuardCoverage: true);
+            var page = SqlWriteNotificationFeed.Read(conn, tx, ticket.Cursor, size, ct, requireCompleteGuardCoverage: true);
             // Exact supported logical targets only. Structural events and raw
             // formula-map notifications are never silently consumed.
             if (page.Notifications.Any(n => n.Targets.Any(t => !IsSupportedSchema32Target(t))))

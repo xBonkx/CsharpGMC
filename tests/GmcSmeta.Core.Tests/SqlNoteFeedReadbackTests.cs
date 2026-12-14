@@ -274,13 +274,37 @@ public sealed class SqlNoteFeedReadbackTests
     {
         var gate = new SqlNoteFeedPublicationGate(new(7, Enumerable.Range(1, 500).Select(i => (long)i)), Cursor());
         var ticket = gate.TryBegin()!;
-        var plan = SqlNoteFeedReadback.Plan(ticket, Page(ticket,
-            Enumerable.Range(1, 150).Select(i => Note(i)).ToArray(),
-            Enumerable.Range(151, 150).Select(i => Note(i)).ToArray()));
+        var oversized = Page(ticket, Enumerable.Range(1, 150).Select(i => Note(i)).ToArray(),
+            Enumerable.Range(151, 150).Select(i => Note(i)).ToArray());
+        var plan = SqlNoteFeedReadback.Plan(ticket, oversized);
         Assert.Equal(SqlNoteFeedRefreshState.ReducePageSize, plan.State);
         Assert.Empty(plan.Positions);
         Assert.Equal(SqlNoteFeedRefreshState.RequiresResync,
             SqlNoteFeedReadback.Plan(ticket, Page(ticket, Enumerable.Range(1, 300).Select(i => Note(i)).ToArray())).State);
+
+        Assert.Equal(64, ticket.PageSize);
+        var refused = new SqlNoteFeedRefreshResult(ticket, oversized, plan.State, []);
+        Assert.True(gate.Reject(refused));
+        Assert.Same(ticket.Cursor, gate.Cursor);
+        var retry = gate.TryBegin()!;
+        Assert.Equal(32, retry.PageSize);
+        Assert.Same(ticket.Cursor, retry.Cursor);
+        Assert.False(gate.Reject(refused));
+
+        var partialCursor = new SqlWriteFeedCursor(retry.Cursor.ProtocolEpoch, retry.Cursor.Version,
+            retry.Cursor.TrackingStartVersion, retry.Cursor.JournalTableObjectId,
+            retry.Cursor.Version + 2, retry.Cursor.Version + 1, Guid.NewGuid());
+        var partial = new SqlWriteFeedPage(partialCursor, [], more: true);
+        Assert.True(gate.ConfirmPublished(new(retry, partial, SqlNoteFeedRefreshState.Ready, [])));
+        var continuation = gate.TryBegin()!;
+        Assert.Equal(32, continuation.PageSize);
+        Assert.Same(partialCursor, continuation.Cursor);
+        var completed = new SqlWriteFeedPage(new SqlWriteFeedCursor(partialCursor.ProtocolEpoch,
+            partialCursor.WindowUpper!.Value, partialCursor.TrackingStartVersion, partialCursor.JournalTableObjectId), []);
+        Assert.True(gate.ConfirmPublished(new(continuation, completed, SqlNoteFeedRefreshState.Ready, [])));
+        var next = gate.TryBegin()!;
+        Assert.Equal(64, next.PageSize);
+        Assert.Same(completed.Cursor, next.Cursor);
     }
     [Fact]
     public void PositionBootstrapBoundsAllFieldGroupsAndRejectsDuplicateOrForeignFields()
