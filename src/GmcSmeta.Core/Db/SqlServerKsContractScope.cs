@@ -54,17 +54,26 @@ public static class SqlServerKsContractScope
         System.Text.Json.JsonSerializer.Serialize(original.InitialCosts) ==
             System.Text.Json.JsonSerializer.Serialize(current.InitialCosts);
 
-    public static string EffectiveNumber(Document doc, IReadOnlyList<Document> documents)
+    public static string EffectiveNumber(Document doc, IReadOnlyList<Document> documents) =>
+        EffectiveNumber(doc,
+            id => documents.FirstOrDefault(x => x.Id == id && x.ObjectId == doc.ObjectId),
+            () => SingleMainNumber(documents.Where(x => x.ObjectId == doc.ObjectId)));
+
+    // A blank number is valid. Null alone means no unambiguous main number.
+    private static string? SingleMainNumber(IEnumerable<Document> documents)
+    {
+        var mains = documents.Where(x => x.Kind == "main")
+            .Select(x => x.Number.Trim()).Distinct(StringComparer.Ordinal).Take(2).ToArray();
+        return mains.Length == 1 ? mains[0] : null;
+    }
+
+    private static string EffectiveNumber(Document doc, Func<long, Document?> findBase,
+        Func<string?> findSingleMain)
     {
         if (doc.Kind != "dop") return doc.Number.Trim();
-        if (doc.BaseContractId is long id)
-        {
-            var main = documents.FirstOrDefault(x => x.Id == id && x.ObjectId == doc.ObjectId);
-            if (main is not null) return main.Number.Trim();
-        }
-        var mains = documents.Where(x => x.ObjectId == doc.ObjectId && x.Kind == "main")
-            .Select(x => x.Number.Trim()).Distinct(StringComparer.Ordinal).ToList();
-        return mains.Count == 1 ? mains[0] : doc.Number.Trim();
+        if (doc.BaseContractId is long id && findBase(id) is { } main)
+            return main.Number.Trim();
+        return findSingleMain() ?? doc.Number.Trim();
     }
 
     public static IReadOnlyList<Document> ResolveDocuments(long currentDocumentId,
@@ -72,13 +81,22 @@ public static class SqlServerKsContractScope
     {
         var selected = all.FirstOrDefault(x => x.Id == currentDocumentId)
             ?? throw new InvalidOperationException("Исходный договор не найден.");
-        var number = EffectiveNumber(selected, all);
+        // Resolve all annexes against the same object-local index. Preserve
+        // FirstOrDefault behavior for repeated IDs and the original fallback
+        // to a single distinct main number, including a blank number.
+        var local = all.Where(d => d.ObjectId == selected.ObjectId).ToArray();
+        var byId = new Dictionary<long, Document>(local.Length);
+        foreach (var doc in local)
+            byId.TryAdd(doc.Id, doc);
+        var singleMain = SingleMainNumber(local);
+        Document? FindBase(long id) => byId.GetValueOrDefault(id);
+        string? FindSingleMain() => singleMain;
+        var number = EffectiveNumber(selected, FindBase, FindSingleMain);
         if (number.Length == 0 && selected.Kind is not ("main" or "dop"))
             return new[] { selected };
         // Python groups by effective number within the object, including a blank number.
-        return all.Where(d => d.ObjectId == selected.ObjectId &&
-                (d.Kind == "main" || d.Kind == "dop") &&
-                EffectiveNumber(d, all) == number)
+        return local.Where(d => (d.Kind == "main" || d.Kind == "dop") &&
+                EffectiveNumber(d, FindBase, FindSingleMain) == number)
             .OrderBy(d => d.Id).ToList();
     }
 
