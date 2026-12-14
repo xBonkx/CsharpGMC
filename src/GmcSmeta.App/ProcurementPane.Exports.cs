@@ -116,7 +116,7 @@ public partial class ProcurementPane
                         documentBaseline: operation.WriteBaseline)
                     : ProcurementRequestPlanner.ReadOwnedReportOnWorker(_connectionString, nonce, _contractId,
                         ProcurementRequestPlanner.ReportKind.Shop, observed!);
-                if (nonce is not null && selectedIds.Any(id => !report.Rows.Any(row => row.PositionId == id)))
+                if (nonce is not null && !selectedIds.IsSubsetOf(report.Rows.Select(row => row.PositionId)))
                     throw new InvalidOperationException("Состав выбранных позиций изменился. Обновите закупки.");
                 var positions = ProcurementRequestPlanner.SelectShopRows(report.Rows, selectedIds);
                 var selectedOnly = positions.Any(p => selectedIds.Contains(p.PositionId));
