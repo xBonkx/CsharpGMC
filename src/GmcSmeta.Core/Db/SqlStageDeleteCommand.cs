@@ -96,7 +96,7 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
         {
             _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
             var context = ReadContext(conn, tx, fullId, stageId, ct);
-            var proof = SqlServerStages.CaptureScopedStageDeletionProof(conn, tx, fullId, stageId);
+            var proof = SqlServerStages.CaptureScopedStageDeletionProof(conn, tx, fullId, stageId, ct);
             ct.ThrowIfCancellationRequested();
             return new Original(context, proof);
         }, token);
