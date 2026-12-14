@@ -329,6 +329,29 @@ public sealed class SqlServerTrashRestoreTests
         """);
 
     [Fact]
+    public void LegalCardAndEstimateCompanyReferencesShareOneExactDirectorySet()
+    {
+        var snapshot = Json("""
+            {"objects":[{"id":10,"archived":false}],
+             "agreements":[{"id":20,"object_id":10,"archived":false,"company_id":7},
+                           {"id":21,"object_id":10,"archived":false,"company_id":8}],
+             "contracts":[{"id":30,"object_id":10,"kind":"kp","locked":false,"company_id":7}],
+             "systems":[{"id":40,"contract_id":30}],
+             "positions":[{"id":50,"system_id":40,"catalog_item_id":7,"supplier_id":7}]}
+            """);
+        TrashRestoreSafety.ValidateSnapshot(snapshot, "object");
+        var keys = SqlServerTrash.DirectoryReferences(snapshot);
+        Assert.Equal(new long[] { 7, 8 }, keys["companies"]);
+        Assert.Equal(new long[] { 7 }, keys["catalog_items"]);
+        Assert.Equal(new long[] { 7 }, keys["suppliers"]);
+        foreach (var invalid in new[] { "0", "-1", "1.5", "\"7\"" })
+        {
+            var broken = Json("{\"objects\":[{\"id\":10,\"archived\":false}],\"agreements\":[{\"id\":20,\"object_id\":10,\"archived\":false,\"company_id\":" + invalid + "}]}");
+            Assert.Throws<InvalidOperationException>(() => TrashRestoreSafety.ValidateSnapshot(broken, "object"));
+        }
+    }
+
+    [Fact]
     public void LegalCardsWithoutAnnexesRequireCompatibleSchema()
     {
         var snapshot = LegalSnapshot();
