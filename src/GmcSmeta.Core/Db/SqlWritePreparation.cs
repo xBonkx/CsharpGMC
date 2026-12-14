@@ -1,3 +1,4 @@
+using System.Data;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -33,7 +34,8 @@ internal static class SqlWritePreparation
         }
         command.CommandText += " END; ";
         command.CommandText += "SELECT 1 AS preparation_completed;";
-        using var reader = command.ExecuteReader();
+        // The journal receipt can be a large LOB; consume all result sets in order.
+        using var reader = command.ExecuteReader(CommandBehavior.SequentialAccess);
         SqlWriteScopeLocks.ReadAcquisition(reader);
         if (!reader.NextResult()) throw new InvalidDataException("Missing operation journal result.");
         var prior = SqlWriteReceiptStore.ReadLookup(reader, intent);
