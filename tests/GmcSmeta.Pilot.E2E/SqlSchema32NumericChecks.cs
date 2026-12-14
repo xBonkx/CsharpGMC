@@ -247,6 +247,55 @@ internal static class SqlSchema32NumericChecks
         Refuse<SqlWriteDependencyException>(()=>SqlPositionFeedBootstrap.CaptureOwnedSchema32Async(cs,nonce,signedContract,[signedRow],
             SqlPositionFeedFields.All).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult());
         Pass("s1_schema32_numeric_signed_purchase_and_cost_exceptions_only");
+        // Actual Materials signed display uses the shared eligibility and
+        // narrow purchase projection. No unsigned text/retail originals.
+        var signedMaterial = SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
+            var ids=SqlPlainPositionRead.ReviewSchema32NoteTargets(conn,tx,nonce,
+                [((long)signedContract,signedRow)],ct,allowSignedPurchase:true);
+            Check(ids.SequenceEqual(new[]{signedRow}),"Signed material purchase eligibility changed.");
+            var projection=SqlPositionFeedProjection.Read(conn,tx,signedContract,
+                [(signedRow,SqlPositionFeedFields.PurchasePrice)],ct,schema32Fixture:true);
+            Check(projection.Notes.Count==0 && projection.AdditionalText.Count==0 &&
+                projection.Numbers.Single().ProtocolEpoch==cursor.ProtocolEpoch,
+                "Signed material projection included unsigned fields or wrong epoch.");
+            return SqlScopedNumericCell.From(projection.Numbers.Single());
+        },default).GetAwaiter().GetResult();
+        var signedMaterialEdit=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,signedMaterial,
+            Guid.NewGuid(),session,"124",requireInEstimate:true);
+        var signedMaterialAck=Applied(signedMaterialEdit);
+        Value(signedRow,SqlPositionNumericField.PurchasePrice,124,document:signedContract);
+        Applied(signedMaterialEdit.CreateInverse(session,signedMaterialAck,Guid.NewGuid()));
+        Value(signedRow,SqlPositionNumericField.PurchasePrice,123,document:signedContract);
+        Pass("s1_schema32_signed_material_purchase_projection_and_exact_inverse");
+
+        var materialLeaf=SqlScopedNumericCell.From(Read(logicalGroupRows[0],SqlPositionNumericField.PurchasePrice));
+        var staleMaterialLeaf=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,materialLeaf,
+            Guid.NewGuid(),session,"191",requireInEstimate:true);
+        void SetOutside(bool outside)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var update=new SqlCommand("UPDATE dbo.positions SET out_of_kp=@outside WHERE id=@id",conn,tx);
+            update.Parameters.Add("@outside",SqlDbType.Bit).Value=outside;
+            update.Parameters.Add("@id",SqlDbType.BigInt).Value=materialLeaf.PositionId;
+            Check(update.ExecuteNonQuery()==1,"Missing material fixture member.");
+            tx.Commit();
+        }
+        SetOutside(true);
+        try
+        {
+            Check(Execute(staleMaterialLeaf).State==SqlWriteExecutionState.Rejected,
+                "Material leaf write accepted a position moved outside KP.");
+        }
+        finally { SetOutside(false); }
+        var restoredMaterialLeaf=SqlScopedNumericCell.From(Read(materialLeaf.PositionId,SqlPositionNumericField.PurchasePrice));
+        Check(restoredMaterialLeaf.Value.Equals(materialLeaf.Value) &&
+            restoredMaterialLeaf.FormulaEvidence.Equals(materialLeaf.FormulaEvidence),"Rejected material leaf changed its price.");
+        Pass("s1_schema32_material_leaf_refuses_outside_kp_after_display");
+
 
         // Capture separate logical field originals before either edit. The
         // physical JSON lock serializes short patches, not all document writes.
