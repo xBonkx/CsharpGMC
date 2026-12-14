@@ -1145,6 +1145,7 @@ public partial class EstimateView : UserControl
                     _scopedCursor = loaded.ScopedCursor;
                     _scopedDiscountOriginal = loaded.DiscountOriginal;
                     _scopedArticleOriginal = loaded.ArticleOriginal;
+                    _scopedStructureIdentity = loaded.StructureIdentity;
                     _scopedModeOriginal = loaded.ModeOriginal;
                     _scopedCells = loaded.Cells;
                     ResetScopedQueue();

@@ -132,8 +132,10 @@ public sealed class EstimateDocumentActionsSourceTests
         var structure = Source("EstimateView.ScopedStructure.cs");
         Assert.Contains("SqlSectionOrderOriginal.MatchesDisplayedTree", structure);
         Assert.Contains("captureNativeSectionOrders: true", scoped);
-        Assert.Contains("SqlSectionRenameOriginal.FromDisplayed(_scopedArticleOriginal!, snapshot", structure);
-        Assert.Contains("SqlSectionOrderOriginal.FromDisplayed(_scopedArticleOriginal!, snapshot)", structure);
+        Assert.Contains("SqlSectionRenameOriginal.FromDisplayed(_scopedStructureIdentity!, snapshot", structure);
+        Assert.Contains("SqlSectionOrderOriginal.FromDisplayed(_scopedStructureIdentity!, snapshot)", structure);
+        Assert.Contains("structureIdentity = SqlSectionOrderOriginal.ReadOwnedIdentity", scoped);
+        Assert.Contains("!selection[0].IsSystem && _scopedArticleOriginal is null", structure);
         Assert.DoesNotContain("SqlSectionRenameOriginal.CaptureOwnedSchema32Async", structure);
         Assert.DoesNotContain("SqlSectionOrderOriginal.CaptureOwnedSchema32Async", structure);
         Assert.Contains("SqlPositionOrderCommand.CreateOwnedSchema32", structure);

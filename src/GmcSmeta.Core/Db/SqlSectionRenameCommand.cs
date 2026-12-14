@@ -39,7 +39,7 @@ public sealed class SqlSectionRenameOriginal
         if (systemId <= 0) throw new ArgumentOutOfRangeException(nameof(systemId));
         // Reuse the already audited KP eligibility query. Keep only the exact
         // identity and one structural row; do not capture position/Undo tables.
-        var identitySql = schema32Fixture ? SqlPlainPositionRead.WithSchema32Eligibility(SqlTotalsArticleOriginal.OriginalSql)
+        var identitySql = schema32Fixture ? SqlSectionOrderOriginal.OwnedIdentitySql
             : SqlTotalsArticleOriginal.OriginalSql;
         using var cmd = new SqlCommand(identitySql + "\n" + """
             SELECT sy.parent_id,sy.[order],sy.name FROM dbo.systems sy
@@ -49,13 +49,15 @@ public sealed class SqlSectionRenameOriginal
                     AND root.contract_id=@id AND root.parent_id IS NULL AND root.stage_sys_src IS NULL))
               AND NOT EXISTS(SELECT 1 FROM dbo.systems child WHERE child.parent_id=sy.id
                     AND (child.contract_id<>@id OR sy.parent_id IS NOT NULL))
-              AND NOT EXISTS(SELECT 1 FROM dbo.systems linked WHERE linked.stage_sys_src=sy.id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=@id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id
-                    WHERE p.system_id=sy.id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.positions p JOIN dbo.positions linked ON linked.stage_src=p.id
-                    WHERE p.system_id=sy.id);
+              AND (@owned=1 OR (
+                  NOT EXISTS(SELECT 1 FROM dbo.systems linked WHERE linked.stage_sys_src=sy.id)
+                  AND NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=@id)
+                  AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id
+                        WHERE p.system_id=sy.id)
+                  AND NOT EXISTS(SELECT 1 FROM dbo.positions p JOIN dbo.positions linked ON linked.stage_src=p.id
+                        WHERE p.system_id=sy.id)));
             """, conn, tx);
+        cmd.Parameters.Add("@owned", SqlDbType.Bit).Value = schema32Fixture;
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = systemId;
         using var cancel = SqlReadCancellation.Register(cmd, token);

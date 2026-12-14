@@ -177,6 +177,76 @@ internal static class SqlSchema32SectionOrderChecks
         }
         Check(Capture().Entries.SequenceEqual(before),"Maximum section fixture changed existing order.");
         Pass("s1_schema32_section_order_maximum_tree_atomic_receipt_and_inverse");
+        // The existing stage fixture has an unsigned parent, actual copied
+        // sections/allocations, a locked stage and a computed remainder. Add
+        // one empty sibling so the real parent order operation is nontrivial.
+        var stagedParent=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("SELECT id FROM dbo.contracts WHERE name=N'S1 stage parent'",conn,tx);
+            return checked((int)SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct)));
+        },default));
+        var stagedTag="S1 section stage "+Guid.NewGuid().ToString("N");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var seed=new SqlCommand("INSERT dbo.systems(contract_id,name,[order],heading,source_num) VALUES(@doc,@tag,99,N'',N'')",conn,tx);
+            seed.Parameters.Add("@doc",SqlDbType.BigInt).Value=stagedParent;
+            seed.Parameters.Add("@tag",SqlDbType.NVarChar,64).Value=stagedTag;
+            Check(seed.ExecuteNonQuery()==1,"Missing staged parent sibling.");
+            tx.Commit();
+        }
+        string ChildEvidence()=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT (SELECT sy.* FROM dbo.systems sy JOIN dbo.contracts s ON s.id=sy.contract_id
+                    WHERE s.stage_of=@doc ORDER BY sy.id FOR JSON PATH,INCLUDE_NULL_VALUES) sections,
+                    (SELECT p.* FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                    JOIN dbo.contracts s ON s.id=sy.contract_id WHERE s.stage_of=@doc
+                    ORDER BY p.id FOR JSON PATH,INCLUDE_NULL_VALUES) positions,
+                    (SELECT s.* FROM dbo.contracts s WHERE s.stage_of=@doc
+                    ORDER BY s.id FOR JSON PATH,INCLUDE_NULL_VALUES) contracts
+                FOR JSON PATH,INCLUDE_NULL_VALUES;
+                """,conn,tx);
+            cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=stagedParent;
+            return (string)cmd.ExecuteScalar()!;
+        },default));
+        var stageEvidence=ChildEvidence();
+        var stagedDisplay=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var document=EstimateReader.LoadSqlAsync(conn,stagedParent,ct,tx,includeDiscount:true,captureNativeSectionOrders:true)
+                .GetAwaiter().GetResult();
+            var identity=SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,stagedParent,ct);
+            return (Document:document,Identity:identity,Order:SqlSectionOrderOriginal.FromDisplayed(identity,document));
+        },default));
+        var stagedBasis=stagedDisplay.Order;
+        Check(stagedBasis.Entries.Count==2 && stagedBasis.Entries.All(e=>e.ParentId is null),"Unexpected staged parent tree.");
+        var stagedSource=stagedBasis.Entries.OrderBy(e=>e.Order).First();
+        var stagedRenameBasis=SqlSectionRenameOriginal.FromDisplayed(stagedDisplay.Identity,stagedDisplay.Document,checked((int)stagedSource.Id));
+        var stagedRename=SqlSectionRenameCommand.CreateOwnedSchema32(nonce,stagedRenameBasis,Guid.NewGuid(),session,"S1 parent renamed only");
+        var stagedRenameAck=SqlWriteExecutor.Execute(cs,stagedRename.Intent,stagedRename);
+        Check(SqlWriteReceipt.IsConfirmed(session,stagedRename.Intent,stagedRenameAck) && ChildEvidence()==stageEvidence,
+            "Parent rename changed linked stage data.");
+        var stagedOrder=Make(stagedBasis,stagedBasis.Entries.OrderByDescending(e=>e.Order).Select(e=>e.Id));
+        var stagedAck=Applied(stagedOrder);
+        Check(ChildEvidence()==stageEvidence && Capture(stagedParent).Entries.OrderBy(e=>e.Order).First().Id!=stagedSource.Id,
+            "Parent reorder changed linked stage data or did not move.");
+        Applied(stagedOrder.CreateInverse(session,stagedAck,Guid.NewGuid()));
+        var stagedRenameUndo=stagedRename.CreateInverse(session,stagedRenameAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,stagedRenameUndo.Intent,SqlWriteExecutor.Execute(cs,stagedRenameUndo.Intent,stagedRenameUndo))
+            && Capture(stagedParent).Entries.SequenceEqual(stagedBasis.Entries) && ChildEvidence()==stageEvidence,
+            "Own parent history changed stage children or lost native order.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var cleanup=new SqlCommand("DELETE dbo.systems WHERE contract_id=@doc AND name=@tag",conn,tx);
+            cleanup.Parameters.Add("@doc",SqlDbType.BigInt).Value=stagedParent;
+            cleanup.Parameters.Add("@tag",SqlDbType.NVarChar,64).Value=stagedTag;
+            Check(cleanup.ExecuteNonQuery()==1,"Missing staged sibling cleanup.");
+            tx.Commit();
+        }
+        Pass("s1_schema32_parent_section_rename_order_history_preserve_linked_stage_rows");
         return new(outcomes.ToArray(),redo,Make(Capture(),reordered));
     }
 }

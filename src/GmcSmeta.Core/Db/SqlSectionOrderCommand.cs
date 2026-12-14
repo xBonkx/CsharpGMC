@@ -4,8 +4,8 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-/// <summary>Exact complete bounded tree of an unsigned unlinked KP, with no
-/// stage or act references. Names and monetary values are not order originals.</summary>
+/// <summary>Exact complete bounded tree of an unsigned ordinary parent KP.
+/// Same-parent order only; existing stage copies are not rewritten.</summary>
 internal sealed class SqlSectionOrderOriginal
 {
     // Section reorder already excludes concurrent structural mutations
@@ -95,23 +95,62 @@ internal sealed class SqlSectionOrderOriginal
         CancellationToken token=default) => SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
             (conn,tx,ct)=>Read(conn,tx,contractId,ct),token);
 
+    // The existing legacy parent order/rename writes only the selected KP's
+    // systems. Stage copies keep their names/order, allocations and money.
+    // Admit that same operation in an ordinary parent group; keep the legal,
+    // archived and foreign-link exclusions. Never pass this structural-only
+    // identity to a financial or position writer.
+    internal static readonly string OwnedIdentitySql = SqlPlainPositionRead.WithSchema32Eligibility(
+        SqlTotalsArticleOriginal.OriginalSql.Replace(
+            "AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id);",
+            """
+              AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.base_contract_id=c.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id AND (
+                  d.object_id<>c.object_id OR d.kind<>N'kp' OR d.company_id IS NOT NULL
+                  OR d.agreement_id IS NOT NULL OR DATALENGTH(d.annex_number)<>0
+                  OR d.base_contract_id IS NOT NULL OR d.form NOT IN (N'',N'kp')
+                  OR EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml WHERE ml.document_id=d.id)
+                  OR EXISTS(SELECT 1 FROM dbo.meta km WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),d.id) AND km.[value] IS NOT NULL)
+                  OR EXISTS(SELECT 1 FROM dbo.contracts nested WHERE nested.stage_of=d.id OR nested.base_contract_id=d.id)))
+              AND NOT EXISTS(SELECT 1 FROM dbo.acts a JOIN dbo.contracts d ON d.id=a.contract_id
+                  WHERE d.id=c.id OR d.stage_of=c.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.systems root WHERE root.contract_id=c.id AND (
+                  root.stage_sys_src IS NOT NULL
+                  OR EXISTS(SELECT 1 FROM dbo.systems child WHERE child.parent_id=root.id AND child.contract_id<>c.id)
+                  OR EXISTS(SELECT 1 FROM dbo.systems linked JOIN dbo.contracts d ON d.id=linked.contract_id
+                      WHERE linked.stage_sys_src=root.id AND (d.stage_of IS NULL OR d.stage_of<>c.id))))
+              AND NOT EXISTS(SELECT 1 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                  WHERE sy.contract_id=c.id AND (p.stage_src IS NOT NULL
+                  OR EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)
+                  OR EXISTS(SELECT 1 FROM dbo.positions linked JOIN dbo.systems dest ON dest.id=linked.system_id
+                      JOIN dbo.contracts d ON d.id=dest.contract_id WHERE linked.stage_src=p.id
+                      AND (d.stage_of IS NULL OR d.stage_of<>c.id OR dest.stage_sys_src IS NULL OR dest.stage_sys_src<>sy.id))))
+              AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id
+                  JOIN dbo.systems sy ON sy.id=p.system_id JOIN dbo.contracts d ON d.id=sy.contract_id
+                  WHERE d.stage_of=c.id);
+            """,StringComparison.Ordinal));
+
+    internal static SqlTotalsArticleOriginal ReadOwnedIdentity(SqlConnection conn,SqlTransaction tx,long contractId,
+        CancellationToken token=default)
+    {
+        SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
+        using var cmd=new SqlCommand(OwnedIdentitySql,conn,tx);
+        cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;
+        using var cancellation=SqlReadCancellation.Register(cmd,token);
+        using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token);
+        var identity=SqlTotalsArticleOriginal.ReadCurrentResult(reader,contractId,token,true);
+        if (!identity.Locked.Equals(SqlWriteValue.From(false)) || reader.NextResult())
+            throw new SqlWriteDependencyException("Signed or ineligible section document.");
+        return identity;
+    }
+
     internal static SqlSectionOrderOriginal Read(SqlConnection conn,SqlTransaction tx,long contractId,
         CancellationToken token=default)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
-        using var cmd=new SqlCommand(SqlPlainPositionRead.WithSchema32Eligibility(SqlTotalsArticleOriginal.OriginalSql) + "\n" + """
+        using var cmd=new SqlCommand(OwnedIdentitySql + "\n" + """
             SELECT TOP(@limit) sy.id,sy.parent_id,sy.[order] FROM dbo.systems sy
             WHERE sy.contract_id=@id AND sy.stage_sys_src IS NULL
-              AND NOT EXISTS(SELECT 1 FROM dbo.systems bad WHERE bad.contract_id=@id AND bad.stage_sys_src IS NOT NULL)
-              AND NOT EXISTS(SELECT 1 FROM dbo.systems linked JOIN dbo.systems src ON linked.stage_sys_src=src.id WHERE src.contract_id=@id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.systems child JOIN dbo.systems root ON child.parent_id=root.id
-                  WHERE root.contract_id=@id AND child.contract_id<>@id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=@id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id
-                  JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
-                  WHERE s.contract_id=@id AND (p.stage_src IS NOT NULL OR EXISTS(
-                      SELECT 1 FROM dbo.positions linked WHERE linked.stage_src=p.id)))
             ORDER BY sy.id;
             """,conn,tx);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;

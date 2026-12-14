@@ -14,13 +14,14 @@ public partial class EstimateView
         if (!ScopedStructureContextReady(snapshot) ||
             !CommandSelectionCurrent(selection, allowAreaSummary: reorder)) return false;
         if (!reorder) return selection.Count == 1 && selection[0].IsSystem;
+        if (selection.Count == 0 || !selection[0].IsSystem && _scopedArticleOriginal is null) return false;
         return ScopedOrderViewReady &&
             (selection.Count == 1 || selection.All(row => !row.IsSystem && !row.IsSub &&
                 row.Source.SystemId == selection[0].Source.SystemId));
     }
 
     private bool ScopedStructureContextReady(EstimateDocument snapshot) =>
-        _scopedArticleOriginal is { } original && original.ContractId == _contractId &&
+        _scopedStructureIdentity is { } original && original.ContractId == _contractId &&
         original.ProtocolEpoch == _scopedCursor?.ProtocolEpoch &&
         !snapshot.Locked && ScopedEstimateReady(snapshot) && EstimateWriteStateCurrent() &&
         _visibleEstimateMode == "estimate" && !_inlineStagesOn && !HasActiveEstimateEdit();
@@ -41,7 +42,7 @@ public partial class EstimateView
         try
         {
             // Keep the original tied to the displayed Snapshot across the modal input.
-            var original = SqlSectionRenameOriginal.FromDisplayed(_scopedArticleOriginal!, snapshot, source.SystemId);
+            var original = SqlSectionRenameOriginal.FromDisplayed(_scopedStructureIdentity!, snapshot, source.SystemId);
             if (!ScopedStructureReady(snapshot, new[] { row }, reorder: false) ||
                 original.ProtocolEpoch != _scopedCursor?.ProtocolEpoch ||
                 original.Name != source.Name || original.ParentId != source.ParentSystemId)
@@ -99,7 +100,7 @@ public partial class EstimateView
             SqlWritePreparedCommand prepared;
             if (row.IsSystem)
             {
-                var original = SqlSectionOrderOriginal.FromDisplayed(_scopedArticleOriginal!, snapshot);
+                var original = SqlSectionOrderOriginal.FromDisplayed(_scopedStructureIdentity!, snapshot);
                 if (original.ProtocolEpoch != _scopedCursor?.ProtocolEpoch ||
                     !SqlSectionOrderOriginal.MatchesDisplayedTree(original.Entries, Sections(snapshot)))
                     throw new SqlWriteDependencyException("Порядок разделов изменился. Обновите смету.");
