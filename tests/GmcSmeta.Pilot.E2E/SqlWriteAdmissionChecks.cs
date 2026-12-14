@@ -113,6 +113,43 @@ internal static class SqlWriteAdmissionChecks
             throw new InvalidOperationException("Batched preparation accepted operation reuse with different content.");
         Pass("batched_preparation_rejects_reused_operation_before_domain_mutation");
 
+        // A matching terminal row with an unreadable receipt is not a failed
+        // new write. The original outcome remains unknown even after rollback
+        // of the current lookup. Synthetic evidence only on this owned fixture.
+        foreach (var corruptVersion in new[] { false, true })
+        {
+            var corrupt = Intent("executor note", "malformed durable evidence");
+            var payload = SqlWriteReceiptCodec.Encode(new SqlWriteReceipt(corrupt,
+                corrupt.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
+            if (!corruptVersion) payload = payload[..^1];
+            using (var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                SqlWriteScopeLocks.Acquire(conn, tx, new([
+                    new(SqlWriteScopeKey.ForOperation(corrupt.OperationId), SqlWriteLockMode.Exclusive)]));
+                using var insert = new SqlCommand("""
+                    INSERT dbo.gmc_write_operations
+                      (operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,notification)
+                    VALUES(@id,@session,@hash,@version,1,@payload,0x01);
+                    """, conn, tx);
+                insert.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = corrupt.OperationId;
+                insert.Parameters.Add("@session", SqlDbType.UniqueIdentifier).Value = corrupt.ClientSessionId;
+                insert.Parameters.Add("@hash", SqlDbType.Binary, 32).Value = Convert.FromHexString(corrupt.RequestFingerprint);
+                insert.Parameters.Add("@version", SqlDbType.Int).Value = SqlWriteReceiptCodec.Version + (corruptVersion ? 1 : 0);
+                insert.Parameters.Add("@payload", SqlDbType.VarBinary, -1).Value = payload;
+                insert.ExecuteNonQuery();
+                tx.Commit();
+            }
+            var before = adapter.ApplyCount;
+            var duplicate = SqlWriteExecutor.Execute(cs, corrupt, adapter);
+            var recovered = SqlWriteExecutor.Reconcile(cs, corrupt);
+            if (duplicate.State != SqlWriteExecutionState.Unconfirmed || duplicate.Receipt is not null ||
+                recovered.State != SqlWriteExecutionState.Unconfirmed || recovered.Receipt is not null ||
+                adapter.ApplyCount != before || !ReadScalar(row, "note").Equals(SqlWriteValue.From("executor note")))
+                throw new InvalidOperationException("Unreadable matching journal evidence was misclassified or replayed.");
+        }
+        Pass("executor_unreadable_matching_terminal_evidence_remains_unconfirmed_without_replay");
+
+
         var missing = Intent("executor note", "delayed note");
         if (SqlWriteExecutor.Reconcile(cs, missing).State != SqlWriteExecutionState.ConfirmedFenced)
             throw new InvalidOperationException("Missing operation was not fenced.");
