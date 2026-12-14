@@ -155,10 +155,12 @@ public partial class EstimateView
             if (_scopedReadNonce is { } nonce)
             {
                 _scopedTotalsGridOriginal = null;
-                var financial = await SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async(connection, nonce, contract, token);
+                if (_scopedCursor is not { IsPartial: false } displayed) return;
+                var financial = await SqlServerCostTotals.CaptureOwnedTotalsAsync(connection, nonce, contract, displayed, token);
                 if (!CostReadCurrent(request, version, _totalsLoadVersion, contract, connection) ||
                     _detached || _visibleEstimateMode != "totals" || expected != _serverRevision ||
-                    financial.Cursor.ProtocolEpoch != _scopedCursor?.ProtocolEpoch ||
+                    _scopedReadNonce != nonce || !ReferenceEquals(displayed, _scopedCursor) ||
+                    financial.Cursor.ProtocolEpoch != displayed.ProtocolEpoch ||
                     Volatile.Read(ref _pendingWrites) != 0 || HasGridEdit(TotalsGrid)) return;
                 _scopedTotalsGridOriginal = financial.Original;
                 _costTotalsData = financial.Totals;
@@ -247,16 +249,18 @@ public partial class EstimateView
                       "с самостоятельным итогом СМР"
                 : "";
             var (marginText, pctText, neg) = TotalsMargin(line.Cost, line.Sell);
+            var costEditable = line.CostEditable && CanEditTotalsArticle(line.Key, "cost");
+            var sellEditable = line.SellEditable && CanEditTotalsArticle(line.Key, "sell");
             rows.Add(new TotalsRow
             {
                 Kind = "line", Key = line.Key, Name = line.Name, NameTip = nameTip,
                 CostText = TotalsMoney(line.Cost),
-                CostRaw = line.CostEditable && line.Cost is decimal c ? NumberText.QtyText(c) : "",
+                CostRaw = costEditable && line.Cost is decimal c ? NumberText.QtyText(c) : "",
                 SellText = GmcSmeta.Core.Domain.TotalsDisplayPolicy.SellText(line.Sell),
-                SellRaw = line.SellEditable && line.Sell is decimal s ? NumberText.QtyText(s) : "",
+                SellRaw = sellEditable && line.Sell is decimal s ? NumberText.QtyText(s) : "",
                 SellTip = sellTip,
                 MarginText = marginText, PctText = pctText, MarginNeg = neg,
-                CostEditable = line.CostEditable, SellEditable = line.SellEditable,
+                CostEditable = costEditable, SellEditable = sellEditable,
             });
             costSum += line.Cost ?? 0m;
             sellSum += line.Sell ?? 0m;
@@ -304,6 +308,29 @@ public partial class EstimateView
             ? CellRenderBrushes.Danger : CellRenderBrushes.Text;
     }
 
+    private bool CanEditTotalsArticle(string key, string column) =>
+        _scopedReadNonce is null ||
+        SqlTotalsArticlePolicy.TryFind(TotalsField(key, column), out var article) &&
+        ScopedArticleAvailable(_scopedTotalsGridOriginal, article);
+
+    private static string TotalsField(string key, string column) => column == "cost"
+            ? key switch
+            {
+                "pnr" => "pnr_cost",
+                "trans" => "transport_cost",
+                "consumables" => "consumables_cost",
+                "other" => "other_cost",
+                "reserve" => "reserve_cost",
+                _ => "",
+            }
+            : key switch
+            {
+                "smr" => "smr_amount",
+                "pnr" => "pnr_amount",
+                "trans" => "transport_amount",
+                _ => "",
+            };
+
     // ------------------------------------------------------------------ editing
     private void TotalsGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
@@ -314,7 +341,7 @@ public partial class EstimateView
             return;
         }
         var column = e.Column.SortMemberPath ?? "";
-        if (row.CanEdit(column)) return;
+        if (row.CanEdit(column) && CanEditTotalsArticle(row.Key, column)) return;
         if (column == "sell" && (row.Key is "pnr" or "trans" or "smr"))
             SetStatus("Ручной ввод этой статьи сейчас недоступен", true);
         e.Cancel = true;
@@ -335,26 +362,10 @@ public partial class EstimateView
         if (editor is null) return;
         var column = e.Column.SortMemberPath ?? "";
         var text = editor.Text.Trim().Replace("₽", "").Trim();
-        if (!row.CanEdit(column)) { e.Cancel = true; return; }
+        if (!row.CanEdit(column) || !CanEditTotalsArticle(row.Key, column)) { e.Cancel = true; return; }
         if (editor.Text == (column == "cost" ? row.CostRaw : row.SellRaw)) return;
 
-        var field = column == "cost"
-            ? row.Key switch
-            {
-                "pnr" => "pnr_cost",
-                "trans" => "transport_cost",
-                "consumables" => "consumables_cost",
-                "other" => "other_cost",
-                "reserve" => "reserve_cost",
-                _ => "",
-            }
-            : row.Key switch
-            {
-                "smr" => "smr_amount",
-                "pnr" => "pnr_amount",
-                "trans" => "transport_amount",
-                _ => "",
-            };
+        var field = TotalsField(row.Key, column);
         if (field.Length == 0) return;
 
         var value = text.Length == 0 ? (decimal?)null : NumberText.Parse(text);

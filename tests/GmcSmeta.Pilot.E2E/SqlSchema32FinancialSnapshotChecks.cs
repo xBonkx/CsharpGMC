@@ -75,6 +75,26 @@ internal static class SqlSchema32FinancialSnapshotChecks
             "Full schema32 bootstrap lost roots, procurement map or discount.");
         CompareFull(snapshot);
         Pass("s1_schema32_financial_bootstrap_matches_canonical_full_discounted_totals");
+        // The actual totals tab does not need the row-level delta baseline.
+        // It must show precisely the same sums and retain exact article originals.
+        var grid=Await(SqlServerCostTotals.CaptureOwnedTotalsAsync(cs,nonce,contract,snapshot.Cursor));
+        Check(grid.Original is not null && grid.Original.SameIdentity(snapshot.Original) &&
+            SqlTotalsArticlePolicy.Articles.All(article=>grid.Original.Value(article).Equals(snapshot.Original.Value(article))) &&
+            grid.Totals.Lines.SequenceEqual(snapshot.Totals.Lines) &&
+            (grid.Totals with { Lines=snapshot.Totals.Lines })==snapshot.Totals &&
+            grid.Cursor.ProtocolEpoch==snapshot.Cursor.ProtocolEpoch && grid.Cursor.Version>=snapshot.Cursor.Version,
+            "Visible totals projection differs from the canonical bootstrap or exact originals.");
+        var linkedGrid=Await(SqlServerCostTotals.CaptureOwnedTotalsAsync(cs,nonce,linkedContract,snapshot.Cursor));
+        var linkedFull=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var summary=SqlServerCostSummary.Summary(conn,linkedContract,out var document,out var rules,ct,
+                transaction:tx,rehearsalSchema:32);
+            return SqlServerCostTotals.BuildTotals(conn,linkedContract,summary,document,rules,ct,tx);
+        },default));
+        Check(linkedGrid.Original is null && linkedGrid.Totals.Lines.SequenceEqual(linkedFull.Lines) &&
+            (linkedGrid.Totals with { Lines=linkedFull.Lines })==linkedFull,
+            "Protected linked totals must remain readable without granting an article writer.");
+        Pass("s1_schema32_visible_totals_canonical_read_and_protected_linked_readonly");
 
         SqlFinancialArticleRefresh Poll(int pageSize=SqlWriteNotificationFeed.MaxCompleteOperations) =>
             Await(snapshot.ReadNextOwnedSchema32Async(cs,nonce,gate.TryBegin()!,pageSize:pageSize));

@@ -52,6 +52,33 @@ public static class SqlServerCostTotals
         return (summary, BuildTotals(conn, contractId, summary, documentTotals, rules, token));
     }
 
+    // The visible totals table needs seven financial lines, not a financial
+    // delta owner and its retained root/procurement/client-basis maps.
+    // Always read the canonical projection, including protected documents.
+    // The optional writer original is independently admitted in this Snapshot.
+    internal sealed record OwnedTotals(CostTotalsData Totals, SqlTotalsArticleOriginal? Original,
+        SqlWriteFeedCursor Cursor);
+
+    internal static Task<OwnedTotals> CaptureOwnedTotalsAsync(string connection, string nonce,
+        int contractId, SqlWriteFeedCursor displayed, CancellationToken token = default) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            var summary = SqlServerCostSummary.Summary(conn, contractId, out var document, out var rules, ct,
+                transaction: tx, rehearsalSchema: 32);
+            if (document is null || document.Id != contractId)
+                throw new SqlWriteDependencyException("Документ итогов недоступен.");
+            var totals = BuildTotals(conn, contractId, summary, document, rules, ct, tx);
+            SqlTotalsArticleOriginal? original = null;
+            if (SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.ContractTotalsArticles, ct))
+            {
+                try { original = SqlTotalsArticleOriginal.Read(conn, tx, contractId, ct, schema32Fixture: true); }
+                catch (SqlWriteDependencyException) { /* canonical read-only projection; no writer fallback */ }
+            }
+            ct.ThrowIfCancellationRequested();
+            return new OwnedTotals(totals, original, cursor);
+        }, token);
+
     // Caller supplies the summary from the same revision-checked read.
     public static CostTotalsData Totals(SqlConnection conn, int contractId, CostSummaryData summary,
         CancellationToken token = default)

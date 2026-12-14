@@ -126,7 +126,14 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("UndoManager.MaxSteps", scoped);
         Assert.Contains("await ApplyScopedArticleAsync(_scopedArticleOriginal", Source("EstimateView.Header.cs"));
         Assert.Contains("await ApplyScopedModeAsync(snapshot, mode)", Source("EstimateView.Header.cs"));
-        Assert.Contains("SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async", Source("EstimateView.CostTotals.cs"));
+        var totals = Source("EstimateView.CostTotals.cs");
+        Assert.Contains("SqlServerCostTotals.CaptureOwnedTotalsAsync", totals);
+        Assert.DoesNotContain("SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async", totals);
+        Assert.Contains("_scopedReadNonce != nonce", totals);
+        Assert.Contains("ReferenceEquals(displayed, _scopedCursor)", totals);
+        Assert.Contains("CanEditTotalsArticle", totals);
+        Assert.Contains("ScopedArticleAvailable(_scopedTotalsGridOriginal, article)", totals);
+        Assert.Contains("TotalsField(row.Key, column)", totals);
         Assert.Contains("ApplyScopedArticleAsync(_scopedTotalsGridOriginal", Source("EstimateView.CostTotals.Queue.cs"));
         Assert.Contains("await ScopedUndoRedoAsync(undo)", Source("EstimateView.Undo.cs"));
         var structure = Source("EstimateView.ScopedStructure.cs");
