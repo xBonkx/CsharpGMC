@@ -197,9 +197,12 @@ internal static class SqlPlainPositionRead
 
     internal static IReadOnlyList<T> ReadProcurementProjection<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId, SqlPositionFeedFields Fields)> targets,
-        Func<SqlDataReader, long, long, T> project, CancellationToken token = default, bool schema32Fixture = false)
+        Func<SqlDataReader, long, long, T> project, CancellationToken token = default, bool schema32Fixture = false,
+        bool allowIneligible = false)
     {
         token.ThrowIfCancellationRequested();
+        if (allowIneligible && !schema32Fixture)
+            throw new InvalidOperationException("Only the initial owned procurement view may omit ineligible originals.");
         if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
             targets.Any(t => t.Fields == 0 || (t.Fields & ~SqlPositionFeedFields.ProcurementAll) != 0))
             throw new ArgumentOutOfRangeException(nameof(targets));
@@ -222,7 +225,7 @@ internal static class SqlPlainPositionRead
             .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
         if (schema32Fixture) template = WithSchema32Eligibility(template);
         return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),
-            template, project, targets.Select(t => (int)t.Fields).ToArray(), token);
+            template, project, targets.Select(t => (int)t.Fields).ToArray(), token, allowIneligible);
     }
 
     // The projected rows are selected once, even when several fields of the same row
@@ -266,7 +269,8 @@ internal static class SqlPlainPositionRead
 
     private static IReadOnlyList<T> ReadCore<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId)> targets, string template,
-        Func<SqlDataReader, long, long, T> project, int[]? masks, CancellationToken token = default)
+        Func<SqlDataReader, long, long, T> project, int[]? masks, CancellationToken token = default,
+        bool allowIneligible = false)
     {
         token.ThrowIfCancellationRequested();
         using var command = new SqlCommand { Connection = conn, Transaction = tx };
@@ -275,6 +279,23 @@ internal static class SqlPlainPositionRead
         token.ThrowIfCancellationRequested();
         using var cancellation = SqlReadCancellation.Register(command, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(command, token);
+        if (allowIneligible)
+        {
+            var eligible = new List<T>(targets.Count);
+            var previous = -1;
+            while (reader.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                var ordinal = reader.GetInt32(10);
+                if (ordinal <= previous || ordinal >= targets.Count)
+                    throw new InvalidDataException("Ambiguous or unexpected eligible procurement original.");
+                previous = ordinal;
+                eligible.Add(project(reader, targets[ordinal].ContractId, targets[ordinal].PositionId));
+            }
+            if (reader.NextResult()) throw new InvalidDataException("Unexpected eligible procurement result.");
+            token.ThrowIfCancellationRequested();
+            return eligible.AsReadOnly();
+        }
         var result = new T[targets.Count];
         for (var index = 0; index < targets.Count; index++)
         {

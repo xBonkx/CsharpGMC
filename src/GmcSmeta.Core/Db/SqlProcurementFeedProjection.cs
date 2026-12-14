@@ -65,17 +65,25 @@ internal static class SqlProcurementFeedProjection
         bool schema32Fixture = false) =>
         ReadCore(conn, tx, contractId, positionIds.Select(id => (id, fields)).ToArray(), null, token, budget, schema32Fixture);
 
+    // Initial full screen only: rows outside the existing adapter's proven
+    // eligibility remain in the display, but never acquire a write original.
+    // Feed refresh/CAS must continue to require every requested original.
+    internal static IReadOnlyList<SqlProcurementFieldOriginal> CaptureEligibleOwned(SqlConnection conn, SqlTransaction tx,
+        long contractId, IReadOnlyList<long> positionIds, CancellationToken token, SqlFeedProjectionBudget budget) =>
+        ReadCore(conn, tx, contractId, positionIds.Select(id => (id, SqlPositionFeedFields.ProcurementAll)).ToArray(),
+            null, token, budget, schema32Fixture: true, allowIneligible: true);
+
     private static IReadOnlyList<SqlProcurementFieldOriginal> ReadCore(SqlConnection conn, SqlTransaction tx,
         long contractId, IReadOnlyList<(long PositionId, SqlPositionFeedFields Fields)> targets,
         IReadOnlyDictionary<long, long>? expectedIds, CancellationToken token, SqlFeedProjectionBudget? budget = null,
-        bool schema32Fixture = false)
+        bool schema32Fixture = false, bool allowIneligible = false)
     {
         token.ThrowIfCancellationRequested();
         if (targets.Count == 0) return [];
         var originals = new List<SqlProcurementFieldOriginal>();
         var textBudget = budget ?? new SqlFeedProjectionBudget();
         _ = SqlPlainPositionRead.ReadProcurementProjection(conn, tx,
-            targets.Select(t => (contractId, t.PositionId, t.Fields)).ToArray(), Project, token, schema32Fixture);
+            targets.Select(t => (contractId, t.PositionId, t.Fields)).ToArray(), Project, token, schema32Fixture, allowIneligible);
         return originals.AsReadOnly();
 
         bool Project(SqlDataReader reader, long contract, long position)

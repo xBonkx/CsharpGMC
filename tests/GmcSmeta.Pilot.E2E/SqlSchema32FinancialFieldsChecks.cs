@@ -73,7 +73,20 @@ internal static class SqlSchema32FinancialFieldsChecks
             Check(enable.ExecuteNonQuery()==2,"Exact financial fixture enable failed.");
             tx.Commit();
         }
-        var cost=Proc(original,"123.5");
+        var screen=SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs,nonce,contract)
+            .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        Check(screen.Cursor.ProtocolEpoch==epoch && screen.Snapshot.Revision=="" && screen.Snapshot.CanWrite &&
+            screen.Snapshot.WriteBaseline is null &&
+            screen.Snapshot.Rows.Any(r=>r.PositionId==id) &&
+            screen.Originals.TryGetValue((id,SqlProcurementField.FactCost),out var displayedCost) &&
+            displayedCost.SameEvidence(original) &&
+            !screen.Originals.ContainsKey((row+399,SqlProcurementField.Note)),
+            "Full procurement projection lost native displayed evidence or fabricated missing original.");
+        var linkedScreen=SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs,nonce,linkedContract)
+            .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        Check(linkedScreen.Snapshot.Rows.Count>0 && linkedScreen.Originals.Count==0 && !linkedScreen.Snapshot.CanWrite,
+            "Linked procurement view gained unsupported write originals.");
+        var cost=Proc(screen.Originals[(id,SqlProcurementField.FactCost)],"123.5");
         SetP(SqlProcurementField.Note,"foreign note");
         SetP(SqlProcurementField.InvoiceRef,"INV-1");
         var ack=SaveP(cost);

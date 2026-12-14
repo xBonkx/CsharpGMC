@@ -112,4 +112,34 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("for (var attempt = 0; attempt < 2; attempt++)", sql);
         Assert.Contains("if (!CanReuseBuySnapshot(revision, confirmed, day, DateTime.Today)) continue;", sql);
     }
+
+    [Fact]
+    public void OwnedProcurementSnapshotUsesSharedProjectionAndNeverFabricatesRevision()
+    {
+        Assert.Throws<InvalidOperationException>(() => SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(
+            "Server=localhost;Database=GmcSmetaPilot_Test;Integrated Security=True",
+            "abcdef0123456789abcdef0123456789", 7));
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerProcurement.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var db = Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db");
+        var sql = File.ReadAllText(Path.Combine(db, "SqlServerProcurement.cs"));
+        var scoped = sql[sql.IndexOf("internal static Task<ScopedBuySnapshot> ReadBuySnapshotOwnedSchema32Async", StringComparison.Ordinal)..
+            sql.IndexOf("private static BuySnapshot ReadBuyProjection", StringComparison.Ordinal)];
+        Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async", scoped);
+        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", scoped);
+        Assert.Contains("ReadBuyProjection(conn, tx, contractId, day, ct)", scoped);
+        Assert.Contains("SqlProcurementFeedProjection.CaptureEligibleOwned", scoped);
+        Assert.Contains("SqlFeedSnapshot.MaxLargeRows", scoped);
+        Assert.DoesNotContain("SqlServerDatabase.Revision", scoped);
+        Assert.DoesNotContain("ReadCellWriteBaseline", scoped);
+        var exact = File.ReadAllText(Path.Combine(db, "SqlPlainPositionRead.cs"));
+        Assert.Contains("if (allowIneligible && !schema32Fixture)", exact);
+        Assert.Contains("if (ordinal <= previous || ordinal >= targets.Count)", exact);
+        Assert.Contains("if (!reader.Read() || reader.GetInt32(10) != index)", exact);
+        var projection = File.ReadAllText(Path.Combine(db, "SqlProcurementFeedProjection.cs"));
+        Assert.Contains("allowIneligible: true", projection);
+        Assert.Contains("schema32Fixture: true", projection);
+    }
 }
