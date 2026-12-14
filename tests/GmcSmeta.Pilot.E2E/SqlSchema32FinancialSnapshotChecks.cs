@@ -84,6 +84,10 @@ internal static class SqlSchema32FinancialSnapshotChecks
             (grid.Totals with { Lines=snapshot.Totals.Lines })==snapshot.Totals &&
             grid.Cursor.ProtocolEpoch==snapshot.Cursor.ProtocolEpoch && grid.Cursor.Version>=snapshot.Cursor.Version,
             "Visible totals projection differs from the canonical bootstrap or exact originals.");
+        var idleGrid=Await(SqlServerCostTotals.PollOwnedTotalsAsync(cs,nonce,contract,grid.Cursor,
+            grid.Cursor,grid.EnabledKinds,default));
+        Check(idleGrid.Checkpoint.Unchanged && idleGrid.Data is null,
+            "Idle visible totals performed a full read.");
         var linkedGrid=Await(SqlServerCostTotals.CaptureOwnedTotalsAsync(cs,nonce,linkedContract,snapshot.Cursor));
         var linkedFull=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
@@ -112,7 +116,11 @@ internal static class SqlSchema32FinancialSnapshotChecks
         SetArticleAdmission(false);
         try
         {
-            var disabled=Await(SqlServerCostTotals.CaptureOwnedTotalsAsync(cs,nonce,contract,grid.Cursor));
+            var disabledPoll=Await(SqlServerCostTotals.PollOwnedTotalsAsync(cs,nonce,contract,grid.Cursor,
+                idleGrid.Checkpoint.Cursor,grid.EnabledKinds,default));
+            Check(!disabledPoll.Checkpoint.Unchanged && disabledPoll.Data is not null,
+                "Disabled article registration reused a writable original.");
+            var disabled=disabledPoll.Data!;
             Check(disabled.Original is null && disabled.Totals.Lines.SequenceEqual(grid.Totals.Lines) &&
                 (disabled.Totals with { Lines=grid.Totals.Lines })==grid.Totals,
                 "Disabled article writer hid or modified the canonical totals view.");
@@ -188,6 +196,19 @@ internal static class SqlSchema32FinancialSnapshotChecks
             Check(Director(mode,updated).ReusePublished,"Updated director checkpoint was not reusable.");
         }
         Pass("s1_schema32_director_feed_peer_finance_converges");
+        var changedGrid=Await(SqlServerCostTotals.PollOwnedTotalsAsync(cs,nonce,contract,enabledGrid.Cursor,
+            enabledGrid.Cursor,enabledGrid.EnabledKinds,default));
+        var canonicalGrid=Await(SqlServerCostTotals.CaptureOwnedTotalsAsync(cs,nonce,contract,enabledGrid.Cursor));
+        Check(!changedGrid.Checkpoint.Unchanged && changedGrid.Data is { Original: not null } &&
+            changedGrid.Data.Totals.Lines.SequenceEqual(canonicalGrid.Totals.Lines) &&
+            (changedGrid.Data.Totals with { Lines=canonicalGrid.Totals.Lines })==canonicalGrid.Totals &&
+            SqlTotalsArticlePolicy.Articles.All(article=>changedGrid.Data.Original.Value(article)
+                .Equals(canonicalGrid.Original!.Value(article))),
+            "Visible totals after peer financial edits diverged from canonical totals or exact originals.");
+        var updatedGrid=changedGrid.Data!;
+        Check(Await(SqlServerCostTotals.PollOwnedTotalsAsync(cs,nonce,contract,updatedGrid.Cursor,
+            updatedGrid.Cursor,updatedGrid.EnabledKinds,default)).Data is null,
+            "Updated visible totals did not reuse its complete checkpoint.");
 
         Numeric(second,SqlPositionNumericField.SalePrice,"73",peer);
         var deferred=Poll();
