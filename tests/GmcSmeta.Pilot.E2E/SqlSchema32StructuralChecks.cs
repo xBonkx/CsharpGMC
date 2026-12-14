@@ -1385,6 +1385,38 @@ internal static class SqlSchema32StructuralChecks
             lifecycleStage=calculatedRestored;
         }
         Pass("s1_schema32_signed_sibling_calculated_rest_stage_delete_restore");
+        // Each protected dependency must independently stop the same guard
+        // used for confirmation and DML. Drift is rolled back in the owned DB.
+        foreach(var (sql,expectedMessage) in new (string,string)[]
+        {
+            ("INSERT dbo.acts(contract_id) VALUES(@stage);","КС-2"),
+            ("INSERT dbo.procurement(position_id,cost_price) VALUES(@row,7);","закупки"),
+            ("INSERT dbo.movements(position_id,kind,qty) VALUES(@row,N'in',1);","движения"),
+            ("""
+                INSERT dbo.shipments(object_id) VALUES(@object);
+                DECLARE @shipment bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.shipment_lines(shipment_id,position_id,qty) VALUES(@shipment,@row,1);
+                ""","выдачи")
+        })
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            AdmitFixtureDrift(conn,tx,SqlStageDeleteCommand.FixtureKind,legalParent);
+            using var cmd=new SqlCommand("""
+                DECLARE @row bigint=(SELECT p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                    WHERE sy.contract_id=@stage AND p.parent_id IS NULL);
+                """+"\n"+sql,conn,tx);
+            cmd.Parameters.Add("@stage",SqlDbType.BigInt).Value=lifecycleStage;
+            cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=restoredObject;
+            cmd.ExecuteNonQuery();
+            var denied=false;
+            try { _=SqlServerStages.CaptureScopedStageDeletionProof(conn,tx,legalParent,lifecycleStage); }
+            catch(InvalidOperationException ex) when(ex.Message.Contains(expectedMessage,StringComparison.Ordinal))
+            { denied=true; }
+            Check(denied,"Stage deletion guard admitted dependency: "+expectedMessage);
+            tx.Rollback();
+        }
+        Pass("s1_schema32_stage_deletion_protected_dependencies");
         var delayedAllocation=Allocation(2m,null,session);
         var delayedCreation=CreateStage(false,session);
         var delayedTransfer=Move(Transfer());
