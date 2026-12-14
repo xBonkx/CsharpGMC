@@ -1030,6 +1030,17 @@ internal static class SqlSchema32StructuralChecks
         Check(Execute(blockedRestore.Intent,blockedRestore).State==SqlWriteExecutionState.Rejected,
             "Restore rewrote a protected derived document.");
         Check(Shown(standaloneFixture.Trash).Id==standaloneFixture.Trash,"Rejected relink consumed the trash.");
+        var detachedAfterRejection=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT COUNT_BIG(*) FROM dbo.contracts
+                WHERE object_id=@object AND name IN(N'S1 derived 1',N'S1 derived 2')
+                  AND base_contract_id IS NULL AND note=N'unchanged derived'
+                """,conn,tx);
+            cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=standaloneFixture.Object;
+            return SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct));
+        },default));
+        Check(detachedAfterRejection==2,"Rejected restore changed a detached peer document.");
         SetDerivedLock(false);
         var standaloneAck=Applied(standaloneRestore.Intent,standaloneRestore);
         var restoredStandalone=Await(standaloneRestore.ReadConfirmedRestoredIdAsync(cs,session,standaloneAck));
