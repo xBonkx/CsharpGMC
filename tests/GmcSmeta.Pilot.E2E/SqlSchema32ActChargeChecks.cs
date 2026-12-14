@@ -178,7 +178,26 @@ internal static class SqlSchema32ActChargeChecks
                 "Batched print line result changed membership.");
             return true;
         },default));
+        // Both actual KS owners use the same complete-window checkpoint.
+        // A no-change probe must retain the original overview reference.
+        var overview=Await(SqlKsGroupCommand.CaptureOverviewOwnedSchema32Async(cs,nonce,linked[0]));
+        var idleOverview=Await(SqlKsGroupCommand.CaptureOverviewOwnedSchema32Async(cs,nonce,linked[0],
+            previous:overview.Basis,probeCursor:overview.Cursor,probeKinds:overview.EnabledKinds));
+        Check(idleOverview.ReusePublished && ReferenceEquals(overview.Basis,idleOverview.Basis) &&
+            idleOverview.Cursor.IsCompletedContinuationOf(overview.Cursor),
+            "Empty KS overview window rebuilt the published scope.");
+        var expiredOverview=Await(SqlKsGroupCommand.CaptureOverviewOwnedSchema32Async(cs,nonce,linked[0],
+            previous:overview.Basis,probeCursor:new SqlWriteFeedCursor(Guid.NewGuid(),overview.Cursor.Version,
+                overview.Cursor.TrackingStartVersion,overview.Cursor.JournalTableObjectId),
+            probeKinds:overview.EnabledKinds));
+        Check(!expiredOverview.ReusePublished && !ReferenceEquals(overview.Basis,expiredOverview.Basis),
+            "Different journal generation reused the KS overview.");
         Applied(mainEdit.CreateInverse(session,linkedReceipts[0],Guid.NewGuid()));
+        var changedOverview=Await(SqlKsGroupCommand.CaptureOverviewOwnedSchema32Async(cs,nonce,linked[0],
+            previous:idleOverview.Basis,probeCursor:idleOverview.Cursor,probeKinds:idleOverview.EnabledKinds));
+        Check(!changedOverview.ReusePublished && !ReferenceEquals(idleOverview.Basis,changedOverview.Basis) &&
+            changedOverview.Cursor.Version>idleOverview.Cursor.Version,
+            "Confirmed KS mutation was skipped by the complete-window reader.");
         Check(Equals(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[0],linked[2],
             SqlActChargeField.Pnr)).Value.Value,10d) &&
             Equals(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3],
