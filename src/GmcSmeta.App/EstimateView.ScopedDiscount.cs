@@ -230,7 +230,8 @@ public partial class EstimateView
         // Discard changes only a separate trash snapshot, not any live
         // estimate field. Keep the existing local edit history intact.
         if (prepared.Adapter is SqlTrashForgetCommand ||
-            prepared.Adapter is SqlStandaloneTrashRestoreCommand restored && !restored.AffectsLiveContract(_contractId)) return;
+            prepared.Adapter is SqlStandaloneTrashRestoreCommand restored && !restored.AffectsLiveContract(_contractId) ||
+            prepared.Adapter is SqlStageRestoreCommand stage && !stage.AffectsLiveContract(_contractId)) return;
         if (!confirmed.Receipt!.Changes.Any(c => !c.Before.Equals(c.After))) return;
         if (direction != 0)
         {
@@ -337,7 +338,8 @@ public partial class EstimateView
         _scopedWritePending = true;
         var pending = Interlocked.Increment(ref _pendingWrites);
         InvalidateSparseReadback(); // structural financial edit: full reload
-        if (_inlineStagesOn && (IsScopedStageCommand(prepared.Adapter) || prepared.Adapter is SqlPositionOrderCommand))
+        if (_inlineStagesOn && (IsScopedStageCommand(prepared.Adapter) || prepared.Adapter is SqlPositionOrderCommand) &&
+            (prepared.Adapter is not SqlStageRestoreCommand stage || stage.AffectsLiveContract(_contractId)))
         {
             _stageReadbackRequired = true;
             RefreshInlineStagesSelectionButtons();
