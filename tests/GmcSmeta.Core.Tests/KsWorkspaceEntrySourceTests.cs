@@ -33,6 +33,10 @@ public sealed class KsWorkspaceEntrySourceTests
         Assert.Contains("ReferenceEquals(page, PageHost.Content)", scoped);
         Assert.Contains("ReferenceEquals(cursor, route.ScopedOwner.ScopedCursor)", scoped);
         Assert.Contains("Workspace.ReadOwnedDocumentLinkMetadataAsync", scoped);
+        Assert.Contains("doc.Id, cursor, fullId, token)", scoped);
+        Assert.Contains("!token.IsCancellationRequested", scoped);
+        Assert.Contains("ReferenceEquals(_ownedTreeWorkspaceRead, cancellation)", scoped);
+        Assert.Contains("_ownedTreeWorkspaceRead?.Cancel();", Source("MainWindow.Navigation.cs"));
         Assert.Contains("!Equals(DocumentMetadata(actual), DocumentMetadata(doc))", scoped);
         Assert.Contains("!Equals(DocumentMetadata(actualFull), DocumentMetadata(full))", scoped);
         Assert.Contains("OpenEstimate(fullId ?? doc.Id, showStages: stages, showActs: !stages)", scoped);
