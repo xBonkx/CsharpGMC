@@ -31,13 +31,13 @@ public partial class EstimateView
     // Exact eligible roots and feed cursor belong to the same displayed Snapshot.
     // Reuse the bounded reader and keep only logical numeric keys, not raw maps.
     private static ScopedCells? ReadScopedCells(SqlConnection conn, SqlTransaction tx, string nonce,
-        int contractId, EstimateDocument? document, CancellationToken token, bool includeCostNote = false)
+        int contractId, EstimateDocument? document, CancellationToken token, bool includeCostNote = false, bool includeSignedPurchase = false)
     {
-        if (document is null || document.Locked) return null;
+        if (document is null || document.Locked && !includeSignedPurchase) return null;
         return ReadScopedCellsForIds(conn, tx, nonce, contractId,
             document.Rows.Where(r => !r.IsSystem && !r.IsSub && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id),
-            SqlPositionFeedFields.Note | SqlPositionFeedFields.FormulaNumeric, token,
-            includeEstimateFields: true, includeCostNote: includeCostNote);
+            document.Locked ? SqlPositionFeedFields.PurchasePrice : SqlPositionFeedFields.Note | SqlPositionFeedFields.FormulaNumeric, token,
+            includeEstimateFields: !document.Locked, includeCostNote: !document.Locked && includeCostNote);
     }
 
     private static ScopedCells? ReadScopedCellsForIds(SqlConnection conn, SqlTransaction tx, string nonce,
@@ -59,7 +59,8 @@ public partial class EstimateView
             foreach (var chunk in ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
             {
                 var eligible = SqlPlainPositionRead.ReviewSchema32NoteTargets(conn, tx, nonce,
-                    chunk.Select(id => ((long)contractId, id)).ToArray(), token).ToArray();
+                    chunk.Select(id => ((long)contractId, id)).ToArray(), token,
+                    allowSignedPurchase: fields == SqlPositionFeedFields.PurchasePrice && !includeEstimateFields && !includeCostNote).ToArray();
                 foreach (var batch in SqlFeedSnapshot.Batches(eligible, fields))
                 {
                     var projection = SqlPositionFeedProjection.Read(conn, tx, contractId,
