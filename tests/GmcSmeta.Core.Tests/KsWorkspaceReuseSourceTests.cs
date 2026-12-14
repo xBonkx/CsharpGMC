@@ -42,6 +42,15 @@ public sealed class KsWorkspaceReuseSourceTests
         Assert.Contains("completed = true;", tree[hit..replace]);
         Assert.Contains("return;", tree[hit..replace]);
         Assert.Contains("token.IsCancellationRequested || _closed || version != _requestVersion", tree);
+
+        var scoped = Source("AllContractActsWindow.ScopedWrites.cs");
+        var refused = scoped.IndexOf("else if(!ack.Saved && result is null)", StringComparison.Ordinal);
+        var reconcile = scoped.IndexOf("SqlWriteExecutor.ReconcileOwnedSchema32", StringComparison.Ordinal);
+        Assert.True(refused >= 0 && reconcile > refused);
+        Assert.Contains("_pendingScopedGroup=null;", scoped[refused..reconcile]);
+        Assert.Contains("throw new InvalidOperationException", scoped[refused..reconcile]);
+        Assert.Contains("if(ack.UnknownCommit) result=null;", scoped);
+        Assert.Contains("!ReferenceEquals(previousBasis,_scopedBasis)", scoped);
     }
 
     [Fact]
