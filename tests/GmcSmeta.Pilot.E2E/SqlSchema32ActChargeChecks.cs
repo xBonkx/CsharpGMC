@@ -148,6 +148,36 @@ internal static class SqlSchema32ActChargeChecks
             linkedPrint.Report.Acts.Single(a=>a.Id==linked[2]).Pnr==11m &&
             linkedPrint.Report.Acts.Single(a=>a.Id==linked[3]).Pnr==22m,
             "Linked group report did not converge to both independent charges.");
+        // The second result set must include every selected document section
+        // in native order, even a section with no closed lines.
+        Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT id,contract_id,name FROM dbo.systems WHERE contract_id IN (@main,@annex)
+                ORDER BY contract_id,[order],id;
+                """,conn,tx);
+            cmd.Parameters.Add("@main",SqlDbType.BigInt).Value=linked[0];
+            cmd.Parameters.Add("@annex",SqlDbType.BigInt).Value=linked[1];
+            var expectedSections=new List<SqlServerKsPrintData.Section>();
+            using(var reader=cmd.ExecuteReader())
+                while(reader.Read())
+                    expectedSections.Add(new(SqlInteger.ReadInt64(reader,0),SqlInteger.ReadInt64(reader,1),
+                        reader.IsDBNull(2)?"":reader.GetString(2)));
+            Check(expectedSections.Count>0 && linkedPrint.Sections.SequenceEqual(expectedSections),
+                "Batched print section result changed scope or order.");
+            using var count=new SqlCommand("""
+                SELECT COUNT_BIG(*) FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
+                JOIN dbo.positions p ON p.id=al.position_id JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE al.act_id IN (@main,@annex) AND sy.contract_id=a.contract_id;
+                """,conn,tx);
+            count.Parameters.Add("@main",SqlDbType.BigInt).Value=linked[2];
+            count.Parameters.Add("@annex",SqlDbType.BigInt).Value=linked[3];
+            Check(linkedPrint.Lines.Count==Convert.ToInt64(count.ExecuteScalar()) &&
+                linkedPrint.Lines.All(l=>expectedSections.Any(s=>s.Id==l.SystemId &&
+                    s.ContractId==(l.ActId==linked[2]?linked[0]:linked[1]))),
+                "Batched print line result changed membership.");
+            return true;
+        },default));
         Applied(mainEdit.CreateInverse(session,linkedReceipts[0],Guid.NewGuid()));
         Check(Equals(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[0],linked[2],
             SqlActChargeField.Pnr)).Value.Value,10d) &&
