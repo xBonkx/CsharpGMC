@@ -13,6 +13,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     public SqlWriteIntent Intent { get; }
     public string Kind => Intent.Kind;
     public SqlProcurementField Field { get; }
+    internal long ContractId => originals[0].ContractId;
     private readonly SqlProcurementFieldOriginal[] originals;
     private readonly SqlWriteScopePlan scope;
     private readonly SqlSupplierChoice[] supplierChoices;
@@ -105,6 +106,40 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             default, atomicGroupId, supplierAssignment: true, desiredSupplier: desired, fixtureNonce: nonce);
     }
 
+    // The order dialog specifies stage and source explicitly, unlike inline
+    // order/supplier editing. Keep the same native companion CAS and DML.
+    internal static SqlProcurementFieldCommand CreateOwnedOrderPart(string nonce,
+        SqlProcurementFieldOriginal[] originals, Guid operation, Guid session, Guid group,
+        SqlProcurementField field, string? orderRef, string? stage,
+        bool setSupplier, SqlSupplierChoice? supplier, string? source)
+    {
+        RequireNonce(nonce);
+        if (group == Guid.Empty || originals.Length is < 1 or > MaxPositions ||
+            originals.Any(o => o is null || o.Field != field) ||
+            field is not (SqlProcurementField.OrderRef or SqlProcurementField.Supplier) ||
+            source is not (null or "shop" or "buy"))
+            throw new ArgumentException("Exact order dialog originals required.");
+        var assign = field == SqlProcurementField.Supplier;
+        return CreateCore(originals.ToArray(), operation, session,
+            originals.ToDictionary(o => o.PositionId, _ => ""), default, group,
+            supplierAssignment: assign, desiredSupplier: assign && setSupplier ? supplier : null,
+            fixtureNonce: nonce, explicitValues: row =>
+            {
+                if (!assign)
+                    return (orderRef is null ? row.Value :
+                        SqlProcurementFieldPolicy.Prepare(SqlProcurementField.OrderRef, orderRef, default),
+                        stage is null ? row.Companion! :
+                        SqlProcurementFieldPolicy.Prepare(SqlProcurementField.Stage, stage, default));
+                var desired = setSupplier ? SqlWriteValue.From(supplier?.Id) : row.Value;
+                var companion = source is not null ? SqlWriteValue.From(source) :
+                    stage is "shop_queued" or "shop_work" ? SqlWriteValue.From("shop") :
+                    setSupplier && supplier is not null ?
+                        SqlProcurementFieldPolicy.DesiredCompanion(field, row.Companion!, desired, supplier.Name) :
+                        row.Companion!;
+                return (desired, companion);
+            });
+    }
+
     private static void RequireNonce(string nonce)
     {
         if (!Guid.TryParseExact(nonce, "N", out _))
@@ -113,7 +148,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
 
     private static SqlProcurementFieldCommand CreateCore(SqlProcurementFieldOriginal[] rows,
         Guid operationId, Guid clientSessionId, IReadOnlyDictionary<long, string> inputs, DateTime day, Guid? group,
-        bool supplierAssignment = false, SqlSupplierChoice? desiredSupplier = null, string? fixtureNonce = null)
+        bool supplierAssignment = false, SqlSupplierChoice? desiredSupplier = null, string? fixtureNonce = null,
+        Func<SqlProcurementFieldOriginal, (SqlWriteValue Value, SqlWriteValue Companion)>? explicitValues = null)
     {
         ArgumentNullException.ThrowIfNull(inputs);
         if (rows.Length is < 1 or > MaxPositions || rows.Any(o => o is null || o.Identity.Schema32Fixture != (fixtureNonce is not null)) ||
@@ -147,12 +183,13 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             var row = rows[i];
             if (supplierAssignment && row.Value.Value is long oldId)
                 AddChoice(new(oldId, row.SupplierName!, row.ProtocolEpoch));
-            var desired = supplierAssignment ? SqlWriteValue.From(desiredSupplier?.Id) :
-                SqlProcurementFieldPolicy.Prepare(field, inputs[row.PositionId], day);
+            var explicitValue = explicitValues?.Invoke(row);
+            var desired = explicitValue?.Value ?? (supplierAssignment ? SqlWriteValue.From(desiredSupplier?.Id) :
+                SqlProcurementFieldPolicy.Prepare(field, inputs[row.PositionId], day));
             changes[i * stride] = new(row.Target(SqlProcurementFieldPolicy.Column(field)), row.Value, desired);
             if (hasStage)
                 changes[i * stride + 1] = new(row.Target(SqlProcurementFieldPolicy.CompanionColumn(field)!), row.Companion!,
-                    SqlProcurementFieldPolicy.DesiredCompanion(field, row.Companion!, desired, desiredSupplier?.Name));
+                    explicitValue?.Companion ?? SqlProcurementFieldPolicy.DesiredCompanion(field, row.Companion!, desired, desiredSupplier?.Name));
         }
         var intent = new SqlWriteIntent(operationId, clientSessionId,
             fixtureNonce is not null ? FixtureKind : SqlProcurementFieldPolicy.Kind(field), changes,

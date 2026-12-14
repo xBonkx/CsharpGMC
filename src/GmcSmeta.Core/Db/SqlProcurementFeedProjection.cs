@@ -18,7 +18,8 @@ internal static class SqlProcurementFeedProjection
         (SqlPositionFeedFields.Supplier, SqlProcurementField.Supplier, 20, 19),
         (SqlPositionFeedFields.ProcurementReplacement, SqlProcurementField.Replacement, 32, -1),
         (SqlPositionFeedFields.ProcurementResponsible, SqlProcurementField.Responsible, 33, -1),
-        (SqlPositionFeedFields.ProcurementDirectToSite, SqlProcurementField.DirectToSite, 34, -1)
+        (SqlPositionFeedFields.ProcurementDirectToSite, SqlProcurementField.DirectToSite, 34, -1),
+        (SqlPositionFeedFields.ProcurementPaidDate, SqlProcurementField.PaidDate, 35, -1)
     ];
 
     internal static IReadOnlyList<SqlPositionFeedFields> FieldGroups { get; } =
@@ -48,6 +49,7 @@ internal static class SqlProcurementFeedProjection
         "order_ref" => SqlPositionFeedFields.OrderRef,
         "invoice_ref" => SqlPositionFeedFields.InvoiceRef,
         "due_date" => SqlPositionFeedFields.DueDate,
+        "paid_date" => SqlPositionFeedFields.ProcurementPaidDate,
         "stage" => SqlPositionFeedFields.ProcurementStage | SqlPositionFeedFields.OrderRef,
         "source" => SqlPositionFeedFields.ProcurementStage | SqlPositionFeedFields.Supplier,
         "supplier_id" => SqlPositionFeedFields.Supplier,

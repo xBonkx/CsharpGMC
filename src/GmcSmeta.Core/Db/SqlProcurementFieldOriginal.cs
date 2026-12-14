@@ -60,7 +60,7 @@ public sealed class SqlProcurementFieldOriginal
         var valid = field switch
         {
             SqlProcurementField.FactCost => value.Value is null or double,
-            SqlProcurementField.DueDate => value.Value is null or DateTime,
+            SqlProcurementField.DueDate or SqlProcurementField.PaidDate => value.Value is null or DateTime,
             SqlProcurementField.OrderRef or SqlProcurementField.InvoiceRef or SqlProcurementField.Note or SqlProcurementField.Stage or
                 SqlProcurementField.Replacement or SqlProcurementField.Responsible => value.Value is string,
             SqlProcurementField.DirectToSite => value.Value is bool,

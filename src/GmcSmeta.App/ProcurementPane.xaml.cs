@@ -1000,6 +1000,16 @@ public partial class ProcurementPane : UserControl
             GridEditInteraction.IsEditorInput(e.OriginalSource as DependencyObject)) return;
         if (!BuyGrid.IsKeyboardFocusWithin) return;
         e.Handled = true;
+        if (_scopedBuyNonce is not null)
+        {
+            if (e.IsRepeat || !CanStartScopedBuyCell || GridEditInteraction.HasPendingEdit(BuyGrid) ||
+                BuyGrid.CurrentItem is not ProcurementPreviewRow scopedAnchor ||
+                !GridSelectionScope.ContainsCell(BuyGrid, BuyGrid.CurrentCell)) return;
+            var scopedSelection = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
+            if (scopedSelection.Any(row => ReferenceEquals(row, scopedAnchor)))
+                OpenScopedBuyOrder(scopedSelection);
+            return;
+        }
         if (e.IsRepeat || !CanStartOperation) return;
         if (GridEditInteraction.HasActiveCellEditor(BuyGrid))
         {

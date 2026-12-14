@@ -19,7 +19,8 @@ public enum SqlPositionFeedFields
     ClientTotalsArticles = PnrAmount | TransportAmount | SmrAmount | SmrPercent,
     ContractTotalsArticles = TotalsArticles | ClientTotalsArticles,
     ProcurementReplacement = 8388608, ProcurementResponsible = 16777216, ProcurementDirectToSite = 33554432,
-    ProcurementDetails = ProcurementReplacement | ProcurementResponsible | ProcurementDirectToSite,
+    ProcurementPaidDate = 67108864,
+    ProcurementDetails = ProcurementReplacement | ProcurementResponsible | ProcurementDirectToSite | ProcurementPaidDate,
     ProcurementScreen = ProcurementAll | ProcurementDetails
 }
 

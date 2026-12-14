@@ -281,6 +281,7 @@ internal static class SqlPlainPositionRead
                 ,CASE WHEN (requested.mask & 8388608)<>0 THEN pr.replacement END
                 ,CASE WHEN (requested.mask & 16777216)<>0 THEN pr.responsible END
                 ,CASE WHEN (requested.mask & 33554432)<>0 THEN pr.direct_to_site END
+                ,CASE WHEN (requested.mask & 67108864)<>0 THEN pr.paid_date END
                 """ : ""))
             .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
         return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),

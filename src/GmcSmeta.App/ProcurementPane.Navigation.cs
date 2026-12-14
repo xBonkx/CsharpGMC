@@ -102,7 +102,8 @@ public partial class ProcurementPane
         if (_scopedBuySnapshot is not { } basis) return false;
         var hasStage = TryGetScopedBulkField(selection, SqlProcurementField.Stage, out var stages);
         var hasDue = TryGetScopedBulkField(selection, SqlProcurementField.DueDate, out var dates);
-        if (!hasStage && !hasDue) return false;
+        var hasOrder = TryGetScopedOrderOriginals(selection, out _);
+        if (!hasStage && !hasDue && !hasOrder) return false;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
 
@@ -142,6 +143,13 @@ public partial class ProcurementPane
             if (prompt.ShowDialog() == true)
                 Submit(SqlProcurementField.DueDate, dates, prompt.Value);
         }, "History", enabled: hasDue);
+        MenuAction(menu, "Заказ / оплата…", (_, _) =>
+        {
+            if (ReferenceEquals(basis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
+                generation == _reloadGeneration && CurrentBuyingSelection(selection))
+                OpenScopedBuyOrder(selection);
+            else SetStatus("Данные или выбор изменились. Откройте меню заново.");
+        }, "File", shortcut: "F4", enabled: hasOrder);
         return true;
     }
 
@@ -278,7 +286,19 @@ public partial class ProcurementPane
         MenuAction(menu, "Заявка в цех (печать)…", ProcurementShopOrder_Click, "File",
             enabled: !_controlExportBusy && (_scopedBuyNonce is null || ScopedBuyReportReady));
         menu.Items.Add(new Separator());
-        MenuAction(menu, "Заказ / оплата…", Guard(ProcurementOrder_Click), "File", shortcut: "F4", enabled: canWrite && ids.Count > 0);
+        if (_scopedBuyNonce is null)
+            MenuAction(menu, "Заказ / оплата…", Guard(ProcurementOrder_Click), "File", shortcut: "F4", enabled: canWrite && ids.Count > 0);
+        else
+        {
+            var basis = _scopedBuySnapshot;
+            MenuAction(menu, "Заказ / оплата…", (_, _) =>
+            {
+                if (ReferenceEquals(basis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
+                    generation == _reloadGeneration && CurrentBuyingSelection(selected))
+                    OpenScopedBuyOrder(selected);
+                else SetStatus("Данные или выбор изменились. Откройте меню заново.");
+            }, "File", shortcut: "F4", enabled: TryGetScopedOrderOriginals(selected, out _));
+        }
         MenuAction(menu, "Загрузить контроль оборудования из Excel…", Guard(ImportPlan_Click), "Upload", enabled: canWrite);
         MenuAction(menu, "Сохранить в Excel / PDF…", ProcurementExport_Click, "Download",
             enabled: !_controlExportBusy && (_scopedBuyNonce is null || ScopedBuyReportReady));
