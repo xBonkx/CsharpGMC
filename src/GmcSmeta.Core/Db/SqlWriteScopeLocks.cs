@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Text;
 using Microsoft.Data.SqlClient;
 
@@ -42,7 +43,7 @@ public static class SqlWriteScopeLocks
         using var command = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
         AppendAcquisition(command, plan, lockTimeoutMs);
         using var reader = command.ExecuteReader();
-        ReadAcquisition(reader);
+        ReadAcquisition(reader, 0, plan.Requests.Count);
         if (reader.NextResult()) throw new InvalidDataException("Unexpected trailing scope acquisition result.");
     }
 
@@ -96,7 +97,7 @@ public static class SqlWriteScopeLocks
         var boundResourceCount = 0;
         foreach (SqlParameter parameter in command.Parameters)
             if (parameter.ParameterName.StartsWith("@resource", StringComparison.OrdinalIgnoreCase))
-                boundResourceCount++;
+                boundResourceCount++; // Reserved exclusively for numbered scope keys.
         if (boundResourceCount != prefixCount)
             throw new ArgumentException("Scope continuation was already bound or its prefix is incomplete.", nameof(command));
         for (var index = 0; index < prefixCount; index++)
@@ -130,19 +131,28 @@ public static class SqlWriteScopeLocks
             sql.Append("EXEC @result=sys.sp_getapplock @Resource=@resource").Append(suffix)
                 .Append(",@LockMode=").Append(mode)
                 .Append(",@LockOwner=N'Transaction',@LockTimeout=@timeout;\n")
-                .Append("IF @result<0 BEGIN SELECT @result,").Append(suffix).Append("; RETURN; END;\n");
+                .Append("IF @result<0 BEGIN SELECT @result AS gmc_scope_code,").Append(suffix)
+                .Append(" AS gmc_scope_index; RETURN; END;\n");
         }
-        sql.Append("SELECT 0,-1;");
+        sql.Append("SELECT 0 AS gmc_scope_code,-1 AS gmc_scope_index;");
         return sql.ToString();
     }
 
-    internal static void ReadAcquisition(SqlDataReader reader)
+    internal static void ReadAcquisition(DbDataReader reader, int start, int count)
     {
-        if (!reader.Read()) throw new InvalidOperationException("SQL scope acquisition returned no result; rollback required.");
+        if (start < 0 || count < 1 || start > MaxRequests - count)
+            throw new ArgumentOutOfRangeException(nameof(count));
+        if (reader.FieldCount != 2 || reader.GetName(0) != "gmc_scope_code" ||
+            reader.GetName(1) != "gmc_scope_index" || reader.GetFieldType(0) != typeof(int) ||
+            reader.GetFieldType(1) != typeof(int) || !reader.Read() || reader.IsDBNull(0))
+            throw new InvalidDataException("Invalid scope acquisition result.");
         var code = reader.GetInt32(0);
+        if (reader.IsDBNull(1)) throw new InvalidDataException("Missing scope acquisition index.");
         var failedIndex = reader.GetInt32(1);
-        if (code < 0) throw new SqlWriteScopeLockException(code, failedIndex);
-        if (code != 0 || failedIndex != -1 || reader.Read())
+        if (reader.Read()) throw new InvalidDataException("Duplicate scope acquisition result.");
+        if (code < 0 && failedIndex >= start && failedIndex < start + count)
+            throw new SqlWriteScopeLockException(code, failedIndex);
+        if (code != 0 || failedIndex != -1)
             throw new InvalidDataException("Invalid scope acquisition completion.");
     }
 }

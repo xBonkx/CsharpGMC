@@ -67,7 +67,7 @@ public sealed class SqlWriteScopePlanTests
         Assert.DoesNotContain(plan.Requests[0].Key.Resource, command.CommandText);
         Assert.DoesNotContain(plan.Requests[1].Key.Resource, command.CommandText);
         Assert.DoesNotContain("\\n", command.CommandText);
-        Assert.EndsWith("SELECT 0,-1;", command.CommandText);
+        Assert.EndsWith("SELECT 0 AS gmc_scope_code,-1 AS gmc_scope_index;", command.CommandText);
 
         using var split = new Microsoft.Data.SqlClient.SqlCommand();
         SqlWriteScopeLocks.BindAcquisition(split, plan, 123, prefixCount: 1);
@@ -107,6 +107,75 @@ public sealed class SqlWriteScopePlanTests
         Assert.Equal(original.Requests[1].Key.Resource, cmd.Parameters["@resource1"].Value);
         Assert.True(cmd.CommandText.IndexOf("IF @@ROWCOUNT=0", StringComparison.Ordinal) <
             cmd.CommandText.IndexOf("@Resource=@resource1", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void RealJournalBindingDoesNotOccupyReservedScopeParameterNamespace()
+    {
+        var intent = new SqlWriteIntent(Guid.NewGuid(), Guid.NewGuid(), "cell",
+            [new(new(SqlWriteEntity.Position, 1, "note"), SqlWriteValue.From("old"), SqlWriteValue.From("new"))],
+            protocolEpoch: Guid.NewGuid());
+        var plan = new SqlWriteScopePlan([Parent(), Field(1),
+            new(SqlWriteScopeKey.ForOperation(intent.OperationId), SqlWriteLockMode.Exclusive),
+            new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Shared)]);
+        using var cmd = new Microsoft.Data.SqlClient.SqlCommand();
+        SqlWriteScopeLocks.BindAcquisition(cmd, plan, 123, prefixCount: 2);
+        SqlWriteReceiptStore.BindLookup(cmd, intent);
+        Assert.Equal(cmd.Parameters["@resource0"].Value, cmd.Parameters["@journalOperationResource"].Value);
+        cmd.CommandText += "IF @@ROWCOUNT=0 BEGIN ";
+        SqlWriteScopeLocks.AppendRemainingAcquisition(cmd, plan, 2);
+        SqlWriteProtocolAdmission.AppendEnter(cmd, intent);
+        cmd.CommandText += " END; SELECT 1 AS preparation_completed;";
+        Assert.Equal(4, cmd.Parameters.Cast<Microsoft.Data.SqlClient.SqlParameter>()
+            .Count(p => p.ParameterName.StartsWith("@resource", StringComparison.OrdinalIgnoreCase)));
+        Assert.Contains("APPLOCK_MODE(N'public',@journalOperationResource,N'Transaction')", cmd.CommandText);
+        Assert.True(cmd.CommandText.IndexOf("FROM dbo.gmc_write_operations WHERE operation_id=@operation;", StringComparison.Ordinal) <
+            cmd.CommandText.IndexOf("IF @@ROWCOUNT=0 BEGIN", StringComparison.Ordinal));
+        Assert.True(cmd.CommandText.IndexOf("IF @@ROWCOUNT=0 BEGIN", StringComparison.Ordinal) <
+            cmd.CommandText.IndexOf("@Resource=@resource2", StringComparison.Ordinal));
+        Assert.Throws<ArgumentException>(() => SqlWriteScopeLocks.AppendRemainingAcquisition(cmd, plan, 2));
+    }
+
+    [Fact]
+    public void AcquisitionResultMustMatchExactPhaseAndOneTypedRow()
+    {
+        using var rows = new System.Data.DataTable();
+        rows.Columns.Add("gmc_scope_code", typeof(int));
+        rows.Columns.Add("gmc_scope_index", typeof(int));
+        using (var empty = rows.CreateDataReader())
+            Assert.Throws<InvalidDataException>(() => SqlWriteScopeLocks.ReadAcquisition(empty, 2, 2));
+        foreach (var (code, index) in new[] { (0, 0), (1, -1), (-1, 0), (-1, 4), (-999, -1) })
+        {
+            rows.Clear();
+            rows.Rows.Add(code, index);
+            using var invalid = rows.CreateDataReader();
+            Assert.Throws<InvalidDataException>(() => SqlWriteScopeLocks.ReadAcquisition(invalid, 2, 2));
+        }
+        foreach (var (code, index) in new[] { (-1, 2), (-2, 3), (-3, 2), (-999, 3) })
+        {
+            rows.Clear();
+            rows.Rows.Add(code, index);
+            using var failed = rows.CreateDataReader();
+            var error = Assert.Throws<SqlWriteScopeLockException>(() => SqlWriteScopeLocks.ReadAcquisition(failed, 2, 2));
+            Assert.Equal(code, error.ReturnCode);
+            Assert.Equal(index, error.FailedIndex);
+        }
+        rows.Clear();
+        rows.Rows.Add(0, -1);
+        using (var success = rows.CreateDataReader())
+            SqlWriteScopeLocks.ReadAcquisition(success, 2, 2);
+        rows.Rows.Add(0, -1);
+        using (var duplicate = rows.CreateDataReader())
+            Assert.Throws<InvalidDataException>(() => SqlWriteScopeLocks.ReadAcquisition(duplicate, 2, 2));
+        rows.Clear();
+        rows.Rows.Add(DBNull.Value, -1);
+        using (var missing = rows.CreateDataReader())
+            Assert.Throws<InvalidDataException>(() => SqlWriteScopeLocks.ReadAcquisition(missing, 2, 2));
+        rows.Clear();
+        rows.Rows.Add(0, -1);
+        rows.Columns[0].ColumnName = "unrelated";
+        using var unrelated = rows.CreateDataReader();
+        Assert.Throws<InvalidDataException>(() => SqlWriteScopeLocks.ReadAcquisition(unrelated, 2, 2));
     }
 
     [Fact]

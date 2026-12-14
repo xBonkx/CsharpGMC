@@ -23,7 +23,7 @@ public sealed record SqlWriteJournalResult
 /// </summary>
 public static class SqlWriteReceiptStore
 {
-    private const string RequireOperationLock = "IF ISNULL(APPLOCK_MODE(N'public',@resource,N'Transaction'),N'NoLock')<>N'Exclusive' " +
+    private const string RequireOperationLock = "IF ISNULL(APPLOCK_MODE(N'public',@journalOperationResource,N'Transaction'),N'NoLock')<>N'Exclusive' " +
         "THROW 51002,'Exclusive operation lock required',1; ";
 
     public static SqlWriteJournalResult Lookup(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
@@ -37,14 +37,21 @@ public static class SqlWriteReceiptStore
     }
 
     internal static string LookupSql => RequireOperationLock +
-        "SELECT client_session_id,request_hash,receipt_version,outcome,DATALENGTH(receipt)," +
+        "SELECT client_session_id,request_hash,receipt_version,outcome,DATALENGTH(receipt) AS receipt_length," +
         // Retain the native length for strict validation, but never transfer an oversized LOB.
-        "CASE WHEN DATALENGTH(receipt) BETWEEN 1 AND @maxReceiptBytes THEN receipt END " +
+        "CASE WHEN DATALENGTH(receipt) BETWEEN 1 AND @maxReceiptBytes THEN receipt END AS receipt_payload " +
         "FROM dbo.gmc_write_operations WHERE operation_id=@operation; ";
 
     internal static void AppendLookup(SqlCommand command, SqlWriteIntent intent)
     {
         Validate(command.Connection!, command.Transaction!, intent);
+        BindLookup(command, intent);
+    }
+
+    // Same exact binding used by the standalone and combined lookup.
+    // Keep @resourceN exclusively for ordered scope keys.
+    internal static void BindLookup(SqlCommand command, SqlWriteIntent intent)
+    {
         AddOperationParameters(command, intent);
         command.Parameters.Add("@maxReceiptBytes", SqlDbType.Int).Value = SqlWriteReceiptCodec.MaxPayloadBytes;
         command.CommandText += LookupSql;
@@ -55,7 +62,10 @@ public static class SqlWriteReceiptStore
     {
         // An empty unrelated/malformed result is not proof of journal absence.
         // Validate the fixed SELECT shape before trusting Read=false.
-        if (reader.FieldCount != 6 || reader.GetFieldType(0) != typeof(Guid) ||
+        if (reader.FieldCount != 6 || reader.GetName(0) != "client_session_id" ||
+            reader.GetName(1) != "request_hash" || reader.GetName(2) != "receipt_version" ||
+            reader.GetName(3) != "outcome" || reader.GetName(4) != "receipt_length" ||
+            reader.GetName(5) != "receipt_payload" || reader.GetFieldType(0) != typeof(Guid) ||
             reader.GetFieldType(1) != typeof(byte[]) || reader.GetFieldType(2) != typeof(int) ||
             reader.GetFieldType(3) != typeof(byte) || reader.GetFieldType(4) != typeof(long) ||
             reader.GetFieldType(5) != typeof(byte[]))
@@ -160,7 +170,7 @@ public static class SqlWriteReceiptStore
 
     private static void AddOperationParameters(SqlCommand command, SqlWriteIntent intent)
     {
-        command.Parameters.Add("@resource", SqlDbType.NVarChar, 255).Value = SqlWriteScopeKey.ForOperation(intent.OperationId).Resource;
+        command.Parameters.Add("@journalOperationResource", SqlDbType.NVarChar, 255).Value = SqlWriteScopeKey.ForOperation(intent.OperationId).Resource;
         command.Parameters.Add("@operation", SqlDbType.UniqueIdentifier).Value = intent.OperationId;
     }
 

@@ -107,12 +107,12 @@ public sealed class SqlWriteReceiptTests
     {
         var intent = Intent("old", "new");
         using var rows = new System.Data.DataTable();
-        rows.Columns.Add("session", typeof(Guid));
-        rows.Columns.Add("hash", typeof(byte[]));
-        rows.Columns.Add("version", typeof(int));
+        rows.Columns.Add("client_session_id", typeof(Guid));
+        rows.Columns.Add("request_hash", typeof(byte[]));
+        rows.Columns.Add("receipt_version", typeof(int));
         rows.Columns.Add("outcome", typeof(byte));
-        rows.Columns.Add("length", typeof(long));
-        rows.Columns.Add("receipt", typeof(byte[]));
+        rows.Columns.Add("receipt_length", typeof(long));
+        rows.Columns.Add("receipt_payload", typeof(byte[]));
         var hash = Convert.FromHexString(intent.RequestFingerprint);
         var noMatchProven = false;
         void Observe() => noMatchProven = true;
@@ -135,6 +135,15 @@ public sealed class SqlWriteReceiptTests
             Assert.Throws<InvalidDataException>(() => SqlWriteReceiptStore.ReadLookup(reader, intent, Observe));
             Assert.False(noMatchProven);
         }
+
+        // An identically typed unrelated SELECT must not certify absence.
+        rows.Columns[0].ColumnName = "unrelated";
+        using (var wrongName = rows.CreateDataReader())
+        {
+            Assert.Throws<InvalidDataException>(() => SqlWriteReceiptStore.ReadLookup(wrongName, intent, Observe));
+            Assert.False(noMatchProven);
+        }
+        rows.Columns[0].ColumnName = "client_session_id";
 
         foreach (var identity in new (object Session, object Hash)[]
         {
@@ -167,6 +176,38 @@ public sealed class SqlWriteReceiptTests
         using var fenced = rows.CreateDataReader();
         Assert.Equal(SqlWriteJournalState.Fenced, SqlWriteReceiptStore.ReadLookup(fenced, intent, Observe).State);
         Assert.False(noMatchProven);
+    }
+
+    [Fact]
+    public void PreparationCompletionRequiresExactMarkerAndEndOfBatch()
+    {
+        using var prefix = new System.Data.DataTable();
+        prefix.Columns.Add("prior", typeof(int));
+        prefix.Rows.Add(0);
+        using var completed = new System.Data.DataTable();
+        completed.Columns.Add("preparation_completed", typeof(int));
+        completed.Rows.Add(1);
+        using (var reader = new System.Data.DataTableReader([prefix, completed]))
+            SqlWritePreparation.ReadCompletion(reader);
+        using (var trailing = new System.Data.DataTableReader([prefix, completed, prefix]))
+            Assert.Throws<InvalidDataException>(() => SqlWritePreparation.ReadCompletion(trailing));
+        completed.Columns[0].ColumnName = "unrelated";
+        using (var unrelated = new System.Data.DataTableReader([prefix, completed]))
+            Assert.Throws<InvalidDataException>(() => SqlWritePreparation.ReadCompletion(unrelated));
+        completed.Columns[0].ColumnName = "preparation_completed";
+        completed.Rows.Add(1);
+        using (var duplicate = new System.Data.DataTableReader([prefix, completed]))
+            Assert.Throws<InvalidDataException>(() => SqlWritePreparation.ReadCompletion(duplicate));
+        completed.Clear();
+        completed.Rows.Add(DBNull.Value);
+        using (var missing = new System.Data.DataTableReader([prefix, completed]))
+            Assert.Throws<InvalidDataException>(() => SqlWritePreparation.ReadCompletion(missing));
+        completed.Clear();
+        completed.Rows.Add(0);
+        using (var failed = new System.Data.DataTableReader([prefix, completed]))
+            Assert.Throws<InvalidDataException>(() => SqlWritePreparation.ReadCompletion(failed));
+        using var absent = new System.Data.DataTableReader(prefix);
+        Assert.Throws<InvalidDataException>(() => SqlWritePreparation.ReadCompletion(absent));
     }
 
     [Fact]
