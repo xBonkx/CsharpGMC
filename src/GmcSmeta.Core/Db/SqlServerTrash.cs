@@ -205,10 +205,7 @@ public static partial class SqlServerTrash
             if (stageProof.Systems != ((List<Dictionary<string, object?>>)dump["systems"]!).Count ||
                 stageProof.Positions != positions || stageProof.Digest != DigestPayload(source))
                 throw new SqlWriteDependencyException("Состав удаляемого этапа изменился после подтверждения.");
-            // The owned restore route must be able to read what we put into
-            // the trash. Reject before deletion, never strand its only copy.
-            if (payload.Length > MaxStageRestorePayloadChars)
-                throw new SqlWriteDependencyException("Снимок этапа превышает проверенный предел восстановления. Удаление отменено.");
+
         }
         using var cmd = new SqlCommand(
             """
