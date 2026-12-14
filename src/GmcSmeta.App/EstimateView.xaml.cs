@@ -909,10 +909,11 @@ public partial class EstimateView : UserControl
     /// snapshot. Never overwrite an optimistic edit with an earlier read.
     /// </summary>
     private async Task ReloadDocumentAsync(bool allowUnchanged = false, bool ownedMoveReadback = false,
-        EstimateLoad? prefetchedScoped = null)
+        EstimateLoad? prefetchedScoped = null, CancellationToken prefetchedCancellation = default)
     {
         if (prefetchedScoped is null) _scopedEstimatePollCancellation?.Cancel();
-        else if (!CanPollScopedEstimate()) return;
+        else if (!prefetchedCancellation.CanBeCanceled || prefetchedCancellation.IsCancellationRequested ||
+            !CanPollScopedEstimate()) return;
         // The move runner owns this read and its one write reservation.
         // An ordinary refresh must not cancel it or publish around the queue.
         if (DraftDeleteConfirmationOpen || _stageCellConfirmation is not null)
@@ -947,7 +948,10 @@ public partial class EstimateView : UserControl
         using var operation = StartupTrace.BeginOperation();
         var request = _reloadGate.NextRequest();
         var previous = _reloadCancellation;
-        using var cancellation = new CancellationTokenSource();
+        // A prefetched idle read remains cancellable after handoff; explicit/mandatory reloads stay independent.
+        using var cancellation = prefetchedScoped is null
+            ? new CancellationTokenSource()
+            : CancellationTokenSource.CreateLinkedTokenSource(prefetchedCancellation);
         _reloadCancellation = cancellation;
         previous?.Cancel(); // replacement already registered
         var token = cancellation.Token;
@@ -959,7 +963,9 @@ public partial class EstimateView : UserControl
         {
             await _reloadLock.WaitAsync(token);
             acquired = true;
+            token.ThrowIfCancellationRequested();
             if (!_reloadGate.IsLatest(request)) return;
+            if (prefetchedScoped is not null && !ScopedEstimateFeedContextCurrent()) return;
             if (Volatile.Read(ref _pendingWrites) != (ownedMoveReadback ? 1 : 0) ||
                 (ownedMoveReadback && _queuedMoveSteps.Count != 0) ||
                 HasActiveEstimateEdit() || HasActiveCostGridEdit())
@@ -1116,6 +1122,11 @@ public partial class EstimateView : UserControl
                     await WaitForMoveReadbackInputAsync(token);
                     token.ThrowIfCancellationRequested();
                 }
+                // Search, modal commands, navigation and nested panes may change while a
+                // prepared feed snapshot awaits publication. Do not schedule a mandatory reload
+                // for a discarded idle observation; the next eligible feed tick will retry.
+                if (prefetchedScoped is not null && (!ScopedEstimateFeedContextCurrent() ||
+                    HasNestedCacheActivity || HasActiveEstimateEdit() || HasActiveCostGridEdit())) return;
                 if (HasActiveEstimateEdit() || HasActiveCostGridEdit())
                 {
                     if (_reloadGate.IsLatest(request)) _reloadTimer.Start();

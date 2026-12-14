@@ -147,6 +147,32 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.Contains("_estimateSearchRequest.Cancel();", editor);
     }
 
+    [Fact]
+    public void ScopedIdleFeedKeepsCancellationAndContextThroughPublication()
+    {
+        var feed = ReadApp("EstimateView.ScopedFeed.cs");
+        var source = ReadEditor();
+        var start = source.IndexOf("private async Task ReloadDocumentAsync(", StringComparison.Ordinal);
+        var end = source.IndexOf("private bool CanReusePublishedEstimate(", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var reload = source[start..end];
+        Assert.Contains("EstimateTablePanel.IsVisibleChanged += (_, _) => UpdateScopedEstimatePolling();", feed);
+        Assert.Contains("_scopedEstimatePollCancellation?.Cancel();", feed);
+        Assert.Contains("CanTransferDocument && ScopedEstimateFeedContextCurrent()", feed);
+        Assert.Contains("prefetchedScoped: loaded, prefetchedCancellation: token", feed);
+        Assert.Contains("!prefetchedCancellation.CanBeCanceled", reload);
+        Assert.Contains("prefetchedScoped is null\n            ? new CancellationTokenSource()\n            : CancellationTokenSource.CreateLinkedTokenSource(prefetchedCancellation)", reload);
+        var acquired = reload.IndexOf("await _reloadLock.WaitAsync(token);", StringComparison.Ordinal);
+        var afterGate = reload.IndexOf("prefetchedScoped is not null && !ScopedEstimateFeedContextCurrent()", acquired, StringComparison.Ordinal);
+        var delayed = reload.IndexOf("await pause(this);", StringComparison.Ordinal);
+        var cancel = reload.IndexOf("token.ThrowIfCancellationRequested();", delayed, StringComparison.Ordinal);
+        var context = reload.IndexOf("!ScopedEstimateFeedContextCurrent() ||", cancel, StringComparison.Ordinal);
+        var publish = reload.IndexOf("_scopedCursor = loaded.ScopedCursor;", StringComparison.Ordinal);
+        Assert.True(acquired >= 0 && afterGate > acquired && delayed > afterGate &&
+            cancel > delayed && context > cancel && publish > context);
+        Assert.Contains("HasNestedCacheActivity || HasActiveEstimateEdit() || HasActiveCostGridEdit()", reload[context..publish]);
+    }
+
     private static string ReadApp(string file)
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

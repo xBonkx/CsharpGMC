@@ -41,11 +41,14 @@ public partial class EstimateView
         _scopedEstimatePollCancellation?.Cancel();
     }
 
-    private bool CanPollScopedEstimate() =>
+    private bool CanPollScopedEstimate() => CanTransferDocument && ScopedEstimateFeedContextCurrent();
+
+    // Also used during reload: CanTransferDocument is false while this read owns the gate.
+    private bool ScopedEstimateFeedContextCurrent() =>
         _scopedReadNonce is not null && IsLoaded && IsVisible && IsEnabled && !_detached &&
         EstimateTablePanel.IsVisible && _visibleEstimateMode == "estimate" && !_inlineStagesOn &&
         Window.GetWindow(this) is { IsActive: true } && !_serverConflict &&
-        CanTransferDocument && !_reloadTimer.IsEnabled && !_reloadAfterAttach &&
+        !_reloadTimer.IsEnabled && !_reloadAfterAttach &&
         !_searchPending && !_estimateSearchRequest.IsPending &&
         !DraftDeleteConfirmationOpen && _stageCellConfirmation is null &&
         _focusAfterReload is null && _focusSystemAfterReload is null &&
@@ -82,7 +85,7 @@ public partial class EstimateView
             }
             // No second SQL read. Existing reload generation and publication
             // rules remain authoritative and protect the live editing state.
-            await ReloadDocumentAsync(prefetchedScoped: loaded);
+            await ReloadDocumentAsync(prefetchedScoped: loaded, prefetchedCancellation: token);
         }
         catch (Exception ex)
         {
