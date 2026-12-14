@@ -111,6 +111,18 @@ public sealed class SqlServerCostSummaryProjectionTests
         Assert.Equal(15m, result[1].WCost);
         Assert.Equal(30m, result[1].WSell);
         Assert.Equal(100m, result[1].MarkupPct);
+
+        var privateRows = new List<CostSummaryRow>(source);
+        SqlServerCostSummary.FinalizePrivateSummaryRows(privateRows, CancellationToken.None);
+        Assert.Equal(result.ToArray(), privateRows.ToArray());
+        Assert.Equal(70m, source[0].MCost);
+
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        var cancelledRows = new List<CostSummaryRow>(source);
+        Assert.Throws<OperationCanceledException>(() =>
+            SqlServerCostSummary.FinalizePrivateSummaryRows(cancelledRows, cancellation.Token));
+        Assert.Equal(source.ToArray(), cancelledRows.ToArray());
     }
 
     // Both columns remain independent for every position name.
