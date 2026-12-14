@@ -21,10 +21,14 @@ public partial class ProcurementPane
     private ScopedBuyPending? _pendingScopedBuy;
 
     private bool HasPublishedBuySnapshot => _scopedBuyNonce is null ? !string.IsNullOrEmpty(_revision) : _scopedBuySnapshot is not null;
-    private bool CanStartScopedBuyCell => _scopedBuyNonce is not null && IsLoaded && IsVisible && IsEnabled &&
+    private bool CanStartScopedBuyAction => _scopedBuyNonce is not null && IsLoaded && IsVisible && IsEnabled &&
         !_batchBusy && !_buyFilterPending && !_needsReloadAfterAttach && _pendingScopedBuy is null &&
-        _ordinaryReloadCancellation is null && _snapshotDay == DateTime.Today &&
+        _ordinaryReloadCancellation is null && _snapshotDay == DateTime.Today;
+    private bool CanStartScopedBuyCell => CanStartScopedBuyAction &&
         _scopedBuySnapshot is { Originals.Count: > 0 };
+    private bool CanStartScopedExtraDeletion => CanStartScopedBuyAction &&
+        _scopedBuySnapshot is { WriteScope: true, ProjectionAdmitted: true } &&
+        !GridEditInteraction.HasPendingEdit(BuyGrid);
 
     private bool TryGetScopedBuyOriginal(ProcurementPreviewRow row, string field, out SqlProcurementFieldOriginal? original)
     {
@@ -84,8 +88,9 @@ public partial class ProcurementPane
     private bool SubmitScopedBuyPrepared(SqlWritePreparedCommand command, SqlServerProcurement.ScopedBuySnapshot basis,
         int direction = 0)
     {
-        if (!CanStartScopedBuyCell || !ReferenceEquals(basis, _scopedBuySnapshot) ||
-            command.Adapter is not (SqlProcurementFieldCommand or SqlMixedCellWriteCommand or SqlServerProcurement.OwnedSheetInvoiceWrite) ||
+        var deletion = command.Adapter is SqlServerProcurement.OwnedExtraDelete;
+        if (!(deletion ? CanStartScopedExtraDeletion : CanStartScopedBuyCell) || !ReferenceEquals(basis, _scopedBuySnapshot) ||
+            command.Adapter is not (SqlProcurementFieldCommand or SqlMixedCellWriteCommand or SqlServerProcurement.OwnedSheetInvoiceWrite or SqlServerProcurement.OwnedExtraDelete) ||
             command.Intent.ClientSessionId != _scopedBuySession || command.Intent.ProtocolEpoch != basis.Cursor.ProtocolEpoch ||
             Window.GetWindow(this) is not { } owner) return false;
         if (command.Intent.Changes.All(c => c.Expected.Equals(c.Desired))) return true;
@@ -296,12 +301,13 @@ public partial class ProcurementPane
         SqlWriteReceipt.RequireConfirmed(_scopedBuySession, pending.Command.Intent,
             pending.Result ?? throw new InvalidOperationException("Нет квитанции закупок."));
         var historyRetained = continuation && matches;
-        if (historyRetained)
+        var irreversible = pending.Command.Adapter is SqlServerProcurement.OwnedExtraDelete;
+        if (historyRetained && !irreversible)
         {
             try { RecordScopedBuyHistory(pending); }
             catch (InvalidOperationException) { historyRetained = false; }
         }
-        if (!historyRetained)
+        if (!historyRetained || irreversible)
         {
             _scopedBuyUndo.Clear();
             _scopedBuyRedo.Clear();
@@ -311,7 +317,9 @@ public partial class ProcurementPane
             ? "SQL подтвердил запись в прежней истории. Загружены текущие закупки; не повторяйте запись автоматически."
             : !matches
                 ? "Запись подтверждена. Список уже изменён; история отмены сброшена, повторная запись не выполнялась."
-                : !historyRetained
+                : irreversible
+                    ? "Удаление подтверждено SQL и сверкой данных. Отмена удаления не предусмотрена."
+                    : !historyRetained
                     ? "Запись подтверждена SQL. История отмены сброшена; не повторяйте ввод."
                     : "Запись закупок подтверждена SQL и сверкой данных.");
     }
@@ -330,6 +338,8 @@ public partial class ProcurementPane
     private bool RequireScopedBuyReadback(ScopedBuyPending pending, SqlServerProcurement.ScopedBuySnapshot current)
     {
         var result = pending.Result ?? throw new InvalidOperationException("Нет квитанции закупок.");
+        if (pending.Command.Adapter is SqlServerProcurement.OwnedExtraDelete deletion)
+            return deletion.MatchesReadback(current, _scopedBuySession, result);
         var expected = pending.Command.Adapter switch
         {
             SqlProcurementFieldCommand command => command.AdvanceConfirmed(_scopedBuySession, result),
