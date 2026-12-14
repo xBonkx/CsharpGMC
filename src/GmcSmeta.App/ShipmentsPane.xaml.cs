@@ -136,14 +136,25 @@ public partial class ShipmentsPane : UserControl
     }
 
     private readonly Func<bool>? _legacyAdmission;
-    private bool LegacyAdmissionCurrent => _legacyAdmission?.Invoke() ?? true;
+    private readonly string? _scopedNonce;
+    private readonly Func<bool>? _scopedAdmission;
+    private bool LegacyAdmissionCurrent => _scopedNonce is null && (_legacyAdmission?.Invoke() ?? true);
+    private bool ReadAdmissionCurrent => _scopedNonce is null ? LegacyAdmissionCurrent : _scopedAdmission?.Invoke() == true;
+    private bool HasPublishedShipment => _scopedNonce is null ? _revision.Length > 0 : _objectSnapshot?.Cursor is { IsPartial: false };
 
     public ShipmentsPane(string connectionString, int objectId, string objectName,
-        Func<bool>? legacyAdmission = null)
+        Func<bool>? legacyAdmission = null, string? scopedNonce = null, Func<bool>? scopedAdmission = null)
     {
+        if (scopedNonce is not null)
+        {
+            SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, scopedNonce);
+            ArgumentNullException.ThrowIfNull(scopedAdmission);
+        }
         _connectionString = connectionString;
         _objectId = objectId;
         _legacyAdmission = legacyAdmission;
+        _scopedNonce = scopedNonce;
+        _scopedAdmission = scopedAdmission;
         InitializeComponent();
         CaptionText.Text = $"Выдача на объект: {objectName}";
         Loaded += (_, _) => ResumeShipmentReadIfNeeded();
@@ -171,8 +182,8 @@ public partial class ShipmentsPane : UserControl
     private string ServerRevision() => _revision;
     private bool CanStartWrite => LegacyAdmissionCurrent && IsLoaded && IsVisible && IsEnabled && !_building && !_quantityBusy &&
         !_needsReloadAfterAttach && !string.IsNullOrEmpty(_revision) && _snapshotCanWrite;
-    private bool CanStartRead => LegacyAdmissionCurrent && IsLoaded && IsVisible && IsEnabled && !_building && !_quantityBusy &&
-        !_needsReloadAfterAttach && !string.IsNullOrEmpty(_revision);
+    private bool CanStartRead => ReadAdmissionCurrent && IsLoaded && IsVisible && IsEnabled && !_building && !_quantityBusy &&
+        !_needsReloadAfterAttach && HasPublishedShipment;
     internal bool HasCacheActivity => _quantityBusy || _building || HasHeaderDraft() ||
         GridEditInteraction.HasPendingEdit(LinesGrid);
 
@@ -287,7 +298,8 @@ public partial class ShipmentsPane : UserControl
         if (gridState is not null) RestoreGridState(gridState);
         UpdateSummary(snapshot.LineCount, snapshot.Counts);
         UpdateShipmentSteps(current);
-        FooterText.Text = !_snapshotCanWrite ? "Объект или база доступны только для чтения." : IsEditingFixed
+        FooterText.Text = _scopedNonce is not null ? "Просмотр ведомости S-01. Изменение выдачи ещё не подключено." :
+            !_snapshotCanWrite ? "Объект или база доступны только для чтения." : IsEditingFixed
             ? "Изменяете выданную ведомость — правки сразу проводятся в закупках."
             : current.Fixed
             ? "Ведомость выдана. Нажмите «Изменить» для правок или снимите отметку для отмены выдачи."
