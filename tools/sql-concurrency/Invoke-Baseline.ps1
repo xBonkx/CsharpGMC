@@ -7,11 +7,19 @@ if (($R66SingleNoteObservation -or $R66PairedNoteObservation) -and ($ProtocolPro
 $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $taskStamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
+function Get-R66CleanSourceCommit {
+    $commitLines = @(& git -C $taskRoot rev-parse HEAD)
+    if ($LASTEXITCODE -ne 0 -or $commitLines.Count -ne 1 -or $commitLines[0] -notmatch '^[0-9a-f]{40}$') {
+        throw 'R66 requires an exact source commit'
+    }
+    # Root build inputs (including untracked global.json/Directory.Build.props)
+    # can change dotnet/MSBuild outside src and tests.
+    $changes = @(& git -C $taskRoot status --porcelain --untracked-files=normal)
+    if ($LASTEXITCODE -ne 0 -or $changes.Count -ne 0) { throw 'R66 requires a clean source checkout before measuring' }
+    return $commitLines[0]
+}
 if ($R66PairedNoteObservation) {
-    $taskSha = (& git -C $taskRoot rev-parse HEAD).Trim()
-    if ($LASTEXITCODE -ne 0 -or $taskSha -notmatch '^[0-9a-f]{40}$') { throw 'R66 requires an exact source commit' }
-    $taskChanges = & git -C $taskRoot status --porcelain --untracked-files=normal -- src tests tools/sql-concurrency
-    if ($LASTEXITCODE -ne 0 -or $taskChanges) { throw 'R66 requires a clean source checkout before measuring' }
+    $taskSha = Get-R66CleanSourceCommit
     $taskStamp += '-pair-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
 }
 $taskRun = Join-Path $taskRoot ('artifacts/sql-concurrency/baseline-' + $taskStamp)
@@ -37,8 +45,18 @@ try {
         throw 'Explicit built App.Checks executable required before creating LocalDB'
     }
     $taskProject = if ($ProcurementBatchProbe) { 'GmcSmeta.Procurement.SqlChecks' } else { 'GmcSmeta.Pilot.E2E' }
-    & dotnet build (Join-Path $taskRoot ('tests/' + $taskProject + '/' + $taskProject + '.csproj')) --nologo -v quiet
-    if ($LASTEXITCODE -ne 0) { throw 'Baseline harness build failed' }
+    if ($R66PairedNoteObservation) { Push-Location -LiteralPath $taskRoot }
+    try {
+        # SDK selection for the paired build is relative to the pinned checkout.
+        & dotnet build (Join-Path $taskRoot ('tests/' + $taskProject + '/' + $taskProject + '.csproj')) --nologo -v quiet
+        $taskBuildExit = $LASTEXITCODE
+    } finally {
+        if ($R66PairedNoteObservation) { Pop-Location }
+    }
+    if ($taskBuildExit -ne 0) { throw 'Baseline harness build failed' }
+    if ($R66PairedNoteObservation -and ((Get-R66CleanSourceCommit) -ne $taskSha)) {
+        throw 'R66 checkout changed while building; no LocalDB fixture was created'
+    }
     & $taskLocalDb.Source create $taskInstance
     if ($LASTEXITCODE -ne 0) { throw 'Dedicated LocalDB creation failed' }
     $taskState.Created = $true

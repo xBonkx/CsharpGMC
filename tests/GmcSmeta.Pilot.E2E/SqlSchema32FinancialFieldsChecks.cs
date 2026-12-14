@@ -322,9 +322,53 @@ internal static class SqlSchema32FinancialFieldsChecks
         AV(SqlTotalsArticle.TransportCost,aOriginal.Value(SqlTotalsArticle.TransportCost).Value);
         PV(SqlProcurementField.Note,"peer after articles");
         var articleRedo=articleUndo.CreateInverse(session,articleUndone,Guid.NewGuid());
-        SaveA(articleRedo);
+        var articleRedone=SaveA(articleRedo);
         AV(SqlTotalsArticle.TransportCost,120d);
         Pass("s1_schema32_article_undo_redo_preserves_foreign_procurement");
+
+        // Native verification must follow audit INSERT as well as contract UPDATE.
+        // Leave the original operation confirmed and fault only its next inverse.
+        var inverseBasis=A();
+        var inverseAfterAudit=articleRedo.CreateInverse(session,articleRedone,Guid.NewGuid());
+        var inversePrepared=SqlWriteExecutor.Prepare(inverseAfterAudit.Intent,inverseAfterAudit);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        {
+            using var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prior=SqlWritePreparation.Read(conn,fault,inversePrepared.ExecutionScope,inversePrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Audit fault required a fresh inverse.");
+            var idLiteral=contract.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_article_after_audit ON dbo.change_log AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE c SET locked=1 FROM dbo.contracts c WHERE c.id={idLiteral}
+                        AND EXISTS(SELECT 1 FROM inserted i WHERE i.contract_id=c.id AND i.entity=N'contract');
+                END;
+                """,conn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try
+            {
+                inverseAfterAudit.Validate(conn,fault,inversePrepared.Intent);
+                _=inverseAfterAudit.Apply(conn,fault,inversePrepared.Intent);
+            }
+            catch(SqlWriteDependencyException ex) when(ex.Message=="Totals document dependencies changed during the write.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Article inverse did not reject post-audit signed-state mutation.");
+        }
+        var restoredAfterFault=A();
+        Check(restoredAfterFault.Locked.Equals(inverseBasis.Locked) &&
+            SqlTotalsArticlePolicy.Articles.All(a=>restoredAfterFault.Value(a).Equals(inverseBasis.Value(a))),
+            "Audit fault left a signed-state change or partly reverted financial articles.");
+        var inverseRetry=SaveA(inverseAfterAudit);
+        Check(!inverseRetry.AlreadyRecorded,"Faulted article inverse left an operation receipt.");
+        AV(SqlTotalsArticle.TransportCost,aOriginal.Value(SqlTotalsArticle.TransportCost).Value);
+        SaveA(inverseAfterAudit.CreateInverse(session,inverseRetry,Guid.NewGuid()));
+        AV(SqlTotalsArticle.TransportCost,120d);
+        Pass("s1_schema32_article_inverse_rejects_post_audit_dependency_mutation_and_remains_retryable");
 
         // A fault trigger on a protected table must not pollute admission for
         // real runs. Admit an exact owned operation first, then inject inside

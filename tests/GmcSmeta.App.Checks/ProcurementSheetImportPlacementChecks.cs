@@ -33,6 +33,16 @@ internal static class ProcurementSheetImportPlacementChecks
             plan[1].RowNumber!=3 || plan[1].State!="BLOCKED" || plan[1].WorkbookRow(rows)!=9)
             throw new InvalidOperationException("Import changed compact SQL indexes or reports the wrong blocked workbook row.");
 
+        var firstReview=rows[0] with { InvoiceRef="00\n\\123\u202e" };
+        var reviewRows=new[]{firstReview,rows[1]};
+        var targets=new[]{Candidate(101,false),Candidate(102,false)};
+        var exact=new SqlServerProcurement.OwnedSheetPlan(1,null!,reviewRows,
+            SqlServerProcurement.PlanSheet(reviewRows,targets,false),targets,[],new string('A',64));
+        var review=ProcurementPane.FormatOwnedInvoiceReview(exact);
+        var expected=new[]{"Строка 6, ID 101: \"00\\u000A\\\\123\\u202E\"","Строка 9, ID 102: \"04-009\""};
+        if(!review.Split(Environment.NewLine).SequenceEqual(expected))
+            throw new InvalidOperationException("Confirmation hides or rewrites exact invoice values or workbook targets.");
+
         // A numeric cell may already have lost ID digits in Excel before
         // import. The same 16-digit identifier as text must remain exact.
         sheet.Cell(6,2).Value=999_999_999_999_999d;

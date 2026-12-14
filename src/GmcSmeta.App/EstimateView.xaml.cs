@@ -984,7 +984,8 @@ public partial class EstimateView : UserControl
             // Undo is lazy: only a document edited locally needs its snapshot.
             var needUndoCheckpoint = Volatile.Read(ref _undoCheckpointNeeded) != 0;
             var captureUndo = needUndoCheckpoint && MainWindow.Undo is not null;
-            var prepareInitialRows = _estimate is null && _rows.Count == 0;
+            var initialEstimateLoad = _estimate is null;
+            var prepareInitialRows = initialEstimateLoad && _rows.Count == 0;
             var prepareInitialArea = _uiSettings.AreaUnitVisible || _uiSettings.AreaTotalVisible;
             var reusableRevision = allowUnchanged && CanReusePublishedEstimate(_publishedEstimateRevision)
                 ? _publishedEstimateRevision : "";
@@ -1014,6 +1015,9 @@ public partial class EstimateView : UserControl
                             opened = await SqlServerDatabase.OpenAsync(_sqlConnectionString, token).ConfigureAwait(false);
                         using var read = opened;
                         StartupTrace.Mark("estimate_sql_open_end");
+                        // Startup navigation admitted a different connection. Check the first
+                        // document read before it can enter the legacy revision/projection path.
+                        if (initialEstimateLoad) SqlWriteClientAdmission.RequireLegacyWorkspace(read, token);
                         // First use the existing cheap global revision fence.
                         // If another writer overtakes it, prefer one coherent
                         // SQL SNAPSHOT (only when already enabled). Otherwise

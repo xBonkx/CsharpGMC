@@ -166,11 +166,7 @@ public partial class ProcurementPane
                 if (IsCurrent()) SetStatus("Предпросмотр завершён. SQL не изменён.");
                 return;
             }
-            if (MessageBox.Show(Window.GetWindow(this),
-                    summary + "\n\nЗаполнить только пустые номера счетов, одним пакетом? Другие поля не меняются.",
-                    "Импорт номеров счетов", MessageBoxButton.YesNo, MessageBoxImage.Question,
-                    MessageBoxResult.No) != MessageBoxResult.Yes || !IsCurrent())
-                return;
+            if (!ConfirmOwnedInvoiceApply(sheet, preview) || !IsCurrent()) return;
             if (!SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command), basis))
                 SetStatus("Контекст закупок изменился. Импорт не отправлен.");
         }
@@ -179,6 +175,61 @@ public partial class ProcurementPane
             if (IsCurrent()) SetStatus("Предпросмотр импорта не выполнен: " + ex.Message);
         }
         finally { _ownedSheetPreviewBusy = false; }
+    }
+
+    private bool ConfirmOwnedInvoiceApply(string sheet, SqlServerProcurement.OwnedSheetPlan preview)
+    {
+        var owner=Window.GetWindow(this);
+        var dialog=new Window
+        {
+            Title="Импорт номеров счетов", Width=660, Height=440, MinWidth=420, MinHeight=280,
+            WindowStartupLocation=owner is null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner,
+            ShowInTaskbar=false
+        };
+        if(owner is not null) dialog.Owner=owner;
+        var panel=new DockPanel { Margin=LayoutSpacing.Get("LayoutCompactDialogInset") };
+        var intro=new TextBlock
+        {
+            Text=$"Лист: {sheet}. Заполнить только пустые номера счетов одним пакетом? Другие поля не меняются.",
+            TextWrapping=TextWrapping.Wrap, Margin=LayoutSpacing.Get("LayoutCompactSectionGap")
+        };
+        DockPanel.SetDock(intro,Dock.Top);
+        panel.Children.Add(intro);
+        var cancel=ModalFormKeyboard.Cancel();
+        var apply=new Button { Content="Заполнить счета" };
+        apply.SetResourceReference(StyleProperty,"PythonToolbarPrimary");
+        apply.Click+=(_,_)=>dialog.DialogResult=true;
+        var footer=ModalFormKeyboard.Footer(apply,cancel);
+        DockPanel.SetDock(footer,Dock.Bottom);
+        panel.Children.Add(footer);
+        var review=new TextBox
+        {
+            Text=FormatOwnedInvoiceReview(preview), IsReadOnly=true, TextWrapping=TextWrapping.Wrap,
+            VerticalScrollBarVisibility=ScrollBarVisibility.Auto
+        };
+        panel.Children.Add(review);
+        dialog.Content=panel;
+        DynamicFormLayout.Apply(dialog);
+        ModalFormKeyboard.Configure(dialog,cancel,cancel,review,apply);
+        return dialog.ShowDialog()==true;
+    }
+
+    internal static string FormatOwnedInvoiceReview(SqlServerProcurement.OwnedSheetPlan preview)
+    {
+        var inputs=SqlServerProcurement.RequireOwnedInvoiceInputs(preview);
+        // Keep each workbook row on its own review line; show embedded
+        // controls and bidi markers explicitly rather than hiding/reordering text.
+        static string Visible(string value)=>string.Concat(value.Select(ch=>ch switch
+        {
+            '\\' => "\\\\",
+            '"' => "\\\"",
+            _ when char.IsControl(ch) || char.GetUnicodeCategory(ch) is UnicodeCategory.Format or
+                UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator =>
+                "\\u"+((int)ch).ToString("X4",CultureInfo.InvariantCulture),
+            _=>ch.ToString()
+        }));
+        return string.Join(Environment.NewLine,preview.Decisions.Select(d=>
+            $"Строка {d.WorkbookRow(preview.Rows)}, ID {d.PositionId}: \"{Visible(inputs[d.PositionId!.Value])}\""));
     }
 
     private static string? PickSheet(IReadOnlyList<string> sheets)

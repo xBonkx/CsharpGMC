@@ -142,6 +142,36 @@ internal static class SqlSchema32RootPositionInsertChecks
             finally { fault.Rollback(); }
             Check(refused,"Post-audit collateral write escaped native verification.");
         }
+        // Reuse the untouched poison section in a separate rollback-only
+        // transaction: the duplicated witness is not a surviving live row.
+        var duplicate=Command(Poison,owner);
+        var duplicatePrepared=SqlWriteExecutor.Prepare(duplicate.Intent,duplicate);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var journal=SqlWritePreparation.Read(conn,fault,duplicatePrepared.ExecutionScope,duplicatePrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(journal.State==SqlWriteJournalState.NotRecorded,"Marker test required a new exact insertion.");
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.[{Trigger}] ON dbo.change_log AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    IF TRIGGER_NESTLEVEL(OBJECT_ID(N'dbo.{Trigger}'))>1 RETURN;
+                    INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
+                    SELECT i.ts,i.[user],i.entity,CONVERT(bigint,9000000000000),i.action,i.details,i.contract_id,i.object_id
+                    FROM inserted i JOIN dbo.contracts c ON c.id=i.contract_id AND c.object_id=i.object_id
+                    WHERE c.name=N'S1 R36 collateral audit' AND i.entity=N'position' AND i.action=N'create';
+                END;
+                """,conn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=duplicate.Apply(conn,fault,duplicate.Intent); }
+            catch(InvalidDataException ex) when(ex.Message=="Ambiguous root insertion ID.") { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Duplicate audit marker was hidden by the join to a native root.");
+        }
+
         var after=Await(SqlRootPositionInsertCommand.CaptureOwnedSchema32Async(cs,nonce,poisonId.Contract,poisonId.Section));
         Check(after==poisonBaseline,"Poisoned header amount survived rollback.");
         var audit=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>

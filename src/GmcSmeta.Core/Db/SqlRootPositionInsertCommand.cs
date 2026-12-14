@@ -125,12 +125,18 @@ internal sealed class SqlRootPositionInsertCommand : ISqlWriteAdapter
         // The inverse must pin the verified physical row until DELETE; an
         // uncommitted item edit isn't covered just by the section's address.
         using var cmd=new SqlCommand($"""
-            SELECT TOP(2) p.id FROM dbo.change_log l
+            WITH raw_marker AS (
+                SELECT TOP(2) l.id,l.entity_id FROM dbo.change_log l
+                WHERE l.contract_id=@contract AND l.object_id=@object AND l.entity=N'position' AND l.action=N'create'
+                  AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker
+                ORDER BY l.id
+            ), exact_marker AS (
+                SELECT id,entity_id,COUNT_BIG(*) OVER() AS witnesses FROM raw_marker
+            )
+            SELECT TOP(2) p.id,l.witnesses FROM exact_marker l
             JOIN dbo.positions p {(lockForRemoval ? "WITH (UPDLOCK,HOLDLOCK)" : "")}
               ON p.id=l.entity_id AND p.system_id=@system
-            WHERE l.contract_id=@contract AND l.object_id=@object AND l.entity=N'position' AND l.action=N'create'
-              AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker
-              AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.catalog_item_id IS NULL
+            WHERE p.parent_id IS NULL AND p.stage_src IS NULL AND p.catalog_item_id IS NULL
               AND p.[order]=0 AND p.out_of_kp=0 AND p.qty=1 AND p.price=0
               AND DATALENGTH(p.name)=0 AND DATALENGTH(p.num)=0 AND DATALENGTH(p.basis)=0
               AND p.unit COLLATE Latin1_General_100_BIN2=N'шт' AND DATALENGTH(p.unit)=DATALENGTH(N'шт')
@@ -150,7 +156,7 @@ internal sealed class SqlRootPositionInsertCommand : ISqlWriteAdapter
         using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token);
         if(!reader.Read()) throw new SqlWriteDependencyException("Missing exact created root ID.");
         var id=SqlInteger.ReadInt64(reader,0);
-        if(id<=0 || reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous root insertion ID.");
+        if(id<=0 || SqlInteger.ReadInt64(reader,1)!=1 || reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous root insertion ID.");
         return id;
     }
 
@@ -215,10 +221,16 @@ internal sealed class SqlRootPositionInsertCommand : ISqlWriteAdapter
         if(Read(conn,tx,original.Identity.ContractId,original.SystemId,expectEmpty:true,token:token)!=original)
             throw new SqlWriteDependencyException("The root owner changed after removal.");
         using var cmd=new SqlCommand("""
-            SELECT TOP(2) l.entity_id FROM dbo.change_log l
-            WHERE l.contract_id=@contract AND l.object_id=@object AND l.entity=N'position' AND l.action=N'delete'
-              AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker
-              AND NOT EXISTS(SELECT 1 FROM dbo.positions p WHERE p.id=l.entity_id);
+            WITH raw_marker AS (
+                SELECT TOP(2) l.entity_id FROM dbo.change_log l
+                WHERE l.contract_id=@contract AND l.object_id=@object AND l.entity=N'position' AND l.action=N'delete'
+                  AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker
+                ORDER BY l.id
+            ), exact_marker AS (
+                SELECT entity_id,COUNT_BIG(*) OVER() AS witnesses FROM raw_marker
+            )
+            SELECT l.entity_id,l.witnesses FROM exact_marker l
+            WHERE NOT EXISTS(SELECT 1 FROM dbo.positions p WHERE p.id=l.entity_id);
             """,conn,tx);
         cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=original.Identity.ContractId;
         cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=original.Identity.ObjectId;
@@ -227,7 +239,7 @@ internal sealed class SqlRootPositionInsertCommand : ISqlWriteAdapter
         using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token);
         if(!reader.Read()) throw new SqlWriteDependencyException("Missing exact removed root ID.");
         var id=SqlInteger.ReadInt64(reader,0);
-        if(id<=0 || reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous removed root ID.");
+        if(id<=0 || SqlInteger.ReadInt64(reader,1)!=1 || reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous removed root ID.");
         return id;
     }
     internal bool RemovesRoot => reverse is { Delete:true };
