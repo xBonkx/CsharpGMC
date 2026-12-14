@@ -51,6 +51,8 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
             protocolEpoch: h.Epoch);
         var requests = SqlStageRenameCommand.IdentityScopes(h).ToList();
         requests.Add(new(new(SqlWriteEntity.Object, h.ObjectId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive));
+        if (h.AgreementId is long agreement)
+            requests.Add(new(new(SqlWriteEntity.Agreement, agreement, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive));
         foreach (var id in money.Stages.Select(s => s.Id).Append(h.FullId))
             requests.Add(new(new(SqlWriteEntity.Contract, id, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive));
         foreach (var role in new[] { SqlWriteScopeRole.Membership, SqlWriteScopeRole.Structure, SqlWriteScopeRole.Aggregate })
@@ -69,8 +71,8 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
     {
         var finance = SqlStageTargetCommand.Read(conn, tx, fullId, stageId, token);
         var group = SqlStageCreationCommand.Read(conn, tx, fullId, false, token, validateCreation: false);
-        if (group.AgreementId is not null || finance.Money.HasProtectedDocuments)
-            throw new SqlWriteDependencyException("Этап связан с договором или КС; удаление требует отдельной проверки.");
+        if (group.AgreementId != finance.Identity.AgreementId || finance.Money.HasProtectedDocuments)
+            throw new SqlWriteDependencyException("Юридическая принадлежность этапа изменилась или существуют защищённые КС/документы.");
         var rest = finance.Money.Stages.SingleOrDefault(s => s.Rest);
         if (rest is not null && finance.Money.Stages.Any(s => !s.Rest && s.Target.Value is not null) &&
             rest.Mode.Value is not "sum")
