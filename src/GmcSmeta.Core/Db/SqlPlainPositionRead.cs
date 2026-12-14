@@ -59,7 +59,8 @@ internal static class SqlPlainPositionRead
             throw new InvalidOperationException("Active bounded schema32 fixture read required.");
         var template = WithSchema32Eligibility(CandidateSql).Replace("{{value}}", "p.[" + field + "]")
             .Replace("{{extra}}", field == "basis" ? ",(SELECT t.rules FROM dbo.tags t WHERE t.[key]=c.form)" : "")
-            .Replace("{{lockPredicate}}", "AND c.locked=0");
+            .Replace("{{lockPredicate}}", "AND c.locked=0" +
+                (field == "cost_note" ? " AND ISNULL(p.out_of_kp,0)=0" : ""));
         var textBudget = budget ?? new SqlFeedProjectionBudget();
         return ReadCore(conn, tx, targets, template,
             (reader, contractId, positionId) =>
@@ -228,9 +229,11 @@ internal static class SqlPlainPositionRead
     internal static IReadOnlyList<T> ReadProjection<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId, SqlPositionFeedFields Fields)> targets,
         Func<SqlDataReader, long, long, T> project, CancellationToken token = default, bool schema32Fixture = false,
-        bool includeEstimateFields = false)
+        bool includeEstimateFields = false, bool includeCostNote = false)
     {
         token.ThrowIfCancellationRequested();
+        if (includeCostNote && !schema32Fixture)
+            throw new ArgumentException("Cost note requires an owned schema32 projection.");
         if (includeEstimateFields && (!schema32Fixture ||
             targets.Any(t => (t.Fields & SqlPositionFeedFields.Note) == 0)))
             throw new ArgumentException("Additional estimate fields require an unsigned owned estimate projection.");
@@ -249,10 +252,11 @@ internal static class SqlPlainPositionRead
                 ,CASE WHEN (requested.mask & 30)<>0 THEN p.formulas END,requested.mask
                 ,CASE WHEN (requested.mask & 32)<>0 THEN p.work_cost END
                 ,CASE WHEN (requested.mask & 64)<>0 THEN p.work_sell END
-                """ + (includeEstimateFields ? ",p.area_manual,p.extra_json,p.cost_color,p.basis,(SELECT t.rules FROM dbo.tags t WHERE t.[key]=c.form)" : ""))
+                """ + (includeEstimateFields ? ",p.area_manual,p.extra_json,p.cost_color,p.basis,(SELECT t.rules FROM dbo.tags t WHERE t.[key]=c.form)" : "") +
+                (includeCostNote ? ",p.cost_note" : ""))
             .Replace("{{lockPredicate}}", "AND ((requested.mask & 93)=0 OR c.locked=0) " +
                 "AND ((requested.mask & 96)=0 OR ISNULL(p.out_of_kp,0)=0)" +
-                (includeEstimateFields ? " AND ISNULL(p.out_of_kp,0)=0" : ""));
+                (includeEstimateFields || includeCostNote ? " AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0" : ""));
         if (schema32Fixture) template = WithSchema32Eligibility(template);
         return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),
             template, project, targets.Select(t => (int)t.Fields).ToArray(), token);
