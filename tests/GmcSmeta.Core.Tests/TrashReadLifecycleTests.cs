@@ -61,8 +61,10 @@ public sealed class TrashReadLifecycleTests
         Assert.Contains("await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(forget.Intent, forget)", stages);
         Assert.Contains("await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command)", stages);
         var structure = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.ScopedStructure.cs"));
-        Assert.Contains("stageRestore.ReadReceiptValues(conn, tx, ct, out var restoredId)", structure);
-        Assert.Contains("restore.ReadReceiptValues(conn, tx, ct, out var objectId, out var documentId)", structure);
+        Assert.Contains("SqlServerTrash.ReadScopedLifecycleReceipt", structure);
+        var core = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerTrashRestore.cs"));
+        Assert.Contains("stageRestore.ReadReceiptValues(conn, tx, token, out var restoredId)", core);
+        Assert.Contains("restore.ReadReceiptValues(conn, tx, token, out var objectId, out var documentId)", core);
         var scoped = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.ScopedDiscount.cs"));
         Assert.Contains("ReadScopedObjectNavigation", scoped);
         var view = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.xaml.cs"));
@@ -78,5 +80,19 @@ public sealed class TrashReadLifecycleTests
         Assert.DoesNotContain("ReloadAndSelect(", route);
         Assert.DoesNotContain("SqlServerDatabase.Revision(", route);
         Assert.DoesNotContain("OpenEstimate(", route);
+        Assert.Contains("SelectObjectFromNavigation(obj, scopedNavigation: navigation)", route);
+        var cards = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MainWindow.ObjectCards.cs"));
+        Assert.Contains("Workspace.ReadScopedObjectNavigation(conn, tx, o.Id, null, cursor, ct, mode)", cards);
+        Assert.Contains("restored is { Cards: not null }", cards);
+        var shellTrash = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MainWindow.Trash.cs"));
+        Assert.Contains("new TrashWindow(connection, nonce, 0, cursor.ProtocolEpoch)", shellTrash);
+        Assert.Contains("queue.EnqueueScoped(prepared, _shellTrashOrder.Reserve())", shellTrash);
+        Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32(connection, nonce, pending.Command.Intent)", shellTrash);
+        Assert.Contains("receipt.Changes.All", shellTrash);
+        Assert.Contains("SqlServerTrash.ReadScopedLifecycleReceipt", shellTrash);
+        Assert.DoesNotContain("SqlServerTrash.Restore(", shellTrash);
+        Assert.DoesNotContain("SqlServerTrash.Forget(", shellTrash);
+        Assert.Contains("trash.IsEnabled = SqlWritesEnabled || ScopedShellNonce is not null",
+            File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MainWindow.Navigation.cs")));
     }
 }
