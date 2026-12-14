@@ -199,7 +199,7 @@ public static partial class SqlServerTrash
     }
 
     internal static StageRestoreRecord ReadStageRestoreRecord(SqlConnection conn, SqlTransaction tx, long trashId,
-        bool forWrite = false, CancellationToken token = default)
+        bool forWrite = false, CancellationToken token = default, bool allowObject = false)
     {
         var hint = forWrite ? " WITH (UPDLOCK,HOLDLOCK)" : "";
         using var cmd = new SqlCommand(
@@ -216,7 +216,7 @@ public static partial class SqlServerTrash
         var entry = new TrashEntry(trashId, Text(0), Text(1), Text(2),
             reader.IsDBNull(3) ? 0 : SqlInteger.ReadInt64(reader, 3),
             reader.IsDBNull(4) ? null : Convert.ToDateTime(reader.GetValue(4), CultureInfo.InvariantCulture), Text(5));
-        if (entry.Kind != "contract" || reader.IsDBNull(6))
+        if ((entry.Kind != "contract" && !(allowObject && entry.Kind == "object")) || reader.IsDBNull(6))
             throw new SqlWriteDependencyException("Запись корзины вне проверенной области восстановления этапов.");
         JsonDocument? document = null;
         try
@@ -568,27 +568,10 @@ public static partial class SqlServerTrash
             kind = r.GetString(0);
             payload = r.GetString(1);
         }
-        using (var snapshot = JsonDocument.Parse(payload))
+        using var snapshot = JsonDocument.Parse(payload);
+        var removed = ForgetCore(conn, tx, trashId, kind, snapshot.RootElement);
+        if (removed)
         {
-            TrashRestoreSafety.ValidateForget(snapshot.RootElement, kind);
-            RequireNoExternalDependencies(conn, tx, snapshot.RootElement);
-            // Do not permanently discard an unknown field which the current
-            // restore would refuse. Only supported independent tables can be
-            // nonempty after ValidateForget (legal cards are explicitly blocked).
-            var tables = new[] { "objects", "contracts", "systems", "positions" };
-            var columns = LoadColumns(conn, tx, tables);
-            foreach (var table in tables)
-                _ = SnapshotRows(snapshot.RootElement, table, columns[table]);
-        }
-        long removed;
-        using (var cmd = new SqlCommand("DELETE dbo.trash WHERE id=@id", conn, tx))
-        {
-            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = trashId;
-            removed = cmd.ExecuteNonQuery();
-        }
-        if (removed > 0)
-        {
-            if (removed != 1) throw new DBConcurrencyException("Изменено неожиданное число записей корзины.");
             SqlServerWorkspace.BumpRevision(conn, tx);
             try { tx.Commit(); }
             catch (Exception error) when (error is SqlException or InvalidOperationException or TimeoutException)
@@ -596,7 +579,31 @@ public static partial class SqlServerTrash
                 throw new TrashCommitUnknownException(error);
             }
         }
-        return removed > 0;
+        return removed;
+    }
+
+    // Same irreversible-deletion safeguards for both transaction owners.
+    // Caller holds the exact trash row lock before reviewing the snapshot.
+    internal static bool ForgetCore(SqlConnection conn, SqlTransaction tx, long trashId, string kind,
+        JsonElement root, string? scopedAudit = null)
+    {
+        TrashRestoreSafety.ValidateForget(root, kind);
+        RequireNoExternalDependencies(conn, tx, root);
+        // Unknown fields must never be discarded merely because this is Forget.
+        var tables = new[] { "objects", "contracts", "systems", "positions" };
+        var columns = LoadColumns(conn, tx, tables);
+        foreach (var table in tables)
+            _ = SnapshotRows(root, table, columns[table]);
+        using var cmd = new SqlCommand("DELETE dbo.trash WHERE id=@id", conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = trashId;
+        var removed = SqlDmlCount.Execute(cmd);
+        if (removed != 1)
+        {
+            if (removed == 0 && scopedAudit is null) return false;
+            throw new DBConcurrencyException("Изменено неожиданное число записей корзины.");
+        }
+        if (scopedAudit is not null) Log(conn, tx, "trash", trashId, "forget", scopedAudit);
+        return true;
     }
 
     /// <summary>Очистка просроченных снимков (trash.purge). В Python вызывается только в файловом режиме.</summary>
