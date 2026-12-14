@@ -28,6 +28,167 @@ public partial class EstimateView
 
     private ScopedCells? _scopedCells;
 
+    // Dispatcher-owned admission/receipt tracking for the EXISTING SQL FIFO.
+    // No second writer or worker queue: commands are enqueued directly.
+    private sealed record ScopedCellInput(long Id, string Field, SqlWritePreparedCommand Command,
+        CellEditRecoveryLedger.Attempt Recovery, Task<ContractCellSaveQueue.Receipt> Completion);
+
+    private sealed class ScopedCellBurst(EstimateDocument document, SqlWriteFeedCursor cursor,
+        string nonce, string connection)
+    {
+        internal EstimateDocument Document { get; } = document;
+        internal SqlWriteFeedCursor Cursor { get; } = cursor;
+        internal string Nonce { get; } = nonce;
+        internal string Connection { get; } = connection;
+        internal List<ScopedCellInput> Accepted { get; } = new();
+        internal HashSet<(long Id, string Field)> Pending { get; } = new();
+        internal Dictionary<long, SqlNoteWriteBaseline> Notes { get; } = new();
+        internal Dictionary<(long Id, string Field), SqlScopedNumericCell> Numbers { get; } = new();
+        internal int Next { get; set; }
+        internal int Bytes { get; set; }
+        internal bool Running { get; set; }
+    }
+
+    private ScopedCellBurst? _scopedCellBurst;
+
+    private static bool IsScopedBurstField(string? field) =>
+        field is "note" or "qty" or "price" or "purchase_price" or "work_price";
+
+    private bool ScopedCellBurstCurrent(ScopedCellBurst burst) =>
+        ReferenceEquals(burst, _scopedCellBurst) && ReferenceEquals(burst.Document, _estimate) &&
+        ReferenceEquals(burst.Cursor, _scopedCursor) && burst.Nonce == _scopedReadNonce &&
+        burst.Connection == _sqlConnectionString && !_detached && IsLoaded && IsVisible && IsEnabled &&
+        !_serverConflict && _saveError is null && _scopedUnresolved is null && _scopedQueue?.Blocked != true &&
+        !_refreshing && _reloadCancellation is null && _visibleEstimateMode == "estimate" && !_inlineStagesOn &&
+        _publishedEstimateRevision == _serverRevision &&
+        Volatile.Read(ref _pendingWrites) == (burst.Running ? 1 : 0);
+
+    private bool ScopedCellInputReady(EstimateDocument estimate, EditableEstimateRow row, string? field) =>
+        _scopedCellBurst is { } burst
+            ? ScopedCellBurstCurrent(burst) && !row.IsGroup && IsScopedBurstField(field) &&
+                burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
+                field is not null && !burst.Pending.Contains((row.Id, field))
+            : ScopedEstimateReady(estimate);
+
+    private bool TryGetConfirmedBurstNumber(long id, string field, out SqlScopedNumericCell number)
+    {
+        if (_scopedCellBurst is { } burst && burst.Numbers.TryGetValue((id, field), out number!)) return true;
+        number = null!;
+        return false;
+    }
+
+    private bool AcceptScopedCellBurst(EditableEstimateRow row, string field, string input,
+        SqlWritePreparedCommand prepared)
+    {
+        if (_estimate is not { } document || _scopedCursor is not { IsPartial: false } cursor ||
+            _scopedReadNonce is not { } nonce || !ScopedCellInputReady(document, row, field) ||
+            prepared.Intent.ProtocolEpoch != cursor.ProtocolEpoch)
+            return false;
+        var burst = _scopedCellBurst ?? new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString);
+        if (prepared.Intent.EncodedPayloadBytes > SqlWriteBinaryCodec.MaxPayloadBytes - burst.Bytes)
+        {
+            SetStatus("Достигнут предел пакета S-01. Дождитесь сверки.", true);
+            return false;
+        }
+        var recovery = _cellRecovery.Begin([(long)row.Id], field, input, row.Source.Name);
+        var queue = GetOrCreateScopedQueue(burst.Connection, cursor.ProtocolEpoch);
+        var completion = queue.EnqueueScoped(prepared, _scopedOrder.Reserve());
+        _scopedCellBurst = burst;
+        burst.Accepted.Add(new(row.Id, field, prepared, recovery, completion));
+        burst.Pending.Add((row.Id, field));
+        burst.Bytes += prepared.Intent.EncodedPayloadBytes;
+        if (!burst.Running)
+        {
+            _reloadTimer.Stop();
+            AttachSaveCloseGuard();
+            burst.Running = true;
+            _scopedWritePending = true;
+            Interlocked.Increment(ref _pendingWrites);
+            InvalidateSparseReadback();
+            _ = CollectScopedCellReceiptsAsync(burst, queue);
+        }
+        SetStatus("Сохранение ячеек…", false);
+        return true;
+    }
+
+    private async Task CollectScopedCellReceiptsAsync(ScopedCellBurst burst, ContractCellSaveQueue queue)
+    {
+        try
+        {
+            await Task.Yield(); // WPF CellEditEnding must finish before publication/reload.
+            do
+            {
+                while (burst.Next < burst.Accepted.Count)
+                {
+                    var item = burst.Accepted[burst.Next++];
+                    var receipt = await item.Completion;
+                    var confirmed = receipt.ScopedResult;
+                    var unknown = receipt.UnknownCommit || receipt.Saved &&
+                        (confirmed is null || !SqlWriteReceipt.IsConfirmed(_scopedSession, item.Command.Intent, confirmed));
+                    if (unknown)
+                    {
+                        // Only the exact operation, after the accepted FIFO
+                        // prefix has reached its fence. No replay.
+                        _serverConflict = true;
+                        await queue.WhenIdleAsync();
+                        try
+                        {
+                            confirmed = await Task.Run(() => SqlWriteExecutor.ReconcileOwnedSchema32(
+                                burst.Connection, burst.Nonce, item.Command.Intent));
+                            unknown = confirmed.State != SqlWriteExecutionState.ConfirmedFenced &&
+                                !SqlWriteReceipt.IsConfirmed(_scopedSession, item.Command.Intent, confirmed);
+                        }
+                        catch (Exception ex) { _saveError = ex.Message; }
+                        if (unknown)
+                            _scopedUnresolved = new(item.Command, item.Recovery, 0, CellBurst: true);
+                    }
+                    if (!unknown && confirmed is not null &&
+                        SqlWriteReceipt.IsConfirmed(_scopedSession, item.Command.Intent, confirmed))
+                    {
+                        RecordScopedFinancialHistory(item.Command, confirmed, 0, cellBurst: true);
+                        // Only own exact receipt advances this single logical
+                        // original. A later same-cell input never rebases from SQL.
+                        try
+                        {
+                            if (item.Command.Adapter is SqlPurchasePriceKeyCommand number)
+                                burst.Numbers[(item.Id, item.Field)] = number.AdvanceOwnedLogical(_scopedSession, confirmed);
+                            else if (item.Command.Adapter is SqlSchema32NoteCommand note)
+                                burst.Notes[item.Id] = note.AdvanceConfirmed(confirmed).Single();
+                        }
+                        catch (Exception ex)
+                        {
+                            _serverConflict = true;
+                            _saveError ??= "Запись подтверждена; требуется сверка: " + ex.Message;
+                        }
+                    }
+                    else
+                    {
+                        _serverConflict = true;
+                        _saveError ??= receipt.Error ?? "Ячейка не подтверждена SQL Server.";
+                        if (!unknown) _cellRecovery.RecordFailure(item.Recovery, false, _saveError);
+                    }
+                    // Definite skipped/rejected receipts are not lost COMMITs.
+                    burst.Pending.Remove((item.Id, item.Field));
+                }
+                await queue.WhenIdleAsync();
+            } while (burst.Next < burst.Accepted.Count);
+        }
+        finally
+        {
+            burst.Running = false;
+            _scopedWritePending = false;
+            _saveAwaitingReadback = true;
+            Interlocked.Decrement(ref _pendingWrites);
+            SetStatus(_saveError ?? "Ячейки записаны · ожидается сверка…", _saveError is not null);
+            _reloadTimer.Stop();
+            _reloadTimer.Start();
+            // The common reload defers while the next editor is active.
+            // Retain this burst until authoritative publication so an edit
+            // already started can still join the same exact context.
+            RunRequestedRefreshNow();
+        }
+    }
+
     // Exact eligible roots and feed cursor belong to the same displayed Snapshot.
     // Reuse the bounded reader and keep only logical numeric keys, not raw maps.
     private static ScopedCells? ReadScopedCells(SqlConnection conn, SqlTransaction tx, string nonce,
@@ -89,7 +250,7 @@ public partial class EstimateView
 
     private bool CanEditScopedCell(EditableEstimateRow row, string? field)
     {
-        if (_estimate is not { Locked: false } estimate || !ScopedEstimateReady(estimate) ||
+        if (_estimate is not { Locked: false } estimate || !ScopedCellInputReady(estimate, row, field) ||
             _visibleEstimateMode != "estimate" || _inlineStagesOn || _scopedCells is not { } originals ||
             field is null || row.IsSystem || row.IsSub || row.IsAreaSummary || row.OutOfKp ||
             !(row.IsGroup ? EstimateGrid.Items.Contains(row) : !row.IsVirtual && _rows.Contains(row)) ||
@@ -106,7 +267,7 @@ public partial class EstimateView
     }
 
     private bool CanPasteScopedNumber(EditableEstimateRow row, string? field) =>
-        !row.IsGroup && field is ("qty" or "price" or "purchase_price" or "work_price") && CanEditScopedCell(row, field);
+        _scopedCellBurst is null && !row.IsGroup && field is ("qty" or "price" or "purchase_price" or "work_price") && CanEditScopedCell(row, field);
 
     private SqlWritePreparedCommand PrepareScopedNumeric(string field, IReadOnlyDictionary<long, string> inputs,
         string? groupKey = null)
@@ -158,8 +319,15 @@ public partial class EstimateView
             SqlWritePreparedCommand prepared;
             if (field is "note" or "basis")
             {
-                var original = field == "note" ? originals.Notes[row.Id] : originals.AdditionalText[(row.Id, field)];
+                var original = field == "note"
+                    ? _scopedCellBurst?.Notes.GetValueOrDefault(row.Id) ?? originals.Notes[row.Id]
+                    : originals.AdditionalText[(row.Id, field)];
                 var command = SqlSchema32NoteCommand.Create(nonce, original, Guid.NewGuid(), _scopedSession, input);
+                prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+            }
+            else if (!row.IsGroup && TryGetConfirmedBurstNumber(row.Id, field, out var latest))
+            {
+                var command = SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, latest, Guid.NewGuid(), _scopedSession, input);
                 prepared = SqlWriteExecutor.Prepare(command.Intent, command);
             }
             else
@@ -167,6 +335,8 @@ public partial class EstimateView
                 prepared = PrepareScopedNumeric(field, ids.ToDictionary(id => id, _ => input),
                     row.IsGroup ? row.GroupKey : null);
             }
+            if (!row.IsGroup && IsScopedBurstField(field))
+                return AcceptScopedCellBurst(row, field, input, prepared);
             _ = SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input);
             return true;
         }

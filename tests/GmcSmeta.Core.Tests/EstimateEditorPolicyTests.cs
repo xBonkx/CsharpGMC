@@ -94,6 +94,20 @@ public sealed class EstimateEditorPolicyTests
             paste.IndexOf("SqlServerDatabase.SaveNumericPasteAtomic(", StringComparison.Ordinal));
         Assert.Contains("SubmitScopedEstimateAsync(prepared", owner);
         Assert.DoesNotContain("new ContractCellSaveQueue", owner);
+        Assert.Contains("queue.EnqueueScoped(prepared, _scopedOrder.Reserve())", owner);
+        Assert.Contains("SqlWriteQueueMode.MaxPendingCommands", owner);
+        Assert.Contains("SqlWriteBinaryCodec.MaxPayloadBytes - burst.Bytes", owner);
+        Assert.Contains("!burst.Pending.Contains((row.Id, field))", owner);
+        Assert.Contains("number.AdvanceOwnedLogical(_scopedSession, confirmed)", owner);
+        Assert.Contains("note.AdvanceConfirmed(confirmed).Single()", owner);
+        Assert.Contains("await queue.WhenIdleAsync()", owner);
+        Assert.Contains("CellBurst: true", owner);
+        Assert.Contains("receipt.UnknownCommit", owner);
+        var financial = Source("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("_scopedCellReadbacks.Values.All", financial);
+        Assert.Contains("pending.CellBurst", financial);
+        Assert.Contains("GetOrCreateScopedQueue", financial);
+        Assert.Contains("TryGetConfirmedBurstNumber", Source("EstimateView.Formulas.cs"));
         Assert.Contains("loaded.Cells?.Matches(change)", Source("EstimateView.ScopedDiscount.cs"));
     }
 

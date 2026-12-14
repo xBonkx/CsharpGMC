@@ -18,8 +18,10 @@ public partial class EstimateView
     private readonly List<(SqlWritePreparedCommand Command, SqlWriteExecutionResult Result)> _scopedUndo = new(), _scopedRedo = new();
     private (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt)? _scopedConfirmedReadback;
     private sealed record ScopedFinancialPending(SqlWritePreparedCommand Command, CellEditRecoveryLedger.Attempt Recovery,
-        int Direction, bool StageBurst = false);
+        int Direction, bool StageBurst = false, bool CellBurst = false);
     private readonly Dictionary<(long Stage, long Source), SqlStageAllocationCommand.ReadbackCell> _scopedStageReadbacks = new();
+    private readonly Dictionary<SqlWriteTarget, SqlWriteAppliedChange> _scopedCellReadbacks = new();
+    private Guid? _scopedCellReadbackEpoch;
     private ScopedFinancialPending? _scopedUnresolved;
     private readonly Guid _scopedSession = Guid.NewGuid();
     private readonly OrderedWriteGate _scopedOrder = new();
@@ -253,9 +255,15 @@ public partial class EstimateView
     }
 
     private void RecordScopedFinancialHistory(SqlWritePreparedCommand prepared, SqlWriteExecutionResult confirmed,
-        int direction, bool stageBurst = false)
+        int direction, bool stageBurst = false, bool cellBurst = false)
     {
-        if (stageBurst)
+        if (cellBurst)
+        {
+            _scopedCellReadbackEpoch = prepared.Intent.ProtocolEpoch;
+            foreach (var change in confirmed.Receipt!.Changes)
+                _scopedCellReadbacks[change.Target] = change;
+        }
+        else if (stageBurst)
         {
             var cell = ((SqlStageAllocationCommand)prepared.Adapter).DescribeSingleCellReadback(confirmed.Receipt!);
             _scopedStageReadbacks[(cell.StageId, cell.SourceId)] = cell;
@@ -299,7 +307,7 @@ public partial class EstimateView
             SqlWriteExecutor.ReconcileOwnedSchema32(connectionString, nonce, pending.Command.Intent));
         if (SqlWriteReceipt.IsConfirmed(_scopedSession, pending.Command.Intent, result))
         {
-            RecordScopedFinancialHistory(pending.Command, result, pending.Direction, pending.StageBurst);
+            RecordScopedFinancialHistory(pending.Command, result, pending.Direction, pending.StageBurst, pending.CellBurst);
             _saveError = null;
         }
         else if (result.State == SqlWriteExecutionState.ConfirmedFenced)
@@ -322,6 +330,7 @@ public partial class EstimateView
     {
         var queue = _scopedQueue;
         _scopedQueue = null;
+        _scopedCellBurst = null;
         if (queue is not null) _ = queue.SealScopedAndDrainAsync();
     }
 
@@ -426,6 +435,11 @@ public partial class EstimateView
         UpdateUndoButtons();
     }
 
+    private ContractCellSaveQueue GetOrCreateScopedQueue(string connectionString, Guid epoch) =>
+        _scopedQueue ??= new ContractCellSaveQueue(new SqlWriteQueueMode(
+            _scopedSession, epoch,
+            submitted => Task.FromResult(SqlWriteExecutor.ExecutePrepared(connectionString, submitted))));
+
     private sealed record ScopedDispatchOutcome(SqlWriteExecutionResult? Confirmed, bool Unknown, string? Failure);
 
     private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync(SqlWritePreparedCommand prepared,
@@ -438,9 +452,7 @@ public partial class EstimateView
         {
             // Keep the local reference: tab unload may drop the field while
             // this exact command is still in the shared FIFO.
-            var queue = _scopedQueue ??= new ContractCellSaveQueue(new SqlWriteQueueMode(
-                _scopedSession, epoch,
-                submitted => Task.FromResult(SqlWriteExecutor.ExecutePrepared(connectionString, submitted))));
+            var queue = GetOrCreateScopedQueue(connectionString, epoch);
             unknown = true; // once handed to the queue, do not assume rejection on exception
             var receipt = await queue.EnqueueScoped(prepared, _scopedOrder.Reserve());
             await queue.WhenIdleAsync();
@@ -471,6 +483,21 @@ public partial class EstimateView
 
     private bool VerifyScopedFinancialReadback(EstimateLoad loaded, bool scopedContinuation)
     {
+        if (_scopedCellReadbacks.Count != 0)
+        {
+            var matches = scopedContinuation && loaded.ScopedCursor?.ProtocolEpoch == _scopedCellReadbackEpoch &&
+                _scopedCellReadbacks.Values.All(change => loaded.Cells?.Matches(change) == true);
+            _scopedCellReadbacks.Clear();
+            _scopedCellReadbackEpoch = null;
+            if (!matches)
+            {
+                _saveError = "Ячейки подтверждены журналом, но текущие данные отличаются. Обновите документ.";
+                _saveAwaitingReadback = true;
+                _serverConflict = true;
+                SetStatus(_saveError, true);
+                return false;
+            }
+        }
         if (_scopedStageReadbacks.Count != 0)
         {
             var matches = scopedContinuation && loaded.StageBurstReadback == true;

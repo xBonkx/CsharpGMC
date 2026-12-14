@@ -43,7 +43,8 @@ public partial class EstimateView
         _formulaColumn = e.Column;
         _formulaStageSnapshot = _inlineStageColumns.Contains(e.Column) ? _inlineStagesData : null;
         _formulaRevision = _formulaStageSnapshot?.Revision ?? _serverRevision;
-        var saved = SavedEstimateFormula(row, e.Column);
+        var saved = Field(e.Column) is { } field && TryGetConfirmedBurstNumber(row.Id, field, out var number)
+            ? number.InputText : SavedEstimateFormula(row, e.Column);
         if (saved.Length != 0 && e.EditingEventArgs is not TextCompositionEventArgs)
         {
             editor.Text = saved;
@@ -75,6 +76,11 @@ public partial class EstimateView
             cell.DataContext is not EditableEstimateRow row) return;
         if (ReferenceEquals(row, _formulaRow) && ReferenceEquals(cell.Column, _formulaColumn)) return;
         e.Handled = true;
+        if (_scopedCellBurst is not null)
+        {
+            SetStatus("Дождитесь сверки ячеек перед выбором ссылок в формуле.", true);
+            return;
+        }
         if (row.IsSystem || row.IsVirtual || ReadEstimateFormulaValue(row, cell.Column) is not decimal value)
         {
             SetStatus("Для формулы выберите числовую ячейку позиции.", true);
@@ -167,11 +173,16 @@ public partial class EstimateView
             var stageCurrent = stage && _formulaStageSnapshot is not null &&
                 ReferenceEquals(_formulaStageSnapshot, _inlineStagesData) &&
                 _formulaRow is { } row && CanEditInlineStage(row, e.Column, out _);
+            // Pure arithmetic uses the exact input; numbered picks still
+            // require a settled projection and are never silently rebased.
+            var cellBurstCurrent = !stage && _formulaPicks.Count == 0 &&
+                _formulaRow is { } cell && Field(e.Column) is { } field &&
+                _scopedCellBurst is not null && CanEditScopedCell(cell, field);
             var resolved = EstimateCellFormula.ResolveCommit(editor.Text,
                 _formulaPicks.ToDictionary(p => p.Key, p => p.Value.Value),
                 _formulaRevision, stageCurrent ? _formulaStageSnapshot!.Revision : _serverRevision,
                 _serverConflict || stage && !stageCurrent,
-                stageCurrent ? 0 : System.Threading.Volatile.Read(ref _pendingWrites), stage);
+                stageCurrent || cellBurstCurrent ? 0 : System.Threading.Volatile.Read(ref _pendingWrites), stage);
             if (resolved.Input is null)
             {
                 SetStatus(resolved.Error!, true);
