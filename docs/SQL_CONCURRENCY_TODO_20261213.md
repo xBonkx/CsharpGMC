@@ -42,6 +42,8 @@
 
 14.12.2026 — R02/R03/R04/R08: ordinary extra add/edit/move/delete now wired into the existing scoped ActsEditorView FIFO, reconciliation, reload, own undo/redo and generated-ID selection; legacy dialogs reused, no new queue or full per-section preload. Selected section capture requires the unchanged displayed sheet and same protocol epoch. Unsupported dependencies stay blocked; shared copy-on-write, quantity/formula/financial breadth and ordinary workspace activation remain open. No compile/SQL/WPF/performance run; no DB/release.
 
+14.12.2026 — R03/R04: ordinary shared extra price changes affect only the current native act-line price and are reversible; canonical shared rows clone on label edit with exact order shift, aggregate old quantity, operation marker and peer line proof. Shared deletion detaches only the current line and confirms the remaining quantity and all peer rows. Existing WPF dialogs use the same path; shared move remains blocked. Existing Pilot covers signed historic reference, price inverse, clone and detach. Noncanonical clone, auxiliary links, formula/manual/other forms, whole-act deletion with extras and runtime acceptance remain open. No compile/SQL/WPF/performance run; no DB/release.
+
 ## Результат для сотрудников
 
 Независимые изменения сохраняются без общего замка программы **и без замка всей сметы**. Разные сметы, разные строки одной сметы и независимые поля одной строки не получают ложных конфликтов и не выстраиваются в общую очередь. Одна ячейка и действительно связанные операции согласуются с проверкой исходных значений. Чужие изменения не теряются; конфликт одной команды не сбрасывает остальные независимые правки; Undo отменяет только собственные подтверждённые изменения.

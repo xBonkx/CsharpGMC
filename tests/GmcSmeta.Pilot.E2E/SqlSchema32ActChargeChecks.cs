@@ -1396,6 +1396,73 @@ internal static class SqlSchema32ActChargeChecks
         ExtraApplied(removeExtra);
         Check(ExtraWrite(removeStale).State==SqlWriteExecutionState.Rejected,"Stale extra deletion applied.");
         ExtraApplied(SqlActExtraCommand.Delete(nonce,ExtraBasis(),secondExtraId,Guid.NewGuid(),peer));
+        var sharedExtra=AddExtra("S1 shared extra",session);
+        var sharedAck=ExtraApplied(sharedExtra);
+        var sharedId=Await(sharedExtra.ReadConfirmedCreatedIdAsync(cs,session,sharedAck));
+        // Historical signed reference: owned fixture only, no production DML.
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var seed=new SqlCommand("""
+                INSERT dbo.act_lines(act_id,position_id,qty,qty_formula,price,work_price)
+                VALUES(@signed,@pos,3,N'',8.5,0);
+                UPDATE dbo.positions SET qty=5 WHERE id=@pos;
+                """,conn,tx);
+            seed.Parameters.Add("@signed",SqlDbType.BigInt).Value=linked[4];
+            seed.Parameters.Add("@pos",SqlDbType.BigInt).Value=sharedId;
+            seed.ExecuteNonQuery();
+            tx.Commit();
+        }
+        var sharedBasis=ExtraBasis();
+        Check(sharedBasis.Positions.Single(p=>p.Id==sharedId).Shared &&
+            sharedBasis.PeerLines.Single(p=>p.Line.PositionId==sharedId).Signed,
+            "Missing shared signed extra fixture.");
+        var sharedPrice=SqlActExtraCommand.Edit(nonce,sharedBasis,sharedId,"S1 shared extra","шт",19m,Guid.NewGuid(),session);
+        var sharedPriceAck=ExtraApplied(sharedPrice);
+        var sharedPriceAfter=ExtraBasis();
+        Check(sharedPriceAfter.Positions.Single(p=>p.Id==sharedId)==sharedBasis.Positions.Single(p=>p.Id==sharedId) &&
+            sharedPriceAfter.PeerLines.SequenceEqual(sharedBasis.PeerLines) &&
+            sharedPriceAfter.Lines.Single(l=>l.PositionId==sharedId).Price==19d,
+            "Shared price changed the signed line.");
+        ExtraApplied(sharedPrice.CreateInverse(session,sharedPriceAck,Guid.NewGuid()));
+        var sharedClone=SqlActExtraCommand.Edit(nonce,ExtraBasis(),sharedId,"S1 private extra","шт",14m,Guid.NewGuid(),session);
+        var sharedCloneAck=ExtraApplied(sharedClone);
+        var privateId=Await(sharedClone.ReadConfirmedCreatedIdAsync(cs,session,sharedCloneAck));
+        var privateAfter=ExtraBasis();
+        Check(privateId!=sharedId && privateAfter.Positions.Single(p=>p.Id==sharedId).Qty==3d &&
+            privateAfter.Positions.Single(p=>p.Id==privateId).Qty==2d &&
+            privateAfter.PeerLines.SequenceEqual(sharedBasis.PeerLines),
+            "Copy-on-write damaged historic extra.");
+        ExtraApplied(SqlActExtraCommand.Delete(nonce,ExtraBasis(),privateId,Guid.NewGuid(),session));
+        // Recreate this draft's shared reference to exercise detach without cascade.
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var seed=new SqlCommand("""
+                INSERT dbo.act_lines(act_id,position_id,qty,qty_formula,price,work_price)
+                VALUES(@act,@pos,2,N'',10.5,0);
+                UPDATE dbo.positions SET qty=5 WHERE id=@pos;
+                """,conn,tx);
+            seed.Parameters.Add("@act",SqlDbType.BigInt).Value=extraActId;
+            seed.Parameters.Add("@pos",SqlDbType.BigInt).Value=sharedId;
+            seed.ExecuteNonQuery();
+            tx.Commit();
+        }
+        ExtraApplied(SqlActExtraCommand.Delete(nonce,ExtraBasis(),sharedId,Guid.NewGuid(),session));
+        Check(ExtraBasis().Positions.Single(p=>p.Id==sharedId).Qty==3d &&
+            ExtraBasis().PeerLines.SequenceEqual(sharedBasis.PeerLines),"Shared detach removed signed data.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var clean=new SqlCommand("DELETE dbo.act_lines WHERE position_id=@pos AND act_id=@signed; DELETE dbo.positions WHERE id=@pos",conn,tx);
+            clean.Parameters.Add("@signed",SqlDbType.BigInt).Value=linked[4];
+            clean.Parameters.Add("@pos",SqlDbType.BigInt).Value=sharedId;
+            clean.ExecuteNonQuery();
+            tx.Commit();
+        }
         var clearedExtra=ExtraBasis();
         Check(clearedExtra.Positions.SequenceEqual(emptyExtra.Positions) && clearedExtra.Lines.SequenceEqual(emptyExtra.Lines)
             && clearedExtra.Smr==emptyExtra.Smr,"Extra lifecycle changed other rows or SMR.");

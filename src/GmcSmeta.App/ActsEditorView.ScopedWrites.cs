@@ -45,7 +45,7 @@ public partial class ActsEditorView
         !ScopedChargeHasPendingInput();
 
     private bool ScopedExtraRowAvailable(KsRowVm row) => ScopedExtraCanSubmit &&
-        row.OutOfKp && row.InAct && !row.IsSection && !_sharedExtraIds.Contains(row.PositionId);
+        row.OutOfKp && row.InAct && !row.IsSection;
 
     private async Task<SqlActExtraCommand.Original> ReadScopedExtraAsync(ActCommandTarget target,
         SqlServerActs.ActSheetData sheet,long systemId)

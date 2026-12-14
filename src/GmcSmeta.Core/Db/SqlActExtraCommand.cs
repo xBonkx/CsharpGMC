@@ -5,20 +5,22 @@ using Microsoft.Data.SqlClient;
 namespace GmcSmeta.Core.Db;
 
 /// <summary>Ordinary draft extra lines. The existing domain writers execute
-/// inside the scoped transaction. Shared positions, auxiliary references and
-/// formula graphs are not admitted until their full structural proof exists.</summary>
+/// inside the scoped transaction. Shared price edits and ordinary copy-on-write
+/// preserve other act lines; unsupported auxiliary references and formulas fail closed.</summary>
 internal sealed class SqlActExtraCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind = "fixture32_act_extra";
     internal enum Action { Add, Edit, Delete, Move }
     internal sealed record Position(long Id,int Order,string Name,string Unit,double Qty,double Price,
-        bool Extra,bool Root,bool Unsafe,bool CanonicalNew,string Other);
+        bool Extra,bool Root,bool Unsafe,bool CanonicalNew,string Other,bool Shared,double RemainingQty);
     internal sealed record Line(long Id,long PositionId,double Qty,string Formula,double Price,double WorkPrice);
+    internal sealed record PeerLine(long ActId,long ContractId,bool Signed,Line Line);
     internal sealed record Original(SqlActChargeOriginal Header,long SystemId,string SystemDigest,
-        double Smr,double Transport,IReadOnlyList<Position> Positions,IReadOnlyList<Line> Lines)
+        double Smr,double Transport,IReadOnlyList<Position> Positions,IReadOnlyList<Line> Lines,
+        IReadOnlyList<PeerLine> PeerLines)
     {
         internal string Digest => SqlActSignatureCommand.Digest(new
-        { Header.Identity,Header.Value,SystemId,SystemDigest,Smr,Transport,Positions,Lines });
+        { Header.Identity,Header.Value,SystemId,SystemDigest,Smr,Transport,Positions,Lines,PeerLines });
     }
 
     internal string FixtureNonce { get; }
@@ -31,6 +33,7 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
     private readonly decimal requestedQty,requestedPrice;
     private readonly double qty,price;
     private readonly double expectedSmr;
+    private readonly bool shared,clone;
     private readonly IReadOnlyDictionary<long,int>? order;
     private readonly SqlWriteScopePlan scope;
     private Original? confirmedReadback;
@@ -59,15 +62,36 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
         {
             var p=RequirePosition(original,positionId);
             var line=original.Lines.Single(l=>l.PositionId==positionId);
+            shared=p.Shared;
+            clone=action==Action.Edit && shared && (p.Name!=this.name || p.Unit!=this.unit);
             if(action==Action.Edit)
             {
-                changes.Add(new(Pos("name"),SqlWriteValue.From(p.Name),SqlWriteValue.From(this.name)));
-                changes.Add(new(Pos("unit"),SqlWriteValue.From(p.Unit),SqlWriteValue.From(this.unit)));
-                changes.Add(new(Pos("price"),SqlWriteValue.From(p.Price),SqlWriteValue.From(this.price)));
+                if(clone)
+                {
+                    if(!p.CanonicalNew || (double)Money.FromDouble(line.Qty)!=line.Qty)
+                        throw new SqlWriteDependencyException("Копирование изменённых реквизитов общей доппозиции не подтверждено.");
+                    changes.Add(new(Pos("qty"),SqlWriteValue.From(p.Qty),SqlWriteValue.From(p.RemainingQty)));
+                    changes.Add(new(new(SqlWriteEntity.ActLine,line.Id,"extra_clone"),SqlWriteValue.From(null),SqlWriteValue.From(operation.ToString("N"))));
+                    foreach(var (field,value) in new (string,object)[]
+                        {("extra_name",this.name),("extra_unit",this.unit),("extra_qty",line.Qty),("extra_price",this.price)})
+                        changes.Add(new(new(SqlWriteEntity.Act,h.ActId,field),SqlWriteValue.From(null),SqlWriteValue.From(value)));
+                    order=original.Positions.Where(q=>q.Order>p.Order).ToDictionary(q=>q.Id,q=>checked(q.Order+1));
+                    if(order.Count>SqlWriteScopeLocks.MaxRequests-64)
+                        throw new SqlWriteDependencyException("Состав сдвига порядка превышает допустимый пакет.");
+                    foreach(var row in original.Positions.Where(q=>order.ContainsKey(q.Id)))
+                        changes.Add(new(new(SqlWriteEntity.Position,row.Id,"order"),SqlWriteValue.From(row.Order),SqlWriteValue.From(order[row.Id])));
+                }
+                else if(!shared)
+                {
+                    changes.Add(new(Pos("name"),SqlWriteValue.From(p.Name),SqlWriteValue.From(this.name)));
+                    changes.Add(new(Pos("unit"),SqlWriteValue.From(p.Unit),SqlWriteValue.From(this.unit)));
+                    changes.Add(new(Pos("price"),SqlWriteValue.From(p.Price),SqlWriteValue.From(this.price)));
+                }
                 changes.Add(new(new(SqlWriteEntity.ActLine,line.Id,"price"),SqlWriteValue.From(line.Price),SqlWriteValue.From(this.price)));
             }
             else if(action==Action.Move)
             {
+                if(shared) throw new SqlWriteDependencyException("Общую доппозицию нельзя перемещать.");
                 var roots=original.Positions.Where(p=>p.Root).OrderBy(p=>p.Order).ThenBy(p=>p.Id).ToArray();
                 var inAct=original.Lines.Select(l=>l.PositionId).ToHashSet();
                 var rows=roots.Select(p=>new KsExtraOrdering.Row(p.Id,p.Extra,inAct.Contains(p.Id))).ToArray();
@@ -86,7 +110,8 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
             }
             else
             {
-                changes.Add(new(Pos("extra_exists"),SqlWriteValue.From(true),SqlWriteValue.From(false)));
+                if(shared) changes.Add(new(Pos("qty"),SqlWriteValue.From(p.Qty),SqlWriteValue.From(p.RemainingQty)));
+                else changes.Add(new(Pos("extra_exists"),SqlWriteValue.From(true),SqlWriteValue.From(false)));
                 changes.Add(new(new(SqlWriteEntity.ActLine,line.Id,"extra_exists"),SqlWriteValue.From(true),SqlWriteValue.From(false)));
             }
         }
@@ -106,8 +131,8 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
         SqlWriteTarget Pos(string field)=>new(SqlWriteEntity.Position,positionId,field);
     }
 
-    internal bool IsCreation => action==Action.Add;
-    internal bool IsStructural => action is Action.Add or Action.Delete;
+    internal bool IsCreation => action==Action.Add || clone;
+    internal bool IsStructural => action is Action.Add or Action.Delete || clone;
     internal long SelectionId => action==Action.Delete ? 0 : positionId;
 
     private static Position RequirePosition(Original original,long positionId)
@@ -136,9 +161,13 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
                 THEN 1 ELSE 0 END;
             SELECT sy.* FROM dbo.systems sy WHERE sy.id=@system AND sy.contract_id=@cid;
             SELECT smr_amount,transport_amount FROM dbo.acts WHERE id=@act AND contract_id=@cid AND signed=0;
+            WITH peerAmounts AS (
+                SELECT l.position_id,ROUND(SUM(l.qty),6) AS qty,COUNT_BIG(*) AS count
+                FROM dbo.act_lines l JOIN dbo.positions p ON p.id=l.position_id
+                WHERE p.system_id=@system AND l.act_id<>@act GROUP BY l.position_id
+            )
             SELECT p.*,
-                CASE WHEN EXISTS(SELECT 1 FROM dbo.act_lines l WHERE l.position_id=p.id AND l.act_id<>@act)
-                    OR EXISTS(SELECT 1 FROM dbo.procurement l WHERE l.position_id=p.id)
+                CASE WHEN EXISTS(SELECT 1 FROM dbo.procurement l WHERE l.position_id=p.id)
                     OR EXISTS(SELECT 1 FROM dbo.movements l WHERE l.position_id=p.id)
                     OR EXISTS(SELECT 1 FROM dbo.shipment_lines l WHERE l.position_id=p.id)
                     OR EXISTS(SELECT 1 FROM dbo.positions q WHERE q.parent_id=p.id OR q.stage_src=p.id)
@@ -149,10 +178,17 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
                     AND DATALENGTH(p.num)=0 AND DATALENGTH(p.basis)=0 AND DATALENGTH(p.note)=0
                     AND DATALENGTH(p.extra_json)=0 AND DATALENGTH(p.formulas)=0
                     AND DATALENGTH(p.cost_note)=0 AND DATALENGTH(p.cost_color)=0
-                    THEN 1 ELSE 0 END AS canonical_extra
-            FROM dbo.positions p WHERE p.system_id=@system ORDER BY p.id;
+                    THEN 1 ELSE 0 END AS canonical_extra,
+                CASE WHEN peers.count IS NULL THEN 0 ELSE 1 END AS shared_extra,
+                ISNULL(peers.qty,CONVERT(float,0)) AS remaining_qty
+            FROM dbo.positions p LEFT JOIN peerAmounts peers ON peers.position_id=p.id
+            WHERE p.system_id=@system ORDER BY p.id;
             SELECT al.id,al.position_id,al.qty,al.qty_formula,al.price,al.work_price
             FROM dbo.act_lines al WHERE al.act_id=@act ORDER BY al.position_id,al.id;
+            SELECT a.id,a.contract_id,a.signed,l.id,l.position_id,l.qty,l.qty_formula,l.price,l.work_price
+            FROM dbo.act_lines l JOIN dbo.positions p ON p.id=l.position_id
+            JOIN dbo.acts a ON a.id=l.act_id
+            WHERE p.system_id=@system AND p.out_of_kp=1 AND l.act_id<>@act ORDER BY l.id;
             """,conn,tx);
         cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
@@ -181,7 +217,8 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
                 r.GetString(Col("name")),r.GetString(Col("unit")),r.GetDouble(Col("qty")),r.GetDouble(Col("price")),
                 SqlFlag.Read(r,Col("out_of_kp")),r.IsDBNull(Col("parent_id")),r.GetInt32(Col("unsafe_extra"))!=0,
                 r.GetInt32(Col("canonical_extra"))==1,
-                DigestFields(field=>field is not ("id" or "order" or "name" or "unit" or "qty" or "price" or "unsafe_extra" or "canonical_extra"))));
+                DigestFields(field=>field is not ("id" or "order" or "name" or "unit" or "qty" or "price" or "unsafe_extra" or "canonical_extra" or "shared_extra" or "remaining_qty")),
+                r.GetInt32(Col("shared_extra"))==1,r.GetDouble(Col("remaining_qty"))));
         }
         if(!r.NextResult()) throw new InvalidDataException("Нет состава строк КС.");
         var lines=new List<Line>();
@@ -192,8 +229,19 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Доппозиции с формулами объёма требуют отдельной проверки.");
             lines.Add(new(SqlInteger.ReadInt64(r,0),SqlInteger.ReadInt64(r,1),r.GetDouble(2),r.GetString(3),r.GetDouble(4),r.GetDouble(5)));
         }
+        if(!r.NextResult()) throw new InvalidDataException("Нет состава общих доппозиций.");
+        var peerLines=new List<PeerLine>();
+        while(r.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if(peerLines.Count>=10000 || SqlInteger.ReadInt64(r,1)!=contractId ||
+                r.IsDBNull(6) || r.GetString(6).Length!=0)
+                throw new SqlWriteDependencyException("Общая доппозиция имеет неподтверждённые ссылки или формулы.");
+            peerLines.Add(new(SqlInteger.ReadInt64(r,0),SqlInteger.ReadInt64(r,1),SqlFlag.Read(r,2),
+                new(SqlInteger.ReadInt64(r,3),SqlInteger.ReadInt64(r,4),r.GetDouble(5),r.GetString(6),r.GetDouble(7),r.GetDouble(8))));
+        }
         if(r.NextResult()) throw new InvalidDataException("Unexpected extra original result.");
-        return new(h,systemId,systemDigest,smr,transport,positions.AsReadOnly(),lines.AsReadOnly());
+        return new(h,systemId,systemDigest,smr,transport,positions.AsReadOnly(),lines.AsReadOnly(),peerLines.AsReadOnly());
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contractId,long actId,long systemId,
@@ -252,7 +300,7 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
 
     internal Task<long> ReadConfirmedCreatedIdAsync(string cs,Guid owner,SqlWriteExecutionResult result)
     {
-        if(action!=Action.Add) throw new InvalidOperationException("Это не создание доппозиции.");
+        if(!IsCreation) throw new InvalidOperationException("Это не создание доппозиции.");
         _=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,FixtureNonce,(conn,tx,ct)=>
         {
@@ -288,8 +336,10 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
             _=RequirePosition(current,id);
             if(action==Action.Edit)
             {
-                if(SqlServerActs.UpdateExtraLineCore(conn,tx,h.ActId,id,name,unit,requestedPrice,h.Identity.ContractId)!=id)
-                    throw new InvalidDataException("Неожиданная замена ID доппозиции.");
+                id=SqlServerActs.UpdateExtraLineCore(conn,tx,h.ActId,id,name,unit,requestedPrice,h.Identity.ContractId,
+                    clone?intent.OperationId:null,clone?order!.Count:null);
+                if(clone ? id==positionId || CreatedId(conn,tx)!=id : id!=positionId)
+                    throw new InvalidDataException("Не подтверждена идентичность доппозиции.");
             }
             else if(action==Action.Move)
                 SqlServerActs.MoveExtraLineCore(conn,tx,h.Identity.ContractId,h.ActId,id,original.SystemId,
@@ -297,20 +347,24 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
             else SqlServerActs.DeleteExtraLineCore(conn,tx,h.ActId,id,h.Identity.ContractId);
         }
         var after=Read(conn,tx,h.Identity.ContractId,h.ActId,original.SystemId);
-        var samePositions=action==Action.Move
-            ? after.Positions.SequenceEqual(current.Positions.Select(p=>order!.TryGetValue(p.Id,out var n)?p with {Order=n}:p))
+        var samePositions=action==Action.Move || clone
+            ? after.Positions.Where(p=>!clone || p.Id!=id).SequenceEqual(current.Positions.Select(p=>
+                clone && p.Id==positionId?p with {Qty=p.RemainingQty}:
+                order!.TryGetValue(p.Id,out var n)?p with {Order=n}:p))
             : after.Positions.Where(p=>p.Id!=id).SequenceEqual(current.Positions.Where(p=>p.Id!=id));
         var sameLines=action==Action.Move ? after.Lines.SequenceEqual(current.Lines)
-            : after.Lines.Where(l=>l.PositionId!=id).SequenceEqual(current.Lines.Where(l=>l.PositionId!=id));
+            : after.Lines.Where(l=>l.PositionId!=id).SequenceEqual(current.Lines.Where(l=>l.PositionId!=positionId && l.PositionId!=id));
         if(after.Header.Identity!=h.Identity || !after.Header.Value.Equals(h.Value) ||
             after.SystemDigest!=current.SystemDigest || after.Transport!=current.Transport || after.Smr!=expectedSmr ||
-            !samePositions || !sameLines)
+            !samePositions || !sameLines || !after.PeerLines.SequenceEqual(current.PeerLines))
             throw new InvalidDataException("Изменены посторонние строки или финансовые реквизиты КС.");
         var saved=after.Positions.SingleOrDefault(p=>p.Id==id);
         var line=after.Lines.SingleOrDefault(l=>l.PositionId==id);
         if(action==Action.Delete)
         {
-            if(saved is not null || line is not null) throw new InvalidDataException("Удаление доппозиции не подтверждено.");
+            var expected=shared ? current.Positions.Single(p=>p.Id==positionId) : null;
+            if(expected is not null) expected=expected with {Qty=expected.RemainingQty};
+            if(saved!=expected || line is not null) throw new InvalidDataException("Удаление доппозиции не подтверждено.");
         }
         else if(action==Action.Add)
         {
@@ -320,19 +374,27 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
                 line.Qty!=qty || line.Price!=price || line.WorkPrice!=0d || line.Formula.Length!=0)
                 throw new InvalidDataException("Новая доппозиция не соответствует подтверждению.");
         }
-        else if(action==Action.Edit && (saved!= (current.Positions.Single(p=>p.Id==id) with {Name=name,Unit=unit,Price=price}) ||
-            line!=(current.Lines.Single(l=>l.PositionId==id) with {Price=price})))
-            throw new InvalidDataException("Изменение доппозиции не подтверждено.");
-        var savedOrders=action==Action.Move?after.Positions.ToDictionary(p=>p.Id,p=>p.Order):null;
+        else if(action==Action.Edit)
+        {
+            var old=current.Positions.Single(p=>p.Id==positionId);
+            var oldLine=current.Lines.Single(l=>l.PositionId==positionId);
+            var expected=clone ? old with {Id=id,Order=checked(old.Order+1),Name=name,Unit=unit,Price=price,
+                Qty=oldLine.Qty,Shared=false,RemainingQty=0d} :
+                shared ? old : old with {Name=name,Unit=unit,Price=price};
+            if(saved!=expected || line!=(oldLine with {PositionId=id,Price=price}))
+                throw new InvalidDataException("Изменение доппозиции не подтверждено.");
+        }
+        var savedOrders=order is not null?after.Positions.ToDictionary(p=>p.Id,p=>p.Order):null;
         var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,
             c.Target.Field switch
             {
-                "extra_create"=>SqlWriteValue.From(intent.OperationId.ToString("N")),
+                "extra_create" or "extra_clone"=>SqlWriteValue.From(intent.OperationId.ToString("N")),
                 "extra_name"=>SqlWriteValue.From(saved!.Name),
                 "extra_unit"=>SqlWriteValue.From(saved!.Unit),
                 "extra_qty"=>SqlWriteValue.From(saved!.Qty),
                 "extra_price"=>SqlWriteValue.From(saved!.Price),
                 "extra_exists"=>SqlWriteValue.From(false),
+                "qty"=>SqlWriteValue.From(after.Positions.Single(p=>p.Id==c.Target.Id).Qty),
                 "order"=>SqlWriteValue.From(savedOrders![c.Target.Id]),
                 "name"=>SqlWriteValue.From(saved!.Name),
                 "unit"=>SqlWriteValue.From(saved!.Unit),
@@ -349,10 +411,11 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
         var inverse=SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind);
         var after=confirmedReadback??throw new InvalidOperationException("Нет собственного подтверждённого оригинала.");
         SqlActExtraCommand command;
-        if(action==Action.Edit)
+        if(action==Action.Edit && !clone)
         {
             var p=RequirePosition(original,positionId);
-            command=Edit(FixtureNonce,after,positionId,p.Name,p.Unit,(decimal)p.Price,operation,owner);
+            var oldPrice=shared ? original.Lines.Single(l=>l.PositionId==positionId).Price : p.Price;
+            command=Edit(FixtureNonce,after,positionId,p.Name,p.Unit,(decimal)oldPrice,operation,owner);
         }
         else if(action==Action.Move)
         {

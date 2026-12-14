@@ -135,7 +135,7 @@ public static partial class SqlServerActs
     }
 
     internal static long UpdateExtraLineCore(SqlConnection conn,SqlTransaction tx,long actId,long positionId,
-        string name,string unit,decimal price,long? expectedContractId)
+        string name,string unit,decimal price,long? expectedContractId,Guid? cloneOperation=null,int? expectedShift=null)
     {
         var row=LoadExtra(conn,tx,actId,positionId)
             ?? throw new InvalidOperationException("Дополнительная строка не принадлежит этому акту.");
@@ -160,7 +160,9 @@ public static partial class SqlServerActs
             {
                 shift.Parameters.Add("@system",SqlDbType.BigInt).Value=row.SystemId;
                 shift.Parameters.Add("@order",SqlDbType.Int).Value=row.Order;
-                shift.ExecuteNonQuery();
+                var shifted=SqlDmlCount.Execute(shift);
+                if(expectedShift is int count && shifted!=count)
+                    throw new DBConcurrencyException("Состав сдвига порядка изменился.");
             }
             using (var clone=new SqlCommand(
                 "DECLARE @created TABLE(id bigint NOT NULL); INSERT dbo.positions (system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price," +
@@ -192,6 +194,18 @@ public static partial class SqlServerActs
                     throw new DBConcurrencyException("Позиция акта изменилась.");
             }
             CleanupOrphanExtra(conn,tx,positionId);
+            if(cloneOperation is Guid operation)
+            {
+                using var log=new SqlCommand(
+                    "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) "+
+                    "VALUES (@time,@user,N'position',@id,N'create',@details,@contract)",conn,tx);
+                log.Parameters.AddWithValue("@time",DateTime.Now);
+                log.Parameters.AddWithValue("@user",ChangeLog.CurrentUser);
+                log.Parameters.Add("@id",SqlDbType.BigInt).Value=targetId;
+                log.Parameters.Add("@contract",SqlDbType.BigInt).Value=row.ContractId;
+                log.Parameters.AddWithValue("@details","Копия доппозиции "+positionId+SqlActLifecycleCommand.CreationMarker(operation));
+                if(SqlDmlCount.Execute(log)!=1) throw new DBConcurrencyException("Не подтверждён журнал копии доппозиции.");
+            }
         }
         else
         {

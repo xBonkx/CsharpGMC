@@ -1724,7 +1724,7 @@ public partial class ActsEditorView : UserControl
         SqlActExtraCommand.Original? scopedBasis=null;
         if(target.ScopedNonce is not null)
         {
-            if(!ScopedExtraCanSubmit || _sharedExtraIds.Contains(positionId)) return;
+            if(!ScopedExtraCanSubmit) return;
             try { scopedBasis=await ReadScopedExtraAsync(target,displayed,line.SystemId); }
             catch(Exception ex) { SetStatus("Доппозиция: "+ex.Message,true); return; }
             if(menuCurrent?.Invoke()==false) return;
