@@ -1141,9 +1141,10 @@ public partial class EstimateView : UserControl
                     return;
                 }
 
+                var scopedContinuation = loaded.ScopedCursor?.IsCompletedContinuationOf(_scopedCursor) == true;
                 if (loaded.ScopedCursor is not null)
                 {
-                    if (_scopedCursor?.ProtocolEpoch != loaded.ScopedCursor.ProtocolEpoch)
+                    if (!scopedContinuation)
                     { _scopedUndo.Clear(); _scopedRedo.Clear(); }
                     _scopedCursor = loaded.ScopedCursor;
                     _scopedDiscountOriginal = loaded.DiscountOriginal;
@@ -1215,7 +1216,7 @@ public partial class EstimateView : UserControl
                     _stageReadbackRequired = false;
                     RefreshInlineStagesSelectionButtons();
                 }
-                if (loaded.ScopedCursor is not null && !VerifyScopedFinancialReadback(loaded)) return;
+                if (loaded.ScopedCursor is not null && !VerifyScopedFinancialReadback(loaded, scopedContinuation)) return;
                 if (_saveError is not null)
                     SetStatus("Ошибка записи: " + _saveError +
                         ". Данные перечитаны с сервера; неподтверждённые правки не повторялись.", true);
