@@ -44,14 +44,14 @@ public partial class TrashWindow : Window
         if (scopedNonce is not null)
         {
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, scopedNonce);
-            if (fullId <= 0 || epoch == Guid.Empty) throw new ArgumentException("Exact scoped stage context required.");
+            if (fullId < 0 || epoch == Guid.Empty) throw new ArgumentException("Exact scoped trash context required.");
         }
         var builder = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(connectionString);
         _canWrite = scopedNonce is not null || SqlSchemaCompatibility.IsWritablePilot(builder.InitialCatalog, builder.DataSource);
         InitializeComponent();
         if (scopedNonce is not null)
         {
-            Title = "Корзина — этапы открытого КП и отдельные записи";
+            Title = fullId == 0 ? "Корзина" : "Корзина — этапы открытого КП и отдельные записи";
             TrashGrid.SelectionChanged += (_, _) => RefreshScopedSelectionButtons();
         }
         RestoreButton.IsEnabled = ForgetButton.IsEnabled = false;
@@ -122,7 +122,7 @@ public partial class TrashWindow : Window
         var ready = _canWrite && IsLoaded && _loadCancellation is null && !_mutationBusy &&
             !_commitUncertain && TrashGrid.SelectedItems.Count == 1;
         var row = ready ? TrashGrid.SelectedItem as Row : null;
-        RestoreButton.IsEnabled = row is not null && (row.Entry.StageOf is null || row.Entry.StageOf == _scopedFullId);
+        RestoreButton.IsEnabled = row is not null && (row.Entry.StageOf is null || _scopedFullId == 0 || row.Entry.StageOf == _scopedFullId);
         ForgetButton.IsEnabled = row is not null && row.Entry.StageOf is null;
     }
 
@@ -200,7 +200,7 @@ public partial class TrashWindow : Window
     {
         if (!_canWrite || !IsLoaded || _loadCancellation is not null || _mutationBusy || _commitUncertain ||
             TrashGrid.SelectedItems.Count != 1 || TrashGrid.SelectedItem is not Row row ||
-            (forget ? row.Entry.StageOf is not null : row.Entry.StageOf is long parent && parent != _scopedFullId)) return;
+            (forget ? row.Entry.StageOf is not null : row.Entry.StageOf is long parent && _scopedFullId != 0 && parent != _scopedFullId)) return;
         using var cancellation = new CancellationTokenSource();
         _loadCancellation = cancellation;
         var token = cancellation.Token;
@@ -222,7 +222,7 @@ public partial class TrashWindow : Window
                     row.Entry, _scopedEpoch, token);
             else
                 original = await SqlStageRestoreCommand.CaptureOwnedEntryAsync(_connectionString, nonce,
-                    row.Entry, _scopedFullId, _scopedEpoch, token);
+                    row.Entry, row.Entry.StageOf!.Value, _scopedEpoch, token);
             if (token.IsCancellationRequested || !IsLoaded || !ReferenceEquals(TrashGrid.SelectedItem, row)) return;
             var caption = forget ? "Удалить навсегда" : standalone is not null ? "Восстановление из корзины" : "Восстановление этапа";
             var details = forget
