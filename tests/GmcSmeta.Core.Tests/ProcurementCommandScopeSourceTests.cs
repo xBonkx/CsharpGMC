@@ -148,6 +148,19 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("CurrentDetailTarget(row)", owner);
         Assert.Contains("ReferenceEquals(exact, current)", owner);
         Assert.Contains("EditScopedBuyInvoice", nav);
+        // R32: toolbar and context menu use the same exact captured group;
+        // the modal due-date prompt cannot silently acquire a new baseline.
+        var pane = Source("GmcSmeta.App/ProcurementPane.xaml.cs");
+        Assert.Contains("PopulateScopedBulkStatusMenu(MovementMenu, selected)", pane);
+        Assert.Contains("PopulateScopedBulkStatusMenu(scopedMenu,", nav);
+        Assert.Contains("selected.Length is < 1 or > SqlProcurementFieldCommand.MaxPositions", nav);
+        Assert.Contains("original.ProtocolEpoch != basis.Cursor.ProtocolEpoch", nav);
+        Assert.Contains("originals.SequenceEqual(current)", nav);
+        Assert.Contains("ReferenceEquals(basis, _scopedBuySnapshot) && attachment == _attachmentGeneration", nav);
+        Assert.Contains("SqlProcurementFieldCommand.CreateOwnedSchema32Group", nav);
+        Assert.Contains("SubmitScopedBuyCommand(command, basis)", nav);
+        Assert.Contains("Submit(SqlProcurementField.DueDate, dates, prompt.Value)", nav);
+        Assert.Contains("TryGetScopedBulkField(selected, SqlProcurementField.Stage, out _)", owner);
     }
     [Fact]
     public void OwnedProcurementAckUsesSparseReadbackBeforeFullRecovery()
