@@ -87,6 +87,57 @@ public sealed class SqlWriteScopedQueueTests
         Assert.Throws<InvalidOperationException>(queue.ResumeAfterReadback);
     }
 
+    [Theory]
+    [InlineData("missing-result")]
+    [InlineData("missing-receipt")]
+    [InlineData("foreign-receipt")]
+    [InlineData("contradictory-fence")]
+    [InlineData("invalid-state")]
+    [InlineData("worker-exception")]
+    public async Task InvalidDispatchOutcomeCannotEscapeAsTerminalOrLoseUnsentInputs(string fault)
+    {
+        var session = Guid.NewGuid();
+        var epoch = Guid.NewGuid();
+        var gate = new OrderedWriteGate();
+        using var hold = gate.Reserve();
+        var first = Command(session, epoch, 1);
+        var second = Command(session, epoch, 2);
+        var attempts = new List<Guid>();
+        var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(session, epoch, c =>
+        {
+            attempts.Add(c.Intent.OperationId);
+            return fault switch
+            {
+                "missing-result" => Task.FromResult<SqlWriteExecutionResult>(null!),
+                "missing-receipt" => Task.FromResult(new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied)),
+                "foreign-receipt" => Task.FromResult(Confirm(second)),
+                "contradictory-fence" => Task.FromResult(new SqlWriteExecutionResult(
+                    SqlWriteExecutionState.ConfirmedFenced, Confirm(c).Receipt)),
+                "invalid-state" => Task.FromResult(new SqlWriteExecutionResult((SqlWriteExecutionState)99)),
+                "worker-exception" => Task.FromException<SqlWriteExecutionResult>(new IOException("Lost worker outcome")),
+                _ => throw new ArgumentOutOfRangeException(nameof(fault))
+            };
+        }));
+        var a = queue.EnqueueScoped(first, gate.Reserve());
+        var b = queue.EnqueueScoped(second, gate.Reserve());
+        hold.Dispose();
+        var results = await Task.WhenAll(a, b).WaitAsync(TimeSpan.FromSeconds(5));
+        await queue.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(new[] { first.Intent.OperationId }, attempts);
+        Assert.False(results[0].Saved);
+        Assert.True(results[0].UnknownCommit);
+        Assert.Same(first.Intent, results[0].ScopedIntent);
+        Assert.Equal(SqlWriteExecutionState.Unconfirmed, results[0].ScopedResult!.State);
+        Assert.Null(results[0].ScopedResult!.Receipt);
+        Assert.False(results[1].Saved);
+        Assert.False(results[1].UnknownCommit);
+        Assert.Same(second.Intent, results[1].ScopedIntent);
+        Assert.Null(results[1].ScopedResult);
+        Assert.True(queue.Blocked);
+        Assert.True(queue.FirstFailure!.Value.UnknownCommit);
+        Assert.Throws<InvalidOperationException>(queue.ResumeAfterReadback);
+    }
+
     [Fact]
     public async Task CountBudgetRejectsExcessWithoutLosingInputAndReleasesCapacityAfterDrain()
     {
