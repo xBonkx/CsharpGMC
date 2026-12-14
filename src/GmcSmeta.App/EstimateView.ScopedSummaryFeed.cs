@@ -26,10 +26,7 @@ public partial class EstimateView
         CellWriteBaseline? baseline, SqlWriteFeedCursor? cursor, SqlWriteFeedCursor? owner)
     {
         using var bind = StartupTrace.Measure("embedded_summary_bind");
-        _summaryCellBaseline = baseline;
-        _summaryCellBaselineRevision = owner is null ? revision : "";
-        _scopedSummaryCursor = cursor;
-        _scopedSummaryOwner = owner;
+        PublishSummaryEvidence(revision, baseline, cursor, owner);
         _costSummaryData = data;
         _summaryPreparedProjection = prepared;
         _summaryMissingIndex = prepared.Missing;
@@ -42,18 +39,28 @@ public partial class EstimateView
         _summaryRevision = revision;
     }
 
+    private void PublishSummaryEvidence(string revision, CellWriteBaseline? baseline,
+        SqlWriteFeedCursor? cursor, SqlWriteFeedCursor? owner)
+    {
+        _summaryCellBaseline = baseline;
+        _summaryCellBaselineRevision = owner is null ? revision : "";
+        _scopedSummaryCursor = cursor;
+        _scopedSummaryOwner = owner;
+    }
+
     private bool CanPollScopedSummary() =>
         _scopedReadNonce is not null && IsLoaded && IsVisible && IsEnabled && !_detached &&
         SummaryPanel.IsVisible && _visibleEstimateMode == "summary" &&
         Window.GetWindow(this) is { IsActive: true } && !_reloadAfterAttach &&
         !_reloadTimer.IsEnabled && CanTransferDocument && SummarySnapshotReady &&
-        !_summarySearchProjection.IsPending && !HasGridEdit(SummaryGrid) && !(Keyboard.FocusedElement is TextBox input && IsInside(input, this));
+        !_summarySearchProjection.IsPending && !_summaryProjection.IsPending &&
+        !_summaryCellWorkerActive && _summaryDeferredRows is null && !HasGridEdit(SummaryGrid) && !(Keyboard.FocusedElement is TextBox input && IsInside(input, this));
 
     private async Task PollScopedSummaryAsync()
     {
         if (!CanPollScopedSummary() || _scopedSummaryCursor is not { IsPartial: false } displayed ||
             _scopedCursor is not { IsPartial: false } owner || _scopedReadNonce is not { } nonce ||
-            !displayed.IsCompletedContinuationOf(owner))
+            !displayed.IsCompletedContinuationOf(owner) || _costSummaryData is not { } previous)
             return;
         using var cancellation = new CancellationTokenSource();
         BeginScopedEstimatePoll(SummaryPanel, cancellation);
@@ -65,12 +72,14 @@ public partial class EstimateView
         var revision = _summaryRevision;
         var options = CaptureSummaryProjectionOptions();
         var cache = CaptureSummaryPreparationCache();
+        var published = ReferenceEquals(_summaryIndexedData, previous) &&
+            ReferenceEquals(_summaryPublishedAmounts?.Data, previous);
         bool OwnerCurrent() => !token.IsCancellationRequested && CanPollScopedSummary() &&
             _contractId == contract && _sqlConnectionString == connection && _scopedReadNonce == nonce &&
             ReferenceEquals(owner, _scopedCursor);
         bool OriginalCurrent() => OwnerCurrent() && _summaryLoadVersion == version &&
             _summaryFeedVisit == visit && _summaryRevision == revision &&
-            ReferenceEquals(displayed, _scopedSummaryCursor);
+            ReferenceEquals(displayed, _scopedSummaryCursor) && ReferenceEquals(previous, _costSummaryData);
         try
         {
             var sameBasis = ReferenceEquals(_summaryFeedBasis, displayed);
@@ -94,9 +103,19 @@ public partial class EstimateView
             }
             if (result.Data is { } data)
             {
-                var prepared = await Task.Run(() => PrepareSummaryProjection(data, options, token, cache), token);
+                var prepared = await Task.Run(() =>
+                    published && SqlServerCostSummary.TryReuseEqualReadback(previous, data, token) is not null
+                        ? null : PrepareSummaryProjection(data, options, token, cache), token);
                 if (!OriginalCurrent() || !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)) return;
-                PublishLoadedSummary(data, prepared, revision, null, result.Checkpoint.Cursor, owner);
+                if (prepared is null)
+                {
+                    // The entire display, origin and totals match. Retain the
+                    // settled grid but publish the actual new feed evidence.
+                    PublishSummaryEvidence(revision, null, result.Checkpoint.Cursor, owner);
+                    _summaryRevision = revision;
+                    SummaryUpdateTransferButton();
+                }
+                else PublishLoadedSummary(data, prepared, revision, null, result.Checkpoint.Cursor, owner);
             }
             _summaryFeedBasis = _scopedSummaryCursor;
             _summaryFeedObserved = result.Checkpoint.Cursor;
