@@ -15,7 +15,10 @@ internal static class SqlProcurementFeedProjection
         (SqlPositionFeedFields.InvoiceRef, SqlProcurementField.InvoiceRef, 16, -1),
         (SqlPositionFeedFields.DueDate, SqlProcurementField.DueDate, 17, -1),
         (SqlPositionFeedFields.ProcurementStage, SqlProcurementField.Stage, 18, 19),
-        (SqlPositionFeedFields.Supplier, SqlProcurementField.Supplier, 20, 19)
+        (SqlPositionFeedFields.Supplier, SqlProcurementField.Supplier, 20, 19),
+        (SqlPositionFeedFields.ProcurementReplacement, SqlProcurementField.Replacement, 30, -1),
+        (SqlPositionFeedFields.ProcurementResponsible, SqlProcurementField.Responsible, 31, -1),
+        (SqlPositionFeedFields.ProcurementDirectToSite, SqlProcurementField.DirectToSite, 32, -1)
     ];
 
     internal static IReadOnlyList<SqlPositionFeedFields> FieldGroups { get; } =
@@ -48,6 +51,9 @@ internal static class SqlProcurementFeedProjection
         "stage" => SqlPositionFeedFields.ProcurementStage | SqlPositionFeedFields.OrderRef,
         "source" => SqlPositionFeedFields.ProcurementStage | SqlPositionFeedFields.Supplier,
         "supplier_id" => SqlPositionFeedFields.Supplier,
+        "replacement" => SqlPositionFeedFields.ProcurementReplacement,
+        "responsible" => SqlPositionFeedFields.ProcurementResponsible,
+        "direct_to_site" => SqlPositionFeedFields.ProcurementDirectToSite,
         _ => 0
     };
 
@@ -70,7 +76,7 @@ internal static class SqlProcurementFeedProjection
     // Feed refresh/CAS must continue to require every requested original.
     internal static IReadOnlyList<SqlProcurementFieldOriginal> CaptureEligibleOwned(SqlConnection conn, SqlTransaction tx,
         long contractId, IReadOnlyList<long> positionIds, CancellationToken token, SqlFeedProjectionBudget budget) =>
-        ReadCore(conn, tx, contractId, positionIds.Select(id => (id, SqlPositionFeedFields.ProcurementAll)).ToArray(),
+        ReadCore(conn, tx, contractId, positionIds.Select(id => (id, SqlPositionFeedFields.ProcurementScreen)).ToArray(),
             null, token, budget, schema32Fixture: true, allowIneligible: true);
 
     private static IReadOnlyList<SqlProcurementFieldOriginal> ReadCore(SqlConnection conn, SqlTransaction tx,
@@ -100,6 +106,11 @@ internal static class SqlProcurementFeedProjection
             textBudget.Charge(reader, 18);
             textBudget.Charge(reader, 19);
             textBudget.Charge(reader, 21);
+            if (allowIneligible)
+            {
+                textBudget.Charge(reader, 30);
+                textBudget.Charge(reader, 31);
+            }
             var identity = new SqlNoteWriteBaseline(reader, contract, position, schema32Fixture);
             var owner = schema32Fixture ? SqlProcurementFieldOriginal.ReadLegalOwner(reader, identity, 22, textBudget) : null;
             SqlWriteValue? stage = null, source = null;

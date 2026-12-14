@@ -78,6 +78,31 @@ internal static class SqlSchema32MixedCellChecks
         Check(Execute(disabled).State==SqlWriteExecutionState.Rejected && Journal(disabled.Intent.OperationId)==0,
             "Disabled outer kind accepted mixed paste.");
         Enable(SqlMixedCellWriteCommand.FixtureKind,true);
+        // Full buy screen native details use the existing mixed executor.
+        var buy=Await(SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs,nonce,contract));
+        var detailFields=new[]{SqlProcurementField.Replacement,SqlProcurementField.Responsible,SqlProcurementField.DirectToSite};
+        var detailOriginals=detailFields.Select(field=>buy.Originals[(procurementRow,field)]).ToArray();
+        var inputs=new[]{"fixture replacement","fixture responsible","1"};
+        SqlMixedCellWriteCommand Details()=>SqlMixedCellWriteCommand.CreateOwnedSchema32(nonce,Guid.NewGuid(),session,Guid.NewGuid(),
+            procurements:detailOriginals.Select((o,i)=>new SqlMixedCellWriteCommand.ProcurementEdit(o,inputs[i])));
+        var staleDetails=Details();
+        var peerDetail=SqlProcurementFieldCommand.CreateOwnedSchema32(nonce,detailOriginals[1],Guid.NewGuid(),peer,"peer responsible",DateTime.Today);
+        var peerDetailAck=Applied(peerDetail.Intent,peerDetail);
+        Check(Execute(staleDetails).State==SqlWriteExecutionState.Rejected &&
+            Procurement(SqlProcurementField.Replacement).Value.Equals(detailOriginals[0].Value) &&
+            Procurement(SqlProcurementField.DirectToSite).Value.Equals(detailOriginals[2].Value),
+            "Stale detail group partially wrote.");
+        var peerInverse=peerDetail.CreateInverse(peer,peerDetailAck,Guid.NewGuid());
+        Applied(peerInverse.Intent,peerInverse);
+        var details=Details();
+        var detailAck=Applied(details.Intent,details);
+        Check(detailAck.Receipt?.Changes.Count==3 &&
+            details.AdvanceOwnedLogical(session,detailAck).Procurements.All(o=>o.SameEvidence(Procurement(o.Field))),
+            "Detail mixed receipt lost exact native values.");
+        var detailInverse=details.CreateInverse(session,detailAck,Guid.NewGuid());
+        Applied(detailInverse.Intent,detailInverse);
+        Check(detailOriginals.All(o=>o.SameEvidence(Procurement(o.Field))),"Detail inverse did not restore exact original.");
+        Pass("s1_schema32_procurement_details_atomic_conflict_receipt_and_inverse");
         var group=Initial();
         Enable(SqlPurchasePriceKeyCommand.FixtureKind,false);
         try

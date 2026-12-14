@@ -132,4 +132,18 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.True(SqlSupplierChoice.TryResolveDirectoryName(null, "", out var cleared));
         Assert.Null(cleared);
     }
+
+    [Fact]
+    public void DetailsAndInvoiceUseScopedOwnerAndAtomicMixedReceipt()
+    {
+        var owner = Source("GmcSmeta.App/ProcurementPane.ScopedCells.cs");
+        var nav = Source("GmcSmeta.App/ProcurementPane.Navigation.cs");
+        Assert.Contains("if (_scopedBuyNonce is not null) { SaveScopedBuyDetails(); return; }", nav);
+        Assert.Contains("SqlMixedCellWriteCommand.CreateOwnedSchema32", owner);
+        Assert.Contains("mixed.AdvanceOwnedLogical(_scopedBuySession, result).Procurements", owner);
+        Assert.Contains("mixed.CreateInverse(_scopedBuySession, previous.Result, Guid.NewGuid())", owner);
+        Assert.Contains("CurrentDetailTarget(row)", owner);
+        Assert.Contains("ReferenceEquals(exact, current)", owner);
+        Assert.Contains("EditScopedBuyInvoice", nav);
+    }
 }

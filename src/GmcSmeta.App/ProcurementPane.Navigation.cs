@@ -205,6 +205,7 @@ public partial class ProcurementPane
         MenuAction(menu, _pendingScopedBuy is null ? "Обновить" : "Сверить запись закупок", ProcurementRefresh_Click, "Refresh");
         if (_scopedBuyNonce is not null)
         {
+            MenuAction(menu, "Номер счёта…", (_, _) => EditScopedBuyInvoice(), enabled: CanEditScopedBuyInvoice());
             MenuAction(menu, "Отменить мою правку закупок", (_, _) => RunScopedBuyHistory(true), enabled: CanScopedBuyHistory(true));
             MenuAction(menu, "Повторить мою правку закупок", (_, _) => RunScopedBuyHistory(false), enabled: CanScopedBuyHistory(false));
         }
@@ -227,6 +228,7 @@ public partial class ProcurementPane
 
     private async void ProcurementSaveDetails_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedBuyNonce is not null) { SaveScopedBuyDetails(); return; }
         if (!CanStartOperation || SelectedHistoryRow() is not ProcurementPreviewRow row || !CurrentDetailTarget(row))
         {
             SetStatus("Выбор или данные изменились. Проверьте поля выбранной позиции.");

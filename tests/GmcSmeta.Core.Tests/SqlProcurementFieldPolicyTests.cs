@@ -112,4 +112,17 @@ public sealed class SqlProcurementFieldPolicyTests
         Assert.Throws<ArgumentException>(() => SqlProcurementFieldPolicy.Prepare(SqlProcurementField.FactCost, "2*3", Day));
         Assert.Throws<ArgumentOutOfRangeException>(() => SqlProcurementFieldPolicy.Column((SqlProcurementField)999));
     }
+
+    [Fact]
+    public void DetailsUseNativeBitAndExactTextWithoutChangingLegacyFeedMask()
+    {
+        Assert.Equal(true, SqlProcurementFieldPolicy.Prepare(SqlProcurementField.DirectToSite, "1", Day).Value);
+        Assert.Equal(false, SqlProcurementFieldPolicy.Prepare(SqlProcurementField.DirectToSite, "0", Day).Value);
+        Assert.Throws<ArgumentException>(() => SqlProcurementFieldPolicy.Prepare(SqlProcurementField.DirectToSite, "true", Day));
+        Assert.Equal("1", SqlProcurementFieldOriginal.FormatInput(SqlProcurementField.DirectToSite, SqlWriteValue.From(true)));
+        Assert.Equal("", SqlProcurementFieldPolicy.Prepare(SqlProcurementField.Replacement, " ", Day).Value);
+        Assert.Throws<ArgumentException>(() => SqlProcurementFieldPolicy.Prepare(SqlProcurementField.Responsible, new string('x', 129), Day));
+        Assert.Equal(0, (int)(SqlPositionFeedFields.ProcurementAll & SqlPositionFeedFields.ProcurementDetails));
+        Assert.Equal(SqlPositionFeedFields.ProcurementDirectToSite, SqlProcurementFeedProjection.GroupFor("direct_to_site"));
+    }
 }

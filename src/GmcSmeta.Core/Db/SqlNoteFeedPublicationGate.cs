@@ -17,7 +17,10 @@ public enum SqlPositionFeedFields
     TotalsArticles = PnrCost | TransportCost | ConsumablesCost | OtherCost | ReserveCost,
     PnrAmount = 524288, TransportAmount = 1048576, SmrAmount = 2097152, SmrPercent = 4194304,
     ClientTotalsArticles = PnrAmount | TransportAmount | SmrAmount | SmrPercent,
-    ContractTotalsArticles = TotalsArticles | ClientTotalsArticles
+    ContractTotalsArticles = TotalsArticles | ClientTotalsArticles,
+    ProcurementReplacement = 8388608, ProcurementResponsible = 16777216, ProcurementDirectToSite = 33554432,
+    ProcurementDetails = ProcurementReplacement | ProcurementResponsible | ProcurementDirectToSite,
+    ProcurementScreen = ProcurementAll | ProcurementDetails
 }
 
 /// <summary>

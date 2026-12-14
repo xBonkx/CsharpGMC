@@ -622,6 +622,7 @@ public partial class ProcurementPane : UserControl
             ReplacementDetail.IsEnabled = ResponsibleDetail.IsEnabled = DirectDetail.IsEnabled = SaveDetailButton.IsEnabled =
                 _snapshotCanWrite && _buyCellSession is null && row is not null && CurrentBuyingRow(row);
         }
+        UpdateScopedBuyDetailControls();
         if (MovementHistoryExpander?.IsExpanded == true && !_applyingBuySnapshot)
             _ = LoadSelectedMovementHistoryAsync();
     }

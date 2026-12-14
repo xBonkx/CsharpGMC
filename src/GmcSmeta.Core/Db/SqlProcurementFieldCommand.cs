@@ -123,6 +123,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             throw new ArgumentException("Exact bounded group of existing procurement originals required.");
         Array.Sort(rows, (a, b) => a.ProcurementId.CompareTo(b.ProcurementId));
         var field = rows[0].Field;
+        if (SqlProcurementFieldPolicy.IsScreenDetail(field) && fixtureNonce is null)
+            throw new InvalidOperationException("Details require owned procurement admission.");
         if (supplierAssignment != (field == SqlProcurementField.Supplier) ||
             desiredSupplier is not null && desiredSupplier.ProtocolEpoch != rows[0].ProtocolEpoch)
             throw new ArgumentException("Supplier choice does not match the captured protocol.");

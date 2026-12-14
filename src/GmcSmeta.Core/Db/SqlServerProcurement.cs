@@ -344,7 +344,7 @@ public static partial class SqlServerProcurement
                 var ids = snapshot.Rows.Where(row => !row.Work && !row.OutOfKp && row.ParentPositionId is null)
                     .Select(row => row.PositionId).ToArray();
                 var budget = new SqlFeedProjectionBudget();
-                foreach (var batch in SqlFeedSnapshot.Batches(ids, SqlPositionFeedFields.ProcurementAll))
+                foreach (var batch in SqlFeedSnapshot.Batches(ids, SqlPositionFeedFields.ProcurementScreen))
                 {
                     ct.ThrowIfCancellationRequested();
                     var eligible = SqlProcurementFeedProjection.CaptureEligibleOwned(conn, tx, contractId, batch, ct, budget);

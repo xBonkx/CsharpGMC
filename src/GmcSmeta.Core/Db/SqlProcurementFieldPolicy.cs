@@ -3,12 +3,15 @@ using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Db;
 
-public enum SqlProcurementField { FactCost, Note, OrderRef, InvoiceRef, DueDate, Stage, Supplier }
+public enum SqlProcurementField { FactCost, Note, OrderRef, InvoiceRef, DueDate, Stage, Supplier, Replacement, Responsible, DirectToSite }
 
 /// <summary>Existing-row procurement editing rules, including exact supplier and stage/source transitions.
 /// Creation, deletion, directory changes and movements remain separate domain operations.</summary>
 internal static class SqlProcurementFieldPolicy
 {
+    internal static bool IsScreenDetail(SqlProcurementField field) =>
+        field is SqlProcurementField.Replacement or SqlProcurementField.Responsible or SqlProcurementField.DirectToSite;
+
     internal static string Column(SqlProcurementField field) => field switch
     {
         SqlProcurementField.FactCost => "cost_price",
@@ -18,13 +21,18 @@ internal static class SqlProcurementFieldPolicy
         SqlProcurementField.DueDate => "due_date",
         SqlProcurementField.Stage => "stage",
         SqlProcurementField.Supplier => "supplier_id",
+        SqlProcurementField.Replacement => "replacement",
+        SqlProcurementField.Responsible => "responsible",
+        SqlProcurementField.DirectToSite => "direct_to_site",
         _ => throw new ArgumentOutOfRangeException(nameof(field))
     };
 
     internal static (SqlDbType Type, int Size, string SqlType) Storage(SqlProcurementField field) => field switch
     {
         SqlProcurementField.FactCost => (SqlDbType.Float, 0, "float"),
-        SqlProcurementField.Note => (SqlDbType.NVarChar, -1, "nvarchar(max)"),
+        SqlProcurementField.Note or SqlProcurementField.Replacement => (SqlDbType.NVarChar, -1, "nvarchar(max)"),
+        SqlProcurementField.Responsible => (SqlDbType.NVarChar, 128, "nvarchar(128)"),
+        SqlProcurementField.DirectToSite => (SqlDbType.Bit, 0, "bit"),
         SqlProcurementField.OrderRef or SqlProcurementField.InvoiceRef => (SqlDbType.NVarChar, 128, "nvarchar(128)"),
         SqlProcurementField.DueDate => (SqlDbType.Date, 0, "date"),
         SqlProcurementField.Stage => (SqlDbType.NVarChar, 16, "nvarchar(16)"),
@@ -88,7 +96,18 @@ internal static class SqlProcurementFieldPolicy
                 return SqlWriteValue.From(input);
             case SqlProcurementField.Supplier:
                 throw new ArgumentException("Select an exact existing supplier identity, not free text.", nameof(field));
+            case SqlProcurementField.DirectToSite:
+                return input switch
+                {
+                    "0" => SqlWriteValue.From(false),
+                    "1" => SqlWriteValue.From(true),
+                    _ => throw new ArgumentException("Точное значение признака поставки требуется.", nameof(input))
+                };
+            case SqlProcurementField.Responsible:
+                if (input.Length > 128) throw new ArgumentException("Ответственный: не более 128 символов.", nameof(input));
+                return SqlWriteValue.From(input);
             case SqlProcurementField.Note:
+            case SqlProcurementField.Replacement:
                 if (input.Length > SqlWriteBinaryCodec.MaxTextLength)
                     throw new ArgumentException("Примечание превышает допустимый размер.", nameof(input));
                 return SqlWriteValue.From(input);

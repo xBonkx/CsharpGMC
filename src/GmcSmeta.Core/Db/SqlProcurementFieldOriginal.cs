@@ -27,6 +27,7 @@ public sealed class SqlProcurementFieldOriginal
             double number => number.ToString("R", System.Globalization.CultureInfo.InvariantCulture),
             DateTime day => day.ToString("dd.MM.yyyy", System.Globalization.CultureInfo.InvariantCulture),
             string text => text,
+            bool flag => flag ? "1" : "0",
             _ => throw new InvalidDataException("Unexpected procurement input evidence.")
         };
 
@@ -46,13 +47,17 @@ public sealed class SqlProcurementFieldOriginal
             legalOwner.Locked || legalOwner.Kind is not ("main" or "dop")))
             throw new InvalidDataException("Invalid legal procurement ownership.");
         LegalOwner = legalOwner;
+        if (SqlProcurementFieldPolicy.IsScreenDetail(field) && !identity.Schema32Fixture)
+            throw new InvalidDataException("Details require owned procurement admission.");
         if (procurementId <= 0) throw new InvalidDataException("Missing procurement identity.");
         Identity = identity; ProcurementId = procurementId; Field = field; Value = value; Companion = companion; SupplierName = supplierName;
         var valid = field switch
         {
             SqlProcurementField.FactCost => value.Value is null or double,
             SqlProcurementField.DueDate => value.Value is null or DateTime,
-            SqlProcurementField.OrderRef or SqlProcurementField.InvoiceRef or SqlProcurementField.Note or SqlProcurementField.Stage => value.Value is string,
+            SqlProcurementField.OrderRef or SqlProcurementField.InvoiceRef or SqlProcurementField.Note or SqlProcurementField.Stage or
+                SqlProcurementField.Replacement or SqlProcurementField.Responsible => value.Value is string,
+            SqlProcurementField.DirectToSite => value.Value is bool,
             SqlProcurementField.Supplier => value.Value is null or long,
             _ => false
         };

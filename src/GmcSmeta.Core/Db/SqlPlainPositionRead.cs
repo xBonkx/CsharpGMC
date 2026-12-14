@@ -179,6 +179,8 @@ internal static class SqlPlainPositionRead
             tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted))
             throw new InvalidOperationException("Active original-read transaction required.");
         SqlWriteClientAdmission.RequireScopedPilot(conn);
+        if (SqlProcurementFieldPolicy.IsScreenDetail(field) && !schema32Fixture)
+            throw new InvalidOperationException("Details require owned procurement admission.");
         var column = SqlProcurementFieldPolicy.Column(field);
         var template = (schema32Fixture ? OwnedProcurementTemplate : ProcurementTemplate)
             .Replace("{{value}}", "CAST(NULL AS nvarchar(max))")
@@ -245,8 +247,9 @@ internal static class SqlPlainPositionRead
         token.ThrowIfCancellationRequested();
         if (allowIneligible && !schema32Fixture)
             throw new InvalidOperationException("Only the initial owned procurement view may omit ineligible originals.");
+        var allowed = allowIneligible ? SqlPositionFeedFields.ProcurementScreen : SqlPositionFeedFields.ProcurementAll;
         if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
-            targets.Any(t => t.Fields == 0 || (t.Fields & ~SqlPositionFeedFields.ProcurementAll) != 0))
+            targets.Any(t => t.Fields == 0 || (t.Fields & ~allowed) != 0))
             throw new ArgumentOutOfRangeException(nameof(targets));
         if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot)
             throw new InvalidOperationException("Procurement projection requires active Snapshot.");
@@ -263,7 +266,12 @@ internal static class SqlPlainPositionRead
                 ,CASE WHEN (requested.mask & 12288)<>0 THEN pr.source END
                 ,CASE WHEN (requested.mask & 8192)<>0 THEN pr.supplier_id END
                 ,CASE WHEN (requested.mask & 8192)<>0 THEN (SELECT s.name FROM dbo.suppliers s WHERE s.id=pr.supplier_id) END
-                """ + (schema32Fixture ? ProcurementOwnerColumns : ""))
+                """ + (schema32Fixture ? ProcurementOwnerColumns : "") +
+                (allowIneligible ? """
+                ,CASE WHEN (requested.mask & 8388608)<>0 THEN pr.replacement END
+                ,CASE WHEN (requested.mask & 16777216)<>0 THEN pr.responsible END
+                ,CASE WHEN (requested.mask & 33554432)<>0 THEN pr.direct_to_site END
+                """ : ""))
             .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
         return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),
             template, project, targets.Select(t => (int)t.Fields).ToArray(), token, allowIneligible);

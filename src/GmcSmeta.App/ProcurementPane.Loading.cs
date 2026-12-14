@@ -183,7 +183,11 @@ public partial class ProcurementPane
         }
         finally
         {
-            if (ReferenceEquals(_ordinaryReloadCancellation, cancellation)) _ordinaryReloadCancellation = null;
+            if (ReferenceEquals(_ordinaryReloadCancellation, cancellation))
+            {
+                _ordinaryReloadCancellation = null;
+                if (generation == _reloadGeneration && IsLoaded) UpdateScopedBuyGrid();
+            }
         }
     }
 
