@@ -281,8 +281,59 @@ internal static class SqlSchema32NumericChecks
             SqlSchema32NoteCommand.CaptureOwned(cs,nonce,logicalGroupRows.Select(position=>((long)contract,position)),field:"cost_note")
                 .Select(o=>o.OriginalNote).SequenceEqual(materialNotes.Select(o=>o.OriginalNote)),
             "Stale material note group changed a member.");
+        var secondIdentity=Read(logicalId,SqlPositionNumericField.PurchasePrice).Identity;
+        var explicitIdentity=Read(id,SqlPositionNumericField.PurchasePrice).Identity;
+        SetIdentity(kpIds[2],tag+" В","шт");
+        SetIdentity(logicalId,tag+" В","шт");
+        SetIdentity(id,tag+" explicit","шт");
+        var selectedGroups=new[]{(tag+" Ё","шт"),(tag+" В","шт")};
+        var selectedIds=kpIds.Append(logicalId).Order().ToArray();
+        var selectedOriginals=selectedIds.Select(position=>SqlScopedNumericCell.From(
+            Read(position,SqlPositionNumericField.PurchasePrice))).ToArray();
+        var selectedProof=SqlCostGroupOriginal.FromOwnedMaterials(selectedOriginals,selectedGroups);
+        Check(selectedProof.Evidence.Equals(SqlCostGroupOriginal.FromOwnedMaterials(selectedOriginals,selectedGroups.Reverse()).Evidence),
+            "Group selection ordering changed canonical proof.");
+        SqlPurchasePriceKeyCommand MakeSelection()=>SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(
+            nonce,selectedOriginals,Guid.NewGuid(),session,selectedIds.ToDictionary(position=>position,_=>"137"),
+            Guid.NewGuid(),selectedProof,requireInEstimate:true);
+        var selectedCommand=MakeSelection();
+        var selectedAck=Applied(selectedCommand);
+        foreach(var position in selectedIds) Value(position,SqlPositionNumericField.PurchasePrice,137d);
+        var selectedUndo=selectedCommand.CreateInverse(session,selectedAck,Guid.NewGuid());
+        SetIdentity(id,tag+" В","шт");
+        Check(Execute(selectedUndo).State==SqlWriteExecutionState.Rejected,
+            "Multi-group inverse accepted a new member of the second group.");
+        foreach(var position in selectedIds) Value(position,SqlPositionNumericField.PurchasePrice,137d);
+        SetIdentity(id,tag+" explicit","шт");
+        Applied(selectedCommand.CreateInverse(session,selectedAck,Guid.NewGuid()));
+        var staleSelection=MakeSelection();
+        SetIdentity(id,tag+" Ё","шт");
+        Check(Execute(staleSelection).State==SqlWriteExecutionState.Rejected,
+            "Multi-group write accepted a new member of the first group.");
+        Check(selectedIds.Select(position=>SqlScopedNumericCell.From(Read(position,SqlPositionNumericField.PurchasePrice)))
+            .Zip(selectedOriginals).All(pair=>pair.First.Value.Equals(pair.Second.Value) &&
+                pair.First.FormulaEvidence.Equals(pair.Second.FormulaEvidence)),
+            "Rejected multi-group write changed an original.");
+        SetIdentity(id,tag+" explicit","шт");
+        var mixedIds=selectedIds.Append(id).Order().ToArray();
+        var mixedNotes=SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
+            mixedIds.Select(position=>((long)contract,position)),field:"cost_note").ToArray();
+        var mixedProof=SqlCostGroupOriginal.FromOwnedMaterialNotes(mixedNotes,selectedGroups);
+        var mixedCommand=SqlSchema32NoteCommand.CreateGroup(nonce,mixedNotes,Guid.NewGuid(),session,
+            mixedIds.ToDictionary(position=>position,_=>"Несколько групп"),Guid.NewGuid(),mixedProof);
+        var mixedAck=ExecuteNote(mixedCommand);
+        Check(SqlWriteReceipt.IsConfirmed(session,mixedCommand.Intent,mixedAck),
+            "Two groups and explicit row did not commit atomically.");
+        var mixedInverse=mixedCommand.CreateInverse(session,mixedAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,mixedInverse.Intent,ExecuteNote(mixedInverse)) &&
+            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,mixedIds.Select(position=>((long)contract,position)),field:"cost_note")
+                .Select(o=>o.OriginalNote).SequenceEqual(mixedNotes.Select(o=>o.OriginalNote)),
+            "Mixed material selection inverse lost text or NULL.");
+        SetIdentity(logicalId,secondIdentity.Name.Value,secondIdentity.Unit.Value);
+        SetIdentity(id,explicitIdentity.Name.Value,explicitIdentity.Unit.Value);
         for(var i=0;i<kpIds.Length;i++) SetIdentity(kpIds[i],names[i].Name.Value,names[i].Unit.Value);
         Pass("s1_schema32_material_same_group_normalization_atomic_history_and_membership");
+        Pass("s1_schema32_material_multi_group_atomic_history_and_membership");
 
 
         Pass("s1_schema32_kp_group_selector_normalization_atomic_history_and_membership");
