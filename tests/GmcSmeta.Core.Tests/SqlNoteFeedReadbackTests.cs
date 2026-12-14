@@ -534,6 +534,22 @@ public sealed class SqlNoteFeedReadbackTests
         var old = new SqlNoteFeedPublicationGate(SqlNoteFeedView.ForTotalsArticles(7), Cursor()).TryBegin()!;
         Assert.Equal(SqlNoteFeedRefreshState.RequiresResync,
             SqlNoteFeedReadback.Plan(old, Page(old, [C(7, "transport_amount")])).State);
+        var position = new SqlNoteFeedPublicationGate(new(7, [1]), Cursor()).TryBegin()!;
+        foreach (var field in new[] { "pnr_amount", "transport_amount", "smr_amount", "smr_percent" })
+        {
+            var unrelated = SqlNoteFeedReadback.Plan(old, Page(old, [C(8, field)]));
+            Assert.Equal(SqlNoteFeedRefreshState.Ready, unrelated.State);
+            Assert.Equal((SqlPositionFeedFields)0, unrelated.ArticleFields);
+            var row = SqlNoteFeedReadback.Plan(position, Page(position, [C(8, field)]));
+            Assert.Equal(SqlNoteFeedRefreshState.Ready, row.State);
+            Assert.Empty(row.Targets);
+            Assert.Equal(SqlNoteFeedRefreshState.RequiresResync,
+                SqlNoteFeedReadback.Plan(position, Page(position, [C(7, field)])).State);
+        }
+        Assert.Equal(SqlNoteFeedRefreshState.RequiresResync,
+            SqlNoteFeedReadback.Plan(old, Page(old, [C(8, "smr_mode")])).State);
+        Assert.Equal(SqlNoteFeedRefreshState.RequiresResync,
+            SqlNoteFeedReadback.Plan(position, Page(position, [C(8, "smr_mode")])).State);
     }
 
     [Fact]

@@ -87,6 +87,20 @@ public sealed class SqlFinancialArticleSnapshotTests
             new(SqlWriteEntity.Position, 9, "note"),
             new(SqlWriteEntity.Procurement, 10, "note"))));
         Assert.True(SqlFinancialArticleSnapshot.IsCompleteArticleWindow(cursor, new(cursor, [])));
+        foreach (var field in new[] { "pnr_amount", "transport_amount", "smr_amount", "smr_percent" })
+        {
+            var foreign = Page(cursor, new SqlWriteTarget(SqlWriteEntity.Contract, 8, field));
+            Assert.True(SqlFinancialArticleSnapshot.TryPlanWindow(cursor, foreign, null, out var rows,
+                contractId: 7));
+            Assert.Empty(rows);
+            // Without exact identity, or for the displayed contract, fail closed.
+            Assert.False(SqlFinancialArticleSnapshot.IsCompleteArticleWindow(cursor, foreign));
+            Assert.False(SqlFinancialArticleSnapshot.TryPlanWindow(cursor, foreign, null, out _,
+                contractId: 8));
+        }
+        Assert.False(SqlFinancialArticleSnapshot.TryPlanWindow(cursor,
+            Page(cursor, new SqlWriteTarget(SqlWriteEntity.Contract, 8, "smr_mode")), null, out _,
+            contractId: 7));
     }
 
     [Theory]

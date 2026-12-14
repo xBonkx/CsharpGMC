@@ -173,10 +173,15 @@ public static class SqlNoteFeedReadback
                 long positionId;
                 Dictionary<long, SqlPositionFeedFields> destination;
                 IReadOnlyList<SqlPositionFeedFields> groups;
-                // Internal direct contract costs do not change these narrow row originals.
-                if (target.Entity == SqlWriteEntity.Contract &&
-                    (SqlTotalsArticleFeed.GroupFor(target.Field) & SqlPositionFeedFields.TotalsArticles) != 0)
-                    continue;
+                // Internal costs and known direct articles of other contracts
+                // do not change these narrow row originals.
+                if (target.Entity == SqlWriteEntity.Contract)
+                {
+                    var article = SqlTotalsArticleFeed.GroupFor(target.Field);
+                    if (article != 0 && (target.Id != ticket.View.ContractId ||
+                        (article & SqlPositionFeedFields.TotalsArticles) != 0))
+                        continue;
+                }
                 if (target.Entity == SqlWriteEntity.Procurement && ticket.View.ProcurementPositions is { } map)
                 {
                     fields = SqlProcurementFeedProjection.GroupFor(target.Field);

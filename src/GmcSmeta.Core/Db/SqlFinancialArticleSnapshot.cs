@@ -169,7 +169,8 @@ public sealed class SqlFinancialArticleSnapshot
         // Prove the whole window BEFORE requesting any current article values.
         // No narrow readback or partial publication if unseen monetary events
         // remain, or a dependent target requires a full financial bootstrap.
-        if (!TryPlanWindow(Cursor, page, View.FinancialRows, out var rows, token, View.FinancialProcurements, View.FinancialClientAmounts))
+        if (!TryPlanWindow(Cursor, page, View.FinancialRows, out var rows, token,
+            View.FinancialProcurements, View.FinancialClientAmounts, View.ContractId))
             return Resync(page.Reason ?? "FinancialDependenciesChanged");
         if (rows.Keys.Any(id => ticket.Pending.Contains((id, SqlPositionFeedFields.PurchasePrice)) ||
             ticket.Pending.Contains((id, SqlPositionFeedFields.WorkCost)) ||
@@ -311,7 +312,7 @@ public sealed class SqlFinancialArticleSnapshot
     internal static bool TryPlanWindow(SqlWriteFeedCursor cursor, SqlWriteFeedPage page,
         IReadOnlySet<long>? financialRows, out Dictionary<long, SqlPositionFeedFields> rows,
         CancellationToken token = default, IReadOnlyDictionary<long, long>? procurements = null,
-        bool includeClientAmounts = false)
+        bool includeClientAmounts = false, long? contractId = null)
     {
         token.ThrowIfCancellationRequested();
         rows = new();
@@ -331,7 +332,8 @@ public sealed class SqlFinancialArticleSnapshot
                 if (target.Entity == SqlWriteEntity.Contract)
                 {
                     var group = SqlTotalsArticleFeed.GroupFor(target.Field);
-                    if (group != 0 && ((group & SqlPositionFeedFields.ClientTotalsArticles) == 0 || includeClientAmounts))
+                    if (group != 0 && ((contractId.HasValue && target.Id != contractId.Value) ||
+                        (group & SqlPositionFeedFields.ClientTotalsArticles) == 0 || includeClientAmounts))
                         continue;
                     return false;
                 }

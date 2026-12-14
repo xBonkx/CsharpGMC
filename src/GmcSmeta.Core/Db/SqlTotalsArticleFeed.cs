@@ -99,10 +99,11 @@ public sealed class SqlTotalsArticleFeed
                 if (target.Entity != SqlWriteEntity.Contract || GroupFor(target.Field) == 0)
                     return new(SqlNoteFeedRefreshState.RequiresResync, [], "UnsupportedNotificationScope");
                 var group = GroupFor(target.Field);
+                // Only known direct article targets are independent across contracts.
+                if (target.Id != ticket.View.ContractId) continue;
                 if ((group & SqlPositionFeedFields.ClientTotalsArticles) != 0 &&
                     (ticket.View.Fields & SqlPositionFeedFields.ClientTotalsArticles) == 0)
                     return new(SqlNoteFeedRefreshState.RequiresResync, [], "ClientArticleProjectionNotEnabled");
-                if (target.Id != ticket.View.ContractId) continue;
                 var field = group & ticket.View.Fields;
                 if (field == 0) continue;
                 overlaps |= ticket.Pending.Contains((target.Id, field));
