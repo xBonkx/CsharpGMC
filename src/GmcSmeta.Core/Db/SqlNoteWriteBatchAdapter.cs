@@ -12,13 +12,15 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     public string Kind { get; }
     private readonly bool exactHistory;
     private readonly string field;
+    internal SqlCostGroupOriginal? DisplayGroup { get; }
     // The adapter and intent are immutable. Reuse only a successfully checked exact
     // instance; a weak reference cannot extend the lifetime of a queued request.
     private WeakReference<SqlWriteIntent>? verifiedIntent;
 
     public SqlNoteWriteBatchAdapter(IEnumerable<SqlNoteWriteBaseline> originals) : this(originals, CommandKind) { }
 
-    internal SqlNoteWriteBatchAdapter(IEnumerable<SqlNoteWriteBaseline> originals, string kind, bool exactHistory = false)
+    internal SqlNoteWriteBatchAdapter(IEnumerable<SqlNoteWriteBaseline> originals, string kind, bool exactHistory = false,
+        SqlCostGroupOriginal? displayGroup = null)
     {
         ArgumentNullException.ThrowIfNull(originals);
         this.originals = originals.Take(MaxPositions + 1).ToArray();
@@ -34,12 +36,16 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         Array.Sort(this.originals, (a, b) => a.PositionId.CompareTo(b.PositionId));
         Kind = kind;
         this.exactHistory = exactHistory;
+        displayGroup?.RequireOwnedMaterialNotes(this.originals);
+        DisplayGroup = displayGroup;
     }
 
     public SqlWriteIntent CreateIntent(Guid operationId, Guid clientSessionId,
         IReadOnlyDictionary<long, string> inputs, Guid? atomicGroupId = null)
     {
         ArgumentNullException.ThrowIfNull(inputs);
+        if (DisplayGroup is not null && (atomicGroupId is null || atomicGroupId == Guid.Empty))
+            throw new ArgumentException("Explicit displayed group identity required.");
         if (inputs.Count != originals.Length || originals.Any(o => !inputs.ContainsKey(o.PositionId)))
             throw new ArgumentException("Exactly one input for each original required.", nameof(inputs));
         return CreateExactIntent(operationId, clientSessionId,
@@ -50,7 +56,8 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         IReadOnlyDictionary<long, SqlWriteValue> desired, Guid? atomicGroupId) =>
         new(operationId, clientSessionId, Kind,
             originals.Select(o => new SqlWriteChange(new(SqlWriteEntity.Position, o.PositionId, field), o.OriginalNote, desired[o.PositionId])),
-            originals.SelectMany(o => o.Dependencies()), atomicGroupId, originals[0].ProtocolEpoch);
+            originals.SelectMany(o => o.Dependencies()).Concat(DisplayGroup is { } group ? new[] { group.Evidence } : []),
+            atomicGroupId, originals[0].ProtocolEpoch);
 
     public IReadOnlyList<SqlNoteWriteBaseline> AdvanceConfirmed(SqlWriteIntent intent, SqlWriteExecutionResult result)
     {
@@ -104,6 +111,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         SqlWriteIntent intent)
     {
         RequireIntent(intent);
+        DisplayGroup?.RequireCurrent(connection, transaction);
         var targets = originals.Select(o => (o.ContractId, o.PositionId)).ToArray();
         var current = originals[0].Schema32Fixture
             ? SqlPlainPositionRead.ReadSchema32Notes(connection, transaction, targets, field: field)
