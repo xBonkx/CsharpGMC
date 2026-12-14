@@ -164,10 +164,25 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
         if(!Guid.TryParseExact(nonce,"N",out _) || group==Guid.Empty || !original.Identity.Schema32Fixture)
             throw new InvalidOperationException("Exact owned reorder and group required.");
         var ids=SqlSectionOrderOriginal.RequirePermutation(original.Entries,requested,SqlPositionOrderOriginal.MaxPositions);
+        RequireComponentOrder(original.Entries,ids);
         var orders=ids.Select((id,index)=>(id,index)).ToDictionary(x=>x.id,x=>x.index);
         return new(nonce,original,new(operation,session,FixtureKind,
             original.Entries.Select(e=>new SqlWriteChange(new(SqlWriteEntity.Position,e.Id,"order"),
                 SqlWriteValue.From(e.Order),SqlWriteValue.From(orders[e.Id]))),original.Dependencies(),group,original.ProtocolEpoch));
+    }
+
+    // Outside rows use the same parent topology as included rows.
+    internal static void RequireComponentOrder(IReadOnlyList<SqlSectionOrderOriginal.Entry> entries,
+        IReadOnlyList<long> permutation)
+    {
+        var parents=entries.ToDictionary(e=>e.Id,e=>e.ParentId);
+        long? currentRoot=null;
+        foreach(var id in permutation)
+        {
+            if(parents[id] is not long parent) currentRoot=id;
+            else if(currentRoot!=parent)
+                throw new SqlWriteDependencyException("Position order splits a root/component group.");
+        }
     }
 
     internal SqlPositionOrderCommand CreateInverse(Guid owner,SqlWriteExecutionResult result,Guid operation)

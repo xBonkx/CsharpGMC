@@ -46,6 +46,16 @@ internal static class SqlSchema32PositionOrderChecks
         Check(roots.Length==2 && children.Length==2,"Position tree shape changed.");
         var normal=new[]{roots[0].Id,children[0].Id,children[1].Id,roots[1].Id};
         var reordered=new[]{roots[1].Id,roots[0].Id,children[1].Id,children[0].Id};
+        foreach (var invalid in new[]
+        {
+            new[] { children[0].Id, roots[0].Id, children[1].Id, roots[1].Id },
+            new[] { roots[0].Id, children[0].Id, roots[1].Id, children[1].Id },
+        })
+        {
+            try { _=Make(original,invalid); throw new Exception("Invalid group order reached the writer."); }
+            catch (SqlWriteDependencyException) { }
+        }
+        Check(Capture().Entries.SequenceEqual(original.Entries),"Invalid group order changed source rows.");
         Check(Execute(Make(original,reordered)).State==SqlWriteExecutionState.Rejected,"Disabled position order executed.");
         var largeCount=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
