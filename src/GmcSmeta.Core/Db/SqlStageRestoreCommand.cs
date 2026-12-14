@@ -67,13 +67,10 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
     private static SqlWriteTarget Target(long id, string field) => new(SqlWriteEntity.Contract, id, field);
 
     private static Original Read(SqlConnection conn, SqlTransaction tx, long trashId,
-        SqlServerTrash.RestoreRecord record, CancellationToken token = default)
+        SqlServerTrash.StageRestoreRecord record, CancellationToken token = default)
     {
-        if (record.Kind != "contract" || record.Payload.Length > SqlServerTrash.MaxStageRestorePayloadChars)
-            throw new SqlWriteDependencyException("Запись корзины вне проверенной области восстановления этапов.");
-        using var doc = JsonDocument.Parse(record.Payload);
-        var root = doc.RootElement;
-        TrashRestoreSafety.ValidateSnapshot(root, record.Kind, allowStage: true);
+        var root = record.Document.RootElement;
+        TrashRestoreSafety.ValidateSnapshot(root, record.Entry.Kind, allowStage: true);
         var stage = root.GetProperty("contracts")[0];
         if (!stage.TryGetProperty("stage_of", out var parent) || parent.ValueKind != JsonValueKind.Number ||
             !stage.TryGetProperty("stage_sum", out var target) || target.ValueKind != JsonValueKind.Null)
@@ -81,7 +78,7 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
         var snapshot = new Snapshot(trashId, stage.GetProperty("id").GetInt64(), parent.GetInt64(),
             stage.GetProperty("object_id").GetInt64(), stage.GetProperty("stage_no").GetInt32(),
             stage.GetProperty("name").GetString() ?? "", stage.GetProperty("smr_mode").GetString() ?? "",
-            Amount("smr_amount"), Amount("transport_amount"), SqlActSignatureCommand.Digest(record));
+            Amount("smr_amount"), Amount("transport_amount"), record.Digest);
         var group = SqlStageCreationCommand.Read(conn, tx, snapshot.FullId, false, token, validateCreation: false);
         if (snapshot.OldId <= 0 || snapshot.Number <= 0 || snapshot.ObjectId != group.ObjectId ||
             group.AgreementId is not null || group.Members.Any(m => m.Number == snapshot.Number))
@@ -119,10 +116,8 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
             if (epoch is Guid expectedEpoch && cursor.ProtocolEpoch != expectedEpoch)
                 throw new SqlWriteDependencyException("Изменилось поколение протокола корзины.");
-            var record = SqlServerTrash.ReadRestoreRecord(conn, tx, trashId, token: ct, boundedStage: true);
-            if (displayed is not null && (record.Kind != displayed.Kind || record.Title != displayed.Title ||
-                record.ObjectName != displayed.ObjectName || record.Rows != displayed.Rows ||
-                record.DeletedAt != displayed.DeletedAt || record.DeletedBy != displayed.DeletedBy))
+            using var record = SqlServerTrash.ReadStageRestoreRecord(conn, tx, trashId, token: ct);
+            if (displayed is not null && record.Entry != displayed)
                 throw new SqlWriteDependencyException("Запись корзины изменилась. Обновите список.");
             var original = Read(conn, tx, trashId, record, ct);
             if (fullId is long expectedFull && original.Snapshot.FullId != expectedFull ||
@@ -203,11 +198,11 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
     {
         RequireIntent(intent);
         var s = original.Snapshot;
-        var record = SqlServerTrash.ReadRestoreRecord(conn, tx, s.TrashId, forWrite: true, boundedStage: true);
+        using var record = SqlServerTrash.ReadStageRestoreRecord(conn, tx, s.TrashId, forWrite: true);
         var current = Read(conn, tx, s.TrashId, record);
         if (SqlActSignatureCommand.Digest(current) != SqlActSignatureCommand.Digest(original))
             throw new SqlWriteDependencyException("Корзина или исходное распределение изменились после подтверждения.");
-        var restored = SqlServerTrash.RestoreCore(conn, tx, s.TrashId, record, s.ObjectId, intent.OperationId);
+        var restored = SqlServerTrash.RestoreCore(conn, tx, record, s.ObjectId, intent.OperationId);
         if (restored.Kind != "contract" || restored.Id != ReadRestoredId(conn, tx))
             throw new InvalidDataException("Не подтверждён восстановленный этап.");
         var group = SqlStageCreationCommand.Read(conn, tx, s.FullId, false, validateCreation: false);
