@@ -16,6 +16,10 @@ public partial class CompareDialog : Window
 {
     private readonly string _connectionString;
     private readonly int _currentId;
+    private readonly string? _scopedNonce;
+    private readonly int _objectId;
+    private readonly SqlWriteFeedCursor? _displayedCursor;
+    private readonly Func<int, int, bool>? _scopedSelectionCurrent;
     private readonly List<(int Id, string Title)> _docs = new();
     private CompareResult? _result;
     private CompareDisplaySnapshot? _display;
@@ -28,7 +32,21 @@ public partial class CompareDialog : Window
     private bool _closed;
 
     public CompareDialog(string connectionString, int contractId, IReadOnlyList<(int Id, string Title)> docs)
+        : this(connectionString, contractId, docs, null, 0, null, null) { }
+
+    internal CompareDialog(string connectionString, int contractId, IReadOnlyList<(int Id, string Title)> docs,
+        string? nonce, int objectId, SqlWriteFeedCursor? displayedCursor, Func<int, int, bool>? scopedSelectionCurrent)
     {
+        if (nonce is not null)
+        {
+            SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, nonce);
+            if (objectId <= 0 || scopedSelectionCurrent is null)
+                throw new ArgumentException("Exact scoped comparison context required.");
+        }
+        _scopedNonce = nonce;
+        _objectId = objectId;
+        _displayedCursor = displayedCursor;
+        _scopedSelectionCurrent = scopedSelectionCurrent;
         _connectionString = connectionString;
         _currentId = contractId;
         _docs = docs.ToList();
@@ -99,6 +117,11 @@ public partial class CompareDialog : Window
             return;
         }
 
+        if (_scopedSelectionCurrent?.Invoke(a.Id, b.Id) == false)
+        {
+            InfoText.Text = "Документы изменились или ещё сохраняются. Откройте сравнение заново.";
+            return;
+        }
         InfoText.Text = "Загрузка сравнения…";
         using var cancellation = new CancellationTokenSource();
         _loadCancellation = cancellation;
@@ -110,12 +133,20 @@ public partial class CompareDialog : Window
                 await _readGate.WaitAsync(token).ConfigureAwait(false);
                 try
                 {
-                    var result = SqlServerCompare.Compare(_connectionString, a.Id, b.Id, token);
+                    var result = _scopedNonce is { } nonce
+                        ? SqlServerCompare.CompareOwnedSchema32(_connectionString, nonce, _objectId,
+                            a.Id, b.Id, _displayedCursor, token)
+                        : SqlServerCompare.Compare(_connectionString, a.Id, b.Id, token);
                     return (Result: result, Display: CompareDisplayProjection.Build(result, token));
                 }
                 finally { _readGate.Release(); }
             }, token);
             if (_closed || token.IsCancellationRequested || !ReferenceEquals(_loadCancellation, cancellation)) return;
+            if (_scopedSelectionCurrent?.Invoke(a.Id, b.Id) == false)
+            {
+                InfoText.Text = "Контекст сравнения изменился. Откройте окно заново.";
+                return;
+            }
             _result = snapshot.Result;
             _display = snapshot.Display;
             ShowResult();
