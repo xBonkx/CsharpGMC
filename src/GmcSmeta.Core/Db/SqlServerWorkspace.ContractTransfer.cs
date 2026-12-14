@@ -94,8 +94,7 @@ public static partial class SqlServerWorkspace
         RequirePilotDatabase(cs);
         using var conn=SqlServerDatabase.Open(cs);
         using var tx=conn.BeginTransaction(IsolationLevel.Serializable);
-        using var cmd=new SqlCommand("SELECT [value] FROM dbo.meta WITH (UPDLOCK,HOLDLOCK) WHERE [key]=N'rev'",conn,tx);
-        var revision=Convert.ToString(cmd.ExecuteScalar(),CultureInfo.InvariantCulture);
+        var revision=SqlServerDatabase.LockRevision(conn,tx);
         if(string.IsNullOrWhiteSpace(revision)) throw new InvalidOperationException("Нет ревизии базы.");
         var group=ReadTransferGroup(conn,tx,contractId);
         var source=ReadObjectName(conn,tx,group[0].ObjectId);

@@ -27,6 +27,48 @@ internal static class SqlConcurrencyProtocolChecks
 
         using var second = new SqlConnection(cs);
         second.Open();
+        // The fixture is still clean. Existing legacy writers keep the shared
+        // protocol barrier for their entire transaction, not just admission.
+        var protocolExclusive = new SqlWriteScopePlan([new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Exclusive)]);
+        using (var legacy = conn.BeginTransaction(IsolationLevel.Serializable))
+        {
+            if (string.IsNullOrWhiteSpace(SqlServerDatabase.LockRevision(conn, legacy)))
+                throw new InvalidOperationException("Clean fixture did not admit its legacy writer.");
+            ExpectBlocked(second, protocolExclusive);
+            legacy.Rollback();
+        }
+        using (var installing = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteScopeLocks.Acquire(conn, installing, protocolExclusive, 0);
+            using var legacy = second.BeginTransaction(IsolationLevel.Serializable);
+            try
+            {
+                _ = SqlServerDatabase.LockRevision(second, legacy);
+                throw new InvalidOperationException("Legacy writer bypassed exclusive protocol installation.");
+            }
+            catch (SqlException ex) when (ex.Number == 51005) { }
+            finally { legacy.Rollback(); }
+            installing.Rollback();
+        }
+        // Even incomplete installation must reject the old writer. Use
+        // transactional test-only DDL and leave the clean fixture unchanged.
+        using (var partial = conn.BeginTransaction(IsolationLevel.Serializable))
+        {
+            using (var ddl = new SqlCommand("CREATE TABLE dbo.gmc_write_protocol(id int NOT NULL)", conn, partial))
+                ddl.ExecuteNonQuery();
+            var refused = false;
+            try { _ = SqlServerDatabase.LockRevision(conn, partial); }
+            catch (InvalidOperationException) { refused = true; }
+            if (!refused) throw new InvalidOperationException("Legacy writer accepted partial protocol installation.");
+            partial.Rollback();
+        }
+        using (var cleanAgain = conn.BeginTransaction(IsolationLevel.Serializable))
+        {
+            if (string.IsNullOrWhiteSpace(SqlServerDatabase.LockRevision(conn, cleanAgain)))
+                throw new InvalidOperationException("Legacy admission did not recover after rollback.");
+            cleanAgain.Rollback();
+        }
+        Pass("legacy_writer_protocol_barrier_and_partial_install_refusal");
         using (var validationTx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
             try

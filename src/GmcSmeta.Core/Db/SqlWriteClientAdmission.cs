@@ -30,6 +30,26 @@ public static class SqlWriteClientAdmission
         ProtocolFootprintExpression + "; IF @footprint=0 BEGIN " +
         SqlServerDatabase.RevisionSql + "; END ELSE SELECT @footprint;";
 
+    // The legacy writer and installer must not pass one another between
+    // admission and COMMIT. Shared protocol ownership does not serialize
+    // legacy clients; the existing meta.rev lock still determines their order.
+    // Refuse an exclusive installation immediately, before reading meta.rev.
+    internal const string LegacyLockedRevisionSql =
+        "DECLARE @lockResult int; EXEC @lockResult=sys.sp_getapplock " +
+        "@Resource=@protocol,@LockMode=N'Shared',@LockOwner=N'Transaction',@LockTimeout=0; " +
+        "IF @lockResult<0 THROW 51005,'Legacy write protocol admission blocked',1; " +
+        "DECLARE @footprint int = " + ProtocolFootprintExpression + "; " +
+        "IF @footprint=0 BEGIN SELECT [value] FROM dbo.meta WITH (UPDLOCK,HOLDLOCK) WHERE [key]=N'rev'; " +
+        "END ELSE SELECT @footprint;";
+
+    internal static string? LockLegacyRevision(SqlConnection connection, SqlTransaction transaction)
+    {
+        using var command = new SqlCommand(LegacyLockedRevisionSql, connection, transaction);
+        command.Parameters.Add("@protocol", SqlDbType.NVarChar, 255).Value = SqlWriteScopeKey.ForProtocol().Resource;
+        var revision = DecodeLegacyRevision(command.ExecuteScalar());
+        return string.IsNullOrWhiteSpace(revision) ? null : revision;
+    }
+
     internal static string ReadLegacyRevision(SqlConnection connection, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();

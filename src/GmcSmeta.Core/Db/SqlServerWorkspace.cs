@@ -1037,9 +1037,7 @@ public static partial class SqlServerWorkspace
 
     internal static void CheckRevision(SqlConnection conn, SqlTransaction tx, string expected)
     {
-        using var cmd = new SqlCommand(
-            "SELECT [value] FROM dbo.meta WITH (UPDLOCK,HOLDLOCK) WHERE [key]=N'rev'", conn, tx);
-        var actual = Convert.ToString(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
+        var actual = SqlServerDatabase.LockRevision(conn, tx);
         if (string.IsNullOrWhiteSpace(actual) || string.IsNullOrWhiteSpace(expected))
             throw new InvalidOperationException("На сервере отсутствует корректная meta.rev или снимок устарел.");
         if (!string.Equals(actual, expected, StringComparison.Ordinal))

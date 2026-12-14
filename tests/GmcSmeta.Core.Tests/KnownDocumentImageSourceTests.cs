@@ -89,7 +89,7 @@ public sealed class KnownDocumentImageSourceTests
         var end = writer.IndexOf("internal static string? ValidateCellInput", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var scope = writer[start..end];
-        var locked = scope.IndexOf("currentRev = Convert.ToString(revCmd.ExecuteScalar()", StringComparison.Ordinal);
+        var locked = scope.IndexOf("currentRev = LockRevision(conn, tx);", StringComparison.Ordinal);
         var fresh = scope.IndexOf("FreshImage(currentDocument, currentDocumentRevision, baseline.ContractId, currentRev)", StringComparison.Ordinal);
         var compare = scope.IndexOf("field, input, currentRev, out before, afterIsolatedConflict, current: fenced)", StringComparison.Ordinal);
         var receipt = scope.IndexOf("ReadCellReceiptBaseline(conn, tx, before, positionId, field)", StringComparison.Ordinal);

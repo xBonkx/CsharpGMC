@@ -22,6 +22,36 @@ public sealed class SqlWriteClientAdmissionTests
             SqlWriteClientAdmission.RequireLegacyFootprint(1)).Message);
     }
 
+    [Fact]
+    public void LegacyWriterLocksTheProtocolBeforeReadingGlobalRevision()
+    {
+        var sql = SqlWriteClientAdmission.LegacyLockedRevisionSql;
+        var acquire = sql.IndexOf("sys.sp_getapplock", StringComparison.Ordinal);
+        var failure = sql.IndexOf("IF @lockResult<0 THROW", StringComparison.Ordinal);
+        var visibility = sql.IndexOf(SqlWriteProtocolAdmission.MetadataVisiblePredicate, StringComparison.Ordinal);
+        var legacy = sql.IndexOf("IF @footprint=0 BEGIN SELECT", StringComparison.Ordinal);
+        var locked = sql.IndexOf("WITH (UPDLOCK,HOLDLOCK)", StringComparison.Ordinal);
+        Assert.True(acquire >= 0 && failure > acquire && visibility > failure && legacy > visibility && locked > legacy);
+        Assert.Contains("@Resource=@protocol,@LockMode=N'Shared',@LockOwner=N'Transaction',@LockTimeout=0", sql);
+        Assert.Contains("ELSE SELECT @footprint", sql);
+        foreach (var route in new[] {
+            ("SqlServerPositions.cs", "SqlWriteClientAdmission.LockLegacyRevision(conn, tx)"),
+            ("SqlServerDatabase.cs", "currentRev = LockRevision(conn, tx);"),
+            ("SqlServerWorkspace.cs", "var actual = SqlServerDatabase.LockRevision(conn, tx);"),
+            ("SqlServerWorkspace.ContractTransfer.cs", "var revision=SqlServerDatabase.LockRevision(conn,tx);"),
+            ("SqlServerPeopleAccess.cs", "var rev = SqlServerDatabase.LockRevision(conn, tx) ??") })
+        {
+            DirectoryInfo? root = new(AppContext.BaseDirectory);
+            var path = Path.Combine("src", "GmcSmeta.Core", "Db", route.Item1);
+            while (root is not null && !File.Exists(Path.Combine(root.FullName, path))) root = root.Parent;
+            Assert.NotNull(root);
+            var source = File.ReadAllText(Path.Combine(root!.FullName, path));
+            Assert.Contains(route.Item2, source);
+            Assert.DoesNotContain("FROM dbo.meta WITH (UPDLOCK,HOLDLOCK) WHERE [key]=N'rev'", source);
+            Assert.DoesNotContain("FROM dbo.meta WITH (UPDLOCK, HOLDLOCK) WHERE [key] = N'rev'", source);
+        }
+    }
+
     [Theory]
     [InlineData(@"localhost", "GmcSmetaPilot_Cutover_20261120_160840")]
     [InlineData(@".\SQLEXPRESS", "GmcSmetaPilot_Cutover_20261125")]

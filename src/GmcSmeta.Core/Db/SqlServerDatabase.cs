@@ -263,11 +263,9 @@ public static partial class SqlServerDatabase
         using var conn = Open(connectionString);
         using var transactionTiming = StartupTrace.Measure("save_cell_serializable_transaction");
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        using var revCmd = new SqlCommand(
-            "SELECT [value] FROM dbo.meta WITH (UPDLOCK, HOLDLOCK) WHERE [key] = N'rev'", conn, tx);
         string? currentRev;
         using (StartupTrace.Measure("save_cell_revision_lock"))
-            currentRev = Convert.ToString(revCmd.ExecuteScalar(), CultureInfo.InvariantCulture);
+            currentRev = LockRevision(conn, tx);
         if (currentRev is null)
             return SaveResult.Fail("Нет метки ревизии в SQL Server.", expectedRevision);
         var merged = !string.Equals(currentRev, expectedRevision, StringComparison.Ordinal);

@@ -26,10 +26,11 @@ public sealed class KsRequisitesAdmissionSourceTests
         var save = source.IndexOf("public static SqlServerDatabase.SaveResult Save(", StringComparison.Ordinal);
         Assert.True(save >= 0);
         var begin = source.IndexOf("BeginTransaction(IsolationLevel.Serializable)", save, StringComparison.Ordinal);
-        var footprint = source.IndexOf("SqlWriteClientAdmission.ProtocolFootprintSql, conn, tx", save, StringComparison.Ordinal);
-        var closed = source.IndexOf("RequireLegacyFootprint(admission.ExecuteScalar())", save, StringComparison.Ordinal);
-        var legacyLock = source.IndexOf("LockRevision(conn, tx)", save, StringComparison.Ordinal);
-        Assert.True(begin > save && footprint > begin && closed > footprint && legacyLock > closed);
+        var legacyLock = source.IndexOf("SqlServerDatabase.LockRevision(conn, tx)", save, StringComparison.Ordinal);
+        Assert.True(begin > save && legacyLock > begin);
+        Assert.DoesNotContain("SqlWriteClientAdmission.ProtocolFootprintSql, conn, tx", source);
+        Assert.Contains("SqlWriteClientAdmission.LockLegacyRevision(conn, tx)",
+            File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerPositions.cs")));
     }
 
     [Fact]

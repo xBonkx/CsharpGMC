@@ -72,9 +72,7 @@ public sealed partial class SqlServerPeopleAccess
     }
     private static void CheckRevision(SqlConnection conn, SqlTransaction tx, string expected)
     {
-        using var cmd = Command(conn, tx,
-            "SELECT [value] FROM dbo.meta WITH (UPDLOCK,HOLDLOCK) WHERE [key]=N'rev'");
-        var rev = Convert.ToString(cmd.ExecuteScalar()) ?? "";
+        var rev = SqlServerDatabase.LockRevision(conn, tx) ?? "";
         if (!IsSameReadRevision(expected, rev))
             throw new DBConcurrencyException("Нет актуальной ревизии или данные изменились в другом окне. Обновите справочник перед сохранением.");
     }
