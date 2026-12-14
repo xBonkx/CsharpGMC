@@ -37,7 +37,9 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
         var changes = new List<SqlWriteChange>
         {
             new(Target(s.OldId, "stage_restore_snapshot"), SqlWriteValue.From(s.Digest), SqlWriteValue.From(null)),
-            new(Target(s.OldId, "stage_restored"), SqlWriteValue.From(null), SqlWriteValue.From(operation.ToString("N")))
+            // The deleted ID no longer belongs to any live view. Publish the
+            // lifecycle marker on the parent even when its money is unchanged.
+            new(Target(s.FullId, "stage_restored"), SqlWriteValue.From(null), SqlWriteValue.From(operation.ToString("N")))
         };
         if (refreshParent)
         {
