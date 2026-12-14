@@ -291,8 +291,10 @@ internal static class Program
             createdSecond = true;
             var archive = captured.Letters;
             var historyEntries = captured.History;
-            var releases = new[] { new SqlServerLettersBackup.ReleaseRecord(primary.Id, relPath,
-                snapshot, new string('a', 64), false) };
+            var releases = captured.Releases;
+            Check(releases.Count == 1 && releases.Single() ==
+                  new SqlServerLettersBackup.ReleaseRecord(primary.Id, relPath, snapshot, new string('a', 64), false),
+                "backup lost exact SQL release receipt");
             // The archive is already installed. Exercise direct write calls, not
             // the missing-schema installer, against a partial protocol footprint.
             var emptyRestore = new SqlServerLetters(restoreConnection);
