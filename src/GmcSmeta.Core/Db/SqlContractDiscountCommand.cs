@@ -57,12 +57,14 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
             new(new(SqlWriteEntity.Agreement,original.AgreementId,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Contract,original.ContractId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive),
             new(new(SqlWriteEntity.Contract,original.ContractId,SqlWriteScopeRole.Structure),SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Contract,original.ContractId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Contract,original.ContractId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared)
         };
         if(original.BaseId is long baseId)
             requests.AddRange([
                 new(new(SqlWriteEntity.Contract,baseId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
                 new(new(SqlWriteEntity.Contract,baseId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
+                new(new(SqlWriteEntity.Contract,baseId,SqlWriteScopeRole.Structure),SqlWriteLockMode.Shared),
                 new(new(SqlWriteEntity.Contract,baseId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared)]);
         scope=new(requests);
     }
@@ -70,13 +72,21 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
     private static decimal AsDecimal(double value)=>decimal.Parse(value.ToString("R",CultureInfo.InvariantCulture),
         NumberStyles.Float,CultureInfo.InvariantCulture);
 
-    private static ActRate[] ReadRates(SqlConnection conn,SqlTransaction tx,long contract,CancellationToken token)
+    // Confirm both the parent and its complete ordered act membership in one
+    // provider command, including a document with no acts.
+    private static (double Rate,ActRate[] Acts) ReadRates(SqlConnection conn,SqlTransaction tx,long contract,CancellationToken token)
     {
-        using var cmd=new SqlCommand("SELECT id,signed,discount_override,manual_total_cents,discount_percent "+
+        using var cmd=new SqlCommand("SELECT discount_percent FROM dbo.contracts WHERE id=@id; "+
+            "SELECT id,signed,discount_override,manual_total_cents,discount_percent "+
             "FROM dbo.acts WHERE contract_id=@id ORDER BY id",conn,tx);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contract;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        if(!reader.Read() || reader.IsDBNull(0))
+            throw new SqlWriteDependencyException("Нет точной ставки договора.");
+        var rate=reader.GetDouble(0);
+        if(!double.IsFinite(rate) || rate is <0 or >100 || reader.Read() || !reader.NextResult())
+            throw new SqlWriteDependencyException("Неоднозначная ставка договора.");
         var result=new List<ActRate>();
         while(reader.Read())
         {
@@ -90,7 +100,8 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Некорректная ставка КС.");
             result.Add(row);
         }
-        return result.ToArray();
+        if(reader.NextResult()) throw new InvalidDataException("Unexpected contract discount result.");
+        return (rate,result.ToArray());
     }
 
     private static Original Read(SqlConnection conn,SqlTransaction tx,long contract,CancellationToken token=default)
@@ -117,7 +128,10 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
                 reader.Read() || reader.NextResult())
                 throw new SqlWriteDependencyException("Скидка доступна только для обычной формы КС.");
         }
-        var rates=ReadRates(conn,tx,contract,token);
+        var native=ReadRates(conn,tx,contract,token);
+        if(native.Rate!=rate)
+            throw new SqlWriteDependencyException("Ставка договора изменилась во время чтения.");
+        var rates=native.Acts;
         var (totals,rulesSnapshot)=Totals.ReadOneWithRules(conn,checked((int)contract),token,tx,32);
         var acts=SqlServerActs.ActsOfVersion(conn,contract,tx,32,token);
         if(totals is null || totals.Id!=contract || !rates.Select(a=>a.Id).SequenceEqual(acts.Select(a=>a.Id).OrderBy(id=>id)))
@@ -156,11 +170,9 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
         if(SqlServerActs.ApplyContractDiscount(conn,tx,current.ContractId,AsDecimal(current.Rate),percent,
             current.Acts.Count(a=>a.Inherits)) is { } error)
             throw new SqlWriteDependencyException(error);
-        using var cmd=new SqlCommand("SELECT discount_percent FROM dbo.contracts WHERE id=@id",conn,tx);
-        cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=current.ContractId;
-        if(cmd.ExecuteScalar() is not double rate || rate!=(double)percent)
+        var (rate,after)=ReadRates(conn,tx,current.ContractId,default);
+        if(rate!=(double)percent)
             throw new InvalidDataException("Скидка договора не подтверждена.");
-        var after=ReadRates(conn,tx,current.ContractId,default);
         var expected=current.Acts.Select(a=>changed && a.Inherits?a with { Rate=rate }:a);
         if(!after.SequenceEqual(expected))
             throw new InvalidDataException("Изменены подписанные, индивидуальные или ручные ставки КС.");

@@ -1199,6 +1199,10 @@ internal static class SqlSchema32ActChargeChecks
             tx.Commit();
         }
         var staleRate=ContractRate(rateOriginal,7m);
+        var rateScope=staleRate.PrepareScope(staleRate.Intent);
+        Check(rateScope.ConflictsWith(annexEdit.PrepareScope(annexEdit.Intent)) &&
+            !rateScope.ConflictsWith(mainEdit.PrepareScope(mainEdit.Intent)),
+            "Contract discount must fence its own acts without blocking unrelated main-act charges.");
         var ratePeer=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,
             linked[1],linked[3],SqlActChargeField.Pnr)),34m,peer);
         var ratePeerAck=Applied(ratePeer);
@@ -1226,6 +1230,14 @@ internal static class SqlSchema32ActChargeChecks
         var propagatedAck=RateApplied(propagated);
         Check(propagatedAck.Receipt!.Changes.Count==2 && AdjustmentBasis().Values.Percent==9d &&
             Execute(inheritedDelayed).State==SqlWriteExecutionState.Rejected,"Inherited draft rate was not atomic.");
+        var noOpBasis=ContractRateBasis();
+        var noOpRate=ContractRate(noOpBasis,9m);
+        var noOpAck=RateApplied(noOpRate);
+        var noOpAfter=ContractRateBasis();
+        Check(noOpAck.Receipt!.Changes.Count==1 && RateWrite(noOpRate).AlreadyRecorded &&
+            noOpAfter.Rate==noOpBasis.Rate && noOpAfter.Acts.SequenceEqual(noOpBasis.Acts) &&
+            noOpAfter.FinancialDigest==noOpBasis.FinancialDigest,
+            "Same-rate confirmation must preserve protected acts and all canonical totals.");
         var inheritedCreation=Create(Creation(linked[1]),session);
         var inheritedCreationAck=Lifecycle(inheritedCreation);
         Check(SqlWriteReceipt.IsConfirmed(session,inheritedCreation.Intent,inheritedCreationAck),
