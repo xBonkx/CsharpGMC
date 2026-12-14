@@ -69,7 +69,7 @@ public sealed class TrashExternalDependenciesTests
         var capture = Source("GmcSmeta.Core/Db/SqlServerTrash.cs");
         Assert.Equal(2, capture.Split("RequireNoExternalDependencies(conn, tx, snapshot);").Length - 1);
         var restore = Source("GmcSmeta.Core/Db/SqlServerTrashRestore.cs");
-        var preflight = restore.IndexOf("RequireNoExternalDependencies(conn, tx, snapshot.RootElement)", StringComparison.Ordinal);
+        var preflight = restore.IndexOf("RequireNoExternalDependencies(conn, tx, root)", StringComparison.Ordinal);
         Assert.True(preflight >= 0 && preflight < restore.IndexOf("InsertReplacementObject(conn", StringComparison.Ordinal));
         var forget = restore[restore.IndexOf("public static bool Forget", StringComparison.Ordinal)..];
         Assert.True(forget.IndexOf("RequireNoExternalDependencies(conn, tx, snapshot.RootElement)", StringComparison.Ordinal) <
