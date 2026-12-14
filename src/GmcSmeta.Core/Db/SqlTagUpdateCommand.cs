@@ -42,10 +42,10 @@ internal sealed class SqlTagUpdateCommand : ISqlWriteAdapter
             var row=ReadTagForWrite(conn,tx,displayed.Id,false,ct);
             if(row!=TagValues.FromDisplayed(displayed))
                 throw new SqlWriteDependencyException("Тег изменился. Обновите список.");
+            if(displayed.Objects < 0 || displayed.Objects >= SqlWriteBinaryCodec.MaxItems)
+                throw new SqlWriteDependencyException("Состав объектов превышает допустимый размер атомарного удаления.");
             RequireNoTagDocuments(conn,tx,row.Key,false,ct);
-            var objects=ReadTagObjects(conn,tx,row.Key,false,ct);
-            if(objects.LongLength!=displayed.Objects)
-                throw new SqlWriteDependencyException("Количество объектов изменилось. Обновите список.");
+            var objects=ReadTagObjects(conn,tx,row.Key,false,ct,checked((int)displayed.Objects));
             return new DeleteOriginal(cursor,displayed,Array.AsReadOnly(objects));
         },token);
 
