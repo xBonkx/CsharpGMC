@@ -27,7 +27,7 @@ public sealed class SqlNoteWriteBaseline
     internal string SystemName { get; }
 
     internal static string RequireTextField(string field, bool schema32Fixture) =>
-        field == "note" || schema32Fixture && field is ("cost_color" or "basis")
+        field == "note" || schema32Fixture && field is ("cost_color" or "cost_note" or "basis")
             ? field : throw new ArgumentException("Unsupported scoped text field.", nameof(field));
 
     internal SqlNoteWriteBaseline(SqlDataReader reader, long contractId, long positionId, bool schema32Fixture = false,
@@ -117,10 +117,11 @@ public sealed class SqlNoteWriteBaseline
     internal SqlWriteValue DesiredFromInput(string input)
     {
         ArgumentNullException.ThrowIfNull(input);
-        if (Field == "cost_color")
+        if (Field is "cost_color" or "cost_note")
         {
-            SqlServerCostOperations.RequireCostFormatting("cost_color", input);
-            return SqlWriteValue.From(input);
+            var value = Field == "cost_note" ? input.Trim() : input;
+            SqlServerCostOperations.RequireCostFormatting(Field, value);
+            return SqlWriteValue.From(value);
         }
         if (Field == "basis")
         {
@@ -159,6 +160,7 @@ public sealed class SqlNoteWriteBaseline
         yield return new(new(SqlWriteEntity.Position, PositionId, "catalog_item_id"), CatalogId);
         yield return Expected(SqlWriteEntity.Position, PositionId, "parent_id", null);
         yield return Expected(SqlWriteEntity.Position, PositionId, "stage_src", null);
+        if (Field == "cost_note") yield return Expected(SqlWriteEntity.Position, PositionId, "out_of_kp", false);
         yield return Expected(SqlWriteEntity.System, SystemId, "contract_id", ContractId);
         yield return Expected(SqlWriteEntity.Contract, ContractId, "object_id", ObjectId);
         yield return Expected(SqlWriteEntity.Contract, ContractId, "kind", "kp");
