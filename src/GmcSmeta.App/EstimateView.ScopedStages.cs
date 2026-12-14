@@ -13,8 +13,14 @@ public partial class EstimateView
         var estimate = _estimate ?? throw new InvalidOperationException("Нет полного КП.");
         var revision = _serverRevision;
         var cursor = _scopedCursor ?? throw new InvalidOperationException("Нет курсора S-01.");
-        var data = await SqlServerStages.CaptureOwnedStageDistributionAsync(
-            _sqlConnectionString, nonce, _contractId, cursor, token);
+        await _inlineStagesReadGate.WaitAsync(token);
+        SqlServerStages.ScopedDistribution data;
+        try
+        {
+            data = await SqlServerStages.CaptureOwnedStageDistributionAsync(
+                _sqlConnectionString, nonce, _contractId, cursor, token);
+        }
+        finally { _inlineStagesReadGate.Release(); }
         // The stage table is a coherent independent Snapshot. Compare the
         // actual displayed parent membership and quantities, not a global rev.
         var snapshot = await Task.Run(() =>
@@ -36,7 +42,8 @@ public partial class EstimateView
                 data.FullMutationProblem, StageQuantityPreview.AllocationAmounts(stages.Count, data.Rows),
                 ScopedCursor: data.Cursor);
         }, token);
-        if (!ReferenceEquals(estimate, _estimate) || revision != _serverRevision)
+        if (!ReferenceEquals(estimate, _estimate) || revision != _serverRevision ||
+            !ReferenceEquals(cursor, _scopedCursor))
             throw new SqlWriteDependencyException("Полное КП изменилось; обновите документ и распределение.");
         return snapshot;
     }
