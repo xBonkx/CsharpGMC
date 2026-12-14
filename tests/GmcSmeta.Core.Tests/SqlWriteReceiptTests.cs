@@ -53,6 +53,21 @@ public sealed class SqlWriteReceiptTests
         // Header: int32 version + 16 operation + 16 session + 32 hash, then int32 target count.
         Array.Copy(BitConverter.GetBytes(int.MaxValue), 0, badCount, 68, 4);
         Assert.Throws<InvalidDataException>(() => SqlWriteReceiptCodec.Decode(badCount, intent));
+
+        // A v1 Boolean scalar is exactly tag 2 followed by byte 0 or 1.
+        // ReadBoolean would otherwise silently interpret any nonzero byte as true.
+        var flagIntent = Intent(true, true);
+        var flags = SqlWriteReceiptCodec.Encode(Actual(flagIntent));
+        Assert.Equal(new byte[] { 2, 1, 2, 1 }, flags[^4..]);
+        foreach (var offset in new[] { flags.Length - 3, flags.Length - 1 })
+        {
+            foreach (var invalid in new byte[] { 2, 255 })
+            {
+                var corrupt = (byte[])flags.Clone();
+                corrupt[offset] = invalid;
+                Assert.Throws<InvalidDataException>(() => SqlWriteReceiptCodec.Decode(corrupt, flagIntent));
+            }
+        }
     }
 
     [Fact]
