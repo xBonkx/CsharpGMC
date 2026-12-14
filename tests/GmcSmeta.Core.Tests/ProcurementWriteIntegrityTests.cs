@@ -204,16 +204,28 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.Contains("ids.Chunk(256)", source);
         Assert.Contains("SELECT p.id,p.system_id,p.name,c.locked", source);
         Assert.Contains("found.TryGetValue(ids[i]", source);
-        Assert.Contains("plan.Chunk(64)", source);
-        Assert.Contains("positionDeletes.Any(command => command.RecordsAffected != 1)", source);
+        Assert.Contains("plan.Chunk(32)", source);
+        Assert.Contains("SqlDmlCount.ExecuteBatch(conn, tx, commands)", source);
+        Assert.Contains("counts[i * 3] != chunk[i].ProcurementCount", source);
+        Assert.Contains("counts[i * 3 + 1] != 1 || counts[i * 3 + 2] != 1", source);
+        Assert.Contains("SqlInteger.ReadInt64(reader, 11)", source);
+        Assert.Contains("WHERE ch.parent_id=p.id OR ch.stage_src=p.id", source);
+        Assert.Contains("После удаления остались позиции или закупочные строки.", source);
         Assert.Contains("p.system_id=@sys AND sy.contract_id=@contract", source);
         Assert.Contains("delete_referential_action<>0", source);
         Assert.Contains("WHERE ch.parent_id=p.id", source);
         Assert.Contains("WHERE a.position_id=p.id", source);
         Assert.Contains("WHERE m.position_id=p.id", source);
         Assert.Contains("WHERE sl.position_id=p.id", source);
-        Assert.True(source.IndexOf("if (problems.Length > 0)", StringComparison.Ordinal) <
-            source.IndexOf("batch.ExecuteNonQuery()", StringComparison.Ordinal));
+        var apply = source.IndexOf("ApplyExtraDeletion(conn, tx, contractId, plan);", StringComparison.Ordinal);
+        Assert.True(source.IndexOf("if (problems.Length > 0)", StringComparison.Ordinal) < apply &&
+            apply < source.IndexOf("tx.Commit();", StringComparison.Ordinal));
+        var shared = source[source.IndexOf("private static void ApplyExtraDeletion(", StringComparison.Ordinal)..];
+        Assert.DoesNotContain("LockRevision", shared);
+        Assert.DoesNotContain("BumpPositionRevision", shared);
+        Assert.DoesNotContain("tx.Commit()", shared);
+        Assert.True(shared.IndexOf("SqlDmlCount.ExecuteBatch", StringComparison.Ordinal) <
+            shared.IndexOf("После удаления остались позиции или закупочные строки.", StringComparison.Ordinal));
         Assert.DoesNotContain("SELECT p.system_id FROM dbo.positions", source);
     }
 
