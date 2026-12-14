@@ -186,19 +186,40 @@ public partial class MainWindow
     }
 
     /// <summary>Смета документа в Excel (kp_export): разделы, строки, количества, цены, суммы.</summary>
-    private void ExportEstimate(DocRow doc)
+    private async void ExportEstimate(DocRow doc)
     {
         try
         {
-            if (_serverConn is null || _sqlConnectionString is null) return;
+            if (_serverConn is null || _sqlConnectionString is not { } connection) return;
             if (!CanStartDocumentMutation(doc))
                 throw new InvalidOperationException("Сначала завершите сохранение сметы.");
-            var revision = SqlServerDatabase.Revision(_serverConn);
-            if (!DocumentMatchesServer(doc, revision))
-                throw new InvalidOperationException("Документ изменился. Обновите список перед экспортом.");
-            var estimate = EstimateReader.Load(_serverConn, doc.Id);
-            if (revision != SqlServerDatabase.Revision(_serverConn))
-                throw new InvalidOperationException("Данные изменились во время чтения сметы. Повторите экспорт.");
+            var route = CaptureDocumentFileRoute(connection);
+            if (route is null || !DocumentFileRouteCurrent(route)) return;
+            EstimateDocument estimate;
+            if (route.Nonce is { } nonce)
+            {
+                var displayed = route.ScopedOwner?.ScopedCursor;
+                estimate = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, token) =>
+                {
+                    _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, displayed);
+                    var metadata = Workspace.ReadDocumentMetadata(conn, doc.Id, token, tx);
+                    if (metadata is null || !Equals(DocumentMetadata(doc), DocumentMetadata(metadata)))
+                        throw new InvalidOperationException("Документ изменился. Обновите список перед экспортом.");
+                    return EstimateReader.LoadSqlAsync(conn, doc.Id, token, tx, includeDiscount: true)
+                        .GetAwaiter().GetResult();
+                }, System.Threading.CancellationToken.None);
+                if (!DocumentFileRouteCurrent(route) || !CanStartDocumentMutation(doc) ||
+                    !DocumentLocallyCurrent(doc)) return;
+            }
+            else
+            {
+                var revision = SqlServerDatabase.Revision(_serverConn);
+                if (!DocumentMatchesServer(doc, revision))
+                    throw new InvalidOperationException("Документ изменился. Обновите список перед экспортом.");
+                estimate = EstimateReader.Load(_serverConn, doc.Id);
+                if (revision != SqlServerDatabase.Revision(_serverConn))
+                    throw new InvalidOperationException("Данные изменились во время чтения сметы. Повторите экспорт.");
+            }
             var title = estimate.Title;
             XlsxExport.Save(this, $"Смета — {title}", sheet =>
             {
