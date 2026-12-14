@@ -39,6 +39,23 @@ public sealed class SqlWriteBurstPolicyTests
         Assert.Equal(1, adapter.Preparations);
     }
 
+    [Fact]
+    public void CompleteScopeBudgetIncludesReservedLocksBeforeDispatch()
+    {
+        SqlWriteIntent Intent(int count) => new(Guid.NewGuid(), Guid.NewGuid(), "probe",
+            Enumerable.Range(1, count).Select(i => new SqlWriteChange(
+                new(SqlWriteEntity.Position, i, "note"), SqlWriteValue.From("old"), SqlWriteValue.From("new"))),
+            atomicGroupId: Guid.NewGuid(), protocolEpoch: Guid.NewGuid());
+        var adapter = new Adapter();
+        var maximum = SqlWriteExecutor.Prepare(Intent(SqlWriteScopeLocks.MaxDomainRequests), adapter);
+        Assert.Equal(SqlWriteScopeLocks.MaxRequests, maximum.ExecutionScope.Requests.Count);
+        Assert.Equal(SqlWriteScopeLocks.ReservedExecutorRequests,
+            maximum.ExecutionScope.Requests.Count - maximum.DomainScope.Requests.Count);
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            SqlWriteExecutor.Prepare(Intent(SqlWriteScopeLocks.MaxDomainRequests + 1), adapter));
+        Assert.Equal(2, adapter.Preparations);
+    }
+
     [Theory]
     [InlineData(SqlWriteExecutionState.Unconfirmed)]
     [InlineData(SqlWriteExecutionState.ConfirmedFenced)]
