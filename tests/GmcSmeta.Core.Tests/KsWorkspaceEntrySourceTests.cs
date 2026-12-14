@@ -24,7 +24,20 @@ public sealed class KsWorkspaceEntrySourceTests
         var open = method.IndexOf("OpenEstimate(doc.Id, showActs: true);", StringComparison.Ordinal);
         Assert.True(guard >= 0 && open > guard);
         Assert.DoesNotContain("new ActsWindow", method);
+        Assert.Contains("OpenOwnedTreeWorkspace(doc, \"acts\")", method);
         Assert.Contains("RunDocumentWrite(() => OpenActs(doc))", Source("MainWindow.xaml.cs"));
+        Assert.Contains("RunDocumentCommand(() => OpenActs(doc))", Source("MainWindow.xaml.cs"));
+        var scoped = method[method.IndexOf("private async void OpenOwnedTreeWorkspace", StringComparison.Ordinal)..];
+        Assert.Contains("CaptureDocumentFileRoute(connection)", scoped);
+        Assert.Contains("DocumentFileRouteCurrent(route)", scoped);
+        Assert.Contains("ReferenceEquals(page, PageHost.Content)", scoped);
+        Assert.Contains("ReferenceEquals(cursor, route.ScopedOwner.ScopedCursor)", scoped);
+        Assert.Contains("Workspace.ReadOwnedDocumentLinkMetadataAsync", scoped);
+        Assert.Contains("!Equals(DocumentMetadata(actual), DocumentMetadata(doc))", scoped);
+        Assert.Contains("!Equals(DocumentMetadata(actualFull), DocumentMetadata(full))", scoped);
+        Assert.Contains("OpenEstimate(fullId ?? doc.Id, showStages: stages, showActs: !stages)", scoped);
+        Assert.DoesNotContain("SqlServerDatabase.Revision", scoped);
+        Assert.DoesNotContain("CanOpenContractWorkspace", scoped);
     }
 
     [Fact]
