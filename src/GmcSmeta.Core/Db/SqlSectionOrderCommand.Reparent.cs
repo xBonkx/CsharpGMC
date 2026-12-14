@@ -99,20 +99,7 @@ internal sealed partial class SqlSectionOrderCommand
 
     private void RequireNoReparentLinks(SqlConnection conn, SqlTransaction tx, long subsection)
     {
-        using var guard = new SqlCommand("""
-            IF EXISTS(SELECT 1 FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE stage_of=@contract)
-              OR EXISTS(SELECT 1 FROM dbo.systems WITH (UPDLOCK,HOLDLOCK) WHERE stage_sys_src=@section)
-              OR EXISTS(SELECT 1 FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK) WHERE p.system_id=@section AND (
-                p.stage_src IS NOT NULL OR
-                EXISTS(SELECT 1 FROM dbo.positions src WITH (HOLDLOCK) WHERE src.stage_src=p.id) OR
-                EXISTS(SELECT 1 FROM dbo.act_lines a WITH (HOLDLOCK) WHERE a.position_id=p.id) OR
-                EXISTS(SELECT 1 FROM dbo.procurement q WITH (HOLDLOCK) WHERE q.position_id=p.id) OR
-                EXISTS(SELECT 1 FROM dbo.movements m WITH (HOLDLOCK) WHERE m.position_id=p.id) OR
-                EXISTS(SELECT 1 FROM dbo.shipment_lines s WITH (HOLDLOCK) WHERE s.position_id=p.id)))
-              THROW 51006, 'Linked subsection cannot change financial grouping', 1;
-            """, conn, tx);
-        guard.Parameters.Add("@contract", SqlDbType.BigInt).Value = original.ContractId;
-        guard.Parameters.Add("@section", SqlDbType.BigInt).Value = subsection;
-        guard.ExecuteNonQuery();
+        if (SqlSectionReparentGuard.HasProtectedLinks(conn, tx, original.ContractId, subsection))
+            throw new SqlWriteDependencyException("Подраздел связан с этапами, КС, закупками или выдачами. Перенос отменён.");
     }
 }

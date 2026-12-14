@@ -179,18 +179,9 @@ public static partial class SqlServerDatabase
         // as the position-move transaction does for a changed system_id.
         if (asSubsection && EstimateDragPlan.ReparentsSection(sections, plan, draggedId))
         {
-            using var links = new SqlCommand(
-                @"SELECT TOP (1) p.id FROM dbo.positions p WITH (HOLDLOCK)
-                  WHERE p.system_id=@subsection AND (
-                    EXISTS (SELECT 1 FROM dbo.act_lines a WHERE a.position_id=p.id) OR
-                    EXISTS (SELECT 1 FROM dbo.procurement q WHERE q.position_id=p.id) OR
-                    EXISTS (SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id) OR
-                    EXISTS (SELECT 1 FROM dbo.shipment_lines s WHERE s.position_id=p.id))",
-                conn, tx);
-            links.Parameters.Add("@subsection", SqlDbType.BigInt).Value = draggedId;
-            if (links.ExecuteScalar() is not null)
+            if (SqlSectionReparentGuard.HasProtectedLinks(conn, tx, contractId, draggedId))
                 return SaveResult.Fail(
-                    "Подраздел содержит позиции с КС, закупками или выдачами. " +
+                    "Подраздел связан с этапами, КС, закупками или выдачами. " +
                     "Перенос между системами отменён, данные не изменены.", revision);
         }
 
@@ -230,6 +221,9 @@ public static partial class SqlServerDatabase
             if (SqlDmlCount.Execute(update) != sections.Count)
                 throw new DBConcurrencyException("Перенос раздела не завершился целиком.");
         }
+        if (asSubsection && EstimateDragPlan.ReparentsSection(sections, plan, draggedId) &&
+            SqlSectionReparentGuard.HasProtectedLinks(conn, tx, contractId, draggedId))
+            return SaveResult.Fail("Связи подраздела изменились при переносе. Изменения отменены.", revision);
         using (var log = new SqlCommand(
             "INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id) " +
             "VALUES(@ts,@user,N'system',@id,N'move',@details,@contract,@object)", conn, tx))
