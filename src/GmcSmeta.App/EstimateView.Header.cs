@@ -339,6 +339,12 @@ public partial class EstimateView
 
     private void ShowHistory_Click(object sender, RoutedEventArgs e)
     {
+        if (Window.GetWindow(this) is MainWindow main)
+        {
+            main.OpenHistory(_contractId);
+            return;
+        }
+        if (_scopedReadNonce is not null) return;
         try
         {
             new HistoryWindow(_sqlConnectionString, contractId: _contractId)
