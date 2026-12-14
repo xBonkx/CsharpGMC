@@ -340,9 +340,15 @@ public static partial class SqlServerStages
         // The source identity and existing mapping are read together. The
         // old recursively computed source path was never consumed.
         using (var read = new SqlCommand("""
-            SELECT TOP(2) src.parent_id,dst.id
+            SELECT TOP(2) src.parent_id,dst.id,
+                CASE WHEN dst.id IS NULL OR (src.parent_id IS NULL AND dst.parent_id IS NULL)
+                    OR (src.parent_id IS NOT NULL AND sp.contract_id=@full AND
+                        dp.contract_id=@stage AND dp.stage_sys_src=src.parent_id)
+                    THEN 1 ELSE 0 END
             FROM dbo.systems src LEFT JOIN dbo.systems dst
                 ON dst.contract_id=@stage AND dst.stage_sys_src=src.id
+            LEFT JOIN dbo.systems sp ON sp.id=src.parent_id
+            LEFT JOIN dbo.systems dp ON dp.id=dst.parent_id
             WHERE src.id=@src AND src.contract_id=@full
             """, conn, tx))
         {
@@ -353,6 +359,8 @@ public static partial class SqlServerStages
             if (!r.Read()) throw new SqlWriteDependencyException("Раздел не принадлежит полному КП.");
             srcParentId = r.IsDBNull(0) ? null : SqlInteger.ReadInt64(r, 0);
             var found = r.IsDBNull(1) ? (long?)null : SqlInteger.ReadInt64(r, 1);
+            if (r.GetInt32(2) != 1)
+                throw new SqlWriteDependencyException("Раздел этапа привязан к неверному родителю.");
             if (r.Read()) throw new SqlWriteDependencyException("Повторная привязка раздела этапа.");
             if (found is long id) return id;
         }
@@ -417,13 +425,13 @@ public static partial class SqlServerStages
     /// </summary>
     private static void SyncStageChildren(SqlConnection conn, SqlTransaction tx,
         long stageId, long sourceParentId, long stageParentId, long stageSystemId,
-        decimal sourceQty, decimal assignedQty)
+        decimal sourceQty, decimal assignedQty, bool commitmentChecked = false)
     {
         var sourceChildren = new List<(long Id, double Qty)>();
-        var existing = new Dictionary<long, (long Id, string? Formulas)>();
+        var existing = new Dictionary<long, (long Id, string? Formulas, double? Quantity)>();
         using (var read = new SqlCommand("""
             SELECT id,qty FROM dbo.positions WHERE parent_id=@source AND out_of_kp=0 ORDER BY [order],id;
-            SELECT id,stage_src,formulas FROM dbo.positions WHERE parent_id=@parent AND stage_src IS NOT NULL;
+            SELECT id,stage_src,formulas,qty FROM dbo.positions WHERE parent_id=@parent AND stage_src IS NOT NULL;
             """, conn, tx))
         {
             read.Parameters.Add("@source", SqlDbType.BigInt).Value = sourceParentId;
@@ -435,7 +443,8 @@ public static partial class SqlServerStages
             if (!reader.NextResult()) throw new InvalidDataException("Нет состава комплектующих этапа.");
             while (reader.Read())
                 if (!existing.TryAdd(SqlInteger.ReadInt64(reader, 1),
-                    (SqlInteger.ReadInt64(reader, 0), reader.IsDBNull(2) ? null : reader.GetString(2))))
+                    (SqlInteger.ReadInt64(reader, 0), reader.IsDBNull(2) ? null : reader.GetString(2),
+                        reader.IsDBNull(3) ? null : reader.GetDouble(3))))
                     throw new InvalidOperationException("Повторяющееся комплектующее этапа.");
         }
         var changes = new List<(long Id, long Source, double Qty, string Formulas)>(128);
@@ -444,7 +453,10 @@ public static partial class SqlServerStages
             var value = StageAllocationCommandPolicy.ScaleChild(child.Qty, sourceQty, assignedQty);
             if (existing.TryGetValue(child.Id, out var current))
             {
-                changes.Add((current.Id, child.Id, value, StageQtyFormulas(current.Formulas, null)));
+                var formulas = StageQtyFormulas(current.Formulas, null);
+                if (current.Quantity == value && current.Formulas == formulas) continue;
+                RequireCommitmentCheck();
+                changes.Add((current.Id, child.Id, value, formulas));
                 if (changes.Count == 128)
                 {
                     WriteStageChildQuantities(conn, tx, stageParentId, changes);
@@ -452,10 +464,20 @@ public static partial class SqlServerStages
                 }
             }
             else
+            {
+                RequireCommitmentCheck();
                 CopyStageRow(conn, tx, stageId, stageSystemId, child.Id,
                     Convert.ToDecimal(value, CultureInfo.InvariantCulture), stageParentId);
+            }
         }
         if (changes.Count != 0) WriteStageChildQuantities(conn, tx, stageParentId, changes);
+
+        void RequireCommitmentCheck()
+        {
+            if (commitmentChecked) return;
+            RequireStageUncommitted(conn, tx, stageParentId);
+            commitmentChecked = true;
+        }
     }
 
     private static void WriteStageChildQuantities(SqlConnection conn, SqlTransaction tx, long parent,
@@ -968,7 +990,8 @@ public static partial class SqlServerStages
                 {
                     var stageSystemId = StageSystemFor(conn, tx, restId, fullId, row.SystemId);
                     var restParent = CopyStageRow(conn, tx, restId, stageSystemId, row.SrcId, want, null);
-                    SyncStageChildren(conn, tx, restId, row.SrcId, restParent, stageSystemId, row.Qty, want);
+                    SyncStageChildren(conn, tx, restId, row.SrcId, restParent, stageSystemId, row.Qty, want,
+                        commitmentChecked: true);
                     changed++;
                 }
             }
@@ -1098,8 +1121,9 @@ public static partial class SqlServerStages
         long fullId, long sourceId, long sourceSystemId, decimal sourceQty,
         decimal qty, long? currentId, string? qtyFormula, bool inlineEdit)
     {
+        var commitmentChecked = false;
         if (currentId is long protectedRow)
-            RequireUncommittedQuantity(conn, tx, protectedRow, qty);
+            commitmentChecked = RequireUncommittedQuantity(conn, tx, protectedRow, qty);
 
         if (qty <= (inlineEdit ? (decimal)Eps : 0m))
         {
@@ -1122,7 +1146,7 @@ public static partial class SqlServerStages
                     throw new DBConcurrencyException("Не подтверждена формула этапа.");
             }
             SyncStageChildren(conn, tx, stageId, sourceId, currentId.Value,
-                stageSystemId, sourceQty, qty);
+                stageSystemId, sourceQty, qty, commitmentChecked: true);
         }
         else
         {
@@ -1135,7 +1159,7 @@ public static partial class SqlServerStages
                 throw new DBConcurrencyException("Позиция этапа изменилась.");
             var parentSystem = StageSystemFor(conn, tx, stageId, fullId, sourceSystemId);
             SyncStageChildren(conn, tx, stageId, sourceId, currentId.Value,
-                parentSystem, sourceQty, qty);
+                parentSystem, sourceQty, qty, commitmentChecked);
         }
     }
 

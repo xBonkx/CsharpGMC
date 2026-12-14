@@ -25,7 +25,7 @@ public static partial class SqlServerStages
                 throw new SqlWriteDependencyException("Комплектующие остатка связаны с КС-2.");
             var row = sourceRows[source];
             SyncStageChildren(conn, tx, restId, source, root.Id, system, row.Qty,
-                StageAllocationCommandPolicy.ComputedRest(row.Rest));
+                StageAllocationCommandPolicy.ComputedRest(row.Rest), commitmentChecked: true);
         }
         if (repairs.Count != 0 && Scan().Count != 0)
             throw new InvalidDataException("Не подтверждены количества комплектующих остатка.");

@@ -78,7 +78,11 @@ public sealed class StageAndPaletteMenuSnapshotSourceTests
         var end = code.IndexOf("    private static decimal CurrentQty", start, StringComparison.Ordinal);
         Assert.True(end > start);
         var mutation = code[start..end];
-        Assert.Contains("RequireUncommittedQuantity(conn, tx, protectedRow, qty);", mutation);
+        Assert.Contains("commitmentChecked = RequireUncommittedQuantity(conn, tx, protectedRow, qty);", mutation);
+        Assert.Contains("parentSystem, sourceQty, qty, commitmentChecked);", mutation);
+        Assert.Contains("if (current.Quantity == value && current.Formulas == formulas) continue;", code);
+        Assert.Contains("RequireStageUncommitted(conn, tx, stageParentId);", code);
+        Assert.Contains("dp.contract_id=@stage AND dp.stage_sys_src=src.parent_id", code);
         Assert.Contains("qty <= (inlineEdit ? (decimal)Eps : 0m)", mutation);
         Assert.Contains("if (inlineEdit) DropEmptySystems", mutation);
         Assert.Contains("StageQtyFormulas(conn, tx, currentId.Value, qtyFormula)", mutation);

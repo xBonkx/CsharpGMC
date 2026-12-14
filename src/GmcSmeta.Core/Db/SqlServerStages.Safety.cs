@@ -111,11 +111,17 @@ public static partial class SqlServerStages
     /// KS, issued shipment or fixed shipment. Existing unsigned KS references
     /// are still protected from deletion by DropStageRow.
     /// </summary>
-    private static void RequireUncommittedQuantity(SqlConnection conn, SqlTransaction tx,
+    private static bool RequireUncommittedQuantity(SqlConnection conn, SqlTransaction tx,
         long stageRowId, decimal requestedQuantity)
     {
         if (!StageMutationPolicy.ChangesQuantity(CurrentQty(conn, tx, stageRowId), requestedQuantity))
-            return;
+            return false;
+        RequireStageUncommitted(conn, tx, stageRowId);
+        return true;
+    }
+
+    private static void RequireStageUncommitted(SqlConnection conn, SqlTransaction tx, long stageRowId)
+    {
         switch (StageRowCommitment(conn, tx, stageRowId, includeSignedAct: true))
         {
             case 1: throw new InvalidOperationException(
