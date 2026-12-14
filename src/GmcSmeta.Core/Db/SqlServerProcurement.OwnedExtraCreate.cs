@@ -96,6 +96,20 @@ public static partial class SqlServerProcurement
         return new(system, next, newOrder);
     }
 
+    internal static Task<ScopedBuySnapshot> ReadOwnedExtraCreationAsync(string cs, string nonce,
+        int contract, OwnedExtraCreate command, SqlWriteExecutionResult result, CancellationToken token = default)
+    {
+        SqlWriteReceipt.RequireConfirmed(command.Intent.ClientSessionId, command.Intent, result);
+        if (command.Intent.Changes.Single().Target.Id != contract || command.FixtureNonce != nonce)
+            throw new SqlWriteDependencyException("Квитанция относится к другому договору.");
+        return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+        {
+            var snapshot = CaptureOwnedBuySnapshot(conn, tx, contract, ct);
+            return snapshot with { ConfirmedExtraCreation =
+                (command.Intent.OperationId, command.CaptureConfirmedId(conn, tx, snapshot.Cursor, result, ct)) };
+        }, token);
+    }
+
     internal sealed class OwnedExtraCreate : ISqlWriteAdapter
     {
         internal const string FixtureKind = "fixture32_procurement_extra_create";
@@ -250,7 +264,8 @@ public static partial class SqlServerProcurement
         {
             SqlWriteReceipt.RequireConfirmed(owner, Intent, result);
             return current.ContractId == identity.ContractId && current.Cursor.IsCompletedContinuationOf(cursor) &&
-                current.ConfirmedExtraCreatedId is long id && current.Snapshot.Rows.Count(r => r.PositionId == id) == 1;
+                current.ConfirmedExtraCreation is { } evidence && evidence.OperationId == Intent.OperationId &&
+                evidence.PositionId is long id && current.Snapshot.Rows.Count(r => r.PositionId == id) == 1;
         }
     }
 }
