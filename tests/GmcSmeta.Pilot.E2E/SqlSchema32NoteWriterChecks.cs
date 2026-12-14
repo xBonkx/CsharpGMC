@@ -77,7 +77,8 @@ internal static class SqlSchema32NoteWriterChecks
             // Existing procurement identity and directory entries only. Seed
             // before guards on the owned synthetic catalog, never via new writers.
             using (var financeSeed = new SqlCommand("""
-                UPDATE dbo.contracts SET smr_mode=N'sum',discount_percent=7.5 WHERE id=@main;
+                UPDATE dbo.contracts SET smr_mode=N'sum',discount_percent=7.5,
+                    transport_note=N'{"pct":1.25} ' WHERE id=@main;
                 IF @@ROWCOUNT<>1 THROW 51007,'Missing main fixture',1;
                 UPDATE dbo.contracts SET smr_mode=N'percent' WHERE id=@percent;
                 IF @@ROWCOUNT<>1 THROW 51007,'Missing percent fixture',1;

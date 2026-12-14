@@ -86,11 +86,13 @@ public sealed class SqlTotalsArticleOriginal
     private readonly SqlWriteValue[] values;
     internal SqlWriteValue Locked { get; }
     internal SqlWriteValue SmrMode { get; }
+    // Null reference means not captured; a SqlWriteValue can represent SQL NULL.
+    internal SqlWriteValue? TransportNote { get; }
     internal bool Schema32Fixture { get; }
 
     private SqlTotalsArticleOriginal(long contractId, long objectId, Guid epoch, SqlWriteValue form, SqlWriteValue[] values, SqlWriteValue locked, SqlWriteValue smrMode,
-        bool schema32Fixture = false)
-    { ContractId = contractId; ObjectId = objectId; ProtocolEpoch = epoch; Form = form; this.values = values; Locked = locked; SmrMode = smrMode; Schema32Fixture = schema32Fixture; }
+        bool schema32Fixture = false, SqlWriteValue? transportNote = null)
+    { ContractId = contractId; ObjectId = objectId; ProtocolEpoch = epoch; Form = form; this.values = values; Locked = locked; SmrMode = smrMode; Schema32Fixture = schema32Fixture; TransportNote = transportNote; }
 
     public SqlWriteValue Value(SqlTotalsArticle article)
     {
@@ -100,6 +102,8 @@ public sealed class SqlTotalsArticleOriginal
 
     internal SqlWriteTarget Target(SqlTotalsArticle article) =>
         new(SqlWriteEntity.Contract, ContractId, SqlTotalsArticlePolicy.Column(article));
+
+    internal SqlWriteTarget TransportNoteTarget => new(SqlWriteEntity.Contract, ContractId, "transport_note");
 
     internal bool SameIdentity(SqlTotalsArticleOriginal other) =>
         ContractId == other.ContractId && ObjectId == other.ObjectId &&
@@ -188,16 +192,24 @@ public sealed class SqlTotalsArticleOriginal
         SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce,
             (conn, tx, ct) => Read(conn, tx, contractId, ct, schema32Fixture: true), token);
 
+    internal static string ReadSql(bool schema32Fixture, bool includeTransportNote)
+    {
+        var sql = schema32Fixture ? SqlPlainPositionRead.WithSchema32Eligibility(OriginalSql) : OriginalSql;
+        return includeTransportNote
+            ? sql.Replace("c.locked,c.smr_mode", "c.locked,c.smr_mode,c.transport_note", StringComparison.Ordinal)
+            : sql;
+    }
+
     internal static SqlTotalsArticleOriginal Read(SqlConnection conn, SqlTransaction tx, long contractId,
-        CancellationToken token = default, bool schema32Fixture = false)
+        CancellationToken token = default, bool schema32Fixture = false, bool includeTransportNote = false)
     {
         RequireReadTransaction(conn, tx, contractId, token);
-        var sql = schema32Fixture ? SqlPlainPositionRead.WithSchema32Eligibility(OriginalSql) : OriginalSql;
+        var sql = ReadSql(schema32Fixture, includeTransportNote);
         using var cmd = new SqlCommand(sql, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
-        var result = ReadCurrentResult(reader, contractId, token, schema32Fixture);
+        var result = ReadCurrentResult(reader, contractId, token, schema32Fixture, includeTransportNote);
         if (reader.NextResult()) throw new InvalidDataException("Unexpected totals article result.");
         token.ThrowIfCancellationRequested();
         return result;
@@ -205,7 +217,7 @@ public sealed class SqlTotalsArticleOriginal
 
     // Consume exactly one identity row. The caller owns the next result set.
     internal static SqlTotalsArticleOriginal ReadCurrentResult(SqlDataReader reader, long contractId,
-        CancellationToken token, bool schema32Fixture = false)
+        CancellationToken token, bool schema32Fixture = false, bool includeTransportNote = false)
     {
         token.ThrowIfCancellationRequested();
         if (!reader.Read()) throw new SqlWriteDependencyException("Totals document is missing, protected or outside narrow KP scope.");
@@ -213,9 +225,16 @@ public sealed class SqlTotalsArticleOriginal
         var values = new SqlWriteValue[SqlTotalsArticlePolicy.Articles.Length];
         for (var i = 0; i < values.Length; i++)
             values[i] = SqlWriteValue.From(reader.IsDBNull(i + 3) ? null : reader.GetDouble(i + 3));
+        SqlWriteValue? transportNote = null;
+        if (includeTransportNote)
+        {
+            if (!reader.IsDBNull(14) && reader.GetChars(14, 0, null, 0, 0) > SqlWriteBinaryCodec.MaxTextLength)
+                throw new SqlWriteDependencyException("Transport note exceeds the bounded text budget.");
+            transportNote = SqlWriteValue.From(reader.IsDBNull(14) ? null : reader.GetString(14));
+        }
         var result = new SqlTotalsArticleOriginal(contractId, SqlInteger.ReadInt64(reader, 1),
             reader.GetGuid(0), SqlWriteValue.From(reader.GetString(2)), values,
-            SqlWriteValue.From(SqlFlag.Read(reader, 12)), SqlWriteValue.From(reader.IsDBNull(13) ? null : reader.GetString(13)), schema32Fixture);
+            SqlWriteValue.From(SqlFlag.Read(reader, 12)), SqlWriteValue.From(reader.IsDBNull(13) ? null : reader.GetString(13)), schema32Fixture, transportNote);
         if (reader.Read()) throw new InvalidDataException("Ambiguous totals article original.");
         token.ThrowIfCancellationRequested();
         return result;
@@ -259,7 +278,15 @@ public sealed class SqlTotalsArticleOriginal
             if (!Value(article).Equals(change.Before)) throw new InvalidOperationException("Article receipt lost its original.");
             next[(int)article] = change.After;
         }
-        return new(ContractId, ObjectId, ProtocolEpoch, Form, next, Locked, SmrMode, Schema32Fixture);
+        var note = TransportNote;
+        var noteChange = receipt.Changes.SingleOrDefault(change => change.Target == TransportNoteTarget);
+        if (noteChange is not null)
+        {
+            if (note is null || !note.Equals(noteChange.Before))
+                throw new InvalidOperationException("Transport note receipt lost its original.");
+            note = noteChange.After;
+        }
+        return new(ContractId, ObjectId, ProtocolEpoch, Form, next, Locked, SmrMode, Schema32Fixture, note);
     }
 }
 
@@ -299,6 +326,27 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         if (!Guid.TryParseExact(nonce, "N", out _))
             throw new InvalidOperationException("Exact owned fixture nonce required.");
         return CreateCore(original, operationId, session, amounts, atomicGroupId, nonce);
+    }
+
+    // Manual transport purchase in Summary historically clears the calculator
+    // note and accepts signed numeric amounts (unlike the Totals entry field).
+    // Both changes and their exact inverse belong to the same existing writer.
+    internal static SqlTotalsArticleCommand CreateOwnedSummaryTransportCost(string nonce, SqlTotalsArticleOriginal original,
+        Guid operationId, Guid session, decimal? amount, Guid atomicGroupId)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        if (!Guid.TryParseExact(nonce, "N", out _) || !original.Schema32Fixture ||
+            original.TransportNote is not { } note || atomicGroupId == Guid.Empty)
+            throw new ArgumentException("Exact owned transport amount/note evidence required.");
+        if (amount is > NumberText.MaxNumber or < -NumberText.MaxNumber)
+            throw new ArgumentOutOfRangeException(nameof(amount));
+        var article = SqlTotalsArticle.TransportCost;
+        original.RequireEditable([article]);
+        return new(original, new(operationId, session, FixtureKind,
+            [new(original.Target(article), original.Value(article),
+                SqlWriteValue.From(amount is null ? null : (object)(double)amount.Value)),
+             new(original.TransportNoteTarget, note, SqlWriteValue.From(""))],
+            original.Dependencies([article]), atomicGroupId, original.ProtocolEpoch), nonce);
     }
 
     private static SqlTotalsArticleCommand CreateCore(SqlTotalsArticleOriginal original, Guid operationId, Guid session,
@@ -344,26 +392,34 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireIntent(intent);
-        var current = SqlTotalsArticleOriginal.Read(conn, tx, original.ContractId, schema32Fixture: FixtureNonce is not null);
+        var note = intent.Changes.SingleOrDefault(change => change.Target == original.TransportNoteTarget);
+        var current = SqlTotalsArticleOriginal.Read(conn, tx, original.ContractId,
+            schema32Fixture: FixtureNonce is not null, includeTransportNote: note is not null);
         if (!original.SameIdentity(current)) throw new SqlWriteDependencyException("Totals document identity changed.");
         SqlWriteConflict? conflict = null;
         var conflicts = 0;
-        var articles = intent.Changes.Select(c => SqlTotalsArticlePolicy.Articles.Single(a => original.Target(a) == c.Target)).ToArray();
+        var articleChanges = intent.Changes.Where(change => change.Target != original.TransportNoteTarget).ToArray();
+        var articles = articleChanges.Select(c => SqlTotalsArticlePolicy.Articles.Single(a => original.Target(a) == c.Target)).ToArray();
         current.RequireEditable(articles);
         if (articles.Any(SqlTotalsArticlePolicy.IsClient) && !original.Locked.Equals(current.Locked) ||
             articles.Any(a => SqlTotalsArticlePolicy.RequiredMode(a) is not null) && !original.SmrMode.Equals(current.SmrMode))
             throw new SqlWriteDependencyException("Displayed client article editability changed.");
         for (var i = 0; i < articles.Length; i++)
         {
-            var change = intent.Changes[i];
+            var change = articleChanges[i];
             var observed = current.Value(articles[i]);
             if (observed.Equals(change.Expected)) continue;
             conflict ??= new(change.Target, change.Expected, observed, change.Desired, Isolated: false);
             conflicts++;
         }
+        if (note is not null && !note.Expected.Equals(current.TransportNote))
+        {
+            conflict ??= new(note.Target, note.Expected, current.TransportNote!, note.Desired, Isolated: false);
+            conflicts++;
+        }
         if (conflict is not null) throw new SqlWriteConflictException(conflict with { Isolated = conflicts == 1 });
         if (intent.Changes.All(c => c.Expected.Equals(c.Desired)))
-            return new(intent, intent.Changes.Select((c, i) => new SqlWriteAppliedChange(c.Target, current.Value(articles[i]), current.Value(articles[i]))));
+            return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
 
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx, CommandTimeout = 30 };
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = original.ContractId;
@@ -376,7 +432,7 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         var audit = new List<string>();
         for (var i = 0; i < articles.Length; i++)
         {
-            var change = intent.Changes[i];
+            var change = articleChanges[i];
             var column = "[" + SqlTotalsArticlePolicy.Column(articles[i]) + "]";
             var suffix = i.ToString(CultureInfo.InvariantCulture);
             var before = "@before" + suffix;
@@ -393,6 +449,18 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
                 change.Target.Field + ": «" + Display(change.Expected) + "» → «" + Display(change.Desired) + "»";
             audit.Add("(@ts,@user,N'contract',@id,N'update'," + details + ",@id,NULL)");
         }
+        if (note is not null)
+        {
+            cmd.Parameters.Add("@beforeNote", SqlDbType.NVarChar, -1).Value = note.Expected.Value ?? DBNull.Value;
+            guards.Add("((CONVERT(varbinary(max),transport_note)=CONVERT(varbinary(max),@beforeNote) " +
+                "AND DATALENGTH(transport_note)=DATALENGTH(@beforeNote)) OR (transport_note IS NULL AND @beforeNote IS NULL))");
+            if (!note.Expected.Equals(note.Desired))
+            {
+                cmd.Parameters.Add("@afterNote", SqlDbType.NVarChar, -1).Value = note.Desired.Value ?? DBNull.Value;
+                setters.Add("transport_note=@afterNote");
+                audit.Add("(@ts,@user,N'contract',@id,N'update',N'transport_note: manual cost/history',@id,NULL)");
+            }
+        }
         // A different article may commit before this row is actually updated.
         // Deleted values at our UPDATE (not the earlier read) pin the real
         // unselected predecessor without an extra lock or SQL round trip.
@@ -400,32 +468,36 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         foreach (var article in unselected)
             output.Add("deleted.[" + SqlTotalsArticlePolicy.Column(article) + "]");
         var actualColumns = Enumerable.Range(0, output.Count).Select(i => "v" + i.ToString(CultureInfo.InvariantCulture)).ToArray();
+        var noteColumns = note is null ? "" : ",note_before nvarchar(max) NULL,note_after nvarchar(max) NULL";
+        var noteOutput = note is null ? "" : ",deleted.transport_note,inserted.transport_note";
+        var noteSelect = note is null ? "" : ",note_before,note_after";
         cmd.CommandText = "SET NOCOUNT ON; DECLARE @actual TABLE(" +
             string.Join(",", actualColumns.Select(c => c + " float NULL")) +
-            ",locked_before bit NULL,mode_before nvarchar(max) NULL); UPDATE dbo.contracts SET " +
+            ",locked_before bit NULL,mode_before nvarchar(max) NULL" + noteColumns + "); UPDATE dbo.contracts SET " +
             string.Join(",", setters) + " OUTPUT " + string.Join(",", output) +
-            ",deleted.locked,deleted.smr_mode INTO @actual WHERE id=@id AND object_id=@object AND " +
+            ",deleted.locked,deleted.smr_mode" + noteOutput + " INTO @actual WHERE id=@id AND object_id=@object AND " +
             string.Join(" AND ", guards) + "; IF @@ROWCOUNT<>1 THROW 51007,'Guarded totals article changed',1; " +
             "INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id) VALUES " +
             string.Join(",", audit) + "; IF @@ROWCOUNT<>" + audit.Count.ToString(CultureInfo.InvariantCulture) +
-            " THROW 51007,'Totals audit incomplete',1; SELECT " + string.Join(",", actualColumns) + ",locked_before,mode_before FROM @actual;" +
-            (FixtureNonce is not null ? SqlPlainPositionRead.WithSchema32Eligibility(SqlTotalsArticleOriginal.OriginalSql) :
-                SqlTotalsArticleOriginal.OriginalSql);
+            " THROW 51007,'Totals audit incomplete',1; SELECT " + string.Join(",", actualColumns) + ",locked_before,mode_before" + noteSelect + " FROM @actual;" +
+            SqlTotalsArticleOriginal.ReadSql(FixtureNonce is not null, note is not null);
         using var reader = cmd.ExecuteReader();
         if (!reader.Read()) throw new InvalidDataException("Missing totals article receipt.");
         var actual = new SqlWriteAppliedChange[articles.Length];
         for (var i = 0; i < actual.Length; i++)
-            actual[i] = new(intent.Changes[i].Target, ReadValue(i * 2), ReadValue(i * 2 + 1));
+            actual[i] = new(articleChanges[i].Target, ReadValue(i * 2), ReadValue(i * 2 + 1));
         var untouched = new SqlWriteValue[unselected.Length];
         for (var i = 0; i < untouched.Length; i++) untouched[i] = ReadValue(actual.Length * 2 + i);
         var lockedBefore = SqlWriteValue.From(SqlFlag.Read(reader, actualColumns.Length));
         var modeBefore = SqlWriteValue.From(reader.IsDBNull(actualColumns.Length + 1)
             ? null : reader.GetString(actualColumns.Length + 1));
+        var actualNote = note is null ? null : new SqlWriteAppliedChange(note.Target,
+            ReadText(actualColumns.Length + 2), ReadText(actualColumns.Length + 3));
         if (reader.Read() || !reader.NextResult()) throw new InvalidDataException("Ambiguous totals article receipt.");
         // OUTPUT reflects the UPDATE, not later writes by contract or audit triggers.
         // Reuse the same bounded eligibility/identity projection after all DML.
         var final = SqlTotalsArticleOriginal.ReadCurrentResult(reader, original.ContractId, default,
-            schema32Fixture: FixtureNonce is not null);
+            schema32Fixture: FixtureNonce is not null, includeTransportNote: note is not null);
         if (reader.NextResult()) throw new InvalidDataException("Unexpected totals article verification result.");
         if (!current.SameIdentity(final) || !lockedBefore.Equals(final.Locked) || !modeBefore.Equals(final.SmrMode))
             throw new SqlWriteDependencyException("Totals document dependencies changed during the write.");
@@ -436,9 +508,17 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
             if (!final.Value(article).Equals(expected))
                 throw new SqlWriteDependencyException("Totals article verification changed a selected or unrelated value.");
         }
-        return new(intent, actual);
+        if (actualNote is not null && !actualNote.After.Equals(final.TransportNote))
+            throw new SqlWriteDependencyException("Transport note verification changed the selected value.");
+        return new(intent, actualNote is null ? actual : actual.Append(actualNote));
 
         SqlWriteValue ReadValue(int ordinal) => SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetDouble(ordinal));
+        SqlWriteValue ReadText(int ordinal)
+        {
+            if (!reader.IsDBNull(ordinal) && reader.GetChars(ordinal, 0, null, 0, 0) > SqlWriteBinaryCodec.MaxTextLength)
+                throw new SqlWriteDependencyException("Transport note receipt exceeds the bounded text budget.");
+            return SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal));
+        }
         static string Display(SqlWriteValue value) => value.Value is double d ? d.ToString("R", CultureInfo.InvariantCulture) : "";
     }
 }

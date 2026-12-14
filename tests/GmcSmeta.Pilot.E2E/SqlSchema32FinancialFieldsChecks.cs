@@ -449,6 +449,69 @@ internal static class SqlSchema32FinancialFieldsChecks
         }
         Pass("s1_schema32_article_rejects_trigger_rewritten_and_collateral_amounts");
 
+        // Summary manual cost is not the Totals field: it clears the exact
+        // calculator note, supports negative adjustments, and restores both.
+        SqlTotalsArticleOriginal Transport(int? doc=null)=>SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>SqlTotalsArticleOriginal.Read(conn,tx,doc??contract,ct,schema32Fixture:true,includeTransportNote:true),default)
+            .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        SqlTotalsArticleCommand ManualTransport(SqlTotalsArticleOriginal basis,decimal? value,Guid? owner=null)=>
+            SqlTotalsArticleCommand.CreateOwnedSummaryTransportCost(nonce,basis,Guid.NewGuid(),owner??session,value,Guid.NewGuid());
+        var transportOriginal=Transport();
+        Check(transportOriginal.TransportNote is { Value:string text } && text.EndsWith(" ",StringComparison.Ordinal),
+            "Exact calculator note seed missing or normalized.");
+        Refuse<ArgumentException>(()=>ManualTransport(A(),-15m));
+        var staleNote=ManualTransport(transportOriginal,-15m);
+        var peerClear=ManualTransport(transportOriginal,120m,peer); // cost unchanged, only the note changes
+        var peerClearAck=SaveA(peerClear);
+        Check(Transport().TransportNote!.Equals(SqlWriteValue.From("")),"Manual cost did not clear the calculator note.");
+        Check(Execute(staleNote.Intent,staleNote).State==SqlWriteExecutionState.Rejected,
+            "Manual cost accepted a changed calculator note.");
+        AV(SqlTotalsArticle.TransportCost,120d);
+        SaveA(peerClear.CreateInverse(peer,peerClearAck,Guid.NewGuid()));
+        var manual=ManualTransport(transportOriginal,-15m);
+        var manualAck=SaveA(manual);
+        AV(SqlTotalsArticle.TransportCost,-15d);
+        Check(manualAck.Receipt?.Changes.Count==2 && Transport().TransportNote!.Equals(SqlWriteValue.From("")),
+            "Manual cost/note receipt incomplete.");
+        var undoManual=manual.CreateInverse(session,manualAck,Guid.NewGuid());
+        SaveA(undoManual);
+        Check(Transport().TransportNote!.Equals(transportOriginal.TransportNote),"Manual cost inverse lost calculator JSON or trailing space.");
+        AV(SqlTotalsArticle.TransportCost,120d);
+        var signedTransport=Transport(signedContract);
+        var signedManual=ManualTransport(signedTransport,42m);
+        var signedManualAck=SaveA(signedManual);
+        AV(SqlTotalsArticle.TransportCost,42d,signedContract);
+        SaveA(signedManual.CreateInverse(session,signedManualAck,Guid.NewGuid()));
+        AV(SqlTotalsArticle.TransportCost,signedTransport.Value(SqlTotalsArticle.TransportCost).Value,signedContract);
+        var noteFault=ManualTransport(transportOriginal,-17m);
+        var notePrepared=SqlWriteExecutor.Prepare(noteFault.Intent,noteFault);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prior=SqlWritePreparation.Read(conn,fault,notePrepared.ExecutionScope,notePrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Transport note fault needs a fresh operation.");
+            using var trigger=new SqlCommand("""
+                CREATE TRIGGER dbo.s1_fixture_transport_after_audit ON dbo.change_log AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE c SET transport_note=N' ' FROM dbo.contracts c
+                    WHERE c.transport_cost=-17 AND EXISTS(SELECT 1 FROM inserted i WHERE i.contract_id=c.id AND i.entity=N'contract');
+                END;
+                """,conn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=noteFault.Apply(conn,fault,noteFault.Intent); }
+            catch(SqlWriteDependencyException ex) when(ex.Message=="Transport note verification changed the selected value.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Manual transport accepted post-audit note mutation.");
+        }
+        Check(Transport().TransportNote!.Equals(transportOriginal.TransportNote),"Faulted manual cost changed transport note.");
+        AV(SqlTotalsArticle.TransportCost,120d);
+        Pass("s1_schema32_summary_transport_cost_note_exact_history_signed_and_post_audit_rollback");
+
         var articleBoot=SqlTotalsArticleFeed.CaptureOwnedSchema32Async(cs,nonce,contract,SqlPositionFeedFields.ContractTotalsArticles)
             .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
         var articleGate=new SqlNoteFeedPublicationGate(articleBoot.View,articleBoot.Cursor);
