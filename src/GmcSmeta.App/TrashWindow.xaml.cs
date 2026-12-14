@@ -21,6 +21,7 @@ public partial class TrashWindow : Window
     private readonly long _scopedFullId;
     private readonly Guid _scopedEpoch;
     internal SqlStageRestoreCommand.Original? ScopedSelection { get; private set; }
+    internal SqlTrashForgetCommand.Original? ScopedForgetSelection { get; private set; }
     private string _revision = "";
     private bool _commitUncertain;
     private bool _mutationBusy;
@@ -49,8 +50,8 @@ public partial class TrashWindow : Window
         InitializeComponent();
         if (scopedNonce is not null)
         {
-            Title = "Корзина этапов открытого КП";
-            ForgetButton.Visibility = Visibility.Collapsed;
+            Title = "Корзина — этапы открытого КП и отдельные записи";
+            TrashGrid.SelectionChanged += (_, _) => RefreshScopedSelectionButtons();
         }
         RestoreButton.IsEnabled = ForgetButton.IsEnabled = false;
         EmptyText.Text = "Загрузка корзины…";
@@ -76,7 +77,7 @@ public partial class TrashWindow : Window
             {
                 var (entries, revision) = _scopedNonce is { } nonce
                     ? (await SqlServerTrash.ReadOwnedStageEntriesAsync(_connectionString, nonce,
-                        _scopedFullId, _scopedEpoch, token).ConfigureAwait(false), "")
+                        _scopedFullId, _scopedEpoch, token, includeStandalone: true).ConfigureAwait(false), "")
                     : SqlServerTrash.ReadSnapshot(_connectionString, token);
                 var rows = new List<Row>(entries.Count);
                 foreach (var entry in entries)
@@ -95,7 +96,7 @@ public partial class TrashWindow : Window
             if (!_commitUncertain && _canWrite)
             {
                 _revision = snapshot.Revision;
-                RestoreButton.IsEnabled = hasData;
+                RestoreButton.IsEnabled = _scopedNonce is null && hasData;
                 ForgetButton.IsEnabled = _scopedNonce is null && hasData;
             }
         }
@@ -110,7 +111,18 @@ public partial class TrashWindow : Window
         finally
         {
             _loadCancellation = null;
+            RefreshScopedSelectionButtons();
         }
+    }
+
+    private void RefreshScopedSelectionButtons()
+    {
+        if (_scopedNonce is null) return;
+        var ready = _canWrite && IsLoaded && _loadCancellation is null && !_mutationBusy &&
+            !_commitUncertain && TrashGrid.SelectedItems.Count == 1;
+        var row = ready ? TrashGrid.SelectedItem as Row : null;
+        RestoreButton.IsEnabled = row is not null && row.Entry.StageOf == _scopedFullId;
+        ForgetButton.IsEnabled = row is not null && row.Entry.StageOf is null;
     }
 
     private long? CurrentId() => TrashGrid.SelectedItem is Row row ? row.Id : null;
@@ -183,31 +195,44 @@ public partial class TrashWindow : Window
         if (Restored is not null) DialogResult = true; // main window opens the restored item
     }
 
-    private async Task SelectScopedStageAsync(string nonce)
+    private async Task SelectScopedStageAsync(string nonce, bool forget = false)
     {
         if (!_canWrite || !IsLoaded || _loadCancellation is not null || _mutationBusy || _commitUncertain ||
-            TrashGrid.SelectedItems.Count != 1 || TrashGrid.SelectedItem is not Row row) return;
+            TrashGrid.SelectedItems.Count != 1 || TrashGrid.SelectedItem is not Row row ||
+            (forget ? row.Entry.StageOf is not null : row.Entry.StageOf != _scopedFullId)) return;
         using var cancellation = new CancellationTokenSource();
         _loadCancellation = cancellation;
         var token = cancellation.Token;
-        RestoreButton.IsEnabled = false;
+        RestoreButton.IsEnabled = ForgetButton.IsEnabled = false;
         TrashGrid.IsEnabled = false;
-        EmptyText.Text = "Проверка этапа и распределения…";
+        EmptyText.Text = forget ? "Проверка снимка корзины…" : "Проверка этапа и распределения…";
         EmptyText.Visibility = Visibility.Visible;
         var reload = false;
         try
         {
-            var original = await SqlStageRestoreCommand.CaptureOwnedEntryAsync(_connectionString, nonce,
-                row.Entry, _scopedFullId, _scopedEpoch, token);
+            SqlStageRestoreCommand.Original? original = null;
+            SqlTrashForgetCommand.Original? discard = null;
+            if (forget)
+                discard = await SqlTrashForgetCommand.CaptureOwnedEntryAsync(_connectionString, nonce,
+                    row.Entry, _scopedEpoch, token);
+            else
+                original = await SqlStageRestoreCommand.CaptureOwnedEntryAsync(_connectionString, nonce,
+                    row.Entry, _scopedFullId, _scopedEpoch, token);
             if (token.IsCancellationRequested || !IsLoaded || !ReferenceEquals(TrashGrid.SelectedItem, row)) return;
+            var caption = forget ? "Удалить навсегда" : "Восстановление этапа";
+            var details = forget
+                ? "Снимок будет удалён без возможности возврата. Связанные архивы и файлы проверяются на сервере."
+                : "Этап получит новый ID, распределение и остаток будут пересчитаны.";
             if (MessageBox.Show(this,
-                $"Восстановить «{row.Title}»?\nКарточка: {row.ObjectName}. Позиций: {row.RowsText}.\n" +
-                "Этап получит новый ID, распределение и остаток будут пересчитаны. " +
-                "При изменении исходных данных операция будет отклонена.",
-                "Восстановление этапа", MessageBoxButton.YesNo, MessageBoxImage.Question,
+                $"{(forget ? "Удалить навсегда" : "Восстановить")} «{row.Title}»?\nКарточка: {row.ObjectName}. Позиций: {row.RowsText}.\n" +
+                details + " При изменении исходных данных операция будет отклонена.",
+                caption, MessageBoxButton.YesNo, forget ? MessageBoxImage.Warning : MessageBoxImage.Question,
                 MessageBoxResult.No) != MessageBoxResult.Yes) return;
             if (!token.IsCancellationRequested && IsLoaded && ReferenceEquals(TrashGrid.SelectedItem, row))
+            {
                 ScopedSelection = original;
+                ScopedForgetSelection = discard;
+            }
         }
         catch (Exception ex)
         {
@@ -215,7 +240,7 @@ public partial class TrashWindow : Window
             reload = true;
             var ticket = new ErrorLog().Record(ErrorCategory.TrashRejected, ex);
             MessageBox.Show(this, ex is SqlWriteDependencyException ? ex.Message : ticket.Notification,
-                "Корзина этапов", MessageBoxButton.OK, MessageBoxImage.Warning);
+                "Корзина", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
         {
@@ -223,17 +248,21 @@ public partial class TrashWindow : Window
             if (IsLoaded && !token.IsCancellationRequested)
             {
                 TrashGrid.IsEnabled = true;
-                RestoreButton.IsEnabled = TrashGrid.SelectedItem is Row;
+                RefreshScopedSelectionButtons();
                 EmptyText.Visibility = Visibility.Collapsed;
             }
         }
-        if (ScopedSelection is not null && IsLoaded) DialogResult = true;
+        if ((ScopedSelection is not null || ScopedForgetSelection is not null) && IsLoaded) DialogResult = true;
         else if (reload && IsLoaded) await SafeReloadAsync();
     }
 
     private async Task ForgetAsync()
     {
-        if (_scopedNonce is not null) return; // no legacy fallback in scoped selector
+        if (_scopedNonce is { } nonce)
+        {
+            await SelectScopedStageAsync(nonce, forget: true);
+            return; // no legacy fallback in scoped selector
+        }
         if (!_canWrite || !IsLoaded || _loadCancellation is not null || _mutationBusy || _commitUncertain ||
             string.IsNullOrWhiteSpace(_revision) || TrashGrid.SelectedItems.Count != 1 ||
             TrashGrid.SelectedItem is not Row row) return;
