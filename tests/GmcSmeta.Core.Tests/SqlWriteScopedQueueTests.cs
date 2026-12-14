@@ -202,6 +202,17 @@ public sealed class SqlWriteScopedQueueTests
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             var duplicate = Command(session, epoch, 2);
+            var legacyAttempts = 0;
+            var legacy = new ContractCellSaveQueue(_ =>
+            {
+                legacyAttempts++;
+                return Task.FromResult(ContractCellSaveQueue.Receipt.Success("legacy"));
+            });
+            Assert.False((await legacy.Enqueue(new(2, "note", "wrong protocol"), reservation)).Saved);
+            Assert.True(legacy.Blocked);
+            Assert.Equal(0, legacyAttempts);
+            Assert.Throws<InvalidOperationException>(() => legacy.EnqueueScoped(duplicate, reservation));
+            Assert.Throws<InvalidOperationException>(() => queue.Enqueue(new(2, "note", "wrong protocol"), reservation));
             var rejected = await queue.EnqueueScoped(duplicate, reservation);
             Assert.False(rejected.Saved);
             Assert.Same(duplicate.Intent, rejected.ScopedIntent);
@@ -276,6 +287,34 @@ public sealed class SqlWriteScopedQueueTests
         original.Dispose();
         await waiting.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(0, attempts);
+
+        // The inverse direction must also preserve the accepted legacy ticket.
+        var legacyGate = new OrderedWriteGate();
+        var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var legacy = new ContractCellSaveQueue(async (_, ticket) =>
+        {
+            await ticket!.WaitAsync();
+            entered.TrySetResult(true);
+            await finish.Task;
+            return ContractCellSaveQueue.Receipt.Success("legacy");
+        });
+        var legacyTicket = legacyGate.Reserve();
+        var pending = legacy.Enqueue(new(1, "note", "original"), legacyTicket);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False((await queue.EnqueueScoped(command, legacyTicket)).Saved);
+            Assert.False((await legacy.Enqueue(new(2, "note", "duplicate"), legacyTicket)).Saved);
+            using var next = legacyGate.Reserve();
+            var nextWait = next.WaitAsync();
+            Assert.False(nextWait.IsCompleted);
+            finish.TrySetResult(true);
+            Assert.True((await pending.WaitAsync(TimeSpan.FromSeconds(5))).Saved);
+            await nextWait.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(0, attempts);
+        }
+        finally { finish.TrySetResult(true); }
     }
 
 

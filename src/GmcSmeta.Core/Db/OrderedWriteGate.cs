@@ -27,7 +27,7 @@ public sealed class OrderedWriteGate
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _claimed;
         private int _released;
-        private int _scopedAdmission;
+        private int _queueAdmission;
 
         internal Ticket(Task predecessor, object gateIdentity, long sequence)
         {
@@ -39,9 +39,9 @@ public sealed class OrderedWriteGate
         internal long Sequence { get; }
         // Transfer once, independently of physical WaitAsync. A duplicate
         // submitter must never dispose a ticket already owned by a consumer.
-        internal bool TryAdmitScoped() => Interlocked.CompareExchange(ref _scopedAdmission, 1, 0) == 0;
-        internal bool HasScopedAdmission => Volatile.Read(ref _scopedAdmission) != 0;
-        internal bool AvailableForScopedDispatch => Volatile.Read(ref _claimed) == 0 && Volatile.Read(ref _released) == 0;
+        internal bool TryAdmitQueue() => Interlocked.CompareExchange(ref _queueAdmission, 1, 0) == 0;
+        internal bool HasQueueAdmission => Volatile.Read(ref _queueAdmission) != 0;
+        internal bool AvailableForQueueDispatch => Volatile.Read(ref _claimed) == 0 && Volatile.Read(ref _released) == 0;
         internal Task Completion => _done.Task;
         internal bool ImmediatelyFollows(Ticket previous) => ReferenceEquals(_predecessor, previous.Completion);
 

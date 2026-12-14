@@ -86,7 +86,7 @@ public sealed class ContractCellSaveQueue
     {
         if (_scoped is not null)
         {
-            if (reservation is { HasScopedAdmission: false }) reservation.Dispose();
+            DiscardUnusedReservation(reservation);
             throw new InvalidOperationException("Legacy edits are not admitted to a scoped queue.");
         }
         return EnqueueCore(edit with { AfterIsolatedConflict = false }, reservation, null);
@@ -98,10 +98,19 @@ public sealed class ContractCellSaveQueue
         ArgumentNullException.ThrowIfNull(reservation);
         if (_scoped is null)
         {
-            if (!reservation.HasScopedAdmission) reservation.Dispose();
+            DiscardUnusedReservation(reservation);
             throw new InvalidOperationException("Scoped edits are not admitted to a legacy queue.");
         }
         return EnqueueCore(null, reservation, command);
+    }
+
+    // A wrong-protocol caller may discard only an unused ticket it successfully
+    // transfers to itself. In particular it must not release another queue's
+    // accepted prefix or a direct writer's already claimed reservation.
+    private static void DiscardUnusedReservation(OrderedWriteGate.Ticket? reservation)
+    {
+        if (reservation is not null && reservation.TryAdmitQueue() && reservation.AvailableForQueueDispatch)
+            reservation.Dispose();
     }
 
     // Candidate UI-owner bridge: use the EXISTING FIFO and document gate.
@@ -142,8 +151,8 @@ public sealed class ContractCellSaveQueue
         {
             // Reserve/pre-admission exceptions must not strand a pending marker.
             // A transferred ticket remains owned by the queue.
-            if (reservation is not null && !reservation.HasScopedAdmission) reservation.Dispose();
-            if (reservation is null || !reservation.HasScopedAdmission) protection.Dispose();
+            if (reservation is not null && !reservation.HasQueueAdmission) reservation.Dispose();
+            if (reservation is null || !reservation.HasQueueAdmission) protection.Dispose();
             throw;
         }
     }
@@ -182,9 +191,9 @@ public sealed class ContractCellSaveQueue
                 var ticket = reservation!;
                 // Transfer before any rejection that might dispose the reservation.
                 // A repeated submission must not release another in-flight entry.
-                if (!ticket.TryAdmitScoped())
+                if (!ticket.TryAdmitQueue())
                     return Task.FromResult(RefuseScoped(command, "Повтор резерва очереди SQL."));
-                if (!ticket.AvailableForScopedDispatch)
+                if (!ticket.AvailableForQueueDispatch)
                     return Task.FromResult(RefuseScoped(command, "Резерв очереди SQL недоступен."));
                 if (_blocked || _sealed)
                 {
@@ -207,12 +216,25 @@ public sealed class ContractCellSaveQueue
                 _scopedGateIdentity ??= ticket.GateIdentity;
                 _lastScopedSequence = ticket.Sequence;
             }
-            else if (_blocked)
+            else
             {
-                reservation?.Dispose();
-                return Task.FromResult(Receipt.Reject(
-                    "Правка не отправлена: предыдущая операция не подтверждена SQL Server.",
-                    _firstFailure?.Revision ?? ""));
+                // Legacy and scoped admissions share the same one-time transfer.
+                // Never dispose a duplicate or already-claimed reservation: its
+                // original owner can still be writing under the ordered gate.
+                if (reservation is not null && (!reservation.TryAdmitQueue() || !reservation.AvailableForQueueDispatch))
+                {
+                    _blocked = true;
+                    var refused = Receipt.Reject("Правка не отправлена: резерв очереди SQL недоступен.");
+                    _firstFailure ??= refused;
+                    return Task.FromResult(refused);
+                }
+                if (_blocked)
+                {
+                    reservation?.Dispose();
+                    return Task.FromResult(Receipt.Reject(
+                        "Правка не отправлена: предыдущая операция не подтверждена SQL Server.",
+                        _firstFailure?.Revision ?? ""));
+                }
             }
             var bytes = command?.Intent.EncodedPayloadBytes ?? 0;
             if (command is not null && (_outstanding >= SqlWriteQueueMode.MaxPendingCommands ||
