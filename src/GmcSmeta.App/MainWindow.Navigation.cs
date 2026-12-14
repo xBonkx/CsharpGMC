@@ -16,7 +16,11 @@ public partial class MainWindow
     private bool _navigationRefreshInProgress;
     private CancellationTokenSource? _navigationRefreshCancellation;
 
-    private void CancelNavigationRefresh() => _navigationRefreshCancellation?.Cancel();
+    private void CancelNavigationRefresh()
+    {
+        _navigationRefreshCancellation?.Cancel();
+        _ownedTreeWorkspaceRead?.Cancel();
+    }
     private long _navigationDataGeneration;
 
     internal void InitializeWorkspaceNavigation()
