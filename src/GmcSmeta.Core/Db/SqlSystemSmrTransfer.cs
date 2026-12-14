@@ -15,12 +15,11 @@ internal static class SqlSystemSmrTransfer
     internal sealed record Change(long Id, SqlWriteValue Before, SqlWriteValue After);
 
     private const string ReadSql = """
-        SELECT sy.id, COALESCE(SUM(p.work_sell*COALESCE(p.qty,0)),0), MAX(sy.[order])
+        SELECT sy.id, COALESCE(SUM(p.work_sell*COALESCE(p.qty,0)),0), MAX(sy.[order]), sy.smr_amount
         FROM dbo.systems sy
         JOIN dbo.positions p ON p.system_id=sy.id AND p.parent_id IS NULL
           AND ISNULL(p.out_of_kp,0)=0 AND p.work_sell IS NOT NULL
-        WHERE sy.contract_id=@id GROUP BY sy.id ORDER BY MAX(sy.[order]), sy.id;
-        SELECT id,smr_amount FROM dbo.systems WHERE contract_id=@id;
+        WHERE sy.contract_id=@id GROUP BY sy.id, sy.smr_amount ORDER BY MAX(sy.[order]), sy.id;
         """;
 
     internal static IReadOnlyList<Entry> Read(SqlConnection conn, SqlTransaction tx, long contractId,
@@ -67,29 +66,22 @@ internal static class SqlSystemSmrTransfer
                 throw new SqlWriteDependencyException("SMR transfer has act or linked system dependencies.");
             if (!reader.NextResult()) throw new InvalidDataException("Missing transfer amounts.");
         }
-        var amounts = new List<(long Id, decimal Amount)>();
+        var entries = new List<Entry>();
+        var seen = new HashSet<long>();
         while (reader.Read())
         {
             token.ThrowIfCancellationRequested();
-            if (scoped && amounts.Count == BatchSize)
+            if (scoped && entries.Count == BatchSize)
                 throw new SqlWriteDependencyException("SMR transfer exceeds bounded system scope.");
-            amounts.Add((SqlInteger.ReadInt64(reader, 0), Money.FromDouble(FinanceReader.PythonRound(
-                Convert.ToDouble(reader.GetValue(1), CultureInfo.InvariantCulture), 2))));
-        }
-        if (!reader.NextResult()) throw new InvalidDataException("Missing system SMR originals.");
-        var expected = amounts.Select(a => a.Id).ToHashSet();
-        if (expected.Count != amounts.Count) throw new InvalidDataException("Duplicate SMR system.");
-        var originals = new Dictionary<long, SqlWriteValue>(expected.Count);
-        while (reader.Read())
-        {
-            token.ThrowIfCancellationRequested();
             var id = SqlInteger.ReadInt64(reader, 0);
-            if (expected.Contains(id) && !originals.TryAdd(id, ReadValue(reader, 1)))
-                throw new InvalidDataException("Ambiguous system SMR original.");
+            if (!seen.Add(id)) throw new InvalidDataException("Duplicate SMR system.");
+            var amount = Money.FromDouble(FinanceReader.PythonRound(
+                Convert.ToDouble(reader.GetValue(1), CultureInfo.InvariantCulture), 2));
+            entries.Add(new Entry(id, amount, ReadValue(reader, 3)));
         }
-        if (reader.NextResult() || originals.Count != amounts.Count)
-            throw new SqlWriteDependencyException("SMR system membership changed.");
-        return (identity, amounts.Select(a => new Entry(a.Id, a.Amount, originals[a.Id])).ToArray());
+        if (reader.NextResult())
+            throw new InvalidDataException("Unexpected system SMR transfer result.");
+        return (identity, entries.ToArray());
     }
 
     private static SqlWriteValue ReadValue(SqlDataReader reader, int ordinal) =>
