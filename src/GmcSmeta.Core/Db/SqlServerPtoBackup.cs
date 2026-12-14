@@ -117,6 +117,7 @@ public static class SqlServerPtoBackup
         _=new SqlServerPto(connection);
         using var conn=Open(connection);
         using var tx=conn.BeginTransaction(IsolationLevel.Serializable);
+        SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn,tx);
         using(var lockCmd=new SqlCommand(
             "DECLARE @r int; EXEC @r=sys.sp_getapplock "+
             "@Resource=N'GMC.PTO.Restore',@LockMode='Exclusive',@LockOwner='Transaction',"+

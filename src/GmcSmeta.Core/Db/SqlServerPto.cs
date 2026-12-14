@@ -124,6 +124,7 @@ IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.gmc_pto_r
     {
         using var conn=Open();
         using var tx=conn.BeginTransaction();
+        SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn,tx);
         Lock(conn,tx,"GMC.PTO.Schema");
         using var cmd=new SqlCommand(Schema,conn,tx){CommandTimeout=45};
         cmd.ExecuteNonQuery();tx.Commit();
@@ -213,9 +214,10 @@ IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.gmc_pto_r
         using var tx=conn.BeginTransaction(IsolationLevel.Serializable);
         // For a new source snapshot or VOR from KS, hold the shared estimate
         // revision through COMMIT. Old package edits/copies keep their snapshots.
-        if(expectedSourceRevision is not null &&
-            (string.IsNullOrWhiteSpace(expectedSourceRevision)||
-             !string.Equals(SqlServerDatabase.LockRevision(conn,tx),expectedSourceRevision,StringComparison.Ordinal)))
+        if(expectedSourceRevision is null)
+            SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn,tx);
+        else if(string.IsNullOrWhiteSpace(expectedSourceRevision)||
+             !string.Equals(SqlServerDatabase.LockRevision(conn,tx),expectedSourceRevision,StringComparison.Ordinal))
             throw new DBConcurrencyException("Данные источника изменились до сохранения ПТО. Повторите выбор.");
         Lock(conn,tx,"GMC.PTO.Object."+p.ObjectId);
         CheckObject(conn,tx,p.ObjectId);
@@ -330,6 +332,7 @@ IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.gmc_pto_r
     public void Delete(PtoPackage p)
     {
         using var conn=Open();using var tx=conn.BeginTransaction(IsolationLevel.Serializable);
+        SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn,tx);
         Lock(conn,tx,"GMC.PTO.Object."+p.ObjectId);
         CheckObject(conn,tx,p.ObjectId);
         using(var cmd=new SqlCommand(
@@ -403,6 +406,7 @@ IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.gmc_pto_r
         if(issued.HasValue && expires.HasValue && expires<issued)
             throw new ArgumentException("Срок действия раньше даты выдачи.");
         using var conn=Open();using var tx=conn.BeginTransaction(IsolationLevel.Serializable);
+        SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn,tx);
         Lock(conn,tx,"GMC.PTO.Certificate."+c.Id);
         long? old;
         using(var check=new SqlCommand(
@@ -445,6 +449,7 @@ IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.gmc_pto_r
     public void SaveObjectProfile(long id,Dictionary<string,string> profile,long expectedRevision)
     {
         using var conn=Open();using var tx=conn.BeginTransaction(IsolationLevel.Serializable);
+        SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn,tx);
         Lock(conn,tx,"GMC.PTO.Object."+id);CheckObject(conn,tx,id);
         long revision;
         using(var read=new SqlCommand(
@@ -475,6 +480,7 @@ IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.gmc_pto_r
            !release.ManifestSha256.All(Uri.IsHexDigit))
             throw new ArgumentException("Недопустимый путь или хеш выпуска.");
         using var conn=Open();using var tx=conn.BeginTransaction(IsolationLevel.Serializable);
+        SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn,tx);
         Lock(conn,tx,"GMC.PTO.Object."+release.ObjectId);
         CheckObject(conn,tx,release.ObjectId);
         using(var verify=new SqlCommand(

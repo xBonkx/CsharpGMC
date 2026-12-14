@@ -34,13 +34,27 @@ public static class SqlWriteClientAdmission
     // admission and COMMIT. Shared protocol ownership does not serialize
     // legacy clients; the existing meta.rev lock still determines their order.
     // Refuse an exclusive installation immediately, before reading meta.rev.
-    internal const string LegacyLockedRevisionSql =
+    private const string LegacyProtocolLockSql =
         "DECLARE @lockResult int; EXEC @lockResult=sys.sp_getapplock " +
         "@Resource=@protocol,@LockMode=N'Shared',@LockOwner=N'Transaction',@LockTimeout=0; " +
-        "IF @lockResult<0 THROW 51005,'Legacy write protocol admission blocked',1; " +
+        "IF @lockResult<0 THROW 51005,'Legacy write protocol admission blocked',1; ";
+
+    internal const string LegacyLockedFootprintSql = LegacyProtocolLockSql + ProtocolFootprintSql;
+
+    internal const string LegacyLockedRevisionSql = LegacyProtocolLockSql +
         "DECLARE @footprint int = " + ProtocolFootprintExpression + "; " +
         "IF @footprint=0 BEGIN SELECT [value] FROM dbo.meta WITH (UPDLOCK,HOLDLOCK) WHERE [key]=N'rev'; " +
         "END ELSE SELECT @footprint;";
+
+    // Independent technical stores already have their own revisions and
+    // transaction-local locks. Do not introduce meta.rev into those writers.
+    // The protocol lock and absence proof must precede any module DDL/DML.
+    internal static void RequireLegacyWriteAdmission(SqlConnection connection, SqlTransaction transaction)
+    {
+        using var command = new SqlCommand(LegacyLockedFootprintSql, connection, transaction);
+        command.Parameters.Add("@protocol", SqlDbType.NVarChar, 255).Value = SqlWriteScopeKey.ForProtocol().Resource;
+        RequireLegacyFootprint(command.ExecuteScalar());
+    }
 
     internal static string? LockLegacyRevision(SqlConnection connection, SqlTransaction transaction)
     {

@@ -168,16 +168,6 @@ END;
             throw new TimeoutException("Не удалось получить блокировку архива писем.");
     }
 
-    internal static void RequireLegacyWriteAdmission(SqlConnection conn, SqlTransaction tx)
-    {
-        // Match the installer/freeze resource. Shared mode lets legacy writers
-        // coexist, but the absence check stays valid until this transaction ends.
-        Lock(conn, tx, SqlWriteScopeKey.ForProtocol().Resource, SqlWriteLockMode.Shared);
-        using var command = new SqlCommand(SqlWriteClientAdmission.ProtocolFootprintSql, conn, tx)
-            { CommandTimeout = 5 };
-        SqlWriteClientAdmission.RequireLegacyFootprint(command.ExecuteScalar());
-    }
-
     private static LetterDocument? Read(SqlConnection conn, SqlTransaction? tx, Guid id, bool forUpdate)
     {
         using var cmd = new SqlCommand(
@@ -329,7 +319,7 @@ END;
         var document = original.PrepareSave(release is not null);
         using var conn = Open();
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        RequireLegacyWriteAdmission(conn, tx);
+        SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, tx);
         var day = LettersRules.ParseDate(document.Date);
         Lock(conn, tx, "GMC.Letters.Number." + day.Year);
         if (copySource is not null)

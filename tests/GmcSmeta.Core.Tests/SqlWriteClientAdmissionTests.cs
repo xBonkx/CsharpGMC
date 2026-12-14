@@ -63,6 +63,10 @@ public sealed class SqlWriteClientAdmissionTests
         Assert.True(acquire >= 0 && failure > acquire && visibility > failure && legacy > visibility && locked > legacy);
         Assert.Contains("@Resource=@protocol,@LockMode=N'Shared',@LockOwner=N'Transaction',@LockTimeout=0", sql);
         Assert.Contains("ELSE SELECT @footprint", sql);
+        var independent = SqlWriteClientAdmission.LegacyLockedFootprintSql;
+        Assert.StartsWith(sql[..sql.IndexOf("DECLARE @footprint", StringComparison.Ordinal)], independent);
+        Assert.EndsWith(SqlWriteClientAdmission.ProtocolFootprintSql, independent);
+        Assert.DoesNotContain("dbo.meta", independent);
         foreach (var route in new[] {
             ("SqlServerPositions.cs", "SqlWriteClientAdmission.LockLegacyRevision(conn, tx)"),
             ("SqlServerDatabase.cs", "currentRev = LockRevision(conn, tx);"),
@@ -79,6 +83,29 @@ public sealed class SqlWriteClientAdmissionTests
             Assert.DoesNotContain("FROM dbo.meta WITH (UPDLOCK,HOLDLOCK) WHERE [key]=N'rev'", source);
             Assert.DoesNotContain("FROM dbo.meta WITH (UPDLOCK, HOLDLOCK) WHERE [key] = N'rev'", source);
         }
+    }
+
+    [Fact]
+    public void IndependentTechnicalWritersAndRuntimeSchemaInstallersUseCommonAdmission()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        var db = Path.Combine("src", "GmcSmeta.Core", "Db");
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, db))) root = root.Parent;
+        Assert.NotNull(root);
+        string Read(string name) => File.ReadAllText(Path.Combine(root!.FullName, db, name));
+        foreach (var (file, transactionCount, gateCount) in new[] {
+            ("SqlServerPto.cs", 6, 6), ("SqlServerPtoBackup.cs", 2, 1),
+            ("SqlServerPassports.cs", 4, 4), ("SqlServerMetalWarehouse.cs", 1, 1),
+            ("SqlServerLettersBackup.cs", 2, 1) })
+        {
+            var source = Read(file);
+            Assert.Equal(transactionCount, source.Split("BeginTransaction(", StringSplitOptions.None).Length - 1);
+            Assert.Equal(gateCount, source.Split("SqlWriteClientAdmission.RequireLegacyWriteAdmission(", StringSplitOptions.None).Length - 1);
+        }
+        var pto = Read("SqlServerPto.cs");
+        Assert.Contains("if(expectedSourceRevision is null)\n            SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn,tx);", pto.Replace("\r\n", "\n"));
+        Assert.Contains("SqlServerDatabase.LockRevision(conn,tx)", pto);
+        Assert.Contains("ReadLegacyRevision(conn, transaction: tx)", Read("SqlServerMetalLegacyImport.cs"));
     }
 
     [Theory]

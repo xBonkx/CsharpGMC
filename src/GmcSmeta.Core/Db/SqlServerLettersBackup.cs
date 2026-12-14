@@ -98,7 +98,7 @@ public static class SqlServerLettersBackup
         if (!conn.Database.StartsWith("GmcSmetaPilot_", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Восстановление допустимо только в GmcSmetaPilot_*.");
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        SqlServerLetters.RequireLegacyWriteAdmission(conn, tx);
+        SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, tx);
         // No deletion or overwrite; protects against interleaving with concurrent clients.
         using (var guard = new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_letters WITH(TABLOCKX,HOLDLOCK)", conn, tx))
         {

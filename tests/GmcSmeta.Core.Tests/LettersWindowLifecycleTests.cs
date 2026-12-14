@@ -17,10 +17,9 @@ public sealed class LettersWindowLifecycleTests
         var save = Source(Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerLetters.cs"));
         var restore = Source(Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerLettersBackup.cs"));
         AssertBefore(save, "private void SaveCore", "RequireLegacyWriteAdmission(conn, tx);", "GMC.Letters.Number.");
-        AssertBefore(restore, "public static void Restore", "SqlServerLetters.RequireLegacyWriteAdmission(conn, tx);", "TABLOCKX");
-        AssertBefore(save, "internal static void RequireLegacyWriteAdmission", "SqlWriteLockMode.Shared", "ProtocolFootprintSql");
-        Assert.Contains("SqlWriteClientAdmission.RequireLegacyFootprint(command.ExecuteScalar());", save);
-        Assert.Contains("ProtocolFootprintSql, conn, tx", save);
+        AssertBefore(restore, "public static void Restore", "SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, tx);", "TABLOCKX");
+        Assert.Contains("SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, tx);", save);
+        Assert.DoesNotContain("internal static void RequireLegacyWriteAdmission", save);
     }
 
     [Fact]

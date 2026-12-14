@@ -37,6 +37,20 @@ internal static class SqlConcurrencyProtocolChecks
             ExpectBlocked(second, protocolExclusive);
             legacy.Rollback();
         }
+        // Technical writers keep their own revisions. Two independent
+        // admissions coexist, and do not hold the legacy global row lock.
+        using (var technical = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, technical);
+            using (var legacy = second.BeginTransaction(IsolationLevel.Serializable))
+            {
+                if (string.IsNullOrWhiteSpace(SqlServerDatabase.LockRevision(second, legacy)))
+                    throw new InvalidOperationException("Technical admission interfered with a legacy revision writer.");
+                legacy.Rollback();
+            }
+            ExpectBlocked(second, protocolExclusive);
+            technical.Rollback();
+        }
         using (var installing = conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
             SqlWriteScopeLocks.Acquire(conn, installing, protocolExclusive, 0);
@@ -48,6 +62,16 @@ internal static class SqlConcurrencyProtocolChecks
             }
             catch (SqlException ex) when (ex.Number == 51005) { }
             finally { legacy.Rollback(); }
+            using (var technical = second.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                try
+                {
+                    SqlWriteClientAdmission.RequireLegacyWriteAdmission(second, technical);
+                    throw new InvalidOperationException("Technical writer bypassed exclusive protocol installation.");
+                }
+                catch (SqlException ex) when (ex.Number == 51005) { }
+                finally { technical.Rollback(); }
+            }
             installing.Rollback();
         }
         // Even incomplete installation must reject the old writer. Use
@@ -60,12 +84,17 @@ internal static class SqlConcurrencyProtocolChecks
             try { _ = SqlServerDatabase.LockRevision(conn, partial); }
             catch (InvalidOperationException) { refused = true; }
             if (!refused) throw new InvalidOperationException("Legacy writer accepted partial protocol installation.");
+            refused = false;
+            try { SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, partial); }
+            catch (InvalidOperationException) { refused = true; }
+            if (!refused) throw new InvalidOperationException("Technical writer accepted partial protocol installation.");
             partial.Rollback();
         }
         using (var cleanAgain = conn.BeginTransaction(IsolationLevel.Serializable))
         {
             if (string.IsNullOrWhiteSpace(SqlServerDatabase.LockRevision(conn, cleanAgain)))
                 throw new InvalidOperationException("Legacy admission did not recover after rollback.");
+            SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, cleanAgain);
             cleanAgain.Rollback();
         }
         Pass("legacy_writer_protocol_barrier_and_partial_install_refusal");
