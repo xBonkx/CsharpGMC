@@ -162,7 +162,7 @@ public sealed class SqlNoteWriteBaseline
     internal SqlNoteWriteBaseline WithProjectedText(SqlDataReader reader, string field, int ordinal) =>
         new(this, Value(reader, ordinal), field);
 
-    internal IEnumerable<SqlWriteExpectation> Dependencies(bool requireUnsigned = true)
+    internal IEnumerable<SqlWriteExpectation> Dependencies(bool requireUnsigned = true, bool requireInEstimate = false)
     {
         SqlWriteExpectation Expected(SqlWriteEntity entity, long id, string field, object? value) => new(new(entity, id, field), SqlWriteValue.From(value));
         yield return Expected(SqlWriteEntity.Position, PositionId, "system_id", SystemId);
@@ -171,7 +171,7 @@ public sealed class SqlNoteWriteBaseline
         yield return new(new(SqlWriteEntity.Position, PositionId, "catalog_item_id"), CatalogId);
         yield return Expected(SqlWriteEntity.Position, PositionId, "parent_id", ParentId);
         yield return Expected(SqlWriteEntity.Position, PositionId, "stage_src", null);
-        if (Field is "cost_note" or "cost_color") yield return Expected(SqlWriteEntity.Position, PositionId, "out_of_kp", false);
+        if (requireInEstimate || Field is ("cost_note" or "cost_color")) yield return Expected(SqlWriteEntity.Position, PositionId, "out_of_kp", false);
         yield return Expected(SqlWriteEntity.System, SystemId, "contract_id", ContractId);
         yield return Expected(SqlWriteEntity.Contract, ContractId, "object_id", ObjectId);
         yield return Expected(SqlWriteEntity.Contract, ContractId, "kind", "kp");

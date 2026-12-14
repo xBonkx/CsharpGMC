@@ -56,7 +56,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         IReadOnlyDictionary<long, SqlWriteValue> desired, Guid? atomicGroupId) =>
         new(operationId, clientSessionId, Kind,
             originals.Select(o => new SqlWriteChange(new(SqlWriteEntity.Position, o.PositionId, field), o.OriginalNote, desired[o.PositionId])),
-            originals.SelectMany(o => o.Dependencies()).Concat(DisplayGroup is { } group ? new[] { group.Evidence } : []),
+            originals.SelectMany(o => o.Dependencies(requireInEstimate: o.Schema32Fixture)).Concat(DisplayGroup is { } group ? new[] { group.Evidence } : []),
             atomicGroupId, originals[0].ProtocolEpoch);
 
     public IReadOnlyList<SqlNoteWriteBaseline> AdvanceConfirmed(SqlWriteIntent intent, SqlWriteExecutionResult result)

@@ -599,6 +599,29 @@ internal static class SqlSchema32NoteWriterChecks
             Exec("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=N'fixture32_position_note' AND protocol_version=2;",tx);
             tx.Commit();
         }
+        // Excluded planning rows cannot enter the ordinary estimate note writer.
+        try
+        {
+            _ = Capture(row+210);
+            throw new Exception("Excluded estimate row admitted a note original.");
+        }
+        catch (SqlWriteDependencyException) { }
+        using (var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            var eligible=SqlPlainPositionRead.ReviewSchema32NoteTargets(conn,tx,nonce,
+                [((long)contract,row),((long)contract,row+210)]);
+            Check(eligible.SequenceEqual(new[]{row}),"Excluded estimate row appeared in note review.");
+            try
+            {
+                _ = SqlPositionFeedProjection.Read(conn,tx,contract,[(row+210,SqlPositionFeedFields.Note)],
+                    schema32Fixture:true);
+                throw new Exception("Excluded estimate row admitted a note projection.");
+            }
+            catch (SqlWriteDependencyException) { }
+            tx.Commit();
+        }
+        Pass("s1_schema32_excluded_row_refuses_note_capture_review_and_projection");
+
         // A caller holding only an operation lock cannot bypass the shared
         // barrier used by freeze, even with apparently valid session context.
         void RequireRawGuardRefusal(bool sharedProtocol, string kind)
@@ -815,6 +838,26 @@ internal static class SqlSchema32NoteWriterChecks
                 throw new InvalidOperationException("Owned history FIFO did not confirm exact receipt.");
             return result;
         }
+        foreach (var before in groupOriginals.Take(3))
+        {
+            var clearNote=Make(before,session," \t ");
+            var expectedNote=before.OriginalNote.Value is null ? before.OriginalNote : SqlWriteValue.From("");
+            var confirmedClear=Dispatch(clearNote);
+            var clearReceipt=confirmedClear.Receipt!.Changes.Single();
+            Check(clearReceipt.Before.Equals(before.OriginalNote) && clearReceipt.After.Equals(expectedNote) &&
+                Capture(before.PositionId).OriginalNote.Equals(expectedNote),
+                "Single note clear did not preserve exact NULL/empty evidence.");
+            if (!before.OriginalNote.Equals(expectedNote))
+            {
+                var inverseNote=clearNote.CreateInverse(session,confirmedClear,Guid.NewGuid());
+                _=Dispatch(inverseNote);
+                Check(Capture(before.PositionId).OriginalNote.Equals(before.OriginalNote),
+                    "Single note clear inverse lost exact original whitespace.");
+            }
+        }
+        Check(SqlServerDatabase.Revision(conn)==rev,"Single note clear changed the global revision.");
+        Pass("s1_schema32_single_note_clear_exact_null_empty_whitespace_and_inverse");
+
         var appliedGroup = Dispatch(group);
         Check(appliedGroup.Receipt?.Changes.Count==32 &&
             MatchesForward(),"Atomic schema32 note group incomplete.");

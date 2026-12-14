@@ -64,8 +64,8 @@ internal static class SqlPlainPositionRead
         var tagHint = tx.IsolationLevel == IsolationLevel.ReadCommitted ? " WITH (HOLDLOCK)" : "";
         var template = WithSchema32Eligibility(CandidateSql).Replace("{{value}}", "p.[" + field + "]")
             .Replace("{{extra}}", field == "basis" ? $",(SELECT t.rules FROM dbo.tags t{tagHint} WHERE t.[key]=c.form)" : "")
-            .Replace("{{lockPredicate}}", field is "cost_note" or "cost_color"
-                ? "AND ISNULL(p.out_of_kp,0)=0" : "AND c.locked=0");
+            .Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0" +
+                (field is "cost_note" or "cost_color" ? "" : " AND c.locked=0"));
         var textBudget = budget ?? new SqlFeedProjectionBudget();
         return ReadCore(conn, tx, targets, template,
             (reader, contractId, positionId) =>
@@ -104,7 +104,7 @@ internal static class SqlPlainPositionRead
             JOIN dbo.positions p ON p.id=requested.position_id JOIN dbo.systems sy ON sy.id=p.system_id
             JOIN dbo.contracts c ON c.id=sy.contract_id JOIN dbo.objects o ON o.id=c.object_id
             WHERE c.id=requested.contract_id
-            """ + " " + Schema32NoteEligibility + " " + PlainEligibility.Replace("{{lockPredicate}}", allowSignedPurchase ? "AND ISNULL(p.out_of_kp,0)=0" : "AND c.locked=0") + " ORDER BY requested.ordinal;";
+            """ + " " + Schema32NoteEligibility + " " + PlainEligibility.Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0" + (allowSignedPurchase ? "" : " AND c.locked=0")) + " ORDER BY requested.ordinal;";
         command.CommandText = command.CommandText.Replace("{{targets}}", BindTargets(command, targets, null));
         using var cancel = SqlReadCancellation.Register(command, token);
         using var reader = command.ExecuteReader();
@@ -321,7 +321,8 @@ internal static class SqlPlainPositionRead
             .Replace("{{lockPredicate}}", "AND ((requested.mask & 93)=0 OR c.locked=0) " +
                 "AND ((requested.mask & 96)=0 OR ISNULL(p.out_of_kp,0)=0)" +
                 (includeEstimateFields ? " AND c.locked=0" : "") +
-                (includeEstimateFields || includeCostNote ? " AND ISNULL(p.out_of_kp,0)=0" : ""));
+                (includeEstimateFields || includeCostNote ? " AND ISNULL(p.out_of_kp,0)=0" :
+                    schema32Fixture ? " AND ((requested.mask & 1)=0 OR ISNULL(p.out_of_kp,0)=0)" : ""));
         if (schema32Fixture) template = WithSchema32Eligibility(template);
         return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),
             template, project, targets.Select(t => (int)t.Fields).ToArray(), token);
