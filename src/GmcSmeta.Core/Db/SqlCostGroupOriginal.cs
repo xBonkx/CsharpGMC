@@ -148,8 +148,8 @@ public sealed class SqlCostGroupOriginal
 
     internal void RequireOwnedMaterialNotes(IReadOnlyList<SqlNoteWriteBaseline> rows)
     {
-        if (rows.Any(row => row.Field != "cost_note"))
-            throw new SqlWriteDependencyException("Material group requires exact cost-note originals.");
+        if (rows.Any(row => row.Field is not ("cost_note" or "cost_color")))
+            throw new SqlWriteDependencyException("Material group requires exact cost formatting originals.");
         RequireOwnedMaterialIdentities(rows);
     }
 
