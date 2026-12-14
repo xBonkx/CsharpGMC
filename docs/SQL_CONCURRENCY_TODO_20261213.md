@@ -46,6 +46,8 @@
 
 14.12.2026 — R02 CODE (ordinary add route): existing dialog, FIFO/COMMIT and native adapter connected; code proof includes exact displayed original, all created values and canonical totals, with the existing Pilot expanded. Broader formula/financial/staged routes tracked under R05–R07; R03/R04 still partial. Static regression checks updated for both menu modes; shared peer query rejects orphan/duplicate membership. 4/80 child code steps closed, 59 implementation steps plus R64 (20 audit passes) and 16 later steps open; parent status unchanged. No compile/SQL/WPF/performance run; no DB/release.
 
+14.12.2026 — R03: reused existing extra copy-on-write DML for noncanonical historical notes/basis/cost metadata, with exact unchanged-field digest; nonempty number, formulas, opaque JSON and unsafe references remain blocked. Own inverse restores distinct historical position and native act-line prices in one transaction, without changing ordinary legacy calls. Existing Pilot expanded to cover both cases and signed peer preservation. R03/R04 still partial; shared move/auxiliary dependencies and whole-act deletion remain open. No compile/SQL/WPF/performance run; no DB/release.
+
 ## Результат для сотрудников
 
 Независимые изменения сохраняются без общего замка программы **и без замка всей сметы**. Разные сметы, разные строки одной сметы и независимые поля одной строки не получают ложных конфликтов и не выстраиваются в общую очередь. Одна ячейка и действительно связанные операции согласуются с проверкой исходных значений. Чужие изменения не теряются; конфликт одной команды не сбрасывает остальные независимые правки; Undo отменяет только собственные подтверждённые изменения.

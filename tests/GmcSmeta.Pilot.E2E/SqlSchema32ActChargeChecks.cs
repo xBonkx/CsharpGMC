@@ -1382,6 +1382,18 @@ internal static class SqlSchema32ActChargeChecks
             ExtraBasis().Positions.SequenceEqual(beforeExtraSign.Positions) &&
             ExtraBasis().Lines.SequenceEqual(beforeExtraSign.Lines),
             "Sign/reopen changed extra lines.");
+        // A historical standalone act can have a native price different from the position.
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var seed=new SqlCommand("UPDATE dbo.act_lines SET price=11.25 WHERE act_id=@act AND position_id=@pos",conn,tx);
+            seed.Parameters.Add("@act",SqlDbType.BigInt).Value=extraActId;
+            seed.Parameters.Add("@pos",SqlDbType.BigInt).Value=extraId;
+            Check(seed.ExecuteNonQuery()==1,"Missing historical native price.");
+            tx.Commit();
+        }
+        var beforeExtraEdit=ExtraBasis();
         SqlActExtraCommand EditExtra(string title,decimal price,Guid owner)=>SqlActExtraCommand.Edit(nonce,ExtraBasis(),
             extraId,title,"шт",price,Guid.NewGuid(),owner);
         var editExtra=EditExtra("S1 edited",23.75m,session);
@@ -1392,7 +1404,8 @@ internal static class SqlSchema32ActChargeChecks
             "Extra edit price or stale guard failed.");
         var extraUndo=editExtra.CreateInverse(session,editExtraAck,Guid.NewGuid());
         var extraUndoAck=ExtraApplied(extraUndo);
-        Check(ExtraBasis().Positions.Single(p=>p.Id==extraId).Name=="S1 extra A","Own extra undo failed.");
+        Check(ExtraBasis().Positions.SequenceEqual(beforeExtraEdit.Positions) &&
+            ExtraBasis().Lines.SequenceEqual(beforeExtraEdit.Lines),"Own extra undo lost historical native price.");
         var extraRedo=extraUndo.CreateInverse(session,extraUndoAck,Guid.NewGuid());
         ExtraApplied(extraRedo);
         var oldExtraOrder=ExtraBasis();
@@ -1419,7 +1432,7 @@ internal static class SqlSchema32ActChargeChecks
             using var seed=new SqlCommand("""
                 INSERT dbo.act_lines(act_id,position_id,qty,qty_formula,price,work_price)
                 VALUES(@signed,@pos,3,N'',8.5,0);
-                UPDATE dbo.positions SET qty=5 WHERE id=@pos;
+                UPDATE dbo.positions SET qty=5,note=N'Historical note',basis=N'Historical basis',cost_note=N'Historic cost' WHERE id=@pos;
                 """,conn,tx);
             seed.Parameters.Add("@signed",SqlDbType.BigInt).Value=linked[4];
             seed.Parameters.Add("@pos",SqlDbType.BigInt).Value=sharedId;
@@ -1427,7 +1440,7 @@ internal static class SqlSchema32ActChargeChecks
             tx.Commit();
         }
         var sharedBasis=ExtraBasis();
-        Check(sharedBasis.Positions.Single(p=>p.Id==sharedId).Shared &&
+        Check(sharedBasis.Positions.Single(p=>p.Id==sharedId) is {Shared:true,CanonicalNew:false,Copyable:true} &&
             sharedBasis.PeerLines.Single(p=>p.Line.PositionId==sharedId).Signed,
             "Missing shared signed extra fixture.");
         var sharedPrice=SqlActExtraCommand.Edit(nonce,sharedBasis,sharedId,"S1 shared extra","шт",19m,Guid.NewGuid(),session);
@@ -1444,6 +1457,7 @@ internal static class SqlSchema32ActChargeChecks
         var privateAfter=ExtraBasis();
         Check(privateId!=sharedId && privateAfter.Positions.Single(p=>p.Id==sharedId).Qty==3d &&
             privateAfter.Positions.Single(p=>p.Id==privateId).Qty==2d &&
+            privateAfter.Positions.Single(p=>p.Id==privateId).Other==sharedBasis.Positions.Single(p=>p.Id==sharedId).Other &&
             privateAfter.PeerLines.SequenceEqual(sharedBasis.PeerLines),
             "Copy-on-write damaged historic extra.");
         ExtraApplied(SqlActExtraCommand.Delete(nonce,ExtraBasis(),privateId,Guid.NewGuid(),session));

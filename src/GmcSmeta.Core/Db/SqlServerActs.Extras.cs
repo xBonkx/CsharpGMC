@@ -135,7 +135,8 @@ public static partial class SqlServerActs
     }
 
     internal static long UpdateExtraLineCore(SqlConnection conn,SqlTransaction tx,long actId,long positionId,
-        string name,string unit,decimal price,long? expectedContractId,Guid? cloneOperation=null,int? expectedShift=null)
+        string name,string unit,decimal price,long? expectedContractId,Guid? cloneOperation=null,int? expectedShift=null,
+        decimal? inverseLinePrice=null)
     {
         var row=LoadExtra(conn,tx,actId,positionId)
             ?? throw new InvalidOperationException("Дополнительная строка не принадлежит этому акту.");
@@ -150,6 +151,8 @@ public static partial class SqlServerActs
         var labelsChanged=!string.Equals(name,row.Name,StringComparison.Ordinal) ||
             !string.Equals(unit,row.Unit,StringComparison.Ordinal);
         var targetId=positionId;
+        if(inverseLinePrice.HasValue && (shared || inverseLinePrice is <0m or >1000000000000m))
+            throw new SqlWriteDependencyException("Раздельная обратная цена доппозиции не подтверждена.");
         if (shared && labelsChanged)
         {
             // Preserve every other field of this position (notes, pricing and
@@ -223,7 +226,7 @@ public static partial class SqlServerActs
             // For a shared line price is ALWAYS local to ActLine.
             using var line=new SqlCommand(
                 "UPDATE dbo.act_lines SET price=@price WHERE id=@id AND act_id=@act",conn,tx);
-            line.Parameters.Add("@price",SqlDbType.Float).Value=(double)price;
+            line.Parameters.Add("@price",SqlDbType.Float).Value=(double)(inverseLinePrice??price);
             line.Parameters.Add("@id",SqlDbType.BigInt).Value=row.LineId;
             line.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
             if(SqlDmlCount.Execute(line)!=1) throw new DBConcurrencyException("Строка акта исчезла.");
