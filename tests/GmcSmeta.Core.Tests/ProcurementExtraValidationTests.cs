@@ -37,6 +37,46 @@ public sealed class ProcurementExtraValidationTests
     }
 
     [Fact]
+    public void OwnedCreationBindsDestinationInputAndExactOperationReadback()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var cursor = new SqlWriteFeedCursor(epoch, 5, 2, 1);
+        var identity = new SqlSectionIdentity(7, 1, epoch, "", "kp", null, null, null,
+            "", null, null, null, false, true);
+        var system = new SqlServerProcurement.SystemChoice(3, null, "Section", 0);
+        var destination = new SqlServerProcurement.ExtraDestination(system, 2, null);
+        var session = Guid.NewGuid();
+        var operation = Guid.NewGuid();
+        SqlServerProcurement.OwnedExtraCreate Create(string name = "Extra", decimal? cost = null) =>
+            new(nonce, cursor, identity, 3, destination, name, "шт", 2m, cost, operation, session);
+        var command = Create();
+        Assert.NotEqual(command.Intent.RequestFingerprint, Create("Peer").Intent.RequestFingerprint);
+        Assert.NotEqual(command.Intent.RequestFingerprint, Create(cost: 0m).Intent.RequestFingerprint);
+        var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+        Assert.Equal(SqlWriteEntity.Contract, prepared.Intent.Changes.Single().Target.Entity);
+        Assert.Contains(prepared.DomainScope.Requests, r => r.Key == new SqlWriteScopeKey(
+            SqlWriteEntity.Contract, 7, SqlWriteScopeRole.Structure) && r.Mode == SqlWriteLockMode.Exclusive);
+        var ack = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(c =>
+                new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
+        var row = new SqlServerProcurement.BuyRow(11, "Section", "Extra", "шт", 2, 0,
+            "", "", "", "", null, "", "", "", null, null, "", "", false,
+            0, 0, false, true, [], SystemId: 3, PositionOrder: 2);
+        var next = new SqlWriteFeedCursor(epoch, 6, 2, 1);
+        var snapshot = new SqlServerProcurement.ScopedBuySnapshot(
+            new([row], [system], "", DateTime.Today), next,
+            System.Collections.Immutable.ImmutableDictionary<(long, SqlProcurementField), SqlProcurementFieldOriginal>.Empty,
+            null, 7, true, true) { ConfirmedExtraCreation = (operation, 11) };
+        Assert.True(command.MatchesReadback(snapshot, session, ack));
+        Assert.False(command.MatchesReadback(snapshot with { ConfirmedExtraCreation = (Guid.NewGuid(), 11) }, session, ack));
+        Assert.False(command.MatchesReadback(snapshot with { ConfirmedExtraCreation = (operation, null) }, session, ack));
+        Assert.False(command.MatchesReadback(snapshot with { ConfirmedExtraCreation = (operation, 12) }, session, ack));
+        Assert.False(command.MatchesReadback(snapshot with { Cursor = new(Guid.NewGuid(), 6, 2, 1) }, session, ack));
+        Assert.Throws<InvalidOperationException>(() => command.MatchesReadback(snapshot, Guid.NewGuid(), ack));
+    }
+
+    [Fact]
     public void InvalidExtraCannotCauseProductionSqlConnection()
     {
         var save = SqlServerProcurement.AddExtra("Server=invalid;Database=Production",
