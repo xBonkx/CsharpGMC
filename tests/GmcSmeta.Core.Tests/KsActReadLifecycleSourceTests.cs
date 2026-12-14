@@ -33,5 +33,15 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("await ReloadAsync(actId, reuseList: false);", extra);
         Assert.Contains("ReadActSnapshot(connectionString, contractId,", editor);
         Assert.Contains("actId, null, \"\");", editor);
+        var scoped = File.ReadAllText(Path.Combine(app, "ActsEditorView.ScopedWrites.cs"));
+        Assert.Contains("!sameDocument) ResetScopedActHistory()", editor);
+        Assert.Contains("_scopedHistoryActId!=loaded.ActId", loader);
+        Assert.Contains("loaded.ScopedCursor?.IsCompletedContinuationOf(_scopedHistoryCursor)!=true", loader);
+        Assert.Contains("_scopedHistoryCursor = loaded.ScopedCursor;", loader);
+        Assert.Contains("new ScopedPending(command,input,direction,ScopedReadCursor!)", scoped);
+        Assert.Contains("previousHistory?.IsCompletedContinuationOf(pending.Cursor)==true", scoped);
+        Assert.Contains("current.IsCompletedContinuationOf(pending.Cursor)", scoped);
+        Assert.Contains("current.IsCompletedContinuationOf(previousHistory)", scoped);
+        Assert.Contains("if(failure is null && !_loadFailed && !readbackContinuous)", scoped);
     }
 }

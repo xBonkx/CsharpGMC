@@ -164,10 +164,21 @@ internal static class SqlSchema32FinancialFieldsChecks
             deltaBasis.Cursor,deltaBasis.Snapshot.Day).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
         Check(delta is not null && delta.Rows.Count==1 && delta.Rows[0].PositionId==id,"Sparse procurement ACK failed.");
         var deltaMerged=SqlServerProcurement.MergeOwnedBuyDelta(deltaBasis,delta!);
-        Check(ReferenceEquals(deltaBasis.Cursor,deltaMerged.Cursor) &&
+        Check(delta!.ObservedCursor.IsCompletedContinuationOf(deltaBasis.Cursor) &&
+            delta.ObservedCursor.Version>deltaBasis.Cursor.Version &&
+            ReferenceEquals(deltaBasis.Cursor,deltaMerged.Cursor) &&
             ReferenceEquals(unaffected,deltaMerged.Originals[(id+1,SqlProcurementField.Note)]) &&
             deltaMerged.Originals[(id,SqlProcurementField.FactCost)].SameEvidence(P(id,SqlProcurementField.FactCost)),
             "Sparse ACK falsely advanced cursor or replaced unrelated evidence.");
+        // A simulated cursor from another journal must return explicit
+        // discontinuity, never a publishable sparse delta or a replay.
+        var wrongGeneration=new SqlWriteFeedCursor(Guid.NewGuid(),deltaBasis.Cursor.Version,
+            deltaBasis.Cursor.TrackingStartVersion,deltaBasis.Cursor.JournalTableObjectId);
+        var broken=SqlServerProcurement.ReadBuyDeltaOwnedSchema32Async(cs,nonce,contract,[id],
+            wrongGeneration,deltaBasis.Snapshot.Day).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        Check(broken is { HistoryDiscontinuity:true } && broken.Rows.Count==0 && broken.Originals.Count==0,
+            "Sparse ACK did not report journal discontinuity.");
+        Refuse<InvalidOperationException>(()=>SqlServerProcurement.MergeOwnedBuyDelta(deltaBasis,broken!));
         Pass("s1_schema32_procurement_sparse_ack_retains_unaffected_original_and_cursor");
 
         var order=Proc(P(id,SqlProcurementField.OrderRef),"A-10");

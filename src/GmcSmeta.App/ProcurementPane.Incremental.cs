@@ -253,7 +253,7 @@ public partial class ProcurementPane
     private async Task<bool> TryPatchScopedBuyRowsAsync(ScopedBuyPending pending)
     {
         if (_scopedBuyNonce is not { } nonce || _scopedBuySnapshot is not { } basis ||
-            !IsLoaded || _needsReloadAfterAttach || _snapshotDay != DateTime.Today ||
+            _scopedBuyHistoryCursor is not { } observed || !IsLoaded || _needsReloadAfterAttach || _snapshotDay != DateTime.Today ||
             BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false }) return false;
         var ids = (pending.Command.Adapter switch
         {
@@ -264,12 +264,20 @@ public partial class ProcurementPane
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
         var delta = await SqlServerProcurement.ReadBuyDeltaOwnedSchema32Async(_connectionString, nonce,
-            _contractId, ids, _scopedBuyHistoryCursor ?? pending.Cursor, _snapshotDay);
+            _contractId, ids, observed, _snapshotDay);
         if (!IsLoaded || attachment != _attachmentGeneration || generation != _reloadGeneration ||
             !ReferenceEquals(basis, _scopedBuySnapshot) || !ReferenceEquals(pending, _pendingScopedBuy) ||
             _snapshotDay != DateTime.Today || delta is null ||
-            BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false } ||
-            !TryPrepareBuyReplacements(delta.Rows, ids.Length, out var replacements)) return false;
+            BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false }) return false;
+        if (delta.HistoryDiscontinuity)
+        {
+            // Never revive an already disproved history after a second read.
+            _scopedBuyHistoryCursor = null;
+            _scopedBuyUndo.Clear();
+            _scopedBuyRedo.Clear();
+            return false;
+        }
+        if (!TryPrepareBuyReplacements(delta.Rows, ids.Length, out var replacements)) return false;
         var merged = SqlServerProcurement.MergeOwnedBuyDelta(basis, delta);
         var matches = RequireScopedBuyReadback(pending, merged);
         _applyingBuySnapshot = true;

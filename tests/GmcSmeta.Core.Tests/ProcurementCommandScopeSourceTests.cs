@@ -157,9 +157,14 @@ public sealed class ProcurementCommandScopeSourceTests
         var sql = Source("GmcSmeta.Core/Db/SqlServerProcurement.cs");
         Assert.Contains("!await TryPatchScopedBuyRowsAsync(confirmed) && !await ReloadAsync", owner);
         Assert.Contains("ReadBuyDeltaOwnedSchema32Async", incremental);
-        Assert.Contains("_scopedBuyHistoryCursor ?? pending.Cursor", incremental);
+        Assert.Contains("_scopedBuyHistoryCursor is not { } observed", incremental);
+        Assert.Contains("_contractId, ids, observed, _snapshotDay", incremental);
+        Assert.Contains("if (delta.HistoryDiscontinuity)", incremental);
+        Assert.Contains("_scopedBuyHistoryCursor = null;", incremental);
         Assert.Contains("_scopedBuyHistoryCursor = delta.ObservedCursor;", incremental);
-        Assert.Contains("!current.IsCompletedContinuationOf(displayed)", Source("GmcSmeta.Core/Db/SqlServerProcurement.cs"));
+        Assert.Contains("!current.IsCompletedContinuationOf(displayed)", sql);
+        Assert.Contains("HistoryDiscontinuity: true", sql);
+        Assert.Contains("delta.HistoryDiscontinuity || !delta.ObservedCursor.IsCompletedContinuationOf(basis.Cursor)", sql);
         Assert.Contains("RequireScopedBuyReadback(pending, merged)", incremental);
         Assert.Contains("PublishBuyReplacements(replacements)", incremental);
         Assert.Contains("basis.Originals.SetItems", sql);

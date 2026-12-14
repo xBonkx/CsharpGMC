@@ -369,7 +369,8 @@ public static partial class SqlServerProcurement
     }
 
     internal sealed record ScopedBuyDelta(IReadOnlyList<BuyRow> Rows,
-        IReadOnlyList<SqlProcurementFieldOriginal> Originals, SqlWriteFeedCursor ObservedCursor);
+        IReadOnlyList<SqlProcurementFieldOriginal> Originals, SqlWriteFeedCursor ObservedCursor,
+        bool HistoryDiscontinuity = false);
 
     // Check exact displayed generation; do NOT advance the full-list feed
     // cursor after reading only our affected rows.
@@ -383,8 +384,11 @@ public static partial class SqlServerProcurement
         return SqlFeedSnapshot.RunOwnedSchema32Async<ScopedBuyDelta?>(cs, nonce, (conn, tx, ct) =>
         {
             var current = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
-            if (!current.IsCompletedContinuationOf(displayed) ||
-                !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.ProcurementAll, ct))
+            // Distinguish an observed journal break from an ordinary sparse
+            // projection miss. A subsequent full read must not revive the old history.
+            if (!current.IsCompletedContinuationOf(displayed))
+                return new ScopedBuyDelta([], [], current, HistoryDiscontinuity: true);
+            if (!SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.ProcurementAll, ct))
                 return null;
             IReadOnlyList<BuyRow> rows;
             using (var read = new SqlCommand(BuyRowsQuery(ids.Length), conn, tx))
@@ -413,6 +417,8 @@ public static partial class SqlServerProcurement
 
     internal static ScopedBuySnapshot MergeOwnedBuyDelta(ScopedBuySnapshot basis, ScopedBuyDelta delta)
     {
+        if (delta.HistoryDiscontinuity || !delta.ObservedCursor.IsCompletedContinuationOf(basis.Cursor))
+            throw new InvalidOperationException("История закупок изменилась. Требуется полный снимок.");
         var changed = delta.Rows.ToDictionary(row => row.PositionId);
         var rows = (ImmutableList<BuyRow>)basis.Snapshot.Rows;
         for (var i = 0; i < rows.Count && changed.Count != 0; i++)
