@@ -53,6 +53,22 @@ public static class SqlServerHistory
         throw new InvalidOperationException("Документ изменился при чтении истории. Откройте её повторно.");
     }
 
+    internal static HistorySnapshot ReadOwnedSchema32OnWorker(string connectionString, string nonce,
+        long? contractId, SqlWriteFeedCursor? displayed, int limit = Limit, CancellationToken token = default)
+    {
+        ValidateLimit(limit);
+        token.ThrowIfCancellationRequested();
+        return SqlFeedSnapshot.RunOwnedSchema32OnWorker(connectionString, nonce, (conn, tx, ct) =>
+        {
+            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            var scope = contractId is long id ? ContractScope(conn, id, ct, tx) : null;
+            var entries = contractId.HasValue && scope is null
+                ? Array.Empty<HistoryEntry>()
+                : List(conn, contractId, limit, ct, tx);
+            return new HistorySnapshot(scope, entries);
+        }, token);
+    }
+
     private static SqlConnection OpenRead(string connectionString, CancellationToken token) =>
         token.CanBeCanceled
             ? SqlServerDatabase.OpenAsync(connectionString, token).GetAwaiter().GetResult()
@@ -75,12 +91,13 @@ public static class SqlServerHistory
         return ContractScope(conn, contractId, token);
     }
 
-    private static HistoryScope? ContractScope(SqlConnection conn, long contractId, CancellationToken token)
+    private static HistoryScope? ContractScope(SqlConnection conn, long contractId, CancellationToken token,
+        SqlTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
         using var cmd = new SqlCommand(
             "SELECT c.kind,c.number,c.[date],c.name,o.name FROM dbo.contracts c " +
-            "JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id", conn) { CommandTimeout = 20 };
+            "JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id", conn, transaction) { CommandTimeout = 20 };
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
@@ -107,7 +124,7 @@ public static class SqlServerHistory
     }
 
     private static IReadOnlyList<HistoryEntry> List(SqlConnection conn, long? contractId,
-        int limit, CancellationToken token)
+        int limit, CancellationToken token, SqlTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
         using var cmd = new SqlCommand(
@@ -117,7 +134,7 @@ public static class SqlServerHistory
             "   OR contract_id=@contractId " +
             "   OR (contract_id IS NULL AND object_id=" +
             "       (SELECT object_id FROM dbo.contracts WHERE id=@contractId)) " +
-            "ORDER BY id DESC", conn) { CommandTimeout = 20 };
+            "ORDER BY id DESC", conn, transaction) { CommandTimeout = 20 };
         cmd.Parameters.Add("@limit", SqlDbType.Int).Value = limit;
         cmd.Parameters.Add("@contractId", SqlDbType.BigInt).Value =
             contractId is long id ? id : DBNull.Value;
