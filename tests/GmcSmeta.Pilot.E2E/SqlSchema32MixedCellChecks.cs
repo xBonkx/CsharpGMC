@@ -169,6 +169,73 @@ internal static class SqlSchema32MixedCellChecks
         }
         catch(ArgumentException) { }
         Pass("s1_schema32_mixed_single_constituent_kind_and_physical_overlap");
+        // Explicit order dialog differs from inline order: a paid date forces
+        // paid, and source overrides supplier/stage-derived source.
+        var orderFields = new[] { SqlProcurementField.OrderRef, SqlProcurementField.Supplier,
+            SqlProcurementField.InvoiceRef, SqlProcurementField.PaidDate };
+        var orderRows = new[] { procurementRow, procurementRow+1 };
+        var day = new DateTime(2026,12,14);
+        var choice=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("SELECT id FROM dbo.suppliers WHERE name=N'S1 fixture supplier'",conn,tx);
+            return SqlSupplierChoice.Capture(conn,tx,Convert.ToInt64(cmd.ExecuteScalar()));
+        },default));
+        SqlProcurementFieldOriginal P(long position,SqlProcurementField field) =>
+            SqlProcurementFieldOriginal.CaptureOwnedSchema32(cs,nonce,[((long)contract,position)],field)[0];
+        void PeerProc(long position,SqlProcurementField field,string input)
+        {
+            var cmd=SqlProcurementFieldCommand.CreateOwnedSchema32(nonce,P(position,field),Guid.NewGuid(),peer,input,day);
+            Applied(cmd.Intent,cmd);
+        }
+        Dictionary<SqlProcurementField,SqlProcurementFieldOriginal[]> OrderBasis()
+        {
+            var displayed=Await(SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs,nonce,contract));
+            return orderFields.ToDictionary(f=>f,f=>orderRows.Select(p=>displayed.Originals[(p,f)]).ToArray());
+        }
+        var orderBasis=OrderBasis();
+        var dialogCommand=SqlMixedCellWriteCommand.CreateOwnedOrder(nonce,Guid.NewGuid(),session,Guid.NewGuid(),
+            orderBasis,true,choice,"ordered","explicit order","invoice 42",day,false,"shop",day)!;
+        var dialogAck=Applied(dialogCommand.Intent,dialogCommand.Adapter);
+        var dialogMixed=(SqlMixedCellWriteCommand)dialogCommand.Adapter;
+        var dialogReceipt=dialogMixed.AdvanceOwnedLogical(session,dialogAck).Procurements;
+        Check(dialogReceipt.Length==8 && dialogReceipt.All(o=>o.SameEvidence(P(o.PositionId,o.Field))) &&
+            orderRows.All(p=>Equals(P(p,SqlProcurementField.OrderRef).Stage?.Value,"paid") &&
+                Equals(P(p,SqlProcurementField.Supplier).Companion?.Value,"shop") &&
+                Equals(P(p,SqlProcurementField.InvoiceRef).Value.Value,"invoice 42") &&
+                Equals(P(p,SqlProcurementField.PaidDate).Value.Value,day)),
+            "Explicit multi-row order/payment receipt or source precedence lost.");
+        PeerProc(procurementRow,SqlProcurementField.Note,"peer after explicit payment");
+        var dialogUndo=dialogMixed.CreateInverse(session,dialogAck,Guid.NewGuid());
+        var dialogUndoAck=Applied(dialogUndo.Intent,dialogUndo);
+        Check(SqlWriteReceipt.IsConfirmed(session,dialogUndo.Intent,dialogUndoAck) &&
+            orderBasis.Values.SelectMany(o=>o).All(o=>o.SameEvidence(P(o.PositionId,o.Field))) &&
+            Equals(P(procurementRow,SqlProcurementField.Note).Value.Value,"peer after explicit payment"),
+            "Order/payment inverse lost original DATE/NULL or unrelated note.");
+        var dialogStale=SqlMixedCellWriteCommand.CreateOwnedOrder(nonce,Guid.NewGuid(),session,Guid.NewGuid(),
+            OrderBasis(),true,choice,"invoice","stale order","stale invoice",day,false,"buy",day)!;
+        PeerProc(procurementRow+1,SqlProcurementField.InvoiceRef,"peer invoice during dialog");
+        var dialogConflict=SqlWriteExecutor.Execute(cs,dialogStale.Intent,dialogStale.Adapter);
+        Check(dialogConflict.State==SqlWriteExecutionState.Rejected &&
+            orderBasis[SqlProcurementField.OrderRef].All(o=>o.SameEvidence(P(o.PositionId,o.Field))) &&
+            orderBasis[SqlProcurementField.PaidDate].All(o=>o.SameEvidence(P(o.PositionId,o.Field))) &&
+            Equals(P(procurementRow+1,SqlProcurementField.InvoiceRef).Value.Value,"peer invoice during dialog"),
+            "Stale order dialog partially applied.");
+        var shopBasis=OrderBasis();
+        var shopCommand=SqlMixedCellWriteCommand.CreateOwnedOrder(nonce,Guid.NewGuid(),session,Guid.NewGuid(),
+            shopBasis,true,choice,"shop_queued",null,null,null,false,null,day)!;
+        var shopAck=Applied(shopCommand.Intent,shopCommand.Adapter);
+        Check(SqlWriteReceipt.IsConfirmed(session,shopCommand.Intent,shopAck) &&
+            orderRows.All(p=>Equals(P(p,SqlProcurementField.OrderRef).Stage?.Value,"shop_queued") &&
+                Equals(P(p,SqlProcurementField.Supplier).Companion?.Value,"shop")) &&
+            shopBasis[SqlProcurementField.OrderRef].All(o=>o.Value.Equals(P(o.PositionId,o.Field).Value)) &&
+            shopBasis[SqlProcurementField.InvoiceRef].All(o=>o.SameEvidence(P(o.PositionId,o.Field))) &&
+            shopBasis[SqlProcurementField.PaidDate].All(o=>o.SameEvidence(P(o.PositionId,o.Field))),
+            "Workshop dispatch changed an omitted reference, invoice or payment date.");
+        var shopInverse=((SqlMixedCellWriteCommand)shopCommand.Adapter).CreateInverse(session,shopAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,shopInverse.Intent,Applied(shopInverse.Intent,shopInverse)) &&
+            shopBasis.Values.SelectMany(o=>o).All(o=>o.SameEvidence(P(o.PositionId,o.Field))),
+            "Workshop dispatch inverse did not restore original stage/source.");
+        Pass("s1_schema32_procurement_explicit_order_payment_atomic_inverse");
         return new(outcomes.ToArray(),redo,Two("delayed note","77"));
     }
 }
