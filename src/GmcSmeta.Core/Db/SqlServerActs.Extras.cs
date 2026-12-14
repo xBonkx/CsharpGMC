@@ -365,10 +365,10 @@ public static partial class SqlServerActs
     }
 
     internal static void DeleteExtraLineCore(SqlConnection conn,SqlTransaction tx,long actId,long positionId,
-        long contractId)
+        long contractId,bool syncWork=true)
     {
         var row=RequireExtraCore(conn,tx,actId,positionId,contractId);
-        DeleteExtraLineCore(conn,tx,actId,positionId,row);
+        DeleteExtraLineCore(conn,tx,actId,positionId,row,syncWork);
     }
 
     private static ExtraContext RequireExtraCore(SqlConnection conn,SqlTransaction tx,long actId,long positionId,long contractId)
@@ -380,18 +380,22 @@ public static partial class SqlServerActs
         return row;
     }
 
-    private static void DeleteExtraLineCore(SqlConnection conn,SqlTransaction tx,long actId,long positionId,ExtraContext row)
+    private static void DeleteActLineCore(SqlConnection conn,SqlTransaction tx,long actId,long positionId,long lineId)
     {
-        using(var delete=new SqlCommand(
-            "DELETE FROM dbo.act_lines WHERE id=@id AND act_id=@act AND position_id=@pid",conn,tx))
-        {
-            delete.Parameters.Add("@id",SqlDbType.BigInt).Value=row.LineId;
-            delete.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
-            delete.Parameters.Add("@pid",SqlDbType.BigInt).Value=positionId;
-            if(SqlDmlCount.Execute(delete)!=1)throw new DBConcurrencyException("Строка акта была изменена.");
-        }
+        using var delete=new SqlCommand(
+            "DELETE FROM dbo.act_lines WHERE id=@id AND act_id=@act AND position_id=@pid",conn,tx);
+        delete.Parameters.Add("@id",SqlDbType.BigInt).Value=lineId;
+        delete.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
+        delete.Parameters.Add("@pid",SqlDbType.BigInt).Value=positionId;
+        if(SqlDmlCount.Execute(delete)!=1)throw new DBConcurrencyException("Строка акта была изменена.");
+    }
+
+    private static void DeleteExtraLineCore(SqlConnection conn,SqlTransaction tx,long actId,long positionId,
+        ExtraContext row,bool syncWork=true)
+    {
+        DeleteActLineCore(conn,tx,actId,positionId,row.LineId);
         CleanupOrphanExtra(conn,tx,positionId);
-        SqlServerDatabase.SyncActWork(conn,tx,new[]{actId});
+        if(syncWork) SqlServerDatabase.SyncActWork(conn,tx,new[]{actId});
         LogExtra(conn,tx,actId,row.ContractId,"line",
             $"КС-2: удалена дополнительная строка «{row.Name[..Math.Min(row.Name.Length,60)]}»");
     }

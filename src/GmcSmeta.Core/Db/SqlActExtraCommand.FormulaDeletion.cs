@@ -1,0 +1,184 @@
+using System.Data;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+internal sealed partial class SqlActExtraCommand
+{
+    // Only the changed dependent rows need the additional SQL witness.
+    // The original graph already contains every native line of this act.
+    private const int MaxFormulaDeletionRows=128;
+
+    internal sealed record FormulaDeletionEdit(Line Before,Position Position,decimal Quantity,Position? AfterPosition)
+    {
+        internal Line? AfterLine=>Quantity<=0.000001m?null:Before with {Qty=(double)Quantity};
+    }
+
+    internal sealed record FormulaDeletionEvidence(IReadOnlyList<Position> Positions,IReadOnlyList<PeerLine> Peers,
+        IReadOnlyList<long> ExistingLineIds,ProtectedDeletionEvidence? ProtectedLinks);
+
+    internal sealed record FormulaDeletionPlan(IReadOnlyList<FormulaDeletionEdit> Edits,FormulaDeletionEvidence Evidence)
+    {
+        internal Position? ExpectedPosition(Position position)
+        {
+            var edit=Edits.FirstOrDefault(e=>e.Position.Id==position.Id);
+            return edit is null?position:edit.AfterPosition;
+        }
+
+        internal Line? ExpectedLine(Line line)
+        {
+            var edit=Edits.FirstOrDefault(e=>e.Before.Id==line.Id);
+            return edit is null?line:edit.AfterLine;
+        }
+
+        internal IEnumerable<SqlWriteScopeRequest> Scopes()=>Edits.Where(e=>e.Position.Extra)
+            .Select(e=>new SqlWriteScopeRequest(new(SqlWriteEntity.System,e.Position.SystemId,SqlWriteScopeRole.Structure),
+                SqlWriteLockMode.Exclusive));
+
+        internal IEnumerable<SqlWriteChange> Changes()
+        {
+            foreach(var edit in Edits)
+            {
+                if(edit.AfterLine is { } line)
+                    yield return new(new(SqlWriteEntity.ActLine,line.Id,"qty"),SqlWriteValue.From(edit.Before.Qty),SqlWriteValue.From(line.Qty));
+                else
+                    yield return new(new(SqlWriteEntity.ActLine,edit.Before.Id,"line_exists"),SqlWriteValue.From(true),SqlWriteValue.From(false));
+                if(edit.Position.Extra)
+                    yield return edit.AfterPosition is { } position
+                        ? new(new(SqlWriteEntity.Position,position.Id,"qty"),SqlWriteValue.From(edit.Position.Qty),SqlWriteValue.From(position.Qty))
+                        : new(new(SqlWriteEntity.Position,edit.Position.Id,"extra_exists"),SqlWriteValue.From(true),SqlWriteValue.From(false));
+            }
+        }
+
+        internal FormulaDeletionEvidence VerifyAfter(SqlConnection conn,SqlTransaction tx,SqlActChargeOriginal header)
+        {
+            var after=ReadFormulaEvidence(conn,tx,header,Edits.Select(e=>e.Before).ToArray(),
+                Edits.Where(e=>e.Position.Extra).ToDictionary(e=>e.Position.Id,e=>e.Position.SystemId),default);
+            var expectedPositions=Evidence.Positions.Select(ExpectedPosition).OfType<Position>();
+            var expectedLineIds=Edits.Where(e=>e.AfterLine is not null).Select(e=>e.Before.Id).Order();
+            if(!after.Positions.SequenceEqual(expectedPositions) ||
+                !after.Peers.SequenceEqual(Evidence.Peers) ||
+                !after.ExistingLineIds.SequenceEqual(expectedLineIds) || after.ProtectedLinks!=Evidence.ProtectedLinks)
+                throw new InvalidDataException("Пересчёт при удалении доппозиции изменил непредусмотренные строки или связи.");
+            return after;
+        }
+    }
+
+    private static string ProtectedDeletionQueries(string keys)=>$$"""
+        SELECT TOP(@maxOriginalRowsPlusOne) * FROM dbo.procurement WHERE position_id IN ({{keys}}) ORDER BY id;
+        SELECT TOP(@maxOriginalRowsPlusOne) * FROM dbo.movements WHERE position_id IN ({{keys}}) ORDER BY id;
+        SELECT TOP(@maxOriginalRowsPlusOne) * FROM dbo.shipment_lines WHERE position_id IN ({{keys}}) ORDER BY id;
+        SELECT TOP(@maxOriginalRowsPlusOne) * FROM dbo.positions WHERE parent_id IN ({{keys}}) ORDER BY id;
+        SELECT TOP(@maxOriginalRowsPlusOne) sh.* FROM dbo.shipments sh
+        WHERE EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.shipment_id=sh.id AND sl.position_id IN ({{keys}}))
+           OR EXISTS(SELECT 1 FROM dbo.movements m WHERE m.shipment_id=sh.id AND m.position_id IN ({{keys}}))
+        ORDER BY sh.id;
+        """;
+
+    private static FormulaDeletionEvidence ReadFormulaEvidence(SqlConnection conn,SqlTransaction tx,
+        SqlActChargeOriginal header,IReadOnlyList<Line> lines,IReadOnlyDictionary<long,long>? extraSystems,
+        CancellationToken token,IReadOnlySet<long>? ordinarySources=null)
+    {
+        if(lines.Count is <1 or >MaxFormulaDeletionRows || lines.Select(l=>l.PositionId).Distinct().Count()!=lines.Count ||
+            lines.Select(l=>l.Id).Distinct().Count()!=lines.Count)
+            throw new SqlWriteDependencyException("Состав зависимых формул превышает допустимый пакет.");
+        var keys=string.Join(",",lines.Select((_,i)=>"@p"+i));
+        var lineKeys=string.Join(",",lines.Select((_,i)=>"@l"+i));
+        var extraKeys=string.Join(",",lines.Select((line,i)=>(line,i))
+            .Where(item=>extraSystems?.ContainsKey(item.line.PositionId)??!ordinarySources!.Contains(item.line.PositionId))
+            .Select(item=>"@p"+item.i));
+        using var cmd=new SqlCommand($$"""
+            {{UnknownLinksSql}}
+            SELECT @unknownLinks;
+            WITH peerAmounts AS (
+                SELECT l.position_id,ROUND(SUM(l.qty),6) AS qty,COUNT_BIG(*) AS count
+                FROM dbo.act_lines l WHERE l.position_id IN ({{keys}}) AND l.act_id<>@act GROUP BY l.position_id
+            )
+            {{PositionProjection}}
+            FROM dbo.positions p LEFT JOIN peerAmounts peers ON peers.position_id=p.id
+            JOIN dbo.systems sy ON sy.id=p.system_id AND sy.contract_id=@cid
+            WHERE p.id IN ({{keys}}) ORDER BY p.id;
+            SELECT TOP(@maxOriginalRowsPlusOne) a.id,a.contract_id,a.signed,l.id,l.position_id,l.qty,l.qty_formula,l.price,l.work_price
+            FROM dbo.act_lines l LEFT JOIN dbo.acts a ON a.id=l.act_id
+            WHERE l.position_id IN ({{keys}}) AND l.act_id<>@act ORDER BY l.id;
+            SELECT id FROM dbo.positions WHERE id IN ({{keys}}) ORDER BY id;
+            SELECT id FROM dbo.act_lines WHERE id IN ({{lineKeys}}) ORDER BY id;
+            """,conn,tx);
+        if(extraKeys.Length!=0) cmd.CommandText+=ProtectedDeletionQueries(extraKeys);
+        cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=header.ActId;
+        cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=header.Identity.ContractId;
+        cmd.Parameters.Add("@maxOriginalRowsPlusOne",SqlDbType.Int).Value=MaxOriginalRows+1;
+        for(var i=0;i<lines.Count;i++)
+        {
+            cmd.Parameters.Add("@p"+i,SqlDbType.BigInt).Value=lines[i].PositionId;
+            cmd.Parameters.Add("@l"+i,SqlDbType.BigInt).Value=lines[i].Id;
+        }
+        using var cancellation=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        if(!reader.Read() || reader.GetBoolean(0) || reader.Read() || !reader.NextResult())
+            throw new SqlWriteDependencyException("Неподтверждённый каскад зависимых формул.");
+        var positions=ReadPositions(reader,token);
+        if(!reader.NextResult()) throw new InvalidDataException("Нет состава чужих строк формул.");
+        var peers=ReadPeers(reader,header.Identity.ContractId,token,allowLinkedFormulas:true);
+        if(!reader.NextResult()) throw new InvalidDataException("Нет глобальных ID позиций формул.");
+        var globalPositions=new List<long>();
+        while(reader.Read()) globalPositions.Add(SqlInteger.ReadInt64(reader,0));
+        if(!globalPositions.SequenceEqual(positions.Select(p=>p.Id)) || !reader.NextResult())
+            throw new SqlWriteDependencyException("Позиции формул изменили принадлежность.");
+        var existingLines=new List<long>();
+        while(reader.Read()) existingLines.Add(SqlInteger.ReadInt64(reader,0));
+        var protectedLinks=extraKeys.Length==0?null:ReadProtectedDeletion(reader,
+            extraSystems??positions.Where(p=>p.Extra).ToDictionary(p=>p.Id,p=>p.SystemId),header.Identity.ObjectId,token);
+        if(reader.NextResult()) throw new InvalidDataException("Неоднозначный состав формул.");
+        return new(positions,peers,existingLines.AsReadOnly(),protectedLinks);
+    }
+
+    private static FormulaDeletionPlan CaptureFormulaDeletion(SqlConnection conn,SqlTransaction tx,SqlActChargeOriginal header,
+        IReadOnlyList<Line> lines,IReadOnlySet<long> sources,
+        IReadOnlyList<(long PositionId,decimal Qty,string Formula,bool FromEdit)> updates,CancellationToken token)
+    {
+        if(updates.Count is <1 or >MaxFormulaDeletionRows)
+            throw new SqlWriteDependencyException("Пересчёт превышает допустимый атомарный пакет.");
+        var byPosition=lines.ToDictionary(l=>l.PositionId);
+        var selected=updates.Select(u=>byPosition[u.PositionId]).ToArray();
+        var evidence=ReadFormulaEvidence(conn,tx,header,selected,null,token,sources);
+        if(evidence.Positions.Count!=selected.Length ||
+            !evidence.ExistingLineIds.SequenceEqual(selected.Select(l=>l.Id).Order()))
+            throw new SqlWriteDependencyException("Состав зависимых строк изменился.");
+        var positions=evidence.Positions.ToDictionary(p=>p.Id);
+        var peers=evidence.Peers.ToLookup(p=>p.Line.PositionId);
+        var edits=new List<FormulaDeletionEdit>(updates.Count);
+        foreach(var update in updates)
+        {
+            token.ThrowIfCancellationRequested();
+            var own=byPosition[update.PositionId];
+            var position=positions[own.PositionId];
+            var others=peers[own.PositionId].ToArray();
+            if(!position.Root || position.Extra==sources.Contains(position.Id) ||
+                own.Formula!=update.Formula || !double.IsFinite(own.Qty) ||
+                !double.IsFinite(own.Price) || !double.IsFinite(own.WorkPrice) ||
+                update.Qty<0m || update.Qty>NumberText.MaxNumber ||
+                others.Any(p=>!double.IsFinite(p.Line.Qty)||!double.IsFinite(p.Line.Price)||!double.IsFinite(p.Line.WorkPrice)))
+                throw new SqlWriteDependencyException("Неподтверждённый исходный объём формулы.");
+            foreach(var peer in others.Where(p=>p.Line.Formula.Contains('@')))
+                ActQuantityFormulas.RequireAllowedStoredReferences(peer.Line.Formula,sources);
+            Position? afterPosition=position;
+            var remaining=others.Sum(p=>Money.FromDouble(p.Line.Qty));
+            if(position.Extra)
+            {
+                RequireExactDeletionQuantity(position,own,others,linkedReferencesVerified:true,
+                    retainProtectedReferences:position.RetainOnDelete);
+                var afterTotal=update.Qty<=0.000001m?remaining:Money.FromDouble((double)(remaining+update.Qty));
+                if(afterTotal>NumberText.MaxNumber)
+                    throw new SqlWriteDependencyException("Общий объём доппозиции превышает предел.");
+                afterPosition=update.Qty<=0.000001m && !position.Shared && !position.RetainOnDelete
+                    ? null:position with {Qty=(double)afterTotal};
+            }
+            else if(ActQuantityPolicy.ExceedsKp(update.Qty,Money.FromDouble(position.Qty),remaining,Money.FromDouble(own.Qty)))
+                throw new SqlWriteDependencyException("Пересчёт формулы превышает остаток КП.");
+            edits.Add(new(own,position,update.Qty,afterPosition));
+        }
+        return new(edits.AsReadOnly(),evidence);
+    }
+}

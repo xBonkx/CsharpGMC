@@ -49,13 +49,13 @@ public partial class ActsEditorView
         row.OutOfKp && row.InAct && !row.IsSection;
 
     private async Task<SqlActExtraCommand.Original> ReadScopedExtraAsync(ActCommandTarget target,
-        SqlServerActs.ActSheetData sheet,long systemId,long? linkedDeletionTarget=null)
+        SqlServerActs.ActSheetData sheet,long systemId,long? linkedDeletionTarget=null,bool captureFormulaEffects=false)
     {
         if(!ScopedExtraCanSubmit || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet))
             throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
         var basis=await SqlActExtraCommand.CaptureForSheetAsync(target.ConnectionString,target.ScopedNonce!,
             target.ContractId,target.ActId,systemId,sheet,target.ScopedCursor!.ProtocolEpoch,
-            linkedDeletionTarget:linkedDeletionTarget);
+            linkedDeletionTarget:linkedDeletionTarget,captureFormulaEffects:captureFormulaEffects);
         if(!ScopedExtraCanSubmit || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet))
             throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
         return basis;
@@ -282,7 +282,7 @@ public partial class ActsEditorView
             // not retain an editor that may belong to a newer cell afterward.
             await Task.Yield();
             var basis=await ReadScopedExtraAsync(target,sheet,row.SystemId,
-                parsed.Quantity<=0.000001m ? row.PositionId : null);
+                parsed.Quantity<=0.000001m ? row.PositionId : null,captureFormulaEffects:parsed.Quantity<=0.000001m);
             if(!ScopedExtraRowAvailable(row) || GridEditInteraction.HasPendingEdit(ActGrid) ||
                 ScopedChargeHasPendingInput())
                 throw new InvalidOperationException("Появился новый ввод; объём доппозиции не отправлен.");

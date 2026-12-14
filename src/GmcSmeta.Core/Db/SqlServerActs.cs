@@ -1002,6 +1002,24 @@ public static partial class SqlServerActs
         if (syncWork) SqlServerDatabase.SyncActWork(conn, tx, new[] { actId });
     }
 
+    // The scoped graph has already checked exact originals and remaining KP.
+    // Reuse ordinary quantity/cleanup/aggregate DML without a second graph
+    // calculation, transaction or positional-SMR synchronization per row.
+    internal static void ApplyExistingFormulaLineCore(SqlConnection conn,SqlTransaction tx,long actId,
+        long lineId,long positionId,decimal qty,string formula,bool outOfKp)
+    {
+        if(qty<=Eps)
+        {
+            DeleteActLineCore(conn,tx,actId,positionId,lineId);
+            if(outOfKp) CleanupOrphanExtra(conn,tx,positionId);
+        }
+        else
+        {
+            UpdateActLineQuantityCore(conn,tx,actId,positionId,qty,formula);
+            if(outOfKp) UpdateExtraQuantityTotalCore(conn,tx,positionId);
+        }
+    }
+
     private static void UpdateActLineQuantityCore(SqlConnection conn,SqlTransaction tx,
         long actId,long positionId,decimal qty,string formula)
     {
