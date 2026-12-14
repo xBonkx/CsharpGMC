@@ -27,12 +27,14 @@ public sealed class SqlCostGroupOriginal
     internal SqlWriteExpectation Evidence { get; }
     private readonly string? estimateKey;
     private readonly bool ownedMaterials;
-    internal bool RequiresUnsigned => Mode == SqlCostGroupMode.EstimateCatalog || ownedMaterials;
+    private readonly bool ownedMaterialsUnsigned;
+    internal bool RequiresUnsigned => Mode == SqlCostGroupMode.EstimateCatalog || ownedMaterials && ownedMaterialsUnsigned;
 
     private SqlCostGroupOriginal(long contractId, SqlCostGroupMode mode, long? systemId,
-        string? name, string? unit, string? supplier, IEnumerable<long> displayedIds, bool ownedMaterials = false)
+        string? name, string? unit, string? supplier, IEnumerable<long> displayedIds, bool ownedMaterials = false, bool ownedMaterialsUnsigned = true)
     {
         this.ownedMaterials = ownedMaterials;
+        this.ownedMaterialsUnsigned = ownedMaterialsUnsigned;
         if (contractId <= 0 || !Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(contractId));
         ArgumentNullException.ThrowIfNull(displayedIds);
         var ids = displayedIds.Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).Order().ToArray();
@@ -111,7 +113,8 @@ public sealed class SqlCostGroupOriginal
     internal static SqlCostGroupOriginal FromOwnedMaterials(IReadOnlyList<SqlScopedNumericCell> rows,
         string name, string unit)
     {
-        var result = FromOwnedMaterialIdentities(rows.Select(row => row.Identity).ToArray(), name, unit);
+        var result = FromOwnedMaterialIdentities(rows.Select(row => row.Identity).ToArray(), name, unit,
+            requiresUnsigned: rows.Any(row => row.Field != SqlPositionNumericField.PurchasePrice));
         result.RequireOwnedTargets(rows);
         return result;
     }
@@ -125,12 +128,12 @@ public sealed class SqlCostGroupOriginal
     }
 
     private static SqlCostGroupOriginal FromOwnedMaterialIdentities(IReadOnlyList<SqlNoteWriteBaseline> rows,
-        string name, string unit)
+        string name, string unit, bool requiresUnsigned = true)
     {
         if (rows.Count is < 2 or > SqlPurchasePriceWriteCommand.MaxPositions)
             throw new ArgumentException("Exact displayed material group required.");
         return new SqlCostGroupOriginal(rows[0].ContractId, SqlCostGroupMode.Same, null,
-            name, unit, null, rows.Select(row => row.PositionId), ownedMaterials: true)
+            name, unit, null, rows.Select(row => row.PositionId), ownedMaterials: true, ownedMaterialsUnsigned: requiresUnsigned)
         { ProtocolEpoch = rows[0].ProtocolEpoch };
     }
 
@@ -141,14 +144,15 @@ public sealed class SqlCostGroupOriginal
             RequireOwnedEstimateTargets(rows);
             return;
         }
-        if (rows.Any(row => row.Field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice)))
+        if (rows.Any(row => row.Field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice)) ||
+            RequiresUnsigned != rows.Any(row => row.Field != SqlPositionNumericField.PurchasePrice))
             throw new SqlWriteDependencyException("Material group requires exact price originals.");
         RequireOwnedMaterialIdentities(rows.Select(row => row.Identity).ToArray());
     }
 
     internal void RequireOwnedMaterialNotes(IReadOnlyList<SqlNoteWriteBaseline> rows)
     {
-        if (rows.Any(row => row.Field is not ("cost_note" or "cost_color")))
+        if (!RequiresUnsigned || rows.Any(row => row.Field is not ("cost_note" or "cost_color")))
             throw new SqlWriteDependencyException("Material group requires exact cost formatting originals.");
         RequireOwnedMaterialIdentities(rows);
     }
