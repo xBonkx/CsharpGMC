@@ -9,7 +9,7 @@ namespace GmcSmeta.Core.Db;
 /// Uses the ordinary batch mutation/audit and common protocol/inverse.
 /// The logical line key is (act,position), not the disposable identity of
 /// a row in act_lines. Only the reviewed leaf schema without inbound FKs
-/// and exactly reproducible line prices admits this route.</summary>
+/// admits this route; historical native line prices are journaled separately.</summary>
 internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind = "fixture32_act_quantity";
@@ -18,13 +18,25 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     public string Kind => FixtureKind;
     internal sealed record Row(long ActId, long PositionId, long SystemId,
         SqlWriteValue Quantity, SqlWriteValue Limit, SqlWriteValue Price, SqlWriteValue WorkPrice,
-        string Formula = "")
+        string Formula = "", double? HistoricalPrice = null, double? HistoricalWorkPrice = null)
     {
         // NULL means absent, not a persisted zero-quantity row. Prices are
         // separate exact dependencies, also when the line does not exist.
         internal SqlWriteTarget Target => LogicalQuantity(ActId,PositionId);
-        internal SqlWriteTarget FormulaTarget => new(SqlWriteEntity.Act,ActId,
-            "position_"+PositionId.ToString(System.Globalization.CultureInfo.InvariantCulture)+"_formula");
+        internal SqlWriteTarget FormulaTarget => LogicalField("formula");
+        internal SqlWriteTarget HistoricalPriceTarget => LogicalField("historical_price");
+        internal SqlWriteTarget HistoricalWorkTarget => LogicalField("historical_work_price");
+        private SqlWriteTarget LogicalField(string field)=>new(SqlWriteEntity.Act,ActId,
+            "position_"+PositionId.ToString(System.Globalization.CultureInfo.InvariantCulture)+"_"+field);
+        internal IEnumerable<SqlWriteChange> HistoricalChanges(SqlWriteValue desiredQuantity)
+        {
+            if(HistoricalPrice.HasValue)
+                yield return new(HistoricalPriceTarget,SqlWriteValue.From(HistoricalPrice),
+                    SqlWriteValue.From(desiredQuantity.Value is null ? null : HistoricalPrice));
+            if(HistoricalWorkPrice.HasValue)
+                yield return new(HistoricalWorkTarget,SqlWriteValue.From(HistoricalWorkPrice),
+                    SqlWriteValue.From(desiredQuantity.Value is null ? null : HistoricalWorkPrice));
+        }
     }
 
     private static SqlWriteTarget LogicalQuantity(long actId,long positionId) =>
@@ -254,6 +266,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Position prices cannot be restored exactly.");
             var quantity=SqlWriteValue.From(null);
             var formula="";
+            double? historicalPrice=null,historicalWork=null;
             if(!reader.IsDBNull(0))
             {
                 if(reader.IsDBNull(3)||reader.IsDBNull(7)||reader.IsDBNull(8))
@@ -262,12 +275,15 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 formula=reader.GetString(9);
                 if(formula.Length>1024 || (!fullFormulaScope && formula.Length!=0))
                     throw new SqlWriteDependencyException("Formula outside exact reviewed graph.");
-                if(Amount(quantity)<=0.000001m || !Reversible(quantity) ||
-                    !Native(7).Equals(price) || !Native(8).Equals(work))
-                    throw new SqlWriteDependencyException("Existing line is not exactly reproducible at position prices.");
+                if(Amount(quantity)<=0.000001m || !Reversible(quantity))
+                    throw new SqlWriteDependencyException("Existing line quantity is not exactly reversible.");
+                var nativePrice=Native(7);
+                var nativeWork=Native(8);
+                if(!nativePrice.Equals(price)) historicalPrice=(double)nativePrice.Value!;
+                if(!nativeWork.Equals(work)) historicalWork=(double)nativeWork.Value!;
             }
             rows.Add(new(actId,SqlInteger.ReadInt64(reader,1),SqlInteger.ReadInt64(reader,2),
-                quantity,limit,price,work,formula));
+                quantity,limit,price,work,formula,historicalPrice,historicalWork));
 
             SqlWriteValue Native(int index)
             {
@@ -322,7 +338,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     {
         var amount=SqlServerDatabase.CalculateActWork(lines.Where(line=>line.Quantity.Value is not null)
             .OrderBy(line=>line.Row.PositionId)
-            .Select(line=>((double)line.Quantity.Value!,(double)line.Row.WorkPrice.Value!)));
+            .Select(line=>((double)line.Quantity.Value!,line.Row.HistoricalWorkPrice??(double)line.Row.WorkPrice.Value!)));
         if(!double.IsFinite(amount) || Math.Abs(amount)>1_000_000_000_000d)
             throw new SqlWriteDependencyException("Calculated positional SMR outside reviewed bounds.");
         return SqlWriteValue.From(amount);
@@ -374,9 +390,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 ActQuantityPolicy.ExceedsKp(qty,Amount(row.Limit),
                     closed.GetValueOrDefault(row.PositionId),0m))
                 throw new ArgumentOutOfRangeException(nameof(inputs),"Only exact ordinary quantities within KP balance are admitted.");
-            return new SqlWriteChange(row.Target,row.Quantity,
-                SqlWriteValue.From(qty<=0.000001m ? null : (object)(double)qty));
-        }).ToArray();
+            var desired=SqlWriteValue.From(qty<=0.000001m ? null : (object)(double)qty);
+            return new[]{new SqlWriteChange(row.Target,row.Quantity,desired)}.Concat(row.HistoricalChanges(desired));
+        }).SelectMany(changes=>changes).ToArray();
         return new(nonce,original,new(operation,session,FixtureKind,changes,
             Dependencies(original),atomicGroup,original.Header.Identity.Epoch));
     }
@@ -467,7 +483,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             new(row.Target,row.Quantity,DesiredQuantity(row)),
             new(row.FormulaTarget,SqlWriteValue.From(row.Formula),
                 SqlWriteValue.From(lines.TryGetValue(row.PositionId,out var planned) ? planned.QtyFormula : ""))
-        }).ToList();
+        }).Concat(original.Rows.SelectMany(row=>row.HistoricalChanges(DesiredQuantity(row)))).ToList();
         if(original.Header.Identity.SmrMode=="pos")
         {
             if(original.PositionalSmr is null)
@@ -487,7 +503,11 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         {
             Quantity=applied[row.Target].After,
             Formula=original.FullFormulaScope
-                ? (string)applied[row.FormulaTarget].After.Value! : row.Formula
+                ? (string)applied[row.FormulaTarget].After.Value! : row.Formula,
+            HistoricalPrice=applied.TryGetValue(row.HistoricalPriceTarget,out var price)
+                ? (double?)price.After.Value : row.HistoricalPrice,
+            HistoricalWorkPrice=applied.TryGetValue(row.HistoricalWorkTarget,out var work)
+                ? (double?)work.After.Value : row.HistoricalWorkPrice
         }).ToArray(),
             PositionalSmr=original.PositionalSmr is null ? null :
                 applied[original.SmrTarget].After
@@ -538,6 +558,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var formulas=original.FullFormulaScope ? new Dictionary<long,string>() : null;
         var beforeById=original.Rows.ToDictionary(row=>row.PositionId);
         var changesByTarget=intent.Changes.ToDictionary(change=>change.Target);
+        var restoredPrices=new Dictionary<long,(double? Price,double? Work)>();
+        var expectedRows=new Dictionary<long,Row>();
         foreach(var row in current.Rows)
         {
             var before=beforeById[row.PositionId];
@@ -557,6 +579,28 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 changed|=!formulaChange.Expected.Equals(formulaChange.Desired);
                 expression=(string)formulaChange.Desired.Value!;
             }
+            double? DesiredHistorical(SqlWriteTarget target,double? actual)
+            {
+                if(!changesByTarget.TryGetValue(target,out var priceChange))
+                {
+                    if(actual.HasValue) throw new InvalidDataException("Missing historical price receipt target.");
+                    return null;
+                }
+                if(!priceChange.Expected.Equals(SqlWriteValue.From(actual)))
+                    throw new SqlWriteDependencyException("Historical line price changed.");
+                var value=(double?)priceChange.Desired.Value;
+                if(change.Desired.Value is null && value.HasValue ||
+                    row.Quantity.Value is not null && change.Desired.Value is not null && value!=actual)
+                    throw new InvalidDataException("Quantity write cannot edit existing line prices.");
+                return value;
+            }
+            var historicalPrice=DesiredHistorical(row.HistoricalPriceTarget,row.HistoricalPrice);
+            var historicalWork=DesiredHistorical(row.HistoricalWorkTarget,row.HistoricalWorkPrice);
+            expectedRows.Add(row.PositionId,row with {Quantity=change.Desired,Formula=expression,
+                HistoricalPrice=historicalPrice,HistoricalWorkPrice=historicalWork});
+            if(row.Quantity.Value is null && change.Desired.Value is not null &&
+                (historicalPrice.HasValue || historicalWork.HasValue))
+                restoredPrices.Add(row.PositionId,(historicalPrice,historicalWork));
             if(changed)
             {
                 desired.Add((row.PositionId,Amount(change.Desired)));
@@ -575,7 +619,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // plan or direct quantities and calls the same positional SMR sync.
         // Its actual amount is part of the same receipt and transaction.
         if(!SqlServerActs.TryApplyPlainQuantityBatch(conn,tx,header.ActId,header.Identity.ContractId,desired,
-            allowSingle:true,plannedFormulas:formulas,scopedOriginal:current))
+            allowSingle:true,plannedFormulas:formulas,scopedOriginal:current,restoredPrices:restoredPrices))
             throw new SqlWriteDependencyException("Ordinary quantity batch no longer eligible.");
         SqlServerActs.LogQuantityBatch(conn,tx,header.ActId,header.Identity.ContractId,desired.Count);
         // Group membership was rechecked before DML under the shared legal
@@ -585,8 +629,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             [SqlActChargeField.Pnr],requireUnstaged:true,currentInTransaction:current.Header).Single();
         var after=ReadRows(conn,tx,afterHeader,ids,default,original.FullFormulaScope);
         if(after.Header.Identity!=header.Identity || !after.OtherLines.SequenceEqual(current.OtherLines) ||
-            after.Rows.Any(row=>row with { Quantity=beforeById[row.PositionId].Quantity,
-                Formula=beforeById[row.PositionId].Formula } != beforeById[row.PositionId]))
+            after.Rows.Any(row=>row!=expectedRows[row.PositionId]))
             throw new InvalidDataException("Quantity batch changed an unjournaled dependency.");
         return Receipt(intent,current,after,chargeChanges);
     }
@@ -595,15 +638,18 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         IEnumerable<SqlWriteAppliedChange> chargeChanges)
     {
         var previous=before.Rows.ToDictionary(row=>row.PositionId);
-        var changes=after.Rows.SelectMany(row=>
+        var targets=intent.Changes.Select(c=>c.Target).ToHashSet();
+        var changes=after.Rows.SelectMany(row=>ReadChanges(previous[row.PositionId],row));
+        IEnumerable<SqlWriteAppliedChange> ReadChanges(Row prior,Row row)
         {
-            var prior=previous[row.PositionId];
-            var quantity=new SqlWriteAppliedChange(row.Target,prior.Quantity,row.Quantity);
-            return before.FullFormulaScope
-                ? new[]{quantity,new SqlWriteAppliedChange(row.FormulaTarget,
-                    SqlWriteValue.From(prior.Formula),SqlWriteValue.From(row.Formula))}
-                : new[]{quantity};
-        });
+            yield return new(row.Target,prior.Quantity,row.Quantity);
+            if(before.FullFormulaScope)
+                yield return new(row.FormulaTarget,SqlWriteValue.From(prior.Formula),SqlWriteValue.From(row.Formula));
+            if(targets.Contains(row.HistoricalPriceTarget))
+                yield return new(row.HistoricalPriceTarget,SqlWriteValue.From(prior.HistoricalPrice),SqlWriteValue.From(row.HistoricalPrice));
+            if(targets.Contains(row.HistoricalWorkTarget))
+                yield return new(row.HistoricalWorkTarget,SqlWriteValue.From(prior.HistoricalWorkPrice),SqlWriteValue.From(row.HistoricalWorkPrice));
+        }
         if(before.PositionalSmr is not null)
             changes=changes.Append(new(before.SmrTarget,before.PositionalSmr,
                 after.PositionalSmr ?? throw new InvalidDataException("Missing actual positional SMR.")));

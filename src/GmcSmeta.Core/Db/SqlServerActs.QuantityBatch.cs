@@ -20,9 +20,15 @@ public static partial class SqlServerActs
     internal static bool TryApplyPlainQuantityBatch(SqlConnection conn, SqlTransaction tx,
         long actId, long contractId, IReadOnlyList<(long PositionId, decimal Qty)> changes,
         bool allowSingle = false,IReadOnlyDictionary<long,string>? plannedFormulas=null,
-        SqlActQuantityCommand.Original? scopedOriginal=null)
+        SqlActQuantityCommand.Original? scopedOriginal=null,
+        IReadOnlyDictionary<long,(double? Price,double? Work)>? restoredPrices=null)
     {
         if (changes.Count < (allowSingle ? 1 : 2)) return false;
+        if(restoredPrices is {Count:>0} &&
+            (scopedOriginal is null || restoredPrices.Any(pair=>
+                !scopedOriginal.Rows.Any(row=>row.PositionId==pair.Key && row.Quantity.Value is null) ||
+                !changes.Any(change=>change.PositionId==pair.Key && change.Qty>Eps))))
+            throw new ArgumentException("Historical prices require exact scoped line restoration.",nameof(restoredPrices));
         // Only the scoped adapter may supply the exact native evidence it just
         // re-read under its position/graph/lifecycle locks in this transaction.
         // Never substitute displayed originals or an unscoped partial balance.
@@ -117,8 +123,9 @@ public static partial class SqlServerActs
                 write.Parameters.Add($"@id{index}", SqlDbType.BigInt).Value = id;
                 write.Parameters.Add($"@line{index}", SqlDbType.BigInt).Value = (object?)row.LineId ?? DBNull.Value;
                 write.Parameters.Add($"@q{index}", SqlDbType.Float).Value = (double)qty;
-                write.Parameters.Add($"@price{index}", SqlDbType.Float).Value = (double)row.Price;
-                write.Parameters.Add($"@work{index}", SqlDbType.Float).Value = (double)row.WorkPrice;
+                var restored=restoredPrices?.GetValueOrDefault(id)??default;
+                write.Parameters.Add($"@price{index}", SqlDbType.Float).Value = restored.Price??(double)row.Price;
+                write.Parameters.Add($"@work{index}", SqlDbType.Float).Value = restored.Work??(double)row.WorkPrice;
                 write.Parameters.Add($"@keep{index}", SqlDbType.Bit).Value = qty > Eps;
                 write.Parameters.Add($"@formula{index}",SqlDbType.NVarChar,1024).Value =
                     plannedFormulas is null ? "" : plannedFormulas[id];

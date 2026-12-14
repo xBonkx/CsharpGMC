@@ -397,6 +397,54 @@ internal static class SqlSchema32ActChargeChecks
         var structuralRedone=Queue(structuralRedo);
         Check(CaptureBoth().Rows.SequenceEqual(structuralAfter.Rows),"Structural redo failed.");
         Queue(structuralRedo.CreateInverse(session,structuralRedone,Guid.NewGuid()));
+        // A historic draft can retain different line prices from the current KP.
+        // Edit keeps both prices; deletion/inverse restores both native values.
+        var historicalRoot=positions.Single();
+        var ordinary=CaptureBoth().Rows.Single(row=>row.PositionId==historicalRoot);
+        void SeedQuantityPrices(double price,double work)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var seed=new SqlCommand("UPDATE dbo.act_lines SET price=@price,work_price=@work WHERE act_id=@act AND position_id=@pos",conn,tx);
+            seed.Parameters.Add("@act",SqlDbType.BigInt).Value=act;
+            seed.Parameters.Add("@pos",SqlDbType.BigInt).Value=historicalRoot;
+            seed.Parameters.Add("@price",SqlDbType.Float).Value=price;
+            seed.Parameters.Add("@work",SqlDbType.Float).Value=work;
+            Check(seed.ExecuteNonQuery()==1,"Missing historical quantity row.");
+            tx.Commit();
+        }
+        SeedQuantityPrices(13.125d,2.875d);
+        SqlActQuantityCommand.Original HistoricQuantity()=>Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,contract,act,positions));
+        var historic=HistoricQuantity();
+        Check(historic.Rows.Single().HistoricalPrice==13.125d && historic.Rows.Single().HistoricalWorkPrice==2.875d,
+            "Historic native prices missing from quantity original.");
+        var historicEdit=Quantity(historic,0.5m,session);
+        SeedQuantityPrices(14.125d,2.875d);
+        Check(SqlWriteExecutor.Execute(cs,historicEdit.Intent,historicEdit).State==SqlWriteExecutionState.Rejected,
+            "Stale quantity overwrote native price.");
+        SeedQuantityPrices(13.125d,2.875d);
+        var freshHistoricEdit=Quantity(HistoricQuantity(),0.5m,session);
+        var historicEditAck=Queue(freshHistoricEdit);
+        Check(HistoricQuantity().Rows.Single()==(historic.Rows.Single() with {Quantity=SqlWriteValue.From(0.5d)}),
+            "Quantity edit changed native historical prices.");
+        Queue(freshHistoricEdit.CreateInverse(session,historicEditAck,Guid.NewGuid()));
+        var historicDelete=Quantity(HistoricQuantity(),0m,session);
+        var historicDeleteAck=Queue(historicDelete);
+        Check(HistoricQuantity().Rows.Single().Quantity.Value is null &&
+            historicDeleteAck.Receipt!.Changes.Any(c=>c.Target==historic.Rows.Single().HistoricalPriceTarget &&
+                Equals(c.Before.Value,13.125d) && c.After.Value is null),
+            "Historic deletion missing exact price receipt.");
+        var historicUndo=historicDelete.CreateInverse(session,historicDeleteAck,Guid.NewGuid());
+        var historicUndoAck=Queue(historicUndo);
+        Check(HistoricQuantity().Rows.SequenceEqual(historic.Rows),"Historic inverse lost native prices.");
+        var historicRedo=historicUndo.CreateInverse(session,historicUndoAck,Guid.NewGuid());
+        var historicRedoAck=Queue(historicRedo);
+        Queue(historicRedo.CreateInverse(session,historicRedoAck,Guid.NewGuid()));
+        Check(HistoricQuantity().Rows.SequenceEqual(historic.Rows),"Historic redo/undo lost native prices.");
+        SeedQuantityPrices((double)ordinary.Price.Value!,(double)ordinary.WorkPrice.Value!);
+        Check(CaptureBoth().Rows.SequenceEqual(structuralBasis.Rows) && Canonical()==qtyBaseline,
+            "Historic fixture restoration failed.");
         Pass("s1_schema32_act_quantity_atomic_insert_delete_and_undo");
 
         // Both editors capture before either write; their local inverse must
@@ -585,6 +633,35 @@ internal static class SqlSchema32ActChargeChecks
         var posRestore=posRedo.CreateInverse(session,posRedoAck,Guid.NewGuid());
         Check(SqlWriteReceipt.IsConfirmed(session,posRestore.Intent,SqlWriteExecutor.Execute(cs,posRestore.Intent,posRestore)),
             "Positional fixture restoration failed.");
+        // Reopened historical positional lines use the native act work price,
+        // not the current estimate price, in both planned and actual SMR.
+        void SeedPositionalWork(double work)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var seed=new SqlCommand("UPDATE dbo.act_lines SET work_price=@work WHERE act_id=@act AND position_id=@pos",conn,tx);
+            seed.Parameters.Add("@act",SqlDbType.BigInt).Value=positionalAct;
+            seed.Parameters.Add("@pos",SqlDbType.BigInt).Value=posRow.PositionId;
+            seed.Parameters.Add("@work",SqlDbType.Float).Value=work;
+            Check(seed.ExecuteNonQuery()==1,"Missing positional historic line.");
+            SqlServerDatabase.SyncActWork(conn,tx,[positionalAct]);
+            tx.Commit();
+        }
+        SeedPositionalWork(6.25d);
+        var historicPos=PosGraph();
+        var historicFormula=Formula(historicPos,session,new SqlServerActs.ActQuantityEdit(posRow.PositionId,3m,"=1+2",false));
+        var historicFormulaAck=SqlWriteExecutor.Execute(cs,historicFormula.Intent,historicFormula);
+        Check(SqlWriteReceipt.IsConfirmed(session,historicFormula.Intent,historicFormulaAck) &&
+            Equals(PosGraph().PositionalSmr?.Value,18.75d),"Historical positional formula used estimate work price.");
+        var historicFormulaInverse=historicFormula.CreateInverse(session,historicFormulaAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,historicFormulaInverse.Intent,
+            SqlWriteExecutor.Execute(cs,historicFormulaInverse.Intent,historicFormulaInverse)) &&
+            PosGraph().Rows.SequenceEqual(historicPos.Rows) && Equals(PosGraph().PositionalSmr,historicPos.PositionalSmr),
+            "Historical positional inverse lost native amount.");
+        SeedPositionalWork((double)posRow.WorkPrice.Value!);
+        Check(PosGraph().Rows.SequenceEqual(posBefore.Rows) && Equals(PosGraph().PositionalSmr,posBefore.PositionalSmr),
+            "Historical positional fixture restoration failed.");
         Pass("s1_schema32_act_positional_smr_atomic_quantity_formula_inverse_and_peer_charge");
         var fresh=Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,contract,act,positions));
         var staleQty=Quantity(fresh,0.75m,session);
