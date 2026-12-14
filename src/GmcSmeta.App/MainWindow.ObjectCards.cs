@@ -85,9 +85,15 @@ public partial class MainWindow
 
     private void CancelObjectCardRead() => _objectCardReadCancellation?.Cancel();
 
-    private async void ShowObject(ObjectRow o)
+    private async void ShowObject(ObjectRow o, Workspace.ScopedObjectNavigation? restored = null)
     {
         if (_startupClosed || _serverConn is null || _sqlConnectionString is not { } connectionString) return;
+        var nonce = ScopedShellNonce;
+        if (nonce is not null && PageHost.Content is EstimateView editing && !editing.CanTransferDocument)
+        {
+            StatusText.Text = "Завершите текущие правки и сверку перед переходом.";
+            return;
+        }
         ActivateDocumentsWorkspace();
 
         // Только команды, перенесённые на SQL Server; вид страницы объекта — как в Python.
@@ -120,8 +126,9 @@ public partial class MainWindow
             mode == CurrentMode && connectionString == _sqlConnectionString &&
             _objectCardTransitionPending && _selectedObject?.Id == o.Id;
         StatusText.Text = $"{o.Name} · загрузка карточек SQL Server…";
-        var cached = _objectCardCache.Find(connectionString, o.Id, mode);
+        var cached = nonce is null ? _objectCardCache.Find(connectionString, o.Id, mode) : null;
         (ObjectDocuments Documents, string Revision) loaded;
+        Workspace.ScopedObjectNavigation? scoped = null;
         var entered = false;
         try
         {
@@ -130,7 +137,18 @@ public partial class MainWindow
             waitTiming?.Dispose();
             entered = true;
             if (!IsCurrent() || token.IsCancellationRequested) return;
-            loaded = await Task.Run(async () =>
+            if (nonce is not null)
+            {
+                scoped = restored is { Cards: not null } && restored.Object.Id == o.Id && restored.CardMode == mode
+                    ? restored
+                    : await SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
+                    {
+                        var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
+                        return Workspace.ReadScopedObjectNavigation(conn, tx, o.Id, null, cursor, ct, mode);
+                    }, token);
+                loaded = (scoped.Cards ?? throw new InvalidOperationException("Карточки S-01 не получены."), "");
+            }
+            else loaded = await Task.Run(async () =>
             {
                 using var read = await SqlServerDatabase.OpenAsync(connectionString, token).ConfigureAwait(false);
                 var before = await SqlServerDatabase.RevisionAsync(read, token).ConfigureAwait(false);
@@ -179,7 +197,15 @@ public partial class MainWindow
         if (!IsCurrent()) return;
         using var bindTiming = StartupTrace.Measure("object_cards_bind");
         var documents = loaded.Documents;
-        _objectCardCache.Store(connectionString, o.Id, mode, loaded.Revision, documents);
+        if (scoped is not null)
+        {
+            if (ScopedShellNonce != nonce) return;
+            PublishScopedObjectRows(scoped);
+            o = scoped.Object;
+            _selectedObject = o;
+            RefreshNavigation();
+        }
+        else _objectCardCache.Store(connectionString, o.Id, mode, loaded.Revision, documents);
         // Prepare the header, totals and cards on this dispatcher turn, with
         // no await or visibility gap before publication.
         var resetScroll = !ReferenceEquals(PageHost.Content, ObjectPage) || _displayedObjectId != o.Id;
