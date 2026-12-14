@@ -185,6 +185,11 @@ public static class SqlNoteFeedReadback
                         (article & SqlPositionFeedFields.TotalsArticles) != 0))
                         continue;
                 }
+                // An existing procurement note changes neither a plain position
+                // original nor its eligibility. The procurement-only view must
+                // still read its own notes; all other unmapped targets fail closed.
+                if (target.Entity == SqlWriteEntity.Procurement && target.Field == "note" &&
+                    ticket.View.ProcurementPositions is null) continue;
                 if (target.Entity == SqlWriteEntity.Procurement && ticket.View.ProcurementPositions is { } map)
                 {
                     fields = SqlProcurementFeedProjection.GroupFor(target.Field);
