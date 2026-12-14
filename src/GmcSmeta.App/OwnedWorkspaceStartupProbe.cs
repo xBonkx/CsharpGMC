@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
@@ -23,8 +24,10 @@ internal static class OwnedWorkspaceStartupProbe
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            _ = SqlWorkspaceStartupAdmission.ReadOwnedSchema32Async(connectionString, nonce!, epoch,
-                static (_, _, _, _) => true, timeout.Token).GetAwaiter().GetResult();
+            // Exercise the real navigation projection rather than an admission-only
+            // callback. The result is detached and no window or legacy connection opens.
+            _ = Workspace.ReadOwnedStartupNavigationAsync(connectionString, nonce!, epoch, timeout.Token)
+                .GetAwaiter().GetResult();
             Console.WriteLine("PASS owned_schema32_startup_admission");
             return 0;
         }

@@ -285,17 +285,34 @@ public static class Workspace
         return data;
     }
 
-    // Explicit shell refresh only. Unlike a trash write, a user-requested
-    // refresh needs the whole navigation list. Reuse the canonical batches
-    // within one owned snapshot, not the legacy global revision fence.
+    // Startup and explicit shell refresh need the whole navigation list.
+    // Reuse one projection within the caller's admitted owned Snapshot.
+    private static (List<ObjectRow> Objects, List<DocRow> Documents) ReadOwnedNavigationProjection(
+        Microsoft.Data.SqlClient.SqlConnection conn, Microsoft.Data.SqlClient.SqlTransaction tx,
+        CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        var totals = Totals.ReadSqlBatch(conn, null, out _, rehearsalSchema: 32, token: token, transaction: tx)
+            .ToDictionary(t => t.Id);
+        return ReadNavigationMetadata(conn, null, totals, token, tx);
+    }
+
     internal static Task<(List<ObjectRow> Objects, List<DocRow> Documents)> ReadOwnedNavigationAsync(
         string connection, string nonce, CancellationToken token = default, SqlWriteFeedCursor? displayed = null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
             _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
-            var totals = Totals.ReadSqlBatch(conn, null, out _, rehearsalSchema: 32, token: ct, transaction: tx)
-                .ToDictionary(t => t.Id);
-            return ReadNavigationMetadata(conn, null, totals, ct, tx);
+            return ReadOwnedNavigationProjection(conn, tx, ct);
+        }, token);
+
+    // Keep the initial cursor with the exact projection. Startup must prove
+    // its requested epoch before reading data, not just open the connection.
+    internal static Task<(List<ObjectRow> Objects, List<DocRow> Documents, SqlWriteFeedCursor Cursor)>
+        ReadOwnedStartupNavigationAsync(string connection, string nonce, Guid expectedEpoch, CancellationToken token) =>
+        SqlWorkspaceStartupAdmission.ReadOwnedSchema32Async(connection, nonce, expectedEpoch, (conn, tx, cursor, ct) =>
+        {
+            var navigation = ReadOwnedNavigationProjection(conn, tx, ct);
+            return (navigation.Objects, navigation.Documents, cursor);
         }, token);
 
     internal sealed record ScopedObjectNavigation(ObjectRow Object, IReadOnlyList<DocRow> Documents,

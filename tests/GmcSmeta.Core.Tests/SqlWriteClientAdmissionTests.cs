@@ -229,5 +229,13 @@ public sealed class SqlWriteClientAdmissionTests
             _ = SqlWorkspaceStartupAdmission.ReadOwnedSchema32Async(cs, nonce, Guid.NewGuid(), Read, new CancellationToken(true));
         });
         Assert.False(projected);
+        Assert.Throws<InvalidOperationException>(() =>
+        {
+            _ = GmcSmeta.Core.Domain.Workspace.ReadOwnedStartupNavigationAsync(cs, nonce, Guid.NewGuid(), default);
+        });
+        Assert.Throws<OperationCanceledException>(() =>
+        {
+            _ = GmcSmeta.Core.Domain.Workspace.ReadOwnedStartupNavigationAsync(cs, nonce, Guid.NewGuid(), new CancellationToken(true));
+        });
     }
 }

@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 /// <summary>Financial deltas against independent canonical full reads of the
@@ -75,6 +76,22 @@ internal static class SqlSchema32FinancialSnapshotChecks
             "Full schema32 bootstrap lost roots, procurement map or discount.");
         CompareFull(snapshot);
         Pass("s1_schema32_financial_bootstrap_matches_canonical_full_discounted_totals");
+        // Exercise the same full startup projection used by the non-UI entry point.
+        // This fixture has representative ordinary, linked and signed documents.
+        var startup = Await(Workspace.ReadOwnedStartupNavigationAsync(cs, nonce, snapshot.Cursor.ProtocolEpoch, default));
+        var refreshed = Await(Workspace.ReadOwnedNavigationAsync(cs, nonce, displayed: startup.Cursor));
+        Check(startup.Cursor.IsCompletedContinuationOf(snapshot.Cursor) &&
+            startup.Objects.SequenceEqual(refreshed.Objects) && startup.Documents.SequenceEqual(refreshed.Documents) &&
+            startup.Documents.Any(d => d.Id == contract) &&
+            startup.Documents.Any(d => d.Id == linkedContract) &&
+            startup.Documents.Any(d => d.Id == percentContract),
+            "Owned startup navigation differs from admitted refresh or lost fixture documents.");
+        var wrongEpochRefused = false;
+        try { _ = Await(Workspace.ReadOwnedStartupNavigationAsync(cs, nonce, Guid.NewGuid(), default)); }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("protocol epoch", StringComparison.Ordinal))
+        { wrongEpochRefused = true; }
+        Check(wrongEpochRefused, "Owned startup navigation accepted a different epoch.");
+        Pass("s1_schema32_startup_navigation_matches_refresh_and_rejects_wrong_epoch");
         // The actual totals tab does not need the row-level delta baseline.
         // It must show precisely the same sums and retain exact article originals.
         var grid=Await(SqlServerCostTotals.CaptureOwnedTotalsAsync(cs,nonce,contract,snapshot.Cursor));
