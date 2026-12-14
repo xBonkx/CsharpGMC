@@ -436,6 +436,7 @@ public partial class MainWindow : Window
 
     private void ShowPage(FrameworkElement? page)
     {
+        RetainScopedShellBinding();
         ++_estimateOpenGeneration; // Invalidate background navigation, including object/home switches.
         CancelNavigationRefresh();
         CancelEstimateCacheValidation();
@@ -1368,6 +1369,24 @@ public partial class MainWindow : Window
         bool showActs = false)
     {
         if (_startupClosed || _serverConn is null || _sqlConnectionString is null) return;
+        if (ScopedShellNonce is { } nonce)
+        {
+            if (_openDocumentId == contractId && PageHost.Content is EstimateView current && current.ScopedNonce == nonce)
+            {
+                if (showStages) current.RequestInlineStages();
+                if (showActs) current.RequestContractActs();
+                if (focusPosition is int position) current.FocusPositionFromSearch(position);
+                return;
+            }
+            try
+            {
+                var target = _docs.FirstOrDefault(d => d.Id == contractId);
+                if (target is not null)
+                    OpenScopedEstimate(target, _sqlConnectionString, nonce, focusPosition, showStages, showActs);
+            }
+            catch (Exception ex) { LogError(ex); StatusText.Text = ex.Message; }
+            return;
+        }
         ActivateDocumentsWorkspace();
         if (_docs.FirstOrDefault(d => d.Id == contractId && d.IsKpArchived) is { } archivedKp)
         {
