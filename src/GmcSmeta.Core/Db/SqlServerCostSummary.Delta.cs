@@ -29,28 +29,35 @@ public static partial class SqlServerCostSummary
         SqlPositionFeedFields fields)
     {
         if (fields == 0 || (fields & ~(SqlNoteFeedView.FinancialProjectionFields | SqlNoteFeedView.FinancialClientFields)) != 0) return false;
-        var normalized = observed;
-        if ((fields & SqlPositionFeedFields.PurchasePrice) != 0)
-            normalized = normalized with { Plan = previous.Plan, UCost = previous.UCost,
-                MCost = previous.MCost, NoCost = previous.NoCost };
-        if ((fields & SqlPositionFeedFields.FactCost) != 0)
-            normalized = normalized with { FactPrice = previous.FactPrice, Fact = previous.Fact,
-                UCost = previous.UCost, MCost = previous.MCost, NoCost = previous.NoCost };
-        if ((fields & SqlPositionFeedFields.Supplier) != 0)
-            normalized = normalized with { Supplier = previous.Supplier };
-        if ((fields & SqlPositionFeedFields.WorkCost) != 0)
-            normalized = normalized with { UWcost = previous.UWcost, WCost = previous.WCost,
-                NowCost = previous.NowCost, MarkupCostOverride = previous.MarkupCostOverride };
-        if ((fields & SqlPositionFeedFields.WorkSell) != 0)
-            normalized = normalized with { UWsell = previous.UWsell, WSell = previous.WSell,
-                NowSell = previous.NowSell };
-        if ((fields & SqlPositionFeedFields.Quantity) != 0)
-            normalized = normalized with { Qty = previous.Qty, MCost = previous.MCost,
-                MSell = previous.MSell, WCost = previous.WCost, WSell = previous.WSell,
-                NoCost = previous.NoCost };
-        if ((fields & SqlPositionFeedFields.SalePrice) != 0)
-            normalized = normalized with { UPrice = previous.UPrice, MSell = previous.MSell,
-                NoPrice = previous.NoPrice, NoCost = previous.NoCost };
+        var purchase = (fields & SqlPositionFeedFields.PurchasePrice) != 0;
+        var fact = (fields & SqlPositionFeedFields.FactCost) != 0;
+        var supplier = (fields & SqlPositionFeedFields.Supplier) != 0;
+        var workCost = (fields & SqlPositionFeedFields.WorkCost) != 0;
+        var workSell = (fields & SqlPositionFeedFields.WorkSell) != 0;
+        var qty = (fields & SqlPositionFeedFields.Quantity) != 0;
+        var price = (fields & SqlPositionFeedFields.SalePrice) != 0;
+        // One immutable copy for the union of allowed effects, not one per field.
+        var normalized = observed with
+        {
+            Plan = purchase ? previous.Plan : observed.Plan,
+            UCost = purchase || fact ? previous.UCost : observed.UCost,
+            MCost = purchase || fact || qty ? previous.MCost : observed.MCost,
+            NoCost = purchase || fact || qty || price ? previous.NoCost : observed.NoCost,
+            FactPrice = fact ? previous.FactPrice : observed.FactPrice,
+            Fact = fact ? previous.Fact : observed.Fact,
+            Supplier = supplier ? previous.Supplier : observed.Supplier,
+            UWcost = workCost ? previous.UWcost : observed.UWcost,
+            WCost = workCost || qty ? previous.WCost : observed.WCost,
+            NowCost = workCost ? previous.NowCost : observed.NowCost,
+            MarkupCostOverride = workCost ? previous.MarkupCostOverride : observed.MarkupCostOverride,
+            UWsell = workSell ? previous.UWsell : observed.UWsell,
+            WSell = workSell || qty ? previous.WSell : observed.WSell,
+            NowSell = workSell ? previous.NowSell : observed.NowSell,
+            Qty = qty ? previous.Qty : observed.Qty,
+            MSell = qty || price ? previous.MSell : observed.MSell,
+            UPrice = price ? previous.UPrice : observed.UPrice,
+            NoPrice = price ? previous.NoPrice : observed.NoPrice
+        };
         // work_price is used by authoritative contract Totals, not this row's
         // planning work_sell or work_cost. No extra row effect is permitted.
         return normalized == previous;
