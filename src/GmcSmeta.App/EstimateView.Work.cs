@@ -51,7 +51,9 @@ public partial class EstimateView
             return;
         }
         var revision = _publishedEstimateRevision;
-        if (_estimate is not { } snapshot || !CanAppendImport(revision))
+        var scoped = _scopedReadNonce is not null;
+        var scopedOriginals = _scopedCells;
+        if (_estimate is not { } snapshot || !(scoped ? ScopedEstimateReady(snapshot) : CanAppendImport(revision)))
         {
             SetStatus("Дождитесь завершения сохранения или обновите смету после ошибки SQL.", true);
             return;
@@ -74,9 +76,10 @@ public partial class EstimateView
             return;
         }
 
-        if (values.Count > SqlServerDatabase.MaxAtomicNumericPasteRows)
+        var limit = scoped ? SqlPurchasePriceWriteCommand.MaxPositions : SqlServerDatabase.MaxAtomicNumericPasteRows;
+        if (values.Count > limit)
         {
-            SetStatus($"За раз можно вставить не более {SqlServerDatabase.MaxAtomicNumericPasteRows} чисел.", true);
+            SetStatus($"За раз можно вставить не более {limit} чисел. Весь пакет отклонён.", true);
             return;
         }
         var visible = (EstimateGrid.ItemsSource as IEnumerable<EditableEstimateRow>)?.ToList() ?? _rows;
@@ -86,6 +89,11 @@ public partial class EstimateView
             SetStatus($"В буфере {values.Count} чисел, а от выбранной строки доступно только " +
                 $"{targets.Count} подходящих позиций. Ничего не записано: выберите другую строку " +
                 "или скопируйте меньше чисел.", true);
+            return;
+        }
+        if (scoped && targets.Any(row => !CanPasteScopedNumber(row, field)))
+        {
+            SetStatus("Не все ячейки диапазона доступны в S-01. Весь пакет отклонён.", true);
             return;
         }
         var anchor = EstimateGrid.CurrentCell;
@@ -116,9 +124,26 @@ public partial class EstimateView
                 MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
             if (confirm != MessageBoxResult.Yes) return;
         }
-        if (!CanAppendImport(revision) || !ReferenceEquals(snapshot, _estimate) || !TargetsCurrent())
+        if (scoped != (_scopedReadNonce is not null) || !ReferenceEquals(snapshot, _estimate) || !TargetsCurrent() ||
+            !(scoped ? ReferenceEquals(scopedOriginals, _scopedCells) && ScopedEstimateReady(snapshot) &&
+                targets.All(row => CanPasteScopedNumber(row, field)) : CanAppendImport(revision)))
         {
             SetStatus("Смета или диапазон вставки изменились. Повтори вставку.", true);
+            return;
+        }
+
+        if (scoped)
+        {
+            try
+            {
+                var inputs = edits.ToDictionary(edit => edit.PositionId,
+                    edit => edit.Value.ToString(CultureInfo.InvariantCulture));
+                var prepared = PrepareScopedNumeric(field, inputs);
+                var recovery = string.Join("\n", edits.Select(edit => $"{edit.PositionId}: {inputs[edit.PositionId]}"));
+                await SubmitScopedCellAsync(prepared, edits.Select(edit => edit.PositionId).ToArray(),
+                    "Массовая вставка", field, recovery);
+            }
+            catch (Exception ex) { SetStatus("Вставка не отправлена: " + ex.Message, true); }
             return;
         }
 

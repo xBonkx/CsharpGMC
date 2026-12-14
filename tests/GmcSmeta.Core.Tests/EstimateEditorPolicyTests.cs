@@ -75,6 +75,15 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("SqlPositionFeedProjection.Read", owner);
         Assert.Contains("SqlSchema32NoteCommand.Create", owner);
         Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogical", owner);
+        Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup", owner);
+        Assert.Contains("SqlCostGroupOriginal.FromOwnedEstimate(rows, groupKey)", owner);
+        Assert.Contains("CanPasteScopedNumber", Source("EstimateView.Undo.cs"));
+        Assert.Contains("ScopedPasteReady()", Source("EstimateView.TemporaryView.cs"));
+        var paste = Source("EstimateView.Work.cs");
+        Assert.Contains("ReferenceEquals(scopedOriginals, _scopedCells)", paste);
+        Assert.Contains("await SubmitScopedCellAsync(prepared", paste);
+        Assert.True(paste.IndexOf("var prepared = PrepareScopedNumeric(field, inputs)", StringComparison.Ordinal) <
+            paste.IndexOf("SqlServerDatabase.SaveNumericPasteAtomic(", StringComparison.Ordinal));
         Assert.Contains("SubmitScopedEstimateAsync(prepared", owner);
         Assert.DoesNotContain("new ContractCellSaveQueue", owner);
         Assert.Contains("loaded.Cells?.Matches(change)", Source("EstimateView.ScopedDiscount.cs"));

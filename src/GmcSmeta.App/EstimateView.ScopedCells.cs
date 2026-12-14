@@ -62,12 +62,34 @@ public partial class EstimateView
     {
         if (_estimate is not { Locked: false } estimate || !ScopedEstimateReady(estimate) ||
             _visibleEstimateMode != "estimate" || _inlineStagesOn || _scopedCells is not { } originals ||
-            field is null || row.IsVirtual || row.IsSystem || row.IsSub || row.IsAreaSummary || row.OutOfKp ||
-            !_rows.Contains(row) ||
+            field is null || row.IsSystem || row.IsSub || row.IsAreaSummary || row.OutOfKp ||
+            !(row.IsGroup ? EstimateGrid.Items.Contains(row) : !row.IsVirtual && _rows.Contains(row)) ||
             !EstimateEditorPolicy.CellAllowed(field, row.IsVirtual, row.IsSystem, row.IsSub,
                 row.IsGroup, row.IsAreaSummary, estimate.Locked, estimate.SmrMode == "pos",
                 estimate.BasisAllowed, _serverConflict, Volatile.Read(ref _pendingWrites))) return false;
+        if (row.IsGroup)
+            return field is ("price" or "purchase_price" or "work_price") &&
+                row.GroupMemberIds.Count <= SqlPurchasePriceWriteCommand.MaxPositions &&
+                row.GroupMemberIds.All(id => originals.Numbers.ContainsKey((id, field)));
         return field == "note" ? originals.Notes.ContainsKey(row.Id) : originals.Numbers.ContainsKey((row.Id, field));
+    }
+
+    private bool CanPasteScopedNumber(EditableEstimateRow row, string? field) =>
+        !row.IsGroup && field is ("qty" or "price" or "purchase_price" or "work_price") && CanEditScopedCell(row, field);
+
+    private SqlWritePreparedCommand PrepareScopedNumeric(string field, IReadOnlyDictionary<long, string> inputs,
+        string? groupKey = null)
+    {
+        if (_scopedCells is not { } originals || _scopedReadNonce is not { } nonce ||
+            inputs.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions)
+            throw new SqlWriteDependencyException("Недоступен точный атомарный пакет S-01.");
+        var rows = inputs.Keys.Select(id => originals.Numbers[(id, field)]).ToArray();
+        var operation = Guid.NewGuid();
+        var command = rows.Length == 1 && groupKey is null
+            ? SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, _scopedSession, inputs[rows[0].PositionId])
+            : SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, rows, operation, _scopedSession,
+                inputs, Guid.NewGuid(), groupKey is null ? null : SqlCostGroupOriginal.FromOwnedEstimate(rows, groupKey));
+        return SqlWriteExecutor.Prepare(command.Intent, command);
     }
 
     private bool TrySubmitScopedCell(EditableEstimateRow row, string field, string input)
@@ -76,31 +98,31 @@ public partial class EstimateView
             return false;
         try
         {
-            var operation = Guid.NewGuid();
+            if (EstimateEditorPolicy.IsMixedPricePlaceholder(row.IsGroup, field, input)) return true;
+            var ids = row.IsGroup ? row.GroupMemberIds.ToArray() : new[] { (long)row.Id };
             SqlWritePreparedCommand prepared;
             if (field == "note")
             {
-                var command = SqlSchema32NoteCommand.Create(nonce, originals.Notes[row.Id], operation, _scopedSession, input);
+                var command = SqlSchema32NoteCommand.Create(nonce, originals.Notes[row.Id], Guid.NewGuid(), _scopedSession, input);
                 prepared = SqlWriteExecutor.Prepare(command.Intent, command);
             }
             else
             {
-                var command = SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, originals.Numbers[(row.Id, field)],
-                    operation, _scopedSession, input);
-                prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+                prepared = PrepareScopedNumeric(field, ids.ToDictionary(id => id, _ => input),
+                    row.IsGroup ? row.GroupKey : null);
             }
-            _ = SubmitScopedCellAsync(prepared, row.Id, row.Source.Name, field, input);
+            _ = SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input);
             return true;
         }
         catch (Exception ex) { SetStatus(ex.Message, true); return false; }
     }
 
-    private async Task SubmitScopedCellAsync(SqlWritePreparedCommand prepared, long id, string name, string field, string input)
+    private async Task SubmitScopedCellAsync(SqlWritePreparedCommand prepared, IReadOnlyList<long> ids, string name, string field, string input)
     {
-        try { await SubmitScopedEstimateAsync(prepared, name, field, input, recoveryPosition: id); }
+        try { await SubmitScopedEstimateAsync(prepared, name, field, input, recoveryPositions: ids); }
         catch (Exception ex)
         {
-            _cellRecovery.RecordFailure(_cellRecovery.Begin([id], field, input, name), false, ex.Message);
+            _cellRecovery.RecordFailure(_cellRecovery.Begin(ids, field, input, name), false, ex.Message);
             SetStatus(ex.Message, true);
             ScheduleCellRecoveryReport();
         }

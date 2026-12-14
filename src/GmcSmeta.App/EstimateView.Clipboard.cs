@@ -120,8 +120,9 @@ public partial class EstimateView
         if (_estimate?.Locked != false) return;
         if (!GridEditInteraction.TryCommitEditor(EstimateGrid)) return;
         var revision = _serverRevision;
-        var baseline = MoveWriteBaseline(revision);
-        if (_estimate is not { } snapshot || !CanAppendImport(revision))
+        var scoped = _scopedReadNonce is not null;
+        var baseline = scoped ? null : MoveWriteBaseline(revision);
+        if (_estimate is not { } snapshot || !(scoped ? ScopedEstimateReady(snapshot) : CanAppendImport(revision)))
         {
             SetStatus("Заверши сохранение и обнови смету перед операцией с буфером.", true);
             return;
@@ -159,7 +160,17 @@ public partial class EstimateView
                     "Вставка отменена: заполните пропуски и повторите Ctrl+V.", true);
                 return;
             }
+            if (scoped)
+            {
+                SetStatus("В S-01 здесь доступна вставка числового столбца. Вставка новых строк пока недоступна.", true);
+                return;
+            }
             await PasteExcelAsync(text);            // parse exactly the text already validated
+            return;
+        }
+        if (scoped)
+        {
+            SetStatus("Вставка скопированных строк пока недоступна в S-01.", true);
             return;
         }
         if (!isInternal || ClipboardRows.Count == 0)

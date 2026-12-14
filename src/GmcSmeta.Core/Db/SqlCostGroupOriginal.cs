@@ -5,7 +5,7 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-public enum SqlCostGroupMode { System, Same, Supplier, SupplierSame }
+public enum SqlCostGroupMode { System, Same, Supplier, SupplierSame, EstimateSame }
 
 /// <summary>Frozen full, unfiltered top-row group. Never infer a group from just the
 /// selected IDs; compare the exact displayed membership with a caller-owned Snapshot.
@@ -25,6 +25,7 @@ public sealed class SqlCostGroupOriginal
     public string Supplier { get; }
     public IReadOnlyList<long> PositionIds { get; }
     internal SqlWriteExpectation Evidence { get; }
+    private readonly string? estimateKey;
 
     private SqlCostGroupOriginal(long contractId, SqlCostGroupMode mode, long? systemId,
         string? name, string? unit, string? supplier, IEnumerable<long> displayedIds)
@@ -38,14 +39,16 @@ public sealed class SqlCostGroupOriginal
         if ((mode == SqlCostGroupMode.System) != (systemId is > 0) ||
             mode != SqlCostGroupMode.System && systemId is not null)
             throw new ArgumentException("System group requires its exact system ID.", nameof(systemId));
-        if (mode is not (SqlCostGroupMode.Same or SqlCostGroupMode.SupplierSame) &&
+        if (mode is not (SqlCostGroupMode.Same or SqlCostGroupMode.SupplierSame or SqlCostGroupMode.EstimateSame) &&
             (name is not null || unit is not null) ||
             mode is not (SqlCostGroupMode.Supplier or SqlCostGroupMode.SupplierSame) && supplier is not null)
             throw new ArgumentException("Unexpected group key.");
         if (new[] { name, unit, supplier }.Any(s => s?.Length > MaxKeyChars))
             throw new ArgumentException("Group key budget exceeded.");
         ContractId = contractId; Mode = mode; SystemId = systemId;
-        (Name, Unit) = MaterialsMerge.IdentityKey(name, unit);
+        (Name, Unit) = mode == SqlCostGroupMode.EstimateSame
+            ? (name ?? "", unit ?? "") : MaterialsMerge.IdentityKey(name, unit);
+        estimateKey = mode == SqlCostGroupMode.EstimateSame ? EstimateGroups.Key(Name, Unit) : null;
         Supplier = supplier ?? "";
         PositionIds = Array.AsReadOnly(ids);
         // Bind the exact group selector and membership to the operation identity.
@@ -67,8 +70,34 @@ public sealed class SqlCostGroupOriginal
         return result;
     }
 
+    // The KP selector uses its own normalization and exact displayed members.
+    // The existing transactional RequireCurrent rechecks full membership.
+    internal static SqlCostGroupOriginal FromOwnedEstimate(IReadOnlyList<SqlScopedNumericCell> rows, string displayedKey)
+    {
+        if (rows.Count < 2) throw new ArgumentException("Exact displayed KP group required.");
+        var first = rows[0].Identity;
+        var result = new SqlCostGroupOriginal(first.ContractId, SqlCostGroupMode.EstimateSame, null,
+            first.Name.Value as string, first.Unit.Value as string, null, rows.Select(row => row.PositionId))
+        { ProtocolEpoch = first.ProtocolEpoch };
+        if (result.estimateKey != displayedKey)
+            throw new SqlWriteDependencyException("Displayed KP group key changed.");
+        result.RequireOwnedEstimateTargets(rows);
+        return result;
+    }
+
+    internal void RequireOwnedEstimateTargets(IReadOnlyList<SqlScopedNumericCell> rows)
+    {
+        if (Mode != SqlCostGroupMode.EstimateSame || ProtocolEpoch == Guid.Empty ||
+            !rows.Select(row => row.PositionId).Order().SequenceEqual(PositionIds) ||
+            rows.Any(row => !row.Identity.Schema32Fixture || row.ContractId != ContractId ||
+                row.Identity.ProtocolEpoch != ProtocolEpoch ||
+                EstimateGroups.Key(row.Identity.Name.Value as string, row.Identity.Unit.Value as string) != estimateKey))
+            throw new SqlWriteDependencyException("Numeric originals do not exactly cover the displayed KP group.");
+    }
+
     internal bool Matches(long system, string? name, string? unit, string? supplier)
     {
+        if (Mode == SqlCostGroupMode.EstimateSame) return EstimateGroups.Key(name, unit) == estimateKey;
         if (Mode == SqlCostGroupMode.System) return system == SystemId;
         if (Mode is SqlCostGroupMode.Supplier or SqlCostGroupMode.SupplierSame &&
             !string.Equals(Supplier, supplier ?? "", StringComparison.Ordinal)) return false;

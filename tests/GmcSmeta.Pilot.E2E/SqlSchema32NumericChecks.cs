@@ -105,6 +105,47 @@ internal static class SqlSchema32NumericChecks
         Value(logicalGroupRows[0],SqlPositionNumericField.Quantity,63d,"7*9");
         Pass("s1_schema32_logical_numeric_group_exact_ack_and_own_history");
 
+        // KP group key differs from MaterialsMerge. A new matching peer must
+        // reject the whole operation, rather than silently expanding the group.
+        var kpIds = new[] { logicalGroupRows[0], logicalGroupRows[1], logicalId+3 };
+        var names = kpIds.Select(position => Read(position, SqlPositionNumericField.PurchasePrice).Identity).ToArray();
+        var tag = "S1 KP " + Guid.NewGuid().ToString("N");
+        void SetIdentity(long position, object? name, object? unit)
+        {
+            using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var update = new SqlCommand("UPDATE dbo.positions SET name=@name,unit=@unit WHERE id=@id",conn,tx);
+            update.Parameters.Add("@name",SqlDbType.NVarChar,255).Value = name ?? DBNull.Value;
+            update.Parameters.Add("@unit",SqlDbType.NVarChar,32).Value = unit ?? DBNull.Value;
+            update.Parameters.Add("@id",SqlDbType.BigInt).Value = position;
+            Check(update.ExecuteNonQuery()==1,"Missing owned KP group fixture member.");
+            tx.Commit();
+        }
+        SetIdentity(kpIds[0],tag+" Ё","м²");
+        SetIdentity(kpIds[1],tag+" Е","м2.");
+        var kpOriginals = logicalGroupRows.Select(position => SqlScopedNumericCell.From(
+            Read(position,SqlPositionNumericField.PurchasePrice))).ToArray();
+        var kpKey = GmcSmeta.Core.Domain.EstimateGroups.Key(tag+" Е","м2");
+        var kpGroup = SqlCostGroupOriginal.FromOwnedEstimate(kpOriginals,kpKey);
+        Refuse<SqlWriteDependencyException>(()=>SqlCostGroupOriginal.FromOwnedEstimate(kpOriginals,kpKey+"x"));
+        SqlPurchasePriceKeyCommand MakeKp(string input) => SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(
+            nonce,kpOriginals,Guid.NewGuid(),session,logicalGroupRows.ToDictionary(position=>position,_=>input),
+            Guid.NewGuid(),kpGroup);
+        var kpCommand=MakeKp("23*2");
+        var kpAck=Applied(kpCommand);
+        foreach(var position in logicalGroupRows) Value(position,SqlPositionNumericField.PurchasePrice,46d,"23*2");
+        Applied(kpCommand.CreateInverse(session,kpAck,Guid.NewGuid()));
+        var kpStale=MakeKp("87");
+        SetIdentity(kpIds[2],tag+" Е","м2");
+        Check(Execute(kpStale).State==SqlWriteExecutionState.Rejected,
+            "KP group accepted a new peer member.");
+        Check(logicalGroupRows.Select(position=>SqlScopedNumericCell.From(Read(position,SqlPositionNumericField.PurchasePrice)))
+            .Zip(kpOriginals).All(pair=>pair.First.Value.Equals(pair.Second.Value) &&
+                pair.First.FormulaEvidence.Equals(pair.Second.FormulaEvidence)),"Rejected KP group changed a member.");
+        for(var i=0;i<kpIds.Length;i++) SetIdentity(kpIds[i],names[i].Name.Value,names[i].Unit.Value);
+        Pass("s1_schema32_kp_group_selector_normalization_atomic_history_and_membership");
+
         // Separate signed plain KP: preserve exactly the existing two planning/
         // purchase exceptions, without admitting linked or unsigned-only fields.
         Applied(Make(Read(signedRow,SqlPositionNumericField.PurchasePrice,signedContract),"123"));

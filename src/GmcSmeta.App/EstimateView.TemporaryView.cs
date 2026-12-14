@@ -97,6 +97,10 @@ public partial class EstimateView
         var rootsOnly = positionsOnly && selection.All(row =>
             row.Source.ParentPositionId is null && !row.Source.OutOfKp);
         var ordinaryAnchor = singleReal && !selected!.IsAreaSummary;
+        bool ScopedPasteReady() => _scopedReadNonce is not null && ordinaryAnchor && targetCell.IsValid &&
+            CanPasteScopedNumber(selected!, Field(targetCell.Column));
+        bool PasteReady() => _scopedReadNonce is null
+            ? CanWrite() && ordinaryAnchor && targetCell.IsValid : ScopedPasteReady();
         bool ScopedOrderReady() => document is not null && ScopedStructureReady(document, selection, reorder: true);
         bool ScopedRenameReady() => document is not null && singleReal && selected!.IsSystem &&
             ScopedStructureReady(document, selection, reorder: false);
@@ -153,7 +157,7 @@ public partial class EstimateView
                 }
                 EstimateGrid.CurrentCell = targetCell;
             }
-            if (!EstimateGrid.CurrentCell.Equals(targetCell) || !CanWrite() ||
+            if (!EstimateGrid.CurrentCell.Equals(targetCell) || !PasteReady() ||
                 revision != _serverRevision || !SelectionCurrent())
             {
                 SetStatus("Ячейка или данные изменились. Повторите вставку.", true);
@@ -196,7 +200,8 @@ public partial class EstimateView
                 _estimate?.Locked == false && allReal && selection.All(row => !row.IsAreaSummary), "Ctrl+C", write: false, needsAnchor: false, glyph: "Copy");
         if (clipboardPreview.Kind == ClipboardMenuKind.ExternalHint)
         {
-            Add("Вставить из Excel", PasteAtTarget, canWrite && ordinaryAnchor && targetCell.IsValid, "Ctrl+V", glyph: "Download");
+            Add(_scopedReadNonce is null ? "Вставить из Excel" : "Вставить столбец чисел", PasteAtTarget,
+                PasteReady(), "Ctrl+V", glyph: "Download", writeGuard: _scopedReadNonce is null ? null : ScopedPasteReady);
             if (realSelected && rootsOnly && !selected!.IsSystem)
                 Add(nSel > 1 ? $"Заменить выделенные ({nSel}) строками из Excel"
                         : "Заменить эту строку строками из Excel",
@@ -207,7 +212,7 @@ public partial class EstimateView
                 PasteAtTarget, canWrite && ordinaryAnchor && targetCell.IsValid, "Ctrl+V", glyph: "Download");
         else if (clipboardPreview.Kind == ClipboardMenuKind.UnknownText)
             Add("Вставить из буфера обмена", PasteAtTarget,
-                canWrite && ordinaryAnchor && targetCell.IsValid, "Ctrl+V", glyph: "Download");
+                PasteReady(), "Ctrl+V", glyph: "Download", writeGuard: _scopedReadNonce is null ? null : ScopedPasteReady);
         if (realSelected && selected is { IsSystem: false })
         {
             Add(nSel > 1 ? $"Дублировать выделенные ({nSel})" : "Копия строки",

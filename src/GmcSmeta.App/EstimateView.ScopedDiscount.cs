@@ -268,16 +268,19 @@ public partial class EstimateView
     }
 
     private async Task SubmitScopedEstimateAsync(SqlWritePreparedCommand prepared, string caption,
-        string field, string input, int historyDirection = 0, long? recoveryPosition = null)
+        string field, string input, int historyDirection = 0, long? recoveryPosition = null,
+        IReadOnlyList<long>? recoveryPositions = null)
     {
         if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
             _scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
             prepared.Intent.ProtocolEpoch != cursor.ProtocolEpoch)
             throw new InvalidOperationException(caption + ": контекст изменился.");
         var connectionString = _sqlConnectionString;
-        var recovery = recoveryPosition is long position
-            ? _cellRecovery.Begin([position], field, input, caption)
-            : _cellRecovery.BeginContract(_contractId, field, input, caption);
+        var recovery = recoveryPositions is not null
+            ? _cellRecovery.Begin(recoveryPositions, field, input, caption)
+            : recoveryPosition is long position
+                ? _cellRecovery.Begin([position], field, input, caption)
+                : _cellRecovery.BeginContract(_contractId, field, input, caption);
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
         _scopedWritePending = true;

@@ -134,11 +134,11 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 
     internal static SqlPurchasePriceKeyCommand CreateOwnedLogicalGroup(string nonce,
         IEnumerable<SqlScopedNumericCell> originals, Guid operation, Guid session,
-        IReadOnlyDictionary<long, string> inputs, Guid atomicGroupId)
+        IReadOnlyDictionary<long, string> inputs, Guid atomicGroupId, SqlCostGroupOriginal? displayGroup = null)
     {
         ArgumentNullException.ThrowIfNull(originals);
         return BuildOwnedLogical(nonce, originals.Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).ToArray(),
-            operation, session, inputs, atomicGroupId);
+            operation, session, inputs, atomicGroupId, displayGroup: displayGroup);
     }
 
     // A single logical cell may be part of an explicitly atomic mixed group.
@@ -150,7 +150,8 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             operation, session, inputs, atomicGroupId, mixedPart: true);
 
     private static SqlPurchasePriceKeyCommand BuildOwnedLogical(string nonce, SqlScopedNumericCell[] rows,
-        Guid operation, Guid session, IReadOnlyDictionary<long, string> inputs, Guid? group, bool mixedPart = false)
+        Guid operation, Guid session, IReadOnlyDictionary<long, string> inputs, Guid? group, bool mixedPart = false,
+        SqlCostGroupOriginal? displayGroup = null)
     {
         if (!Guid.TryParseExact(nonce, "N", out _) || group == Guid.Empty)
             throw new InvalidOperationException("Exact owned logical original and group identity required.");
@@ -164,9 +165,14 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             rows.Select(o => o.Field).Distinct().Count() != 1 ||
             inputs.Count != rows.Length || rows.Any(o => !inputs.ContainsKey(o.PositionId)))
             throw new ArgumentException("Exact bounded homogeneous logical group required.");
+        if (displayGroup is not null)
+        {
+            if (group is null || mixedPart) throw new ArgumentException("Explicit KP group required.");
+            displayGroup.RequireOwnedEstimateTargets(rows);
+        }
         var basis = rows.OrderBy(o => o.PositionId)
             .Select(o => new Basis(o.Identity, o.Value, o.FormulaEvidence, null)).ToArray();
-        return Build(basis, rows[0].Field, operation, session, inputs, group, null, null, nonce);
+        return Build(basis, rows[0].Field, operation, session, inputs, group, displayGroup, null, nonce);
     }
 
     internal IEnumerable<long> PositionIds => originals.Select(o => o.Identity.PositionId);
