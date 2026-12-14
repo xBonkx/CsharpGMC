@@ -985,27 +985,32 @@ public static partial class SqlServerActs
             }
             else
             {
-                using (var update = new SqlCommand(
-                    "UPDATE dbo.act_lines SET qty=@q, qty_formula=@formula " +
-                    "WHERE act_id=@act AND position_id=@pos", conn, tx))
-                {
-                    update.Parameters.AddWithValue("@q", (double)newQty);
-                    update.Parameters.AddWithValue("@formula", rowFormula ?? "");
-                    update.Parameters.AddWithValue("@act", actId);
-                    update.Parameters.AddWithValue("@pos", pid);
-                    update.ExecuteNonQuery();
-                }
+                UpdateActLineQuantityCore(conn,tx,actId,pid,newQty,rowFormula??"");
             }
             if (outOfKp && newQty > Eps)
-                using (var update = new SqlCommand(
-                    "UPDATE dbo.positions SET qty=@q WHERE id=@id", conn, tx))
-                {
-                    update.Parameters.AddWithValue("@q", (double)TotalLinesFor(conn, tx, pid));
-                    update.Parameters.AddWithValue("@id", pid);
-                    update.ExecuteNonQuery();
-                }
+                UpdateExtraQuantityTotalCore(conn,tx,pid);
         }
         if (syncWork) SqlServerDatabase.SyncActWork(conn, tx, new[] { actId });
+    }
+
+    private static void UpdateActLineQuantityCore(SqlConnection conn,SqlTransaction tx,
+        long actId,long positionId,decimal qty,string formula)
+    {
+        using var update=new SqlCommand(
+            "UPDATE dbo.act_lines SET qty=@q,qty_formula=@formula WHERE act_id=@act AND position_id=@pos",conn,tx);
+        update.Parameters.Add("@q",SqlDbType.Float).Value=(double)qty;
+        update.Parameters.Add("@formula",SqlDbType.NVarChar,-1).Value=formula;
+        update.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
+        update.Parameters.Add("@pos",SqlDbType.BigInt).Value=positionId;
+        if(SqlDmlCount.Execute(update)!=1) throw new DBConcurrencyException("Объём строки КС не подтверждён.");
+    }
+
+    private static void UpdateExtraQuantityTotalCore(SqlConnection conn,SqlTransaction tx,long positionId)
+    {
+        using var update=new SqlCommand("UPDATE dbo.positions SET qty=@q WHERE id=@id AND out_of_kp=1",conn,tx);
+        update.Parameters.Add("@q",SqlDbType.Float).Value=(double)TotalLinesFor(conn,tx,positionId);
+        update.Parameters.Add("@id",SqlDbType.BigInt).Value=positionId;
+        if(SqlDmlCount.Execute(update)!=1) throw new DBConcurrencyException("Общий объём доппозиции не подтверждён.");
     }
 
     private static long? lineId1(SqlConnection conn, SqlTransaction tx, long actId, long positionId)

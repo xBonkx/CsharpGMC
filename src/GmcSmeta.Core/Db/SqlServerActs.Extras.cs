@@ -295,6 +295,22 @@ public static partial class SqlServerActs
         WriteExtraOrder(conn,tx,actId,row,positionId,changes);
     }
 
+    // Same quantity DML, total and positional-SMR calculation as ordinary
+    // input. The adapter proved that formulas cannot reference this extra;
+    // no second graph scan or rewrite of unrelated formulas is necessary.
+    internal static void SetExtraQuantityCore(SqlConnection conn,SqlTransaction tx,long actId,
+        long positionId,long contractId,decimal qty)
+    {
+        var row=RequireExtraCore(conn,tx,actId,positionId,contractId);
+        if(qty<=Eps || SharedExtra(conn,tx,actId,positionId))
+            throw new SqlWriteDependencyException("Нужна положительная собственная доппозиция.");
+        UpdateActLineQuantityCore(conn,tx,actId,positionId,qty,"");
+        UpdateExtraQuantityTotalCore(conn,tx,positionId);
+        SqlServerDatabase.SyncActWork(conn,tx,new[]{actId});
+        LogExtra(conn,tx,actId,contractId,"line",
+            $"КС-2: объём доппозиции {positionId}: {row.Quantity:0.######} → {qty:0.######}");
+    }
+
     private static void WriteExtraOrder(SqlConnection conn,SqlTransaction tx,long actId,ExtraContext row,
         long positionId,IEnumerable<(long Id,int Order)> changes)
     {

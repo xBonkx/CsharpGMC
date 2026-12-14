@@ -174,7 +174,7 @@ public partial class ActsEditorView
         // section only when the corresponding modal command is requested.
         var extras=!details.Signed && enabled.Contains(SqlActExtraCommand.FixtureKind) &&
             sheet.Form.Length==0 && string.IsNullOrEmpty(details.SectionAmountsJson) &&
-            !sheet.Positions.Any(p=>p.LineId is not null && !string.IsNullOrEmpty(p.LineFormula));
+            !sheet.Positions.Any(p=>p.OutOfKp && p.LineId is not null && !string.IsNullOrEmpty(p.LineFormula));
         return new(charges,quantities,graph,fullRest,signature,deletion,properties,adjustment,extras);
     }
 
@@ -238,8 +238,20 @@ public partial class ActsEditorView
     private void CommitScopedQuantity(DataGridCellEditEndingEventArgs e)
     {
         if(!ScopedCanSubmit || e.Row.Item is not KsRowVm row || e.EditingElement is not TextBox box ||
-            e.Column.Header?.ToString()!="В этом акте" ||
-            _scopedInputs?.Quantities.TryGetValue(row.PositionId,out var basis)!=true)
+            e.Column.Header?.ToString()!="В этом акте")
+        { e.Cancel=true; return; }
+        if(row.OutOfKp)
+        {
+            if(!ScopedExtraRowAvailable(row) || CaptureScopedReadTarget() is not { } target || _sheet is not { } sheet)
+            { e.Cancel=true; return; }
+            var input=box.Text;
+            box.Text=row.Now;
+            DetachQuantityEditor();
+            _moveAfter=0;
+            ScopedWriteCompletion=CommitScopedExtraQuantityAsync(target,sheet,row,input);
+            return;
+        }
+        if(_scopedInputs?.Quantities.TryGetValue(row.PositionId,out var basis)!=true)
         { e.Cancel=true; return; }
         var raw=box.Text;
         try
@@ -258,6 +270,33 @@ public partial class ActsEditorView
         {
             e.Cancel=true;
             SetStatus("Объём не сохранён: "+ex.Message,true);
+        }
+    }
+
+    private async Task CommitScopedExtraQuantityAsync(ActCommandTarget target,
+        SqlServerActs.ActSheetData sheet,KsRowVm row,string input)
+    {
+        try
+        {
+            var parsed=ActQuantityInput.Parse(input,RefNumbers());
+            if(parsed.Formula.Length!=0)
+                throw new InvalidOperationException("Формулы объёма доппозиции пока не перенесены в S-01.");
+            if(parsed.Quantity==row.NowValue) return;
+            // Finish WPF's current edit before the asynchronous capture. Do
+            // not retain an editor that may belong to a newer cell afterward.
+            await Task.Yield();
+            var basis=await ReadScopedExtraAsync(target,sheet,row.SystemId);
+            if(!ScopedExtraRowAvailable(row) || GridEditInteraction.HasPendingEdit(ActGrid) ||
+                ScopedChargeHasPendingInput())
+                throw new InvalidOperationException("Появился новый ввод; объём доппозиции не отправлен.");
+            var command=SqlActExtraCommand.SetQuantity(target.ScopedNonce!,basis,row.PositionId,
+                parsed.Quantity,Guid.NewGuid(),_scopedSession);
+            await SubmitScopedExtraAsync(command,row.Name+": "+input);
+        }
+        catch(Exception ex)
+        {
+            SetStatus("Объём доппозиции не сохранён: "+ex.Message,true);
+            ShowActRecoveryText(row.Name+": "+input+"\n"+ex.Message);
         }
     }
 
