@@ -55,6 +55,13 @@ public partial class AllContractActsWindow
                 result=ack.ScopedResult;
                 failure=ack.Error;
                 if(ack.UnknownCommit) result=null;
+                else if(!ack.Saved && result is null)
+                {
+                    // The fresh FIFO explicitly refused dispatch: no possible COMMIT.
+                    // Do not open a second SQL transaction merely to fence unsent input.
+                    _pendingScopedGroup=null;
+                    throw new InvalidOperationException(failure ?? "Операция КС-3 не отправлена.");
+                }
             }
             finally { await queue.SealScopedAndDrainAsync(); }
             if(result is null || result.State==SqlWriteExecutionState.Unconfirmed)
@@ -91,6 +98,7 @@ public partial class AllContractActsWindow
         _mutating=_loading=true;
         UpdateSelectedButtons();
         string? status=null;
+        var previousBasis=_scopedBasis;
         try
         {
             var result=await Task.Run(()=>SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString,nonce,pending.Intent));
@@ -110,7 +118,11 @@ public partial class AllContractActsWindow
         {
             ReleaseGroupWriteOwner();
             await FinishGroupMutationAsync();
-            if(!_closed && status is not null) OverviewStatus.Text=status;
+            // A confirmed journal outcome is not proof of a successful UI readback.
+            // Preserve the load error rather than advertising a refreshed list.
+            if(!_closed && status is not null && (_pendingScopedGroup is not null ||
+                _scopedBasis is not null && !ReferenceEquals(previousBasis,_scopedBasis)))
+                OverviewStatus.Text=status;
         }
     }
 }
