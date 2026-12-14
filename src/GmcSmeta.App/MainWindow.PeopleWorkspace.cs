@@ -10,7 +10,7 @@ public partial class MainWindow
 
     private void OpenPeopleWorkspace()
     {
-        if (_sqlConnectionString is not { } connection || _startupClosed) return;
+        if (!SqlWritesEnabled || _sqlConnectionString is not { } connection || _startupClosed) return;
         if (_peopleWorkspace is null)
         {
             var view = new PeopleView(connection);
@@ -34,6 +34,16 @@ public partial class MainWindow
             DocumentsWorkspaceSurface is null || PeopleWorkspaceHost is null) return;
         var showPeople = ReferenceEquals(AuxWorkspaceTabs.SelectedItem, PeopleWorkspaceTab) &&
             _peopleWorkspace is not null;
+        // A retained legacy directory can be selected without its menu command.
+        // Recheck admission before showing it again.
+        if (showPeople && !SqlWritesEnabled)
+        {
+            _restoringWorkspaceTab = true;
+            try { AuxWorkspaceTabs.SelectedItem = DocumentsWorkspaceTab; }
+            finally { _restoringWorkspaceTab = false; }
+            StatusText.Text = "Справочник людей и автомобилей пока недоступен в этом режиме.";
+            showPeople = false;
+        }
         if (!showPeople && PeopleWorkspaceHost.Visibility == Visibility.Visible &&
             _peopleWorkspace is { } view && !view.TryLeave())
         {
