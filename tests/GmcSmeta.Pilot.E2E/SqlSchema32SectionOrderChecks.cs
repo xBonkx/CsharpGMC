@@ -226,6 +226,10 @@ internal static class SqlSchema32SectionOrderChecks
             return checked((int)SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct)));
         },default));
         var stagedTag="S1 section stage "+Guid.NewGuid().ToString("N");
+        long childAct;
+        long childLine;
+        long childPosition;
+        long parentPosition;
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
@@ -234,6 +238,31 @@ internal static class SqlSchema32SectionOrderChecks
             seed.Parameters.Add("@doc",SqlDbType.BigInt).Value=stagedParent;
             seed.Parameters.Add("@tag",SqlDbType.NVarChar,64).Value=stagedTag;
             Check(seed.ExecuteNonQuery()==1,"Missing staged parent sibling.");
+            // A signed act in the first stage reads its own copied rows.
+            // Keep the act present throughout parent rename/order and inverse.
+            using var seedAct=new SqlCommand("""
+                DECLARE @stage bigint=(SELECT id FROM dbo.contracts WHERE stage_of=@doc AND stage_no=1);
+                DECLARE @position bigint,@source bigint;
+                SELECT TOP(1) @position=p.id,@source=p.stage_src
+                    FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                    WHERE sy.contract_id=@stage AND p.stage_src IS NOT NULL AND p.parent_id IS NULL ORDER BY p.id;
+                IF @position IS NULL OR @source IS NULL THROW 51007,'Missing stage position for act',1;
+                INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed)
+                    VALUES(@stage,N'S1 section child act','20261214','20261201','20261214',1);
+                DECLARE @act bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.act_lines(act_id,position_id,qty,price,work_price)
+                    VALUES(@act,@position,1,17.5,0);
+                SELECT @act,CONVERT(bigint,SCOPE_IDENTITY()),@position,@source;
+                """,conn,tx);
+            seedAct.Parameters.Add("@doc",SqlDbType.BigInt).Value=stagedParent;
+            using(var reader=seedAct.ExecuteReader())
+            {
+                Check(reader.Read(),"Missing child act fixture.");
+                childAct=SqlInteger.ReadInt64(reader,0);
+                childLine=SqlInteger.ReadInt64(reader,1);
+                childPosition=SqlInteger.ReadInt64(reader,2);
+                parentPosition=SqlInteger.ReadInt64(reader,3);
+            }
             tx.Commit();
         }
         string ChildEvidence()=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
@@ -245,7 +274,14 @@ internal static class SqlSchema32SectionOrderChecks
                     JOIN dbo.contracts s ON s.id=sy.contract_id WHERE s.stage_of=@doc
                     ORDER BY p.id FOR JSON PATH,INCLUDE_NULL_VALUES) positions,
                     (SELECT s.* FROM dbo.contracts s WHERE s.stage_of=@doc
-                    ORDER BY s.id FOR JSON PATH,INCLUDE_NULL_VALUES) contracts
+                    ORDER BY s.id FOR JSON PATH,INCLUDE_NULL_VALUES) contracts,
+                    (SELECT a.* FROM dbo.acts a JOIN dbo.contracts s ON s.id=a.contract_id
+                    WHERE s.stage_of=@doc ORDER BY a.id FOR JSON PATH,INCLUDE_NULL_VALUES) acts,
+                    (SELECT al.*,sy.name AS print_section,sy.[order] AS print_order
+                    FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
+                    JOIN dbo.contracts s ON s.id=a.contract_id
+                    JOIN dbo.positions p ON p.id=al.position_id JOIN dbo.systems sy ON sy.id=p.system_id
+                    WHERE s.stage_of=@doc ORDER BY al.id FOR JSON PATH,INCLUDE_NULL_VALUES) act_lines
                 FOR JSON PATH,INCLUDE_NULL_VALUES);
                 """,conn,tx);
             cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=stagedParent;
@@ -276,6 +312,30 @@ internal static class SqlSchema32SectionOrderChecks
         Check(SqlWriteReceipt.IsConfirmed(session,stagedRenameUndo.Intent,SqlWriteExecutor.Execute(cs,stagedRenameUndo.Intent,stagedRenameUndo))
             && Capture(stagedParent).Entries.SequenceEqual(stagedBasis.Entries) && ChildEvidence()==stageEvidence,
             "Own parent history changed stage children or lost native order.");
+        // A child act that suddenly points to a source position must reject
+        // a prepared parent reorder; do not adopt the malformed dependency.
+        var staleParent=Make(Capture(stagedParent),stagedBasis.Entries.OrderByDescending(e=>e.Order).Select(e=>e.Id));
+        void PointChildActTo(long position)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            // The owned fixture temporarily introduces malformed ownership
+            // to verify the transaction's fail-closed read; never production.
+            using var cmd=new SqlCommand("UPDATE dbo.act_lines SET position_id=@position WHERE id=@line AND act_id=@act",conn,tx);
+            cmd.Parameters.Add("@position",SqlDbType.BigInt).Value=position;
+            cmd.Parameters.Add("@line",SqlDbType.BigInt).Value=childLine;
+            cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=childAct;
+            Check(cmd.ExecuteNonQuery()==1,"Missing child act line fixture.");
+            tx.Commit();
+        }
+        PointChildActTo(parentPosition);
+        Refuse<SqlWriteDependencyException>(()=>Capture(stagedParent));
+        Check(Execute(staleParent).State==SqlWriteExecutionState.Rejected,
+            "Parent reorder accepted cross-owner act reference.");
+        PointChildActTo(childPosition);
+        Check(Capture(stagedParent).Entries.SequenceEqual(stagedBasis.Entries) &&
+            ChildEvidence()==stageEvidence,"Rejected parent reorder changed local or signed child data.");
         // Open a real normal stage, not the automatic remainder. Its copied
         // sections keep exact source IDs, while its own names/order are editable.
         int stageDoc;
@@ -340,6 +400,9 @@ internal static class SqlSchema32SectionOrderChecks
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
             SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var removeAct=new SqlCommand("DELETE dbo.act_lines WHERE act_id=@act; DELETE dbo.acts WHERE id=@act",conn,tx);
+            removeAct.Parameters.Add("@act",SqlDbType.BigInt).Value=childAct;
+            Check(removeAct.ExecuteNonQuery()==2,"Missing child act cleanup.");
             using var cleanup=new SqlCommand("DELETE dbo.systems WHERE id=@copy AND contract_id=@stage; DELETE dbo.systems WHERE contract_id=@doc AND name=@tag",conn,tx);
             cleanup.Parameters.Add("@copy",SqlDbType.BigInt).Value=copied;
             cleanup.Parameters.Add("@stage",SqlDbType.BigInt).Value=stageDoc;
@@ -348,7 +411,7 @@ internal static class SqlSchema32SectionOrderChecks
             Check(cleanup.ExecuteNonQuery()==2,"Missing staged sibling cleanup.");
             tx.Commit();
         }
-        Pass("s1_schema32_parent_section_rename_order_history_preserve_linked_stage_rows");
+        Pass("s1_schema32_parent_section_rename_order_history_preserve_linked_stage_rows_and_signed_child_act");
         Pass("s1_schema32_stage_section_order_rename_preserve_parent_and_source_identity");
         // Exercise the same native UI originals for a legal main document
         // with a draft KS line, then restore the isolated fixture identity.

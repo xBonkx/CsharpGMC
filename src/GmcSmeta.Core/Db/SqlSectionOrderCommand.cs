@@ -152,8 +152,8 @@ internal sealed class SqlSectionOrderOriginal
               OR EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),d.id)
                   AND m.[value] IS NOT NULL)
               OR EXISTS(SELECT 1 FROM dbo.contracts nested WHERE nested.stage_of=d.id OR nested.base_contract_id=d.id)))
-          AND NOT EXISTS(SELECT 1 FROM dbo.acts a JOIN dbo.contracts d ON d.id=a.contract_id
-              WHERE (d.id=c.id AND (a.signed<>0 OR c.kind=N'kp')) OR d.stage_of=c.id)
+          AND NOT EXISTS(SELECT 1 FROM dbo.acts a
+              WHERE a.contract_id=c.id AND (a.signed<>0 OR c.kind=N'kp'))
           AND NOT EXISTS(SELECT 1 FROM dbo.systems sy
               LEFT JOIN dbo.systems src ON src.id=sy.stage_sys_src
               LEFT JOIN dbo.systems parent ON parent.id=sy.parent_id
@@ -179,10 +179,15 @@ internal sealed class SqlSectionOrderOriginal
                     AND (d.stage_of IS NULL OR d.stage_of<>c.id OR dest.stage_sys_src IS NULL OR dest.stage_sys_src<>sy.id))
                 OR EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
                     WHERE al.position_id=p.id AND (a.contract_id<>c.id OR a.signed<>0))))
+          -- Stage acts print their own sections, never the source KP's names
+          -- or order. Admit local lines, but reject cross-owner references
+          -- in either direction throughout the affected parent/stage group.
           AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
+              JOIN dbo.contracts owner ON owner.id=a.contract_id
               JOIN dbo.positions p ON p.id=al.position_id JOIN dbo.systems sy ON sy.id=p.system_id
               JOIN dbo.contracts d ON d.id=sy.contract_id
-              WHERE (a.contract_id=c.id AND d.id<>c.id) OR d.stage_of=c.id)
+              WHERE a.contract_id<>d.id
+                AND (a.contract_id=c.id OR d.id=c.id OR owner.stage_of=c.id OR d.stage_of=c.id))
           AND (
         """+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+");";
 
