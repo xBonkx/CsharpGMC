@@ -934,36 +934,49 @@ public partial class ShipmentsPane : UserControl
     private async void Export_Click(object sender, RoutedEventArgs e)
     {
         if (!CanStartRead || !RequireSavedHeader()) return;
-        var current = Current;
-        if (current is null) return;
-        var revision = _revision;
-        var name = "Ведомость № " + current.Number + " — " +
-            CaptionText.Text.Replace("Выдача на объект: ", "");
-        var saved = await ContractDocumentSave.XlsxAsync(Window.GetWindow(this), name, () =>
-        {
-            using var conn = SqlServerDatabase.Open(_connectionString);
-            SqlWriteClientAdmission.RequireLegacyWorkspace(conn);
-            var snapshot = SqlServerShipmentPrintData.Read(conn, _objectId, current.Id, revision);
-            return ShipmentExcelForms.Create(snapshot);
-        });
-        if (saved) MarkShipmentExported(current.Id);
+        await ExportShipmentAsync(pdf: false);
     }
 
     private async void ExportPdf_Click(object sender, RoutedEventArgs e)
     {
         if (!CanStartRead || !RequireSavedHeader()) return;
-        var current = Current;
-        if (current is null) return;
+        await ExportShipmentAsync(pdf: true);
+    }
+
+    private bool _shipmentExportBusy;
+    private async Task ExportShipmentAsync(bool pdf)
+    {
+        if (_shipmentExportBusy || Current is not { } current) return;
         var revision = _revision;
+        var nonce = _scopedNonce;
+        var displayed = _objectSnapshot?.Cursor;
+        if (nonce is not null && displayed is not { IsPartial: false }) return;
+        var attachment = _attachmentGeneration;
+        var load = _loadGeneration;
         var name = "Ведомость № " + current.Number + " — " +
             CaptionText.Text.Replace("Выдача на объект: ", "");
-        var saved = await ContractDocumentSave.PdfAsync(Window.GetWindow(this), name, () =>
+        SqlServerShipmentPrintData.Snapshot ReadPrint()
         {
+            if (nonce is not null)
+                return SqlServerShipmentPrintData.ReadOwnedOnWorker(_connectionString, nonce, _objectId, current, displayed!);
             using var conn = SqlServerDatabase.Open(_connectionString);
             SqlWriteClientAdmission.RequireLegacyWorkspace(conn);
-            return ShipmentPdfForms.Create(SqlServerShipmentPrintData.Read(conn, _objectId, current.Id, revision));
-        });
-        if (saved) MarkShipmentExported(current.Id);
+            return SqlServerShipmentPrintData.Read(conn, _objectId, current.Id, revision);
+        }
+
+        _shipmentExportBusy = true;
+        try
+        {
+            var saved = pdf
+                ? await ContractDocumentSave.PdfAsync(Window.GetWindow(this), name,
+                    () => ShipmentPdfForms.Create(ReadPrint()))
+                : await ContractDocumentSave.XlsxAsync(Window.GetWindow(this), name,
+                    () => ShipmentExcelForms.Create(ReadPrint()));
+            if (saved && ReadAdmissionCurrent && IsLoaded && IsVisible && attachment == _attachmentGeneration &&
+                load == _loadGeneration && Equals(Current, current))
+                MarkShipmentExported(current.Id);
+        }
+        finally { _shipmentExportBusy = false; }
     }
 
 }
