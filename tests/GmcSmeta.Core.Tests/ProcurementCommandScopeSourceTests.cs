@@ -245,5 +245,24 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.DoesNotContain("LockRevision", deletion);
         Assert.DoesNotContain("BumpPositionRevision", deletion);
         Assert.DoesNotContain("tx.Commit()", deletion);
+        var createUi = Source("GmcSmeta.App/ProcurementPane.Extras.cs");
+        var creation = Source("GmcSmeta.Core/Db/SqlServerProcurement.OwnedExtraCreate.cs");
+        var legacyCreate = Source("GmcSmeta.Core/Db/SqlServerProcurement.Extras.cs");
+        Assert.Contains("PrepareOwnedExtraCreateAsync(_connectionString, nonce, basis", createUi);
+        Assert.Contains("!Current() || !SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command), basis)", createUi);
+        Assert.Contains("createSelection == _scopedBuySelectionVersion", navigation);
+        Assert.Contains("await AddScopedExtraAsync(selected)", navigation);
+        Assert.Contains("creation.MatchesReadback(current, _scopedBuySession, result)", owner);
+        Assert.Contains("ReadOwnedExtraCreationAsync(_connectionString, nonce, _contractId, creation, confirmed, token)", load);
+        Assert.Contains("scoped?.ConfirmedExtraCreation is { PositionId: long id }", load);
+        Assert.Contains("ReadExtraDestination(conn, tx, contract, selectedSystem, default) != destination", creation);
+        Assert.Contains("ReadCreatedId(conn, tx, default) != result.Id", creation);
+        Assert.Contains("COUNT_BIG(*) OVER() AS witnesses", creation);
+        Assert.Contains("evidence.OperationId == Intent.OperationId", creation);
+        Assert.Contains("OUTPUT INSERTED.id INTO @created", legacyCreate);
+        Assert.Contains("ApplyAddExtra(conn, tx, contractId, targetSystemId", legacyCreate);
+        Assert.DoesNotContain("LockRevision", creation);
+        Assert.DoesNotContain("BumpPositionRevision", creation);
+        Assert.DoesNotContain("tx.Commit()", creation);
     }
 }
