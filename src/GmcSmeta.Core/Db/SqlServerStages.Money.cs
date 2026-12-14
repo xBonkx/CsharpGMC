@@ -104,7 +104,7 @@ public static partial class SqlServerStages
         tx.Commit();
     }
 
-    private static void SaveStageMoneyCore(SqlConnection conn, SqlTransaction tx,
+    internal static void SaveStageMoneyCore(SqlConnection conn, SqlTransaction tx,
         long fullId, long stageId, decimal smr, decimal transport, decimal? target)
     {
         RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Target);
@@ -171,7 +171,7 @@ public static partial class SqlServerStages
         tx.Commit();
     }
 
-    private static void SaveStageSystemsCore(SqlConnection conn, SqlTransaction tx,
+    internal static void SaveStageSystemsCore(SqlConnection conn, SqlTransaction tx,
         long fullId, long stageId, IReadOnlyDictionary<long, decimal> amounts)
     {
         RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Quantity);

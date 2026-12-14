@@ -20,6 +20,8 @@
 
 14.12.2026 — R15/R18 PARTIAL: shared stage component sync skips exact no-op quantity/formula writes. If a parent quantity is unchanged but a component actually changes or is missing, the existing signed KS/issued/fixed-shipment guard runs before the first child mutation; reuse a previously checked quantity guard or new-parent proof instead of a duplicate read. Existing section mappings also prove immediate source/destination parent ownership before use. Existing source regression extended; compile/SQL/WPF/performance not run, no DB/release.
 
+14.12.2026 — R17 PARTIAL: existing owned stage target adapter supports explicit independent stage SMR/transport (including first target) and exact full system amount changes through the legacy transaction-local money writers. Shared per-stage parent contributions preserve existing rounding; exact intended stage/system/parent amounts are checked before receipt; stale financial snapshots and protected linked documents reject. Existing structural Pilot expanded. Normal UI, unsigned proportional refresh, exact inverse and runtime acceptance remain open. No compile/SQL/WPF/performance run; no DB/release.
+
 ## Результат для сотрудников
 
 Независимые изменения сохраняются без общего замка программы **и без замка всей сметы**. Разные сметы, разные строки одной сметы и независимые поля одной строки не получают ложных конфликтов и не выстраиваются в общую очередь. Одна ячейка и действительно связанные операции согласуются с проверкой исходных значений. Чужие изменения не теряются; конфликт одной команды не сбрасывает остальные независимые правки; Undo отменяет только собственные подтверждённые изменения.

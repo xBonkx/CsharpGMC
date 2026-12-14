@@ -276,6 +276,36 @@ internal static class SqlSchema32StructuralChecks
             "Scoped distribution did not converge to confirmed stage changes.");
         Pass("s1_schema32_stage_distribution_coherent_cursor_allocations_and_totals");
         Pass("s1_schema32_stage_target_atomic_parent_money_and_signed_barrier");
+        SqlStageTargetCommand.Original StageMoneyBasis()=>Await(SqlStageTargetCommand.CaptureOwnedMoneyAsync(
+            cs,nonce,stages[1].Full,stages[1].Stage));
+        SqlStageTargetCommand SetStageMoney(decimal smr,decimal transport,Guid owner)=>
+            SqlStageTargetCommand.CreateMoneyOwnedSchema32(nonce,StageMoneyBasis(),smr,transport,null,Guid.NewGuid(),owner);
+        var explicitBasis=StageMoneyBasis();
+        var explicitStage=explicitBasis.Money.Stages.Single(s=>s.Id==stages[1].Stage);
+        var explicitMoney=SetStageMoney(41.25m,8.75m,session);
+        var staleMoney=SetStageMoney(99m,99m,peer);
+        var explicitAck=Applied(explicitMoney.Intent,explicitMoney);
+        var explicitAfter=StageMoneyBasis();
+        var savedMoney=explicitAfter.Money.Stages.Single(s=>s.Id==stages[1].Stage);
+        Check(explicitAck.Receipt?.Changes.Count==7 &&
+            savedMoney.Smr.Equals(SqlWriteValue.From(41.25d)) && savedMoney.Transport.Equals(SqlWriteValue.From(8.75d)) &&
+            explicitAfter.Money.Smr.Equals(SqlWriteValue.From((double)explicitAfter.ParentSmr)) &&
+            explicitAfter.Money.Transport.Equals(SqlWriteValue.From((double)explicitAfter.ParentTransport)),
+            "Explicit stage money or parent aggregate not confirmed.");
+        Check(Execute(staleMoney.Intent,staleMoney).State==SqlWriteExecutionState.Rejected,
+            "Stale explicit stage money applied.");
+        var systemBasis=StageMoneyBasis();
+        var systemAmounts=systemBasis.Finance!.Systems.ToDictionary(s=>s.Id,_=>12.5m);
+        Check(systemAmounts.Count>0,"Missing stage system fixture.");
+        var systemMoney=SqlStageTargetCommand.CreateSystemsOwnedSchema32(nonce,systemBasis,systemAmounts,Guid.NewGuid(),session);
+        var systemAck=Applied(systemMoney.Intent,systemMoney);
+        var systemAfter=StageMoneyBasis();
+        Check(systemAck.Receipt?.Changes.Count==7+systemAmounts.Count &&
+            systemAfter.Money.Stages.Single(s=>s.Id==stages[1].Stage).Mode.Equals(SqlWriteValue.From("systems")) &&
+            systemAfter.Finance!.Systems.All(s=>s.Amount.Equals(SqlWriteValue.From(12.5d))) &&
+            systemAfter.Money.Smr.Equals(SqlWriteValue.From((double)systemAfter.ParentSmr)),
+            "Stage system money and parent aggregate not confirmed.");
+        Pass("s1_schema32_stage_independent_money_and_systems_atomic_receipt");
         var delayedTarget=StageTarget(1,222m,session);
         var creationParent=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {

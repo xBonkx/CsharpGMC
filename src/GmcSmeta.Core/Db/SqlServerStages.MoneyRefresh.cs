@@ -19,6 +19,19 @@ public static partial class SqlServerStages
     internal static (decimal Smr, decimal Transport)? ReadParentMoney(
         SqlConnection conn, SqlTransaction tx, long fullId, bool force = false)
     {
+        return ReadParentMoneyParts(conn, tx, fullId, force) is { } parts
+            ? TotalParentMoney(parts) : null;
+    }
+
+    internal sealed record ParentMoneyPart(long Id, decimal Smr, decimal Transport);
+
+    internal static (decimal Smr, decimal Transport) TotalParentMoney(IEnumerable<ParentMoneyPart> parts) =>
+        (StageMoneyAllocation.RoundParent(parts.Sum(p => p.Smr)),
+         StageMoneyAllocation.RoundParent(parts.Sum(p => p.Transport)));
+
+    internal static IReadOnlyList<ParentMoneyPart>? ReadParentMoneyParts(
+        SqlConnection conn, SqlTransaction tx, long fullId, bool force = false)
+    {
         var childStages = new List<(long Id, string Mode, decimal Percent,
             decimal StoredSmr, decimal Transport)>();
         using (var stageQuery = new SqlCommand(
@@ -42,7 +55,7 @@ public static partial class SqlServerStages
         var percentMaterials = MaterialsOfMany(conn, tx, childStages.Where(s => s.Mode == "percent").Select(s => s.Id));
         var calculatedSmr = ReadStageSmrMany(conn, tx, childStages
             .Where(s => s.Mode is "systems" or "pos").Select(s => (s.Id, s.Mode)));
-        decimal smr = 0m, transport = 0m;
+        var parts = new List<ParentMoneyPart>(childStages.Count);
         foreach (var stage in childStages)
         {
             decimal contribution = stage.StoredSmr;
@@ -54,10 +67,9 @@ public static partial class SqlServerStages
             {
                 contribution = StageMoneyAllocation.RoundParent(calculatedSmr[stage.Id]);
             }
-            smr += contribution;
-            transport += stage.Transport;
+            parts.Add(new(stage.Id, contribution, stage.Transport));
         }
-        return (StageMoneyAllocation.RoundParent(smr), StageMoneyAllocation.RoundParent(transport));
+        return parts.AsReadOnly();
     }
 
     internal static void WriteParentMoney(SqlConnection conn, SqlTransaction tx, long fullId,
