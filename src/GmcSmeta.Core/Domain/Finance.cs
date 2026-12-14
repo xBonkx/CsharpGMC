@@ -139,12 +139,15 @@ public static partial class FinanceReader
         if (ids.Any(id => id <= 0)) throw new ArgumentOutOfRangeException(nameof(contractIds));
         var result = new Dictionary<int, ContractFinance>();
         var totals = new List<ContractTotals>();
+        TagRules? snapshotRules = null;
+        var reuseRules = transaction?.IsolationLevel == System.Data.IsolationLevel.Snapshot;
         foreach (var batch in ids.Chunk(ContractReadScope.BatchSize))
         {
             token.ThrowIfCancellationRequested();
             var scope = new ContractReadScope(batch);
             var batchTotals = Totals.ReadSqlBatch(conn, scope, out var rules, token: token,
-                transaction: transaction, rehearsalSchema: rehearsalSchema);
+                transaction: transaction, rehearsalSchema: rehearsalSchema, knownSnapshotRules: snapshotRules);
+            if (reuseRules) snapshotRules = rules;
             totals.AddRange(batchTotals);
             foreach (var pair in ReadFinance(conn, batchTotals, rules, scope, token, transaction, rehearsalSchema))
                 result.Add(pair.Key, pair.Value);
