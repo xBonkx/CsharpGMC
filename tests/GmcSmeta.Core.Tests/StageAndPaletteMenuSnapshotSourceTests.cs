@@ -29,6 +29,8 @@ public sealed class StageAndPaletteMenuSnapshotSourceTests
         Assert.Contains("snapshot.Revision, CanOpen", menu);
         Assert.Contains("ReferenceEquals(snapshot.Rest, stage)", menu);
         Assert.Contains("!_serverConflict", menu);
+        Assert.Contains("snapshot.ScopedCursor is { } stageCursor", menu);
+        Assert.Contains("stageCursor.ProtocolEpoch == _scopedCursor?.ProtocolEpoch", menu);
         var code = Read("GmcSmeta.App", "MainWindow.SqlServer.cs");
         var start = code.IndexOf("internal async void NavigateToStageEstimate", StringComparison.Ordinal);
         Assert.True(start >= 0);
@@ -36,6 +38,13 @@ public sealed class StageAndPaletteMenuSnapshotSourceTests
         Assert.True(end > start);
         var method = code[start..end];
         Assert.Contains("var loaded = await Task.Run", method);
+        var scoped = method.IndexOf("if (nonce is not null)", StringComparison.Ordinal);
+        Assert.True(scoped >= 0 && scoped < method.IndexOf("SqlServerDatabase.Open(connection)", StringComparison.Ordinal));
+        Assert.Contains("Workspace.ReadScopedObjectNavigation", method);
+        Assert.Contains("cursor.ProtocolEpoch != sourceCursor.ProtocolEpoch", method);
+        Assert.Contains("PublishScopedObjectRows(owned)", method);
+        Assert.Contains("OpenScopedEstimate(target, connection, nonce, rebuildTree: true)", method);
+        Assert.Contains("source.ScopedNonce == nonce", method);
         Assert.Contains("SqlServerDatabase.Revision(conn) != expectedRevision", method);
         Assert.Contains("if (!Current()) return;", method);
         Assert.Contains("d.StageOf == fullId", method);

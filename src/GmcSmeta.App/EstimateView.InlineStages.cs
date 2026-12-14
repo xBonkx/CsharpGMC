@@ -432,7 +432,9 @@ public partial class EstimateView
         var name = stage.Rest ? "Остаток" : ShortStageName(stage.Name);
         bool Writable() => BulkStageAllowed && ReferenceEquals(snapshot, _inlineStagesData) &&
             !stage.Rest && !stage.Locked && stage.StageSum is null;
-        bool CanOpen() => _scopedReadNonce is null && IsEnabled && _inlineStagesOn && !_detached && !_serverConflict &&
+        bool CanOpen() => IsEnabled && _inlineStagesOn && !_detached && !_serverConflict &&
+            (_scopedReadNonce is null || snapshot.ScopedCursor is { } stageCursor &&
+                stageCursor.ProtocolEpoch == _scopedCursor?.ProtocolEpoch && ScopedEstimateReady(_estimate!)) &&
             !_inlineStagesLoading && !_inlineStageCommandBusy &&
             ReferenceEquals(snapshot, _inlineStagesData) && snapshot.Revision == _serverRevision &&
             !string.IsNullOrWhiteSpace(snapshot.Revision) &&

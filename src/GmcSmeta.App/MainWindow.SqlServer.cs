@@ -475,15 +475,46 @@ public partial class MainWindow
         if (_serverConn is null || _sqlConnectionString is not { } connection ||
             string.IsNullOrWhiteSpace(expectedRevision) || !sourceCurrent() ||
             !ReferenceEquals(PageHost.Content, source)) return;
+        var nonce = source.ScopedNonce;
+        var sourceCursor = source.ScopedCursor;
+        if (nonce is not null && (sourceCursor is null || !source.CanOpenOwnedFiles(connection, nonce))) return;
         var request = ++_stageNavigationRequest;
         var navigation = _estimateOpenGeneration;
         var dataGeneration = _navigationDataGeneration;
         bool Current() => !_startupClosed && _ready && request == _stageNavigationRequest &&
             navigation == _estimateOpenGeneration && dataGeneration == _navigationDataGeneration &&
             connection == _sqlConnectionString && ReferenceEquals(PageHost.Content, source) &&
-            sourceCurrent();
+            source.ScopedNonce == nonce && source.ScopedCursor == sourceCursor && sourceCurrent();
         try
         {
+            if (nonce is not null)
+            {
+                // Inherit only the active editor's owned binding. The same
+                // object-local projection used for verified restoration
+                // avoids a database-wide navigation read or meta.rev.
+                var owned = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+                {
+                    var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
+                    if (sourceCursor is null || cursor.ProtocolEpoch != sourceCursor.ProtocolEpoch)
+                        throw new SqlWriteDependencyException("Изменился протокол S-01.");
+                    return Workspace.ReadScopedObjectNavigation(conn, tx, objectId, stageId, cursor, ct);
+                }, default);
+                if (!Current()) return;
+                var target = owned.Documents.SingleOrDefault(d => d.Id == stageId &&
+                    d.ObjectId == objectId && d.Kind == "kp" && d.StageOf == fullId &&
+                    d.StageRest == isRest && !d.IsKpArchived);
+                if (target is null || owned.Object.Id != objectId ||
+                    !owned.Documents.Any(d => d.Id == fullId && d.ObjectId == objectId &&
+                        d.Kind == "kp" && !d.IsStage && !d.StageRest && !d.IsKpArchived))
+                    throw new SqlWriteDependencyException("КП больше не принадлежит выбранному распределению.");
+                if (_estimateCache.TryGetValue(stageId, out var cached) && !cached.CanTransferDocument)
+                    throw new InvalidOperationException("КП этапа содержит незавершённые правки.");
+                RetainScopedShellBinding();
+                PublishScopedObjectRows(owned);
+                OpenScopedEstimate(target, connection, nonce, rebuildTree: true);
+                return;
+            }
+
             // Do not call async-void ReloadAndSelect: its late completion used to
             // replace the opened stage with the object page. Fence the metadata
             // against the same revision as the clicked distribution snapshot.
