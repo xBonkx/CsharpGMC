@@ -17,6 +17,7 @@ public sealed class SqlNoteWriteBaseline
     public long PositionId { get; }
     public long SystemId { get; }
     public long ObjectId { get; }
+    internal long? ParentId { get; }
     public SqlWriteValue OriginalNote { get; }
     internal string Field { get; }
     internal SqlWriteValue Name { get; }
@@ -31,7 +32,7 @@ public sealed class SqlNoteWriteBaseline
             ? field : throw new ArgumentException("Unsupported scoped text field.", nameof(field));
 
     internal SqlNoteWriteBaseline(SqlDataReader reader, long contractId, long positionId, bool schema32Fixture = false,
-        string field = "note", int valueOrdinal = 6)
+        string field = "note", int valueOrdinal = 6, int? parentOrdinal = null)
     {
         Field = RequireTextField(field, schema32Fixture);
         Schema32Fixture = schema32Fixture;
@@ -40,6 +41,9 @@ public sealed class SqlNoteWriteBaseline
         PositionId = positionId;
         SystemId = SqlInteger.ReadInt64(reader, 1);
         ObjectId = SqlInteger.ReadInt64(reader, 2);
+        ParentId = parentOrdinal is int ordinal && !reader.IsDBNull(ordinal) ? SqlInteger.ReadInt64(reader, ordinal) : null;
+        if (ParentId is not null && (!schema32Fixture || Field is not ("cost_note" or "cost_color")))
+            throw new ArgumentException("Only owned material formatting can target a component.");
         Name = Value(reader, 3);
         Unit = Value(reader, 4);
         CatalogId = SqlWriteValue.From(reader.IsDBNull(5) ? null : SqlInteger.ReadInt64(reader, 5));
@@ -54,7 +58,7 @@ public sealed class SqlNoteWriteBaseline
         Schema32Fixture = original.Schema32Fixture;
         Field = projectedField is null ? original.Field : RequireTextField(projectedField, Schema32Fixture);
         ProtocolEpoch = original.ProtocolEpoch; ContractId = original.ContractId; PositionId = original.PositionId;
-        SystemId = original.SystemId; ObjectId = original.ObjectId; Name = original.Name; Unit = original.Unit;
+        SystemId = original.SystemId; ObjectId = original.ObjectId; ParentId = original.ParentId; Name = original.Name; Unit = original.Unit;
         CatalogId = original.CatalogId; Form = original.Form; ContractName = original.ContractName; SystemName = original.SystemName; OriginalNote = after;
     }
 
@@ -165,7 +169,7 @@ public sealed class SqlNoteWriteBaseline
         yield return new(new(SqlWriteEntity.Position, PositionId, "name"), Name);
         yield return new(new(SqlWriteEntity.Position, PositionId, "unit"), Unit);
         yield return new(new(SqlWriteEntity.Position, PositionId, "catalog_item_id"), CatalogId);
-        yield return Expected(SqlWriteEntity.Position, PositionId, "parent_id", null);
+        yield return Expected(SqlWriteEntity.Position, PositionId, "parent_id", ParentId);
         yield return Expected(SqlWriteEntity.Position, PositionId, "stage_src", null);
         if (Field is "cost_note" or "cost_color") yield return Expected(SqlWriteEntity.Position, PositionId, "out_of_kp", false);
         yield return Expected(SqlWriteEntity.System, SystemId, "contract_id", ContractId);
