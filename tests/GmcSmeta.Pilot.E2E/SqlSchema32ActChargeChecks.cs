@@ -116,6 +116,30 @@ internal static class SqlSchema32ActChargeChecks
         var linkedReceipts=Await(Task.WhenAll(Task.Run(()=>Applied(mainEdit)),Task.Run(()=>Applied(annexEdit))));
         var linkedAfter=Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3],SqlActChargeField.Pnr));
         Check(Equals(linkedAfter.Value.Value,22d),"Annex charge was lost.");
+        // Compare both-result Snapshot batching with the original separate
+        // statement route on the same isolated, quiescent linked fixture.
+        var linkedActs=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var documents=new[]{linked[0],linked[1]};
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
+            var batch=SqlServerActs.ActsOfDocuments(conn,documents,32,ct,tx);
+            var singles=documents.SelectMany(id=>SqlServerActs.ActsOfVersion(conn,id,tx,32,ct))
+                .OrderBy(a=>a.Date).ThenBy(a=>a.Id);
+            Check(batch.SequenceEqual(singles),"Snapshot multi-document act list changed identity, order or amounts.");
+            Check(SqlServerActs.ActsOfVersion(conn,long.MaxValue,tx,32,ct).Count==0,
+                "Empty Snapshot act batch did not return an empty projection.");
+            Check(SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct)==cursor,
+                "Act list changed the read cursor or left a reader active.");
+            return batch;
+        },default));
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            var separate=SqlServerActs.ActsOfDocuments(conn,new[]{linked[0],linked[1]},32,default,tx);
+            Check(linkedActs.SequenceEqual(separate),"Batched Snapshot and separate KS statement projections differ.");
+            tx.Rollback();
+        }
         var linkedCursor=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
             (conn,tx,ct)=>SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct),default));
         var linkedPrint=Await(SqlServerKsPrintData.ReadOwnedGroupAsync(cs,nonce,linkedCursor,linked[0],"1"));
