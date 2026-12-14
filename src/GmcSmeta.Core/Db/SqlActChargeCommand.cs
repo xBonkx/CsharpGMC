@@ -6,13 +6,14 @@ namespace GmcSmeta.Core.Db;
 
 internal enum SqlActChargeField { Pnr, Transport, Smr }
 
-/// <summary>First narrow linked KS-2 charge original. Only one ordinary main
-/// document per object and legal agreement, exact selected draft act, no special KS-3
-/// metadata, manual allocations or overrides. Never a general KS writer.</summary>
+/// <summary>Direct KS-2 charge original for an ordinary legal main or explicitly
+/// linked annex. Quantity and full-rest callers still require the isolated main
+/// shape. Exact draft act; no special KS-3 metadata, allocations or overrides.</summary>
 internal sealed class SqlActChargeOriginal
 {
     internal sealed record Scope(Guid Epoch,long ObjectId,long ContractId,long AgreementId,string AgreementVersion,
-        string DocumentNumber,string Form,string ActNumber,DateTime Date,DateTime From,DateTime To,string SmrMode);
+        string DocumentNumber,string Form,string ActNumber,DateTime Date,DateTime From,DateTime To,string SmrMode,
+        string DocumentKind,long? BaseContractId,string AnnexNumber,string? BaseNumber);
     internal Scope Identity { get; }
     internal long ActId { get; }
     internal SqlActChargeField Field { get; }
@@ -65,11 +66,11 @@ internal sealed class SqlActChargeOriginal
     }
 
     internal static SqlActChargeOriginal Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
-        SqlActChargeField field,CancellationToken token=default) =>
-        ReadGroup(conn,tx,contractId,actId,[field],token).Single();
+        SqlActChargeField field,CancellationToken token=default,bool requireIsolated=false) =>
+        ReadGroup(conn,tx,contractId,actId,[field],token,requireIsolated).Single();
 
     internal static SqlActChargeOriginal[] ReadGroup(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
-        IEnumerable<SqlActChargeField> fields,CancellationToken token=default)
+        IEnumerable<SqlActChargeField> fields,CancellationToken token=default,bool requireIsolated=false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         if(actId<=0) throw new ArgumentOutOfRangeException(nameof(actId));
@@ -77,19 +78,30 @@ internal sealed class SqlActChargeOriginal
         using var cmd=new SqlCommand("""
             SELECT pm.epoch,c.object_id,c.agreement_id,CONVERT(varchar(16),g.row_version,2),
                    c.number,c.form,a.number,a.[date],a.period_from,a.period_to,
-            """ + " ISNULL(c.smr_mode,N'')," + string.Join(",",selection.Select(field=>"a.["+Column(field)+"]")) + " " + """
+            """ + " ISNULL(c.smr_mode,N''),c.kind,c.base_contract_id,c.annex_number,b.number," +
+            string.Join(",",selection.Select(field=>"a.["+Column(field)+"]")) + " " + """
             FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
             JOIN dbo.objects o ON o.id=c.object_id
             JOIN dbo.agreements g ON g.id=c.agreement_id AND g.object_id=c.object_id
+            LEFT JOIN dbo.contracts b ON b.id=c.base_contract_id
             CROSS JOIN dbo.gmc_write_protocol pm
             WHERE a.id=@act AND c.id=@cid AND pm.id=1 AND pm.protocol_version=2
               AND a.signed=0 AND o.archived=0 AND g.archived=0
-              AND c.kind=N'main' AND DATALENGTH(c.number)>0 AND c.form=N''
+              AND DATALENGTH(c.number)>0 AND c.form=N''
               AND (c.company_id=g.company_id OR (c.company_id IS NULL AND g.company_id IS NULL))
-              AND c.stage_of IS NULL AND c.base_contract_id IS NULL AND c.stage_rest=0 AND DATALENGTH(c.annex_number)=0
-              AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.id<>c.id AND
+              AND c.stage_of IS NULL AND c.stage_rest=0
+              AND ((c.kind=N'main' AND c.base_contract_id IS NULL AND DATALENGTH(c.annex_number)=0)
+                OR (@isolated=0 AND c.kind=N'dop' AND b.kind=N'main' AND b.object_id=c.object_id
+                    AND b.agreement_id=g.id AND b.base_contract_id IS NULL AND b.stage_of IS NULL
+                    AND b.stage_rest=0 AND DATALENGTH(b.number)>0 AND DATALENGTH(b.annex_number)=0
+                    AND (b.company_id=g.company_id OR (b.company_id IS NULL AND g.company_id IS NULL))
+                    AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
+                        WHERE ml.document_id=b.id AND ml.agreement_id<>g.id)))
+              AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.agreement_id=g.id
+                  AND d.kind=N'main' AND d.id<>COALESCE(b.id,c.id))
+              AND (@isolated=0 OR NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.id<>c.id AND
                   (d.agreement_id=c.agreement_id OR d.stage_of=c.id OR d.base_contract_id=c.id
-                   OR (d.object_id=c.object_id AND d.kind IN (N'main',N'dop'))))
+                   OR (d.object_id=c.object_id AND d.kind IN (N'main',N'dop')))))
               AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
                   WHERE ml.document_id=c.id AND ml.agreement_id<>c.agreement_id)
               AND a.[date] IS NOT NULL AND a.period_from IS NOT NULL AND a.period_to IS NOT NULL
@@ -102,8 +114,9 @@ internal sealed class SqlActChargeOriginal
                   N'ks3_act_order:v1:'+CONVERT(nvarchar(32),g.id),
                   N'ks3_initial_net:v1:'+CONVERT(nvarchar(32),g.id),
                   N'ks3_optional_deductions:v1:'+CONVERT(nvarchar(32),g.id),
-                  N'ks3_opening:'+CONVERT(nvarchar(32),c.object_id)+N':'+LTRIM(RTRIM(c.number)),
-                  N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id)))
+                  N'ks3_opening:'+CONVERT(nvarchar(32),c.object_id)+N':'+LTRIM(RTRIM(COALESCE(b.number,c.number))),
+                  N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id),
+                  N'gmc_kp_archived:'+CONVERT(nvarchar(32),b.id)))
               AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id
                   WHERE al.act_id=a.id AND (p.out_of_kp<>0 OR p.stage_src IS NOT NULL))
               AND NOT (
@@ -111,6 +124,7 @@ internal sealed class SqlActChargeOriginal
             SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ");",conn,tx);
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
         cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
+        cmd.Parameters.Add("@isolated",SqlDbType.Bit).Value=requireIsolated;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         var result=new SqlActChargeOriginal[selection.Length];
         using(var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token))
@@ -119,12 +133,14 @@ internal sealed class SqlActChargeOriginal
                 throw new SqlWriteDependencyException("Act or legal scope is outside the narrow direct charge candidate.");
             var scope=new Scope(reader.GetGuid(0),SqlInteger.ReadInt64(reader,1),contractId,
                 SqlInteger.ReadInt64(reader,2),reader.GetString(3),reader.GetString(4),reader.GetString(5),reader.GetString(6),
-                reader.GetDateTime(7),reader.GetDateTime(8),reader.GetDateTime(9),reader.GetString(10));
+                reader.GetDateTime(7),reader.GetDateTime(8),reader.GetDateTime(9),reader.GetString(10),
+                reader.GetString(11),reader.IsDBNull(12)?null:SqlInteger.ReadInt64(reader,12),reader.GetString(13),
+                reader.IsDBNull(14)?null:reader.GetString(14));
             for(var i=0;i<selection.Length;i++)
             {
-                if(reader.IsDBNull(11+i) || !SupportsMode(selection[i],scope.SmrMode))
+                if(reader.IsDBNull(15+i) || !SupportsMode(selection[i],scope.SmrMode))
                     throw new SqlWriteDependencyException("Exact reversible native charge unavailable.");
-                var amount=reader.GetDouble(11+i);
+                var amount=reader.GetDouble(15+i);
                 if(!double.IsFinite(amount) || amount<0 || amount>1_000_000_000_000d)
                     throw new SqlWriteDependencyException("Exact reversible native charge unavailable.");
                 result[i]=new(scope,actId,selection[i],SqlWriteValue.From(amount));
@@ -145,7 +161,16 @@ internal sealed class SqlActChargeOriginal
         yield return new(new(SqlWriteEntity.Agreement,s.AgreementId,"row_version"),SqlWriteValue.From(s.AgreementVersion));
         yield return new(new(SqlWriteEntity.Contract,s.ContractId,"agreement_id"),SqlWriteValue.From(s.AgreementId));
         yield return new(new(SqlWriteEntity.Contract,s.ContractId,"object_id"),SqlWriteValue.From(s.ObjectId));
-        yield return new(new(SqlWriteEntity.Contract,s.ContractId,"kind"),SqlWriteValue.From("main"));
+        yield return new(new(SqlWriteEntity.Contract,s.ContractId,"kind"),SqlWriteValue.From(s.DocumentKind));
+        yield return new(new(SqlWriteEntity.Contract,s.ContractId,"base_contract_id"),SqlWriteValue.From(s.BaseContractId));
+        yield return new(new(SqlWriteEntity.Contract,s.ContractId,"annex_number"),SqlWriteValue.From(s.AnnexNumber));
+        if(s.BaseContractId is long baseId)
+        {
+            yield return new(new(SqlWriteEntity.Contract,baseId,"object_id"),SqlWriteValue.From(s.ObjectId));
+            yield return new(new(SqlWriteEntity.Contract,baseId,"agreement_id"),SqlWriteValue.From(s.AgreementId));
+            yield return new(new(SqlWriteEntity.Contract,baseId,"kind"),SqlWriteValue.From("main"));
+            yield return new(new(SqlWriteEntity.Contract,baseId,"number"),SqlWriteValue.From(s.BaseNumber));
+        }
         yield return new(new(SqlWriteEntity.Contract,s.ContractId,"form"),SqlWriteValue.From(s.Form));
         yield return new(new(SqlWriteEntity.Contract,s.ContractId,"number"),SqlWriteValue.From(s.DocumentNumber));
         yield return new(new(SqlWriteEntity.Contract,s.ContractId,"smr_mode"),SqlWriteValue.From(s.SmrMode));
@@ -184,7 +209,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
     internal static IEnumerable<SqlWriteScopeRequest> SharedScopeRequests(SqlActChargeOriginal original)
     {
         var s=original.Identity;
-        return new SqlWriteScopeRequest[]
+        var requests=new SqlWriteScopeRequest[]
         {
             new(new(SqlWriteEntity.Object,s.ObjectId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Object,s.ObjectId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared),
@@ -200,6 +225,13 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             new(new(SqlWriteEntity.Act,original.ActId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Act,original.ActId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared)
         };
+        return s.BaseContractId is long baseId ? requests.Concat(new SqlWriteScopeRequest[]
+        {
+            new(new(SqlWriteEntity.Contract,baseId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Contract,baseId,SqlWriteScopeRole.Structure),SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Contract,baseId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Contract,baseId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared)
+        }) : requests;
     }
 
     internal static SqlActChargeCommand CreateOwnedSchema32(string nonce,SqlActChargeOriginal original,

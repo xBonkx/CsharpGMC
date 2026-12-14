@@ -76,6 +76,57 @@ internal static class SqlSchema32ActChargeChecks
             "Canonical act totals lost charge or changed another field.");
         Pass("s1_schema32_act_charge_legal_draft_disabled_signed_guard_and_canonical_amounts");
 
+        // Direct charges do not depend on other documents' financial inputs.
+        // Explicit legal base/annex identity is checked, but no agreement-wide
+        // exclusive lock or write to another act is permitted.
+        var linked=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT b.id,c.id,m.id,a.id,z.id,p.id FROM dbo.contracts c
+                JOIN dbo.contracts b ON b.id=c.base_contract_id
+                JOIN dbo.acts m ON m.contract_id=b.id AND m.number=N'1.1'
+                JOIN dbo.acts a ON a.contract_id=c.id AND a.number=N'1.2'
+                JOIN dbo.acts z ON z.contract_id=c.id AND z.number=N'0'
+                JOIN dbo.act_lines al ON al.act_id=a.id JOIN dbo.positions p ON p.id=al.position_id
+                WHERE c.name=N'S1 linked KS annex';
+                """,conn,tx);
+            using var reader=cmd.ExecuteReader();
+            Check(reader.Read(),"Missing linked KS fixture.");
+            var ids=Enumerable.Range(0,6).Select(i=>SqlInteger.ReadInt64(reader,i)).ToArray();
+            Check(!reader.Read(),"Ambiguous linked KS fixture.");
+            return ids;
+        },default));
+        var mainOriginal=Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[0],linked[2],SqlActChargeField.Pnr));
+        var annexOriginal=Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3],SqlActChargeField.Pnr));
+        Check(annexOriginal.Identity.BaseContractId==linked[0] &&
+            annexOriginal.Identity.AgreementId==mainOriginal.Identity.AgreementId,"Wrong legal annex identity.");
+        Refuse(()=>Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[4],SqlActChargeField.Pnr)));
+        Refuse(()=>Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[0],linked[3],SqlActChargeField.Pnr)));
+        Refuse(()=>Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3],[linked[5]])));
+        var mainEdit=Make(mainOriginal,11m,session);
+        var annexEdit=Make(annexOriginal,22m,peer);
+        Check(!mainEdit.PrepareScope(mainEdit.Intent).ConflictsWith(annexEdit.PrepareScope(annexEdit.Intent)),
+            "Linked direct charges unnecessarily serialize the agreement.");
+        var linkedReceipts=Await(Task.WhenAll(Task.Run(()=>Applied(mainEdit)),Task.Run(()=>Applied(annexEdit))));
+        var linkedAfter=Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3],SqlActChargeField.Pnr));
+        Check(Equals(linkedAfter.Value.Value,22d),"Annex charge was lost.");
+        var linkedCursor=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct),default));
+        var linkedPrint=Await(SqlServerKsPrintData.ReadOwnedGroupAsync(cs,nonce,linkedCursor,linked[0],"1"));
+        Check(linkedPrint.Report.Acts.Count==2 &&
+            linkedPrint.Report.Acts.Single(a=>a.Id==linked[2]).Pnr==11m &&
+            linkedPrint.Report.Acts.Single(a=>a.Id==linked[3]).Pnr==22m,
+            "Linked group report did not converge to both independent charges.");
+        Applied(mainEdit.CreateInverse(session,linkedReceipts[0],Guid.NewGuid()));
+        Check(Equals(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[0],linked[2],
+            SqlActChargeField.Pnr)).Value.Value,10d) &&
+            Equals(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3],
+            SqlActChargeField.Pnr)).Value.Value,22d),"Main undo changed peer annex.");
+        Applied(annexEdit.CreateInverse(peer,linkedReceipts[1],Guid.NewGuid()));
+        Check(Equals(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3],
+            SqlActChargeField.Pnr)).Value.Value,20d),"Annex undo did not restore its own amount.");
+        Pass("s1_schema32_act_linked_main_annex_independent_charge_and_own_inverse");
+
         var undo=own.CreateInverse(session,ack,Guid.NewGuid());
         var undone=Applied(undo);
         var reverted=Canonical();

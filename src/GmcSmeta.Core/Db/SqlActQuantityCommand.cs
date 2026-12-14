@@ -177,7 +177,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // explicit KS-3 override exclusions of the charge writer. Other acts
         // are read below as exact remaining-quantity dependencies.
         ids=Selection(ids,fullFormulaScope);
-        var header = SqlActChargeOriginal.Read(conn, tx, contractId, actId, SqlActChargeField.Pnr, token);
+        var header = SqlActChargeOriginal.Read(conn, tx, contractId, actId, SqlActChargeField.Pnr, token,requireIsolated:true);
         var positional=header.Identity.SmrMode=="pos";
         if(header.Identity.SmrMode!="sum" && !(positional && fullFormulaScope))
             throw new SqlWriteDependencyException("Positional SMR requires the complete reviewed quantity graph.");

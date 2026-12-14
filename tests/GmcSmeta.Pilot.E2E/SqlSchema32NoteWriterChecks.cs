@@ -187,6 +187,42 @@ internal static class SqlSchema32NoteWriterChecks
                 ks.Parameters.Add("@signedRow",SqlDbType.BigInt).Value=signedKsRow;
                 ks.ExecuteNonQuery();
             }
+            // Separate linked legal documents: never alter either isolated
+            // quantity fixture or the existing rejected linked estimate.
+            using(var linkedKs=new SqlCommand("""
+                INSERT dbo.objects(name,customer,address,folder,note,created_at,customer_full,site_full,
+                    cust_org,cust_post,cust_name,second_role,second_org,second_post,second_name,work_title,
+                    archived,form,works_start)
+                    VALUES(N'S1 linked KS object',N'',N'',N'',N'',SYSUTCDATETIME(),N'',N'',N'',N'',N'',N'',N'',N'',N'',N'',0,N'',N'');
+                DECLARE @obj bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.agreements(object_id,number) VALUES(@obj,N'S1-LINKED');
+                DECLARE @agreement bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number)
+                    VALUES(@obj,N'main',N'S1 linked KS main',N'',N'S1-LINKED',N'14.12.2026',22,0,0,N'',N'',0,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@agreement,N'');
+                DECLARE @main bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number,base_contract_id)
+                    VALUES(@obj,N'dop',N'S1 linked KS annex',N'',N'1',N'14.12.2026',22,0,0,N'',N'',1,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@agreement,N'1',@main);
+                DECLARE @annex bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                    VALUES(@annex,N'Linked KS system',0,N'',N'');
+                DECLARE @system bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
+                    VALUES(@system,N'Linked KS root',10,20,0,0);
+                DECLARE @pos bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed,pnr_amount)
+                    VALUES(@main,N'1.1','20261214','20261201','20261214',0,10),
+                          (@annex,N'1.2','20261214','20261201','20261214',0,20),
+                          (@annex,N'0','20261130','20261101','20261130',1,5);
+                INSERT dbo.act_lines(act_id,position_id,qty,price,work_price)
+                    SELECT id,@pos,1,20,0 FROM dbo.acts WHERE contract_id=@annex AND number=N'1.2';
+                """,conn,tx))
+                linkedKs.ExecuteNonQuery();
             // Exact text originals for the owned history rehearsal, before guards.
             using (var notes = new SqlCommand("""
                 UPDATE dbo.positions SET note=CASE id
