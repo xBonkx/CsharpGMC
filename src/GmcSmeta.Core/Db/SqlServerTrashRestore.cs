@@ -26,6 +26,11 @@ public static partial class SqlServerTrash
             : Days;
     }
 
+    internal static bool SameTrashMetadata(TrashEntry a, TrashEntry b) =>
+        a.Id == b.Id && a.Kind == b.Kind && a.Title == b.Title &&
+        a.ObjectName == b.ObjectName && a.Rows == b.Rows &&
+        a.DeletedAt == b.DeletedAt && a.DeletedBy == b.DeletedBy;
+
     public sealed record RestoredItem(string Kind, long Id);
 
     // Порядок следует trash.ORDER: родительские таблицы вставляются раньше дочерних.
