@@ -17,6 +17,12 @@ public sealed class HistoryReadLifecycleTests
             SqlServerHistory.ReadSnapshot("invalid connection", 1, token: cancellation.Token));
         Assert.Throws<OperationCanceledException>(() =>
             SqlServerHistory.ReadSnapshot("invalid connection", token: cancellation.Token));
+        Assert.Throws<OperationCanceledException>(() =>
+            SqlServerHistory.ReadOwnedSchema32OnWorker("invalid connection", "invalid nonce",
+                1, null, token: cancellation.Token));
+        Assert.Throws<OperationCanceledException>(() =>
+            SqlServerHistory.ReadOwnedSchema32OnWorker("invalid connection", "invalid nonce",
+                null, null, token: cancellation.Token));
     }
 
     [Theory]
@@ -26,6 +32,8 @@ public sealed class HistoryReadLifecycleTests
     {
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             SqlServerHistory.ReadSnapshot("invalid connection", 1, limit));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            SqlServerHistory.ReadOwnedSchema32OnWorker("invalid connection", "invalid nonce", 1, null, limit));
     }
 
     [Fact]
@@ -53,6 +61,13 @@ public sealed class HistoryReadLifecycleTests
         Assert.Contains("scope is null", snapshot);
         Assert.Contains("Array.Empty<HistoryEntry>()", snapshot);
         Assert.Contains("throw new InvalidOperationException", snapshot);
+        var owned = source[source.IndexOf("internal static HistorySnapshot ReadOwnedSchema32OnWorker", StringComparison.Ordinal)..end];
+        Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", owned);
+        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", owned);
+        Assert.Contains("ContractScope(conn, id, ct, tx)", owned);
+        Assert.Contains("List(conn, contractId, limit, ct, tx)", owned);
+        Assert.DoesNotContain("Revision(", owned);
+        Assert.Equal(2, source.Split("conn, transaction) { CommandTimeout = 20 }").Length - 1);
     }
 
     [Fact]
@@ -67,6 +82,14 @@ public sealed class HistoryReadLifecycleTests
         Assert.Contains("Closed += (_, _) => { _loadCancellation?.Cancel(); _searchTimer.Stop(); }", source);
         Assert.Contains("await Task.Run", source);
         Assert.Contains("SqlServerHistory.ReadSnapshot(connectionString, contractId, token: token)", source);
+        Assert.Contains("SqlServerHistory.ReadOwnedSchema32OnWorker(connectionString, nonce, contractId, displayed, token: token)", source);
+        Assert.Contains("scopedContextCurrent?.Invoke() == false", source);
+        var app = Path.Combine(root.FullName, "src", "GmcSmeta.App");
+        var shell = File.ReadAllText(Path.Combine(app, "MainWindow.xaml.cs"));
+        Assert.Contains("new HistoryWindow(connection, contractId, route.Nonce, route.ScopedOwner?.ScopedCursor,", shell);
+        Assert.Contains("route.Nonce is null ? null : ContextCurrent", shell);
+        var editor = File.ReadAllText(Path.Combine(app, "EstimateView.Header.cs"));
+        Assert.Contains("main.OpenHistory(_contractId);", editor);
         Assert.Contains("var scope = data.Scope;", source);
         Assert.Contains("var entries = data.Entries;", source);
         Assert.DoesNotContain("SqlServerHistory.ContractScope(", source);
