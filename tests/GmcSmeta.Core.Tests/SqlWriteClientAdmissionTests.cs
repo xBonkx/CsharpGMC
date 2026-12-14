@@ -16,6 +16,9 @@ public sealed class SqlWriteClientAdmissionTests
             Assert.Contains(name, SqlWriteClientAdmission.ProtocolFootprintSql);
         Assert.Contains(SqlWriteProtocolAdmission.MetadataVisiblePredicate, SqlWriteClientAdmission.ProtocolFootprintSql);
         Assert.Contains("THEN 0 ELSE -1 END", SqlWriteClientAdmission.ProtocolFootprintSql);
+        Assert.Contains("sys.database_permissions denied JOIN sys.user_token tok", SqlWriteProtocolAdmission.MetadataVisiblePredicate);
+        Assert.Contains("denied.state=N'D'", SqlWriteProtocolAdmission.MetadataVisiblePredicate);
+        Assert.Contains("denied.permission_name IN (N'VIEW DEFINITION',N'CONTROL')", SqlWriteProtocolAdmission.MetadataVisiblePredicate);
         Assert.Contains("VIEW DEFINITION", Assert.Throws<InvalidOperationException>(() =>
             SqlWriteClientAdmission.RequireLegacyFootprint(-1)).Message);
         Assert.Contains("неполную установку", Assert.Throws<InvalidOperationException>(() =>
@@ -173,6 +176,11 @@ public sealed class SqlWriteClientAdmissionTests
         SqlWriteProtocolAdmission.AppendEnter(cmd, intent);
         Assert.Contains("@key=N'GMC.SqlWrite.Kind',@value=@kind", cmd.CommandText);
         Assert.Contains(SqlWriteProtocolAdmission.MetadataVisiblePredicate, SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate);
+        Assert.Contains("(SELECT COUNT_BIG(*) FROM dbo.gmc_write_guard_manifest)=", SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate);
+        Assert.Contains(SqlWriteProtocolSchema.RuntimeEnvironmentPredicate, SqlWriteProtocolSchema.ActiveTrackingPredicate);
+        Assert.Contains("ProductMajorVersion", SqlWriteProtocolSchema.RuntimeEnvironmentPredicate);
+        Assert.Contains("compatibility_level>=130", SqlWriteProtocolSchema.RuntimeEnvironmentPredicate);
+        Assert.Contains("snapshot_isolation_state=1 AND d.is_read_only=0", SqlWriteProtocolSchema.RuntimeEnvironmentPredicate);
         Assert.Contains(SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate, cmd.CommandText);
         Assert.True(cmd.CommandText.IndexOf("HAS_PERMS_BY_NAME", StringComparison.Ordinal) <
             cmd.CommandText.IndexOf("sp_set_session_context", StringComparison.Ordinal));

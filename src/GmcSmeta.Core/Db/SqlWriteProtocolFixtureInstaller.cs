@@ -17,16 +17,6 @@ internal static class SqlWriteProtocolFixtureInstaller
     internal static Guid InstallOwnedSchema32Fixture(string connectionString, string nonce) =>
         InstallCore(connectionString, nonce, schema32: true);
 
-    // The row count alone cannot detect an extra kind replacing an expected
-    // kind or an expected kind stored with a different protocol version.
-    internal static string ExactDisabledAdapterManifestPredicate(int count)
-    {
-        if (count is < 1 or > 512) throw new ArgumentOutOfRangeException(nameof(count));
-        var values = string.Join(",", Enumerable.Range(0,count).Select(index=>$"(@kind{index})"));
-        return "NOT EXISTS(SELECT DATALENGTH(expected.kind),CONVERT(varbinary(128),expected.kind) FROM (VALUES " + values +
-            ") expected(kind) EXCEPT SELECT DATALENGTH(kind),CONVERT(varbinary(128),kind) FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND enabled=0)";
-    }
-
     private static Guid InstallCore(string connectionString, string nonce, bool schema32)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, nonce);
@@ -41,7 +31,8 @@ internal static class SqlWriteProtocolFixtureInstaller
             """ + " " + SqlWriteClientAdmission.OwnedFixturePredicate + " AND " +
             SqlWriteProtocolAdmission.MetadataVisiblePredicate + " " + """
               AND EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=@schema)
-              AND EXISTS(SELECT 1 FROM sys.databases WHERE database_id=DB_ID() AND snapshot_isolation_state=1)
+              AND
+            """ + " " + SqlWriteProtocolSchema.RuntimeEnvironmentPredicate + " " + """
               AND EXISTS(SELECT 1 FROM sys.change_tracking_tables
                   WHERE object_id=OBJECT_ID(N'dbo.gmc_write_operations',N'U'))
               AND NOT EXISTS(SELECT 1 FROM sys.objects o JOIN sys.schemas s ON s.schema_id=o.schema_id
@@ -111,16 +102,14 @@ internal static class SqlWriteProtocolFixtureInstaller
         }
         // Verify the exact installed guard set and journal generation before
         // enabling even the two fixture-only probe adapters.
-        using (var verify = new SqlCommand("SELECT CASE WHEN " + SqlWriteProtocolSchema.ActiveTrackingPredicate +
-            " AND " + SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate +
-            " AND (SELECT COUNT(*) FROM dbo.gmc_write_guard_manifest)=@count " +
-            " AND (SELECT COUNT(*) FROM dbo.gmc_write_adapters)=@kindCount " +
-            " AND " + ExactDisabledAdapterManifestPredicate(kinds.Length) + " THEN 1 ELSE 0 END;", conn, tx))
+        using (var verify = new SqlCommand { Connection = conn, Transaction = tx })
         {
+            verify.CommandText = "SELECT CASE WHEN " + SqlWriteProtocolSchema.ActiveTrackingPredicate +
+                " AND " + SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate +
+                " AND (SELECT COUNT(*) FROM dbo.gmc_write_guard_manifest)=@count " +
+                " AND " + SqlWriteProtocolAdmission.BindAdapterManifest(verify, kinds, requireDisabled: true) +
+                " THEN 1 ELSE 0 END;";
             verify.Parameters.Add("@count", SqlDbType.Int).Value = tables.Count;
-            verify.Parameters.Add("@kindCount", SqlDbType.Int).Value = kinds.Length;
-            for (var index = 0; index < kinds.Length; index++)
-                verify.Parameters.Add($"@kind{index}", SqlDbType.NVarChar, 64).Value = kinds[index];
             if (!Equals(verify.ExecuteScalar(), 1))
                 throw new InvalidOperationException("Installed guard coverage did not match the preflight.");
         }

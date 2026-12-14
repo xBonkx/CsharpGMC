@@ -528,6 +528,44 @@ internal static class SqlSchema32NoteWriterChecks
             " THEN 1 ELSE 0 END;"),1),"Rollback did not restore the exact current guard generation.");
         Pass("s1_schema32_old_guard_generation_rejected_even_with_matching_hash");
 
+        // Test the same runtime predicates used by startup and writers.
+        // All deliberate metadata corruption remains in rolled-back owned
+        // transactions; no business data or actual database permissions change.
+        foreach (var corruptManifest in new[] {
+            "DELETE dbo.gmc_write_adapters WHERE kind=N'fixture32_position_note';",
+            "UPDATE dbo.gmc_write_adapters SET protocol_version=1 WHERE kind=N'fixture32_position_note';",
+            "UPDATE dbo.gmc_write_adapters SET kind=UPPER(kind) WHERE kind=N'fixture32_position_note';",
+            "UPDATE dbo.gmc_write_adapters SET kind=kind+N' ' WHERE kind=N'fixture32_position_note';",
+            "INSERT dbo.gmc_write_adapters VALUES(N'fixture32_unknown_disabled',2,0);" })
+        {
+            using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            Exec(corruptManifest,tx);
+            using var check = new SqlCommand { Connection=conn, Transaction=tx };
+            check.CommandText="SELECT CASE WHEN "+
+                SqlWriteProtocolAdmission.BindAdapterManifest(check,SqlWriteProtocolAdmission.Fixture32Kinds.ToArray(),requireDisabled:false)+
+                " THEN 1 ELSE 0 END;";
+            Check(Equals(check.ExecuteScalar(),0),"Incomplete or aliased adapter manifest was admitted.");
+            tx.Rollback();
+        }
+        using (var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            Exec("INSERT dbo.gmc_write_guard_manifest VALUES(-1,-1,CONVERT(binary(32),0x));",tx);
+            using var check=new SqlCommand("SELECT CASE WHEN "+
+                SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate+" THEN 1 ELSE 0 END;",conn,tx);
+            Check(Equals(check.ExecuteScalar(),0),"Orphan guard manifest row was admitted.");
+            tx.Rollback();
+        }
+        using (var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            Check(SqlFeedSnapshot.IsSchema32ReadAdmitted(conn,tx,default),"Exact manifest was not restored after rollback.");
+            tx.Rollback();
+        }
+        Pass("s1_schema32_exact_adapter_and_guard_manifest_refuses_incomplete_or_aliased_evidence");
+
         var session = Guid.NewGuid();
         var peer = Guid.NewGuid();
         SqlNoteWriteBaseline Capture(long target) => SqlSchema32NoteCommand.CaptureOwned(cs, nonce, [(contract,target)])[0];

@@ -50,6 +50,8 @@ internal static class SqlWriteProtocolAdmission
             // The executor already checked actual fixture provenance before
             // journal lookup. Check the reviewed schema and manifest here, too.
             AppendRequireFixture32Schema(command);
+            command.CommandText += "IF NOT (" + BindAdapterManifest(command, Fixture32Kinds.ToArray(), requireDisabled: false) +
+                ") THROW 51006,'Schema32 adapter manifest is not admitted',1; ";
         }
         // A compound adapter cannot silently re-enable a disabled constituent.
         // This is executed only for missing journal evidence, in the same admission batch.
@@ -134,6 +136,26 @@ internal static class SqlWriteProtocolAdmission
     internal static IEnumerable<string> Fixture32Kinds => Fixture32.Keys;
     internal static bool IsFixture32Kind(string kind) => Fixture32.ContainsKey(kind);
 
+    // Reuse the installer's exact binary set proof at runtime. Disabled
+    // registered kinds remain valid read-only capabilities, but a missing,
+    // extra, aliased or wrong-version row is not a complete manifest.
+    internal static string BindAdapterManifest(SqlCommand command, IReadOnlyList<string> kinds, bool requireDisabled)
+    {
+        if (kinds.Count is < 1 or > 512) throw new ArgumentOutOfRangeException(nameof(kinds));
+        command.Parameters.Add("@manifestKindCount", SqlDbType.Int).Value = kinds.Count;
+        var values = new string[kinds.Count];
+        for (var index = 0; index < kinds.Count; index++)
+        {
+            var parameter = "@manifestKind" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            command.Parameters.Add(parameter, SqlDbType.NVarChar, 64).Value = SqlWriteTarget.Identifier(kinds[index]);
+            values[index] = "(" + parameter + ")";
+        }
+        return "(SELECT COUNT(*) FROM dbo.gmc_write_adapters)=@manifestKindCount AND " +
+            "NOT EXISTS(SELECT DATALENGTH(expected.kind),CONVERT(varbinary(128),expected.kind) FROM (VALUES " +
+            string.Join(",", values) + ") expected(kind) EXCEPT SELECT DATALENGTH(kind),CONVERT(varbinary(128),kind) " +
+            "FROM dbo.gmc_write_adapters WHERE protocol_version=2" + (requireDisabled ? " AND enabled=0" : "") + ")";
+    }
+
     internal static string? RequireFixtureNonce(string kind, ISqlWriteAdapter adapter)
     {
         if (!Fixture32.TryGetValue(kind, out var nonceFor)) return null;
@@ -174,10 +196,23 @@ internal static class SqlWriteProtocolAdmission
     // Catalog views hide objects from underprivileged principals. A zero
     // missing-guard count is not evidence unless the catalog is visible.
     internal const string MetadataVisiblePredicate =
-        "ISNULL(HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','VIEW DEFINITION'),0)=1";
+        "ISNULL(HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','VIEW DEFINITION'),0)=1 " +
+        // A database-level grant does not rule out a more specific DENY.
+        // Do not join the denied object to sys.objects: it may be hidden.
+        "AND NOT EXISTS(SELECT 1 FROM sys.database_permissions denied JOIN sys.user_token tok " +
+        "ON tok.principal_id=denied.grantee_principal_id WHERE denied.state=N'D' " +
+        "AND denied.class IN (1,3) AND denied.permission_name IN (N'VIEW DEFINITION',N'CONTROL'))";
+
+    // Forward coverage alone misses manifest rows whose table has been
+    // dropped or hidden. An exact count plus the existing per-table proof
+    // establishes both directions, without a second SQL command.
+    private const string ExactGuardMembershipPredicate =
+        "(SELECT COUNT_BIG(*) FROM dbo.gmc_write_guard_manifest)=" +
+        "(SELECT COUNT_BIG(*) FROM sys.tables t WHERE " + SqlWriteProtocolSchema.ProtectedTablePredicate + ")";
 
     internal const string CompleteGuardCoveragePredicate =
-        MetadataVisiblePredicate + " AND NOT " + GuardCoverageFailure + " AND NOT " + ExtraTriggerExists;
+        MetadataVisiblePredicate + " AND NOT " + GuardCoverageFailure + " AND NOT " + ExtraTriggerExists +
+        " AND " + ExactGuardMembershipPredicate;
 
     internal static void Clear(SqlConnection conn)
     {

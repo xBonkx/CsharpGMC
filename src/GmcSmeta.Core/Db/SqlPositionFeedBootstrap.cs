@@ -165,16 +165,15 @@ internal static class SqlFeedSnapshot
         SqlPositionFeedFields fields, CancellationToken token)
     {
         RequireSnapshot(conn, tx);
-        var kinds = SqlWriteProtocolAdmission.Fixture32Kinds.ToArray();
-        var parameters = kinds.Select((_,i) => "@known" + i).ToArray();
-        using var command = new SqlCommand("SELECT CASE WHEN (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate +
+        using var command = new SqlCommand { Connection = conn, Transaction = tx, CommandTimeout = 5 };
+        var manifest = SqlWriteProtocolAdmission.BindAdapterManifest(command,
+            SqlWriteProtocolAdmission.Fixture32Kinds.ToArray(), requireDisabled: false);
+        command.CommandText = "SELECT CASE WHEN (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate +
             ") AND (@needNote=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@note AND protocol_version=2 AND enabled=1))" +
             " AND (@needNumeric=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@numeric AND protocol_version=2 AND enabled=1))" +
             " AND (@needProcurement=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@procurement AND protocol_version=2 AND enabled=1))" +
             " AND (@needArticles=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@articles AND protocol_version=2 AND enabled=1))" +
-            " AND NOT EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE enabled=1 AND (kind NOT IN (" +
-            string.Join(",",parameters) + ") OR protocol_version<>2))" +
-            " THEN 1 ELSE 0 END;", conn, tx) { CommandTimeout = 5 };
+            " AND " + manifest + " THEN 1 ELSE 0 END;";
         command.Parameters.Add("@note", SqlDbType.NVarChar, 64).Value = SqlSchema32NoteCommand.CommandKind;
         command.Parameters.Add("@numeric", SqlDbType.NVarChar, 64).Value = SqlPurchasePriceKeyCommand.FixtureKind;
         command.Parameters.Add("@needNote", SqlDbType.Bit).Value = (fields & SqlPositionFeedFields.Note) != 0;
@@ -183,10 +182,6 @@ internal static class SqlFeedSnapshot
         command.Parameters.Add("@articles", SqlDbType.NVarChar, 64).Value = SqlTotalsArticleCommand.FixtureKind;
         command.Parameters.Add("@needProcurement", SqlDbType.Bit).Value = (fields & SqlPositionFeedFields.ProcurementAll) != 0;
         command.Parameters.Add("@needArticles", SqlDbType.Bit).Value = (fields & SqlPositionFeedFields.ContractTotalsArticles) != 0;
-        // Use the installer/executor's closed list; unknown notifications
-        // still force the existing conservative rebootstrap.
-        for(var i=0;i<kinds.Length;i++)
-            command.Parameters.Add(parameters[i],SqlDbType.NVarChar,64).Value=kinds[i];
         using var cancellation = SqlReadCancellation.Register(command, token);
         return Equals(SqlReadCancellation.Scalar(command, token), 1);
     }

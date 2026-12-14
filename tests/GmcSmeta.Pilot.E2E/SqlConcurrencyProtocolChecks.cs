@@ -295,19 +295,18 @@ internal static class SqlConcurrencyProtocolChecks
             using var command = new SqlCommand(sql, conn);
             command.ExecuteNonQuery();
         }
-        void CheckAsProbe(bool hasVisibility)
+        void CheckAsProbe(int expected)
         {
             Execute("EXECUTE AS USER = 's1_metadata_probe';");
             try
             {
                 using var query = new SqlCommand(SqlWriteClientAdmission.ProtocolFootprintSql, conn);
-                var expected = hasVisibility ? (protocolPresent ? 1 : 0) : -1;
                 if (!Equals(query.ExecuteScalar(), expected))
                     throw new InvalidOperationException("Unexpected legacy footprint evidence under limited metadata permissions.");
                 var accepted = false;
                 try { SqlWriteClientAdmission.RequireLegacyWorkspace(conn); accepted = true; }
                 catch (InvalidOperationException) { }
-                if (accepted != (hasVisibility && !protocolPresent))
+                if (accepted != (expected == 0))
                     throw new InvalidOperationException("Legacy admission did not fail closed on unknown or present footprint.");
                 // The independent writer must obey the same proof, even if
                 // its business table grants would otherwise allow a write.
@@ -315,7 +314,7 @@ internal static class SqlConcurrencyProtocolChecks
                 accepted = false;
                 try { SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, tx); accepted = true; }
                 catch (InvalidOperationException) { }
-                if (accepted != (hasVisibility && !protocolPresent))
+                if (accepted != (expected == 0))
                     throw new InvalidOperationException("Technical writer admission accepted hidden or present footprint.");
                 tx.Rollback();
             }
@@ -324,9 +323,16 @@ internal static class SqlConcurrencyProtocolChecks
         Execute("CREATE USER [s1_metadata_probe] WITHOUT LOGIN;");
         try
         {
-            CheckAsProbe(false);
+            CheckAsProbe(-1);
             Execute("GRANT VIEW DEFINITION TO [s1_metadata_probe];");
-            CheckAsProbe(true);
+            CheckAsProbe(protocolPresent ? 1 : 0);
+            // Database-wide VIEW DEFINITION may coexist with a narrower
+            // object DENY. Reject absence proof even when the denied table
+            // would otherwise be unrelated to the currently visible protocol.
+            Execute("DENY VIEW DEFINITION ON OBJECT::dbo.positions TO [s1_metadata_probe];");
+            CheckAsProbe(protocolPresent ? 1 : -1);
+            Execute("REVOKE VIEW DEFINITION ON OBJECT::dbo.positions FROM [s1_metadata_probe];");
+            CheckAsProbe(protocolPresent ? 1 : 0);
         }
         finally { Execute("DROP USER [s1_metadata_probe];"); }
     }
