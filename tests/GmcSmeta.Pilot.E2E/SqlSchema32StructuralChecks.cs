@@ -36,6 +36,26 @@ internal static class SqlSchema32StructuralChecks
             SqlSystemSmrTransferCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),session,Guid.NewGuid());
         SqlSectionRenameCommand Rename(SqlSectionRenameOriginal original,string name)=>
             SqlSectionRenameCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),session,name);
+        // Only this isolated synthetic fixture deliberately introduces malformed
+        // or out-of-band evidence. After installing the business guards, even
+        // test DML needs owned provenance, a fresh operation and the shared
+        // protocol barrier. Never disable a trigger or manufacture an ACK.
+        void AdmitFixtureDrift(SqlConnection conn,SqlTransaction tx,string kind,long owner)
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            var operation=Guid.NewGuid();
+            var intent=new SqlWriteIntent(operation,peer,kind,
+                [new(new(SqlWriteEntity.Contract,owner,"fixture_drift"),SqlWriteValue.From(null),SqlWriteValue.From(true))],
+                protocolEpoch:epoch);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([
+                new(SqlWriteScopeKey.ForOperation(operation),SqlWriteLockMode.Exclusive),
+                new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Shared),
+                new(new(SqlWriteEntity.Contract,owner,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive)
+            ]));
+            using var admission=new SqlCommand { Connection=conn,Transaction=tx };
+            SqlWriteProtocolAdmission.AppendEnter(admission,intent,schema32FixtureNonce:nonce);
+            admission.ExecuteNonQuery();
+        }
         SqlWriteExecutionResult Execute(SqlWriteIntent i,ISqlWriteAdapter a)=>SqlWriteExecutor.Execute(cs,i,a);
         SqlWriteExecutionResult Applied(SqlWriteIntent i,ISqlWriteAdapter a)
         {
@@ -338,7 +358,7 @@ internal static class SqlSchema32StructuralChecks
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
-            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            AdmitFixtureDrift(conn,tx,SqlStageTargetCommand.FixtureKind,stages[1].Full);
             using var draftAct=new SqlCommand("""
                 INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed)
                 VALUES(@stage,N'S1 guard','20261214','20261201','20261214',0)
@@ -355,7 +375,7 @@ internal static class SqlSchema32StructuralChecks
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
-            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            AdmitFixtureDrift(conn,tx,SqlStageTargetCommand.FixtureKind,stages[1].Full);
             using var removeAct=new SqlCommand("DELETE dbo.acts WHERE contract_id=@stage AND number=N'S1 guard' AND signed=0",conn,tx);
             removeAct.Parameters.Add("@stage",SqlDbType.BigInt).Value=stages[1].Stage;
             Check(removeAct.ExecuteNonQuery()==1,"Missing owned draft guard cleanup.");
@@ -373,7 +393,7 @@ internal static class SqlSchema32StructuralChecks
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
-            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            AdmitFixtureDrift(conn,tx,SqlStageTargetCommand.FixtureKind,creationParent);
             using var seed=new SqlCommand("""
                 INSERT dbo.catalog_items([key],name,unit) VALUES(@key,N'S1 restore reference',N'шт');
                 DECLARE @catalog bigint=CONVERT(bigint,SCOPE_IDENTITY());
@@ -482,7 +502,7 @@ internal static class SqlSchema32StructuralChecks
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
-            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            AdmitFixtureDrift(conn,tx,SqlStageTargetCommand.FixtureKind,creationParent);
             using var driftMoney=new SqlCommand(
                 "UPDATE dbo.contracts SET smr_amount=99,transport_amount=99,pnr_amount=99 WHERE id=@stage",conn,tx);
             driftMoney.Parameters.Add("@stage",SqlDbType.BigInt).Value=createdId;
@@ -508,7 +528,7 @@ internal static class SqlSchema32StructuralChecks
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
-            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            AdmitFixtureDrift(conn,tx,SqlStageAllocationCommand.FixtureKind,creationParent);
             using var drift=new SqlCommand("""
                 UPDATE p SET qty=999 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
                 WHERE sy.contract_id=@rest AND p.parent_id IS NOT NULL AND p.name=N'S1 creation component'
@@ -541,7 +561,7 @@ internal static class SqlSchema32StructuralChecks
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
-            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            AdmitFixtureDrift(conn,tx,SqlStageAllocationCommand.FixtureKind,creationParent);
             using var seed=new SqlCommand("""
                 DECLARE @ids TABLE(id bigint NOT NULL);
                 INSERT dbo.systems(contract_id,name,[order],heading,source_num)
@@ -684,7 +704,7 @@ internal static class SqlSchema32StructuralChecks
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
-            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            AdmitFixtureDrift(conn,tx,SqlStageDeleteCommand.FixtureKind,creationParent);
             using var drift=new SqlCommand("UPDATE dbo.trash SET data=data+N' ' WHERE id=@id",conn,tx);
             drift.Parameters.Add("@id",SqlDbType.BigInt).Value=trash.Id;
             Check(drift.ExecuteNonQuery()==1,"Missing owned stage trash for digest check.");
@@ -743,7 +763,7 @@ internal static class SqlSchema32StructuralChecks
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
-            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            AdmitFixtureDrift(conn,tx,SqlStageRestoreCommand.FixtureKind,creationParent);
             using var pad=new SqlCommand("""
                 UPDATE dbo.trash SET data=data+REPLICATE(CONVERT(nvarchar(max),N' '),16777217) WHERE id=@id;
                 SELECT DATALENGTH(data) FROM dbo.trash WHERE id=@id;
