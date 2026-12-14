@@ -1,3 +1,5 @@
+using GmcSmeta.Core.Db;
+
 namespace GmcSmeta.Core.Tests;
 
 public sealed class ProcurementCommandScopeSourceTests
@@ -93,5 +95,41 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("_pendingScopedBuy is not null) e.Cancel = true;", owner);
         Assert.DoesNotContain("SqlServerDatabase.Revision", owner);
         Assert.DoesNotContain("LockRevision", owner);
+    }
+
+    [Fact]
+    public void OwnedProcurementSupplierAndHistoryUseExactCapturedEvidence()
+    {
+        var owner = Source("GmcSmeta.App/ProcurementPane.ScopedCells.cs");
+        var pane = Source("GmcSmeta.App/ProcurementPane.xaml.cs");
+        var load = Source("GmcSmeta.App/ProcurementPane.Loading.cs");
+        var sql = Source("GmcSmeta.Core/Db/SqlServerProcurement.cs");
+        Assert.Contains("SqlSupplierChoice.ReadDirectory(conn, tx, cursor.ProtocolEpoch, ct)", sql);
+        Assert.Contains("AssignOwnedSchema32Supplier", owner);
+        Assert.Contains("TryResolveDirectoryName", owner);
+        Assert.Contains("ReferenceEquals(basis, _scopedBuySnapshot)", owner);
+        Assert.Contains("CurrentBuyingSelection(selected)", owner);
+        Assert.Contains("dialog.EnableSupplierCompletion(ScopedSupplierNames(basis))", owner);
+        Assert.Contains("SupplierCompletion.Attach(e.EditingElement, ScopedSupplierNames(basis))", pane);
+        Assert.Contains("command.CreateInverse(_scopedBuySession, previous.Result, Guid.NewGuid())", owner);
+        Assert.Contains("RecordScopedBuyHistory(pending);", load);
+        Assert.Contains("SqlWriteReceipt.RequireConfirmed", owner);
+        Assert.Contains("pending.Direction < 0 ? _scopedBuyUndo : _scopedBuyRedo", owner);
+        Assert.Contains("if (_scopedBuyNonce is not null)", pane);
+    }
+
+    [Fact]
+    public void DirectoryNameResolutionRejectsAmbiguousAndIncompleteChoices()
+    {
+        var epoch = Guid.NewGuid();
+        var a = new SqlSupplierChoice(1, "Цех Альфа", epoch);
+        var b = new SqlSupplierChoice(2, "ЦЕХ АЛЬФА", epoch);
+        Assert.True(SqlSupplierChoice.TryResolveDirectoryName(new[] { a }, "цех альфа", out var selected));
+        Assert.Same(a, selected);
+        Assert.False(SqlSupplierChoice.TryResolveDirectoryName(new[] { a, b }, "Цех Альфа", out _));
+        Assert.False(SqlSupplierChoice.TryResolveDirectoryName(null, "Цех Альфа", out _));
+        Assert.False(SqlSupplierChoice.TryResolveDirectoryName(new[] { a }, "Новый", out _));
+        Assert.True(SqlSupplierChoice.TryResolveDirectoryName(null, "", out var cleared));
+        Assert.Null(cleared);
     }
 }

@@ -34,6 +34,47 @@ public sealed class SqlSupplierChoice
         }, token);
     }
 
+    // Directory evidence is taken with the displayed buy rows. Do not silently
+    // use a truncated result: a name might be ambiguous outside that result.
+    private const int MaxDirectoryChoices = 5000;
+
+    internal static IReadOnlyList<SqlSupplierChoice>? ReadDirectory(SqlConnection conn, SqlTransaction tx,
+        Guid epoch, CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        using var cmd = new SqlCommand("SELECT TOP (@limit) id,name FROM dbo.suppliers ORDER BY id", conn, tx);
+        cmd.Parameters.Add("@limit", SqlDbType.Int).Value = MaxDirectoryChoices + 1;
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        var choices = new List<SqlSupplierChoice>();
+        while (reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if (choices.Count == MaxDirectoryChoices) return null;
+            var id = SqlInteger.ReadInt64(reader, 0);
+            if (reader.IsDBNull(1) || string.IsNullOrWhiteSpace(reader.GetString(1))) return null;
+            choices.Add(new(id, reader.GetString(1), epoch));
+        }
+        if (reader.NextResult()) throw new InvalidDataException("Unexpected supplier directory result.");
+        return choices.AsReadOnly();
+    }
+
+    internal static bool TryResolveDirectoryName(IReadOnlyList<SqlSupplierChoice>? directory,
+        string input, out SqlSupplierChoice? choice)
+    {
+        choice = null;
+        input = input.Trim();
+        if (input.Length == 0) return true;
+        if (directory is null) return false;
+        foreach (var candidate in directory)
+        {
+            if (!string.Equals(candidate.Name.Trim(), input, StringComparison.OrdinalIgnoreCase)) continue;
+            if (choice is not null) { choice = null; return false; }
+            choice = candidate;
+        }
+        return choice is not null;
+    }
+
     public static SqlSupplierChoice Capture(SqlConnection conn, SqlTransaction tx, long id,
         CancellationToken token = default)
     {

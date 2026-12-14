@@ -321,7 +321,8 @@ public static partial class SqlServerProcurement
     }
 
     internal sealed record ScopedBuySnapshot(BuySnapshot Snapshot, SqlWriteFeedCursor Cursor,
-        IReadOnlyDictionary<(long PositionId, SqlProcurementField Field), SqlProcurementFieldOriginal> Originals);
+        IReadOnlyDictionary<(long PositionId, SqlProcurementField Field), SqlProcurementFieldOriginal> Originals,
+        IReadOnlyList<SqlSupplierChoice>? Suppliers);
 
     // All screen data and SQL-native editable originals originate in this
     // one read-only transaction. No legacy revision or complete undo image.
@@ -355,11 +356,13 @@ public static partial class SqlServerProcurement
                     }
                 }
             }
+            var suppliers = originals.Count == 0 ? null : SqlSupplierChoice.ReadDirectory(conn, tx, cursor.ProtocolEpoch, ct);
             ct.ThrowIfCancellationRequested();
             if (day != DateTime.Today)
                 throw new SqlWriteDependencyException("Дата изменилась во время загрузки закупок.");
             return new ScopedBuySnapshot(snapshot with { CanWrite = originals.Count != 0 }, cursor,
-                new System.Collections.ObjectModel.ReadOnlyDictionary<(long, SqlProcurementField), SqlProcurementFieldOriginal>(originals));
+                new System.Collections.ObjectModel.ReadOnlyDictionary<(long, SqlProcurementField), SqlProcurementFieldOriginal>(originals),
+                suppliers);
         }, token);
     }
 

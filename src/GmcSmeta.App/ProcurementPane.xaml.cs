@@ -595,6 +595,7 @@ public partial class ProcurementPane : UserControl
         ProcurementSelectionText.Tag = count > 0 ? "selected" : null;
         var canChangeSelection = _snapshotCanWrite && _buyCellSession is null && CurrentBuyingSelection(selected);
         if (ProcurementSupplierButton is not null) ProcurementSupplierButton.IsEnabled = canChangeSelection;
+        UpdateScopedSupplierButton();
         if (ProcurementStatusButton is not null) ProcurementStatusButton.IsEnabled = canChangeSelection;
         // Loading is lazy: merely selecting cells does not query the network
         // while the Python-style history panel is collapsed.
@@ -760,6 +761,7 @@ public partial class ProcurementPane : UserControl
 
     private async void ProcurementBulkSupplier_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedBuyNonce is not null) { AssignScopedBuySupplier(); return; }
         if (!CanStartOperation) return;
         var current = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>()
             .Select(x => x.Supplier).Distinct(StringComparer.Ordinal).ToList();
@@ -840,7 +842,12 @@ public partial class ProcurementPane : UserControl
     private void BuyGrid_PreparingCellForEdit(object sender, DataGridPreparingCellForEditEventArgs e)
     {
         _buyEditorElement = e.EditingElement;
-        if (_scopedBuyNonce is null && Field(e.Column) == "supplier") SupplierCompletion.Attach(e.EditingElement, _allRows.Select(r => r.Supplier), _connectionString);
+        if (Field(e.Column) == "supplier")
+        {
+            if (_scopedBuyNonce is null) SupplierCompletion.Attach(e.EditingElement, _allRows.Select(r => r.Supplier), _connectionString);
+            else if (_scopedBuySnapshot is { } basis)
+                SupplierCompletion.Attach(e.EditingElement, ScopedSupplierNames(basis));
+        }
         GridEditInteraction.FocusTextEditor(BuyGrid, e);
     }
 
