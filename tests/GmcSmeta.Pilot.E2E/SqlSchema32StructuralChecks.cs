@@ -679,6 +679,21 @@ internal static class SqlSchema32StructuralChecks
             trash.Rows==2 &&
             SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,deleteStage.Intent).State==SqlWriteExecutionState.ConfirmedApplied,
             "Stage deletion, trash, remainder or journal not confirmed.");
+        // Whitespace is still part of the exact committed snapshot. Verify
+        // the streamed receipt rejects it without damaging the saved record.
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var drift=new SqlCommand("UPDATE dbo.trash SET data=data+N' ' WHERE id=@id",conn,tx);
+            drift.Parameters.Add("@id",SqlDbType.BigInt).Value=trash.Id;
+            Check(drift.ExecuteNonQuery()==1,"Missing owned stage trash for digest check.");
+            var rejected=false;
+            try { _=deleteStage.ReadReceiptValues(conn,tx,default); }
+            catch(SqlWriteDependencyException) { rejected=true; }
+            Check(rejected,"Stage deletion readback accepted modified payload bytes.");
+            tx.Rollback();
+        }
         Pass("s1_schema32_stage_deletion_exact_trash_rest_and_stale_peer_guard");
         var shownTrash=Await(SqlServerTrash.ReadOwnedStageEntriesAsync(cs,nonce,creationParent,epoch))
             .Single(e=>e.Id==trash.Id);
