@@ -285,6 +285,19 @@ public static class Workspace
         return data;
     }
 
+    // Explicit shell refresh only. Unlike a trash write, a user-requested
+    // refresh needs the whole navigation list. Reuse the canonical batches
+    // within one owned snapshot, not the legacy global revision fence.
+    internal static Task<(List<ObjectRow> Objects, List<DocRow> Documents)> ReadOwnedNavigationAsync(
+        string connection, string nonce, CancellationToken token = default) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+        {
+            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
+            var totals = Totals.ReadSqlBatch(conn, null, out _, rehearsalSchema: 32, token: ct, transaction: tx)
+                .ToDictionary(t => t.Id);
+            return ReadNavigationMetadata(conn, null, totals, ct, tx);
+        }, token);
+
     internal sealed record ScopedObjectNavigation(ObjectRow Object, IReadOnlyList<DocRow> Documents,
         int? RestoredDocumentId, SqlWriteFeedCursor Cursor,
         ObjectDocuments? Cards = null, NavigationMode? CardMode = null);
