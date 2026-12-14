@@ -26,10 +26,13 @@ public sealed class SqlCostGroupOriginal
     public IReadOnlyList<long> PositionIds { get; }
     internal SqlWriteExpectation Evidence { get; }
     private readonly string? estimateKey;
+    private readonly bool ownedMaterials;
+    internal bool RequiresUnsigned => Mode == SqlCostGroupMode.EstimateCatalog || ownedMaterials;
 
     private SqlCostGroupOriginal(long contractId, SqlCostGroupMode mode, long? systemId,
-        string? name, string? unit, string? supplier, IEnumerable<long> displayedIds)
+        string? name, string? unit, string? supplier, IEnumerable<long> displayedIds, bool ownedMaterials = false)
     {
+        this.ownedMaterials = ownedMaterials;
         if (contractId <= 0 || !Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(contractId));
         ArgumentNullException.ThrowIfNull(displayedIds);
         var ids = displayedIds.Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).Order().ToArray();
@@ -102,6 +105,38 @@ public sealed class SqlCostGroupOriginal
             throw new SqlWriteDependencyException("Numeric originals do not exactly cover the displayed KP group.");
     }
 
+    // Full unfiltered "same" group, using MaterialsMerge rather than the KP
+    // normalizer. Displayed IDs and values are frozen before input is admitted;
+    // RequireCurrent rechecks the full membership under the shared contract fence.
+    internal static SqlCostGroupOriginal FromOwnedMaterials(IReadOnlyList<SqlScopedNumericCell> rows,
+        string name, string unit)
+    {
+        if (rows.Count < 2)
+            throw new ArgumentException("Exact displayed material group required.");
+        var first = rows[0].Identity;
+        var result = new SqlCostGroupOriginal(first.ContractId, SqlCostGroupMode.Same, null,
+            name, unit, null, rows.Select(row => row.PositionId), ownedMaterials: true)
+        { ProtocolEpoch = first.ProtocolEpoch };
+        result.RequireOwnedTargets(rows);
+        return result;
+    }
+
+    internal void RequireOwnedTargets(IReadOnlyList<SqlScopedNumericCell> rows)
+    {
+        if (!ownedMaterials)
+        {
+            RequireOwnedEstimateTargets(rows);
+            return;
+        }
+        if (Mode != SqlCostGroupMode.Same || ProtocolEpoch == Guid.Empty ||
+            rows.Count < 2 || !rows.Select(row => row.PositionId).Order().SequenceEqual(PositionIds) ||
+            rows.Any(row => !row.Identity.Schema32Fixture || row.ContractId != ContractId ||
+                row.Identity.ProtocolEpoch != ProtocolEpoch ||
+                row.Field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) ||
+                !Matches(row.Identity.SystemId, row.Identity.Name.Value as string, row.Identity.Unit.Value as string, null)))
+            throw new SqlWriteDependencyException("Numeric originals do not exactly cover the displayed materials group.");
+    }
+
     internal bool Matches(long system, string? name, string? unit, string? supplier)
     {
         if (Mode == SqlCostGroupMode.EstimateSame) return EstimateGroups.Key(name, unit) == estimateKey;
@@ -142,7 +177,7 @@ public sealed class SqlCostGroupOriginal
             """, connection, transaction);
         cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = ContractId;
         cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = (object?)SystemId ?? DBNull.Value;
-        cmd.Parameters.Add("@unsigned", SqlDbType.Bit).Value = Mode == SqlCostGroupMode.EstimateCatalog;
+        cmd.Parameters.Add("@unsigned", SqlDbType.Bit).Value = RequiresUnsigned;
         cmd.Parameters.Add("@estimate", SqlDbType.Bit).Value =
             Mode is SqlCostGroupMode.EstimateSame or SqlCostGroupMode.EstimateCatalog;
         using var reader = cmd.ExecuteReader();
