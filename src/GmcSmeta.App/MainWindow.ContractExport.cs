@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Threading;
 using System.Windows;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
@@ -23,9 +24,20 @@ public partial class MainWindow
             throw new InvalidOperationException("Не удалось прочитать ревизию SQL Server.");
         if (expectedRevision is not null && startRevision != expectedRevision)
             throw new InvalidOperationException("Смета изменилась. Обновите документ перед экспортом.");
-        var header = Workspace.ReadDocumentMetadata(conn, contractId)
+        var snapshot = ReadKpPrintProjection(conn, contractId, null, default);
+        if (startRevision != SqlServerDatabase.Revision(conn))
+            throw new InvalidOperationException("Данные документа изменились во время выгрузки. Повторите экспорт.");
+        return snapshot;
+    }
+
+    private static KpSnapshot ReadKpPrintProjection(SqlConnection conn, int contractId,
+        SqlTransaction? transaction, CancellationToken token)
+    {
+        var header = Workspace.ReadDocumentMetadata(conn, contractId, token, transaction)
             ?? throw new InvalidOperationException("Документ для экспорта не найден.");
-        var estimate = EstimateReader.Load(conn, contractId);
+        var estimate = transaction is null ? EstimateReader.Load(conn, contractId) :
+            EstimateReader.LoadSqlAsync(conn, contractId, token, transaction, includeDiscount: true)
+                .GetAwaiter().GetResult();
 
         // Python Position.cost_unit() prefers the factual procurement cost over
         // the KP's planned purchase_price. Never write either value during export.
@@ -34,10 +46,11 @@ public partial class MainWindow
             "SELECT p.id,pr.cost_price FROM dbo.positions p " +
             "JOIN dbo.systems sy ON sy.id=p.system_id " +
             "JOIN dbo.procurement pr ON pr.position_id=p.id " +
-            "WHERE sy.contract_id=@id AND pr.cost_price IS NOT NULL", conn))
+            "WHERE sy.contract_id=@id AND pr.cost_price IS NOT NULL", conn, transaction))
         {
             command.Parameters.Add("@id", System.Data.SqlDbType.Int).Value = contractId;
-            using var reader = command.ExecuteReader();
+            using var cancellation = SqlReadCancellation.Register(command, token);
+            using var reader = SqlReadCancellation.ExecuteReader(command, token);
             while (reader.Read())
                 factual[Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture)] =
                     Convert.ToDecimal(reader.GetValue(1), CultureInfo.InvariantCulture);
@@ -55,26 +68,33 @@ public partial class MainWindow
         }
         var systemSmr = new Dictionary<int, decimal>();
         using (var command = new SqlCommand(
-            "SELECT id,smr_amount FROM dbo.systems WHERE contract_id=@id", conn))
+            "SELECT id,smr_amount FROM dbo.systems WHERE contract_id=@id", conn, transaction))
         {
             command.Parameters.Add("@id", System.Data.SqlDbType.Int).Value = contractId;
-            using var reader = command.ExecuteReader();
+            using var cancellation = SqlReadCancellation.Register(command, token);
+            using var reader = SqlReadCancellation.ExecuteReader(command, token);
             while (reader.Read())
                 systemSmr[Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture)] = reader.IsDBNull(1) ? 0m
                     : Convert.ToDecimal(reader.GetValue(1), CultureInfo.InvariantCulture);
         }
-        var requisites = SqlServerKpRequisites.Read(conn, contractId);
+        var requisites = SqlServerKpRequisites.Read(conn, contractId, transaction, token);
         var percent = (decimal)(requisites.RawSmrPercent ??
             throw new InvalidOperationException("Не указан процент СМР."));
         var manualNumbering = estimate.PrintManualNumbering;
-        if (startRevision != SqlServerDatabase.Revision(conn))
-            throw new InvalidOperationException("Данные документа изменились во время выгрузки. Повторите экспорт.");
+        token.ThrowIfCancellationRequested();
         return new KpSnapshot(estimate, header, systemSmr, requisites, percent, manualNumbering);
     }
 
-    private static KpSnapshot LoadKpPrintData(string connectionString, DocRow expected, string? expectedRevision)
+    private static KpSnapshot LoadKpPrintData(string connectionString, DocRow expected, string? expectedRevision,
+        string? nonce, SqlWriteFeedCursor? displayed)
     {
-        var snapshot = LoadKpPrintData(connectionString, expected.Id, expectedRevision);
+        var snapshot = nonce is null
+            ? LoadKpPrintData(connectionString, expected.Id, expectedRevision)
+            : SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, token) =>
+            {
+                _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, displayed);
+                return ReadKpPrintProjection(conn, expected.Id, tx, token);
+            }, CancellationToken.None).GetAwaiter().GetResult();
         if (!Equals(DocumentMetadata(expected), DocumentMetadata(snapshot.Header)))
             throw new InvalidOperationException("Реквизиты документа изменились. Обновите список перед экспортом.");
         return snapshot;
@@ -94,6 +114,12 @@ public partial class MainWindow
             StatusText.Text = "Сначала завершите сохранение и обновите документ перед экспортом.";
             return;
         }
+        // Freeze the protocol on the Dispatcher before the save dialog/worker.
+        // Never infer scoped admission from the database name or fall back.
+        var route = CaptureDocumentFileRoute(connectionString);
+        if (route is null || !DocumentFileRouteCurrent(route)) return;
+        var nonce = route.Nonce;
+        var displayed = route.ScopedOwner?.ScopedCursor;
         // Python kp_export._default_file: object-based name, number and date.
         var prefix = doc.Kind switch
         {
@@ -114,7 +140,7 @@ public partial class MainWindow
             {
                 await ContractDocumentSave.PdfAsync(this, fileName, () =>
                 {
-                    var snapshot = LoadKpPrintData(connectionString, doc, expectedRevision);
+                    var snapshot = LoadKpPrintData(connectionString, doc, expectedRevision, nonce, displayed);
                     var effectivePositional = positional ||
                         (!internalPrices && snapshot.Estimate.SmrMode == "pos");
                     if (positional && snapshot.Estimate.SmrMode != "pos")
@@ -129,7 +155,7 @@ public partial class MainWindow
             {
                 await ContractDocumentSave.XlsxAsync(this, fileName, () =>
                 {
-                    var snapshot = LoadKpPrintData(connectionString, doc, expectedRevision);
+                    var snapshot = LoadKpPrintData(connectionString, doc, expectedRevision, nonce, displayed);
                     var effectivePositional = positional ||
                         (!internalPrices && snapshot.Estimate.SmrMode == "pos");
                     if (positional && snapshot.Estimate.SmrMode != "pos")
