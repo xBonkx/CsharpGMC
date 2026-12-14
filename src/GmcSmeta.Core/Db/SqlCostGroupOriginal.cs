@@ -166,10 +166,10 @@ public sealed class SqlCostGroupOriginal
     {
         if (rows.Count is < 2 or > SqlPurchasePriceWriteCommand.MaxPositions)
             throw new ArgumentException("Exact bounded material selection required.");
-        var keys = groups.Take(rows.Count + 1)
-            .Select(key => MaterialsMerge.IdentityKey(key.Name, key.Unit)).Distinct()
+        var keys = groups.Take(rows.Count / 2 + 1)
+            .Select(key => MaterialsMerge.IdentityKey(key.Name, key.Unit))
             .OrderBy(key => key.Name, StringComparer.Ordinal).ThenBy(key => key.Unit, StringComparer.Ordinal).ToArray();
-        if (keys.Length == 0 || keys.Length > rows.Count / 2 ||
+        if (keys.Length == 0 || keys.Length > rows.Count / 2 || keys.Distinct().Count() != keys.Length ||
             keys.Any(key => key.Name.Length > MaxKeyChars || key.Unit.Length > MaxKeyChars))
             throw new ArgumentException("Exact material group keys required.");
         var byKey = rows.ToLookup(row => MaterialsMerge.IdentityKey(row.Name.Value as string, row.Unit.Value as string));
