@@ -69,16 +69,22 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.True(start>=0 && end>start);
         var scoped=code[start..end];
         Assert.Contains("ScopedEstimateReady(estimate)",scoped);
-        Assert.Contains("!row.IsGroup && !row.IsSub && !row.IsWork",scoped);
-        Assert.Contains("Equals(row.Source, source)",scoped);
+        Assert.Contains("row.IsSystemHeader || row.IsSub || row.IsWork",scoped);
+        Assert.Contains("Equals(row.Source, _materialsById[row.PositionId])",scoped);
+        Assert.Contains("_materialsMode != \"same\"",scoped);
+        Assert.Contains("!string.IsNullOrWhiteSpace(MaterialsSearch?.Text)",scoped);
+        Assert.Contains("MaterialsNoCostToggle?.IsChecked == true || MaterialsNoPriceToggle?.IsChecked == true",scoped);
+        Assert.Contains("Select(p => p.Id).Order().SequenceEqual(ids)",scoped);
+        Assert.Contains("SqlCostGroupOriginal.FromOwnedMaterials(rows, row.Name, row.Unit)",scoped);
+        Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup",scoped);
         Assert.Contains("cursor.ProtocolEpoch == owner.ProtocolEpoch",scoped);
         var shared=Read("EstimateView.ScopedCells.cs","GmcSmeta.App");
         Assert.Contains("ReadScopedCellsForIds(",scoped);
         Assert.DoesNotContain("SqlPlainPositionRead.ReviewSchema32NoteTargets",scoped);
         Assert.Contains("SqlPlainPositionRead.ReviewSchema32NoteTargets",shared);
         Assert.Contains("SqlScopedNumericCell.FromProjection",shared);
-        Assert.Contains("originals.Numbers[(row.PositionId, field)]",scoped);
-        Assert.Contains("originals.AdditionalText[(row.PositionId, field)]",scoped);
+        Assert.Contains("originals.Numbers[(id, field)]",scoped);
+        Assert.Contains("originals.AdditionalText[(ids[0], field)]",scoped);
         Assert.Contains("SqlSchema32NoteCommand.Create",scoped);
         Assert.Contains("target.Field is \"cost_color\" or \"basis\" or \"cost_note\"",shared);
         Assert.Contains("includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field == \"cost_note\")",
