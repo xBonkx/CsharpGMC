@@ -287,6 +287,35 @@ public partial class ProcurementPane
         }
     }
 
+    // SQL confirmation and local history are separate. A failed or superseded
+    // projection cannot become a fresh Undo step, nor trigger another write.
+    private void CompleteScopedBuyReadback(ScopedBuyPending pending, bool continuation, bool matches)
+    {
+        if (!ReferenceEquals(pending, _pendingScopedBuy))
+            throw new InvalidOperationException("Контекст сверки закупок изменился.");
+        SqlWriteReceipt.RequireConfirmed(_scopedBuySession, pending.Command.Intent,
+            pending.Result ?? throw new InvalidOperationException("Нет квитанции закупок."));
+        var historyRetained = continuation && matches;
+        if (historyRetained)
+        {
+            try { RecordScopedBuyHistory(pending); }
+            catch (InvalidOperationException) { historyRetained = false; }
+        }
+        if (!historyRetained)
+        {
+            _scopedBuyUndo.Clear();
+            _scopedBuyRedo.Clear();
+        }
+        ClearScopedBuyPending();
+        SetStatus(!continuation
+            ? "SQL подтвердил запись в прежней истории. Загружены текущие закупки; не повторяйте запись автоматически."
+            : !matches
+                ? "Запись подтверждена. Список уже изменён; история отмены сброшена, повторная запись не выполнялась."
+                : !historyRetained
+                    ? "Запись подтверждена SQL. История отмены сброшена; не повторяйте ввод."
+                    : "Запись закупок подтверждена SQL и сверкой данных.");
+    }
+
     private void ScopedBuyOwnerClosing(object? sender, CancelEventArgs e)
     {
         if (_pendingScopedBuy is not null) e.Cancel = true;
@@ -365,7 +394,9 @@ public partial class ProcurementPane
         }
         catch (Exception ex)
         {
-            SetStatus(ex.Message + (_pendingScopedBuy is not null ? " Используйте «Сверить запись закупок»." : ""));
+            SetStatus(_pendingScopedBuy is { Result: not null }
+                ? "SQL подтвердил запись. Не повторяйте ввод; используйте «Сверить запись закупок»: " + ex.Message
+                : ex.Message + (_pendingScopedBuy is not null ? " Используйте «Сверить запись закупок»." : ""));
         }
         finally
         {
