@@ -458,6 +458,10 @@ internal static class SqlWriteAdmissionChecks
             CheckProbeRights(false); // Metadata is not visible yet.
             Execute("GRANT VIEW DEFINITION TO [" + user + "];");
             CheckProbeRights(true);
+            Execute("ALTER ROLE [db_datawriter] ADD MEMBER [" + user + "];");
+            CheckProbeRights(false);
+            Execute("ALTER ROLE [db_datawriter] DROP MEMBER [" + user + "];");
+            CheckProbeRights(true);
             Execute("GRANT ALTER ON OBJECT::dbo.tags TO [" + user + "];");
             CheckProbeRights(false);
             Execute("REVOKE ALTER ON OBJECT::dbo.tags FROM [" + user + "];");

@@ -77,6 +77,8 @@ public sealed class SqlWriteSchemaReviewTests
         Assert.Contains(issues,b => b.StartsWith("Restricted runtime database privileges not established", StringComparison.Ordinal));
         Assert.Contains(issues,b => b.Contains("not writer admission", StringComparison.Ordinal));
         Assert.Contains("N'ALTER ANY ROLE'", RuntimeDatabasePrivilegesPredicate);
+        Assert.Contains("IS_ROLEMEMBER(N'db_datawriter')=0", RuntimeDatabasePrivilegesPredicate);
+        Assert.Contains("HAS_PERMS_BY_NAME(N'dbo',N'SCHEMA',N'UPDATE')=0", RuntimeDatabasePrivilegesPredicate);
         Assert.Contains("N'TAKE OWNERSHIP'", RuntimeDatabasePrivilegesPredicate);
         Assert.Contains("N'gmc_write_operations'", RuntimeDatabasePrivilegesPredicate);
         Assert.Contains("N'UPDATE',c.name,N'COLUMN'", RuntimeDatabasePrivilegesPredicate);

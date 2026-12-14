@@ -37,14 +37,26 @@ internal static class SqlWriteSchemaReview
     // and external modules still require a separately reviewed runtime role.
     internal const string RuntimeDatabasePrivilegesPredicate =
         SqlWriteProtocolAdmission.MetadataVisiblePredicate + " AND " + """
-        HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'CONTROL')=0
+        IS_ROLEMEMBER(N'db_owner')=0
+        AND IS_ROLEMEMBER(N'db_ddladmin')=0
+        AND IS_ROLEMEMBER(N'db_securityadmin')=0
+        AND IS_ROLEMEMBER(N'db_datawriter')=0
+        AND HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'CONTROL')=0
         AND HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'ALTER')=0
         AND HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'ALTER ANY SCHEMA')=0
         AND HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'ALTER ANY USER')=0
         AND HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'ALTER ANY ROLE')=0
+        -- Broad DML permissions would also cover future protocol tables.
+        AND HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'INSERT')=0
+        AND HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'UPDATE')=0
+        AND HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'DELETE')=0
+        AND HAS_PERMS_BY_NAME(N'dbo',N'USER',N'IMPERSONATE')=0
         AND HAS_PERMS_BY_NAME(N'dbo',N'SCHEMA',N'ALTER')=0
         AND HAS_PERMS_BY_NAME(N'dbo',N'SCHEMA',N'CONTROL')=0
         AND HAS_PERMS_BY_NAME(N'dbo',N'SCHEMA',N'TAKE OWNERSHIP')=0
+        AND HAS_PERMS_BY_NAME(N'dbo',N'SCHEMA',N'INSERT')=0
+        AND HAS_PERMS_BY_NAME(N'dbo',N'SCHEMA',N'UPDATE')=0
+        AND HAS_PERMS_BY_NAME(N'dbo',N'SCHEMA',N'DELETE')=0
         AND NOT EXISTS(
             SELECT 1 FROM sys.tables t
             CROSS APPLY(SELECT QUOTENAME(SCHEMA_NAME(t.schema_id))+N'.'+QUOTENAME(t.name) AS qualified) q
