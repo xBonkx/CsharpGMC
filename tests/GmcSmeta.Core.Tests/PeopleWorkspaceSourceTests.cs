@@ -34,6 +34,13 @@ public sealed class PeopleWorkspaceSourceTests
         var host = Source("MainWindow.PeopleWorkspace.cs");
         Assert.Contains("if (_peopleWorkspace is null)", host);
         Assert.Contains("!view.TryLeave()", host);
+        Assert.Contains("if (!SqlWritesEnabled || _sqlConnectionString is not { } connection || _startupClosed) return;", host);
+        var reentry = host.IndexOf("if (showPeople && !SqlWritesEnabled)", StringComparison.Ordinal);
+        Assert.True(reentry >= 0);
+        var publish = host.IndexOf("PeopleWorkspaceHost.Visibility = showPeople ?", StringComparison.Ordinal);
+        Assert.True(publish > reentry);
+        Assert.Contains("AuxWorkspaceTabs.SelectedItem = DocumentsWorkspaceTab;", host[reentry..publish]);
+        Assert.Contains("showPeople = false;", host[reentry..publish]);
         Assert.Contains("view.CloseView();", host);
         Assert.Contains("PeopleWorkspaceHost.Content = null;", host);
         Assert.Contains("_peopleWorkspace?.CloseView();", Source("MainWindow.xaml.cs"));
