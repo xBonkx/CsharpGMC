@@ -106,13 +106,14 @@ public sealed class EstimateHeaderMutationSourceTests
         Assert.Contains("_serverRevision = receipt.Revision;", writer);
         Assert.Contains("RecordChange(_contractId, receipt.Before, receipt.After)", writer);
         Assert.Contains("if (!dialog.WriteAttempted) return;", header);
-        Assert.Contains("pdf: pdf, expectedRevision: revision", header);
+        Assert.Contains("pdf: pdf, expectedRevision: nonce is null ? revision : null", header);
         var dialog = Source("GmcSmeta.App", "RateTransferDialog.xaml.cs");
         Assert.Contains("revision != _expectedRevision || !_canApply()", dialog);
         Assert.Contains("WriteAttempted = true;", dialog);
         Assert.Contains("DialogResult = false;", dialog);
         var export = Source("GmcSmeta.App", "MainWindow.ContractExport.cs");
+        Assert.Contains("cursor is { IsPartial: false } && cursor == _scopedCursor && ScopedEstimateReady(snapshot)", header);
         Assert.Contains("startRevision != expectedRevision", export);
-        Assert.Contains("LoadKpPrintData(connectionString, doc, expectedRevision)", export);
+        Assert.Contains("LoadKpPrintData(connectionString, doc, expectedRevision, nonce, displayed)", export);
     }
 }
