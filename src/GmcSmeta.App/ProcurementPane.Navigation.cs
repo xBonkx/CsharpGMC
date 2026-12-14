@@ -197,7 +197,8 @@ public partial class ProcurementPane
         MenuAction(menu, "Допсоглашение из докупленного…", Guard(ProcurementExtraDop_Click), "FilePlus",
             enabled: canWrite && _allRows.Any(row => row.OutOfKp && !row.IsSub));
         MenuAction(menu, "Отдать в цех…", Guard(ProcurementToShop_Click), "Settings", enabled: canWrite && ids.Count > 0);
-        MenuAction(menu, "Заявка в цех (печать)…", ProcurementShopOrder_Click, "File");
+        MenuAction(menu, "Заявка в цех (печать)…", ProcurementShopOrder_Click, "File",
+            enabled: !_controlExportBusy && (_scopedBuyNonce is null || ScopedBuyReportReady));
         menu.Items.Add(new Separator());
         MenuAction(menu, "Заказ / оплата…", Guard(ProcurementOrder_Click), "File", shortcut: "F4", enabled: canWrite && ids.Count > 0);
         MenuAction(menu, "Загрузить контроль оборудования из Excel…", Guard(ImportPlan_Click), "Upload", enabled: canWrite);
