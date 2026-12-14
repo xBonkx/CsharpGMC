@@ -54,8 +54,8 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
         scope = new(requests);
     }
 
-    private static Original Read(SqlConnection conn, SqlTransaction tx, long fullId, bool rest,
-        CancellationToken token = default)
+    internal static Original Read(SqlConnection conn, SqlTransaction tx, long fullId, bool rest,
+        CancellationToken token = default, bool validateCreation = true)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, fullId, token);
         using var cmd = new SqlCommand("""
@@ -121,7 +121,7 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Номер этапа или остаток уже существует.");
         var next = checked(members.Select(m => m.Number).DefaultIfEmpty(0).Max() + 1);
         var title = rest ? "Остаток" : $"Этап {next}";
-        if ((name.Trim().Length == 0 ? title : name.Trim() + " — " + title).Length > 255)
+        if (validateCreation && (name.Trim().Length == 0 ? title : name.Trim() + " — " + title).Length > 255)
             throw new SqlWriteDependencyException("Название создаваемого этапа слишком длинное.");
         // Rest clones source metadata and components and uses current stage
         // quantities and money. Hash native SQL values in bounded row order,

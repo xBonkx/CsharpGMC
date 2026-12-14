@@ -335,6 +335,56 @@ internal static class SqlSchema32StructuralChecks
             SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,createRest.Intent)))==restId,
             "Rest identity lost after journal reconciliation.");
         Pass("s1_schema32_stage_creation_exact_number_rest_and_reconciliation");
+        // Exact roots/components and the existing derived rest are exercised
+        // on the separate creation group, not on the signed target scenario.
+        var allocationSource=createdDistribution.Rows.Single().SrcId;
+        SqlStageAllocationCommand Allocation(decimal qty,string? formula,Guid owner)=>
+            SqlStageAllocationCommand.CreateOwnedSchema32(nonce,
+                Await(SqlStageAllocationCommand.CaptureOwnedSchema32Async(cs,nonce,creationParent,createdId,[allocationSource])),
+                [new(allocationSource,qty,formula)],Guid.NewGuid(),owner);
+        var disabledAllocation=Allocation(3m,"=1+2",session);
+        Check(Execute(disabledAllocation.Intent,disabledAllocation).State==SqlWriteExecutionState.Rejected,
+            "Disabled stage allocation executed.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var enable=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=@kind AND enabled=0 AND protocol_version=2",conn,tx);
+            enable.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlStageAllocationCommand.FixtureKind;
+            Check(enable.ExecuteNonQuery()==1,"Missing stage allocation registration.");
+            tx.Commit();
+        }
+        var allocate=Allocation(3m,"=1+2",session);
+        var staleAllocation=Allocation(4m,null,peer);
+        Check(!allocate.PrepareScope(allocate.Intent).ConflictsWith(foreign.PrepareScope(foreign.Intent)),
+            "Stage allocation scope is not parent-local.");
+        var allocated=Applied(allocate.Intent,allocate);
+        var distributionAfter=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
+        Check(allocated.Receipt?.Changes.Count==4 && distributionAfter.Rows.Single().PerStage.Single()==3m &&
+            distributionAfter.Rows.Single().Rest==7m &&
+            distributionAfter.Rows.Single().StageFormulas.Single()=="=1+2" &&
+            distributionAfter.Totals.Single(t=>t.Id==createdId).Smr==30m &&
+            distributionAfter.Totals.Single(t=>t.Id==restId).Smr==70m,
+            "Allocation, components, formula or derived money not confirmed.");
+        Check(Execute(staleAllocation.Intent,staleAllocation).State==SqlWriteExecutionState.Rejected,
+            "Stale stage allocation applied.");
+        var editAllocation=Allocation(5m,"=2+3",session);
+        var editAck=Applied(editAllocation.Intent,editAllocation);
+        var inverseAllocation=editAllocation.CreateInverse(session,editAck,Guid.NewGuid());
+        var inverseAck=Applied(inverseAllocation.Intent,inverseAllocation);
+        Check(Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent)).Rows.Single().PerStage.Single()==3m,
+            "Own stage allocation inverse did not restore the value.");
+        var redoAllocation=inverseAllocation.CreateInverse(session,inverseAck,Guid.NewGuid());
+        Applied(redoAllocation.Intent,redoAllocation);
+        var clearAllocation=Allocation(0m,null,session);
+        var clearAck=Applied(clearAllocation.Intent,clearAllocation);
+        var cleared=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
+        Check(clearAck.Receipt?.Changes.Count==4 && cleared.Rows.Single().PerStage.Single()==0m &&
+            cleared.Rows.Single().Rest==10m && cleared.Totals.Single(t=>t.Id==restId).Smr==100m,
+            "Allocation clear did not synchronize the remainder.");
+        Pass("s1_schema32_stage_allocation_components_formula_own_inverse_and_rest");
+        var delayedAllocation=Allocation(2m,null,session);
         var delayedCreation=CreateStage(false,session);
         var delayedTransfer=Move(Transfer());
         var delayedRename=Rename(RenameOriginal(),"delayed name");
@@ -344,7 +394,8 @@ internal static class SqlSchema32StructuralChecks
             new(renameRedo.Intent,delayedRename.Intent,delayedRename),
             new(stageRedo.Intent,delayedStage.Intent,delayedStage),
             new(assignTarget.Intent,delayedTarget.Intent,delayedTarget),
-            new(createRest.Intent,delayedCreation.Intent,delayedCreation)
+            new(createRest.Intent,delayedCreation.Intent,delayedCreation),
+            new(clearAllocation.Intent,delayedAllocation.Intent,delayedAllocation)
         ]);
     }
 }

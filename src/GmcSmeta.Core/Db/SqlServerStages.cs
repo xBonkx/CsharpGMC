@@ -293,7 +293,7 @@ public static partial class SqlServerStages
         return StageQtyFormulas(Convert.ToString(read.ExecuteScalar(), CultureInfo.InvariantCulture), formula);
     }
 
-    private static string StageQtyFormulas(string? raw, string? formula)
+    internal static string StageQtyFormulas(string? raw, string? formula)
     {
         System.Text.Json.Nodes.JsonObject? node;
         try
@@ -412,7 +412,8 @@ public static partial class SqlServerStages
             clear.Parameters.Add("@formulas", SqlDbType.NVarChar, -1).Value =
                 RemoveQtyFormula(conn, tx, id);
             clear.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-            clear.ExecuteNonQuery();
+            if (SqlDmlCount.Execute(clear) != 1)
+                throw new DBConcurrencyException("Не подтверждена формула скопированной позиции.");
         }
         return id;
     }
@@ -947,12 +948,12 @@ public static partial class SqlServerStages
 
     // All allocations and derived amounts/rest use the same caller transaction.
     private static void RefreshAllocationMoneyAndRest(SqlConnection conn, SqlTransaction tx,
-        long fullId, IEnumerable<long> stageIds, long? excludedRestId = null)
+        long fullId, IEnumerable<long> stageIds, long? excludedRestId = null, bool verify = false)
     {
-        RefreshMoneyForStages(conn, tx, fullId, stageIds);
+        RefreshMoneyForStages(conn, tx, fullId, stageIds, verify);
         var rest = RestDoc(conn, tx, fullId);
         if (rest is long restId && restId != excludedRestId)
-            SyncRestCore(conn, tx, fullId, restId);
+            SyncRestCore(conn, tx, fullId, restId, verifyMoney: verify);
     }
 
     private static int SyncRestCore(SqlConnection conn, SqlTransaction tx, long fullId, long restId,
@@ -960,7 +961,8 @@ public static partial class SqlServerStages
     {
         RequireRestNotUsedInActs(conn, tx, restId);
         var changed = 0;
-        var rows = distribution ?? StageTable(conn, fullId, tx).Rows;
+        var rows = distribution ?? (verifyMoney
+            ? ReadStageDistributionCore(conn, fullId, tx, default).Rows : StageTable(conn, fullId, tx).Rows);
         var sourceIds = rows.Select(row => row.SrcId).ToHashSet();
         var restBySource = StageExistingRowReader.ReadStage(conn, tx, restId);
         var fieldSync = new List<(long Destination, long Source)>(250);
@@ -983,6 +985,7 @@ public static partial class SqlServerStages
             {
                 // Python set_qty(..., 0) removes the old rest row, unless
                 // it is protected by a KS/issue reference (then rollback).
+                if (verifyMoney) RequireNoAllocationCascade(conn, tx, mine.Value);
                 DropStageRow(conn, tx, mine.Value);
                 changed++;
             }
@@ -1008,12 +1011,31 @@ public static partial class SqlServerStages
         {
             if (!sourceIds.Contains(srcId))
             {
+                if (verifyMoney) RequireNoAllocationCascade(conn, tx, existing.Id);
                 DropStageRow(conn, tx, existing.Id);
                 changed++;
             }
         }
         if (changed > 0) DropEmptySystems(conn, tx, restId);
         RefreshMoney(conn, tx, fullId, restId, verifyMoney);
+        if (verifyMoney)
+        {
+            var actual = StageExistingRowReader.ReadStage(conn, tx, restId);
+            var expectedCount = 0;
+            foreach (var row in rows)
+            {
+                var wanted = StageAllocationCommandPolicy.ComputedRest(row.Rest);
+                // Preserve the established tiny-remainder behavior.
+                var exists = restBySource.ContainsKey(row.SrcId) ? wanted > (decimal)Eps : wanted > 0m;
+                if (!exists) continue;
+                expectedCount++;
+                if (!actual.TryGetValue(row.SrcId, out var saved) ||
+                    !StageAllocationCommandPolicy.MatchesQuantity(saved.Quantity, wanted))
+                    throw new InvalidDataException("Не подтверждено количество остатка.");
+            }
+            if (actual.Count != expectedCount)
+                throw new InvalidDataException("Не подтверждён состав остатка.");
+        }
         return changed;
     }
 
@@ -1104,7 +1126,8 @@ public static partial class SqlServerStages
                 using var formula = new SqlCommand("UPDATE dbo.positions SET formulas=@f WHERE id=@id", conn, tx);
                 formula.Parameters.Add("@f", SqlDbType.NVarChar, -1).Value = StageQtyFormulas(conn, tx, currentId.Value, qtyFormula);
                 formula.Parameters.Add("@id", SqlDbType.BigInt).Value = currentId.Value;
-                formula.ExecuteNonQuery();
+                if (SqlDmlCount.Execute(formula) != 1)
+                    throw new DBConcurrencyException("Не подтверждена формула этапа.");
             }
             SyncStageChildren(conn, tx, stageId, sourceId, currentId.Value,
                 stageSystemId, sourceQty, qty);
@@ -1116,7 +1139,8 @@ public static partial class SqlServerStages
             update.Parameters.Add("@q", SqlDbType.Float).Value = (double)qty;
             update.Parameters.AddWithValue("@formulas", StageQtyFormulas(conn, tx, currentId.Value, qtyFormula));
             update.Parameters.Add("@id", SqlDbType.BigInt).Value = currentId.Value;
-            update.ExecuteNonQuery();
+            if (SqlDmlCount.Execute(update) != 1)
+                throw new DBConcurrencyException("Позиция этапа изменилась.");
             var parentSystem = StageSystemFor(conn, tx, stageId, sourceSystemId, sourceSystemPath);
             SyncStageChildren(conn, tx, stageId, sourceId, currentId.Value,
                 parentSystem, sourceQty, qty);
