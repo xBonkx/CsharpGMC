@@ -62,8 +62,18 @@ public partial class EstimateView
                 throw new SqlWriteDependencyException("В S-01 откройте свободное полное КП без незавершённых правок.");
             var dialog = new TrashWindow(_sqlConnectionString, nonce, _contractId, cursor.ProtocolEpoch)
                 { Owner = Window.GetWindow(this) };
-            if (dialog.ShowDialog() != true || dialog.ScopedSelection is not { } original) return;
-            if (!ScopedEstimateReady(estimate) || HasActiveEstimateEdit() || original.Snapshot.FullId != _contractId ||
+            if (dialog.ShowDialog() != true) return;
+            if (!ScopedEstimateReady(estimate) || HasActiveEstimateEdit() || cursor.ProtocolEpoch != _scopedCursor?.ProtocolEpoch)
+                throw new SqlWriteDependencyException("Контекст КП изменился. Повторите выбор после обновления.");
+            if (dialog.ScopedForgetSelection is { } discard)
+            {
+                var forget = SqlTrashForgetCommand.CreateOwnedSchema32(nonce, discard, Guid.NewGuid(), _scopedSession);
+                await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(forget.Intent, forget),
+                    "Окончательное удаление из корзины", "trash_snapshot", discard.Entry.Title);
+                return;
+            }
+            if (dialog.ScopedSelection is not { } original) return;
+            if (original.Snapshot.FullId != _contractId ||
                 original.Snapshot.ObjectId != _objectId || original.Group.Epoch != _scopedCursor?.ProtocolEpoch ||
                 (_inlineStagesOn && (_inlineStagesData is not { } stages || !ScopedStageReady(stages) ||
                     !MatchesScopedStageMembers(stages, original.Group))))
