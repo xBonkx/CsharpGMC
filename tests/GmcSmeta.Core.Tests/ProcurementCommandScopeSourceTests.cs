@@ -235,7 +235,7 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("MessageBoxImage.Warning, MessageBoxResult.No", extras);
         Assert.Contains("deleteSelection == _scopedBuySelectionVersion", navigation);
         Assert.Contains("await DeleteScopedExtrasAsync(selected)", navigation);
-        Assert.Contains("if (pending.Command.Adapter is SqlServerProcurement.OwnedExtraDelete) return false;", incremental);
+        Assert.Contains("if (pending.Command.Adapter is SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate) return false;", incremental);
         Assert.Contains("deletion.MatchesReadback(current, _scopedBuySession, result)", owner);
         Assert.Contains("if (!historyRetained || irreversible)", owner);
         Assert.Contains("ReadExtraDeleteProof(conn, tx, contract, plan, default) != proof", deletion);
