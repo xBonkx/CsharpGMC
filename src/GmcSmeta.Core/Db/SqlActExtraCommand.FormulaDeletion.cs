@@ -171,7 +171,9 @@ internal sealed partial class SqlActExtraCommand
             {
                 RequireExactDeletionQuantity(position,own,others,linkedReferencesVerified:true,
                     retainProtectedReferences:position.RetainOnDelete);
-                var afterTotal=update.Qty<=0.000001m?remaining:Money.FromDouble((double)(remaining+update.Qty));
+                var afterTotal=update.Qty<=0.000001m
+                    ? Money.FromDouble(position.RemainingQty)
+                    : RoundNativeTotal(others.Select(p=>p.Line.Qty).Append((double)update.Qty));
                 if(afterTotal>NumberText.MaxNumber)
                     throw new SqlWriteDependencyException("Общий объём доппозиции превышает предел.");
                 afterPosition=update.Qty<=0.000001m && !position.Shared && !position.RetainOnDelete

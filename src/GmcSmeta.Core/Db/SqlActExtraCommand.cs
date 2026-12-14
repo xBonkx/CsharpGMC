@@ -201,9 +201,17 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     internal bool IsStructural => action is Action.Add or Action.Delete || clone;
     internal long SelectionId => action==Action.Delete ? 0 : positionId;
 
+    private static bool ValidQuantity(double value) =>
+        double.IsFinite(value) && value>=0d && value<=(double)NumberText.MaxNumber;
+
     private static bool ExactQuantity(double value) =>
-        double.IsFinite(value) && value>=0d && value<=(double)NumberText.MaxNumber &&
-        (double)Money.FromDouble(value)==value;
+        ValidQuantity(value) && (double)Money.FromDouble(value)==value;
+
+    // Existing linked formulas may retain more than six decimal places in
+    // act_lines. The legacy extra aggregate is rounded only after summing
+    // the native quantities, not after rounding each line separately.
+    private static decimal RoundNativeTotal(IEnumerable<double> quantities) =>
+        decimal.Round(quantities.Sum(value=>(decimal)value),6,MidpointRounding.AwayFromZero);
 
     // Deletion may publish a new position quantity even though every peer
     // act line is left intact. Do not silently use the deletion to repair an
@@ -211,20 +219,30 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     internal static void RequireExactDeletionQuantity(Position position,Line own,IReadOnlyList<PeerLine> peerLines,
         bool linkedReferencesVerified=false,bool retainProtectedReferences=false)
     {
+        bool ValidOriginal(double value)=>linkedReferencesVerified?ValidQuantity(value):ExactQuantity(value);
         if((position.Unsafe && !(retainProtectedReferences && position.RetainOnDelete)) ||
             position.RetainOnDelete!=retainProtectedReferences || own.PositionId!=position.Id || own.Qty<=0.000001d ||
-            !ExactQuantity(own.Qty) || !DeletionFormulaAllowed(own,linkedReferencesVerified))
+            !ValidOriginal(own.Qty) || !DeletionFormulaAllowed(own,linkedReferencesVerified))
             throw new SqlWriteDependencyException("Исходный объём удаляемой доппозиции не подтверждён.");
         var peers=peerLines.Where(p=>p.Line.PositionId==position.Id).ToArray();
         if(position.Shared!=(peers.Length!=0) ||
             peers.Select(p=>p.ActId).Distinct().Count()!=peers.Length ||
-            peers.Any(p=>p.Line.Id==own.Id || !ExactQuantity(p.Line.Qty) ||
+            peers.Any(p=>p.Line.Id==own.Id || !ValidOriginal(p.Line.Qty) ||
                 !DeletionFormulaAllowed(p.Line,linkedReferencesVerified)))
             throw new SqlWriteDependencyException("Состав или объём чужих строк доппозиции не подтверждён.");
-        var remaining=peers.Sum(p=>Money.FromDouble(p.Line.Qty));
-        var before=remaining+Money.FromDouble(own.Qty);
-        if(before>NumberText.MaxNumber ||
-            !SqlWriteValue.From((double)before).Equals(SqlWriteValue.From(position.Qty)) ||
+        var remaining=linkedReferencesVerified
+            ? RoundNativeTotal(peers.Select(p=>p.Line.Qty))
+            : peers.Sum(p=>Money.FromDouble(p.Line.Qty));
+        var before=linkedReferencesVerified
+            ? RoundNativeTotal(peers.Select(p=>p.Line.Qty).Append(own.Qty))
+            : remaining+Money.FromDouble(own.Qty);
+        // AddExtraLine may have written a single native quantity before
+        // any aggregate synchronization. For an unshared row that exact
+        // physical quantity is also valid evidence, not a rounded repair.
+        var totalMatches=SqlWriteValue.From((double)before).Equals(SqlWriteValue.From(position.Qty)) ||
+            linkedReferencesVerified && peers.Length==0 &&
+            SqlWriteValue.From(own.Qty).Equals(SqlWriteValue.From(position.Qty));
+        if(before>NumberText.MaxNumber || !totalMatches ||
             !SqlWriteValue.From((double)remaining).Equals(SqlWriteValue.From(position.RemainingQty)))
             throw new SqlWriteDependencyException("Общий объём доппозиции не равен составу актов.");
     }

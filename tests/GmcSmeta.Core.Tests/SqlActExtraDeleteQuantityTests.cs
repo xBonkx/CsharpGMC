@@ -36,6 +36,21 @@ public sealed class SqlActExtraDeleteQuantityTests
     }
 
     [Fact]
+    public void LinkedDeletionUsesNativeSumRatherThanRoundingEachFormulaLine()
+    {
+        var own=Own with {Qty=0.123456499999d,Formula="@12/3"};
+        var peer=SignedPeer with {Line=SignedPeer.Line with {Qty=0.234567499999d,Formula="@13/3"}};
+        var position=Shared with {Qty=0.358024d,RemainingQty=0.234567d};
+        SqlActExtraCommand.RequireExactDeletionQuantity(position,own,[peer],linkedReferencesVerified:true);
+        Assert.Throws<SqlWriteDependencyException>(()=>
+            SqlActExtraCommand.RequireExactDeletionQuantity(position with {Qty=0.358023d},own,[peer],linkedReferencesVerified:true));
+        Assert.Throws<SqlWriteDependencyException>(()=>
+            SqlActExtraCommand.RequireExactDeletionQuantity(position,own,[peer]));
+        SqlActExtraCommand.RequireExactDeletionQuantity(
+            position with {Shared=false,Qty=own.Qty,RemainingQty=0d},own,[],linkedReferencesVerified:true);
+    }
+
+    [Fact]
     public void ProtectedPositionIsRetainedOnlyWithExactAuthorizedEvidence()
     {
         var position=Shared with {Unsafe=true,RetainOnDelete=true,Shared=false,Qty=4d,RemainingQty=0d};

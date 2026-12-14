@@ -2148,6 +2148,12 @@ internal static class SqlSchema32ActChargeChecks
             """);
         SeedExtraFormula(extraActId,graphZero,"@"+annexMissing+"*0");
         SeedExtraFormula(extraActId,graphRetain,"@"+annexMissing+"*0");
+        // A linked result can carry twelve native decimal digits while
+        // the position aggregate remains rounded once to six places.
+        GraphFixtureSql("""
+            UPDATE dbo.act_lines SET qty=2.123456499999 WHERE act_id=@act AND position_id=@other;
+            UPDATE dbo.positions SET qty=2.123456 WHERE id=@other;
+            """);
         SeedExtraFormula(extraActId,graphOtherId,"@"+annexMissing+"*0+3");
         SeedExtraFormula(extraActId,annexMissing,"@"+linked[5]+"*0+1000000000");
         SqlActExtraCommand.Original GraphDeleteBasis(string expression="")=>Await(
