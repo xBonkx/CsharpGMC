@@ -369,6 +369,39 @@ internal static class SqlSchema32NoteWriterChecks
                 INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
                     VALUES(@basisSystem,N'S1 basis row',1,2,0,0);
                 """,tx);
+            // History predates the protocol. Seed before guard installation,
+            // in a dedicated legal draft rather than modifying another case.
+            using (var history=new SqlCommand("""
+                INSERT dbo.objects(name,customer,address,folder,note,created_at,customer_full,site_full,
+                    cust_org,cust_post,cust_name,second_role,second_org,second_post,second_name,work_title,
+                    archived,form,works_start)
+                    VALUES(N'S1 exact extra object',N'',N'',N'',N'',SYSUTCDATETIME(),N'',N'',N'',N'',N'',N'',N'',N'',N'',N'',0,N'',N'');
+                DECLARE @obj bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.agreements(object_id,number) VALUES(@obj,N'S1-EXTRA-NATIVE');
+                DECLARE @agreement bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number)
+                    VALUES(@obj,N'main',N'S1 exact extra history',N'',N'S1-EXTRA-NATIVE',N'14.12.2026',22,0,0,N'',N'',0,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@agreement,N'');
+                DECLARE @doc bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                    VALUES(@doc,N'S1 extra history section',0,N'',N'');
+                DECLARE @system bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed)
+                    VALUES(@doc,N'1',CONVERT(date,'20261214'),CONVERT(date,'20261201'),CONVERT(date,'20261214'),0);
+                DECLARE @act bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,unit,qty,price,[order],out_of_kp)
+                    VALUES(@system,N'  S1 historical  ',N' шт ',2,@positionPrice,0,1);
+                DECLARE @pos bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.act_lines(act_id,position_id,qty,price,work_price)
+                    VALUES(@act,@pos,2,@linePrice,0);
+                """,conn,tx))
+            {
+                history.Parameters.Add("@positionPrice",SqlDbType.Float).Value=Math.BitIncrement(12.5d);
+                history.Parameters.Add("@linePrice",SqlDbType.Float).Value=Math.BitIncrement(11.25d);
+                history.ExecuteNonQuery();
+            }
             Exec(SqlWriteProtocolSchema.JournalDdl, tx);
             Exec("ALTER TABLE dbo.gmc_write_operations ENABLE CHANGE_TRACKING;", tx);
             tx.Commit();

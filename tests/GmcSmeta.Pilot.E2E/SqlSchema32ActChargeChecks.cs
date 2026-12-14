@@ -1595,6 +1595,40 @@ internal static class SqlSchema32ActChargeChecks
             Check(enable.ExecuteNonQuery()==1,"Missing extra adapter registration.");
             tx.Commit();
         }
+        var historyIds=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT c.id,a.id,s.id,p.id FROM dbo.contracts c
+                JOIN dbo.acts a ON a.contract_id=c.id AND a.number=N'1'
+                JOIN dbo.systems s ON s.contract_id=c.id
+                JOIN dbo.positions p ON p.system_id=s.id AND p.out_of_kp=1
+                WHERE c.name=N'S1 exact extra history';
+                """,conn,tx);
+            using var reader=cmd.ExecuteReader();
+            Check(reader.Read(),"Missing historical native extra fixture.");
+            var ids=Enumerable.Range(0,4).Select(i=>SqlInteger.ReadInt64(reader,i)).ToArray();
+            Check(!reader.Read(),"Ambiguous historical native extra fixture.");
+            return ids;
+        },default));
+        SqlActExtraCommand.Original History()=>Await(SqlActExtraCommand.CaptureOwnedSchema32Async(
+            cs,nonce,historyIds[0],historyIds[1],historyIds[2]));
+        var beforeHistory=History();
+        var historicalExtra=beforeHistory.Positions.Single(p=>p.Id==historyIds[3]);
+        Check(historicalExtra.Price==Math.BitIncrement(12.5d) && historicalExtra.Name=="  S1 historical  " &&
+            historicalExtra.Unit==" шт " && beforeHistory.Lines.Single().Price==Math.BitIncrement(11.25d),
+            "Native extra fixture did not store exact FLOAT prices and labels.");
+        var historyEdit=SqlActExtraCommand.Edit(nonce,beforeHistory,historyIds[3],"S1 edited history","шт",23.75m,
+            Guid.NewGuid(),session);
+        var historyAck=ExtraApplied(historyEdit);
+        var afterHistory=History();
+        Check(afterHistory.Positions.Single().Price==23.75d && afterHistory.Lines.Single().Price==23.75d,
+            "Historical extra edit did not replace both prices.");
+        var historyUndo=historyEdit.CreateInverse(session,historyAck,Guid.NewGuid());
+        var historyUndoAck=ExtraApplied(historyUndo);
+        Check(History().Digest==beforeHistory.Digest,"Own edit inverse lost native extra prices or labels.");
+        ExtraApplied(historyUndo.CreateInverse(session,historyUndoAck,Guid.NewGuid()));
+        Check(History().Digest==afterHistory.Digest,"Own redo lost the exact confirmed extra edit.");
+        Pass("s1_schema32_act_extra_native_float_and_padded_labels_undo_redo");
         Refuse(()=>Await(SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[4],sectionId)));
         var emptyExtra=ExtraBasis();
         var displayedExtraSheet=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
@@ -1724,17 +1758,6 @@ internal static class SqlSchema32ActChargeChecks
             ExtraBasis().Positions.SequenceEqual(beforeExtraSign.Positions) &&
             ExtraBasis().Lines.SequenceEqual(beforeExtraSign.Lines),
             "Sign/reopen changed extra lines.");
-        // A historical standalone act can have a native price different from the position.
-        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
-        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
-        {
-            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
-            using var seed=new SqlCommand("UPDATE dbo.act_lines SET price=11.25 WHERE act_id=@act AND position_id=@pos",conn,tx);
-            seed.Parameters.Add("@act",SqlDbType.BigInt).Value=extraActId;
-            seed.Parameters.Add("@pos",SqlDbType.BigInt).Value=extraId;
-            Check(seed.ExecuteNonQuery()==1,"Missing historical native price.");
-            tx.Commit();
-        }
         var beforeExtraEdit=ExtraBasis();
         SqlActExtraCommand EditExtra(string title,decimal price,Guid owner)=>SqlActExtraCommand.Edit(nonce,ExtraBasis(),
             extraId,title,"шт",price,Guid.NewGuid(),owner);

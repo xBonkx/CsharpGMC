@@ -33,7 +33,8 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
     private readonly long positionId;
     private readonly string name,unit,quantityFormula;
     private readonly decimal requestedQty,requestedPrice;
-    private readonly decimal? inverseLinePrice;
+    private readonly double? inverseLinePrice;
+    private readonly bool nativeInverseEdit;
     private readonly double qty,price,linePrice;
     private readonly double expectedSmr,expectedPositionQty;
     private readonly bool shared,clone;
@@ -41,17 +42,23 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
     private readonly SqlWriteScopePlan scope;
     private Original? confirmedReadback;
 
+    private static bool ValidNativePrice(double value) =>
+        double.IsFinite(value) && value>=0d && value<=(double)NumberText.MaxNumber;
+
     private SqlActExtraCommand(string nonce,Original original,Action action,long positionId,
         string name,string unit,decimal qty,decimal price,Guid operation,Guid session,
         int direction=0,long? anchorId=null,bool before=false,IReadOnlyDictionary<long,int>? inverseOrder=null,
-        decimal? inverseLinePrice=null,string quantityFormula="")
+        string quantityFormula="",(double Price,double? LinePrice)? nativeInverse=null)
     {
         if(!Guid.TryParseExact(nonce,"N",out _)) throw new ArgumentException("Exact owned fixture nonce required.");
         FixtureNonce=nonce; this.original=original; this.action=action; this.positionId=positionId;
-        this.name=name.Trim(); this.unit=unit.Trim(); this.quantityFormula=quantityFormula;
-        requestedQty=qty; requestedPrice=price; this.qty=(double)qty; this.price=(double)price;
-        this.inverseLinePrice=inverseLinePrice; linePrice=(double)(inverseLinePrice??price);
-        if(inverseLinePrice is <0m or >NumberText.MaxNumber || inverseLinePrice.HasValue && action!=Action.Edit)
+        this.name=nativeInverse.HasValue?name:name.Trim(); this.unit=nativeInverse.HasValue?unit:unit.Trim();
+        this.quantityFormula=quantityFormula;
+        requestedQty=qty; requestedPrice=price; this.qty=(double)qty; this.price=nativeInverse?.Price??(double)price;
+        nativeInverseEdit=nativeInverse.HasValue;
+        inverseLinePrice=nativeInverse?.LinePrice; linePrice=inverseLinePrice??this.price;
+        if(nativeInverse.HasValue && (action!=Action.Edit ||
+            !ValidNativePrice(this.price) || !ValidNativePrice(linePrice)))
             throw new ArgumentException("Недопустимая обратная цена строки КС.");
         var h=original.Header; var changes=new List<SqlWriteChange>();
         if((action is Action.Add or Action.Edit) && (this.name.Length==0 || this.name.Length>SqlWriteBinaryCodec.MaxTextLength ||
@@ -582,7 +589,8 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
             if(action==Action.Edit)
             {
                 id=SqlServerActs.UpdateExtraLineCore(conn,tx,h.ActId,id,name,unit,requestedPrice,h.Identity.ContractId,
-                    clone?intent.OperationId:null,clone?order!.Count:null,inverseLinePrice);
+                    clone?intent.OperationId:null,clone?order!.Count:null,inverseLinePrice,
+                    nativeInverseEdit?price:null);
                 if(clone ? id==positionId || CreatedId(conn,tx)!=id : id!=positionId)
                     throw new InvalidDataException("Не подтверждена идентичность доппозиции.");
             }
@@ -677,8 +685,8 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
             var p=RequirePosition(original,positionId);
             var oldLinePrice=original.Lines.Single(l=>l.PositionId==positionId).Price;
             var oldPrice=shared ? oldLinePrice : p.Price;
-            command=new(FixtureNonce,after,Action.Edit,positionId,p.Name,p.Unit,0m,(decimal)oldPrice,operation,owner,
-                inverseLinePrice:shared?null:(decimal)oldLinePrice);
+            command=new(FixtureNonce,after,Action.Edit,positionId,p.Name,p.Unit,0m,0m,operation,owner,
+                nativeInverse:(oldPrice,shared?null:oldLinePrice));
         }
         else if(action==Action.Move)
         {
