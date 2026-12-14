@@ -316,9 +316,14 @@ public partial class MainWindow
         {
             if (_serverConn is null || _sqlConnectionString is null) return;
             if (!CanOpenContractWorkspace(doc)) return;
-            if (ScopedShellNonce is not null) return;
-            new ShipmentsWindow(_sqlConnectionString, doc.ObjectId, doc.Title,
-                () => ScopedShellNonce is null) { Owner = this }.Show();
+            var connection = _sqlConnectionString;
+            var route = CaptureDocumentFileRoute(connection);
+            if (route is null || !DocumentFileRouteCurrent(route)) return;
+            var nonce = route.Nonce;
+            new ShipmentsWindow(connection, doc.ObjectId, doc.Title,
+                () => ScopedShellNonce is null && connection == _sqlConnectionString && !_startupClosed,
+                nonce, () => nonce is not null && nonce == ScopedShellNonce &&
+                    connection == _sqlConnectionString && !_startupClosed) { Owner = this }.Show();
         }
         catch (Exception ex)
         {
