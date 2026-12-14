@@ -75,7 +75,8 @@ public partial class EstimateView
                 try { structureIdentity = SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, _contractId, ct); }
                 catch (SqlWriteDependencyException) { /* unsupported groups stay read-only */ }
             var cells = metadata.Kind == "kp" && !metadata.IsStage && !metadata.StageRest
-                ? ReadScopedCells(conn, tx, nonce, _contractId, document, ct) : null;
+                ? ReadScopedCells(conn, tx, nonce, _contractId, document, ct,
+                    includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field == "cost_note") == true) : null;
             var structural = pending is null ? null : ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct);
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, null, null, cursor, discount, articles, mode, structural, cells, structureIdentity);
