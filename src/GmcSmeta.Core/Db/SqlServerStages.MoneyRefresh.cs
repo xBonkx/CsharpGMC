@@ -77,6 +77,89 @@ public static partial class SqlServerStages
         return parts.AsReadOnly();
     }
 
+    // Predict the calculated remainder contribution for a lifecycle operation.
+    // The existing distribution and money rules remain authoritative. Only
+    // calculated modes need an additional narrow projection; sum/systems
+    // stay unchanged (new derived systems have NULL SMR; only NULL-SMR empty
+    // systems can be removed by scoped remainder maintenance).
+    internal static ParentMoneyPart ProjectLifecycleRestPart(SqlConnection conn, SqlTransaction tx,
+        long fullId, SqlStageTargetCommand.StageMoney rest, ParentMoneyPart current,
+        long? deletingStage, IReadOnlyDictionary<long, decimal>? restoringQuantities,
+        CancellationToken token)
+    {
+        if (rest.Mode.Value is not ("percent" or "pos")) return current;
+        var distribution = ReadStageDistributionCore(conn, fullId, tx, token);
+        if (distribution.Remaining?.Id != rest.Id)
+            throw new SqlWriteDependencyException("Изменился документ остатка.");
+        var index = deletingStage is long deleted ? distribution.Stages.FindIndex(s => s.Id == deleted) : -1;
+        if (deletingStage is not null && index < 0)
+            throw new SqlWriteDependencyException("Удаляемый этап отсутствует в распределении.");
+
+        using var cmd = new SqlCommand("""
+            SELECT t.rules FROM dbo.contracts c LEFT JOIN dbo.tags t ON t.[key]=c.form WHERE c.id=@rest;
+            SELECT p.id,p.stage_src,p.qty,p.price,p.work_price,sy.contract_id
+            FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+            WHERE sy.contract_id IN(@full,@rest) AND p.parent_id IS NULL AND p.out_of_kp=0
+            ORDER BY sy.contract_id,p.id;
+            """, conn, tx);
+        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+        cmd.Parameters.Add("@rest", SqlDbType.BigInt).Value = rest.Id;
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        if (!reader.Read()) throw new SqlWriteDependencyException("Остаток недоступен.");
+        var roundRows = KsFinancialPolicy.HasRule(reader.IsDBNull(0) ? null : reader.GetString(0), "round_rows");
+        if (reader.Read() || !reader.NextResult())
+            throw new SqlWriteDependencyException("Неоднозначная форма остатка.");
+        var sourceWork = new Dictionary<long, double>();
+        var existing = new Dictionary<long, (double Qty, decimal Price, double Work)>();
+        decimal materials = 0m;
+        double work = 0d;
+        while (reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            var id = SqlInteger.ReadInt64(reader, 0);
+            var qty = reader.IsDBNull(2) ? 0d : reader.GetDouble(2);
+            var price = Amount(reader, 3);
+            var rate = reader.IsDBNull(4) ? 0d : reader.GetDouble(4);
+            if (SqlInteger.ReadInt64(reader, 5) == fullId)
+                sourceWork.Add(id, rate);
+            else if (!reader.IsDBNull(1))
+                existing.Add(SqlInteger.ReadInt64(reader, 1), (qty, price, rate));
+            else
+                Add(qty, price, rate); // independent remainder rows are not changed
+        }
+        if (reader.NextResult())
+            throw new InvalidDataException("Unexpected remainder forecast result.");
+        foreach (var row in distribution.Rows)
+        {
+            token.ThrowIfCancellationRequested();
+            var raw = row.Rest + (index >= 0 ? row.PerStage[index] : 0m) -
+                (restoringQuantities?.GetValueOrDefault(row.SrcId) ?? 0m);
+            var wanted = StageAllocationCommandPolicy.ComputedRest(raw);
+            var hasExisting = existing.TryGetValue(row.SrcId, out var saved);
+            if (wanted <= (hasExisting ? 0.000001m : 0m)) continue;
+            var qty = hasExisting && StageAllocationCommandPolicy.MatchesQuantity(Money.FromDouble(saved.Qty), wanted)
+                ? saved.Qty : (double)wanted;
+            if (!sourceWork.TryGetValue(row.SrcId, out var rate))
+                throw new SqlWriteDependencyException("Исходная позиция остатка изменена.");
+            Add(qty, row.Price, rate);
+        }
+        var contribution = rest.Mode.Value is "percent"
+            ? StageMoneyAllocation.ParentPercent(Money.Round2(materials),
+                rest.Percent.Value is double percent ? Money.FromDouble(percent) : 0m)
+            : StageMoneyAllocation.RoundParent(Money.FromDouble(work));
+        // The native SQL parent read after DML must match this forecast
+        // exactly. A FLOAT aggregation/rounding disagreement rolls back.
+        return current with { Smr = contribution };
+
+        void Add(double qty, decimal price, double rate)
+        {
+            if (rest.Mode.Value is "percent")
+                materials += StageMoneyAllocation.MaterialLine(Money.FromDouble(qty), price, roundRows);
+            else work += qty * rate;
+        }
+    }
+
     internal static void WriteParentMoney(SqlConnection conn, SqlTransaction tx, long fullId,
         decimal smr, decimal transport)
     {
