@@ -10,7 +10,7 @@ public partial class PeopleView
 
     private void Inline_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
-        if (_closed || _loading || _operationBusy || _inlinePending || string.IsNullOrWhiteSpace(_revision))
+        if (_closed || _loading || _operationBusy || _inlinePending || !LegacyAdmissionCurrent || string.IsNullOrWhiteSpace(_revision))
             e.Cancel = true;
     }
 
@@ -18,7 +18,7 @@ public partial class PeopleView
     {
         if (e.EditAction != DataGridEditAction.Commit || e.Column is not PeopleInlineTextColumn column ||
             e.EditingElement is not TextBox editor) return;
-        if (_loading || _operationBusy || _inlinePending || string.IsNullOrWhiteSpace(_revision))
+        if (_loading || _operationBusy || _inlinePending || !LegacyAdmissionCurrent || string.IsNullOrWhiteSpace(_revision))
         {
             e.Cancel = true;
             return;
@@ -46,7 +46,7 @@ public partial class PeopleView
         Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(async () =>
         {
             _inlinePending = false;
-            if (_closed || _loading || _operationBusy || revision != _revision) return;
+            if (_closed || _loading || _operationBusy || !LegacyAdmissionCurrent || revision != _revision) return;
             await RunAsync(async () =>
             {
                 if (changed is PeoplePerson person)
