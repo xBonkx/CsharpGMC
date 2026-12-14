@@ -92,7 +92,7 @@ public partial class EstimateView
         public decimal Price { get; init; }
 
         public string NameTooltip => IsGroup
-            ? $"{Name}\n{MemberIds.Length} одинаковых строк — цена, закуп, наценка и поставщик, вписанные сюда, встанут во все. ▸ — раскрыть."
+            ? $"{Name}\n{MemberIds.Length} одинаковых строк — изменения группы относятся ко всем её позициям, включая скрытые фильтром. Для изменения отдельных позиций раскройте группу."
             : $"{Name}\n{SystemLabel}\nДвойной щелчок — поправить наименование (меняется и в смете)";
         public string PriceTooltip => "";
         public string CostTooltip => HasFact
@@ -151,6 +151,7 @@ public partial class EstimateView
             (estimate.Locked && field is not ("purchase_price" or "cost_note" or "cost_color")) ||
             _visibleEstimateMode != "materials" || _materialsLoading || _materialsBusy ||
             _materialsSearchDirty || _materialsViewProjection.IsPending ||
+            _materialsSearchProjection.IsPending || _materialsProjection.IsPending ||
             _materialsRevision != _serverRevision || _materialsData is not { } data ||
             data.Locked != estimate.Locked ||
             _scopedMaterialsCursor is not { } cursor || _scopedCursor is not { } owner ||
@@ -170,12 +171,11 @@ public partial class EstimateView
             return Eligible(row.PositionId) && Equals(row.Source, _materialsById[row.PositionId])
                 ? new[] { row.PositionId } : null;
 
-        // Supplier-dependent and filtered groups have separate semantics.
-        // Do not infer their membership or silently change hidden rows.
+        // Filtering changes visibility, never the displayed aggregate's member IDs.
+        // Keep legacy full-group semantics, including collapsed/filtered children.
+        // The SQL adapter still proves the entire identity group at execution.
+        // Supplier-dependent groups need separate supplier ownership evidence.
         if (_materialsMode != "same" || field is not ("price" or "purchase_price" or "cost_note" or "cost_color") ||
-            !string.IsNullOrWhiteSpace(MaterialsSearch?.Text) ||
-            MaterialsNoCostToggle?.IsChecked == true || MaterialsNoPriceToggle?.IsChecked == true ||
-            (MaterialsSystemFilter?.SelectedItem as MatSystemOption)?.Id is not null ||
             row.MemberIds.Length is < 2 or > SqlPurchasePriceWriteCommand.MaxPositions ||
             !row.MemberIds.All(Eligible))
             return null;
@@ -237,8 +237,8 @@ public partial class EstimateView
         }
     }
 
-    // Fixed explicit rows, or one complete unfiltered same-group. Multiple
-    // group selectors require a wider atomic proof and remain fenced (R25/R26).
+    // Fixed explicit rows, or one complete same-group (even if some members
+    // are hidden by the view). Multiple group selectors still need wider proof.
     private MaterialsRow[]? ScopedMaterialsSelection(string field, long[] ids, DataGridColumn? column = null)
     {
         if (ids.Length is < 1 or > SqlNoteWriteBatchAdapter.MaxPositions || HasGridEdit(MaterialsGrid))
