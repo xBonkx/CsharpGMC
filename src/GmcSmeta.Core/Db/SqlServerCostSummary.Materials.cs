@@ -51,12 +51,24 @@ public static partial class SqlServerCostSummary
     }
 
     /// <summary>Read on the caller's guarded connection without another login.
-    /// The caller fences the complete snapshot with the SQL revision.</summary>
+    /// Legacy callers fence the complete snapshot with the SQL revision.</summary>
     public static CostMaterialsData MaterialsData(SqlConnection conn, int contractId,
-        CancellationToken token = default)
+        CancellationToken token = default) => MaterialsDataCore(conn, null, contractId, token);
+
+    // Owned S-01 callers share the exact Snapshot and feed cursor with the
+    // editable originals; no separate connection or legacy revision read.
+    internal static CostMaterialsData MaterialsDataInSnapshot(SqlConnection conn, SqlTransaction tx,
+        int contractId, CancellationToken token = default)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        return MaterialsDataCore(conn, tx, contractId, token);
+    }
+
+    private static CostMaterialsData MaterialsDataCore(SqlConnection conn, SqlTransaction? tx,
+        int contractId, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        using var read = new SqlCommand(MaterialsReadBatchSql, conn);
+        using var read = new SqlCommand(MaterialsReadBatchSql, conn, tx);
         read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         using var cancellation = SqlReadCancellation.Register(read, token);
         using var r = SqlReadCancellation.ExecuteReader(read, token);
