@@ -37,10 +37,10 @@ public static partial class SqlServerActs
     }
 
     public static ActDetails ReadDetails(SqlConnection conn, long actId, CancellationToken token = default,
-        SqlTransaction? transaction = null)
+        SqlTransaction? transaction = null, int? rehearsalSchema = null)
     {
         token.ThrowIfCancellationRequested();
-        var schema31 = SqlSchemaCompatibility.HasPreviewColumns(conn);
+        var schema31 = rehearsalSchema is int version ? version >= 31 : SqlSchemaCompatibility.HasPreviewColumns(conn);
         using var cmd = new SqlCommand(
             "SELECT a.id,a.contract_id,a.number,a.[date],a.period_from,a.period_to," +
             "a.signed,CASE WHEN ISNULL(o.archived,0)=1 OR ISNULL(c.stage_rest,0)=1 THEN 1 ELSE 0 END,ISNULL(a.smr_amount,0),ISNULL(a.transport_amount,0)," +

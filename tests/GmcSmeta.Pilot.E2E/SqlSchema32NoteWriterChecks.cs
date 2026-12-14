@@ -497,7 +497,8 @@ internal static class SqlSchema32NoteWriterChecks
             // independent UI owners, not a regular application startup.
             var supplierId = Convert.ToInt64(Scalar("SELECT id FROM dbo.suppliers WHERE name=N'Цех S1 fixture'"));
             SqlScopedWpfChildCheck.Run(wpf,cs,Guid.ParseExact(nonce,"N"),contract,row+600,row+601,schema32:true,
-                procurementRows:[row+430,row+431],supplierId:supplierId);
+                procurementRows:[row+430,row+431],supplierId:supplierId,ksContract:ksContract);
+            Pass("s1_schema32_wpf_actual_ks_editor_scoped_read_only_binding");
             Pass("s1_schema32_wpf_note_owner_independent_conflict_pending_readback_and_detach");
             Pass("s1_schema32_wpf_numeric_same_row_formulas_history_and_planning");
             Pass("s1_schema32_wpf_numeric_pending_conflict_and_recovery");

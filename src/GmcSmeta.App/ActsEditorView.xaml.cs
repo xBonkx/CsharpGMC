@@ -120,11 +120,14 @@ public partial class ActsEditorView : UserControl
     }
 
     private Task BindDocument(string connectionString, int contractId, string title,
-        long? selectedActId, bool exactAct)
+        long? selectedActId, bool exactAct, string? scopedReadNonce = null)
     {
         if (ActWritePending || _actLoadRequired) return Task.CompletedTask;
         RememberActViewport();
-        var sameDocument = _contractId == contractId && _connectionString == connectionString;
+        var sameDocument = _contractId == contractId && _connectionString == connectionString &&
+            _scopedReadNonce == scopedReadNonce;
+        _scopedReadNonce = scopedReadNonce;
+        ScopedReadCursor = null;
         if (_connectionString != connectionString) ClearActViewports();
         _exactOverviewActId = exactAct ? selectedActId : null;
         if (!sameDocument)
@@ -153,7 +156,7 @@ public partial class ActsEditorView : UserControl
     {
         if (_contractId == 0 || _building || _actLoadRequired) return;
         if (actId == SelectedActId && (_loadingAct || _resumeActId.HasValue ||
-            (_sheet is not null && !string.IsNullOrEmpty(_revision)))) return;
+            (_sheet is not null && (!string.IsNullOrEmpty(_revision) || ScopedReadCursor is not null)))) return;
         if (ActWritePending ||
             (!_loadingAct && !_resumeActId.HasValue && _sheet is not null &&
              (!GridEditInteraction.TryCommitEditor(ActGrid))) ||
@@ -228,6 +231,11 @@ public partial class ActsEditorView : UserControl
         if (IsLoaded && !IsVisible)
         {
             _ = ReloadAsync(null, reuseList: false, requiredReadback: false);
+            return;
+        }
+        if (_scopedReadNonce is not null)
+        {
+            RefreshFromServer(); // no global-revision probe for a scoped read
             return;
         }
         var revision = _revision;
@@ -318,7 +326,7 @@ public partial class ActsEditorView : UserControl
 
     private ActCommandTarget? CaptureActCommand()
     {
-        if (!IsLoaded || _building || ActWritePending || _loadingAct || _loadFailed ||
+        if (_scopedReadNonce is not null || !IsLoaded || _building || ActWritePending || _loadingAct || _loadFailed ||
             _actId <= 0 || string.IsNullOrEmpty(_revision)) return null;
         return new ActCommandTarget(_connectionString, _contractId, _actId, _revision,
             _actLoadGeneration, _exportAttachmentGeneration, ActBaselineAt(_revision));
@@ -374,7 +382,9 @@ public partial class ActsEditorView : UserControl
             _contractLocked = !loaded.ContractCanWrite || (loaded.Details?.ContractLocked ?? false) ||
                 SqlSchemaCompatibility.IsPreviewDatabase(new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(_connectionString).InitialCatalog);
             WriteAccessHint.Visibility = _contractLocked ? Visibility.Visible : Visibility.Collapsed;
-            WriteAccessText.Text = "КС открыта только для просмотра: запись недоступна для этого подключения или документа.";
+            WriteAccessText.Text = loaded.ScopedCursor is not null
+                ? "S-01: согласованный снимок КС. Запись и экспорт в этом режиме пока отключены."
+                : "КС открыта только для просмотра: запись недоступна для этого подключения или документа.";
             var current = Current;
             SyncActSelector();
             if (current is null)
@@ -435,7 +445,8 @@ public partial class ActsEditorView : UserControl
             // The complete header, rows and totals are prepared before reveal.
             EmptyPanel.Visibility = Visibility.Collapsed;
             EditorRoot.Visibility = Visibility.Visible;
-            SetStatus($"Открыта КС-2 № {current.Number}");
+            SetStatus(loaded.ScopedCursor is null ? $"Открыта КС-2 № {current.Number}" :
+                $"КС-2 № {current.Number} · S-01, только просмотр");
     }
 
     private void ClearActSheetState()

@@ -19,10 +19,12 @@ public sealed class TagRules
         return Read(r);
     }
 
-    public static TagRules Load(Microsoft.Data.SqlClient.SqlConnection conn, CancellationToken token)
+    public static TagRules Load(Microsoft.Data.SqlClient.SqlConnection conn, CancellationToken token,
+        Microsoft.Data.SqlClient.SqlTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
         using var cmd = conn.CreateCommand();
+        cmd.Transaction = transaction;
         cmd.CommandText = "SELECT [key], rules FROM tags";
         using var cancellation = GmcSmeta.Core.Db.SqlReadCancellation.Register(cmd, token);
         using var reader = GmcSmeta.Core.Db.SqlReadCancellation.ExecuteReader(cmd, token);

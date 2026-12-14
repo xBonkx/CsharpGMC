@@ -142,11 +142,13 @@ public static partial class Totals
     // Both values are from the same five-result batch. The caller owns the
     // revision fence and may reuse them only for the same document/revision.
     public static (ContractTotals? Totals, TagRules Rules) ReadOneWithRules(
-        Microsoft.Data.SqlClient.SqlConnection conn, int contractId, CancellationToken token = default)
+        Microsoft.Data.SqlClient.SqlConnection conn, int contractId, CancellationToken token = default,
+        Microsoft.Data.SqlClient.SqlTransaction? transaction = null, int? rehearsalSchema = null)
     {
         token.ThrowIfCancellationRequested();
         if (contractId <= 0) return (null, new TagRules());
-        var totals = ReadSqlBatch(conn, new ContractReadScope(new[] { contractId }), out var rules, token: token).SingleOrDefault();
+        var totals = ReadSqlBatch(conn, new ContractReadScope(new[] { contractId }), out var rules,
+            rehearsalSchema: rehearsalSchema, token: token, transaction: transaction).SingleOrDefault();
         return (totals, rules);
     }
 

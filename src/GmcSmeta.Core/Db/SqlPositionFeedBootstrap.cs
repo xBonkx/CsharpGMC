@@ -85,16 +85,30 @@ internal static class SqlFeedSnapshot
     internal static bool IsSchema32ProjectionAdmitted(SqlConnection conn, SqlTransaction tx,
         SqlPositionFeedFields fields, CancellationToken token)
     {
-        RequireSnapshot(conn, tx);
         if (fields == 0 || (fields & ~(SqlPositionFeedFields.All | SqlPositionFeedFields.ProcurementAll |
             SqlPositionFeedFields.ContractTotalsArticles)) != 0)
             throw new ArgumentOutOfRangeException(nameof(fields));
+        return CheckSchema32Admission(conn, tx, fields, token);
+    }
+
+    // Full read-only projections need the same manifest and closed writer set,
+    // but do not require one particular editable position field.
+    internal static bool IsSchema32ReadAdmitted(SqlConnection conn, SqlTransaction tx, CancellationToken token) =>
+        CheckSchema32Admission(conn, tx, 0, token);
+
+    private static bool CheckSchema32Admission(SqlConnection conn, SqlTransaction tx,
+        SqlPositionFeedFields fields, CancellationToken token)
+    {
+        RequireSnapshot(conn, tx);
+        var kinds = SqlWriteProtocolAdmission.Fixture32Kinds.ToArray();
+        var parameters = kinds.Select((_,i) => "@known" + i).ToArray();
         using var command = new SqlCommand("SELECT CASE WHEN (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate +
             ") AND (@needNote=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@note AND protocol_version=2 AND enabled=1))" +
             " AND (@needNumeric=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@numeric AND protocol_version=2 AND enabled=1))" +
             " AND (@needProcurement=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@procurement AND protocol_version=2 AND enabled=1))" +
             " AND (@needArticles=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@articles AND protocol_version=2 AND enabled=1))" +
-            " AND NOT EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE enabled=1 AND (kind NOT IN (@note,@numeric,@procurement,@articles,@mode,@transfer,@rename,@mixed,@sectionOrder,@positionOrder,@actCharge) OR protocol_version<>2))" +
+            " AND NOT EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE enabled=1 AND (kind NOT IN (" +
+            string.Join(",",parameters) + ") OR protocol_version<>2))" +
             " THEN 1 ELSE 0 END;", conn, tx) { CommandTimeout = 5 };
         command.Parameters.Add("@note", SqlDbType.NVarChar, 64).Value = SqlSchema32NoteCommand.CommandKind;
         command.Parameters.Add("@numeric", SqlDbType.NVarChar, 64).Value = SqlPurchasePriceKeyCommand.FixtureKind;
@@ -104,15 +118,10 @@ internal static class SqlFeedSnapshot
         command.Parameters.Add("@articles", SqlDbType.NVarChar, 64).Value = SqlTotalsArticleCommand.FixtureKind;
         command.Parameters.Add("@needProcurement", SqlDbType.Bit).Value = (fields & SqlPositionFeedFields.ProcurementAll) != 0;
         command.Parameters.Add("@needArticles", SqlDbType.Bit).Value = (fields & SqlPositionFeedFields.ContractTotalsArticles) != 0;
-        // These reviewed structural writers can be enabled without blocking
-        // narrow reads. Their actual notifications still force rebootstrap.
-        command.Parameters.Add("@mode", SqlDbType.NVarChar, 64).Value = SqlSmrModeCommand.FixtureKind;
-        command.Parameters.Add("@transfer", SqlDbType.NVarChar, 64).Value = SqlSystemSmrTransferCommand.FixtureKind;
-        command.Parameters.Add("@rename", SqlDbType.NVarChar, 64).Value = SqlSectionRenameCommand.FixtureKind;
-        command.Parameters.Add("@mixed", SqlDbType.NVarChar, 64).Value = SqlMixedCellWriteCommand.FixtureKind;
-        command.Parameters.Add("@sectionOrder", SqlDbType.NVarChar, 64).Value = SqlSectionOrderCommand.FixtureKind;
-        command.Parameters.Add("@positionOrder", SqlDbType.NVarChar, 64).Value = SqlPositionOrderCommand.FixtureKind;
-        command.Parameters.Add("@actCharge", SqlDbType.NVarChar, 64).Value = SqlActChargeCommand.FixtureKind;
+        // Use the installer/executor's closed list; unknown notifications
+        // still force the existing conservative rebootstrap.
+        for(var i=0;i<kinds.Length;i++)
+            command.Parameters.Add(parameters[i],SqlDbType.NVarChar,64).Value=kinds[i];
         using var cancellation = SqlReadCancellation.Register(command, token);
         return Equals(SqlReadCancellation.Scalar(command, token), 1);
     }

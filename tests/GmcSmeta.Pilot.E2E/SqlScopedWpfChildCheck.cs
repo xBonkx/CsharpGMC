@@ -7,7 +7,7 @@ using Microsoft.Data.SqlClient;
 internal static class SqlScopedWpfChildCheck
 {
     internal static void Run(string executable, string cs, Guid nonce, int contract, long first, long second, bool schema32 = false,
-        long[]? procurementRows = null, long? supplierId = null)
+        long[]? procurementRows = null, long? supplierId = null, int? ksContract = null)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("WPF check requires Windows.");
         var exe = Path.GetFullPath(executable);
@@ -40,11 +40,14 @@ internal static class SqlScopedWpfChildCheck
                 throw new InvalidOperationException("Explicit owned procurement and supplier fixture identities required.");
             start.Environment["GMC_S1_WPF_PROC_ROWS"] = string.Join(",",procurementRows.Select(id=>id.ToString(CultureInfo.InvariantCulture)));
             start.Environment["GMC_S1_WPF_SUPPLIER"] = supplierId.Value.ToString(CultureInfo.InvariantCulture);
+            if(ksContract is not > 0) throw new InvalidOperationException("Explicit owned KS fixture required.");
+            start.Environment["GMC_S1_WPF_KS_DOCUMENT"] = ksContract.Value.ToString(CultureInfo.InvariantCulture);
         }
         else
         {
             start.Environment.Remove("GMC_S1_WPF_PROC_ROWS");
             start.Environment.Remove("GMC_S1_WPF_SUPPLIER");
+            start.Environment.Remove("GMC_S1_WPF_KS_DOCUMENT");
         }
         start.Environment["GMC_SMETA_NO_UPDATE"] = "1";
         using var child = Process.Start(start) ?? throw new InvalidOperationException("WPF child did not start.");

@@ -35,24 +35,25 @@ public static partial class SqlServerActs
     /// ссылки формул «КN» (act_qty.bind/display).
     /// </summary>
     public static ActSheetData ActSheet(SqlConnection conn, long actId, long contractId,
-        CancellationToken token = default, TagRules? snapshotRules = null, string? snapshotForm = null)
+        CancellationToken token = default, TagRules? snapshotRules = null, string? snapshotForm = null,
+        SqlTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
         var form = snapshotForm ?? "";
         if (snapshotForm is null)
-        using (var read = new SqlCommand("SELECT ISNULL(form,N'') FROM dbo.contracts WHERE id=@id", conn))
+        using (var read = new SqlCommand("SELECT ISNULL(form,N'') FROM dbo.contracts WHERE id=@id", conn, transaction))
         {
             read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
             var value = token.CanBeCanceled ? read.ExecuteScalarAsync(token).GetAwaiter().GetResult() : read.ExecuteScalar();
             form = value is null or DBNull ? "" : Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
         }
-        var rules = snapshotRules ?? TagRules.Load(conn, token);
+        var rules = snapshotRules ?? TagRules.Load(conn, token, transaction);
         var numManual = rules.Has(form, "num_manual");
 
         var systemRows = new List<(long Id, string Name, long Parent)>();
         using (var read = new SqlCommand(
             "SELECT s.id, s.name, ISNULL(s.parent_id,0) FROM dbo.systems s " +
-            "WHERE s.contract_id=@id ORDER BY s.[order], s.id", conn))
+            "WHERE s.contract_id=@id ORDER BY s.[order], s.id", conn, transaction))
         {
             read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
             using var cancellation = SqlReadCancellation.Register(read, token);
@@ -74,9 +75,9 @@ public static partial class SqlServerActs
                 s.Parent != 0, s.Parent))
             .ToList();
 
-        var closedByOthers = ClosedByActs(conn, contractId, actId, token: token);
+        var closedByOthers = ClosedByActs(conn, contractId, actId, transaction, token);
         var positions = new List<ActSheetRow>();
-        using (var read = new SqlCommand(ActSheetPositionsQuery(), conn))
+        using (var read = new SqlCommand(ActSheetPositionsQuery(), conn, transaction))
         {
             read.Parameters.Add("@act", SqlDbType.BigInt).Value = actId;
             read.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;

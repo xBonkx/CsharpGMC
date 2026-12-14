@@ -13,7 +13,20 @@ public partial class ActsEditorView
         List<SqlServerActs.ActInfo> Acts, long ActId, string Revision,
         SqlServerActs.ActSheetData? Sheet, SqlServerActs.ActDetails? Details,
         ContractTotals? Totals, TagRules? Rules, HashSet<long> SharedExtraIds, bool ContractCanWrite,
-        CellWriteBaseline? WriteBaseline = null);
+        CellWriteBaseline? WriteBaseline = null, SqlWriteFeedCursor? ScopedCursor = null);
+
+    // Explicit isolated read-only binding. Never fabricate a legacy revision
+    // from a feed watermark: legacy commands remain unavailable.
+    private string? _scopedReadNonce;
+    internal SqlWriteFeedCursor? ScopedReadCursor { get; private set; }
+
+    internal Task BindOwnedSchema32ReadOnlyAsync(string connectionString, string nonce,
+        int contractId, string title, long actId)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, nonce);
+        if (contractId <= 0 || actId <= 0) throw new ArgumentOutOfRangeException(nameof(actId));
+        return BindDocument(connectionString, contractId, title, actId, exactAct: true, scopedReadNonce: nonce);
+    }
 
     internal sealed record ActReadContext(string ConnectionString, int ContractId, string Revision,
         IReadOnlyList<SqlServerActs.ActInfo> Acts, ContractTotals? Totals, TagRules? Rules);
@@ -82,11 +95,7 @@ public partial class ActsEditorView
             var contractCanWrite = ReadContractWriteAccess(conn, contractId, token);
             var acts = cachedActs is not null && KsReadRevisionPolicy.IsStable(cachedRevision, before)
                 ? cachedActs : SqlServerActs.ActsOf(conn, contractId, token: token);
-            // An explicit selection from the contract tree must never open a
-            // different act if that target disappeared during navigation.
-            if (exactRequested && !acts.Any(a => a.Id == requestedId))
-                throw new InvalidOperationException("Выбранная КС-2 больше недоступна. Обновите список актов.");
-            var id = KsWorkspaceProjection.ResolveActId(acts, requestedId);
+            var id = ResolveRequestedAct(acts, requestedId, exactRequested);
             ContractTotals? totals = null;
             TagRules? rules = null;
             if (id != 0)
@@ -100,10 +109,7 @@ public partial class ActsEditorView
                 }
                 else (totals, rules) = Totals.ReadOneWithRules(conn, contractId, token);
             }
-            var sheet = id == 0 ? null : SqlServerActs.ActSheet(conn, id, contractId, token, rules, totals?.Form);
-            var details = id == 0 ? null : SqlServerActs.ReadDetails(conn, id, token);
-            var sharedExtras = sheet is not null && sheet.Positions.Any(p => p.OutOfKp)
-                ? ReadSharedExtras(conn, id, token) : new HashSet<long>();
+            var (sheet, details, sharedExtras) = ReadActProjection(conn, contractId, id, totals, rules, token);
             var writeBaseline = contractCanWrite
                 ? SqlServerDatabase.ReadCellWriteBaseline(conn, null, contractId, token) : null;
             var after = Revision();
@@ -115,6 +121,42 @@ public partial class ActsEditorView
         }
         throw new InvalidOperationException("КС-2 изменилась во время чтения. Повторите загрузку.");
     }
+
+    private static long ResolveRequestedAct(List<SqlServerActs.ActInfo> acts, long requestedId, bool exactRequested)
+    {
+        // Explicit selection must never open a different act after deletion.
+        if (exactRequested && !acts.Any(a => a.Id == requestedId))
+            throw new InvalidOperationException("Выбранная КС-2 больше недоступна. Обновите список актов.");
+        return KsWorkspaceProjection.ResolveActId(acts, requestedId);
+    }
+
+    private static (SqlServerActs.ActSheetData? Sheet, SqlServerActs.ActDetails? Details, HashSet<long> SharedExtras)
+        ReadActProjection(SqlConnection conn, int contractId, long id, ContractTotals? totals, TagRules? rules,
+            CancellationToken token, SqlTransaction? transaction = null, int? rehearsalSchema = null)
+    {
+        if(id==0) return (null,null,new());
+        var sheet=SqlServerActs.ActSheet(conn,id,contractId,token,rules,totals?.Form,transaction);
+        var details=SqlServerActs.ReadDetails(conn,id,token,transaction,rehearsalSchema);
+        if(details.ContractId!=contractId) throw new InvalidOperationException("Акт относится к другому договору.");
+        var shared=sheet.Positions.Any(p=>p.OutOfKp)
+            ? ReadSharedExtras(conn,id,token,transaction) : new HashSet<long>();
+        return (sheet,details,shared);
+    }
+
+    private static Task<ActLoadSnapshot> ReadOwnedActSnapshotAsync(string cs,string nonce,int contractId,
+        long requestedId,bool exactRequested,CancellationToken token) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var cursor=SqlWriteNotificationFeed.CaptureCursor(conn,tx,ct,requireCompleteGuardCoverage:true);
+            if(!SqlFeedSnapshot.IsSchema32ReadAdmitted(conn,tx,ct))
+                throw new InvalidOperationException("S-01: недоступен согласованный снимок КС.");
+            var acts=SqlServerActs.ActsOfVersion(conn,contractId,tx,32,ct);
+            var id=ResolveRequestedAct(acts,requestedId,exactRequested);
+            var (totals,rules)=Totals.ReadOneWithRules(conn,contractId,ct,tx,32);
+            if(totals is null) throw new InvalidOperationException("Договор КС не найден.");
+            var (sheet,details,shared)=ReadActProjection(conn,contractId,id,totals,rules,ct,tx,32);
+            return new ActLoadSnapshot(acts,id,"",sheet,details,totals,rules,shared,false,ScopedCursor:cursor);
+        },token);
 
     private static bool ReadContractWriteAccess(SqlConnection conn, int contractId, CancellationToken token)
     {
@@ -216,7 +258,9 @@ public partial class ActsEditorView
         var cachedActs = reuseList ? _acts.ToList() : null;
         var cachedRevision = _actsRevision;
         var cachedContext = reuseList ? CaptureReadContext(connectionString, contractId) : null;
-        var exactRequested = _exactOverviewActId == requested;
+        var exactRequested = _exactOverviewActId == requested || (_scopedReadNonce is not null && requested > 0);
+        var scopedNonce = _scopedReadNonce;
+        ScopedReadCursor = null;
         _loadingAct = true;
         _contractLocked = true;
         _loadFailed = false;
@@ -228,8 +272,10 @@ public partial class ActsEditorView
 
         try
         {
-            var loaded = await Task.Run(() => ReadActSnapshot(connectionString, contractId,
-                requested, cachedActs, cachedRevision, token, cachedContext, exactRequested), token);
+            var loaded = scopedNonce is null
+                ? await Task.Run(() => ReadActSnapshot(connectionString, contractId,
+                    requested, cachedActs, cachedRevision, token, cachedContext, exactRequested), token)
+                : await ReadOwnedActSnapshotAsync(connectionString,scopedNonce,contractId,requested,exactRequested,token);
             if (token.IsCancellationRequested || generation != _actLoadGeneration || contractId != _contractId ||
                 connectionString != _connectionString) return;
             _building = true;
@@ -240,6 +286,7 @@ public partial class ActsEditorView
             _actsRevision = loaded.Revision;
             _revision = loaded.Revision;
             ApplyActSnapshot(loaded);
+            ScopedReadCursor = loaded.ScopedCursor;
             RememberReadContext(loaded);
             _publishedActId = loaded.ActId;
             _publishedActRevision = loaded.Revision;

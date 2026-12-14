@@ -25,13 +25,16 @@ public static partial class SqlServerActs
     /// отрицательным), остаток ₽, выдано на объект.
     /// </summary>
     public static SummaryData SummarySheet(SqlConnection conn, long contractId, CancellationToken token = default,
-        IReadOnlyList<ActInfo>? snapshotActs = null, TagRules? snapshotRules = null, string? snapshotForm = null)
+        IReadOnlyList<ActInfo>? snapshotActs = null, TagRules? snapshotRules = null, string? snapshotForm = null,
+        SqlTransaction? transaction = null, int? rehearsalSchema = null)
     {
         token.ThrowIfCancellationRequested();
-        var acts = snapshotActs ?? ActsOf(conn, contractId, token: token);
+        var acts = snapshotActs ?? (rehearsalSchema is int version
+            ? ActsOfVersion(conn, contractId, transaction, version, token)
+            : ActsOf(conn, contractId, transaction, token));
         var form = snapshotForm ?? "";
         if (snapshotForm is null)
-        using (var read = new SqlCommand("SELECT ISNULL(form,N'') FROM dbo.contracts WHERE id=@id", conn))
+        using (var read = new SqlCommand("SELECT ISNULL(form,N'') FROM dbo.contracts WHERE id=@id", conn, transaction))
         {
             read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
             token.ThrowIfCancellationRequested();
@@ -40,14 +43,14 @@ public static partial class SqlServerActs
             form = value is null or DBNull ? "" : Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
         }
         token.ThrowIfCancellationRequested();
-        var rules = snapshotRules ?? TagRules.Load(conn, token);
+        var rules = snapshotRules ?? TagRules.Load(conn, token, transaction);
         token.ThrowIfCancellationRequested();
         var numManual = rules.Has(form, "num_manual");
 
         var systemRows = new List<(long Id, string Name, string Heading, long Parent)>();
         using (var read = new SqlCommand(
             "SELECT s.id, s.name, s.heading, ISNULL(s.parent_id,0) FROM dbo.systems s " +
-            "WHERE s.contract_id=@id ORDER BY s.[order], s.id", conn))
+            "WHERE s.contract_id=@id ORDER BY s.[order], s.id", conn, transaction))
         {
             read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
             using var cancellation = SqlReadCancellation.Register(read, token);
@@ -69,7 +72,7 @@ public static partial class SqlServerActs
             "SELECT p.id, p.system_id, p.num, p.name, p.unit, p.qty, p.price " +
             "FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
             "WHERE sy.contract_id=@cid AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0 " +
-            "ORDER BY sy.[order], sy.id, p.[order], p.id", conn))
+            "ORDER BY sy.[order], sy.id, p.[order], p.id", conn, transaction))
         {
             read.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
             using var cancellation = SqlReadCancellation.Register(read, token);
@@ -93,7 +96,7 @@ public static partial class SqlServerActs
         using (var read = new SqlCommand(
             "SELECT al.position_id, al.act_id, SUM(al.qty), SUM(al.qty*al.price) FROM dbo.act_lines al " +
             "JOIN dbo.acts a ON a.id=al.act_id WHERE a.contract_id=@cid " +
-            "GROUP BY al.position_id, al.act_id", conn))
+            "GROUP BY al.position_id, al.act_id", conn, transaction))
         {
             read.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
             using var cancellation = SqlReadCancellation.Register(read, token);
@@ -111,7 +114,7 @@ public static partial class SqlServerActs
             }
         }
 
-        var issued = ReadIssued(conn, contractId, token: token);
+        var issued = ReadIssued(conn, contractId, transaction, token);
         return KsProgressProjection.Summary(acts, systemRows, positions, qtyByAct, sumByAct, issued, numManual, token);
     }
 
@@ -132,14 +135,15 @@ public static partial class SqlServerActs
     /// read with the SQL revision, as for the individual read APIs.</summary>
     public static (SummaryData Summary, IReadOnlyList<ExtraRow> Extras) SummaryWithExtras(
         SqlConnection conn, long contractId, CancellationToken token = default,
-        IReadOnlyList<ActInfo>? snapshotActs = null, TagRules? snapshotRules = null, string? snapshotForm = null)
+        IReadOnlyList<ActInfo>? snapshotActs = null, TagRules? snapshotRules = null, string? snapshotForm = null,
+        SqlTransaction? transaction = null, int? rehearsalSchema = null)
     {
-        var summary = SummarySheet(conn, contractId, token, snapshotActs, snapshotRules, snapshotForm);
-        return (summary, ReadExtraRows(conn, contractId, summary.Acts, token));
+        var summary = SummarySheet(conn, contractId, token, snapshotActs, snapshotRules, snapshotForm, transaction, rehearsalSchema);
+        return (summary, ReadExtraRows(conn, contractId, summary.Acts, token, transaction));
     }
 
     private static IReadOnlyList<ExtraRow> ReadExtraRows(SqlConnection conn, long contractId,
-        IReadOnlyList<ActInfo> acts, CancellationToken token = default)
+        IReadOnlyList<ActInfo> acts, CancellationToken token = default, SqlTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
         var actById = acts.ToDictionary(a => a.Id);
@@ -150,7 +154,7 @@ public static partial class SqlServerActs
             "JOIN dbo.acts a ON a.id=al.act_id " +
             "JOIN dbo.positions p ON p.id=al.position_id " +
             "WHERE a.contract_id=@cid AND ISNULL(p.out_of_kp,0)=1 " +
-            "ORDER BY a.[date], a.id, al.id", conn))
+            "ORDER BY a.[date], a.id, al.id", conn, transaction))
         {
             read.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
             using var cancellation = SqlReadCancellation.Register(read, token);
@@ -179,7 +183,7 @@ public static partial class SqlServerActs
                 "JOIN dbo.systems sy ON sy.id=p.system_id " +
                 "LEFT JOIN dbo.systems parent ON parent.id=sy.parent_id " +
                 "WHERE ISNULL(p.out_of_kp,0)=1 AND EXISTS (SELECT 1 FROM dbo.act_lines al " +
-                "JOIN dbo.acts a ON a.id=al.act_id WHERE a.contract_id=@cid AND al.position_id=p.id)", conn);
+                "JOIN dbo.acts a ON a.id=al.act_id WHERE a.contract_id=@cid AND al.position_id=p.id)", conn, transaction);
             read.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
             using var cancellation = SqlReadCancellation.Register(read, token);
             using var r = SqlReadCancellation.ExecuteReader(read, token);

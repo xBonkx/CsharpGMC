@@ -11,7 +11,8 @@ public partial class ActsEditorView
     private HashSet<long> _sharedExtraIds = new();
 
     // Read once per confirmed act snapshot, not once per context-menu opening.
-    private static HashSet<long> ReadSharedExtras(SqlConnection conn, long actId, CancellationToken token = default)
+    private static HashSet<long> ReadSharedExtras(SqlConnection conn, long actId, CancellationToken token = default,
+        SqlTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
         var ids = new HashSet<long>();
@@ -21,7 +22,7 @@ public partial class ActsEditorView
             "JOIN dbo.positions p ON p.id=al.position_id " +
             "WHERE al.act_id=@act AND p.out_of_kp=1 AND p.parent_id IS NULL " +
             "AND EXISTS(SELECT 1 FROM dbo.act_lines other " +
-            "WHERE other.position_id=p.id AND other.act_id<>@act)", conn);
+            "WHERE other.position_id=p.id AND other.act_id<>@act)", conn, transaction);
         cmd.Parameters.Add("@act", System.Data.SqlDbType.BigInt).Value = actId;
         using var reader = token.CanBeCanceled
             ? cmd.ExecuteReaderAsync(token).GetAwaiter().GetResult() : cmd.ExecuteReader();

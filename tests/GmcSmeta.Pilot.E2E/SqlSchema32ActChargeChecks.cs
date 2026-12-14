@@ -240,6 +240,30 @@ internal static class SqlSchema32ActChargeChecks
         Check(newBasis.ClosedElsewhere(positions.Single())==5.5m,"Updated other-act balance not captured.");
         var delayedQty=Quantity(newBasis,0.5m,session);
         Pass("s1_schema32_act_multi_act_balance_signed_history_and_independent_charges");
+
+        // All canonical readers now accept the very same Snapshot transaction.
+        // No legacy revision or document baseline is needed for either sheet.
+        var view=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var cursor=SqlWriteNotificationFeed.CaptureCursor(conn,tx,ct,requireCompleteGuardCoverage:true);
+            Check(SqlFeedSnapshot.IsSchema32ReadAdmitted(conn,tx,ct),"KS read admission unavailable.");
+            Check(SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn,tx,SqlPositionFeedFields.Note,ct),
+                "Enabled quantity kind wrongly disabled other workspace reads.");
+            var acts=SqlServerActs.ActsOfVersion(conn,contract,tx,32,ct);
+            var (totals,rules)=GmcSmeta.Core.Domain.Totals.ReadOneWithRules(conn,contract,ct,tx,32);
+            var sheet=SqlServerActs.ActSheet(conn,act,contract,ct,rules,totals!.Form,tx);
+            var details=SqlServerActs.ReadDetails(conn,act,ct,tx,32);
+            var (summary,extras)=SqlServerActs.SummaryWithExtras(conn,contract,ct,acts,rules,totals.Form,tx,32);
+            return (cursor,acts,sheet,details,summary,extras);
+        },default));
+        var displayed=view.sheet.Positions.Single(row=>row.PositionId==positions.Single());
+        var summaryRow=view.summary.Positions.Single(row=>row.PositionId==positions.Single());
+        Check(view.cursor.ProtocolEpoch==quantity.Header.Identity.Epoch &&
+            view.acts.Count==3 && view.details.Id==act && displayed.LineQty==0.25m &&
+            displayed.ClosedByOthers==5.5m && summaryRow.Done==5.75m &&
+            view.summary.Acts.SequenceEqual(view.acts) && view.extras.Count==0,
+            "Scoped KS sheet/header/summary projection differs from canonical state.");
+        Pass("s1_schema32_ks_shared_transaction_readers_and_other_tab_admission");
         return new(outcomes.ToArray(),redo,Make(Capture(SqlActChargeField.Pnr),55m),qtyRedo,delayedQty);
     }
 }

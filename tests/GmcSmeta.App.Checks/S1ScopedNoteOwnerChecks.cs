@@ -72,6 +72,34 @@ internal static class S1ScopedNoteOwnerChecks
         host.Show();
         try
         {
+            if(schema=="32")
+            {
+                var ksDocument=int.Parse(Env("KS_DOCUMENT"),System.Globalization.CultureInfo.InvariantCulture);
+                var acts=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+                    (conn,tx,ct)=>SqlServerActs.ActsOfVersion(conn,ksDocument,tx,32,ct),default),"KS expected list");
+                var selected=acts.Single(a=>a.Number=="1");
+                var view=new ActsEditorView();
+                var ksHost=new Window { Content=view, Width=1000,Height=650,ShowActivated=false,ShowInTaskbar=false };
+                ksHost.Show();
+                try
+                {
+                    view.ShowActSelector(true);
+                    Wait(view.BindOwnedSchema32ReadOnlyAsync(cs,nonce,ksDocument,"S-01 KS",selected.Id),"actual KS scoped load");
+                    Check(view.ScopedReadCursor is not null && view.SelectedActId==selected.Id &&
+                        view.ActsSnapshot.SequenceEqual(acts) && !view.CanCreateAct &&
+                        string.IsNullOrEmpty(view.ActsSnapshotRevision) &&
+                        view.FindName("ActGrid") is DataGrid { Items.Count: >0 } &&
+                        view.FindName("SignedCheck") is CheckBox { IsEnabled:false } &&
+                        view.FindName("PnrInput") is TextBox { IsEnabled:false },
+                        "Actual KS view did not publish coherent read-only scoped data.");
+                    view.SelectAct(acts.Single(a=>a.Number=="0").Id);
+                    Program.PumpUntil(()=>view.ScopedReadCursor is not null,"actual KS scoped navigation");
+                    Check(view.SelectedActId==acts.Single(a=>a.Number=="0").Id &&
+                        string.IsNullOrEmpty(view.ActsSnapshotRevision),"Scoped navigation used a legacy revision.");
+                    Console.WriteLine("PASS s1_schema32_wpf_actual_ks_editor_scoped_read_only_binding");
+                }
+                finally { ksHost.Close(); }
+            }
             var a = leftEditors[ids[0]];
             var b = rightEditors[ids[1]];
             var initial = a.Input.Text;
