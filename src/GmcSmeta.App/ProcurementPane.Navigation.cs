@@ -75,8 +75,86 @@ public partial class ProcurementPane
         menu.Items.Add(item);
     }
 
+    // The existing scalar group adapter owns the exact stage/source or due-date
+    // CAS, journal, readback and local inverse. Do not split a selection or
+    // fall through to SetProc when even one displayed original is unavailable.
+    private bool TryGetScopedBulkField(ProcurementPreviewRow[] selected, SqlProcurementField field,
+        out SqlProcurementFieldOriginal[] originals)
+    {
+        originals = [];
+        if (!CanStartScopedBuyCell || GridEditInteraction.HasPendingEdit(BuyGrid) ||
+            _scopedBuySnapshot is not { } basis ||
+            selected.Length is < 1 or > SqlProcurementFieldCommand.MaxPositions ||
+            !CurrentBuyingSelection(selected)) return false;
+        var found = new SqlProcurementFieldOriginal[selected.Length];
+        for (var i = 0; i < selected.Length; i++)
+        {
+            if (!basis.Originals.TryGetValue((selected[i].PositionId, field), out var original) ||
+                original.ProtocolEpoch != basis.Cursor.ProtocolEpoch) return false;
+            found[i] = original;
+        }
+        originals = found;
+        return true;
+    }
+
+    private bool PopulateScopedBulkStatusMenu(ContextMenu menu, ProcurementPreviewRow[] selection)
+    {
+        if (_scopedBuySnapshot is not { } basis) return false;
+        var hasStage = TryGetScopedBulkField(selection, SqlProcurementField.Stage, out var stages);
+        var hasDue = TryGetScopedBulkField(selection, SqlProcurementField.DueDate, out var dates);
+        if (!hasStage && !hasDue) return false;
+        var attachment = _attachmentGeneration;
+        var generation = _reloadGeneration;
+
+        bool IsCurrent(SqlProcurementField field, SqlProcurementFieldOriginal[] originals) =>
+            ReferenceEquals(basis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
+            generation == _reloadGeneration && TryGetScopedBulkField(selection, field, out var current) &&
+            originals.SequenceEqual(current);
+
+        void Submit(SqlProcurementField field, SqlProcurementFieldOriginal[] originals, string input)
+        {
+            if (!IsCurrent(field, originals))
+            { SetStatus("Данные или выбор изменились. Откройте меню заново."); return; }
+            try
+            {
+                var command = SqlProcurementFieldCommand.CreateOwnedSchema32Group(_scopedBuyNonce!,
+                    originals, Guid.NewGuid(), _scopedBuySession,
+                    originals.ToDictionary(o => o.PositionId, _ => input), _snapshotDay, Guid.NewGuid());
+                if (!SubmitScopedBuyCommand(command, basis)) SetStatus("Контекст закупок изменился.");
+            }
+            catch (Exception ex) { SetStatus(ex.Message); }
+        }
+
+        foreach (var option in StageOptions)
+        {
+            var code = option.Code;
+            MenuAction(menu, option.Label, (_, _) => Submit(SqlProcurementField.Stage, stages, code),
+                enabled: hasStage);
+        }
+        menu.Items.Add(new Separator());
+        MenuAction(menu, "Ожидаем поставку к…", (_, _) =>
+        {
+            if (!IsCurrent(SqlProcurementField.DueDate, dates))
+            { SetStatus("Данные или выбор изменились. Откройте меню заново."); return; }
+            var prompt = new PromptDialog("Ожидаем поставку",
+                "Дата: 25.11, 25.11.2026 или +7 (пусто — очистить)", "")
+            { Owner = Window.GetWindow(this) };
+            if (prompt.ShowDialog() == true)
+                Submit(SqlProcurementField.DueDate, dates, prompt.Value);
+        }, "History", enabled: hasDue);
+        return true;
+    }
+
     private void ProcurementStatusMenu_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedBuyNonce is not null)
+        {
+            var scopedMenu = ToolbarMenu(sender);
+            if (PopulateScopedBulkStatusMenu(scopedMenu,
+                GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray()))
+                scopedMenu.IsOpen = true;
+            return;
+        }
         if (!CanStartOperation || SelectedBuyingIds().Count == 0) return;
         var revision = _revision;
         var attachment = _attachmentGeneration;
