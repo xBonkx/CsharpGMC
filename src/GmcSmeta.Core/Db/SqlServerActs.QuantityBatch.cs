@@ -159,7 +159,7 @@ public static partial class SqlServerActs
         // The current scoped header already proves the SMR mode. The shared
         // calculation remains mandatory for positional mode; legacy callers
         // retain their original mode read and recalculation.
-        if(scopedOriginal?.Header.Identity.SmrMode!="sum")
+        if(scopedOriginal is null || scopedOriginal.Header.Identity.SmrMode=="pos")
             SqlServerDatabase.SyncActWork(conn, tx, new[] { actId });
         return true;
     }

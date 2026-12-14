@@ -24,11 +24,13 @@ internal sealed class SqlActChargeOriginal
 
     internal static string Column(SqlActChargeField field)=>SqlServerActs.ChargeColumn(field.ToString());
 
-    // Only the sum mode is admitted for a manual SMR write here. Other
-    // modes need their own system/position dependency and receipt coverage.
+    // Contract calculation mode is not act allocation mode. The ordinary
+    // draft stores manual SMR in sum/percent/systems; only pos recalculates
+    // the act's stored SMR from its rows. The SQL guard still excludes
+    // manual section amounts and smr_by_system.
     internal static bool SupportsMode(SqlActChargeField field,string mode) =>
         ActCommandPolicy.CanEditCharge(field.ToString(),mode,manualSections:false) &&
-        (field!=SqlActChargeField.Smr || mode=="sum");
+        (field!=SqlActChargeField.Smr || mode is "sum" or "percent" or "systems");
 
     internal static SqlWriteValue Prepare(decimal amount)
     {

@@ -209,10 +209,15 @@ internal static class SqlSchema32NoteWriterChecks
                     VALUES(@obj,N'dop',N'S1 linked KS annex',N'',N'1',N'14.12.2026',22,0,0,N'',N'',1,
                     SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@agreement,N'1',@main);
                 DECLARE @annex bigint=CONVERT(bigint,SCOPE_IDENTITY());
-                UPDATE dbo.contracts SET smr_amount=40,transport_amount=20,pnr_amount=50 WHERE id=@annex;
+                -- Exercise both non-positional contract calculation modes
+                -- with manual act SMR, using the existing linked scenario.
+                UPDATE dbo.contracts SET smr_mode=N'systems' WHERE id=@main;
+                UPDATE dbo.contracts SET smr_mode=N'percent',smr_percent=20,smr_amount=0,
+                    transport_amount=20,pnr_amount=50 WHERE id=@annex;
                 INSERT dbo.systems(contract_id,name,[order],heading,source_num)
                     VALUES(@main,N'Linked KS main system',0,N'',N'');
                 DECLARE @mainSystem bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                UPDATE dbo.systems SET smr_amount=30 WHERE id=@mainSystem;
                 INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
                     VALUES(@mainSystem,N'Linked KS main root',8,30,0,0);
                 DECLARE @mainPos bigint=CONVERT(bigint,SCOPE_IDENTITY());

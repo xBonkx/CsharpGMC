@@ -51,7 +51,8 @@ public sealed class SqlScopedOrderTests
         Assert.Equal("smr_amount", SqlActChargeOriginal.Column(SqlActChargeField.Smr));
         foreach (var mode in new[] { "", "sum", "pos", "percent", "systems" })
         {
-            Assert.Equal(mode == "sum", SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr, mode));
+            Assert.Equal(mode is "sum" or "percent" or "systems",
+                SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr, mode));
             Assert.True(SqlActChargeOriginal.SupportsMode(SqlActChargeField.Transport, mode));
             Assert.True(SqlActChargeOriginal.SupportsMode(SqlActChargeField.Pnr, mode));
         }

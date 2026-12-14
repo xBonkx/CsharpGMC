@@ -60,7 +60,8 @@ public partial class ActsEditorView
                 catch(SqlWriteDependencyException) { charges.Clear(); } // unsupported legal scope: view only
         }
         SqlActQuantityCommand.Original? graph=null;
-        if(enabled.Contains(SqlActQuantityCommand.FixtureKind) && details.SmrMode is "sum" or "pos")
+        var manualSmr=SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,details.SmrMode);
+        if(enabled.Contains(SqlActQuantityCommand.FixtureKind) && (manualSmr || details.SmrMode=="pos"))
         {
             var ids=sheet.Positions.Where(row=>!row.OutOfKp).Select(row=>row.PositionId).ToArray();
             var hasFormula=sheet.Positions.Any(row=>!string.IsNullOrEmpty(row.LineFormula));
@@ -79,7 +80,7 @@ public partial class ActsEditorView
                 foreach(var row in graph.Rows)
                     quantities.Add(row.PositionId,new(graph.Header,[row],otherByPosition[row.PositionId].ToArray()));
             }
-            else if(!hasFormula && details.SmrMode=="sum")
+            else if(!hasFormula && manualSmr)
             foreach(var batch in ids.Chunk(SqlServerActs.QuantityWriteBatchLimit))
             {
                 token.ThrowIfCancellationRequested();

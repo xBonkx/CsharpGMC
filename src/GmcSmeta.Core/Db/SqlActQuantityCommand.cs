@@ -179,8 +179,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         ids=Selection(ids,fullFormulaScope);
         var header = SqlActChargeOriginal.Read(conn, tx, contractId, actId, SqlActChargeField.Pnr, token,requireUnstaged:true);
         var positional=header.Identity.SmrMode=="pos";
-        if(header.Identity.SmrMode!="sum" && !(positional && fullFormulaScope))
-            throw new SqlWriteDependencyException("Positional SMR requires the complete reviewed quantity graph.");
+        if(!SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,header.Identity.SmrMode) &&
+            !(positional && fullFormulaScope))
+            throw new SqlWriteDependencyException("Unsupported SMR mode or incomplete positional quantity graph.");
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
         cmd.Parameters.Add("@act", SqlDbType.BigInt).Value = actId;
         cmd.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
@@ -330,7 +331,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         ArgumentNullException.ThrowIfNull(captured);
         ArgumentNullException.ThrowIfNull(inputs);
         if(!Guid.TryParseExact(nonce,"N",out _)) throw new InvalidOperationException("Exact owned fixture nonce required.");
-        if(captured.FullFormulaScope || captured.Header.Identity.SmrMode!="sum" ||
+        if(captured.FullFormulaScope ||
+            !SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,captured.Header.Identity.SmrMode) ||
             captured.Rows.Any(row=>row.Formula.Length!=0))
             throw new ArgumentException("Formula graphs require the shared graph planner.",nameof(captured));
         var ids = Selection(captured.Rows.Select(row=>row.PositionId));
