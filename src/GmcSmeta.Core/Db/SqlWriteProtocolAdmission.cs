@@ -94,6 +94,7 @@ internal static class SqlWriteProtocolAdmission
         { SqlSchema32NoteCommand.CommandKind, adapter => (adapter as SqlSchema32NoteCommand)?.Nonce },
         { SqlPurchasePriceKeyCommand.FixtureKind, adapter => (adapter as SqlPurchasePriceKeyCommand)?.FixtureNonce },
         { SqlProcurementFieldCommand.FixtureKind, adapter => (adapter as SqlProcurementFieldCommand)?.FixtureNonce },
+        { SqlServerProcurement.OwnedExtraDelete.FixtureKind, adapter => (adapter as SqlServerProcurement.OwnedExtraDelete)?.FixtureNonce },
         { SqlServerProcurement.OwnedSheetInvoiceWrite.FixtureKind, adapter => (adapter as SqlServerProcurement.OwnedSheetInvoiceWrite)?.FixtureNonce },
         { SqlTotalsArticleCommand.FixtureKind, adapter => (adapter as SqlTotalsArticleCommand)?.FixtureNonce },
         { SqlSmrModeCommand.FixtureKind, adapter => (adapter as SqlSmrModeCommand)?.FixtureNonce },
