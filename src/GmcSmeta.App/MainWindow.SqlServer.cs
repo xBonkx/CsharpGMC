@@ -291,12 +291,9 @@ public partial class MainWindow
             var connection = _sqlConnectionString;
             var route = CaptureDocumentFileRoute(connection);
             if (route is null || !DocumentFileRouteCurrent(route)) return;
-            if (route.Nonce is { } nonce)
+            if (route.Nonce is not null)
             {
-                if (doc.Kind is not ("main" or "dop") || doc.IsStage || doc.StageRest ||
-                    !_docs.Any(current => Equals(current, doc)) ||
-                    !_objects.Any(o => o.Id == doc.ObjectId && !o.Archived)) return;
-                new ProcurementWindow(connection, doc.Id, doc.Title, nonce) { Owner = this }.ShowDialog();
+                OpenOwnedTreeWorkspace(doc, "procurement");
                 return;
             }
             if (!CanOpenContractWorkspace(doc)) return;
@@ -344,6 +341,11 @@ public partial class MainWindow
         try
         {
             if (_serverConn is null || _sqlConnectionString is null) return;
+            if (ScopedShellNonce is not null)
+            {
+                OpenOwnedTreeWorkspace(doc, "acts");
+                return;
+            }
             if (!CanOpenContractWorkspace(doc)) return;
             OpenEstimate(doc.Id, showActs: true);
         }
@@ -352,6 +354,60 @@ public partial class MainWindow
             LogError(ex);
             MessageBox.Show(this, ex.Message, "КС-2", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
+    }
+
+    private bool _ownedTreeWorkspaceOpening;
+
+    // Both the tree command and the admitted editor use the same canonical
+    // document identity. Do not open a cached stage parent or a stale card.
+    private async void OpenOwnedTreeWorkspace(DocRow doc, string workspace)
+    {
+        if (_ownedTreeWorkspaceOpening || _sqlConnectionString is not { } connection ||
+            CaptureDocumentFileRoute(connection) is not { Nonce: { } nonce } route ||
+            !DocumentFileRouteCurrent(route) || !DocumentLocallyCurrent(doc) ||
+            !CanStartDocumentMutation(doc) || doc.IsKpArchived ||
+            _objects.FirstOrDefault(o => o.Id == doc.ObjectId && !o.Archived) is not { } parent) return;
+        var stages = workspace == "stages";
+        if (stages ? doc.Kind != "kp" :
+            workspace is not ("acts" or "procurement") || doc.Kind is not ("main" or "dop") ||
+            doc.IsStage || doc.StageRest) return;
+        var fullId = stages ? doc.StageOf ?? doc.Id : (int?)null;
+        var full = fullId is int id ? _docs.FirstOrDefault(d => d.Id == id && d.ObjectId == doc.ObjectId &&
+            d.Kind == "kp" && !d.IsStage && !d.StageRest && !d.IsKpArchived) : null;
+        if (stages && (full is null || !CanStartDocumentMutation(full))) return;
+        var cursor = route.ScopedOwner?.ScopedCursor;
+        var mode = CurrentMode;
+        var page = PageHost.Content;
+        bool Current() => DocumentFileRouteCurrent(route) && CurrentMode == mode &&
+            ReferenceEquals(page, PageHost.Content) && DocumentLocallyCurrent(doc) &&
+            CanStartDocumentMutation(doc) && _objects.Any(o => Equals(o, parent)) &&
+            (full is null || DocumentLocallyCurrent(full) && CanStartDocumentMutation(full)) &&
+            (route.ScopedOwner is null || ReferenceEquals(cursor, route.ScopedOwner.ScopedCursor));
+        _ownedTreeWorkspaceOpening = true;
+        try
+        {
+            var snapshot = await Workspace.ReadOwnedDocumentLinkMetadataAsync(connection, nonce, doc.ObjectId,
+                doc.Id, cursor, fullId);
+            if (!Current()) return;
+            if (!Equals(snapshot.Object, parent) || snapshot.Document is not { } actual ||
+                !Equals(DocumentMetadata(actual), DocumentMetadata(doc)) ||
+                (full is not null && (snapshot.FullDocument is not { } actualFull ||
+                    !Equals(DocumentMetadata(actualFull), DocumentMetadata(full)))))
+                throw new SqlWriteDependencyException("Документ или принадлежность этапа изменились. Обновите список.");
+            if (workspace == "procurement")
+                new ProcurementWindow(connection, doc.Id, doc.Title, nonce) { Owner = this }.ShowDialog();
+            else
+                OpenEstimate(fullId ?? doc.Id, showStages: stages, showActs: !stages);
+        }
+        catch (Exception ex)
+        {
+            if (Current())
+            {
+                LogError(ex);
+                StatusText.Text = "Не удалось открыть рабочую вкладку: " + ex.Message;
+            }
+        }
+        finally { _ownedTreeWorkspaceOpening = false; }
     }
 
     /// <summary>Сравнить документ с другим КП/договором объекта (compare_view).</summary>
@@ -396,6 +452,11 @@ public partial class MainWindow
         try
         {
             if (_serverConn is null || _sqlConnectionString is null) return;
+            if (ScopedShellNonce is not null)
+            {
+                OpenOwnedTreeWorkspace(doc, "stages");
+                return;
+            }
             if (doc.Kind != "kp" || doc.IsKpArchived ||
                 _objects.FirstOrDefault(o => o.Id == doc.ObjectId && !o.Archived) is not { } parent ||
                 CaptureObjectMutation(parent) is not { } captured ||
