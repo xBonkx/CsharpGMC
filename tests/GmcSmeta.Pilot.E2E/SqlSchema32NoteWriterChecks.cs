@@ -121,7 +121,8 @@ internal static class SqlSchema32NoteWriterChecks
                 order.ExecuteNonQuery();
             }
             // Two separately owned legal main documents on different objects.
-            // One draft and one signed act; one ordinary root line per act.
+            // The first has a selected draft, a signed prior act and a peer
+            // draft sharing the same ordinary position; the other is signed.
             using (var ks = new SqlCommand("""
                 INSERT dbo.agreements(object_id,number) SELECT object_id,number FROM dbo.contracts WHERE id IN (@draft,@signed);
                 IF @@ROWCOUNT<>2 THROW 51007,'Missing legal KS fixture',1;
@@ -140,6 +141,14 @@ internal static class SqlSchema32NoteWriterChecks
                     SELECT id,CASE WHEN contract_id=@signed THEN @signedRow ELSE @draftRow END,1,17.5,0
                     FROM dbo.acts WHERE contract_id IN (@draft,@signed);
                 IF @@ROWCOUNT<>2 THROW 51007,'Incomplete KS line fixture',1;
+                INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed)
+                    VALUES(@draft,N'0',CONVERT(date,'20261130'),CONVERT(date,'20261101'),CONVERT(date,'20261130'),1),
+                          (@draft,N'2',CONVERT(date,'20261228'),CONVERT(date,'20261215'),CONVERT(date,'20261228'),0);
+                IF @@ROWCOUNT<>2 THROW 51007,'Incomplete multi-act fixture',1;
+                INSERT dbo.act_lines(act_id,position_id,qty,price,work_price)
+                    SELECT id,@draftRow,CASE WHEN number=N'0' THEN 3 ELSE 2 END,17.5,0
+                    FROM dbo.acts WHERE contract_id=@draft AND number IN (N'0',N'2');
+                IF @@ROWCOUNT<>2 THROW 51007,'Incomplete multi-act quantity fixture',1;
                 """,conn,tx))
             {
                 ks.Parameters.Add("@draft",SqlDbType.BigInt).Value=ksContract;

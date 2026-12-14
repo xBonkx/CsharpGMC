@@ -7,7 +7,7 @@ namespace GmcSmeta.Core.Db;
 internal enum SqlActChargeField { Pnr, Transport, Smr }
 
 /// <summary>First narrow linked KS-2 charge original. Only one ordinary main
-/// document per object and legal agreement, one draft act, no special KS-3
+/// document per object and legal agreement, exact selected draft act, no special KS-3
 /// metadata, manual allocations or overrides. Never a general KS writer.</summary>
 internal sealed class SqlActChargeOriginal
 {
@@ -92,7 +92,6 @@ internal sealed class SqlActChargeOriginal
                    OR (d.object_id=c.object_id AND d.kind IN (N'main',N'dop'))))
               AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
                   WHERE ml.document_id=c.id AND ml.agreement_id<>c.agreement_id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.acts other WHERE other.contract_id=c.id AND other.id<>a.id)
               AND a.[date] IS NOT NULL AND a.period_from IS NOT NULL AND a.period_to IS NOT NULL
               AND a.period_from<=a.period_to AND a.period_to<=a.[date] AND DATALENGTH(a.number)>0
               AND a.discount_override=0 AND a.manual_total_cents=-1

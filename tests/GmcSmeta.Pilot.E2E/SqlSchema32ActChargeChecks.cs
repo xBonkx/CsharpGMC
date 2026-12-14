@@ -13,14 +13,17 @@ internal static class SqlSchema32ActChargeChecks
         void Check(bool ok,string message) { if(!ok) throw new InvalidOperationException(message); }
         void Pass(string name) { outcomes.Add(name); Console.WriteLine("PASS "+name); }
         T Await<T>(Task<T> t)=>t.WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
-        long Act(int doc)=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        long Act(int doc,string number="1")=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
-            using var cmd=new SqlCommand("SELECT id FROM dbo.acts WHERE contract_id=@doc",conn,tx);
+            using var cmd=new SqlCommand("SELECT id FROM dbo.acts WHERE contract_id=@doc AND number=@number",conn,tx);
             cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=doc;
+            cmd.Parameters.Add("@number",SqlDbType.NVarChar,32).Value=number;
             return Convert.ToInt64(cmd.ExecuteScalar());
         },default));
         var act=Act(contract);
         var signed=Act(signedContract);
+        var earlierSigned=Act(contract,"0");
+        var peerAct=Act(contract,"2");
         SqlActChargeOriginal Capture(SqlActChargeField field)=>Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,contract,act,field));
         SqlActChargeCommand Make(SqlActChargeOriginal basis,decimal amount,Guid? owner=null)=>
             SqlActChargeCommand.CreateOwnedSchema32(nonce,basis,Guid.NewGuid(),owner??session,amount);
@@ -37,8 +40,11 @@ internal static class SqlSchema32ActChargeChecks
             try { action(); } catch(SqlWriteDependencyException) { return; }
             throw new InvalidOperationException("Ineligible KS charge original accepted.");
         }
-        SqlServerActs.ActInfo Canonical()=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
-            SqlServerActs.ActsOfVersion(conn,contract,tx,32,ct).Single(),default));
+        SqlServerActs.ActInfo ReadAct(long id)=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            SqlServerActs.ActsOfVersion(conn,contract,tx,32,ct).Single(a=>a.Id==id),default));
+        SqlServerActs.ActInfo Canonical()=>ReadAct(act);
+        var signedOriginal=ReadAct(earlierSigned);
+        var peerOriginal=ReadAct(peerAct);
         var pnr=Capture(SqlActChargeField.Pnr);
         var transport=Capture(SqlActChargeField.Transport);
         var smr=Capture(SqlActChargeField.Smr);
@@ -47,6 +53,7 @@ internal static class SqlSchema32ActChargeChecks
         Refuse(()=>Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,signedContract,signed,SqlActChargeField.Pnr)));
         Refuse(()=>Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,signedContract,signed,SqlActChargeField.Smr)));
         Refuse(()=>Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,contract,signed,SqlActChargeField.Transport)));
+        Refuse(()=>Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,contract,earlierSigned,SqlActChargeField.Pnr)));
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
@@ -153,6 +160,14 @@ internal static class SqlSchema32ActChargeChecks
         SqlActQuantityCommand Quantity(SqlActQuantityCommand.Original basis,decimal value,Guid owner)=>
             SqlActQuantityCommand.CreateOwnedSchema32(nonce,basis,Guid.NewGuid(),owner,
                 basis.Rows.ToDictionary(row=>row.PositionId,_=>value),Guid.NewGuid());
+        Check(quantity.OtherLines.Length==2 && quantity.ClosedElsewhere(positions.Single())==5m,
+            "Previous signed and peer draft quantities missing from baseline.");
+        try
+        {
+            _=Quantity(quantity,5.5m,session);
+            throw new InvalidOperationException("Quantity above remaining balance admitted.");
+        }
+        catch(ArgumentOutOfRangeException) { }
         var qty=Quantity(quantity,0.5m,session);
         Check(SqlWriteExecutor.Execute(cs,qty.Intent,qty).State==SqlWriteExecutionState.Rejected,
             "Disabled quantity writer executed.");
@@ -200,7 +215,31 @@ internal static class SqlSchema32ActChargeChecks
         Check(SqlWriteExecutor.Execute(cs,staleQty.Intent,staleQty).State==SqlWriteExecutionState.Rejected &&
             Canonical()==peerQtyTotals,"Stale quantity overwrote peer.");
         Pass("s1_schema32_act_quantity_existing_lines_shared_batch_fifo_undo_redo_and_peer_cas");
-        var delayedQty=Quantity(Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,contract,act,positions)),0.5m,session);
+        // Different acts with the same position share the remaining-balance
+        // dependency, whereas direct charges in the two acts are independent.
+        var crossBasis=Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,contract,act,positions));
+        var peerBasis=Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,contract,peerAct,positions));
+        var crossStale=Quantity(crossBasis,0.6m,session);
+        var crossPeer=Quantity(peerBasis,2.5m,peer);
+        Check(crossStale.PrepareScope(crossStale.Intent).ConflictsWith(crossPeer.PrepareScope(crossPeer.Intent)),
+            "Other-act shared quantity balance is not fenced.");
+        var peerCharge=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,contract,peerAct,SqlActChargeField.Pnr)),17m,peer);
+        var ourCharge=Make(Capture(SqlActChargeField.Pnr),19m);
+        Check(!ourCharge.PrepareScope(ourCharge.Intent).ConflictsWith(peerCharge.PrepareScope(peerCharge.Intent)),
+            "Different acts' direct charge scopes overlap.");
+        Applied(peerCharge);
+        Applied(ourCharge);
+        var crossBefore=Canonical();
+        Check(SqlWriteReceipt.IsConfirmed(peer,crossPeer.Intent,SqlWriteExecutor.Execute(cs,crossPeer.Intent,crossPeer)),
+            "Other draft quantity failed.");
+        Check(SqlWriteExecutor.Execute(cs,crossStale.Intent,crossStale).State==SqlWriteExecutionState.Rejected &&
+            Canonical()==crossBefore && ReadAct(earlierSigned)==signedOriginal &&
+            ReadAct(peerAct).Pnr==17m && ReadAct(peerAct).Materials>peerOriginal.Materials,
+            "Cross-act dependency overwrote another act or signed history.");
+        var newBasis=Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,contract,act,positions));
+        Check(newBasis.ClosedElsewhere(positions.Single())==5.5m,"Updated other-act balance not captured.");
+        var delayedQty=Quantity(newBasis,0.5m,session);
+        Pass("s1_schema32_act_multi_act_balance_signed_history_and_independent_charges");
         return new(outcomes.ToArray(),redo,Make(Capture(SqlActChargeField.Pnr),55m),qtyRedo,delayedQty);
     }
 }
