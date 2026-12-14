@@ -42,7 +42,7 @@ public partial class EstimateView
         internal string Connection { get; } = connection;
         internal List<ScopedCellInput> Accepted { get; } = new();
         internal HashSet<(long Id, string Field)> Pending { get; } = new();
-        internal Dictionary<long, SqlNoteWriteBaseline> Notes { get; } = new();
+        internal Dictionary<(long Id, string Field), SqlNoteWriteBaseline> Text { get; } = new();
         internal Dictionary<(long Id, string Field), SqlScopedNumericCell> Numbers { get; } = new();
         internal int Next { get; set; }
         internal int Bytes { get; set; }
@@ -52,7 +52,7 @@ public partial class EstimateView
     private ScopedCellBurst? _scopedCellBurst;
 
     private static bool IsScopedBurstField(string? field) =>
-        field is "note" or "qty" or "price" or "purchase_price" or "work_price";
+        field is "note" or "basis" or "qty" or "price" or "purchase_price" or "work_price";
 
     private bool ScopedCellBurstCurrent(ScopedCellBurst burst) =>
         ReferenceEquals(burst, _scopedCellBurst) && ReferenceEquals(burst.Document, _estimate) &&
@@ -153,7 +153,7 @@ public partial class EstimateView
                             if (item.Command.Adapter is SqlPurchasePriceKeyCommand number)
                                 burst.Numbers[(item.Id, item.Field)] = number.AdvanceOwnedLogical(_scopedSession, confirmed);
                             else if (item.Command.Adapter is SqlSchema32NoteCommand note)
-                                burst.Notes[item.Id] = note.AdvanceConfirmed(confirmed).Single();
+                                burst.Text[(item.Id, item.Field)] = note.AdvanceConfirmed(confirmed).Single();
                         }
                         catch (Exception ex)
                         {
@@ -261,7 +261,11 @@ public partial class EstimateView
             !(row.IsGroup ? EstimateGrid.Items.Contains(row) : !row.IsVirtual && _rows.Contains(row)) ||
             !EstimateEditorPolicy.CellAllowed(field, row.IsVirtual, row.IsSystem, row.IsSub,
                 row.IsGroup, row.IsAreaSummary, estimate.Locked, estimate.SmrMode == "pos",
-                estimate.BasisAllowed, _serverConflict, Volatile.Read(ref _pendingWrites))) return false;
+                estimate.BasisAllowed, _serverConflict,
+                // ScopedCellInputReady already proved this burst's pending count
+                // and target. The legacy idle-only basis rule must not reject it.
+                field == "basis" && _scopedCellBurst is not null ? 0 :
+                    Volatile.Read(ref _pendingWrites))) return false;
         if (row.IsGroup)
             return field is ("price" or "purchase_price" or "work_price") &&
                 row.GroupMemberIds.Count <= SqlPurchasePriceWriteCommand.MaxPositions &&
@@ -326,9 +330,8 @@ public partial class EstimateView
             SqlWritePreparedCommand prepared;
             if (field is "note" or "basis")
             {
-                var original = field == "note"
-                    ? _scopedCellBurst?.Notes.GetValueOrDefault(row.Id) ?? originals.Notes[row.Id]
-                    : originals.AdditionalText[(row.Id, field)];
+                var original = _scopedCellBurst?.Text.GetValueOrDefault((row.Id, field))
+                    ?? (field == "note" ? originals.Notes[row.Id] : originals.AdditionalText[(row.Id, field)]);
                 var command = SqlSchema32NoteCommand.Create(nonce, original, Guid.NewGuid(), _scopedSession, input);
                 prepared = SqlWriteExecutor.Prepare(command.Intent, command);
             }

@@ -17,9 +17,33 @@ public static class SqlWriteClientAdmission
                 OR o.name LIKE N'gmc[_]v2[_]guard[_]%'))
         """;
 
-    internal const string ProtocolFootprintSql =
-        "SELECT CASE WHEN " + ProtocolFootprintPresentPredicate + " THEN 1 WHEN " +
-        SqlWriteProtocolAdmission.MetadataVisiblePredicate + " THEN 0 ELSE -1 END;";
+    private const string ProtocolFootprintExpression =
+        "CASE WHEN " + ProtocolFootprintPresentPredicate + " THEN 1 WHEN " +
+        SqlWriteProtocolAdmission.MetadataVisiblePredicate + " THEN 0 ELSE -1 END";
+
+    internal const string ProtocolFootprintSql = "SELECT " + ProtocolFootprintExpression + ";";
+
+    // Read the legacy revision only if the same SQL batch proves eligibility.
+    // The branch tags rejection with int; dbo.meta.value is text. This is a
+    // reconnect/read fence, not serialization of concurrent schema migration.
+    internal const string LegacyRevisionSql = "DECLARE @footprint int = " +
+        ProtocolFootprintExpression + "; IF @footprint=0 BEGIN " +
+        SqlServerDatabase.RevisionSql + "; END ELSE SELECT @footprint;";
+
+    internal static string ReadLegacyRevision(SqlConnection connection)
+    {
+        using var command = new SqlCommand(LegacyRevisionSql, connection) { CommandTimeout = 5 };
+        return DecodeLegacyRevision(command.ExecuteScalar());
+    }
+
+    internal static string DecodeLegacyRevision(object? value)
+    {
+        if (value is string revision) return revision;
+        if (value is null or DBNull) return "";
+        // Only the two rejection flags are admissible here. Unexpected scalar
+        // types/integers imply no usable proof, even if they look like a revision.
+        throw LegacyFootprintRejection(value);
+    }
 
     public static void RequireLegacyWorkspace(SqlConnection connection, CancellationToken token = default)
     {
@@ -35,12 +59,17 @@ public static class SqlWriteClientAdmission
     internal static void RequireLegacyFootprint(object? value)
     {
         if (value is int flag && flag == 0) return;
+        throw LegacyFootprintRejection(value);
+    }
+
+    private static InvalidOperationException LegacyFootprintRejection(object? value)
+    {
         if (value is int present && present == 1)
-            throw new InvalidOperationException("База содержит новый протокол S-1 или неполную установку. " +
+            return new InvalidOperationException("База содержит новый протокол S-1 или неполную установку. " +
                 "Обычный редактор пока не поддерживает этот режим. Автоматический откат запрещён.");
         // SQL catalog rows are permission-filtered. An empty visible result
         // without database metadata visibility is not proof of absence.
-        throw new InvalidOperationException("Не удалось подтвердить отсутствие протокола S-1. " +
+        return new InvalidOperationException("Не удалось подтвердить отсутствие протокола S-1. " +
             "Проверьте права просмотра метаданных базы (VIEW DEFINITION). Открытие старого редактора запрещено.");
     }
 

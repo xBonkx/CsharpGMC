@@ -104,7 +104,11 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("SqlWriteBinaryCodec.MaxPayloadBytes - burst.Bytes", owner);
         Assert.Contains("!burst.Pending.Contains((row.Id, field))", owner);
         Assert.Contains("number.AdvanceOwnedLogical(_scopedSession, confirmed)", owner);
-        Assert.Contains("note.AdvanceConfirmed(confirmed).Single()", owner);
+        Assert.Contains("burst.Text[(item.Id, item.Field)] = note.AdvanceConfirmed(confirmed).Single()", owner);
+        Assert.Contains("_scopedCellBurst?.Text.GetValueOrDefault((row.Id, field))", owner);
+        Assert.Contains("field is \"note\" or \"basis\" or \"qty\"", owner);
+        Assert.Contains("field == \"basis\" && _scopedCellBurst is not null ? 0 :", owner);
+        Assert.Contains("estimate.BasisAllowed", owner);
         Assert.Contains("await queue.WhenIdleAsync()", owner);
         Assert.Contains("CellBurst: true", owner);
         Assert.Contains("receipt.UnknownCommit", owner);

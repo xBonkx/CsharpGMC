@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Domain;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -35,6 +36,27 @@ public sealed class ScopedExportSourceTests
         Assert.Equal(2, projection.Split("conn, transaction))").Length - 1);
         Assert.Contains("if (_kpExportInProgress ||", source);
         Assert.Contains("finally { _kpExportInProgress = false; }", source);
+    }
+
+    [Fact]
+    public void LegacyExportBatchesAdmissionWithBothRevisionReads()
+    {
+        var source = Source("MainWindow.ContractExport.cs");
+        var legacy = source[source.IndexOf("private static KpSnapshot LoadKpPrintData", StringComparison.Ordinal)..
+            source.IndexOf("private static KpSnapshot ReadKpPrintProjection", StringComparison.Ordinal)];
+        var guarded = legacy.Split("SqlWriteClientAdmission.ReadLegacyRevision(conn)", StringSplitOptions.None);
+        Assert.Equal(3, guarded.Length);
+        Assert.Contains("ReadKpPrintProjection(conn, contractId, null, default)", guarded[1]);
+        Assert.DoesNotContain("SqlServerDatabase.Revision(conn)", legacy);
+
+        Assert.Contains("IF @footprint=0 BEGIN " + SqlServerDatabase.RevisionSql,
+            SqlWriteClientAdmission.LegacyRevisionSql);
+        Assert.Contains("ELSE SELECT @footprint", SqlWriteClientAdmission.LegacyRevisionSql);
+        Assert.Equal("42", SqlWriteClientAdmission.DecodeLegacyRevision("42"));
+        Assert.Equal("", SqlWriteClientAdmission.DecodeLegacyRevision(null));
+        Assert.Throws<InvalidOperationException>(() => SqlWriteClientAdmission.DecodeLegacyRevision(1));
+        Assert.Throws<InvalidOperationException>(() => SqlWriteClientAdmission.DecodeLegacyRevision(-1));
+        Assert.Throws<InvalidOperationException>(() => SqlWriteClientAdmission.DecodeLegacyRevision(0));
     }
 
     [Fact]

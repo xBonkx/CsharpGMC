@@ -95,10 +95,12 @@ public static partial class SqlServerDatabase
         }
     }
 
+    internal const string RevisionSql = "SELECT [value] FROM dbo.meta WHERE [key] = N'rev'";
+
     public static string Revision(DbConnection conn)
     {
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT [value] FROM dbo.meta WHERE [key] = N'rev'";
+        cmd.CommandText = RevisionSql;
         return Convert.ToString(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) ?? "";
     }
 
@@ -109,7 +111,7 @@ public static partial class SqlServerDatabase
         token.ThrowIfCancellationRequested();
         using var cmd = conn.CreateCommand();
         cmd.Transaction = transaction;
-        cmd.CommandText = "SELECT [value] FROM dbo.meta WHERE [key] = N'rev'";
+        cmd.CommandText = RevisionSql;
         var value = await cmd.ExecuteScalarAsync(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         return Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
