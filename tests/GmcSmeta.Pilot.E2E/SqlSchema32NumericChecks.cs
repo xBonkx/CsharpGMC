@@ -197,8 +197,36 @@ internal static class SqlSchema32NumericChecks
         Check(logicalGroupRows.Select(position=>SqlScopedNumericCell.From(Read(position,SqlPositionNumericField.PurchasePrice)))
             .Zip(materialOriginals).All(pair=>pair.First.Value.Equals(pair.Second.Value) &&
                 pair.First.FormulaEvidence.Equals(pair.Second.FormulaEvidence)), "Rejected material group changed a member.");
+        SetIdentity(kpIds[2],tag+" Е","шт");
+        var materialNotes = SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
+            logicalGroupRows.Select(position=>((long)contract,position)),field:"cost_note").ToArray();
+        var noteGroup = SqlCostGroupOriginal.FromOwnedMaterialNotes(materialNotes,tag+" Ё","шт");
+        SqlSchema32NoteCommand MakeMaterialNotes(string input) => SqlSchema32NoteCommand.CreateGroup(
+            nonce,materialNotes,Guid.NewGuid(),session,logicalGroupRows.ToDictionary(position=>position,_=>input),
+            Guid.NewGuid(),noteGroup);
+        SqlWriteExecutionResult ExecuteNote(SqlSchema32NoteCommand command) => SqlWriteExecutor.Execute(cs,command.Intent,command);
+        var noteCommand=MakeMaterialNotes("Группа материалов");
+        var noteAck=ExecuteNote(noteCommand);
+        Check(SqlWriteReceipt.IsConfirmed(session,noteCommand.Intent,noteAck),"Material note group did not commit.");
+        var noteInverse=noteCommand.CreateInverse(session,noteAck,Guid.NewGuid());
+        SetIdentity(kpIds[2],tag+" Ё","шт");
+        Check(ExecuteNote(noteInverse).State==SqlWriteExecutionState.Rejected,
+            "Material note group inverse ignored an entering member.");
+        SetIdentity(kpIds[2],tag+" Е","шт");
+        var noteRestore=noteCommand.CreateInverse(session,noteAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,noteRestore.Intent,ExecuteNote(noteRestore)) &&
+            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,logicalGroupRows.Select(position=>((long)contract,position)),field:"cost_note")
+                .Select(o=>o.OriginalNote).SequenceEqual(materialNotes.Select(o=>o.OriginalNote)),
+            "Material note group inverse lost exact original text or NULL.");
+        var staleMaterialNotes=MakeMaterialNotes("Не должно сохраниться");
+        SetIdentity(kpIds[2],tag+" Ё","шт");
+        Check(ExecuteNote(staleMaterialNotes).State==SqlWriteExecutionState.Rejected &&
+            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,logicalGroupRows.Select(position=>((long)contract,position)),field:"cost_note")
+                .Select(o=>o.OriginalNote).SequenceEqual(materialNotes.Select(o=>o.OriginalNote)),
+            "Stale material note group changed a member.");
         for(var i=0;i<kpIds.Length;i++) SetIdentity(kpIds[i],names[i].Name.Value,names[i].Unit.Value);
         Pass("s1_schema32_material_same_group_normalization_atomic_history_and_membership");
+
 
         Pass("s1_schema32_kp_group_selector_normalization_atomic_history_and_membership");
 
