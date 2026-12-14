@@ -12,6 +12,9 @@ public partial class EstimateView
     // immutable displayed baseline referenced by menus, receipts and FIFO.
     private SqlWriteFeedCursor? _scopedFeedCursor;
     private IReadOnlySet<string>? _scopedFeedKinds;
+    private SqlWriteFeedCursor? _summaryFeedBasis;
+    private SqlWriteFeedCursor? _summaryFeedObserved;
+    private IReadOnlySet<string>? _summaryFeedKinds;
     private DispatcherTimer? _scopedEstimatePollTimer;
     private CancellationTokenSource? _scopedEstimatePollCancellation;
 
@@ -26,11 +29,12 @@ public partial class EstimateView
         Loaded += (_, _) => UpdateScopedEstimatePolling();
         Unloaded += (_, _) => StopScopedEstimatePolling();
         EstimateTablePanel.IsVisibleChanged += (_, _) => UpdateScopedEstimatePolling();
+        SummaryPanel.IsVisibleChanged += (_, _) => UpdateScopedEstimatePolling();
     }
 
     private void UpdateScopedEstimatePolling()
     {
-        if (IsLoaded && IsVisible && EstimateTablePanel.IsVisible)
+        if (IsLoaded && IsVisible && (EstimateTablePanel.IsVisible || SummaryPanel.IsVisible))
             _scopedEstimatePollTimer?.Start();
         else StopScopedEstimatePolling();
     }
@@ -57,7 +61,13 @@ public partial class EstimateView
 
     private async void PollScopedEstimateAsync(object? sender, EventArgs e)
     {
-        if (_scopedEstimatePollCancellation is not null || !CanPollScopedEstimate()) return;
+        if (_scopedEstimatePollCancellation is not null) return;
+        if (_visibleEstimateMode == "summary")
+        {
+            await PollScopedSummaryAsync();
+            return;
+        }
+        if (!CanPollScopedEstimate()) return;
         using var cancellation = new CancellationTokenSource();
         _scopedEstimatePollCancellation = cancellation;
         var token = cancellation.Token;

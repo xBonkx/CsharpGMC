@@ -101,6 +101,7 @@ public partial class AgreementCardView
         try
         {
             Action<SqlServerWorkspace.AgreementCardSnapshot>? verify = null;
+            SqlAgreementPdfRegisterCommand.PdfReadback? shownPdf = null;
             if (_scopedNonce is { } nonce)
             {
                 var history = snapshot.ScopedPdfHistory!;
@@ -110,13 +111,16 @@ public partial class AgreementCardView
                 if (_pendingPdf is not { } pending || _pendingPdfResult is not { } result ||
                     !SqlWriteReceipt.IsConfirmed(_pdfSession, pending.Intent, result))
                     throw new InvalidOperationException("Нет подтверждённой квитанции PDF.");
-                verify = fresh => { pending.RequireReadback(fresh, result); };
+                verify = fresh => { shownPdf = pending.AssessConfirmedReadback(fresh, result); };
             }
             else await Task.Run(() => SqlServerAgreementFiles.AddSignedPdf(_connection, legal.Id, source, snapshot.Revision));
             if (await LoadCard(legal.Id, verify))
             {
+                var path = _pendingPdf?.Published.Path;
                 if (_scopedNonce is not null) ClearPendingPdf();
-                StatusText.Text = "Добавлен новый PDF. Ранее добавленные файлы сохранены.";
+                StatusText.Text = shownPdf is { } verdict && verdict != SqlAgreementPdfRegisterCommand.PdfReadback.Exact
+                    ? ConfirmedPdfReadbackStatus(verdict, path!)
+                    : "Добавлен новый PDF. Ранее добавленные файлы сохранены.";
             }
             else if (IsLoaded)
                 StatusText.Text = "PDF зарегистрирован, но перечитывание карточки не удалось. " +
@@ -195,14 +199,16 @@ public partial class AgreementCardView
             if (confirmed) _pendingPdfResult = result;
             else ClearPendingPdf(); // fenced; retain the published file
             var legalId = pending.Intent.Changes.Single().Target.Id;
+            SqlAgreementPdfRegisterCommand.PdfReadback? shownPdf = null;
             Action<SqlServerWorkspace.AgreementCardSnapshot>? verify = confirmed
-                ? fresh => { pending.RequireReadback(fresh, result); } : null;
+                ? fresh => { shownPdf = pending.AssessConfirmedReadback(fresh, result); } : null;
             var status = confirmed ? "Регистрация PDF подтверждена по журналу." :
                 "Запись не выполнена. Копия сохранена: " + pending.Published.Path;
             if (await LoadCard(legalId, verify) && IsLoaded)
             {
                 if (confirmed) ClearPendingPdf();
-                StatusText.Text = status;
+                StatusText.Text = shownPdf is { } verdict && verdict != SqlAgreementPdfRegisterCommand.PdfReadback.Exact
+                    ? ConfirmedPdfReadbackStatus(verdict, pending.Published.Path) : status;
             }
             else if (IsLoaded)
                 StatusText.Text = status + " Перечитывание карточки не удалось." +
@@ -218,6 +224,12 @@ public partial class AgreementCardView
             UpdatePdfRecovery();
         }
     }
+
+    private static string ConfirmedPdfReadbackStatus(SqlAgreementPdfRegisterCommand.PdfReadback verdict, string path) =>
+        (verdict == SqlAgreementPdfRegisterCommand.PdfReadback.DifferentHistory
+            ? "PDF подтверждён в прежней истории SQL. Показана текущая карточка."
+            : "PDF подтверждён журналом, но текущий список отличается. Показана текущая карточка.") +
+        " Повторная запись не выполнялась. Копия сохранена: " + path;
 
     private async void LegalPdf_Open(object sender, RoutedEventArgs e)
     {

@@ -45,7 +45,7 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32",ui);
         Assert.Contains("SqlWriteReceipt.IsConfirmed(_pdfSession",ui);
         Assert.Contains("RecoverPdf_Click",ui);
-        Assert.Contains("RequireReadback",ui);
+        Assert.Contains("AssessConfirmedReadback",ui);
         Assert.Contains("pending.Published.Path",ui);
         var host=ReadSource("src/GmcSmeta.App/AgreementCardView.xaml.cs");
         Assert.Contains("SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async",host);
@@ -179,6 +179,7 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("var result = _pendingPdfResult ?? await Task.Run",ui);
         Assert.Contains("if (await LoadCard(legalId, verify) && IsLoaded)",ui);
         Assert.Contains("if (confirmed) ClearPendingPdf();",ui);
+        Assert.Contains("ConfirmedPdfReadbackStatus(verdict, pending.Published.Path)",ui);
         Assert.Contains("Повторите сверку записи PDF",ui);
         Assert.DoesNotContain("File.Delete",ui);
     }

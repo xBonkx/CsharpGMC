@@ -207,6 +207,15 @@ internal static class SqlSchema32ActChargeChecks
         Check(Equals(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3],
             SqlActChargeField.Pnr)).Value.Value,20d),"Annex undo did not restore its own amount.");
         Pass("s1_schema32_act_linked_main_annex_independent_charge_and_own_inverse");
+        var outsiderBeforeLinkedFault = (Ordinary: Canonical(), Peer: ReadAct(peerAct), Signed: ReadAct(earlierSigned),
+            MainPnr: Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[0],linked[2],SqlActChargeField.Pnr)).Value);
+        SqlSchema32LinkedChargeRollbackChecks.Verify(cs,nonce,linked[1],linked[3],session);
+        Check(Canonical()==outsiderBeforeLinkedFault.Ordinary && ReadAct(peerAct)==outsiderBeforeLinkedFault.Peer &&
+            ReadAct(earlierSigned)==outsiderBeforeLinkedFault.Signed &&
+            Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[0],linked[2],SqlActChargeField.Pnr))
+                .Value.Equals(outsiderBeforeLinkedFault.MainPnr),
+            "Linked charge fault and own inverse changed an outsider act.");
+        Pass("s1_schema32_act_linked_native_fault_rollback_and_independent_peer");
 
         var undo=own.CreateInverse(session,ack,Guid.NewGuid());
         var undone=Applied(undo);

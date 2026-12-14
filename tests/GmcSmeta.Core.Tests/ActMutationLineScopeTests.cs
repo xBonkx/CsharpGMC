@@ -56,4 +56,26 @@ public sealed class ActMutationLineScopeTests
         Assert.Contains("c.id=@cid", scoped);
         Assert.Contains("cmd.Parameters.Add(\"@cid\",SqlDbType.BigInt).Value=contractId", scoped);
     }
+    [Fact]
+    public void LinkedChargeAcknowledgementRechecksNativeAmountsAfterTriggers()
+    {
+        const string relative = "src/GmcSmeta.Core/Db/SqlActChargeCommand.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var apply = source.IndexOf("internal static IReadOnlyList<SqlWriteAppliedChange> ApplySelected(", StringComparison.Ordinal);
+        Assert.True(apply >= 0);
+        var evidence = source[apply..];
+        var original = evidence.IndexOf("captureUnselected: linked", StringComparison.Ordinal);
+        var output = evidence.IndexOf("OUTPUT", StringComparison.Ordinal);
+        var reread = evidence.IndexOf("var persisted=SqlActChargeOriginal.ReadGroup", StringComparison.Ordinal);
+        var result = evidence.LastIndexOf("return actual;", StringComparison.Ordinal);
+        Assert.True(original >= 0 && output > original && reread > output && result > reread);
+        Assert.Contains("reader.Close();", evidence[output..reread]);
+        Assert.Contains("row.Value.Equals(receipt.After)", evidence[reread..result]);
+        Assert.Contains("row.Value.Equals(requested.Desired)", evidence[reread..result]);
+        Assert.Contains("persisted[0].UnselectedAmounts.SequenceEqual(current[0].UnselectedAmounts)", evidence[reread..result]);
+    }
 }
