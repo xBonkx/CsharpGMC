@@ -151,9 +151,12 @@ public static partial class FinanceReader
     // Caller owns the revision fence over both projections.
     internal static IReadOnlyDictionary<int, ContractFinance> ReadForCards(
         Microsoft.Data.SqlClient.SqlConnection conn,
-        IReadOnlyCollection<ContractTotals> cardTotals, TagRules rules, CancellationToken token = default)
+        IReadOnlyCollection<ContractTotals> cardTotals, TagRules rules, CancellationToken token = default,
+        Microsoft.Data.SqlClient.SqlTransaction? transaction = null, int? rehearsalSchema = null)
     {
         token.ThrowIfCancellationRequested();
+        if (transaction is not null && (!ReferenceEquals(transaction.Connection, conn) || rehearsalSchema is null))
+            throw new InvalidOperationException("Transaction-bound finance requires an explicitly validated schema.");
         var ordered = cardTotals.OrderBy(t => t.Id).ToArray();
         if (ordered.Any(t => t.Id <= 0) || ordered.Select(t => t.Id).Distinct().Count() != ordered.Length)
             throw new ArgumentException("Некорректный набор документов карточек.", nameof(cardTotals));
@@ -162,7 +165,7 @@ public static partial class FinanceReader
         {
             token.ThrowIfCancellationRequested();
             var scope = new ContractReadScope(batch.Select(t => t.Id));
-            foreach (var pair in ReadFinance(conn, batch, rules, scope, token))
+            foreach (var pair in ReadFinance(conn, batch, rules, scope, token, transaction, rehearsalSchema))
                 result.Add(pair.Key, pair.Value);
         }
         token.ThrowIfCancellationRequested();
@@ -171,7 +174,7 @@ public static partial class FinanceReader
 
     private static IReadOnlyDictionary<int, ContractFinance> ReadFinance(DbConnection conn,
         IReadOnlyList<ContractTotals> contractTotals, TagRules rules, ContractReadScope? scope,
-        CancellationToken token = default)
+        CancellationToken token = default, DbTransaction? transaction = null, int? rehearsalSchema = null)
     {
         token.ThrowIfCancellationRequested();
         var contracts = contractTotals.ToDictionary(c => c.Id);
@@ -183,8 +186,9 @@ public static partial class FinanceReader
         {
             // One round trip per bounded scope. Keep independent result sets
             // and the original order; MARS and server-side money rounding are not needed.
-            var schema31 = SqlSchemaCompatibility.HasPreviewColumns(conn);
+            var schema31 = rehearsalSchema is int version ? version >= 29 : SqlSchemaCompatibility.HasPreviewColumns(conn);
             using var cmd = conn.CreateCommand();
+            cmd.Transaction = transaction;
             cmd.CommandText = FinancePositionsSql(scope) + ";" + ExtraWorkSql(scope) + ";" +
                 ActsSql(scope, schema31) + ";" + ActLinesSql(scope);
             scope?.Bind(cmd);
