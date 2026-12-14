@@ -22,6 +22,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     private readonly long? _memberActId;
     private readonly Func<CancellationToken,Task<SqlServerKsPrintData.Package>>? _scopedRead;
     internal bool IsScopedReadOnly => _scopedRead is not null;
+    internal Func<SqlServerActs.ActInfo, bool>? OpenOwnedReadOnlyAct { get; set; }
     private string DraftPrefix => _selectedActIds is null ? "" : "Черновик · ";
     private SqlServerKsPrintData.Package? _package;
     private bool _exportInProgress;
@@ -216,7 +217,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     private void ActGrid_DoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (e.ChangedButton != MouseButton.Left || _closed || _exportInProgress ||
-            IsScopedReadOnly || !IsSavedGroup || _package is not { } package ||
+            !IsSavedGroup || _package is not { } package ||
             e.OriginalSource is not DependencyObject source) return;
         // A double-click on the header, scrollbar or empty space must not
         // open the previously selected act. Resolve the actual clicked cell.
@@ -226,6 +227,11 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
             act.Id != clicked.Id || act.ContractId != clicked.ContractId ||
             !package.Report.Acts.Any(a => a.Id == clicked.Id && a.ContractId == clicked.ContractId))
             return;
+        if (IsScopedReadOnly)
+        {
+            e.Handled = OpenOwnedReadOnlyAct?.Invoke(act) == true;
+            return; // no legacy navigation or mutations from an owned report
+        }
         e.Handled = true;
         ActRequested?.Invoke(this, act);
     }

@@ -238,7 +238,12 @@ public partial class ContractActsWorkspace : UserControl
 
     private void EnsureAllActs()
     {
-        if (_ownedKs2Nonce is not null || !_bound || !IsLoaded || !IsVisible || _allActs is not null) return;
+        if (!_bound || !IsLoaded || !IsVisible || _allActs is not null) return;
+        if (_ownedKs2Nonce is { } ownedNonce)
+        {
+            EnsureOwnedKs3(ownedNonce);
+            return;
+        }
         var overview = new AllContractActsWindow(_connectionString, _contractId, _title);
         overview.CanReadOverview = () => ReferenceEquals(_allActs, overview) && !_creatingAct && !_treeCommandPending && IsLoaded && IsVisible && ActsPage.IsVisible;
         overview.CanNavigate = () => ReferenceEquals(_allActs, overview) && IsVisible &&

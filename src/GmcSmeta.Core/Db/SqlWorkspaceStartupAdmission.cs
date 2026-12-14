@@ -1,0 +1,53 @@
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+internal enum SqlWorkspaceStartupProtocol
+{
+    Legacy,
+    OwnedSchema32
+}
+
+/// <summary>Explicit startup admission; database names and failed reads never select another protocol.</summary>
+internal static class SqlWorkspaceStartupAdmission
+{
+    internal static void RequireTarget(string connectionString, SqlWorkspaceStartupProtocol protocol,
+        string? ownedNonce, Guid? expectedEpoch)
+    {
+        switch (protocol)
+        {
+            case SqlWorkspaceStartupProtocol.Legacy when ownedNonce is null && expectedEpoch is null:
+                return; // Normal legacy storage/schema and footprint checks still run on the opened connection.
+            case SqlWorkspaceStartupProtocol.OwnedSchema32 when ownedNonce is not null &&
+                expectedEpoch is Guid epoch && epoch != Guid.Empty:
+                SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, ownedNonce);
+                return;
+            default:
+                throw new InvalidOperationException("Explicit and consistent startup protocol evidence required.");
+        }
+    }
+
+    internal static void RequireEpoch(Guid expected, Guid actual)
+    {
+        if (expected == Guid.Empty || expected != actual)
+            throw new InvalidOperationException("The selected S-01 protocol epoch is no longer admitted.");
+    }
+
+    // Projection and its proof must be obtained in the same owned Snapshot.
+    // The delegate must return detached data rather than a live reader or HWND.
+    internal static Task<T> ReadOwnedSchema32Async<T>(string connectionString, string nonce, Guid expectedEpoch,
+        Func<SqlConnection, SqlTransaction, SqlWriteFeedCursor, CancellationToken, T> read,
+        CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(read);
+        token.ThrowIfCancellationRequested();
+        RequireTarget(connectionString, SqlWorkspaceStartupProtocol.OwnedSchema32, nonce, expectedEpoch);
+        return SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, cancellation) =>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, cancellation);
+            RequireEpoch(expectedEpoch, cursor.ProtocolEpoch);
+            cancellation.ThrowIfCancellationRequested();
+            return read(conn, tx, cursor, cancellation);
+        }, token);
+    }
+}

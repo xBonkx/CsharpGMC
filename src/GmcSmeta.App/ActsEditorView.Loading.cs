@@ -39,6 +39,23 @@ public partial class ActsEditorView
             scopedReadNonce: nonce, scopedEditable: true);
     }
 
+    private sealed record OwnedLinkedAct(string Connection, string Nonce, int OverviewDocumentId,
+        long AgreementId, int SourceDocumentId, long ActId, SqlWriteFeedCursor Cursor);
+    private OwnedLinkedAct? _ownedLinkedAct;
+
+    internal Task BindOwnedLinkedSchema32ReadOnlyAsync(string connection, string nonce,
+        int overviewDocumentId, long agreementId, int sourceDocumentId, string title,
+        long actId, SqlWriteFeedCursor expectedCursor)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(connection, nonce);
+        ArgumentNullException.ThrowIfNull(expectedCursor);
+        if (overviewDocumentId <= 0 || agreementId <= 0 || sourceDocumentId <= 0 || actId <= 0 ||
+            expectedCursor.IsPartial || _contractId != 0 || _ownedLinkedAct is not null)
+            throw new InvalidOperationException("Нужен новый редактор и точный снимок связанного КС-2.");
+        _ownedLinkedAct = new(connection, nonce, overviewDocumentId, agreementId, sourceDocumentId, actId, expectedCursor);
+        return BindDocument(connection, sourceDocumentId, title, actId, exactAct: true, scopedReadNonce: nonce);
+    }
+
     internal sealed record ActReadContext(string ConnectionString, int ContractId, string Revision,
         IReadOnlyList<SqlServerActs.ActInfo> Acts, ContractTotals? Totals, TagRules? Rules);
 
@@ -156,11 +173,27 @@ public partial class ActsEditorView
 
     private static Task<ActLoadSnapshot> ReadOwnedActSnapshotAsync(string cs,string nonce,int contractId,
         long requestedId,bool exactRequested,bool editable,CancellationToken token,SqlWriteFeedCursor? displayed=null,
-        SqlWriteFeedCursor? probeCursor=null,IReadOnlySet<string>? probeKinds=null) =>
-        SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        SqlWriteFeedCursor? probeCursor=null,IReadOnlySet<string>? probeKinds=null,OwnedLinkedAct? linked=null)
+    {
+        return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed,probeCursor,probeKinds);
             var cursor=checkpoint.Cursor;
+            if (linked is { } target)
+            {
+                if (editable || !exactRequested || contractId != target.SourceDocumentId || requestedId != target.ActId ||
+                    cs != target.Connection || nonce != target.Nonce || !cursor.IsCompletedContinuationOf(target.Cursor))
+                    throw new SqlWriteDependencyException("Изменился исходный снимок связанного КС-2.");
+                if (!checkpoint.Unchanged)
+                {
+                    var scope = SqlServerKsContractScope.Read(conn, target.OverviewDocumentId, 32, ct, tx,
+                        requireOverview: true, membershipOnly: true);
+                    if (scope.LegalAgreementId != target.AgreementId ||
+                        !scope.Documents.Any(d => d.Id == target.SourceDocumentId) ||
+                        !scope.Acts.Any(a => a.ContractId == target.SourceDocumentId && a.Id == target.ActId))
+                        throw new SqlWriteDependencyException("КС-2 больше не относится к открытому договору.");
+                }
+            }
             if(checkpoint.Unchanged)
                 return new ActLoadSnapshot(new(),requestedId,"",null,null,null,null,new(),false,
                     ScopedCursor:cursor,EnabledKinds:checkpoint.EnabledKinds,ReusePublished:true);
@@ -176,6 +209,7 @@ public partial class ActsEditorView
                 ScopedCursor:cursor,ScopedInputs:inputs,ScopedCreationEnabled:create,
                 EnabledKinds:checkpoint.EnabledKinds,FeedHistoryLost:checkpoint.HistoryLost);
         },token);
+    }
 
     private static bool ReadContractWriteAccess(SqlConnection conn, int contractId, CancellationToken token)
     {
@@ -303,7 +337,7 @@ public partial class ActsEditorView
             var loaded = prefetched ?? (scopedNonce is null
                 ? await Task.Run(() => ReadActSnapshot(connectionString, contractId,
                     requested, cachedActs, cachedRevision, token, cachedContext, exactRequested), token)
-                : await ReadOwnedActSnapshotAsync(connectionString,scopedNonce,contractId,requested,exactRequested,scopedEditable,token));
+                : await ReadOwnedActSnapshotAsync(connectionString,scopedNonce,contractId,requested,exactRequested,scopedEditable,token,linked:_ownedLinkedAct));
             if (token.IsCancellationRequested || generation != _actLoadGeneration || contractId != _contractId ||
                 connectionString != _connectionString) return;
             _building = true;

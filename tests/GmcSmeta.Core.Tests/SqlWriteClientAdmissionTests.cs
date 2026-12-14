@@ -98,4 +98,51 @@ public sealed class SqlWriteClientAdmissionTests
         Assert.Throws<InvalidOperationException>(() => SqlWriteProtocolFixtureInstaller.InstallOwnedFixture(cs, nonce));
         Assert.Throws<InvalidOperationException>(() => SqlWriteProtocolFreeze.FreezeOwnedFixture(cs, nonce, Guid.NewGuid()));
     }
+
+    [Fact]
+    public void StartupAdmissionRequiresExplicitOwnedTargetAndNonemptyEpoch()
+    {
+        const string nonce = "90abcdef1234567890abcdef12345678";
+        const string cs = @"Server=(localdb)\GmcSqlConcur_12345678;Database=GmcSmetaPilot_SqlConcur_90abcdef1234;Integrated Security=True;";
+        var epoch = Guid.NewGuid();
+        SqlWorkspaceStartupAdmission.RequireTarget(cs, SqlWorkspaceStartupProtocol.Legacy, null, null);
+        SqlWorkspaceStartupAdmission.RequireTarget(cs, SqlWorkspaceStartupProtocol.OwnedSchema32, nonce, epoch);
+        foreach (var protocol in new[] { SqlWorkspaceStartupProtocol.Legacy, (SqlWorkspaceStartupProtocol)99 })
+            Assert.Throws<InvalidOperationException>(() =>
+                SqlWorkspaceStartupAdmission.RequireTarget(cs, protocol, nonce, epoch));
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWorkspaceStartupAdmission.RequireTarget(cs, SqlWorkspaceStartupProtocol.OwnedSchema32, nonce, null));
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWorkspaceStartupAdmission.RequireTarget(cs, SqlWorkspaceStartupProtocol.OwnedSchema32, nonce, Guid.Empty));
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWorkspaceStartupAdmission.RequireTarget(cs, SqlWorkspaceStartupProtocol.OwnedSchema32, null, epoch));
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWorkspaceStartupAdmission.RequireTarget(cs.Replace("Integrated Security=True", "Integrated Security=False"),
+                SqlWorkspaceStartupProtocol.OwnedSchema32, nonce, epoch));
+        SqlWorkspaceStartupAdmission.RequireEpoch(epoch, epoch);
+        Assert.Throws<InvalidOperationException>(() => SqlWorkspaceStartupAdmission.RequireEpoch(epoch, Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(() => SqlWorkspaceStartupAdmission.RequireEpoch(Guid.Empty, Guid.Empty));
+    }
+
+    [Fact]
+    public void OwnedStartupRejectsIneligibleAndCancelledRequestsBeforeAnySqlOrProjection()
+    {
+        var projected = false;
+        int Read(SqlConnection _, SqlTransaction __, SqlWriteFeedCursor ___, CancellationToken ____)
+        {
+            projected = true;
+            return 0;
+        }
+        const string cs = "Server=localhost;Database=GmcSmetaProd;Integrated Security=True";
+        var nonce = Guid.NewGuid().ToString("N");
+        Assert.Throws<InvalidOperationException>(() =>
+        {
+            _ = SqlWorkspaceStartupAdmission.ReadOwnedSchema32Async(cs, nonce, Guid.NewGuid(), Read, default);
+        });
+        Assert.Throws<OperationCanceledException>(() =>
+        {
+            _ = SqlWorkspaceStartupAdmission.ReadOwnedSchema32Async(cs, nonce, Guid.NewGuid(), Read, new CancellationToken(true));
+        });
+        Assert.False(projected);
+    }
 }

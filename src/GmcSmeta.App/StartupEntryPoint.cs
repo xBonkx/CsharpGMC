@@ -32,6 +32,8 @@ internal static class StartupEntryPoint
             else MessageBox.Show(ex.Message, "ГМЦ-Смета — ТЕСТ", MessageBoxButton.OK, MessageBoxImage.Warning);
             return 1;
         }
+        if (OwnedWorkspaceStartupProbe.IsRequested(args))
+            return OwnedWorkspaceStartupProbe.Run(args);
         return RunApplication();
     }
 

@@ -58,11 +58,49 @@ public partial class AllContractActsWindow
         !_closed && !_loading && !_mutating && ReferenceEquals(_scope, target.Scope) &&
         target.Scope.Documents.Contains(target.Document) && !string.IsNullOrWhiteSpace(target.Scope.Revision);
 
+    internal sealed record OwnedReadOnlyActTarget(string Connection, string Nonce, long AgreementId,
+        int OverviewDocumentId, SqlWriteFeedCursor Cursor, SqlServerActs.ActInfo Act);
+
+    // Keep an owned navigation consumer separate from the legacy event. It
+    // must re-admit the exact agreement/act in its own authoritative Snapshot.
+    internal Func<OwnedReadOnlyActTarget, bool>? OpenOwnedReadOnlyAct { get; set; }
+
+    private bool TryOpenOwnedAct(SqlServerActs.ActInfo requested,
+        SqlWriteFeedCursor? shownReportCursor = null, string? shownGroup = null)
+    {
+        if (!CanUseTree || _scopedNonce is not { } nonce ||
+            _scopedCursor is not { IsPartial: false } cursor ||
+            _scope is not { LegalAgreementId: long agreement } scope ||
+            !ReferenceEquals(scope, _scopedBasis?.Scope) ||
+            shownReportCursor is not null && !ReferenceEquals(cursor, shownReportCursor) ||
+            !scope.Documents.Any(d => d.Id == requested.ContractId) ||
+            scope.Acts.SingleOrDefault(a => a.Id == requested.Id && a.ContractId == requested.ContractId)
+                is not { } act ||
+            shownGroup is not null &&
+                !_groups.Any(g => g.Key == shownGroup && g.Acts.Any(a => a.Id == act.Id && a.ContractId == act.ContractId)) ||
+            OpenOwnedReadOnlyAct is not { } open)
+            return false;
+        try
+        {
+            if (!open(new(_connectionString, nonce, agreement, _contractId, cursor, act))) return false;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceError("Open owned KS-2 {0}: {1}", act.Id, ex);
+            if (!_closed) OverviewStatus.Text = "Не удалось открыть КС-2: " + ex.Message;
+            return false;
+        }
+        SetSelectedAct(act);
+        QueueTreeSelection();
+        return true;
+    }
+
     // Report and tree use the same current legal snapshot and the same ActRequested
     // route. A stale report cannot redirect a command to a different group.
     private GmcSmeta.Core.Domain.KsWorkspaceProjection.Ks3Group? CurrentReportGroup(KsGroupReportWindow report)
     {
-        if (!CanUseTree || !report.IsSavedGroup || _scope is not { } scope ||
+        if (_scopedNonce is not null || report.IsScopedReadOnly ||
+            !CanUseTree || !report.IsSavedGroup || _scope is not { } scope ||
             string.IsNullOrWhiteSpace(scope.Revision) || scope.Revision != report.ExpectedRevision ||
             !scope.Documents.Any(d => d.Id == report.SourceDocumentId)) return null;
         return _groups.SingleOrDefault(g => g.Key == report.GroupKey);

@@ -27,7 +27,7 @@ public sealed class KsEmbeddedRoutesSourceTests
             route.IndexOf("ks.Bind(", StringComparison.Ordinal) > fallback);
 
         var workspace = Source("ContractActsWorkspace.xaml.cs");
-        Assert.Contains("if (_ownedKs2Nonce is not null || !_bound", workspace);
+        Assert.Contains("if (!_bound || !IsLoaded || !IsVisible || _allActs is not null) return;", workspace);
         Assert.Contains("_ownedKs2Nonce is null && mode == \"progress\"", workspace);
         var ownedWorkspace = Source("ContractActsWorkspace.OwnedKs2.cs");
         var admission = ownedWorkspace.IndexOf("RequireOwnedFixtureTarget", StringComparison.Ordinal);
@@ -37,6 +37,77 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("host.Closing -= GuardOwnedKs2Close", ownedWorkspace);
         Assert.Contains("ActWritePending || _scopedPending is not null", ownedWorkspace);
         Assert.Contains("args.Cancel = true;", ownedWorkspace);
+    }
+
+    [Fact]
+    public void OwnedKs3RoutesOnlyExactLinkedSourceThroughOwnedReadOnlyConsumer()
+    {
+        var overview = Source("AllContractActsWindow.xaml.cs");
+        var start = overview.IndexOf("private void OpenSelected", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var end = overview.IndexOf("private bool OpenGroupKs3", start, StringComparison.Ordinal);
+        Assert.True(end > start);
+        var tree = overview[start..end];
+        var owned = tree.IndexOf("TryOpenOwnedAct(act)", StringComparison.Ordinal);
+        var legacy = tree.IndexOf("ActRequested is not", StringComparison.Ordinal);
+        Assert.True(owned >= 0 && legacy > owned);
+        Assert.Contains("return;", tree[owned..legacy]);
+        Assert.Contains("requested => TryOpenOwnedAct(requested, cursor, key)", overview);
+
+        var navigation = Source("AllContractActsWindow.Selection.cs");
+        Assert.Contains("_scopedCursor is not { IsPartial: false } cursor", navigation);
+        Assert.Contains("!ReferenceEquals(cursor, shownReportCursor)", navigation);
+        Assert.Contains("!ReferenceEquals(scope, _scopedBasis?.Scope)", navigation);
+        Assert.Contains("a.Id == requested.Id && a.ContractId == requested.ContractId", navigation);
+        Assert.Contains("g.Key == shownGroup", navigation);
+        Assert.Contains("OpenOwnedReadOnlyAct is not { } open", navigation);
+        Assert.Contains("if (_scopedNonce is not null || report.IsScopedReadOnly", navigation);
+
+        var report = Source("KsGroupReportWindow.xaml.cs");
+        Assert.Contains("e.Handled = OpenOwnedReadOnlyAct?.Invoke(act) == true", report);
+        Assert.Contains("GroupActionsButton.IsEnabled = !IsScopedReadOnly", report);
+    }
+
+    [Fact]
+    public void LinkedOwnedActChecksAgreementAndExactSourceInsideItsSnapshot()
+    {
+        var source = Source("ActsEditorView.Loading.cs");
+        var binding = source.IndexOf("BindOwnedLinkedSchema32ReadOnlyAsync", StringComparison.Ordinal);
+        Assert.True(binding >= 0);
+        var bindEnd = source.IndexOf("internal sealed record ActReadContext", binding, StringComparison.Ordinal);
+        Assert.True(bindEnd > binding);
+        var admission = source[binding..bindEnd];
+        Assert.Contains("RequireOwnedFixtureTarget", admission);
+        Assert.Contains("expectedCursor.IsPartial", admission);
+        Assert.Contains("exactAct: true, scopedReadNonce: nonce", admission);
+        Assert.DoesNotContain("scopedEditable: true", admission);
+
+        var snapshot = source.IndexOf("private static Task<ActLoadSnapshot> ReadOwnedActSnapshotAsync", StringComparison.Ordinal);
+        Assert.True(snapshot >= 0);
+        var proof = source.IndexOf("membershipOnly: true", snapshot, StringComparison.Ordinal);
+        var read = source.IndexOf("ReadActProjection(", snapshot, StringComparison.Ordinal);
+        Assert.True(proof > snapshot && read > proof);
+        var gate = source[snapshot..read];
+        Assert.Contains("cursor.IsCompletedContinuationOf(target.Cursor)", gate);
+        Assert.Contains("scope.LegalAgreementId != target.AgreementId", gate);
+        Assert.Contains("a.ContractId == target.SourceDocumentId && a.Id == target.ActId", gate);
+    }
+
+    [Fact]
+    public void OwnedWorkspaceMountsTreeAndNavigatesLinkedActWithoutLegacyBind()
+    {
+        var host = Source("ContractActsWorkspace.OwnedKs2.cs");
+        Assert.Contains("AllContractActsWindow.CreateOwnedSchema32(_connectionString, nonce", host);
+        Assert.Contains("overview.OwnedNavigationOnly = true", host);
+        Assert.Contains("overview.CanMutate = () => false", host);
+        Assert.Contains("!report.IsScopedReadOnly", host);
+        Assert.Contains("!ReferenceEquals(target.Cursor, overview.ScopedOverviewCursor)", host);
+        Assert.Contains("StaleTarget() || !EmbeddedEditor.TryCommitWorkspaceNavigation() || StaleTarget()", host);
+        Assert.Contains("editor.BindOwnedLinkedSchema32ReadOnlyAsync", host);
+        Assert.DoesNotContain("editor.Bind(", host);
+        Assert.DoesNotContain("BindOwnedSchema32ReadOnlyAsync", host);
+        var view = Source("AllContractActsWindow.xaml.cs");
+        Assert.Contains("_scopedGroupEnabled=editable && !OwnedNavigationOnly", view);
     }
 
     [Fact]
@@ -57,7 +128,7 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("_actLoadRequired || HasCacheActivity", editor);
         Assert.Contains("BindDocument(connectionString, contractId, title, actId, exactAct: true)", editor);
         var loader = Source("ActsEditorView.Loading.cs");
-        Assert.Contains("var exactRequested = _exactOverviewActId == requested;", loader);
+        Assert.Contains("var exactRequested = _exactOverviewActId == requested || (_scopedReadNonce is not null && requested > 0);", loader);
         var guard = loader.IndexOf("if (exactRequested && !acts.Any(a => a.Id == requestedId))", StringComparison.Ordinal);
         var fallback = loader.IndexOf("KsWorkspaceProjection.ResolveActId(acts, requestedId)", StringComparison.Ordinal);
         Assert.True(guard >= 0 && fallback > guard);

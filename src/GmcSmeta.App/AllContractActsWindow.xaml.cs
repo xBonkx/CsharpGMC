@@ -94,6 +94,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     internal Func<bool>? CanMutate { get; set; }
     internal bool IsBusy => _loading || IsMutating;
     internal bool IsMutating => _mutating || _pendingScopedGroup is not null;
+    internal bool OwnedNavigationOnly { private get; set; }
     private bool CanUseTree => !_closed && !_loading && !IsMutating &&
         _scope is not null && CanNavigate?.Invoke() == true;
 
@@ -289,7 +290,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             }
             _scope = scope;
 
-            _scopedBasis=basis; _scopedCursor=cursor; _scopedGroupEnabled=editable;
+            _scopedBasis=basis; _scopedCursor=cursor; _scopedGroupEnabled=editable && !OwnedNavigationOnly;
             _scopedOverviewFeedCursor=cursor; _scopedOverviewFeedKinds=kinds;
             var acts = scope.Acts;
             _acts = acts;
@@ -443,6 +444,11 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     private void OpenSelected(SqlServerActs.ActInfo act)
     {
         if (!CanUseTree || _scope is null || !_visibleRows.ContainsKey(act.Id)) return;
+        if (_scopedNonce is not null)
+        {
+            _ = TryOpenOwnedAct(act);
+            return; // never use the legacy ActRequested in an owned context
+        }
         if (ActRequested is not { } open) return;
         try
         {
@@ -472,6 +478,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 if(memberActId.HasValue && member is null) return false;
                 report=KsGroupReportWindow.CreateOwnedSchema32(_connectionString,nonce,cursor,
                     sourceDocumentId??_contractId,key,member:member);
+                report.OpenOwnedReadOnlyAct = requested => TryOpenOwnedAct(requested, cursor, key);
             }
             else report = new KsGroupReportWindow(_connectionString, sourceDocumentId ?? _contractId, key, _scope.Revision,
                 memberActId: memberActId);
