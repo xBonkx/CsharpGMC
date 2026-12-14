@@ -30,6 +30,8 @@ public static partial class SqlServerStages
 
         if (childStages.Count == 0) return;
         var percentMaterials = MaterialsOfMany(conn, tx, childStages.Where(s => s.Mode == "percent").Select(s => s.Id));
+        var calculatedSmr = ReadStageSmrMany(conn, tx, childStages
+            .Where(s => s.Mode is "systems" or "pos").Select(s => (s.Id, s.Mode)));
         decimal smr = 0m, transport = 0m;
         foreach (var stage in childStages)
         {
@@ -40,15 +42,7 @@ public static partial class SqlServerStages
             }
             else if (stage.Mode == "systems" || stage.Mode == "pos")
             {
-                var query = stage.Mode == "systems"
-                    ? "SELECT COALESCE(SUM(smr_amount),0) FROM dbo.systems WHERE contract_id=@stage"
-                    : "SELECT COALESCE(SUM(p.qty*ISNULL(p.work_price,0)),0) " +
-                      "FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
-                      "WHERE sy.contract_id=@stage AND p.parent_id IS NULL AND p.out_of_kp=0";
-                using var total = new SqlCommand(query, conn, tx);
-                total.Parameters.Add("@stage", SqlDbType.BigInt).Value = stage.Id;
-                contribution = StageMoneyAllocation.RoundParent(Money.FromDouble(Convert.ToDouble(
-                    total.ExecuteScalar() ?? 0d, CultureInfo.InvariantCulture)));
+                contribution = StageMoneyAllocation.RoundParent(calculatedSmr[stage.Id]);
             }
             smr += contribution;
             transport += stage.Transport;
@@ -60,7 +54,45 @@ public static partial class SqlServerStages
         update.Parameters.Add("@smr", SqlDbType.Float).Value = (double)smr;
         update.Parameters.Add("@tr", SqlDbType.Float).Value = (double)transport;
         update.Parameters.Add("@id", SqlDbType.BigInt).Value = fullId;
-        update.ExecuteNonQuery();
+        if (SqlDmlCount.Execute(update) != 1)
+            throw new DBConcurrencyException("Полное КП больше не существует.");
+    }
+
+    // Same scalar query per stage as the original parent/UI reader. Batch
+    // independent reads, retaining native FLOAT SUM and distinct rounding at
+    // the callers. No SQL SUM of different stages or rounded line rewrite.
+    private static Dictionary<long, decimal> ReadStageSmrMany(SqlConnection conn, SqlTransaction tx,
+        IEnumerable<(long Id, string Mode)> stages)
+    {
+        var result = new Dictionary<long, decimal>();
+        foreach (var chunk in stages.Chunk(128))
+        {
+            using var batch = new SqlBatch(conn, tx);
+            foreach (var stage in chunk)
+            {
+                var query = stage.Mode switch
+                {
+                    "systems" => "SELECT COALESCE(SUM(smr_amount),0) FROM dbo.systems WHERE contract_id=@stage",
+                    "pos" => "SELECT COALESCE(SUM(p.qty*ISNULL(p.work_price,0)),0) " +
+                        "FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
+                        "WHERE sy.contract_id=@stage AND p.parent_id IS NULL AND p.out_of_kp=0",
+                    _ => throw new ArgumentException("Unsupported calculated stage SMR mode.")
+                };
+                var command = new SqlBatchCommand(query);
+                command.Parameters.Add("@stage", SqlDbType.BigInt).Value = stage.Id;
+                batch.BatchCommands.Add(command);
+            }
+            using var reader = batch.ExecuteReader();
+            for (var index = 0; index < chunk.Length; index++)
+            {
+                if (reader.FieldCount != 1 || !reader.Read())
+                    throw new InvalidDataException("Missing calculated stage SMR.");
+                result.Add(chunk[index].Id, Amount(reader, 0));
+                if (reader.Read() || reader.NextResult() != (index + 1 < chunk.Length))
+                    throw new InvalidDataException("Unexpected calculated stage SMR result.");
+            }
+        }
+        return result;
     }
 
     /// <summary>СМР/транспорт/ПНР этапа пропорционально материалам (stages.refresh_money);
@@ -106,6 +138,8 @@ public static partial class SqlServerStages
             var materials = MaterialsOfMany(conn, tx, eligible.Prepend(fullId));
             var fullMaterials = materials[fullId];
             var updateSmr = fullMode == "sum";
+            var systemAmounts = fullMode == "systems"
+                ? ReadSystemMoneyForStages(conn, tx, fullId, eligible) : null;
             var pending = new List<SqlBatchCommand>(128);
             foreach (var stageId in eligible)
             {
@@ -115,7 +149,7 @@ public static partial class SqlServerStages
                 if (fullMode == "systems")
                 {
                     FlushWrites();
-                    RefreshSystemMoney(conn, tx, fullId, stageId);
+                    WriteStageSystemAmounts(conn, tx, stageId, systemAmounts![stageId]);
                 }
                 var update = new SqlBatchCommand(
                     "UPDATE dbo.contracts SET " + (updateSmr ? "smr_amount=@smr, " : "") +
@@ -180,19 +214,7 @@ public static partial class SqlServerStages
                 var id = SqlInteger.ReadInt64(reader, 0);
                 if (rules.ContainsKey(id)) continue; // same first rule row as the scalar reader
                 var json = reader.IsDBNull(1) ? null : Convert.ToString(reader.GetValue(1), CultureInfo.InvariantCulture);
-                var roundRows = false;
-                if (!string.IsNullOrWhiteSpace(json))
-                {
-                    try
-                    {
-                        using var parsed = System.Text.Json.JsonDocument.Parse(json);
-                        roundRows = parsed.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object &&
-                            parsed.RootElement.TryGetProperty("round_rows", out var option) &&
-                            option.ValueKind == System.Text.Json.JsonValueKind.True;
-                    }
-                    catch (System.Text.Json.JsonException) { /* same as TagRules.Load */ }
-                }
-                rules.Add(id, roundRows);
+                rules.Add(id, KsFinancialPolicy.HasRule(json, "round_rows"));
             }
             if (!reader.NextResult())
                 throw new InvalidOperationException("Не получены материалы этапа.");

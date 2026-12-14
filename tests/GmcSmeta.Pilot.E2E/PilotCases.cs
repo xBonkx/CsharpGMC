@@ -590,6 +590,14 @@ internal static partial class PilotCases
         }
         var first = Position("100");
         var second = Position("80");
+        // Owned fixture: exercise a shared full-KP system read across both
+        // open stages and rest without changing the existing price scenario.
+        using (var c = p.Conn())
+        {
+            p.RequireOwned(c);
+            PilotRunner.Execute(c, "UPDATE dbo.contracts SET smr_mode=N'systems' WHERE id=@full; " +
+                "UPDATE dbo.systems SET smr_amount=400 WHERE id=@system", ("@full", full), ("@system", system));
+        }
         var open = SqlServerStages.CreateStage(cs, full, p.Revision());
         var signed = SqlServerStages.CreateStage(cs, full, p.Revision());
         foreach (var (stage, source) in new[] { (open, first), (open, second), (signed, second) })
@@ -614,6 +622,10 @@ internal static partial class PilotCases
         PilotRunner.Check(SqlServerDatabase.SaveCell(cs, first, "price", "120", p.Revision()).Saved,
             "Editor price save failed");
         AssertPrices(120m, 80m);
+        PilotRunner.Check(SqlServerStages.ReadStageMoney(cs, open).Smr == 100m &&
+            SqlServerStages.ReadStageMoney(cs, rest).Smr == 260m &&
+            SqlServerStages.ReadStageMoney(cs, signed).Smr == 44.44m,
+            "Shared system material read changed proportional or signed SMR");
         var beforePreviewMismatch = p.Revision();
         var wrongPlan = new GmcSmeta.Core.Domain.PriceLikeBatchPlan.Plan(120m, new long[] { long.MaxValue });
         var mismatched = SqlServerPriceLike.SetPriceLike(cs, full, first, "price", beforePreviewMismatch, wrongPlan);
@@ -672,6 +684,21 @@ internal static partial class PilotCases
             "Editor price save failed with legacy KS attached to rest");
         PilotRunner.Check(Price(open, first) == 180m && Price(rest, first) == 150m,
             "A rest document with a legacy KS must keep its price");
+        // Mixed parent modes: the original scalar FLOAT sums and the parent
+        // half-even rounding must remain distinct from the stage display.
+        PilotRunner.Execute(readback, """
+            UPDATE dbo.contracts SET smr_mode=N'systems',transport_amount=4 WHERE id=@open;
+            UPDATE dbo.contracts SET smr_mode=N'pos',transport_amount=5 WHERE id=@signed;
+            UPDATE dbo.contracts SET smr_mode=N'percent',smr_percent=0,transport_amount=6 WHERE id=@rest;
+            UPDATE dbo.systems SET smr_amount=1.005 WHERE contract_id=@open;
+            UPDATE dbo.positions SET work_price=2.675 WHERE id=@position;
+            """, ("@open", open), ("@signed", signed), ("@rest", rest), ("@position", signedPosition));
+        SqlServerStages.SetStageTarget(cs, open, 100m, p.Revision(), full);
+        PilotRunner.Check(SqlServerStages.ReadStageMoney(cs, open).Smr == 1.005m &&
+            SqlServerStages.ReadStageMoney(cs, signed).Smr == 2.68m &&
+            PilotRunner.Double(readback, "SELECT smr_amount FROM dbo.contracts WHERE id=@id", ("@id", full)) == 3.68d &&
+            PilotRunner.Double(readback, "SELECT transport_amount FROM dbo.contracts WHERE id=@id", ("@id", full)) == 15d,
+            "Batched parent SMR sums changed rounding, mode, or transport");
     }
 
     private static void StageExcelPaste(PilotRunner p)

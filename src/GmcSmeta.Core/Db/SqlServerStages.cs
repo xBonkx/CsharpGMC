@@ -89,63 +89,25 @@ public static partial class SqlServerStages
         CheckStageRevision(conn, tx, fullId, expectedRevision, documentBaseline);
         RequireEditableFull(conn, tx, fullId);
 
-        string objectName, fullName, fullTitle, number, date, form, smrMode;
-        decimal vatRate;
-        long? companyId;
+        string objectName, fullName, fullTitle;
         using (var read = new SqlCommand(
-            "SELECT c.name, c.number, c.[date], c.form, c.smr_mode, c.smr_percent, c.company_id, " +
-            "c.vat_rate, c.locked, c.stage_of, o.name " +
+            "SELECT c.name,c.number,c.[date],c.locked,c.stage_of,o.name " +
             "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id", conn, tx))
         {
             read.Parameters.Add("@id", SqlDbType.BigInt).Value = fullId;
             using var r = read.ExecuteReader();
             if (!r.Read()) throw new ArgumentException("Полное КП не найдено.");
             fullName = r.IsDBNull(0) ? "" : r.GetString(0);
-            number = r.IsDBNull(1) ? "" : r.GetString(1);
-            date = r.IsDBNull(2) ? "" : r.GetString(2);
-            form = r.IsDBNull(3) ? "" : r.GetString(3);
-            smrMode = r.IsDBNull(4) ? "" : r.GetString(4);
-            companyId = r.IsDBNull(6) ? null : SqlInteger.ReadInt64(r, 6);
-            vatRate = r.IsDBNull(7) ? 22m : Money.FromDouble(Convert.ToDouble(r.GetValue(7), CultureInfo.InvariantCulture));
-            if (!r.IsDBNull(9) && SqlInteger.ReadInt64(r, 9) != fullId)
+            var number = r.IsDBNull(1) ? "" : r.GetString(1);
+            var date = r.IsDBNull(2) ? "" : r.GetString(2);
+            if (!r.IsDBNull(4) && SqlInteger.ReadInt64(r, 4) != fullId)
                 throw new ArgumentException("Это этап другого документа — этап создаётся у полного КП.");
-            objectName = r.IsDBNull(10) ? "" : r.GetString(10);
-            var locked = !r.IsDBNull(8) && SqlFlag.Read(r, 8);
-            if (locked) throw new InvalidOperationException("Полное КП подписано — этапы создавать нельзя.");
+            objectName = r.IsDBNull(5) ? "" : r.GetString(5);
+            if (!r.IsDBNull(3) && SqlFlag.Read(r, 3))
+                throw new InvalidOperationException("Полное КП подписано — этапы создавать нельзя.");
             fullTitle = Documents.ContractTitleText("kp", number, date, fullName);
         }
-        int nextNo;
-        using (var no = new SqlCommand(
-            "SELECT COALESCE(MAX(stage_no),0) FROM dbo.contracts WHERE stage_of=@id", conn, tx))
-        {
-            no.Parameters.Add("@id", SqlDbType.BigInt).Value = fullId;
-            nextNo = SqlInteger.RequireInt32(no.ExecuteScalar()) + 1;
-        }
-        var stageName = fullName.Trim().Length > 0
-            ? $"{fullName.Trim()} — Этап {nextNo}" : $"Этап {nextNo}";
-
-        long stageId;
-        using (var insert = new SqlCommand(
-            @"INSERT dbo.contracts
-              (object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,
-               transport_amount,source_file,source_sheet,[order],created_at,
-               company_id,base_contract_id,smr_mode,smr_percent,note,kp_phase,
-               stage_rest,form,m2_mode,pnr_amount,transport_note,locked,locked_by,
-               stage_of,stage_no)
-              OUTPUT INSERTED.id
-              SELECT c.object_id,N'kp',@name,N'',c.number,c.[date],c.vat_rate,0,
-                     0,N'',N'',
-                     (SELECT COALESCE(MAX([order]),0)+1 FROM dbo.contracts WHERE object_id=c.object_id),
-                     SYSDATETIME(),c.company_id,NULL,c.smr_mode,c.smr_percent,N'',c.kp_phase,
-                     0,c.form,c.m2_mode,0,N'',0,N'',c.id,@no
-              FROM dbo.contracts c WHERE c.id=@full", conn, tx))
-        {
-            insert.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = stageName;
-            insert.Parameters.Add("@no", SqlDbType.Int).Value = nextNo;
-            insert.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
-            stageId = SqlInteger.RequireInt64(insert.ExecuteScalar());
-            SqlServerAgreements.AttachNewDocument(conn, tx, stageId);
-        }
+        var stageId = CreateStageCore(conn, tx, fullId, fullName, out var nextNo);
         using (var log = new SqlCommand(
             "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id) " +
             "VALUES (@ts,@user,N'contract',@id,N'create',@details,@contract,NULL)", conn, tx))
@@ -677,8 +639,8 @@ public static partial class SqlServerStages
         var restId = RestDoc(conn, tx, fullId);
         if (restId is null)
         {
-            restId = CreateStageCore(conn, tx, fullId);
             var fullName = ContractName(conn, tx, fullId);
+            restId = CreateStageCore(conn, tx, fullId, fullName, out _);
             var restName = fullName.Trim().Length > 0 ? $"{fullName.Trim()} — Остаток" : "Остаток";
             using (var update = new SqlCommand(
                 "UPDATE dbo.contracts SET stage_rest=1, name=@name, locked=1, " +
@@ -838,10 +800,12 @@ public static partial class SqlServerStages
         if (stageName.Length > 255)
             throw new ArgumentException("Название этапа слишком длинное.", nameof(text));
         using var update = new SqlCommand(
-            "UPDATE dbo.contracts SET name=@name WHERE id=@id", conn, tx);
+            "UPDATE dbo.contracts SET name=@name WHERE id=@id AND stage_of=@full", conn, tx);
         update.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = stageName;
         update.Parameters.Add("@id", SqlDbType.BigInt).Value = stageId;
-        update.ExecuteNonQuery();
+        update.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+        if (SqlDmlCount.Execute(update) != 1)
+            throw new DBConcurrencyException("Этап изменил принадлежность.");
     }
 
     /// <summary>«Сумма по договору» этапа — для сверки; включает синхронизацию денег полного КП.</summary>
@@ -870,12 +834,14 @@ public static partial class SqlServerStages
     {
         RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Target);
         using (var update = new SqlCommand(
-            "UPDATE dbo.contracts SET stage_sum=@sum WHERE id=@id", conn, tx))
+            "UPDATE dbo.contracts SET stage_sum=@sum WHERE id=@id AND stage_of=@full", conn, tx))
         {
             update.Parameters.Add("@sum", SqlDbType.Float).Value =
                 sum is null ? DBNull.Value : (object)(double)sum.Value;
             update.Parameters.Add("@id", SqlDbType.BigInt).Value = stageId;
-            update.ExecuteNonQuery();
+            update.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+            if (SqlDmlCount.Execute(update) != 1)
+                throw new DBConcurrencyException("Этап изменил принадлежность.");
         }
         SyncParentMoney(conn, tx, fullId);
     }
@@ -1199,17 +1165,18 @@ public static partial class SqlServerStages
         }
     }
 
-    private static long CreateStageCore(SqlConnection conn, SqlTransaction tx, long fullId)
+    // Common insertion/identity allocation for a normal stage and the
+    // computed rest. The caller retains its permission, audit and finalization.
+    private static long CreateStageCore(SqlConnection conn, SqlTransaction tx, long fullId,
+        string fullName, out int nextNo)
     {
-        // Тот же INSERT, что и в CreateStage, без собственной транзакции.
-        int nextNo;
         using (var no = new SqlCommand(
             "SELECT COALESCE(MAX(stage_no),0)+1 FROM dbo.contracts WHERE stage_of=@id", conn, tx))
         {
             no.Parameters.Add("@id", SqlDbType.BigInt).Value = fullId;
             nextNo = SqlInteger.RequireInt32(no.ExecuteScalar());
         }
-        var fullName = ContractName(conn, tx, fullId).Trim();
+        fullName = fullName.Trim();
         var stageName = fullName.Length > 0 ? $"{fullName} — Этап {nextNo}" : $"Этап {nextNo}";
         using var insert = new SqlCommand(
             @"INSERT dbo.contracts

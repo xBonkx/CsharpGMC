@@ -70,24 +70,10 @@ public static partial class SqlServerStages
         var materials = MaterialsOf(conn, tx, stageId);
         if (mode == "percent")
             smr = Money.Round2(materials * smrPercent / 100m);
-        else if (mode == "pos")
+        else if (mode is "pos" or "systems")
         {
-            using var sum = new SqlCommand(
-                "SELECT COALESCE(SUM(p.qty * ISNULL(p.work_price,0)),0) " +
-                "FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
-                "WHERE sy.contract_id=@stage AND p.parent_id IS NULL AND p.out_of_kp=0",
-                conn, tx);
-            sum.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
-            smr = Money.Round2(Money.FromDouble(Convert.ToDouble(
-                sum.ExecuteScalar() ?? 0d, CultureInfo.InvariantCulture)));
-        }
-        else if (mode == "systems")
-        {
-            using var sum = new SqlCommand(
-                "SELECT COALESCE(SUM(smr_amount),0) FROM dbo.systems WHERE contract_id=@stage",
-                conn, tx);
-            sum.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
-            smr = Money.FromDouble(Convert.ToDouble(sum.ExecuteScalar() ?? 0d, CultureInfo.InvariantCulture));
+            smr = ReadStageSmrMany(conn, tx, [(stageId, mode)])[stageId];
+            if (mode == "pos") smr = Money.Round2(smr);
         }
         var signed = HasSignedStage(conn, tx, fullId);
         tx.Commit();
@@ -128,9 +114,10 @@ public static partial class SqlServerStages
             "smr_mode=CASE WHEN @own=1 AND smr_mode<>N'systems' THEN N'sum' ELSE smr_mode END, " +
             "smr_amount=CASE WHEN @own=1 THEN @smr ELSE smr_amount END, " +
             "transport_amount=CASE WHEN @own=1 THEN @tr ELSE transport_amount END " +
-            "WHERE id=@stage", conn, tx))
+            "WHERE id=@stage AND stage_of=@full", conn, tx))
         {
             update.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
+            update.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
             update.Parameters.Add("@target", SqlDbType.Float).Value =
                 target is null ? DBNull.Value : (object)(double)target.Value;
             update.Parameters.Add("@own", SqlDbType.Bit).Value = independent;
@@ -209,12 +196,14 @@ public static partial class SqlServerStages
             amounts.Select(entry => new KeyValuePair<long, decimal>(entry.Key, Money.Round2(entry.Value))));
         var total = Money.Round2(amounts.Values.Sum(x => Money.Round2(x)));
         using (var update = new SqlCommand(
-            "UPDATE dbo.contracts SET smr_mode=N'systems',smr_amount=@total WHERE id=@id",
+            "UPDATE dbo.contracts SET smr_mode=N'systems',smr_amount=@total WHERE id=@id AND stage_of=@full",
             conn, tx))
         {
             update.Parameters.Add("@total", SqlDbType.Float).Value = (double)total;
             update.Parameters.Add("@id", SqlDbType.BigInt).Value = stageId;
-            update.ExecuteNonQuery();
+            update.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+            if (SqlDmlCount.Execute(update) != 1)
+                throw new DBConcurrencyException("Этап изменил принадлежность.");
         }
         SyncParentMoney(conn, tx, fullId);
     }

@@ -40,6 +40,12 @@ public sealed class StageSystemMoneyPolicyTests
             g => g.Sum(r => StageMoneyAllocation.MaterialLine(r.Quantity, r.Price, r.RoundRows)));
         Assert.Equal(Calculate(sources, destinations, rows).OrderBy(x => x.Key),
             CalculateFromMaterials(sources, destinations, material).OrderBy(x => x.Key));
+        // Sharing a source/material read across stages must not mix destinations.
+        var left = destinations.Take(1).ToArray();
+        var right = destinations.Skip(1).ToArray();
+        var split = CalculateFromMaterials(sources,left,material)
+            .Concat(CalculateFromMaterials(sources,right,material)).OrderBy(x => x.Key);
+        Assert.Equal(Calculate(sources,destinations,rows).OrderBy(x => x.Key), split);
     }
 
 }

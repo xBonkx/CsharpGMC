@@ -52,7 +52,15 @@ public sealed class StageMoneyAllocationTests
         Assert.Contains("SqlDmlCount.ExecuteBatch(conn, tx, pending)", source);
         Assert.Contains("if (pending.Count == 128) FlushWrites();", source);
         Assert.Contains("Any(count => count != 1)", source);
+        Assert.Contains("ReadStageSmrMany(conn, tx, childStages", source);
+        Assert.Contains("stages.Chunk(128)", source);
+        Assert.Contains("StageMoneyAllocation.RoundParent(calculatedSmr[stage.Id])", source);
+        Assert.Contains("reader.NextResult() != (index + 1 < chunk.Length)", source);
+        Assert.Contains("KsFinancialPolicy.HasRule(json, \"round_rows\")", source);
+        Assert.Contains("ReadSystemMoneyForStages(conn, tx, fullId, eligible)", source);
         var money = Source("SqlServerStages.Money.cs");
+        Assert.Contains("ReadStageSmrMany(conn, tx, [(stageId, mode)])", money);
+        Assert.Contains("if (mode == \"pos\") smr = Money.Round2(smr)", money);
         foreach (var core in new[] { "SaveStageMoneyCore", "SaveStageSystemsCore" })
         {
             var start = money.IndexOf("private static void " + core, StringComparison.Ordinal);
@@ -75,7 +83,15 @@ public sealed class StageMoneyAllocationTests
         var end = source.IndexOf("public static SqlServerDatabase.SaveResult SetStageQty(", start, StringComparison.Ordinal);
         var method = source[start..end];
         Assert.DoesNotContain("SELECT smr_percent FROM dbo.contracts", method);
-        Assert.Contains("c.smr_mode,c.smr_percent", method);
+        Assert.Contains("CreateStageCore(conn, tx, fullId, fullName, out var nextNo)", method);
+        Assert.DoesNotContain("INSERT dbo.contracts", method);
+        var coreStart = source.IndexOf("private static long CreateStageCore(", StringComparison.Ordinal);
+        var coreEnd = source.IndexOf("private static void Execute(", coreStart, StringComparison.Ordinal);
+        var core = source[coreStart..coreEnd];
+        Assert.Contains("c.smr_mode,c.smr_percent", core);
+        Assert.Contains("SqlServerAgreements.AttachNewDocument(conn, tx, created)", core);
+        Assert.Contains("CreateStageCore(conn, tx, fullId, fullName, out _)", source);
+        Assert.DoesNotContain("ContractName(conn", core);
         Assert.Contains("IsolationLevel.Serializable", method);
         Assert.Contains("RequireEditableFull(conn, tx, fullId)", method);
     }

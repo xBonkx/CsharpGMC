@@ -57,51 +57,59 @@ public static partial class SqlServerStages
         RefreshMoneyForStages(conn, tx, fullId, stages);
     }
 
-    // Called only after RefreshMoney has checked signed targets and computed rest.
-    // Batch reads for the full document and the stage; never touch a different
-    // document, locally created systems, or a signed stage.
-    private static void RefreshSystemMoney(SqlConnection conn,SqlTransaction tx,long fullId,long stageId)
+    // All eligible stages in this bounded refresh share the same full KP.
+    // Read its systems and material rows once, in the caller's transaction.
+    // Preserve the original conversion (not Money.FromDouble's six decimals),
+    // per-line rule and per-system accumulation; retain no position snapshots.
+    private static Dictionary<long, IReadOnlyDictionary<long, decimal>> ReadSystemMoneyForStages(
+        SqlConnection conn, SqlTransaction tx, long fullId, IReadOnlyList<long> stageIds)
     {
-        var sources=new List<StageSystemMoneyPolicy.Source>();
-        var destinations=new List<StageSystemMoneyPolicy.Destination>();
+        if (stageIds.Count is < 1 or > 250 || stageIds.Contains(fullId))
+            throw new ArgumentException("One to 250 distinct child stages required.");
+        var sources = new List<StageSystemMoneyPolicy.Source>();
+        var destinations = stageIds.ToDictionary(id => id, _ => new List<StageSystemMoneyPolicy.Destination>());
+        var material = new Dictionary<long, decimal>();
         long Id(SqlDataReader r,int i)=>Convert.ToInt64(r.GetValue(i),CultureInfo.InvariantCulture);
         decimal D(SqlDataReader r,int i)=>r.IsDBNull(i)?0m:
             decimal.Parse(Convert.ToDouble(r.GetValue(i),CultureInfo.InvariantCulture).ToString("R",CultureInfo.InvariantCulture),
                 NumberStyles.Float,CultureInfo.InvariantCulture);
-        using(var cmd=new SqlCommand("""
-            SELECT id,contract_id,stage_sys_src,smr_amount
-            FROM dbo.systems WHERE contract_id IN (@full,@stage)
-            """,conn,tx))
+        using (var cmd = new SqlCommand { Connection = conn, Transaction = tx })
         {
-            cmd.Parameters.Add("@full",SqlDbType.BigInt).Value=fullId;
-            cmd.Parameters.Add("@stage",SqlDbType.BigInt).Value=stageId;
-            using var reader=cmd.ExecuteReader();
-            while(reader.Read())
-                if(Id(reader,1)==fullId)sources.Add(new(Id(reader,0),D(reader,3)));
-                else destinations.Add(new(Id(reader,0),reader.IsDBNull(2)?null:Id(reader,2)));
-        }
-        var material=new Dictionary<long,decimal>();
-        using(var cmd=new SqlCommand("""
-            SELECT sy.id,p.qty,p.price,t.rules
-            FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
-            JOIN dbo.contracts c ON c.id=sy.contract_id
-            LEFT JOIN dbo.tags t ON t.[key]=c.form
-            WHERE sy.contract_id IN (@full,@stage) AND p.parent_id IS NULL AND p.out_of_kp=0
-            """,conn,tx))
-        {
-            cmd.Parameters.Add("@full",SqlDbType.BigInt).Value=fullId;
-            cmd.Parameters.Add("@stage",SqlDbType.BigInt).Value=stageId;
-            using var reader=cmd.ExecuteReader();
-            while(reader.Read())
+            var names = AddStageMoneyIds(cmd, stageIds.Prepend(fullId).ToArray());
+            cmd.CommandText = "SELECT id,contract_id,stage_sys_src,smr_amount FROM dbo.systems WHERE contract_id IN (" +
+                names + ");" + """
+                SELECT sy.id,p.qty,p.price,t.rules
+                FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                JOIN dbo.contracts c ON c.id=sy.contract_id
+                LEFT JOIN dbo.tags t ON t.[key]=c.form
+                WHERE sy.contract_id IN (
+                """ + names + ") AND p.parent_id IS NULL AND p.out_of_kp=0;";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var contract = Id(reader,1);
+                if (contract == fullId) sources.Add(new(Id(reader,0),D(reader,3)));
+                else destinations[contract].Add(new(Id(reader,0),reader.IsDBNull(2)?null:Id(reader,2)));
+            }
+            if (!reader.NextResult()) throw new InvalidDataException("Missing stage system materials.");
+            string? lastRules = null;
+            var roundRows = false;
+            while (reader.Read())
             {
                 var system = Id(reader,0);
-                var line = StageMoneyAllocation.MaterialLine(D(reader,1),D(reader,2),
-                    KsFinancialPolicy.HasRule(reader.IsDBNull(3)?null:reader.GetString(3),"round_rows"));
-                material[system] = material.GetValueOrDefault(system) + line;
+                var rules = reader.IsDBNull(3) ? null : reader.GetString(3);
+                if (!string.Equals(rules, lastRules, StringComparison.Ordinal))
+                {
+                    roundRows = KsFinancialPolicy.HasRule(rules, "round_rows");
+                    lastRules = rules;
+                }
+                material[system] = material.GetValueOrDefault(system) +
+                    StageMoneyAllocation.MaterialLine(D(reader,1),D(reader,2),roundRows);
             }
+            if (reader.NextResult()) throw new InvalidDataException("Unexpected stage system materials result.");
         }
-        var amounts=StageSystemMoneyPolicy.CalculateFromMaterials(sources,destinations,material);
-        WriteStageSystemAmounts(conn, tx, stageId, amounts);
+        return destinations.ToDictionary(stage => stage.Key,
+            stage => StageSystemMoneyPolicy.CalculateFromMaterials(sources,stage.Value,material));
     }
 
     // Shared for proportional refresh and explicit stage system amounts.
@@ -120,10 +128,10 @@ public static partial class SqlServerStages
                 update.Parameters.Add($"@id{index}", SqlDbType.BigInt).Value = chunk[index].Key;
                 update.Parameters.Add($"@amount{index}", SqlDbType.Float).Value = (double)chunk[index].Value;
             }
-            update.CommandText = "SET NOCOUNT ON; UPDATE sy SET smr_amount=v.amount FROM dbo.systems sy " +
+            update.CommandText = "UPDATE sy SET smr_amount=v.amount FROM dbo.systems sy " +
                 "JOIN (VALUES " + string.Join(",", values) + ") v(id,amount) ON v.id=sy.id " +
-                "WHERE sy.contract_id=@stage; SELECT @@ROWCOUNT;";
-            if (SqlInteger.RequireInt32(update.ExecuteScalar()) != chunk.Length)
+                "WHERE sy.contract_id=@stage";
+            if (SqlDmlCount.Execute(update) != chunk.Length)
                 throw new DBConcurrencyException("Раздел этапа изменился.");
         }
     }
