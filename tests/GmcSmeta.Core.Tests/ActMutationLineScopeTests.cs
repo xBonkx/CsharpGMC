@@ -57,7 +57,7 @@ public sealed class ActMutationLineScopeTests
         Assert.Contains("cmd.Parameters.Add(\"@cid\",SqlDbType.BigInt).Value=contractId", scoped);
     }
     [Fact]
-    public void LinkedChargeAcknowledgementRechecksNativeAmountsAfterTriggers()
+    public void DirectChargeAcknowledgementRechecksMainAndLinkedNativeAmountsAfterTriggers()
     {
         const string relative = "src/GmcSmeta.Core/Db/SqlActChargeCommand.cs";
         DirectoryInfo? root = new(AppContext.BaseDirectory);
@@ -68,7 +68,7 @@ public sealed class ActMutationLineScopeTests
         var apply = source.IndexOf("internal static IReadOnlyList<SqlWriteAppliedChange> ApplySelected(", StringComparison.Ordinal);
         Assert.True(apply >= 0);
         var evidence = source[apply..];
-        var original = evidence.IndexOf("captureUnselected: linked", StringComparison.Ordinal);
+        var original = evidence.IndexOf("var current=SqlActChargeOriginal.ReadGroup", StringComparison.Ordinal);
         var output = evidence.IndexOf("OUTPUT", StringComparison.Ordinal);
         var reread = evidence.IndexOf("var persisted=SqlActChargeOriginal.ReadGroup", StringComparison.Ordinal);
         var result = evidence.LastIndexOf("return actual;", StringComparison.Ordinal);
@@ -76,6 +76,9 @@ public sealed class ActMutationLineScopeTests
         Assert.Contains("reader.Close();", evidence[output..reread]);
         Assert.Contains("row.Value.Equals(receipt.After)", evidence[reread..result]);
         Assert.Contains("row.Value.Equals(requested.Desired)", evidence[reread..result]);
-        Assert.Contains("persisted[0].UnselectedAmounts.SequenceEqual(current[0].UnselectedAmounts)", evidence[reread..result]);
+        Assert.Contains("captureUnselected:true", evidence[reread..result]);
+        Assert.DoesNotContain("if(linked)", evidence[output..result]);
+        Assert.Contains("deleted.[{SqlActChargeOriginal.Column(field)}]", evidence[output..reread]);
+        Assert.Contains("persisted[0].UnselectedAmounts.SequenceEqual(untouched)", evidence[reread..result]);
     }
 }

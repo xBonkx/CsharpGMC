@@ -44,7 +44,15 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("RegistrationUnconfirmedException(files, error)", source);
         Assert.Contains("if (_scopedNonce is null)\n                        SqlServerAttachments.Register", source.Replace("\r\n", "\n"));
         Assert.Contains("if (!CanWrite || !ReferenceEquals(original, _scopedBasis)", source);
-        Assert.Contains("if (result.State is SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced)", source);
+        var submit = source.IndexOf("private async Task SubmitScopedAsync", StringComparison.Ordinal);
+        var retained = source.IndexOf("private static string RetainedAttachmentPaths", submit, StringComparison.Ordinal);
+        var recovery = source[submit..retained];
+        var queried = recovery.IndexOf("var queriedJournal = ack.UnknownCommit", StringComparison.Ordinal);
+        var reconcile = recovery.IndexOf("if (queriedJournal)", StringComparison.Ordinal);
+        var dispose = recovery.IndexOf("AttachmentFileRecovery.Disposition(result.State, queriedJournal)", StringComparison.Ordinal);
+        Assert.True(queried >= 0 && reconcile > queried && dispose > reconcile);
+        Assert.Contains("throw new AttachmentFencedCopiesRetainedException", recovery[dispose..]);
+        Assert.Contains("RegistrationUnconfirmedException or AttachmentFencedCopiesRetainedException", source);
         Assert.Contains("if (_pendingWrite is not null) e.Cancel = true;", source);
         Assert.Contains("SqlAttachmentMetadataCommand.CreateRole", source.Replace("\r\n", "\n"));
         Assert.Contains("SqlAttachmentMetadataCommand.CreateDelete", source.Replace("\r\n", "\n"));

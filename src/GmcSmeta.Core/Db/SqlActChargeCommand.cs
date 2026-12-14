@@ -38,6 +38,9 @@ internal sealed class SqlActChargeOriginal
 
     internal static string Column(SqlActChargeField field)=>SqlServerActs.ChargeColumn(field.ToString());
 
+    internal static SqlActChargeField[] UnselectedFields(IEnumerable<SqlActChargeField> selection) =>
+        ChargeFields.Except(selection).ToArray();
+
     // Contract calculation mode is not act allocation mode. The ordinary
     // draft stores manual SMR in sum/percent/systems; only pos recalculates
     // the act's stored SMR from its rows. Manual allocations use their
@@ -130,7 +133,7 @@ internal sealed class SqlActChargeOriginal
         var selection=RequireFields(fields);
         // Witness unchanged native amounts in the same row read, without
         // applying field edit eligibility to unselected/derived charges.
-        var unselected=captureUnselected ? ChargeFields.Except(selection).ToArray() : [];
+        var unselected=captureUnselected ? UnselectedFields(selection) : [];
         var extraProjection=string.Concat(unselected.Select(field=>",a.["+Column(field)+"]"));
         using var cmd=new SqlCommand("""
             SELECT pm.epoch,c.object_id,c.agreement_id,CONVERT(varchar(16),g.row_version,2),
@@ -399,7 +402,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         var original=originals[0];
         var linked=original.Identity.BaseContractId.HasValue;
         var current=SqlActChargeOriginal.ReadGroup(conn,tx,original.Identity.ContractId,original.ActId,
-            originals.Select(o=>o.Field),allowExtras:originals.All(o=>o.AllowExtras),captureUnselected: linked);
+            originals.Select(o=>o.Field),allowExtras:originals.All(o=>o.AllowExtras));
         if(current.Any(o=>o.Identity!=original.Identity))
             throw new SqlWriteDependencyException("Act or legal identity changed.");
         var actual=new List<SqlWriteAppliedChange>(originals.Length);
@@ -419,9 +422,13 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         // entry per changed field, one outer transactional receipt.
         var columns=changed.Select(c=>"["+c.Target.Field+"]").ToArray();
         var indexes=Enumerable.Range(0,columns.Length).ToArray();
-        var declarations=string.Join(",",indexes.Select(i=>$"b{i} float,a{i} float"));
+        var untouchedFields=SqlActChargeOriginal.UnselectedFields(originals.Select(o=>o.Field));
+        var untouchedIndexes=Enumerable.Range(0,untouchedFields.Length).ToArray();
+        var declarations=string.Join(",",indexes.Select(i=>$"b{i} float,a{i} float")
+            .Concat(untouchedIndexes.Select(i=>$"u{i} float NULL")));
         var assignments=string.Join(",",indexes.Select(i=>$"{columns[i]}=@next{i}"));
-        var output=string.Join(",",columns.Select(column=>$"deleted.{column},inserted.{column}"));
+        var output=string.Join(",",columns.Select(column=>$"deleted.{column},inserted.{column}")
+            .Concat(untouchedFields.Select(field=>$"deleted.[{SqlActChargeOriginal.Column(field)}]")));
         var guards=string.Join(" AND ",indexes.Select(i=>$"CONVERT(binary(8),{columns[i]})=CONVERT(binary(8),@old{i})"));
         var auditValues=string.Join(",",indexes.Select(i=>$"(@time,@user,N'act',@act,N'edit',@details{i},@contract,@object)"));
         using var cmd=new SqlCommand("SET NOCOUNT ON; DECLARE @actual TABLE("+declarations+"); "+
@@ -430,7 +437,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             "IF @@ROWCOUNT<>1 THROW 51007,'Act charge CAS incomplete',1; "+
             "INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id) VALUES "+auditValues+"; "+
             "IF @@ROWCOUNT<>"+changed.Count+" THROW 51007,'Act charge audit incomplete',1; "+
-            "SELECT "+string.Join(",",indexes.Select(i=>$"b{i},a{i}"))+" FROM @actual;",conn,tx);
+            "SELECT "+string.Join(",",indexes.Select(i=>$"b{i},a{i}").Concat(untouchedIndexes.Select(i=>$"u{i}")))+" FROM @actual;",conn,tx);
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=original.ActId;
         cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=original.Identity.ContractId;
         cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=original.Identity.ObjectId;
@@ -448,25 +455,32 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         if(!reader.Read()) throw new InvalidDataException("Missing act charge receipt.");
         foreach(var i in indexes)
             actual.Add(new(changed[i].Target,SqlWriteValue.From(reader.GetDouble(i*2)),SqlWriteValue.From(reader.GetDouble(i*2+1))));
-        if(reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous act charge receipt.");
-        if(linked)
+        var untouched=untouchedIndexes.Select(i=>
         {
-            // OUTPUT precedes AFTER triggers. Confirm both the selected
-            // values and the untouched native amounts before acknowledgement.
-            reader.Close();
-            var persisted=SqlActChargeOriginal.ReadGroup(conn,tx,original.Identity.ContractId,original.ActId,
-                originals.Select(o=>o.Field),allowExtras:originals.All(o=>o.AllowExtras),captureUnselected:true);
-            foreach(var row in persisted)
-            {
-                var receipt=actual.Single(change=>change.Target==Target(row));
-                var requested=intent.Changes.Single(change=>change.Target==receipt.Target);
-                if(row.Identity!=original.Identity || !row.Value.Equals(receipt.After) ||
-                    !row.Value.Equals(requested.Desired))
-                    throw new InvalidDataException("Изменились привязка или фактические суммы КС приложения.");
-            }
-            if(!persisted[0].UnselectedAmounts.SequenceEqual(current[0].UnselectedAmounts))
-                throw new InvalidDataException("При сохранении КС приложения изменилась соседняя сумма.");
+            var ordinal=indexes.Length*2+i;
+            return SqlWriteValue.From(reader.IsDBNull(ordinal)?null:reader.GetDouble(ordinal));
+        }).ToArray();
+        if(reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous act charge receipt.");
+
+        // OUTPUT precedes AFTER triggers. Confirm both selected values and
+        // untouched native amounts for main and annex, after SQL and audit DML.
+        // DELETED above pins the real predecessor under the physical UPDATE,
+        // not an earlier read that can race an independent charge write.
+        reader.Close();
+        var persisted=SqlActChargeOriginal.ReadGroup(conn,tx,original.Identity.ContractId,original.ActId,
+            originals.Select(o=>o.Field),allowExtras:originals.All(o=>o.AllowExtras),captureUnselected:true);
+        foreach(var row in persisted)
+        {
+            var receipt=actual.Single(change=>change.Target==Target(row));
+            var requested=intent.Changes.Single(change=>change.Target==receipt.Target);
+            if(row.Identity!=original.Identity || !row.Value.Equals(receipt.After) ||
+                !row.Value.Equals(requested.Desired))
+                throw new InvalidDataException(linked ? "Изменились привязка или фактические суммы КС приложения." :
+                    "Изменились привязка или фактические суммы КС основного договора.");
         }
+        if(!persisted[0].UnselectedAmounts.SequenceEqual(untouched))
+            throw new InvalidDataException(linked ? "При сохранении КС приложения изменилась соседняя сумма." :
+                "При сохранении КС основного договора изменилась соседняя сумма.");
         return actual;
     }
 }

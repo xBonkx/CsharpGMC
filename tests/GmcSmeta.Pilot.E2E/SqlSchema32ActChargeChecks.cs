@@ -273,6 +273,47 @@ internal static class SqlSchema32ActChargeChecks
         Applied(groupRedo.CreateInverse(session,groupRedone,Guid.NewGuid()));
         Pass("s1_schema32_act_atomic_charge_group_exact_receipt_undo_redo");
 
+        // Linked fault probes already exist; exercise the ordinary legal
+        // main adapter, where OUTPUT alone used to confirm trigger collateral.
+        var mainFaultBasis=Canonical();
+        var mainFault=Make(Capture(SqlActChargeField.Pnr),707m);
+        var mainPrepared=SqlWriteExecutor.Prepare(mainFault.Intent,mainFault);
+        using(var mainConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        {
+            using var fault=mainConn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(mainConn,fault,nonce);
+            var prior=SqlWritePreparation.Read(mainConn,fault,mainPrepared.ExecutionScope,mainPrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Main act charge fault requires exact admission.");
+            var actIdLiteral=act.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_main_charge_collateral ON dbo.acts AFTER UPDATE AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    IF TRIGGER_NESTLEVEL()>1 RETURN;
+                    IF NOT UPDATE(pnr_amount) RETURN;
+                    UPDATE a SET transport_amount=ISNULL(a.transport_amount,0)+1
+                    FROM dbo.acts a JOIN inserted i ON i.id=a.id WHERE i.id={actIdLiteral} AND i.pnr_amount=707;
+                END;
+                """,mainConn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try
+            {
+                _=mainFault.Apply(mainConn,fault,mainPrepared.Intent);
+            }
+            catch(InvalidDataException ex) when(ex.Message=="При сохранении КС основного договора изменилась соседняя сумма.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Ordinary main act charge accepted trigger collateral.");
+        }
+        Check(Canonical()==mainFaultBasis,"Main act charge fault changed canonical amounts or rows.");
+        var mainRecovered=Applied(mainFault);
+        Check(!mainRecovered.AlreadyRecorded && Canonical().Pnr==707m,"Main charge retry lost exact receipt.");
+        Applied(mainFault.CreateInverse(session,mainRecovered,Guid.NewGuid()));
+        Check(Canonical()==mainFaultBasis,"Main charge retry inverse changed unrelated values.");
+        Pass("s1_schema32_act_main_charge_native_collateral_rollback_and_inverse");
+
         var staleGroup=Group(CaptureGroup(),111m,122m,133m);
         Applied(Make(Capture(SqlActChargeField.Transport),222m,peer));
         var peerTotals=Canonical();

@@ -890,14 +890,26 @@ public partial class EstimateView
                     : "Сводная загружается, устарела или занята другой операцией. Повторите после обновления.";
     }
 
+    // The projected price and the exact native original were captured by
+    // different Snapshots. Do not edit if their completed versions differ.
+    private bool ScopedSummaryUnitPriceReady(SummaryRow row, string column, EstimateDocument estimate) =>
+        column == "m_uprice" && row.Kind == "pos" && !row.IsWork && !row.IsTransport &&
+        row.PositionId > 0 && row.MemberIds.Length == 1 && row.MemberIds[0] == row.PositionId &&
+        _visibleEstimateMode == "summary" && SummarySnapshotReady && ScopedEstimateReady(estimate) &&
+        _scopedSummaryCursor is { } summary && _scopedCursor is { } displayed &&
+        summary.Version == displayed.Version &&
+        _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) == true &&
+        _scopedCells is { } originals && originals.Numbers.ContainsKey((row.PositionId, "price"));
+
     private bool SummaryCellAllowed(SummaryRow row, string column)
     {
-        if (!SummaryWriteReady || _estimate is null ||
+        if (_estimate is not { } estimate ||
             SummaryGrid.ItemsSource is not ObservableCollection<SummaryRow> current ||
             !current.Any(candidate => ReferenceEquals(candidate, row))) return false;
         if (column == "supplier" && (row.MemberIds.Length == 0 || row.MemberIds.Any(id => id <= 0))) return false;
-        return SummaryCommandPolicy.CanEdit(row.Kind, column, row.IsTransport, row.IsWork,
-            row.MemberIds.Length, row.PositionId, _estimate.Locked);
+        if (!SummaryCommandPolicy.CanEdit(row.Kind, column, row.IsTransport, row.IsWork,
+                row.MemberIds.Length, row.PositionId, estimate.Locked)) return false;
+        return _scopedReadNonce is null ? SummaryWriteReady : ScopedSummaryUnitPriceReady(row, column, estimate);
     }
 
     internal void SummaryGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
@@ -1014,6 +1026,20 @@ public partial class EstimateView
         if (ids.Count == 0 && !row.IsTransport)
         {
             e.Cancel = true;
+            return;
+        }
+        if (_scopedReadNonce is not null)
+        {
+            try
+            {
+                var prepared = PrepareScopedNumeric("price", new Dictionary<long, string> { [row.PositionId] = text });
+                _ = SubmitScopedCellAsync(prepared, ids, row.Name, "price", text);
+            }
+            catch (Exception ex)
+            {
+                e.Cancel = true;
+                SetStatus(ex.Message, true);
+            }
             return;
         }
         _ = SummaryCommitAsync(column, ids, text, _summaryRevision);

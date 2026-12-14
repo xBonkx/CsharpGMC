@@ -57,6 +57,7 @@ public sealed class AttachmentWindow : Window
     private sealed record PendingAttachmentWrite(SqlWritePreparedCommand Command, SqlServerAttachments.NewFile[] Files,
         AttachmentReadbackOwner Owner, SqlWriteExecutionResult? Result = null);
     private PendingAttachmentWrite? _pendingWrite;
+    private sealed class AttachmentFencedCopiesRetainedException(string message) : InvalidOperationException(message) { }
     private string _revision = "";
     private string _objectFolder = "";
     private bool _archived = true;
@@ -594,7 +595,7 @@ public sealed class AttachmentWindow : Window
                     else
                         await RegisterScopedAsync(original!, files);
                 }
-                catch (Exception error) when (error is not SqlServerAttachments.RegistrationUnconfirmedException)
+                catch (Exception error) when (error is not (SqlServerAttachments.RegistrationUnconfirmedException or AttachmentFencedCopiesRetainedException))
                 {
                     // SQL never attempted COMMIT, or copying/validation failed before registration.
                     // Never remove a colliding destination or an unowned temporary file.
@@ -666,15 +667,27 @@ public sealed class AttachmentWindow : Window
                 _pendingWrite = null; // fresh FIFO refused dispatch
                 throw new InvalidOperationException(ack.Error ?? "Регистрация не отправлена.");
             }
-            if (ack.UnknownCommit || result is null || result.State == SqlWriteExecutionState.Unconfirmed)
+            var queriedJournal = ack.UnknownCommit || result is null || result.State == SqlWriteExecutionState.Unconfirmed;
+            if (queriedJournal)
                 result = await Task.Run(() => SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString, nonce, intent));
+            if (result is null)
+                throw new InvalidOperationException("Исход записи вложений не подтверждён.");
             if (SqlWriteReceipt.IsConfirmed(_writeSession, intent, result))
             {
                 _pendingWrite = pending with { Result = result };
                 return;
             }
-            if (result.State is SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced)
-                _pendingWrite = null;
+            switch (AttachmentFileRecovery.Disposition(result.State, queriedJournal))
+            {
+                case AttachmentFileRecovery.Result.BeforeCommitRejected:
+                    _pendingWrite = null;
+                    break;
+                case AttachmentFileRecovery.Result.FencedKeepCopies:
+                    _pendingWrite = null;
+                    if (pending.Files.Length != 0)
+                        throw new AttachmentFencedCopiesRetainedException("Запись не выполнена." + RetainedAttachmentPaths(pending));
+                    break;
+            }
             throw new InvalidOperationException(ack.Error ?? "Регистрация не подтверждена.");
         }
         catch (Exception error) when (_pendingWrite is not null)

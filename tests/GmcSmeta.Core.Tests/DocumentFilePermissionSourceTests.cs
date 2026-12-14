@@ -34,7 +34,7 @@ public sealed class DocumentFilePermissionSourceTests
         Assert.Contains("ownedPaths.Add(temp);", app);
         Assert.Contains("ownedPaths.Remove(temp);", app);
         Assert.Contains("ownedPaths.Add(dst);", app);
-        Assert.Contains("catch (Exception error) when (error is not SqlServerAttachments.RegistrationUnconfirmedException)", app);
+        Assert.Contains("catch (Exception error) when (error is not (SqlServerAttachments.RegistrationUnconfirmedException or AttachmentFencedCopiesRetainedException))", app);
         Assert.Contains("foreach (var path in ownedPaths)", app);
         Assert.DoesNotContain("if (File.Exists(temp)) File.Delete", app);
     }

@@ -12,6 +12,34 @@ public sealed class CostSummaryCommandScopeSourceTests
     }
 
     [Fact]
+    public void EmbeddedOwnedSummaryAdmitsOnlyExactSingleMaterialSalePrice()
+    {
+        var panel = Source("EstimateSummaryPanel.xaml");
+        Assert.Contains("SortMemberPath=\"m_uprice\"", panel);
+        Assert.Contains("Text=\"{Binding PriceUnitRaw, Mode=OneWay}\"", panel);
+        var source = Source("EstimateView.CostSummary.cs");
+        var gate = source.IndexOf("private bool ScopedSummaryUnitPriceReady", StringComparison.Ordinal);
+        var allowed = source.IndexOf("private bool SummaryCellAllowed", StringComparison.Ordinal);
+        Assert.True(gate >= 0 && allowed > gate);
+        var eligibility = source[gate..allowed];
+        Assert.Contains("column == \"m_uprice\"", eligibility);
+        Assert.Contains("row.MemberIds.Length == 1 && row.MemberIds[0] == row.PositionId", eligibility);
+        Assert.Contains("SummarySnapshotReady && ScopedEstimateReady(estimate)", eligibility);
+        Assert.Contains("summary.Version == displayed.Version", eligibility);
+        Assert.Contains("_scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) == true", eligibility);
+        Assert.Contains("originals.Numbers.ContainsKey((row.PositionId, \"price\"))", eligibility);
+        var commit = source.IndexOf("internal void SummaryGrid_CellEditEnding", allowed, StringComparison.Ordinal);
+        Assert.True(commit > allowed);
+        var owned = source.IndexOf("if (_scopedReadNonce is not null)", commit, StringComparison.Ordinal);
+        var legacy = source.IndexOf("_ = SummaryCommitAsync(column, ids, text, _summaryRevision);", commit, StringComparison.Ordinal);
+        Assert.True(owned > commit && legacy > owned);
+        Assert.Contains("if (!SummaryCellAllowed(row, column))", source[commit..owned]);
+        Assert.Contains("PrepareScopedNumeric(\"price\"", source[owned..legacy]);
+        Assert.Contains("SubmitScopedCellAsync(prepared, ids", source[owned..legacy]);
+        Assert.Contains("return;", source[owned..legacy]);
+    }
+
+    [Fact]
     public void StandaloneMarkupDoesNotTreatIneligibleSelectionAsAllRows()
     {
         var source = Source("CostSummaryPane.xaml.cs");
