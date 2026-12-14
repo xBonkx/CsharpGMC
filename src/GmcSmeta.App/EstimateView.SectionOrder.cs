@@ -21,6 +21,11 @@ public partial class EstimateView
 
     private async Task MoveSectionToAnchorAsync()
     {
+        if (_scopedReadNonce is not null)
+        {
+            await MoveScopedSectionToAnchorAsync();
+            return;
+        }
         if (CanQueueContextMove)
         {
             QueueSectionJumpFromPicker();

@@ -109,7 +109,7 @@ public partial class EstimateView
     private bool TryRenameSectionOnDoubleClick(MouseButtonEventArgs e)
     {
         if (e.ChangedButton != MouseButton.Left || e.ClickCount != 2 ||
-            Keyboard.Modifiers != ModifierKeys.None || EstimateGrid.IsReadOnly ||
+            Keyboard.Modifiers != ModifierKeys.None || (EstimateGrid.IsReadOnly && _scopedReadNonce is null) ||
             !EstimateGrid.IsEnabled || _visibleEstimateMode != "estimate" ||
             e.OriginalSource is not DependencyObject hit ||
             VisualAncestor<Button>(hit) is not null || GridEditInteraction.IsEditorInput(hit) ||
@@ -124,7 +124,9 @@ public partial class EstimateView
             !ReferenceEquals(EstimateGrid.CurrentItem, section) ||
             !ReferenceEquals(EstimateGrid.SelectedItem, section) ||
             EstimateGrid.SelectedItems.Count != 1 || !IsRealCommandRow(section) ||
-            !CanAppendImport(_serverRevision))
+            !(_scopedReadNonce is not null && _estimate is { } scopedDocument
+                ? ScopedStructureReady(scopedDocument, new[] { section }, reorder: false)
+                : CanAppendImport(_serverRevision)))
             return false;
 
         e.Handled = true;

@@ -97,6 +97,9 @@ public partial class EstimateView
         var rootsOnly = positionsOnly && selection.All(row =>
             row.Source.ParentPositionId is null && !row.Source.OutOfKp);
         var ordinaryAnchor = singleReal && !selected!.IsAreaSummary;
+        bool ScopedOrderReady() => document is not null && ScopedStructureReady(document, selection, reorder: true);
+        bool ScopedRenameReady() => document is not null && singleReal && selected!.IsSystem &&
+            ScopedStructureReady(document, selection, reorder: false);
         var emptyDocument = hit is null && _rows.Count == 0 && selection.Length == 0;
         var menu = new ContextMenu();
         if (HasCellRecovery)
@@ -167,14 +170,15 @@ public partial class EstimateView
             var block = selection.Length > 1 && IsRealCommandSelection(selection, allowAreaSummary: true) &&
                 selection.All(row => !row.IsSystem) && IsDragPilot();
             Add("Переместить вверх", () => MoveUp_Click(this, new RoutedEventArgs()),
-                canWrite && CanReorderEstimateRows && (selection.Length == 1 || block), "Alt+↑",
-                needsAnchor: !block);
+                canWrite && CanReorderEstimateRows && (selection.Length == 1 || block) || ScopedOrderReady(), "Alt+↑",
+                needsAnchor: !block, writeGuard: _scopedReadNonce is null ? null : ScopedOrderReady);
             Add("Переместить вниз", () => MoveDown_Click(this, new RoutedEventArgs()),
-                canWrite && CanReorderEstimateRows && (selection.Length == 1 || block), "Alt+↓",
-                needsAnchor: !block);
+                canWrite && CanReorderEstimateRows && (selection.Length == 1 || block) || ScopedOrderReady(), "Alt+↓",
+                needsAnchor: !block, writeGuard: _scopedReadNonce is null ? null : ScopedOrderReady);
             if (selected is { IsSystem: true } && selection.Length == 1)
                 Add("Переместить раздел…", async () => await MoveSectionToAnchorAsync(),
-                    canWrite && CanReorderEstimateRows && IsDragPilot());
+                    canWrite && CanReorderEstimateRows && IsDragPilot() || ScopedOrderReady(),
+                    writeGuard: _scopedReadNonce is null ? null : ScopedOrderReady);
         }
         if (realSelected && selected is { IsSystem: false })
             Add("Добавить комплектующее (без цены)",
@@ -245,7 +249,9 @@ public partial class EstimateView
             Add("Копировать систему…", () => CopySection_Click(this, new RoutedEventArgs()),
                 canWrite && ordinaryAnchor && CopySourceSystem(selected) is not null, glyph: "Copy");
             if (selected is { IsSystem: true, IsVirtual: false })
-                Add("Переименовать систему", () => RenameSection_Click(this, new RoutedEventArgs()), canWrite && ordinaryAnchor, "F2", glyph: "Edit");
+                Add("Переименовать систему", () => RenameSection_Click(this, new RoutedEventArgs()),
+                    canWrite && ordinaryAnchor || ScopedRenameReady(), "F2", glyph: "Edit",
+                    writeGuard: _scopedReadNonce is null ? null : ScopedRenameReady);
         }
         if (selected is { IsAreaSummary: true, IsVirtual: false })
             Add("Развернуть эту строку м² обратно", () => ExpandArea(selected.Id), canWrite && singleReal, glyph: "Undo");

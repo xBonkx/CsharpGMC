@@ -15,6 +15,15 @@ public sealed class SqlScopedOrderTests
         Assert.Throws<ArgumentException>(()=>SqlSectionOrderOriginal.RequirePermutation(Tree(),[10L,11L,12L]));
         Assert.Throws<ArgumentException>(()=>SqlSectionOrderOriginal.RequirePermutation(Tree(),[10L,11L,12L,12L]));
         Assert.Throws<ArgumentException>(()=>SqlSectionOrderOriginal.RequirePermutation(Tree(),[10L,11L,12L,99L]));
+        var displayed = new (long Id, long? ParentId)[] { (10,null),(11,10),(12,10),(13,null) };
+        Assert.True(SqlSectionOrderOriginal.MatchesDisplayedTree(Tree(), displayed));
+        Assert.False(SqlSectionOrderOriginal.MatchesDisplayedTree(Tree(), displayed.Reverse()));
+        Assert.False(SqlSectionOrderOriginal.MatchesDisplayedTree(Tree(), displayed.Take(3)));
+        Assert.False(SqlSectionOrderOriginal.MatchesDisplayedTree(Tree(), displayed.Select(x=>x.Id==12 ? (x.Id,(long?)13) : x)));
+        Assert.False(SqlSectionOrderOriginal.MatchesDisplayedTree(Tree().Select(x=>x.Id==11 ? x with { Order=21 } : x).ToArray(), displayed));
+        // Renumbering native gaps without changing visible siblings is harmless
+        // at capture, but the new exact order values are fenced by the command.
+        Assert.True(SqlSectionOrderOriginal.MatchesDisplayedTree(Tree().Select(x=>x with { Order=x.Order+100 }).ToArray(), displayed));
     }
 
     [Fact]

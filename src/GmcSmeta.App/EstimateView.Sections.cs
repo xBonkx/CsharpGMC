@@ -128,6 +128,11 @@ public partial class EstimateView
 
     private async void RenameSection_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedReadNonce is not null)
+        {
+            await RenameScopedSectionAsync();
+            return;
+        }
         if (_estimate?.Locked != false)
             return;
         if (_serverConflict)
@@ -672,6 +677,11 @@ public partial class EstimateView
 
     private async Task MoveSelectedAsync(int direction)
     {
+        if (_scopedReadNonce is not null)
+        {
+            await MoveScopedSelectionAsync(direction);
+            return;
+        }
         if (_estimate?.Locked != false) return;
         if (_moveReadbackPending && TryQueueMoveStep(direction)) return;
         if (!GridEditInteraction.TryCommitEditor(EstimateGrid) || !CanReorderEstimateRows)

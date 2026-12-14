@@ -129,6 +129,17 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async", Source("EstimateView.CostTotals.cs"));
         Assert.Contains("ApplyScopedArticleAsync(_scopedTotalsGridOriginal", Source("EstimateView.CostTotals.Queue.cs"));
         Assert.Contains("await ScopedUndoRedoAsync(undo)", Source("EstimateView.Undo.cs"));
+        var structure = Source("EstimateView.ScopedStructure.cs");
+        Assert.Contains("SqlSectionOrderOriginal.MatchesDisplayedTree", structure);
+        Assert.Contains("SqlPositionOrderCommand.CreateOwnedSchema32", structure);
+        Assert.Contains("SqlSectionRenameCommand.CreateOwnedSchema32", structure);
+        Assert.Contains("SqlSectionOrderCommand.CreateOwnedSchema32", structure);
+        Assert.Contains("await SubmitScopedEstimateAsync", structure);
+        Assert.Contains("await RenameScopedSectionAsync()", Source("EstimateView.Sections.cs"));
+        Assert.Contains("await MoveScopedSelectionAsync(direction)", Source("EstimateView.Sections.cs"));
+        Assert.Contains("await MoveScopedSectionToAnchorAsync()", Source("EstimateView.SectionOrder.cs"));
+        Assert.Contains("ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct)", scoped);
+        Assert.Contains("positions.CreateInverse(_scopedSession", scoped);
         Assert.Contains("SaveContractDiscount(targetConnection,targetContract,result.Percent,baselineRevision)", cells);
     }
 

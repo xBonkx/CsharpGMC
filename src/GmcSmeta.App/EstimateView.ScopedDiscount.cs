@@ -35,12 +35,15 @@ public partial class EstimateView
         DocRow? Metadata, DocRow? StageParent, CellWriteBaseline? CellBaseline,
         SqlWriteFeedCursor? ScopedCursor = null,
         SqlContractDiscountCommand.Original? DiscountOriginal = null,
-        SqlTotalsArticleOriginal? ArticleOriginal = null, SqlSmrModeOriginal? ModeOriginal = null);
+        SqlTotalsArticleOriginal? ArticleOriginal = null, SqlSmrModeOriginal? ModeOriginal = null,
+        IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? StructuralReadback = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
-    private Task<EstimateLoad> ReadOwnedEstimateSnapshotAsync(string nonce, CancellationToken token) =>
-        SqlFeedSnapshot.RunOwnedSchema32Async(_sqlConnectionString, nonce, (conn, tx, ct) =>
+    private Task<EstimateLoad> ReadOwnedEstimateSnapshotAsync(string nonce, CancellationToken token)
+    {
+        var pending = _scopedConfirmedReadback?.Command;
+        return SqlFeedSnapshot.RunOwnedSchema32Async(_sqlConnectionString, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
             var document = EstimateReader.LoadSqlAsync(conn, _contractId, ct, tx, includeDiscount: true)
@@ -64,9 +67,11 @@ public partial class EstimateView
                     try { articles = SqlTotalsArticleOriginal.Read(conn, tx, _contractId, ct, schema32Fixture: true); }
                     catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
             }
+            var structural = pending is null ? null : ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct);
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                null, null, metadata, null, null, cursor, discount, articles, mode);
+                null, null, metadata, null, null, cursor, discount, articles, mode, structural);
         }, token);
+    }
 
     private bool ScopedEstimateReady(EstimateDocument estimate) =>
         _scopedReadNonce is not null && _scopedCursor is not null &&
@@ -138,6 +143,9 @@ public partial class EstimateView
             {
                 SqlTotalsArticleCommand article => PrepareInverse(article.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlSmrModeCommand mode => PrepareInverse(mode.CreateInverse(_scopedSession, previous.Result, operation)),
+                SqlSectionRenameCommand rename => PrepareInverse(rename.CreateInverse(_scopedSession, previous.Result, operation)),
+                SqlSectionOrderCommand sections => PrepareInverse(sections.CreateInverse(_scopedSession, previous.Result, operation)),
+                SqlPositionOrderCommand positions => PrepareInverse(positions.CreateInverse(_scopedSession, previous.Result, operation)),
                 _ => throw new InvalidOperationException("Операция необратима.")
             };
             await SubmitScopedEstimateAsync(prepared, undo ? "Отмена" : "Повтор",
@@ -150,6 +158,9 @@ public partial class EstimateView
         {
             SqlTotalsArticleCommand article => SqlWriteExecutor.Prepare(article.Intent, article),
             SqlSmrModeCommand mode => SqlWriteExecutor.Prepare(mode.Intent, mode),
+            SqlSectionRenameCommand rename => SqlWriteExecutor.Prepare(rename.Intent, rename),
+            SqlSectionOrderCommand sections => SqlWriteExecutor.Prepare(sections.Intent, sections),
+            SqlPositionOrderCommand positions => SqlWriteExecutor.Prepare(positions.Intent, positions),
             _ => throw new InvalidOperationException()
         };
     }
@@ -167,7 +178,8 @@ public partial class EstimateView
         else
         {
             _scopedRedo.Clear();
-            if (prepared.Adapter is SqlTotalsArticleCommand or SqlSmrModeCommand)
+            if (prepared.Adapter is SqlTotalsArticleCommand or SqlSmrModeCommand or
+                SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand)
                 Append(_scopedUndo);
             else _scopedUndo.Clear(); // explicit irreversible financial barrier
         }
@@ -340,6 +352,9 @@ public partial class EstimateView
                 return discount.Acts.Any(act => act.Id == change.Target.Id &&
                     change.After.Equals(SqlWriteValue.From(act.Rate)));
             }
+            if (pending.Command.Adapter is SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand)
+                return loaded.StructuralReadback is { } native &&
+                    native.TryGetValue(change.Target, out var value) && change.After.Equals(value);
             if (loaded.ArticleOriginal is not { } articles || articles.ContractId != _contractId ||
                 change.Target.Entity != SqlWriteEntity.Contract || change.Target.Id != articles.ContractId) return false;
             if (change.Target.Field == "smr_mode") return change.After.Equals(articles.SmrMode);

@@ -31,6 +31,20 @@ internal sealed class SqlSectionOrderOriginal
             throw new SqlWriteDependencyException("Only a two-level section tree is admitted.");
     }
 
+    // The WPF SortKey is a flattened display index, not the native SQL
+    // order value. Compare exact membership/parents and sibling ordering,
+    // then retain the native values for the command's transaction CAS.
+    internal static bool MatchesDisplayedTree(IReadOnlyList<Entry> entries,
+        IEnumerable<(long Id, long? ParentId)> displayed)
+    {
+        RequireTree(entries);
+        var children = entries.ToLookup(e => e.ParentId);
+        var expected = children[null].OrderBy(e => e.Order).ThenBy(e => e.Id)
+            .SelectMany(root => new[] { root }.Concat(children[root.Id].OrderBy(e => e.Order).ThenBy(e => e.Id)))
+            .Select(e => (e.Id, e.ParentId));
+        return expected.SequenceEqual(displayed.Take(MaxSections + 1));
+    }
+
     internal static long[] RequirePermutation(IReadOnlyList<Entry> entries, IEnumerable<long> requested)
     {
         RequireTree(entries);
