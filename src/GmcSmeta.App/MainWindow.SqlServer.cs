@@ -16,7 +16,7 @@ public partial class MainWindow
     // shell cannot silently route subsequent object/document actions to legacy.
     // R62/R63 will supply the initial binding at application startup.
     private string? _ownedShellNonce;
-    private string? ScopedShellNonce => (PageHost.Content as EstimateView)?.ScopedNonce ?? _ownedShellNonce;
+    private string? ScopedShellNonce => (PageHost?.Content as EstimateView)?.ScopedNonce ?? _ownedShellNonce;
 
     private void RetainScopedShellBinding()
     {
@@ -439,10 +439,20 @@ public partial class MainWindow
         RetainScopedShellBinding();
         _pendingEstimateFocus = focusPosition;
         _pendingEstimateActs = showActs;
-        _estimateCache.Remove(restored.Id);
-        _estimateCacheOrder.Remove(restored.Id);
-        var page = new EstimateView(_serverConn, restored, connection, nonce);
-        CacheEstimate(restored.Id, page);
+        ActivateDocumentsWorkspace();
+        EstimateView page;
+        if (cached is not null && cached.ScopedNonce == nonce && cached.MatchesDocumentIdentity(restored))
+        {
+            page = cached;
+            page.RequireScopedRefreshOnAttach();
+        }
+        else
+        {
+            _estimateCache.Remove(restored.Id);
+            _estimateCacheOrder.Remove(restored.Id);
+            page = new EstimateView(_serverConn, restored, connection, nonce);
+            CacheEstimate(restored.Id, page);
+        }
         ShowPage(page);
         _selectedObject = null;
         _openDocumentId = restored.Id;
