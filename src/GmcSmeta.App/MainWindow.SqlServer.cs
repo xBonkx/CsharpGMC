@@ -16,7 +16,27 @@ public partial class MainWindow
     // shell cannot silently route subsequent object/document actions to legacy.
     // R62/R63 will supply the initial binding at application startup.
     private string? _ownedShellNonce;
-    private string? ScopedShellNonce => (PageHost?.Content as EstimateView)?.ScopedNonce ?? _ownedShellNonce;
+    private SqlWriteFeedCursor? _ownedShellCursor;
+    private string? ScopedShellNonce => _ownedShellNonce ?? (PageHost?.Content as EstimateView)?.ScopedNonce;
+
+    // A shell may outlive its editor. Preserve the journal generation, not
+    // merely the fixture nonce. A cached older editor is not a new protocol.
+    private SqlWriteFeedCursor? ScopedShellCursor
+    {
+        get
+        {
+            var owner = PageHost?.Content as EstimateView;
+            if (owner?.ScopedNonce is { } nonce && _ownedShellNonce is not null && nonce != _ownedShellNonce)
+                return null;
+            var current = owner?.ScopedCursor;
+            if (current is null) return _ownedShellCursor;
+            if (_ownedShellCursor is null || current.IsCompletedContinuationOf(_ownedShellCursor)) return current;
+            return _ownedShellCursor.IsCompletedContinuationOf(current) ? _ownedShellCursor : null;
+        }
+    }
+
+    private SqlWriteFeedCursor RequireScopedShellCursor() =>
+        ScopedShellCursor ?? throw new InvalidOperationException("S-01: допуск не подтверждён или поколение протокола изменилось. Откройте исходную тестовую сессию заново.");
 
     private void RetainScopedShellBinding()
     {
@@ -24,12 +44,18 @@ public partial class MainWindow
         {
             if (_ownedShellNonce is not null && _ownedShellNonce != nonce)
                 throw new InvalidOperationException("Изменился допуск S-01.");
+            var cursor = ScopedShellCursor;
             _ownedShellNonce = nonce;
+            // Do not replace retained evidence with another journal generation.
+            if (cursor is not null) _ownedShellCursor = cursor;
         }
     }
 
     private void PublishScopedObjectRows(Workspace.ScopedObjectNavigation navigation)
     {
+        if (!navigation.Cursor.IsCompletedContinuationOf(RequireScopedShellCursor()))
+            throw new SqlWriteDependencyException("Изменилось поколение протокола навигации S-01.");
+        _ownedShellCursor = navigation.Cursor;
         ++_navigationDataGeneration;
         CancelNavigationRefresh();
         _objects.RemoveAll(o => o.Id == navigation.Object.Id);
@@ -200,7 +226,7 @@ public partial class MainWindow
             EstimateDocument estimate;
             if (route.Nonce is { } nonce)
             {
-                var displayed = route.ScopedOwner?.ScopedCursor;
+                var displayed = route.Cursor;
                 estimate = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, token) =>
                 {
                     _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, displayed);
@@ -373,7 +399,7 @@ public partial class MainWindow
         var full = fullId is int id ? _docs.FirstOrDefault(d => d.Id == id && d.ObjectId == doc.ObjectId &&
             d.Kind == "kp" && !d.IsStage && !d.StageRest && !d.IsKpArchived) : null;
         if (stages && (full is null || !CanStartDocumentMutation(full))) return;
-        var cursor = route.ScopedOwner?.ScopedCursor;
+        var cursor = route.Cursor;
         var mode = CurrentMode;
         var page = PageHost.Content;
         using var cancellation = new CancellationTokenSource();
@@ -448,7 +474,7 @@ public partial class MainWindow
                 a != b && _docs.Any(d => d.Id == a && d.ObjectId == doc.ObjectId && CanStartDocumentMutation(d)) &&
                 _docs.Any(d => d.Id == b && d.ObjectId == doc.ObjectId && CanStartDocumentMutation(d));
             var dialog = new CompareDialog(connection, doc.Id, docs, route.Nonce, doc.ObjectId,
-                route.ScopedOwner?.ScopedCursor, route.Nonce is null ? null : SelectionCurrent) { Owner = this };
+                route.Cursor, route.Nonce is null ? null : SelectionCurrent) { Owner = this };
             dialog.ShowDialog();
         }
         catch (Exception ex)
@@ -559,11 +585,14 @@ public partial class MainWindow
         if (_estimateCache.TryGetValue(restored.Id, out var cached) && !cached.CanTransferDocument)
             throw new InvalidOperationException("Документ содержит незавершённые локальные операции.");
         RetainScopedShellBinding();
+        var cursor = RequireScopedShellCursor();
         _pendingEstimateFocus = focusPosition;
         _pendingEstimateActs = showActs;
         ActivateDocumentsWorkspace();
         EstimateView page;
-        if (cached is not null && cached.ScopedNonce == nonce && cached.MatchesDocumentIdentity(restored))
+        if (cached is not null && cached.ScopedNonce == nonce && cached.ScopedCursor is { } cachedCursor &&
+            (cursor.IsCompletedContinuationOf(cachedCursor) || cachedCursor.IsCompletedContinuationOf(cursor)) &&
+            cached.MatchesDocumentIdentity(restored))
         {
             page = cached;
             page.RequireScopedRefreshOnAttach();
@@ -572,7 +601,7 @@ public partial class MainWindow
         {
             _estimateCache.Remove(restored.Id);
             _estimateCacheOrder.Remove(restored.Id);
-            page = new EstimateView(_serverConn, restored, connection, nonce);
+            page = new EstimateView(_serverConn, restored, connection, nonce, cursor);
             CacheEstimate(restored.Id, page);
         }
         ShowPage(page);

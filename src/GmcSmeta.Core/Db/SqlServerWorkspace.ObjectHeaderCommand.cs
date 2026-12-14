@@ -58,10 +58,11 @@ public static partial class SqlServerWorkspace
 
         // All displayed values and allowed tags are captured before user input.
         // Never recapture the selected tag after the modal returns.
-        internal static Task<DialogBasis> CaptureDialogAsync(string cs,string nonce,long id,CancellationToken token=default) =>
+        internal static Task<DialogBasis> CaptureDialogAsync(string cs,string nonce,long id,CancellationToken token=default,
+            SqlWriteFeedCursor? displayed=null) =>
             SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
             {
-                var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,null,null,null);
+                var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed,null,null);
                 if (checkpoint.Cursor.IsPartial || !checkpoint.EnabledKinds.Contains(FixtureKind))
                     throw new SqlWriteDependencyException("Изменение свойств объекта не допущено.");
                 var values=Read(conn,tx,id,false);

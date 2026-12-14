@@ -70,7 +70,7 @@ public partial class MainWindow
     {
         var mode = CurrentMode;
         var page = PageHost.Content;
-        var cursor = route.ScopedOwner?.ScopedCursor;
+        var cursor = route.Cursor;
         bool CurrentScopedTarget() => DocumentFileRouteCurrent(route) && mode == CurrentMode &&
             ReferenceEquals(page, PageHost.Content) && CanStartDocumentMutation(doc) &&
             DocumentLocallyCurrent(doc) && _objects.Any(o => Equals(o, obj)) &&

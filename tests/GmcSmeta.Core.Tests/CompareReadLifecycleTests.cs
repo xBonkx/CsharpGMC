@@ -70,7 +70,7 @@ public sealed class CompareReadLifecycleTests
             scoped.IndexOf("DocumentCompare.CompareDocuments", StringComparison.Ordinal));
         var shell = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MainWindow.SqlServer.cs"));
         Assert.Contains("var route = CaptureDocumentFileRoute(connection);", shell);
-        Assert.Contains("route.ScopedOwner?.ScopedCursor, route.Nonce is null ? null : SelectionCurrent", shell);
+        Assert.Contains("route.Cursor, route.Nonce is null ? null : SelectionCurrent", shell);
         var ui = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "CompareDialog.xaml.cs"));
         Assert.Contains("await _readGate.WaitAsync(token)", ui);
         Assert.Contains("finally { _readGate.Release(); }", ui);

@@ -25,7 +25,7 @@ public sealed class NavigationMutationFenceSourceTests
             Assert.True(project > open);
             Assert.DoesNotContain("RequireLegacyWorkspace(read, token)", nav[open..project]);
         }
-        Assert.Contains("await Workspace.ReadOwnedNavigationAsync(connection, nonce, token)", nav);
+        Assert.Contains("await Workspace.ReadOwnedNavigationAsync(connection, nonce, token, RequireScopedShellCursor())", nav);
         Assert.Contains("await Workspace.ReadOwnedNavigationAsync(connection, nonce, token, displayed)", nav);
         Assert.Equal(2, nav.Split("await Workspace.ReadOwnedNavigationAsync(", StringSplitOptions.None).Length - 1);
     }

@@ -344,10 +344,12 @@ public sealed class CatalogWindow : Window
 
     public CatalogWindow(string connectionString) : this(connectionString,null,static()=>true) { }
 
-    internal CatalogWindow(string connectionString,string? ownedNonce,Func<bool> routeCurrent)
+    internal CatalogWindow(string connectionString,string? ownedNonce,Func<bool> routeCurrent,
+        SqlWriteFeedCursor? displayed = null)
     {
         _connectionString = connectionString;
         _catalogNonce=ownedNonce;
+        _catalogCursor=displayed;
         _catalogRouteCurrent=routeCurrent;
         if(ownedNonce is not null) SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString,ownedNonce);
         var builder = new SqlConnectionStringBuilder(connectionString);

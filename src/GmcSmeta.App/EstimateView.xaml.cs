@@ -126,7 +126,10 @@ public partial class EstimateView : UserControl
 
     // Explicit isolated S-01 binding. The ordinary constructor keeps the
     // legacy reader/writer; this route never falls back to it.
-    internal EstimateView(DbConnection conn, DocRow doc, string sqlConnectionString, string? scopedNonce)
+    private readonly SqlWriteFeedCursor? _scopedLaunchCursor;
+
+    internal EstimateView(DbConnection conn, DocRow doc, string sqlConnectionString, string? scopedNonce,
+        SqlWriteFeedCursor? scopedLaunchCursor = null)
     {
         _contractId = doc.Id;
         _objectId = doc.ObjectId;
@@ -136,6 +139,9 @@ public partial class EstimateView : UserControl
         _sqlConnectionString = !string.IsNullOrWhiteSpace(sqlConnectionString)
             ? sqlConnectionString
             : throw new InvalidOperationException("Для редактора требуется SQL Server.");
+        if (scopedLaunchCursor is { IsPartial: true } || scopedLaunchCursor is not null && scopedNonce is null)
+            throw new ArgumentException("Для S-01 требуется полный исходный cursor и nonce.", nameof(scopedLaunchCursor));
+        _scopedLaunchCursor = scopedLaunchCursor;
         if (scopedNonce is not null)
         {
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(_sqlConnectionString, scopedNonce);

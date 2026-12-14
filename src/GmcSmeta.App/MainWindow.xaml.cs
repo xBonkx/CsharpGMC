@@ -415,7 +415,7 @@ public partial class MainWindow : Window
         ActivateDocumentsWorkspace();
         if (NavigationTree.SelectedItem is TreeViewItem node) node.IsSelected = false;
         if (_directorView is null || _directorView.OwnedNonce != nonce)
-            _directorView = CreateDirectorView(nonce, (PageHost.Content as EstimateView)?.ScopedCursor);
+            _directorView = CreateDirectorView(nonce, nonce is null ? null : RequireScopedShellCursor());
         ResetPageSelection();
         ShowPage(_directorView);
         StatusText.Text = "Сводка по объектам · SQL Server";
@@ -791,7 +791,7 @@ public partial class MainWindow : Window
     }
 
     private sealed record DocumentFileRoute(string Connection, EstimateView? ScopedOwner, string? Nonce,
-        long NavigationGeneration);
+        long NavigationGeneration, SqlWriteFeedCursor? Cursor);
 
     private DocumentFileRoute? CaptureDocumentFileRoute(string connection)
     {
@@ -799,15 +799,18 @@ public partial class MainWindow : Window
         // An explicitly admitted shell retains its protocol after leaving an
         // estimate. Object cards and the tree must not reopen legacy windows.
         var nonce = ScopedShellNonce;
+        var cursor = nonce is null ? null : ScopedShellCursor;
+        if (nonce is not null && cursor is null) return null;
         if (nonce is not null && PageHost.Content is EstimateView owner)
             return owner.CanOpenOwnedFiles(connection, nonce)
-                ? new(connection, owner, nonce, _estimateOpenGeneration) : null;
-        return new(connection, null, nonce, _estimateOpenGeneration);
+                ? new(connection, owner, nonce, _estimateOpenGeneration, cursor) : null;
+        return new(connection, null, nonce, _estimateOpenGeneration, cursor);
     }
 
     private bool DocumentFileRouteCurrent(DocumentFileRoute route) =>
         !_startupClosed && route.Connection == _sqlConnectionString &&
         route.NavigationGeneration == _estimateOpenGeneration && route.Nonce == ScopedShellNonce &&
+        (route.Nonce is null || ScopedShellCursor?.IsCompletedContinuationOf(route.Cursor) == true) &&
         (route.ScopedOwner is { } owner
             ? ReferenceEquals(PageHost.Content, owner) && owner.CanOpenOwnedFiles(route.Connection, route.Nonce!)
             : route.Nonce is null || PageHost.Content is not EstimateView);
@@ -1418,7 +1421,7 @@ public partial class MainWindow : Window
             bool ContextCurrent() => DocumentFileRouteCurrent(route) &&
                 (contractId is null || target is not null && DocumentLocallyCurrent(target));
             if (route.Nonce is not null && !ContextCurrent()) return;
-            new HistoryWindow(connection, contractId, route.Nonce, route.ScopedOwner?.ScopedCursor,
+            new HistoryWindow(connection, contractId, route.Nonce, route.Cursor,
                 route.Nonce is null ? null : ContextCurrent) { Owner = this }.ShowDialog();
         }
         catch (Exception ex)

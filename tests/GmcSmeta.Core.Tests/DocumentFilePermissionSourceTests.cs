@@ -78,7 +78,7 @@ public sealed class DocumentFilePermissionSourceTests
         Assert.Contains("owner.CanOpenOwnedFiles(connection, nonce)", main);
         Assert.Contains("ReferenceEquals(PageHost.Content, owner)", main);
         Assert.Contains("var nonce = ScopedShellNonce;", main);
-        Assert.Contains("return new(connection, null, nonce, _estimateOpenGeneration);", main);
+        Assert.Contains("return new(connection, null, nonce, _estimateOpenGeneration, cursor);", main);
         Assert.Contains("route.NavigationGeneration == _estimateOpenGeneration && route.Nonce == ScopedShellNonce", main);
         Assert.Contains("route.Nonce is null || PageHost.Content is not EstimateView", main);
         Assert.DoesNotContain("return new(connection, null, null);", main);

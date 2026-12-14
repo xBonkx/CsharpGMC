@@ -45,8 +45,9 @@ public partial class MainWindow
             bool IsCurrent()=>!_startupClosed && ScopedShellNonce==nonce && _sqlConnectionString==connection &&
                 CurrentMode==NavigationMode.Kp && !_objectCardTransitionPending && ReferenceEquals(PageHost.Content,ObjectPage) &&
                 _estimateOpenGeneration==generation && _selectedObject is { Archived:false } current && current.Id==id;
-            var basis=await HeaderCommand.CaptureDialogAsync(connection,nonce,id);
-            if(!IsCurrent()) return;
+            var displayed=RequireScopedShellCursor();
+            var basis=await HeaderCommand.CaptureDialogAsync(connection,nonce,id,displayed:displayed);
+            if(!IsCurrent() || !basis.Cursor.IsCompletedContinuationOf(ScopedShellCursor)) return;
             var dialog=new ObjectDialog(basis.DisplayTags,basis.Display,mode:NavigationMode.Kp) {Owner=this};
             if(dialog.ShowDialog()!=true || dialog.Values is not { } values || !IsCurrent()) return;
             var command=HeaderCommand.Create(nonce,basis.SelectForm(values.Form),values,Guid.NewGuid(),_objectHeaderSession,

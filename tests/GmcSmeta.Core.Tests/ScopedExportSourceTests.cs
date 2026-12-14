@@ -29,7 +29,7 @@ public sealed class ScopedExportSourceTests
         Assert.Contains("EstimateReader.LoadSqlAsync(conn, contractId, token, transaction, includeDiscount: true)", source);
         Assert.Contains("SqlServerKpRequisites.Read(conn, contractId, transaction, token)", source);
         Assert.Contains("CaptureDocumentFileRoute(connectionString)", source);
-        Assert.Contains("route.ScopedOwner?.ScopedCursor", source);
+        Assert.Contains("route.Cursor", source);
         var projection = source[source.IndexOf("private static KpSnapshot ReadKpPrintProjection", StringComparison.Ordinal)..
             source.IndexOf("private static KpSnapshot LoadKpPrintData(string connectionString, DocRow", StringComparison.Ordinal)];
         Assert.DoesNotContain("SqlServerDatabase.Revision", projection);

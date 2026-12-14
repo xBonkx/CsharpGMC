@@ -65,7 +65,7 @@ public partial class MainWindow
                 if(_sqlConnectionString is not { } connection || (nonce is null && !SqlWritesEnabled)) return;
                 bool Current()=>!_startupClosed && connection==_sqlConnectionString &&
                     nonce==ScopedShellNonce && (nonce is not null || SqlWritesEnabled);
-                new CatalogWindow(connection,nonce,Current) { Owner=this }.ShowDialog();
+                new CatalogWindow(connection,nonce,Current,nonce is null ? null : RequireScopedShellCursor()) { Owner=this }.ShowDialog();
             },"Book",local: true);
             catalog.IsEnabled=SqlWritesEnabled || ScopedShellNonce is not null;
             top.Items.Add(catalog);
@@ -245,12 +245,12 @@ public partial class MainWindow
         var navigation = _estimateOpenGeneration;
         var mode = CurrentMode;
         var host = PageHost.Content;
-        var displayed = route.ScopedOwner?.ScopedCursor;
+        var displayed = route.Cursor;
         bool Current() => WorkspaceNavigationPolicy.CanContinueCommand(navigation, _estimateOpenGeneration,
             connection, _sqlConnectionString, _startupClosed, _ready) &&
             DocumentFileRouteCurrent(route) &&
             (route.Nonce is null || mode == CurrentMode && ReferenceEquals(PageHost.Content, host) &&
-                (displayed is null || route.ScopedOwner?.ScopedCursor is { } current &&
+                (displayed is null || ScopedShellCursor is { } current &&
                     current.IsCompletedContinuationOf(displayed)));
         if (!Current()) return;
         var dialog = new GlobalSearchWindow(connection, route.Nonce, displayed,
@@ -347,7 +347,7 @@ public partial class MainWindow
         try
         {
             var loaded = nonce is not null
-                ? await Workspace.ReadOwnedNavigationAsync(connection, nonce, token)
+                ? await Workspace.ReadOwnedNavigationAsync(connection, nonce, token, RequireScopedShellCursor())
                 : await Task.Run(() =>
             {
                 StartupTrace.Mark("main_navigation_refresh_begin");
@@ -449,6 +449,13 @@ public partial class MainWindow
         using var cancellation = new CancellationTokenSource();
         var token = cancellation.Token;
         var nonce = ScopedShellNonce;
+        if (nonce is not null)
+        {
+            var shell = RequireScopedShellCursor();
+            if (displayed is null || shell.IsCompletedContinuationOf(displayed)) displayed = shell;
+            else if (!displayed.IsCompletedContinuationOf(shell))
+                throw new SqlWriteDependencyException("Изменилось поколение протокола навигации S-01.");
+        }
         var loaded = nonce is not null
             ? await Workspace.ReadOwnedNavigationAsync(connection, nonce, token, displayed)
             : await Task.Run(() =>

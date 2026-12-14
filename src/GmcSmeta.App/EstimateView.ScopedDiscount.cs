@@ -92,6 +92,8 @@ public partial class EstimateView
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
                 probeCursor: mayReuse ? probeCursor : null, probeKinds: probeKinds);
             var cursor = checkpoint.Cursor;
+            if (_scopedLaunchCursor is not null && !cursor.IsCompletedContinuationOf(_scopedLaunchCursor))
+                throw new SqlWriteDependencyException("Изменилось поколение исходного протокола S-01.");
             var enabled = checkpoint.EnabledKinds;
             if (checkpoint.Unchanged)
                 return new EstimateLoad(null, publishedRevision, null, null, null, null, null,

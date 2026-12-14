@@ -50,8 +50,9 @@ public partial class MainWindow
             {
                 if (source is EstimateView editing && !editing.CanTransferDocument)
                     throw new InvalidOperationException("Завершите текущие правки и сверку.");
+                var displayed = RequireScopedShellCursor();
                 var cursor = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce,
-                    (conn, tx, ct) => SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct), default);
+                    (conn, tx, ct) => SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed), default);
                 if (_startupClosed || _sqlConnectionString != connection || ScopedShellNonce != nonce ||
                     generation != _estimateOpenGeneration ||
                     !ReferenceEquals(source, PageHost.Content)) return;

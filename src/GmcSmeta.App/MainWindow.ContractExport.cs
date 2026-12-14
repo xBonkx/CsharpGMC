@@ -119,7 +119,7 @@ public partial class MainWindow
         var route = CaptureDocumentFileRoute(connectionString);
         if (route is null || !DocumentFileRouteCurrent(route)) return;
         var nonce = route.Nonce;
-        var displayed = route.ScopedOwner?.ScopedCursor;
+        var displayed = route.Cursor;
         // Python kp_export._default_file: object-based name, number and date.
         var prefix = doc.Kind switch
         {
