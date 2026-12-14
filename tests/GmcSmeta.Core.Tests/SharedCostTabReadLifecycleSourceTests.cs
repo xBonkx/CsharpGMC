@@ -28,7 +28,9 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         var load = source[start..end];
         var worker = load.IndexOf("await Task.Run(async () =>", StringComparison.Ordinal);
         Assert.True(worker >= 0);
-        var workerEnd = load.IndexOf("}, token);", worker, StringComparison.Ordinal);
+        var legacyOpen = load.IndexOf("SqlServerDatabase.OpenAsync(connection, token)", worker, StringComparison.Ordinal);
+        Assert.True(legacyOpen > worker);
+        var workerEnd = load.IndexOf("}, token);", legacyOpen, StringComparison.Ordinal);
         Assert.True(workerEnd > worker);
         // The owned branch publishes separately before the legacy worker.
         // Match the corresponding legacy publication, not that earlier guard.
@@ -44,6 +46,34 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.Contains("!ConfirmCostTabRevision(expected,", load[publication..]);
         Assert.Contains("if (request.IsCurrent)", load[publication..]);
         Assert.Contains("request.Dispose();", load[publication..]);
+    }
+
+    [Fact]
+    public void ScopedSummaryUsesActualCursorAndNeverOpensLegacyWriteBaseline()
+    {
+        var summary = Read("EstimateView.CostSummary.cs");
+        var start = summary.IndexOf("if (nonce is not null)", StringComparison.Ordinal);
+        var end = summary.IndexOf("using var conn = await SqlServerDatabase.OpenAsync", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var scoped = summary[start..end];
+        Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", scoped);
+        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", scoped);
+        Assert.Contains("transaction: tx, rehearsalSchema: 32", scoped);
+        Assert.Contains("return (Data: summary, Cursor: cursor)", scoped);
+        Assert.Contains("Baseline: (CellWriteBaseline?)null", scoped);
+        Assert.DoesNotContain("RevisionAsync", scoped);
+        Assert.DoesNotContain("ReadCellWriteBaseline", scoped);
+        Assert.True(scoped.IndexOf("}, token);", StringComparison.Ordinal) <
+            scoped.IndexOf("PrepareSummaryProjection", StringComparison.Ordinal));
+        Assert.Contains("snapshot.Cursor?.IsCompletedContinuationOf(displayed) != true", summary);
+        Assert.Contains("ReferenceEquals(_scopedSummaryOwner, _scopedCursor)", summary);
+        Assert.Contains("_scopedSummaryCursor = _scopedSummaryOwner = null;", summary);
+        Assert.Contains("HasGridEdit(SummaryGrid)) return;", summary);
+        Assert.Contains("SummaryWriteReady => _scopedReadNonce is null", summary);
+        var roundTrip = Read("EstimateView.SummaryRoundTrip.cs");
+        Assert.Contains("if (_scopedReadNonce is not null)", roundTrip);
+        Assert.Contains("SummaryExcel_Click(sender, e);", roundTrip);
+        Assert.Contains("if (_scopedReadNonce is not null || _summaryExcelCancellation", roundTrip);
     }
 
     [Fact]
