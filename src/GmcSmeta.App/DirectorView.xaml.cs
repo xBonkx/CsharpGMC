@@ -59,6 +59,8 @@ public sealed class DirectorPreviewRow
 public partial class DirectorView : UserControl
 {
     private readonly string _connectionString;
+    internal string? OwnedNonce { get; }
+    private SqlWriteFeedCursor? _ownedCursor;
     private readonly System.Threading.SemaphoreSlim _readGate = new(1, 1);
     private long _loadGeneration;
     private bool _snapshotReady;
@@ -67,9 +69,11 @@ public partial class DirectorView : UserControl
     private CancellationTokenSource? _exportCancellation;
     public event Action<int>? ObjectOpenRequested;
 
-    public DirectorView(string connectionString)
+    public DirectorView(string connectionString, string? ownedNonce = null, SqlWriteFeedCursor? displayed = null)
     {
         _connectionString = connectionString;
+        OwnedNonce = ownedNonce;
+        _ownedCursor = displayed;
         InitializeComponent();
         Loaded += (_, _) => _ = ReloadAsync();
         Unloaded += (_, _) =>
@@ -144,11 +148,14 @@ public partial class DirectorView : UserControl
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
             StartupTrace.Mark("director_load_begin");
             var cached = _snapshots.GetValueOrDefault(mode);
-            var data = await Task.Run(() => BuildSnapshot(_connectionString, mode, cached, token), token);
+            var displayed = _ownedCursor;
+            var data = await Task.Run(() => BuildSnapshot(_connectionString, mode, cached, token,
+                OwnedNonce, displayed), token);
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
             if (data.Day != DateTime.Today)
                 throw new InvalidOperationException("Дата изменилась во время загрузки. Обновите сводку.");
-            _snapshots[mode] = data;
+            if (OwnedNonce is null) _snapshots[mode] = data;
+            else _ownedCursor = data.Cursor ?? throw new InvalidOperationException("Нет подтверждённого снимка S-01.");
             DirectorGrid.ItemsSource = data.Rows;
             TileTotalValue.Text = Money.Format(data.Total);
             TileClosedValue.Text = $"{Money.Format(data.Closed)}  ·  {Pct(data.Total != 0m ? data.Closed / data.Total * 100m : null)}";
@@ -185,13 +192,15 @@ public partial class DirectorView : UserControl
     private static string DisplayText(string value) =>
         value.Replace('\u00A0', ' ').Replace('\u202F', ' ');
     private sealed record DirectorSnapshot(List<DirectorPreviewRow> Rows,
-        decimal Total, decimal Closed, decimal Out, decimal Earned, string Revision, DateTime Day);
+        decimal Total, decimal Closed, decimal Out, decimal Earned, string Revision, DateTime Day,
+        SqlWriteFeedCursor? Cursor);
 
     private static DirectorSnapshot BuildSnapshot(string connectionString, string mode,
-        DirectorSnapshot? cached, CancellationToken token)
+        DirectorSnapshot? cached, CancellationToken token, string? nonce, SqlWriteFeedCursor? displayed)
     {
-        var snapshot = SqlServerDirector.ReadIfChanged(connectionString, mode,
-            cached?.Revision ?? "", cached?.Day, token);
+        var snapshot = nonce is null
+            ? SqlServerDirector.ReadIfChanged(connectionString, mode, cached?.Revision ?? "", cached?.Day, token)
+            : SqlServerDirector.ReadOwned(connectionString, nonce, mode, displayed, token);
         if (snapshot is null) return cached ?? throw new InvalidOperationException("Нет снимка сводки.");
         var rows = snapshot.Rows;
         var items = new List<DirectorPreviewRow>(rows.Count);
@@ -245,7 +254,7 @@ public partial class DirectorView : UserControl
             sumOut += d.OutCost;
             sumEarned += d.Earned;
         }
-        return new DirectorSnapshot(items, sumTotal, sumClosed, sumOut, sumEarned, snapshot.Revision, snapshot.Day);
+        return new DirectorSnapshot(items, sumTotal, sumClosed, sumOut, sumEarned, snapshot.Revision, snapshot.Day, snapshot.Cursor);
     }
 
     private void Mode_Changed(object sender, SelectionChangedEventArgs e)
