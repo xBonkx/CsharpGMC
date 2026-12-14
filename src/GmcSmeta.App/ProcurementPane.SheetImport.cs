@@ -261,14 +261,8 @@ public partial class ProcurementPane
             var nr = row.FirstCell().Address.RowNumber;
             var name = Get(nr, "name");
             if (string.IsNullOrWhiteSpace(name)) continue;
-            long? id = null;
-            var idText = Get(nr, "id");
-            if (idText.Length > 0)
-            {
-                if (!long.TryParse(idText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) || value <= 0)
-                    throw new FormatException($"Строка {nr}: неверный ID позиции.");
-                id = value;
-            }
+            var id = columns.TryGetValue("id", out var idColumn)
+                ? ReadProcurementSheetPositionId(sheet.Cell(nr,idColumn),nr) : null;
             var qty = ParseMoney(Get(nr, "qty"), "количество", nr);
             decimal? cost = null;
             if (Get(nr, "cost") is var rawCost && rawCost.Length > 0)
@@ -289,4 +283,30 @@ public partial class ProcurementPane
         }
         return result;
     }
+    // Excel preserves only fifteen decimal digits for numeric cells. An
+    // adjacent large Int64 ID may already have rounded to this value before
+    // ClosedXML sees it; exact larger native IDs must be entered as text.
+    private static long? ReadProcurementSheetPositionId(IXLCell cell,int worksheetRow)
+    {
+        if(cell.HasFormula)
+            throw new FormatException($"Строка {worksheetRow}: ID позиции не может быть формулой.");
+        if(cell.DataType==XLDataType.Blank) return null;
+        if(cell.DataType==XLDataType.Number)
+        {
+            var number=cell.GetDouble();
+            if(double.IsFinite(number) && number>=1d && number<=999_999_999_999_999d &&
+                number==Math.Truncate(number))
+                return (long)number;
+            throw new FormatException($"Строка {worksheetRow}: введите точный ID целым числом до 15 цифр или текстом.");
+        }
+        if(cell.DataType==XLDataType.Text)
+        {
+            var text=cell.GetString().Trim();
+            if(text.Length==0) return null;
+            if(long.TryParse(text,NumberStyles.Integer,CultureInfo.InvariantCulture,out var id) && id>0)
+                return id;
+        }
+        throw new FormatException($"Строка {worksheetRow}: неверный ID позиции.");
+    }
+
 }

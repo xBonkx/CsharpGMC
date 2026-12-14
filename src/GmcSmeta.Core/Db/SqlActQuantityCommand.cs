@@ -48,7 +48,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     // calculation, irrespective of signature. Retain their exact identity
     // and native quantity, not merely a potentially equal rounded sum.
     private const int MaxOtherLines = 4096; // bounded exact evidence, independent of lock count
-    internal sealed record OtherLine(long LineId, long ActId, long PositionId, SqlWriteValue Quantity);
+    internal sealed record OtherLine(long LineId,long ActId,long PositionId,SqlWriteValue Quantity,
+        SqlWriteValue? HistoricalPrice=null,SqlWriteValue? HistoricalWorkPrice=null,SqlWriteValue? Formula=null);
     private const int MaxFixedExtras=64;
     internal sealed record FixedExtra(long LineId,long PositionId,SqlWriteValue Quantity,SqlWriteValue Price,SqlWriteValue WorkPrice,
         string Formula="");
@@ -144,6 +145,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // acquire three per-other-line read locks for the same protected data.
         var covered=original.OtherLines.SelectMany(OtherLineDependencies)
             .Select(dependency=>dependency.Target).ToHashSet();
+        covered.Add(new(SqlWriteEntity.Act,original.Header.ActId,"quantity_peer_native_fields"));
         // Full graphs exclusively own the act's quantity_graph gate; every
         // ordinary quantity writer also takes the selected position aggregates.
         // Logical quantity/formula/history targets remain exact journal/CAS
@@ -286,7 +288,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
               AND (SELECT COUNT(*) FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.act_lines'))=7
               AND p.id IN (
             """ + string.Join(",",names) + ") ORDER BY p.id; " +
-            "SELECT TOP (" + (MaxOtherLines + 1) + ") al.id,al.act_id,al.position_id,al.qty " +
+            "SELECT TOP (" + (MaxOtherLines + 1) + ") al.id,al.act_id,al.position_id,al.qty,al.price,al.work_price,al.qty_formula " +
             "FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id " +
             "WHERE a.contract_id=@cid AND a.id<>@act AND al.position_id IN (" +
             string.Join(",",names) + ") ORDER BY al.id;" +
@@ -349,8 +351,17 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             var amount=reader.GetDouble(3);
             if(!double.IsFinite(amount) || amount<0 || amount>1_000_000_000_000d)
                 throw new SqlWriteDependencyException("Other-act native quantity is not reversible.");
+            SqlWriteValue NativeMoney(int ordinal)
+            {
+                if(reader.IsDBNull(ordinal)) return SqlWriteValue.From(null);
+                var value=reader.GetDouble(ordinal);
+                if(!double.IsFinite(value)) throw new SqlWriteDependencyException("Other-act native money is invalid.");
+                return SqlWriteValue.From(value);
+            }
+            var formula=reader.IsDBNull(6)?null:reader.GetString(6);
+            if(formula is { Length: >1024 }) throw new SqlWriteDependencyException("Other-act formula exceeds the reviewed evidence limit.");
             otherLines.Add(new(SqlInteger.ReadInt64(reader,0),SqlInteger.ReadInt64(reader,1),
-                SqlInteger.ReadInt64(reader,2),SqlWriteValue.From(amount)));
+                SqlInteger.ReadInt64(reader,2),SqlWriteValue.From(amount),NativeMoney(4),NativeMoney(5),SqlWriteValue.From(formula)));
         }
         if(reader.NextResult()!=(fullFormulaScope||positional) ||
             otherLines.Select(line=>(line.ActId,line.PositionId)).Distinct().Count()!=otherLines.Count)
@@ -428,6 +439,12 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             yield return new(new(SqlWriteEntity.Position,row.PositionId,"price"),row.Price);
             yield return new(new(SqlWriteEntity.Position,row.PositionId,"work_price"),row.WorkPrice);
         }
+        // One fingerprint target, no extra SQL lock per historical field.
+        // Existing position Aggregate and exact peer reread remain authoritative.
+        if(original.OtherLines.Length!=0)
+            yield return new(new(SqlWriteEntity.Act,original.Header.ActId,"quantity_peer_native_fields"),
+                SqlWriteValue.From(SqlActSignatureCommand.Digest(original.OtherLines.Select(l=>new
+                {l.LineId,l.HistoricalPrice,l.HistoricalWorkPrice,l.Formula}))));
         foreach(var line in original.OtherLines)
             foreach(var dependency in OtherLineDependencies(line)) yield return dependency;
     }

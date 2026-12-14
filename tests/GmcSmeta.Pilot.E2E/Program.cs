@@ -13,6 +13,8 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
+        if (args.Length==1 && args[0]=="--r66-pair-controller-self-check")
+            return SqlR66PairedController.SelfCheck();
         if (args.Length==1 && args[0]=="--r66-observation-self-check")
             return SqlR66NoteObservation.SelfCheck();
         if (args.Contains(SqlR66NoteObservation.Flag,StringComparer.Ordinal))

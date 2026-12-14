@@ -47,21 +47,43 @@ public static class SqlServerSpecUpdate
         return new SpecSqlPreview(rev, diff, doc.Blocker);
     }
 
-    public static IReadOnlyList<SpecSqlHistory> ReadHistory(string connectionString, long contractId)
+    public static IReadOnlyList<SpecSqlHistory> ReadHistory(string connectionString, long contractId,
+        CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         using var conn = SqlServerDatabase.Open(connectionString);
+        return ReadHistoryInSnapshot(conn, null, contractId, token);
+    }
+
+    internal static Task<IReadOnlyList<SpecSqlHistory>> ReadOwnedHistoryAsync(string connectionString, string nonce,
+        long contractId, SqlWriteFeedCursor displayed, CancellationToken token) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
+        {
+            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            return ReadHistoryInSnapshot(conn, tx, contractId, ct);
+        }, token);
+
+    private static IReadOnlyList<SpecSqlHistory> ReadHistoryInSnapshot(SqlConnection conn, SqlTransaction? tx,
+        long contractId, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
         using var cmd = new SqlCommand(
             @"SELECT id,created_at,[user],[file],title,total_before,total_after,data
-              FROM dbo.spec_revisions WHERE contract_id=@id ORDER BY id DESC", conn);
+              FROM dbo.spec_revisions WHERE contract_id=@id ORDER BY id DESC", conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         var result = new List<SpecSqlHistory>();
-        using var r = cmd.ExecuteReader();
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var r = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
         while (r.Read())
+        {
+            token.ThrowIfCancellationRequested();
             result.Add(new SpecSqlHistory(
                 SqlInteger.ReadInt64(r, 0),
                 Convert.ToDateTime(r.GetValue(1), CultureInfo.InvariantCulture),
                 Text(r, 2), Text(r, 3), Text(r, 4), Decimal(r, 5),
                 Decimal(r, 6), Text(r, 7)));
+        }
+        token.ThrowIfCancellationRequested();
         return result;
     }
 
@@ -78,7 +100,7 @@ public static class SqlServerSpecUpdate
             "WHERE contract_id=@id ORDER BY id DESC", conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         using var registration = SqlReadCancellation.Register(cmd, token);
-        using var r = SqlReadCancellation.ExecuteReader(cmd, token);
+        using var r = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
         var found = r.Read();
         token.ThrowIfCancellationRequested();
         if (!found) return null;

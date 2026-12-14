@@ -361,7 +361,7 @@ public sealed class AttachmentWindow : Window
         bool CanPublish() => !token.IsCancellationRequested && owner.IsLoaded && validTarget();
         try
         {
-            var row = await Task.Run(async () =>
+            var selection = await Task.Run(async () =>
             {
                 var original = ownedSchema32Nonce is { } nonce
                     ? await SqlServerAttachments.CaptureOpenSelectionOwnedSchema32Async(connectionString, nonce,
@@ -370,7 +370,7 @@ public sealed class AttachmentWindow : Window
                 var entries = original?.Entries ?? SqlServerAttachments.Read(connectionString, contractId, token).Entries;
                 var id = SignedPdfSelection.DirectId(entries.Select(entry =>
                     new SignedPdfSelection.Entry(entry.Id, entry.Role, entry.IsPrimary)));
-                if (id is null) return null;
+                if (id is null) return (Row: (AttachmentRow?)null, ObjectId: original?.ObjectId);
                 var expected = entries.Single(entry => entry.Id == id);
                 var selected = ToRow(expected);
                 ValidateOpenFile(selected, signedOnly: true);
@@ -385,12 +385,13 @@ public sealed class AttachmentWindow : Window
                         throw new SqlWriteDependencyException("Основной PDF изменился. Откройте список заново.");
                     RequireSameOpenEntry(expected, fresh.Entries);
                 }
-                return selected;
+                return (Row: (AttachmentRow?)selected, ObjectId: original?.ObjectId);
             }, token);
             if (!CanPublish()) return;
-            if (row is null)
+            if (selection.Row is not { } row)
             {
-                new AttachmentWindow(connectionString, contractId, title, signedOnly: true, ownedSchema32Nonce: ownedSchema32Nonce)
+                new AttachmentWindow(connectionString, contractId, title, signedOnly: true, ownedSchema32Nonce: ownedSchema32Nonce,
+                    expectedObjectId: selection.ObjectId)
                     { Owner = owner }.ShowDialog();
                 return;
             }

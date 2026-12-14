@@ -393,20 +393,49 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
                 change.Target.Field + ": «" + Display(change.Expected) + "» → «" + Display(change.Desired) + "»";
             audit.Add("(@ts,@user,N'contract',@id,N'update'," + details + ",@id,NULL)");
         }
+        // A different article may commit before this row is actually updated.
+        // Deleted values at our UPDATE (not the earlier read) pin the real
+        // unselected predecessor without an extra lock or SQL round trip.
+        var unselected = SqlTotalsArticlePolicy.Articles.Where(a => !articles.Contains(a)).ToArray();
+        foreach (var article in unselected)
+            output.Add("deleted.[" + SqlTotalsArticlePolicy.Column(article) + "]");
         var actualColumns = Enumerable.Range(0, output.Count).Select(i => "v" + i.ToString(CultureInfo.InvariantCulture)).ToArray();
         cmd.CommandText = "SET NOCOUNT ON; DECLARE @actual TABLE(" +
-            string.Join(",", actualColumns.Select(c => c + " float NULL")) + "); UPDATE dbo.contracts SET " +
-            string.Join(",", setters) + " OUTPUT " + string.Join(",", output) + " INTO @actual WHERE id=@id AND object_id=@object AND " +
+            string.Join(",", actualColumns.Select(c => c + " float NULL")) +
+            ",locked_before bit NULL,mode_before nvarchar(max) NULL); UPDATE dbo.contracts SET " +
+            string.Join(",", setters) + " OUTPUT " + string.Join(",", output) +
+            ",deleted.locked,deleted.smr_mode INTO @actual WHERE id=@id AND object_id=@object AND " +
             string.Join(" AND ", guards) + "; IF @@ROWCOUNT<>1 THROW 51007,'Guarded totals article changed',1; " +
             "INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id) VALUES " +
             string.Join(",", audit) + "; IF @@ROWCOUNT<>" + audit.Count.ToString(CultureInfo.InvariantCulture) +
-            " THROW 51007,'Totals audit incomplete',1; SELECT " + string.Join(",", actualColumns) + " FROM @actual;";
+            " THROW 51007,'Totals audit incomplete',1; SELECT " + string.Join(",", actualColumns) + ",locked_before,mode_before FROM @actual;" +
+            (FixtureNonce is not null ? SqlPlainPositionRead.WithSchema32Eligibility(SqlTotalsArticleOriginal.OriginalSql) :
+                SqlTotalsArticleOriginal.OriginalSql);
         using var reader = cmd.ExecuteReader();
         if (!reader.Read()) throw new InvalidDataException("Missing totals article receipt.");
         var actual = new SqlWriteAppliedChange[articles.Length];
         for (var i = 0; i < actual.Length; i++)
             actual[i] = new(intent.Changes[i].Target, ReadValue(i * 2), ReadValue(i * 2 + 1));
-        if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous totals article receipt.");
+        var untouched = new SqlWriteValue[unselected.Length];
+        for (var i = 0; i < untouched.Length; i++) untouched[i] = ReadValue(actual.Length * 2 + i);
+        var lockedBefore = SqlWriteValue.From(SqlFlag.Read(reader, actualColumns.Length));
+        var modeBefore = SqlWriteValue.From(reader.IsDBNull(actualColumns.Length + 1)
+            ? null : reader.GetString(actualColumns.Length + 1));
+        if (reader.Read() || !reader.NextResult()) throw new InvalidDataException("Ambiguous totals article receipt.");
+        // OUTPUT reflects the UPDATE, not later writes by contract or audit triggers.
+        // Reuse the same bounded eligibility/identity projection after all DML.
+        var final = SqlTotalsArticleOriginal.ReadCurrentResult(reader, original.ContractId, default,
+            schema32Fixture: FixtureNonce is not null);
+        if (reader.NextResult()) throw new InvalidDataException("Unexpected totals article verification result.");
+        if (!current.SameIdentity(final) || !lockedBefore.Equals(final.Locked) || !modeBefore.Equals(final.SmrMode))
+            throw new SqlWriteDependencyException("Totals document dependencies changed during the write.");
+        foreach (var article in SqlTotalsArticlePolicy.Articles)
+        {
+            var index = Array.IndexOf(articles, article);
+            var expected = index >= 0 ? actual[index].After : untouched[Array.IndexOf(unselected, article)];
+            if (!final.Value(article).Equals(expected))
+                throw new SqlWriteDependencyException("Totals article verification changed a selected or unrelated value.");
+        }
         return new(intent, actual);
 
         SqlWriteValue ReadValue(int ordinal) => SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetDouble(ordinal));

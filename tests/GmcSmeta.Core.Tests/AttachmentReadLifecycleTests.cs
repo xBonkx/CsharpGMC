@@ -103,6 +103,24 @@ public sealed class AttachmentReadLifecycleTests
 
 
     [Fact]
+    public void SignedPdfChooserKeepsTheOriginalOwnedObjectWhenNoDirectFileIsSelected()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "AttachmentWindow.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "AttachmentWindow.cs"));
+        var start = source.IndexOf("internal static async Task OpenSignedAsync", StringComparison.Ordinal);
+        var end = source.IndexOf("private static void RequireSameOpenEntry", StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var open = source[start..end];
+        Assert.Contains("if (id is null) return (Row: (AttachmentRow?)null, ObjectId: original?.ObjectId);", open);
+        Assert.Contains("expectedObjectId: selection.ObjectId", open);
+        Assert.Contains("_openedObjectId = expectedObjectId;", source);
+        Assert.Contains("expected != scopedOwner.ObjectId", source);
+    }
+
+    [Fact]
     public void ReadBatchesContextAndEntriesButRetainsRevisionAndWriteLocks()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

@@ -32,5 +32,28 @@ internal static class ProcurementSheetImportPlacementChecks
         if(plan[0].State!="READY" || plan[0].WorkbookRow(rows)!=6 ||
             plan[1].RowNumber!=3 || plan[1].State!="BLOCKED" || plan[1].WorkbookRow(rows)!=9)
             throw new InvalidOperationException("Import changed compact SQL indexes or reports the wrong blocked workbook row.");
+
+        // A numeric cell may already have lost ID digits in Excel before
+        // import. The same 16-digit identifier as text must remain exact.
+        sheet.Cell(6,2).Value=999_999_999_999_999d;
+        if(ProcurementPane.ParseProcurementSheet(sheet)[0].PositionId!=999_999_999_999_999L)
+            throw new InvalidOperationException("An exact 15-digit numerical ID was rejected.");
+        sheet.Cell(6,2).Value="1000000000000001";
+        if(ProcurementPane.ParseProcurementSheet(sheet)[0].PositionId!=1_000_000_000_000_001L)
+            throw new InvalidOperationException("An exact long textual ID was changed.");
+        sheet.Cell(6,2).Value=1_000_000_000_000_001d;
+        RejectPositionId("15 цифр");
+        sheet.Cell(6,2).Value=101.5d;
+        RejectPositionId("целым числом");
+        sheet.Cell(6,2).FormulaA1="101";
+        RejectPositionId("формулой");
+
+        void RejectPositionId(string reason)
+        {
+            try { _=ProcurementPane.ParseProcurementSheet(sheet); }
+            catch(FormatException ex) when(ex.Message.Contains("Строка 6:",StringComparison.Ordinal) &&
+                ex.Message.Contains(reason,StringComparison.Ordinal)) { return; }
+            throw new InvalidOperationException("An ambiguous position ID reached import preview.");
+        }
     }
 }

@@ -326,6 +326,47 @@ internal static class SqlSchema32FinancialFieldsChecks
         AV(SqlTotalsArticle.TransportCost,120d);
         Pass("s1_schema32_article_undo_redo_preserves_foreign_procurement");
 
+        // Trigger mutations execute after UPDATE OUTPUT. Neither a rewritten
+        // target nor collateral SQL NULL on another article may commit.
+        var triggerBasis=A();
+        using(var triggerConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var trigger=new SqlCommand("""
+            CREATE TRIGGER dbo.s1_fixture_article_after_update ON dbo.contracts AFTER UPDATE AS
+            BEGIN
+                SET NOCOUNT ON;
+                IF TRIGGER_NESTLEVEL()>1 OR NOT UPDATE(transport_amount) RETURN;
+                UPDATE c SET transport_amount=901
+                FROM dbo.contracts c JOIN inserted i ON i.id=c.id WHERE i.transport_amount=705;
+                UPDATE c SET pnr_amount=NULL
+                FROM dbo.contracts c JOIN inserted i ON i.id=c.id WHERE i.transport_amount=706;
+            END;
+            """,triggerConn))
+        {
+            trigger.ExecuteNonQuery();
+            try
+            {
+                foreach(var value in new[]{705m,706m})
+                {
+                    var disturbed=Article(triggerBasis,SqlTotalsArticle.TransportAmount,value);
+                    var failed=Execute(disturbed.Intent,disturbed);
+                    Check(failed.State==SqlWriteExecutionState.Rejected &&
+                        failed.ErrorType==nameof(SqlWriteDependencyException),
+                        "Article trigger collateral escaped final native verification.");
+                    AV(SqlTotalsArticle.TransportAmount,triggerBasis.Value(SqlTotalsArticle.TransportAmount).Value);
+                    AV(SqlTotalsArticle.PnrAmount,triggerBasis.Value(SqlTotalsArticle.PnrAmount).Value);
+                    using var journal=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations WHERE operation_id=@id",triggerConn);
+                    journal.Parameters.Add("@id",SqlDbType.UniqueIdentifier).Value=disturbed.Intent.OperationId;
+                    Check((long)journal.ExecuteScalar()! == 0L,"Rejected trigger write left an operation receipt.");
+                }
+            }
+            finally
+            {
+                trigger.CommandText="DROP TRIGGER dbo.s1_fixture_article_after_update;";
+                trigger.ExecuteNonQuery();
+            }
+        }
+        Pass("s1_schema32_article_rejects_trigger_rewritten_and_collateral_amounts");
+
         var articleBoot=SqlTotalsArticleFeed.CaptureOwnedSchema32Async(cs,nonce,contract,SqlPositionFeedFields.ContractTotalsArticles)
             .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
         var articleGate=new SqlNoteFeedPublicationGate(articleBoot.View,articleBoot.Cursor);
