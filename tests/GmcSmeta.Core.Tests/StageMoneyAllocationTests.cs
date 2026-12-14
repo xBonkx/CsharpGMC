@@ -53,6 +53,8 @@ public sealed class StageMoneyAllocationTests
         Assert.Contains("if (pending.Count == 128) FlushWrites();", source);
         Assert.Contains("Any(count => count != 1)", source);
         Assert.Contains("ReadStageSmrMany(conn, tx, childStages", source);
+        Assert.Contains("TotalParentMoney(parts)", source);
+        Assert.Contains("return parts;", source);
         Assert.Contains("stages.Chunk(128)", source);
         Assert.Contains("StageMoneyAllocation.RoundParent(calculatedSmr[stage.Id])", source);
         Assert.Contains("reader.NextResult() != (index + 1 < chunk.Length)", source);
@@ -63,7 +65,7 @@ public sealed class StageMoneyAllocationTests
         Assert.Contains("if (mode == \"pos\") smr = Money.Round2(smr)", money);
         foreach (var core in new[] { "SaveStageMoneyCore", "SaveStageSystemsCore" })
         {
-            var start = money.IndexOf("private static void " + core, StringComparison.Ordinal);
+            var start = money.IndexOf("internal static IReadOnlyList<ParentMoneyPart>? " + core, StringComparison.Ordinal);
             Assert.True(start >= 0);
             var end = money.IndexOf("\n    }", start, StringComparison.Ordinal);
             Assert.True(end > start);

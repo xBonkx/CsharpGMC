@@ -281,7 +281,6 @@ internal static class SqlSchema32StructuralChecks
         SqlStageTargetCommand SetStageMoney(decimal smr,decimal transport,Guid owner)=>
             SqlStageTargetCommand.CreateMoneyOwnedSchema32(nonce,StageMoneyBasis(),smr,transport,null,Guid.NewGuid(),owner);
         var explicitBasis=StageMoneyBasis();
-        var explicitStage=explicitBasis.Money.Stages.Single(s=>s.Id==stages[1].Stage);
         var explicitMoney=SetStageMoney(41.25m,8.75m,session);
         var staleMoney=SetStageMoney(99m,99m,peer);
         var explicitAck=Applied(explicitMoney.Intent,explicitMoney);
@@ -294,6 +293,13 @@ internal static class SqlSchema32StructuralChecks
             "Explicit stage money or parent aggregate not confirmed.");
         Check(Execute(staleMoney.Intent,staleMoney).State==SqlWriteExecutionState.Rejected,
             "Stale explicit stage money applied.");
+        var moneyUndo=explicitMoney.CreateInverse(session,explicitAck,Guid.NewGuid());
+        var moneyUndoAck=Applied(moneyUndo.Intent,moneyUndo);
+        Check(StageMoneyBasis().Digest==explicitBasis.Digest,"Own stage money inverse did not restore exact native amounts.");
+        var moneyRedo=moneyUndo.CreateInverse(session,moneyUndoAck,Guid.NewGuid());
+        var moneyRedoAck=Applied(moneyRedo.Intent,moneyRedo);
+        Check(StageMoneyBasis().Digest==explicitAfter.Digest,"Own stage money redo did not restore exact native amounts.");
+        var delayedMoneyUndo=moneyRedo.CreateInverse(session,moneyRedoAck,Guid.NewGuid());
         var systemBasis=StageMoneyBasis();
         var systemAmounts=systemBasis.Finance!.Systems.ToDictionary(s=>s.Id,_=>12.5m);
         Check(systemAmounts.Count>0,"Missing stage system fixture.");
@@ -305,6 +311,18 @@ internal static class SqlSchema32StructuralChecks
             systemAfter.Finance!.Systems.All(s=>s.Amount.Equals(SqlWriteValue.From(12.5d))) &&
             systemAfter.Money.Smr.Equals(SqlWriteValue.From((double)systemAfter.ParentSmr)),
             "Stage system money and parent aggregate not confirmed.");
+        Check(Execute(delayedMoneyUndo.Intent,delayedMoneyUndo).State==SqlWriteExecutionState.Rejected,
+            "Stage money inverse overwrote a later system-mode change.");
+        var nextSystems=SqlStageTargetCommand.CreateSystemsOwnedSchema32(nonce,systemAfter,
+            systemAmounts.ToDictionary(p=>p.Key,_=>23.75m),Guid.NewGuid(),peer);
+        var nextSystemsAck=Applied(nextSystems.Intent,nextSystems);
+        var nextSystemsUndo=nextSystems.CreateInverse(peer,nextSystemsAck,Guid.NewGuid());
+        var nextSystemsUndoAck=Applied(nextSystemsUndo.Intent,nextSystemsUndo);
+        Check(StageMoneyBasis().Digest==systemAfter.Digest,"Own systems inverse did not restore exact native amounts.");
+        var nextSystemsRedo=nextSystemsUndo.CreateInverse(peer,nextSystemsUndoAck,Guid.NewGuid());
+        Applied(nextSystemsRedo.Intent,nextSystemsRedo);
+        Check(StageMoneyBasis().Finance!.Systems.All(s=>s.Amount.Equals(SqlWriteValue.From(23.75d))),
+            "Own systems redo did not restore exact native amounts.");
         Pass("s1_schema32_stage_independent_money_and_systems_atomic_receipt");
         var delayedTarget=StageTarget(1,222m,session);
         var creationParent=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>

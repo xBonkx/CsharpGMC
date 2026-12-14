@@ -31,6 +31,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
     private readonly (decimal Smr, decimal Transport) expectedParent;
     private readonly bool refreshParent;
     private readonly SqlWriteScopePlan scope;
+    private Original? confirmedReadback;
 
     private SqlStageTargetCommand(string nonce, Original original, decimal? sum, Guid operation, Guid session,
         (decimal Smr, decimal Transport)? moneyEdit = null, IReadOnlyDictionary<long, decimal>? systemEdit = null)
@@ -193,9 +194,15 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Сумма подписанного этапа не изменяется.");
         var parts = SqlServerStages.ReadParentMoneyParts(conn, tx, fullId, force: true)
             ?? throw new SqlWriteDependencyException("Нет расчётного состава этапов.");
-        var plan = SqlServerStages.TotalParentMoney(parts);
         var finance = includeMoney ? ReadFinance(conn, tx, fullId, stageId, token) : null;
         token.ThrowIfCancellationRequested();
+        return BuildOriginal(h, money, parts, finance);
+    }
+
+    private static Original BuildOriginal(SqlStageRenameCommand.Original h, NativeMoney money,
+        IReadOnlyList<SqlServerStages.ParentMoneyPart> parts, FinancialOriginal? finance)
+    {
+        var plan = SqlServerStages.TotalParentMoney(parts);
         return new(h, money, plan.Smr, plan.Transport,
             SqlActSignatureCommand.Digest(new { h, money, parts, finance }), parts, finance);
     }
@@ -236,16 +243,20 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         if (current.Digest != original.Digest || current.Identity != h ||
             !current.Money.Stages.SequenceEqual(original.Money.Stages))
             throw new SqlWriteDependencyException("Состав этапов или суммы изменились после подтверждения.");
+        IReadOnlyList<SqlServerStages.ParentMoneyPart>? actualParts = null;
         if (moneyEdit is { } edit)
-            SqlServerStages.SaveStageMoneyCore(conn, tx, h.FullId, h.StageId, edit.Smr, edit.Transport, sum);
+            actualParts = SqlServerStages.SaveStageMoneyCore(conn, tx, h.FullId, h.StageId, edit.Smr, edit.Transport, sum);
         else if (systemEdit is not null)
-            SqlServerStages.SaveStageSystemsCore(conn, tx, h.FullId, h.StageId, systemEdit);
+            actualParts = SqlServerStages.SaveStageSystemsCore(conn, tx, h.FullId, h.StageId, systemEdit);
         else
         {
             if (sum is not null) SqlServerStages.WriteStageTarget(conn, tx, h.FullId, h.StageId, sum);
             if (refreshParent)
                 SqlServerStages.WriteParentMoney(conn, tx, h.FullId, current.ParentSmr, current.ParentTransport);
         }
+        if (current.Finance is not null && (actualParts is null ||
+            SqlServerStages.TotalParentMoney(actualParts) != expectedParent))
+            throw new InvalidDataException("Расчёт денежных итогов полного КП не подтверждён.");
         var after = ReadNative(conn, tx, h, default);
         var expectedRows = current.Money.Stages.Select(s => s.Id == h.StageId ? expectedStage : s);
         if (!after.Stages.SequenceEqual(expectedRows) ||
@@ -255,16 +266,17 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
             throw new InvalidDataException("Сумма этапа или пересчёт полного КП не подтверждены.");
         var savedStage = after.Stages.Single(s => s.Id == h.StageId);
         IReadOnlyDictionary<long, SqlWriteValue>? savedSystems = null;
+        FinancialOriginal? confirmed = null;
         if (current.Finance is { } finance)
         {
-            var confirmed = ReadFinance(conn, tx, h.FullId, h.StageId, default);
+            confirmed = ReadFinance(conn, tx, h.FullId, h.StageId, default);
             var expectedSystems = finance.Systems.Select(s => systemEdit is null ? s :
                 s with { Amount = SqlWriteValue.From((double)systemEdit[s.Id]) });
             if (confirmed.HasProtectedDocuments || !confirmed.Systems.SequenceEqual(expectedSystems))
                 throw new InvalidDataException("Не подтверждены суммы систем или зависимые документы этапа.");
             savedSystems = confirmed.Systems.ToDictionary(s => s.Id, s => s.Amount);
         }
-        return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected,
+        var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected,
             c.Target.Entity == SqlWriteEntity.System ? savedSystems![c.Target.Id] :
             c.Target.Id == h.StageId ? c.Target.Field switch
             {
@@ -272,5 +284,35 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
                 "transport_amount" => savedStage.Transport, _ => throw new InvalidDataException("Unexpected stage receipt target.")
             } : c.Target.Field switch { "smr_mode" => after.Mode, "smr_amount" => after.Smr,
                 "transport_amount" => after.Transport, _ => throw new InvalidDataException("Unexpected parent receipt target.") })));
+        // Keep only the transaction's actual post-write money projection.
+        // Never reconstruct history from a later UI refresh or another user's read.
+        if (confirmed is not null && actualParts is not null && sum is null)
+            confirmedReadback = BuildOriginal(h, after, actualParts, confirmed);
+        return receipt;
+    }
+
+    internal SqlStageTargetCommand CreateInverse(Guid owner, SqlWriteExecutionResult result, Guid operation)
+    {
+        var inverse = SqlWriteUndoStep.FromConfirmed(owner, Intent, result).CreateInverse(operation, FixtureKind);
+        var after = confirmedReadback ?? throw new InvalidOperationException("Нет обратимого подтверждённого снимка денег этапа.");
+        var before = original.Money.Stages.Single(s => s.Id == original.Identity.StageId);
+        SqlStageTargetCommand command;
+        if (moneyEdit is not null)
+        {
+            command = CreateMoneyOwnedSchema32(FixtureNonce, after, ExactDecimal(before.Smr),
+                ExactDecimal(before.Transport), null, operation, owner);
+        }
+        else if (systemEdit is not null && before.Mode.Value is "systems" && original.Finance is { } finance)
+        {
+            command = CreateSystemsOwnedSchema32(FixtureNonce, after,
+                finance.Systems.ToDictionary(s => s.Id, s => ExactDecimal(s.Amount)), operation, owner);
+        }
+        else throw new InvalidOperationException("Структурная смена режима или подпись этапа не отменяются как деньги.");
+        if (!command.Intent.Changes.SequenceEqual(inverse.Changes))
+            throw new InvalidOperationException("Точное обратное изменение денег этапа не подтверждено.");
+        return command;
+
+        static decimal ExactDecimal(SqlWriteValue value) => value.Value is double number
+            ? Money.FromDouble(number) : throw new InvalidOperationException("Нет точной исходной денежной суммы.");
     }
 }

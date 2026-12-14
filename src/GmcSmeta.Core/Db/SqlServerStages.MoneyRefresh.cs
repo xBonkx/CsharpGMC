@@ -8,10 +8,15 @@ namespace GmcSmeta.Core.Db;
 public static partial class SqlServerStages
 {
     /// <summary>Деньги полного КП при разбивке по подписанным этапам (stages.sync_parent_money).</summary>
-    private static void SyncParentMoney(SqlConnection conn, SqlTransaction tx, long fullId)
+    private static IReadOnlyList<ParentMoneyPart>? SyncParentMoney(SqlConnection conn, SqlTransaction tx, long fullId)
     {
-        if (ReadParentMoney(conn, tx, fullId) is { } amounts)
+        var parts = ReadParentMoneyParts(conn, tx, fullId);
+        if (parts is not null)
+        {
+            var amounts = TotalParentMoney(parts);
             WriteParentMoney(conn, tx, fullId, amounts.Smr, amounts.Transport);
+        }
+        return parts;
     }
 
     // One calculation for legacy sync and scoped target confirmation. Force

@@ -22,6 +22,8 @@
 
 14.12.2026 — R17 PARTIAL: existing owned stage target adapter supports explicit independent stage SMR/transport (including first target) and exact full system amount changes through the legacy transaction-local money writers. Shared per-stage parent contributions preserve existing rounding; exact intended stage/system/parent amounts are checked before receipt; stale financial snapshots and protected linked documents reject. Existing structural Pilot expanded. Normal UI, unsigned proportional refresh, exact inverse and runtime acceptance remain open. No compile/SQL/WPF/performance run; no DB/release.
 
+14.12.2026 — R17 follow-up: exact own undo/redo for reversible independent stage SMR/transport and existing systems-mode amounts from the same transactional parent calculation/readback; no second aggregate read for history. Reject lifecycle/mode transitions, non-reproducible native originals and stale aggregate inverse. Existing structural Pilot covers undo/redo and rejection after a later mode change; existing source check adjusted to the shared transaction-local core return. No compile/SQL/WPF/performance run; no DB/release.
+
 ## Результат для сотрудников
 
 Независимые изменения сохраняются без общего замка программы **и без замка всей сметы**. Разные сметы, разные строки одной сметы и независимые поля одной строки не получают ложных конфликтов и не выстраиваются в общую очередь. Одна ячейка и действительно связанные операции согласуются с проверкой исходных значений. Чужие изменения не теряются; конфликт одной команды не сбрасывает остальные независимые правки; Undo отменяет только собственные подтверждённые изменения.

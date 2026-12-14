@@ -104,7 +104,7 @@ public static partial class SqlServerStages
         tx.Commit();
     }
 
-    internal static void SaveStageMoneyCore(SqlConnection conn, SqlTransaction tx,
+    internal static IReadOnlyList<ParentMoneyPart>? SaveStageMoneyCore(SqlConnection conn, SqlTransaction tx,
         long fullId, long stageId, decimal smr, decimal transport, decimal? target)
     {
         RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Target);
@@ -127,7 +127,7 @@ public static partial class SqlServerStages
                 throw new InvalidOperationException("Этап больше не существует.");
         }
         if (!independent) RefreshMoney(conn, tx, fullId, stageId);
-        SyncParentMoney(conn, tx, fullId);
+        return SyncParentMoney(conn, tx, fullId);
     }
 
     public static IReadOnlyList<StageSystemMoney> ReadStageSystems(string connectionString,
@@ -171,7 +171,7 @@ public static partial class SqlServerStages
         tx.Commit();
     }
 
-    internal static void SaveStageSystemsCore(SqlConnection conn, SqlTransaction tx,
+    internal static IReadOnlyList<ParentMoneyPart>? SaveStageSystemsCore(SqlConnection conn, SqlTransaction tx,
         long fullId, long stageId, IReadOnlyDictionary<long, decimal> amounts)
     {
         RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Quantity);
@@ -205,6 +205,6 @@ public static partial class SqlServerStages
             if (SqlDmlCount.Execute(update) != 1)
                 throw new DBConcurrencyException("Этап изменил принадлежность.");
         }
-        SyncParentMoney(conn, tx, fullId);
+        return SyncParentMoney(conn, tx, fullId);
     }
 }
