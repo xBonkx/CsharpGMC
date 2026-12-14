@@ -158,17 +158,17 @@ public static partial class SqlServerTrash
     {
         var dump = new Dictionary<string, object?>();
         dump["contracts"] = DumpRows(conn, tx, "contracts", contractIds, "id");
-        dump["systems"] = DumpRows(conn, tx, "systems", contractIds, "contract_id");
-        var systemIds = IdListIn(conn, tx,
-            "SELECT id FROM dbo.systems WHERE contract_id IN ({0}) ORDER BY id", contractIds);
-        dump["positions"] = DumpRows(conn, tx, "positions", systemIds, "system_id");
-        var positionIds = IdListIn(conn, tx,
-            "SELECT id FROM dbo.positions WHERE system_id IN ({0}) ORDER BY id", systemIds);
+        var systems = DumpRows(conn, tx, "systems", contractIds, "contract_id");
+        dump["systems"] = systems;
+        var systemIds = systems.Select(row => RequiredId(row, "id")).ToArray();
+        var positions = DumpRows(conn, tx, "positions", systemIds, "system_id");
+        dump["positions"] = positions;
+        var positionIds = positions.Select(row => RequiredId(row, "id")).ToArray();
         dump["procurement"] = DumpRows(conn, tx, "procurement", positionIds, "position_id");
         dump["movements"] = DumpRows(conn, tx, "movements", positionIds, "position_id");
-        dump["acts"] = DumpRows(conn, tx, "acts", contractIds, "contract_id");
-        var actIds = IdListIn(conn, tx,
-            "SELECT id FROM dbo.acts WHERE contract_id IN ({0}) ORDER BY id", contractIds);
+        var acts = DumpRows(conn, tx, "acts", contractIds, "contract_id");
+        dump["acts"] = acts;
+        var actIds = acts.Select(row => RequiredId(row, "id")).ToArray();
         dump["act_lines"] = DumpRows(conn, tx, "act_lines", actIds, "act_id");
         dump["shipment_lines"] = DumpRows(conn, tx, "shipment_lines", positionIds, "position_id");
         dump["smr_costs"] = DumpRows(conn, tx, "smr_costs", contractIds, "contract_id");
