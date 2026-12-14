@@ -105,6 +105,27 @@ public sealed class SqlServerTrashRestoreTests
     }
 
     [Fact]
+    public void StandaloneRestoreSharesTrashLockAndProtectsExactDestination()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var entry = new SqlServerTrash.TrashEntry(17, "contract", "КП", "Объект", 0, null, "user");
+        var original = new SqlStandaloneTrashRestoreCommand.Original(entry, "snapshot", epoch,
+            11, 21, true, [21], [], [31]);
+        var restore = SqlStandaloneTrashRestoreCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), session);
+        var discard = SqlTrashForgetCommand.CreateOwnedSchema32(nonce,
+            new(entry, "snapshot", epoch), Guid.NewGuid(), session);
+        Assert.True(restore.PrepareScope(restore.Intent).ConflictsWith(discard.PrepareScope(discard.Intent)));
+        Assert.True(restore.PrepareScope(restore.Intent).ConflictsWith(new([
+            new(new(SqlWriteEntity.Object, 11, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive)])));
+        Assert.True(restore.PrepareScope(restore.Intent).ConflictsWith(new([
+            new(new(SqlWriteEntity.Contract, 31, SqlWriteScopeRole.State), SqlWriteLockMode.Shared)])));
+        Assert.False(restore.PrepareScope(restore.Intent).ConflictsWith(new([
+            new(new(SqlWriteEntity.Object, 12, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive)])));
+    }
+
+    [Fact]
     public void SnapshotCaptureOnlyOmitsKnownServerGeneratedRowVersion()
     {
         Assert.False(TrashRestoreSafety.ShouldStoreColumn("agreements", "row_version", new byte[8]));
