@@ -178,73 +178,66 @@ public static partial class SqlServerStages
         return SqlInteger.RequireInt32(cmd.ExecuteScalar());
     }
 
-    private static void RequireNoDependentDocuments(SqlConnection conn, SqlTransaction tx, long stageId)
+    // One membership projection and one round trip for all deletion guards.
+    // The existing caller owns the transaction and logical contract scopes.
+    private static void RequireStageLifecycleSafety(SqlConnection conn, SqlTransaction tx,
+        long stageId, long? fullId, bool checkDependents, CancellationToken token = default)
     {
-        if (HasReference(conn, tx,
-            "SELECT TOP(1) id FROM dbo.contracts WHERE base_contract_id=@id OR stage_of=@id",
-            stageId))
-            throw new InvalidOperationException(
-                "Этап связан с дочерним документом или ДС. Сначала проверь связи документов.");
-        if (HasReference(conn, tx,
-            "SELECT TOP(1) id FROM dbo.acts WHERE contract_id=@id", stageId))
-            throw new InvalidOperationException(
-                "У этапа существуют КС-2. Удаление этапа и актов запрещено.");
-        const string scopedRows =
-            "(SELECT p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "WHERE sy.contract_id=@id)";
-        if (HasReference(conn, tx,
-            "SELECT TOP(1) id FROM dbo.procurement WHERE position_id IN " + scopedRows,
-            stageId))
-            throw new InvalidOperationException(
-                "У этапа есть закупки. Удаление связанных движений запрещено.");
-        if (HasReference(conn, tx,
-            "SELECT TOP(1) id FROM dbo.movements WHERE position_id IN " + scopedRows,
-            stageId))
-            throw new InvalidOperationException(
-                "У этапа есть движения материалов. Удаление связанных движений запрещено.");
-        if (HasReference(conn, tx,
-            "SELECT TOP(1) id FROM dbo.shipment_lines WHERE position_id IN " + scopedRows,
-            stageId))
-            throw new InvalidOperationException(
-                "У этапа есть ведомости выдачи. Удаление связанных строк запрещено.");
-    }
-
-    // The existing trash validation protects restorable data. Also refuse
-    // external incoming row links before any cascading or SET NULL DML.
-    internal static SqlServerTrash.StageDeletionProof CaptureScopedStageDeletionProof(SqlConnection conn,
-        SqlTransaction tx, long fullId, long stageId)
-    {
-        RequireNoDependentDocuments(conn, tx, stageId);
-        RequireScopedStageDeleteLinks(conn, tx, fullId, stageId);
-        return SqlServerTrash.CaptureStageDeletionProof(conn, tx, stageId);
-    }
-
-    internal static void RequireScopedStageDeleteLinks(SqlConnection conn, SqlTransaction tx, long fullId, long stageId)
-    {
+        const string dependencies = """
+            WHEN EXISTS(SELECT 1 FROM dbo.contracts WHERE base_contract_id=@stage OR stage_of=@stage) THEN 1
+            WHEN EXISTS(SELECT 1 FROM dbo.acts WHERE contract_id=@stage) THEN 2
+            WHEN EXISTS(SELECT 1 FROM dbo.procurement p JOIN @positions own ON own.id=p.position_id) THEN 3
+            WHEN EXISTS(SELECT 1 FROM dbo.movements m JOIN @positions own ON own.id=m.position_id) THEN 4
+            WHEN EXISTS(SELECT 1 FROM dbo.shipment_lines l JOIN @positions own ON own.id=l.position_id) THEN 5
+            """;
+        const string links = """
+            WHEN EXISTS(SELECT 1 FROM dbo.systems s JOIN @systems own ON own.id=s.id
+                LEFT JOIN dbo.systems src ON src.id=s.stage_sys_src
+                WHERE s.stage_sys_src IS NOT NULL AND (src.id IS NULL OR src.contract_id<>@full))
+              OR EXISTS(SELECT 1 FROM dbo.positions p JOIN @positions own ON own.id=p.id
+                LEFT JOIN dbo.positions src ON src.id=p.stage_src LEFT JOIN dbo.systems sy ON sy.id=src.system_id
+                WHERE p.stage_src IS NOT NULL AND (src.id IS NULL OR sy.id IS NULL OR sy.contract_id<>@full))
+              OR EXISTS(SELECT 1 FROM dbo.systems s WHERE s.contract_id<>@stage
+                AND (s.parent_id IN(SELECT id FROM @systems) OR s.stage_sys_src IN(SELECT id FROM @systems)))
+              OR EXISTS(SELECT 1 FROM dbo.positions p WHERE p.id NOT IN(SELECT id FROM @positions)
+                AND (p.parent_id IN(SELECT id FROM @positions) OR p.stage_src IN(SELECT id FROM @positions)))
+              OR EXISTS(SELECT 1 FROM dbo.act_lines a JOIN @positions p ON p.id=a.position_id)
+            THEN 6
+            """;
         using var cmd = new SqlCommand("""
             DECLARE @systems TABLE(id bigint PRIMARY KEY);
             INSERT @systems SELECT id FROM dbo.systems WHERE contract_id=@stage;
             DECLARE @positions TABLE(id bigint PRIMARY KEY);
             INSERT @positions SELECT p.id FROM dbo.positions p JOIN @systems s ON s.id=p.system_id;
-            SELECT CASE WHEN
-                EXISTS(SELECT 1 FROM dbo.systems s JOIN @systems own ON own.id=s.id
-                    LEFT JOIN dbo.systems src ON src.id=s.stage_sys_src
-                    WHERE s.stage_sys_src IS NOT NULL AND (src.id IS NULL OR src.contract_id<>@full))
-                OR EXISTS(SELECT 1 FROM dbo.positions p JOIN @positions own ON own.id=p.id
-                    LEFT JOIN dbo.positions src ON src.id=p.stage_src LEFT JOIN dbo.systems sy ON sy.id=src.system_id
-                    WHERE p.stage_src IS NOT NULL AND (src.id IS NULL OR sy.id IS NULL OR sy.contract_id<>@full))
-                OR EXISTS(SELECT 1 FROM dbo.systems s WHERE s.contract_id<>@stage
-                    AND (s.parent_id IN(SELECT id FROM @systems) OR s.stage_sys_src IN(SELECT id FROM @systems)))
-                OR EXISTS(SELECT 1 FROM dbo.positions p WHERE p.id NOT IN(SELECT id FROM @positions)
-                    AND (p.parent_id IN(SELECT id FROM @positions) OR p.stage_src IN(SELECT id FROM @positions)))
-                OR EXISTS(SELECT 1 FROM dbo.act_lines a JOIN @positions p ON p.id=a.position_id)
-                THEN 1 ELSE 0 END;
-            """, conn, tx);
-        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+            SELECT CASE
+            """ + "\n" + (checkDependents ? dependencies : "") + "\n" +
+            (fullId is not null ? links : "") + "\nELSE 0 END;", conn, tx);
         cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
-        if (SqlInteger.RequireInt32(cmd.ExecuteScalar()) != 0)
-            throw new SqlWriteDependencyException("У этапа есть внешние или некорректные связи строк. Удаление запрещено.");
+        if (fullId is long full) cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = full;
+        switch (SqlInteger.RequireInt32(SqlReadCancellation.Scalar(cmd, token)))
+        {
+            case 0: return;
+            case 1: throw new InvalidOperationException("Этап связан с дочерним документом или ДС. Сначала проверь связи документов.");
+            case 2: throw new InvalidOperationException("У этапа существуют КС-2. Удаление этапа и актов запрещено.");
+            case 3: throw new InvalidOperationException("У этапа есть закупки. Удаление связанных движений запрещено.");
+            case 4: throw new InvalidOperationException("У этапа есть движения материалов. Удаление связанных движений запрещено.");
+            case 5: throw new InvalidOperationException("У этапа есть ведомости выдачи. Удаление связанных строк запрещено.");
+            case 6: throw new SqlWriteDependencyException("У этапа есть внешние или некорректные связи строк. Удаление запрещено.");
+            default: throw new InvalidDataException("Unexpected stage lifecycle guard result.");
+        }
     }
+
+    // The existing trash validation protects restorable data. Also refuse
+    // external incoming row links before any cascading or SET NULL DML.
+    internal static SqlServerTrash.StageDeletionProof CaptureScopedStageDeletionProof(SqlConnection conn,
+        SqlTransaction tx, long fullId, long stageId, CancellationToken token = default)
+    {
+        RequireStageLifecycleSafety(conn, tx, stageId, fullId, checkDependents: true, token: token);
+        return SqlServerTrash.CaptureStageDeletionProof(conn, tx, stageId);
+    }
+
+    internal static void RequireScopedStageDeleteLinks(SqlConnection conn, SqlTransaction tx, long fullId, long stageId) =>
+        RequireStageLifecycleSafety(conn, tx, stageId, fullId, checkDependents: false);
 
     /// <summary>
     /// Computed rest is locked against direct edits, not against internal
