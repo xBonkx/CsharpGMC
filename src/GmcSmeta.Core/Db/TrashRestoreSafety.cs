@@ -28,7 +28,8 @@ public static class TrashRestoreSafety
         "catalog_item_id", "supplier_id"
     };
 
-    public static void ValidateSnapshot(JsonElement root, string kind, bool allowStage = false)
+    public static void ValidateSnapshot(JsonElement root, string kind, bool allowStage = false,
+        bool allowStageAgreement = false)
     {
         if (root.ValueKind != JsonValueKind.Object || kind is not ("object" or "contract"))
             throw new InvalidDataException("Недопустимый снимок корзины.");
@@ -101,10 +102,12 @@ public static class TrashRestoreSafety
 
             if (linkedStage)
                 RequirePositiveReference(contract, "stage_of");
-            // KP and its stages are not legal annexes. A populated legal link or
-            // annex number is inconsistent even if the linked card is in this dump.
-            if (HasReference(contract, "agreement_id") || HasAnnexNumber(contract))
+            // A legal annex number is never admitted for KP. Only the scoped
+            // stage lifecycle may retain an external agreement ID, with its
+            // exact live parent/card checked by the SQL transaction.
+            if (HasAnnexNumber(contract) || HasReference(contract, "agreement_id") && !(linkedStage && allowStageAgreement))
                 throw new InvalidOperationException("КП содержит юридическую связь приложения. Требуется отдельная проверка.");
+            if (HasReference(contract, "agreement_id")) RequirePositiveReference(contract, "agreement_id");
             // Directory records remain in place; SQL validates their existence
             // both before deletion and before restoration, without clearing IDs.
             if (HasReference(contract, "company_id")) RequirePositiveReference(contract, "company_id");
