@@ -8,25 +8,37 @@ public static class SqlServerAgreementFiles
 {
     public sealed record SignedFile(long Id, string Name, string Path, DateTime CreatedUtc)
     {
+        // Only owned history captures the native hash for exact selected-file verification.
+        internal string? Hash { get; init; }
         public string Caption => $"{Name} · {CreatedUtc.ToLocalTime():dd.MM.yyyy HH:mm} · ID {Id}";
     }
 
     // Only metadata is read here, under the card's existing revision fence.
     public static IReadOnlyList<SignedFile> ReadSigned(SqlConnection conn, long objectId, long agreementId)
+        => ReadSigned(conn, null, objectId, agreementId, false, default);
+
+    private static IReadOnlyList<SignedFile> ReadSigned(SqlConnection conn, SqlTransaction? tx,
+        long objectId, long agreementId, bool includeHash, CancellationToken token)
     {
         using var cmd = new SqlCommand(
-            "SELECT f.id,f.original_name,f.file_address,f.created_utc FROM dbo.agreement_files f " +
+            "SELECT f.id,f.original_name,f.file_address,f.created_utc" +
+            (includeHash ? ",f.sha256" : "") + " FROM dbo.agreement_files f " +
             "JOIN dbo.agreements a ON a.id=f.agreement_id JOIN dbo.objects o ON o.id=a.object_id " +
             "WHERE a.id=@id AND a.object_id=@object AND a.archived=0 AND o.archived=0 " +
-            "AND f.role=N'signed_contract' AND f.signed=1 ORDER BY f.id DESC", conn);
+            "AND f.role=N'signed_contract' AND f.signed=1 ORDER BY f.id DESC", conn, tx);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=agreementId;
         cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=objectId;
-        using var reader=cmd.ExecuteReader();
+        token.ThrowIfCancellationRequested();
+        using var registration=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
         var rows=new List<SignedFile>();
         while(reader.Read())
-            rows.Add(new(SqlInteger.ReadInt64(reader,0),reader.GetString(1),reader.GetString(2),
-                DateTime.SpecifyKind(reader.GetDateTime(3),DateTimeKind.Utc)));
-        return rows;
+        {
+            token.ThrowIfCancellationRequested();
+            rows.Add(ReadSignedFile(reader,includeHash));
+        }
+        token.ThrowIfCancellationRequested();
+        return rows.AsReadOnly();
     }
 
     public static string Latest(SqlConnection conn,long agreementId)
@@ -56,22 +68,9 @@ public static class SqlServerAgreementFiles
         var before = SqlServerDatabase.Revision(conn);
         if (string.IsNullOrWhiteSpace(before) || before != expectedRevision)
             throw new InvalidOperationException("Карточка изменилась. Откройте её заново.");
-        string path;
-        byte[] hash;
-        using (var cmd = new SqlCommand(
-            "SELECT TOP(1) f.file_address,f.sha256 FROM dbo.agreement_files f " +
-            "JOIN dbo.agreements a ON a.id=f.agreement_id JOIN dbo.objects o ON o.id=a.object_id " +
-            "WHERE a.id=@id AND a.object_id=@object AND a.archived=0 AND o.archived=0 " +
-            "AND f.role=N'signed_contract' AND f.signed=1 AND (@file IS NULL OR f.id=@file) ORDER BY f.id DESC", conn))
-        {
-            cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=agreementId;
-            cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=objectId;
-            cmd.Parameters.Add("@file",SqlDbType.BigInt).Value=fileId is long id ? id : DBNull.Value;
-            using var reader=cmd.ExecuteReader();
-            if (!reader.Read()) throw new InvalidOperationException("Подписанный PDF не найден.");
-            path=reader.GetString(0);
-            hash=(byte[])reader.GetValue(1);
-        }
+        var file=ReadVerifiedFile(conn,null,objectId,agreementId,fileId,default);
+        var path=file.Path;
+        var hash=Convert.FromHexString(file.Hash!);
         if (!string.Equals(path,expectedPath,StringComparison.Ordinal))
             throw new InvalidOperationException("Подписанный PDF изменился. Откройте карточку заново.");
         GmcSmeta.Core.Demo.DemoMode.ProfilePath(path);
@@ -79,6 +78,87 @@ public static class SqlServerAgreementFiles
         if (before != SqlServerDatabase.Revision(conn))
             throw new InvalidOperationException("Карточка изменилась во время проверки PDF.");
         return path;
+    }
+
+    private static SignedFile ReadSignedFile(System.Data.Common.DbDataReader reader,bool includeHash)
+    {
+        string? hash=null;
+        if(includeHash)
+        {
+            if(reader.GetValue(4) is not byte[] { Length: 32 } bytes)
+                throw new InvalidDataException("Отсутствует нативная контрольная сумма PDF.");
+            hash=Convert.ToHexString(bytes);
+        }
+        return new SignedFile(SqlInteger.ReadInt64(reader,0),reader.GetString(1),reader.GetString(2),
+            DateTime.SpecifyKind(reader.GetDateTime(3),DateTimeKind.Utc)) { Hash=hash };
+    }
+
+    private static SignedFile ReadVerifiedFile(SqlConnection conn,SqlTransaction? tx,long objectId,long agreementId,
+        long? fileId,CancellationToken token)
+    {
+        using var cmd=new SqlCommand(
+            "SELECT TOP(1) f.id,f.original_name,f.file_address,f.created_utc,f.sha256 FROM dbo.agreement_files f " +
+            "JOIN dbo.agreements a ON a.id=f.agreement_id JOIN dbo.objects o ON o.id=a.object_id " +
+            "WHERE a.id=@id AND a.object_id=@object AND a.archived=0 AND o.archived=0 " +
+            "AND f.role=N'signed_contract' AND f.signed=1 AND (@file IS NULL OR f.id=@file) ORDER BY f.id DESC",conn,tx);
+        cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=agreementId;
+        cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=objectId;
+        cmd.Parameters.Add("@file",SqlDbType.BigInt).Value=fileId is long id ? id : DBNull.Value;
+        token.ThrowIfCancellationRequested();
+        using var registration=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        if(!reader.Read()) throw new InvalidOperationException("Подписанный PDF не найден.");
+        var file=ReadSignedFile(reader,true);
+        token.ThrowIfCancellationRequested();
+        return file;
+    }
+
+    internal sealed record ScopedHistory(ScopedOriginal Original,IReadOnlyList<SignedFile> Files);
+
+    // Owner, history, native hash and feed cursor are from one Snapshot.
+    internal static Task<ScopedHistory> CaptureOwnedHistoryAsync(string connection,string nonce,
+        long objectId,long agreementId,CancellationToken token=default) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
+        {
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
+            var folder=ReadActiveFolder(conn,tx,agreementId,objectId,false,ct);
+            var original=new ScopedOriginal(agreementId,objectId,folder,cursor);
+            return new ScopedHistory(original,ReadSigned(conn,tx,objectId,agreementId,true,ct));
+        },token);
+
+    // Exact chosen immutable version, not the latest file or a global revision.
+    // Do not keep a connection or a Snapshot transaction open while hashing the file.
+    internal static async Task<string> VerifySelectedOwnedSchema32Async(string connection,string nonce,
+        ScopedHistory history,SignedFile selected,CancellationToken token=default)
+    {
+        ArgumentNullException.ThrowIfNull(history);
+        ArgumentNullException.ThrowIfNull(selected);
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(connection,nonce);
+        var original=history.Original;
+        if(original.Cursor.IsPartial || selected.Id<=0 || selected.Hash is not { Length: 64 } ||
+            !history.Files.Contains(selected))
+            throw new ArgumentException("Выберите точную версию PDF из исходного списка.");
+
+        Task<SignedFile> ReadSelected() => SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
+        {
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
+            if(cursor.ProtocolEpoch!=original.Cursor.ProtocolEpoch)
+                throw new SqlWriteDependencyException("Режим записи изменился. Откройте карточку заново.");
+            return ReadVerifiedFile(conn,tx,original.ObjectId,original.AgreementId,selected.Id,ct);
+        },token);
+
+        var before = await ReadSelected().ConfigureAwait(false);
+        if(before!=selected) throw new SqlWriteDependencyException("Выбранный PDF изменился.");
+        token.ThrowIfCancellationRequested();
+        GmcSmeta.Core.Demo.DemoMode.ProfilePath(selected.Path);
+        // Existing hash verification runs outside the SQL snapshot; no new SQL worker.
+        await Task.Run(()=>AgreementPdfIntegrity.Verify(selected.Path,Convert.FromHexString(selected.Hash!)),token)
+            .ConfigureAwait(false);
+        var after = await ReadSelected().ConfigureAwait(false);
+        if (before != selected || after != selected)
+            throw new SqlWriteDependencyException("Выбранный PDF изменился во время проверки.");
+        token.ThrowIfCancellationRequested();
+        return selected.Path;
     }
 
     internal static string DemoSignedFolder(string root,long agreementId)

@@ -18,6 +18,20 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("AND f.role=N'signed_contract' AND f.signed=1 AND (@file IS NULL OR f.id=@file)",sql);
         Assert.Contains("AgreementPdfIntegrity.Verify(path,hash);",sql);
         Assert.Contains("before != SqlServerDatabase.Revision(conn)",sql);
+        Assert.Contains("CaptureOwnedHistoryAsync",sql);
+        Assert.Contains("VerifySelectedOwnedSchema32Async",sql);
+        Assert.Contains("ReadVerifiedFile(conn,tx",sql);
+        Assert.Contains("if (before != selected || after != selected)",sql);
+        Assert.Contains("SqlFeedSnapshot.CaptureSchema32ReadCursor",sql);
+        Assert.Contains("AgreementPdfIntegrity.Verify(selected.Path,Convert.FromHexString(selected.Hash!))",sql);
+        var owned = sql[sql.IndexOf("internal static async Task<string> VerifySelectedOwnedSchema32Async",StringComparison.Ordinal)..];
+        owned = owned[..owned.IndexOf("internal static string DemoSignedFolder",StringComparison.Ordinal)];
+        Assert.DoesNotContain("SqlServerDatabase.Revision",owned);
+        Assert.DoesNotContain("SqlServerDatabase.Open(",owned);
+        Assert.True(owned.IndexOf("var before = await ReadSelected()",StringComparison.Ordinal) <
+            owned.IndexOf("AgreementPdfIntegrity.Verify(selected.Path",StringComparison.Ordinal));
+        Assert.True(owned.IndexOf("AgreementPdfIntegrity.Verify(selected.Path",StringComparison.Ordinal) <
+            owned.IndexOf("var after = await ReadSelected()",StringComparison.Ordinal));
         var card = ReadSource("src/GmcSmeta.Core/Db/SqlServerWorkspace.AgreementCard.cs");
         Assert.Contains("ReadSigned(conn, objectId, selected.Id)",card);
         Assert.Contains("SignedLegalFiles = signedFiles",card);
