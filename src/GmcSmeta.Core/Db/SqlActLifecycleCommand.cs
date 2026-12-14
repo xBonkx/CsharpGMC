@@ -156,6 +156,8 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     {
         ArgumentNullException.ThrowIfNull(original);
         if(original.Header.Identity.Signed) throw new ArgumentException("Подписанный акт удалить нельзя.");
+        if(original.HasExtras)
+            throw new SqlWriteDependencyException("Удаление целого акта с доппозициями требует подтверждённого состава каскада.");
         return new(nonce,null,original,null,operation,session);
     }
 

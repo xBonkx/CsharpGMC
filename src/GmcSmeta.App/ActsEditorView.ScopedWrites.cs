@@ -63,7 +63,7 @@ public partial class ActsEditorView
                 var original=SqlActSignatureCommand.FromProjection(conn,tx,contractId,actId,
                     acts.Single(a=>a.Id==actId),details,sheet,token);
                 if(enabled.Contains(SqlActSignatureCommand.FixtureKind)) signature=original;
-                if(!details.Signed && enabled.Contains(SqlActLifecycleCommand.FixtureKind))
+                if(!details.Signed && !original.HasExtras && enabled.Contains(SqlActLifecycleCommand.FixtureKind))
                 {
                     if(original.Header.Identity.ExplicitGroup is null) deletion=original;
                     else if(original.LegalScope is { } legal)
@@ -84,7 +84,7 @@ public partial class ActsEditorView
             if(fields.Length>0)
                 try
                 {
-                    foreach(var original in SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,fields,token))
+                    foreach(var original in SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,fields,token,allowExtras:true))
                         charges.Add(Enum.Parse<ActChargeKind>(original.Field.ToString()),original);
                 }
                 catch(SqlWriteDependencyException) { charges.Clear(); } // unsupported legal scope: view only

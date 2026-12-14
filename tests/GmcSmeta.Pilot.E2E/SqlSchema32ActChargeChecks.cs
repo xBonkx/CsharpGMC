@@ -1352,6 +1352,24 @@ internal static class SqlSchema32ActChargeChecks
         var secondExtra=AddExtra("S1 extra B",peer);
         var secondExtraAck=ExtraApplied(secondExtra);
         var secondExtraId=Await(secondExtra.ReadConfirmedCreatedIdAsync(cs,peer,secondExtraAck));
+        var chargeWithExtra=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,
+            linked[1],extraActId,SqlActChargeField.Pnr)),17m,session);
+        var chargeWithExtraAck=Applied(chargeWithExtra);
+        Applied(chargeWithExtra.CreateInverse(session,chargeWithExtraAck,Guid.NewGuid()));
+        var beforeExtraSign=ExtraBasis();
+        var delayedExtraSign=SqlActExtraCommand.Edit(nonce,beforeExtraSign,extraId,"Blocked signed edit","шт",99m,Guid.NewGuid(),peer);
+        var signExtraBasis=Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId));
+        Check(signExtraBasis.HasExtras,"Signature omitted actual extra lines.");
+        Refuse(()=>SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,signExtraBasis,Guid.NewGuid(),session));
+        var signExtra=Signature(signExtraBasis,true);
+        Check(SqlWriteReceipt.IsConfirmed(session,signExtra.Intent,ExecuteSignature(signExtra)) &&
+            ExtraWrite(delayedExtraSign).State==SqlWriteExecutionState.Rejected,
+            "Act with extra lines could not be signed or permitted a stale extra edit.");
+        var unsignExtra=Signature(Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId)),false);
+        Check(SqlWriteReceipt.IsConfirmed(session,unsignExtra.Intent,ExecuteSignature(unsignExtra)) &&
+            ExtraBasis().Positions.SequenceEqual(beforeExtraSign.Positions) &&
+            ExtraBasis().Lines.SequenceEqual(beforeExtraSign.Lines),
+            "Sign/reopen changed extra lines.");
         SqlActExtraCommand EditExtra(string title,decimal price,Guid owner)=>SqlActExtraCommand.Edit(nonce,ExtraBasis(),
             extraId,title,"шт",price,Guid.NewGuid(),owner);
         var editExtra=EditExtra("S1 edited",23.75m,session);

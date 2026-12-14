@@ -22,9 +22,12 @@ internal sealed class SqlActChargeOriginal
     internal long ActId { get; }
     internal SqlActChargeField Field { get; }
     internal SqlWriteValue Value { get; }
+    // Only the direct charge and explicitly reviewed extra/signature paths
+    // opt in; quantity/formula/whole-act lifecycle readers remain narrow.
+    internal bool AllowExtras { get; }
 
-    private SqlActChargeOriginal(Scope identity,long actId,SqlActChargeField field,SqlWriteValue value)
-    { Identity=identity; ActId=actId; Field=field; Value=value; }
+    private SqlActChargeOriginal(Scope identity,long actId,SqlActChargeField field,SqlWriteValue value,bool allowExtras)
+    { Identity=identity; ActId=actId; Field=field; Value=value; AllowExtras=allowExtras; }
 
     internal static string Column(SqlActChargeField field)=>SqlServerActs.ChargeColumn(field.ToString());
 
@@ -49,7 +52,7 @@ internal sealed class SqlActChargeOriginal
         _=Column(field);
         if(contractId<=0 || actId<=0) throw new ArgumentOutOfRangeException(nameof(actId));
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
-            (conn,tx,ct)=>Read(conn,tx,contractId,actId,field,ct),token);
+            (conn,tx,ct)=>Read(conn,tx,contractId,actId,field,ct,allowExtras:true),token);
     }
 
     internal static Task<SqlActChargeOriginal[]> CaptureGroupOwnedSchema32Async(string cs,string nonce,long contractId,
@@ -58,7 +61,7 @@ internal sealed class SqlActChargeOriginal
         var selection=RequireFields(fields);
         if(contractId<=0 || actId<=0) throw new ArgumentOutOfRangeException(nameof(actId));
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
-            (conn,tx,ct)=>ReadGroup(conn,tx,contractId,actId,selection,ct),token);
+            (conn,tx,ct)=>ReadGroup(conn,tx,contractId,actId,selection,ct,allowExtras:true),token);
     }
 
     private static SqlActChargeField[] RequireFields(IEnumerable<SqlActChargeField> fields)
@@ -177,7 +180,7 @@ internal sealed class SqlActChargeOriginal
                 var amount=reader.GetDouble(15+i);
                 if(!double.IsFinite(amount) || amount<0 || amount>1_000_000_000_000d)
                     throw new SqlWriteDependencyException("Exact reversible native charge unavailable.");
-                result[i]=new(scope,actId,selection[i],SqlWriteValue.From(amount));
+                result[i]=new(scope,actId,selection[i],SqlWriteValue.From(amount),allowExtras);
             }
             ledger=reader.IsDBNull(15+selection.Length)?null:reader.GetString(15+selection.Length);
             if(reader.Read() || reader.NextResult())
@@ -217,7 +220,7 @@ internal sealed class SqlActChargeOriginal
             {
                 var identity=result[0].Identity with { ExplicitGroup=group.Number,
                     GroupFingerprint=SqlActSignatureCommand.Digest(group) };
-                for(var i=0;i<result.Length;i++) result[i]=new(identity,actId,result[i].Field,result[i].Value);
+                for(var i=0;i<result.Length;i++) result[i]=new(identity,actId,result[i].Field,result[i].Value,allowExtras);
             }
         }
         if(currentInTransaction is not null && result[0].Identity!=currentInTransaction.Identity)
@@ -263,7 +266,7 @@ internal sealed class SqlActChargeOriginal
         yield return new(new(SqlWriteEntity.Act,ActId,"smr_by_system"),SqlWriteValue.From(s.SmrBySystem));
     }
 
-    internal SqlActChargeOriginal Advance(SqlWriteValue value)=>new(Identity,ActId,Field,value);
+    internal SqlActChargeOriginal Advance(SqlWriteValue value)=>new(Identity,ActId,Field,value,AllowExtras);
 }
 
 internal sealed class SqlActChargeCommand : ISqlWriteAdapter
@@ -376,7 +379,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
     {
         var original=originals[0];
         var current=SqlActChargeOriginal.ReadGroup(conn,tx,original.Identity.ContractId,original.ActId,
-            originals.Select(o=>o.Field));
+            originals.Select(o=>o.Field),allowExtras:originals.All(o=>o.AllowExtras));
         if(current.Any(o=>o.Identity!=original.Identity))
             throw new SqlWriteDependencyException("Act or legal identity changed.");
         var actual=new List<SqlWriteAppliedChange>(originals.Length);

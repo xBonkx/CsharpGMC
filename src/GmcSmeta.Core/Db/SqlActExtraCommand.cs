@@ -121,6 +121,15 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
         if(h.Identity.SectionJson.Length!=0 || h.Identity.SmrBySystem || h.Identity.ManualTotalCents!=-1)
             throw new SqlWriteDependencyException("Доппозиции с ручным итогом или разбивкой требуют отдельной проверки.");
         using var cmd=new SqlCommand("""
+            DECLARE @unknownLinks bit=CASE WHEN EXISTS(
+                SELECT 1 FROM sys.foreign_key_columns fk
+                JOIN sys.columns col ON col.object_id=fk.parent_object_id AND col.column_id=fk.parent_column_id
+                WHERE fk.referenced_object_id=OBJECT_ID(N'dbo.act_lines')
+                    OR fk.referenced_object_id=OBJECT_ID(N'dbo.positions') AND NOT (
+                        (fk.parent_object_id=OBJECT_ID(N'dbo.positions') AND col.name IN(N'parent_id',N'stage_src'))
+                        OR (fk.parent_object_id IN(OBJECT_ID(N'dbo.act_lines'),OBJECT_ID(N'dbo.procurement'),
+                            OBJECT_ID(N'dbo.movements'),OBJECT_ID(N'dbo.shipment_lines')) AND col.name=N'position_id')))
+                THEN 1 ELSE 0 END;
             SELECT sy.* FROM dbo.systems sy WHERE sy.id=@system AND sy.contract_id=@cid;
             SELECT smr_amount,transport_amount FROM dbo.acts WHERE id=@act AND contract_id=@cid AND signed=0;
             SELECT p.*,
@@ -129,7 +138,7 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
                     OR EXISTS(SELECT 1 FROM dbo.movements l WHERE l.position_id=p.id)
                     OR EXISTS(SELECT 1 FROM dbo.shipment_lines l WHERE l.position_id=p.id)
                     OR EXISTS(SELECT 1 FROM dbo.positions q WHERE q.parent_id=p.id OR q.stage_src=p.id)
-                    OR p.stage_src IS NOT NULL THEN 1 ELSE 0 END AS unsafe_extra,
+                    OR p.stage_src IS NOT NULL OR @unknownLinks=1 THEN 1 ELSE 0 END AS unsafe_extra,
                 CASE WHEN p.parent_id IS NULL AND p.catalog_item_id IS NULL AND p.source_row IS NULL
                     AND p.stage_src IS NULL AND p.purchase_price IS NULL AND p.area_manual IS NULL
                     AND p.work_price IS NULL AND p.work_sell IS NULL AND p.work_cost IS NULL

@@ -17,7 +17,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
     public string Kind=>FixtureKind;
 
     internal sealed record Original(SqlActChargeOriginal Header,string Digest,string AuditText,int LineCount,
-        SqlServerKsContractScope.Scope? LegalScope=null);
+        SqlServerKsContractScope.Scope? LegalScope=null,bool HasExtras=false);
     private readonly Original original;
     private readonly SqlWriteScopePlan scope;
     private readonly bool desired;
@@ -59,8 +59,12 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         if(act.Id!=actId || details.Id!=actId || act.ContractId!=contractId || details.ContractId!=contractId ||
             act.Signed!=details.Signed || details.ContractLocked)
             throw new SqlWriteDependencyException("Exact displayed signature target required.");
+        var lines=sheet.Positions.Where(p=>p.LineId is not null).ToArray();
+        if(lines.Length!=act.Lines || lines.Select(p=>p.LineId).Distinct().Count()!=lines.Length)
+            throw new SqlWriteDependencyException("Отображён не весь состав строк КС-2.");
+        var hasExtras=lines.Any(p=>p.OutOfKp);
         var header=SqlActChargeOriginal.Read(conn,tx,contractId,actId,SqlActChargeField.Pnr,token,
-            requireUnstaged:true,expectedSigned:act.Signed);
+            requireUnstaged:true,expectedSigned:act.Signed,allowExtras:hasExtras);
         if(header.Identity.ActNumber!=act.Number || header.Identity.Date!=act.Date ||
             header.Identity.Form!=sheet.Form)
             throw new SqlWriteDependencyException("Signature projection identity changed.");
@@ -72,7 +76,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         // and cell writes do not acquire a second financial dependency.
         var legal=includeAudit && !act.Signed && header.Identity.ExplicitGroup is not null
             ? SqlServerKsContractScope.Read(conn,contractId,32,token,tx,requireOverview:true) : null;
-        return new(header,digest,audit,act.Lines,legal);
+        return new(header,digest,audit,act.Lines,legal,hasExtras);
     }
 
     internal static string ProjectionDigest(SqlServerActs.ActInfo act,SqlServerActs.ActDetails details,
@@ -129,7 +133,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         var h=original.Header;
         var current=Read(conn,tx,h.Identity.ContractId,h.ActId,includeAudit:false);
         if(current.Header.Identity!=h.Identity || !current.Header.Value.Equals(h.Value) ||
-            current.Digest!=original.Digest)
+            current.Digest!=original.Digest || current.HasExtras!=original.HasExtras)
             throw new SqlWriteDependencyException("КС-2 изменилась после проверки. Обновите акт и подтвердите подпись заново.");
         if(SqlServerActs.ApplySignature(conn,tx,h.ActId,h.Identity.ContractId,h.Identity.ActNumber,
             h.Identity.Signed,desired,schema31:true) is { } error)
@@ -137,7 +141,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         // Reopening an inherited-rate act deliberately refreshes its
         // discount. Signed history and explicit/manual rates stay immutable.
         var after=SqlActChargeOriginal.Read(conn,tx,h.Identity.ContractId,h.ActId,SqlActChargeField.Pnr,
-            requireUnstaged:true,expectedSigned:desired);
+            requireUnstaged:true,expectedSigned:desired,allowExtras:original.HasExtras);
         if(after.Identity!=(h.Identity with { Signed=desired,Discount=ResultRate(h.Identity,desired) }) ||
             !after.Value.Equals(h.Value))
             throw new InvalidDataException("Signature changed an unjournaled dependency.");
