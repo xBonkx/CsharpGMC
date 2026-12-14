@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Globalization;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -95,7 +96,9 @@ public static partial class SqlServerActs
             bool Signed, decimal Smr, decimal Transport, decimal Pnr, bool Exact,
             long Adjustment, decimal VatRate, string Form, string DsNo, string DsDate,
             decimal Discount, bool Override, long ManualTotal, string SectionJson, bool BySystem, string DsExtra, long ContractId)>();
-        using (var cmd = new SqlCommand(
+        var materialQuery = "SELECT al.act_id,al.qty,al.price FROM dbo.act_lines al " +
+            "JOIN dbo.acts a ON a.id=al.act_id WHERE a.contract_id" + predicate;
+        var headerQuery =
             "SELECT a.id,a.number,a.[date],a.period_from,a.period_to,a.signed," +
             "ISNULL(a.smr_amount,0),ISNULL(a.transport_amount,0),ISNULL(a.pnr_amount,0)," +
             "ISNULL(a.rows_exact,0),ISNULL(a.gross_adjustment_cents,0)," +
@@ -105,7 +108,16 @@ public static partial class SqlServerActs
             (schemaVersion>=30?",a.section_amounts_json":",CAST(N'' AS nvarchar(max))")+
             ",a.smr_by_system,ISNULL(a.ds_extra,N''),a.contract_id " +
             "FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id " +
-            "WHERE a.contract_id" + predicate + " ORDER BY a.[date],a.id", conn, transaction))
+            "WHERE a.contract_id" + predicate + " ORDER BY a.[date],a.id";
+
+        var materials = new Dictionary<long, KsFinancialPolicy.MaterialAccumulator>();
+        var formRules = new Dictionary<string, (bool RoundRows, bool VatTop)>(StringComparer.Ordinal);
+        // Both result sets belong to the same Snapshot. Keep the existing
+        // statement SQL and separate legacy executions, but remove a network
+        // round trip per bounded batch in the new read route.
+        var batched = transaction?.IsolationLevel == IsolationLevel.Snapshot;
+        using (var cmd = new SqlCommand(batched ? headerQuery + "; " + materialQuery : headerQuery,
+            conn, transaction))
         {
             Bind(cmd);
             using var cancellation = SqlReadCancellation.Register(cmd, token);
@@ -134,24 +146,50 @@ public static partial class SqlServerActs
                     !r.IsDBNull(19)&&SqlFlag.Read(r, 19),
                     r.GetString(20), SqlInteger.ReadInt64(r, 21)));
             }
+            token.ThrowIfCancellationRequested();
+            materials.EnsureCapacity(raw.Count);
+            foreach (var a in raw)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!formRules.TryGetValue(a.Form, out var rules))
+                {
+                    // Evaluate only forms actually used by this batch; retain
+                    // the existing JSON boolean/duplicate-property semantics.
+                    var json = ruleJson.GetValueOrDefault(a.Form);
+                    rules = (KsFinancialPolicy.HasRule(json, "round_rows"),
+                        KsFinancialPolicy.HasRule(json, "vat_top"));
+                    formRules.Add(a.Form, rules);
+                }
+                materials.Add(a.Id, new(a.Exact, rules.RoundRows));
+            }
+            if (batched)
+            {
+                var hasMaterials = r.NextResult();
+                token.ThrowIfCancellationRequested();
+                if (!hasMaterials)
+                    throw new InvalidOperationException("Не получены строки актов КС.");
+                ReadMaterials(r);
+                // Consume the batch boundary before returning a projection.
+                var hasMore = r.NextResult();
+                token.ThrowIfCancellationRequested();
+                if (hasMore)
+                    throw new InvalidOperationException("Получен лишний набор строк КС.");
+            }
         }
 
-        // Keep rule decisions and totals per act, not material rows per act.
-        // Each act receives its lines in the same reader order as before.
-        var materials = new Dictionary<long, KsFinancialPolicy.MaterialAccumulator>(raw.Count);
-        foreach (var a in raw)
+        if (!batched)
         {
-            token.ThrowIfCancellationRequested();
-            materials.Add(a.Id, new(a.Exact,
-                KsFinancialPolicy.HasRule(ruleJson.GetValueOrDefault(a.Form), "round_rows")));
-        }
-        using (var command = new SqlCommand(
-            "SELECT al.act_id,al.qty,al.price FROM dbo.act_lines al " +
-            "JOIN dbo.acts a ON a.id=al.act_id WHERE a.contract_id" + predicate, conn, transaction))
-        {
+            using var command = new SqlCommand(materialQuery, conn, transaction);
             Bind(command);
             using var cancellation = SqlReadCancellation.Register(command, token);
             using var r = SqlReadCancellation.ExecuteReader(command, token);
+            ReadMaterials(r);
+        }
+
+        // Keep totals per act, not material rows per act. Both paths use the
+        // same reader and exact decimal conversions.
+        void ReadMaterials(DbDataReader r)
+        {
             while (r.Read())
             {
                 token.ThrowIfCancellationRequested();
@@ -175,15 +213,15 @@ public static partial class SqlServerActs
         {
             token.ThrowIfCancellationRequested();
             var material = materials[a.Id];
-            var json = ruleJson.GetValueOrDefault(a.Form);
-            var vatTop = KsFinancialPolicy.HasRule(json, "vat_top") || a.Form == "dns";
+            var rules = formRules[a.Form];
+            var vatTop = rules.VatTop || a.Form == "dns";
             var sum = KsFinancialPolicy.Calculate(material.Total, a.Smr, a.Transport, a.Pnr,
                 a.VatRate, vatTop, a.Adjustment, a.Discount, a.ManualTotal);
             acts.Add(new ActInfo(a.Id, a.Number, a.Date, a.Start, a.End,
                 a.Signed, material.Count, sum.Gross,
                 a.ContractId, "", sum.Ks3Net, sum.Vat, sum.Materials,
                 sum.Smr, sum.Transport, sum.Pnr, a.VatRate, vatTop, a.Adjustment,
-                a.Exact, KsFinancialPolicy.HasRule(json, "round_rows"),
+                a.Exact, rules.RoundRows,
                 a.DsNo, a.DsDate, a.Discount, a.Override, a.ManualTotal, a.SectionJson, a.BySystem) { DsExtra = a.DsExtra });
         }
         token.ThrowIfCancellationRequested();
