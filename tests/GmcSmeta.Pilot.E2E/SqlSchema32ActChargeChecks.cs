@@ -1446,21 +1446,26 @@ internal static class SqlSchema32ActChargeChecks
         var chargeWithExtraAck=Applied(chargeWithExtra);
         Applied(chargeWithExtra.CreateInverse(session,chargeWithExtraAck,Guid.NewGuid()));
         // The presence of unrelated extras must not disable ordinary KP
-        // quantities. The full graph stays guarded until extras participate.
+        // quantities. Full graphs capture fixed native extras separately.
         var extraOrdinaryBasis=Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(
             cs,nonce,linked[1],extraActId,[annexMissing]));
         var extraOrdinaryBatches=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
             SqlActQuantityCommand.ReadPlainBatches(conn,tx,linked[1],extraActId,[annexMissing],ct).ToArray(),default));
         Check(extraOrdinaryBatches.Single().Rows.SequenceEqual(extraOrdinaryBasis.Rows),
             "Ordinary UI capture blocked by unrelated extras.");
-        Refuse(()=>Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(
-            cs,nonce,linked[1],extraActId,annexRoots,fullFormulaScope:true)));
+        SqlActQuantityCommand.Original ExtraGraph()=>Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(
+            cs,nonce,linked[1],extraActId,annexRoots,fullFormulaScope:true));
+        var fixedExtraGraph=ExtraGraph();
+        Check(fixedExtraGraph.FixedExtras.Count==2,"Full graph omitted existing native extra lines.");
+        var staleExtraGraph=Formula(fixedExtraGraph,session,new SqlServerActs.ActQuantityEdit(annexMissing,2m,"=1+1",false));
         var extraOrdinary=Quantity(extraOrdinaryBasis,1m,session);
         var extraPeerEdit=SqlActExtraCommand.Edit(nonce,ExtraBasis(),secondExtraId,"S1 extra B","шт",12.5m,Guid.NewGuid(),peer);
         Check(extraOrdinary.PrepareScope(extraOrdinary.Intent).ConflictsWith(extraPeerEdit.PrepareScope(extraPeerEdit.Intent)),
             "Extra structure fence lost against ordinary quantity write.");
         var extraPeerAck=ExtraApplied(extraPeerEdit);
         var afterExtraPeer=ExtraBasis();
+        Check(SqlWriteExecutor.Execute(cs,staleExtraGraph.Intent,staleExtraGraph).State==SqlWriteExecutionState.Rejected,
+            "Full graph accepted changed fixed extra evidence.");
         var extraOrdinaryAck=LinkedApply(extraOrdinary);
         Check(ExtraBasis().Lines.Single(l=>l.PositionId==annexMissing).Qty==1d &&
             ExtraBasis().Lines.Where(l=>l.PositionId!=annexMissing).SequenceEqual(afterExtraPeer.Lines) &&
@@ -1469,6 +1474,47 @@ internal static class SqlSchema32ActChargeChecks
         LinkedApply(extraOrdinary.CreateInverse(session,extraOrdinaryAck,Guid.NewGuid()));
         Check(ExtraBasis().Digest==afterExtraPeer.Digest,"Ordinary inverse changed the peer extra.");
         ExtraApplied(extraPeerEdit.CreateInverse(peer,extraPeerAck,Guid.NewGuid()));
+        var freshExtraGraph=ExtraGraph();
+        var extraFormula=Formula(freshExtraGraph,session,new SqlServerActs.ActQuantityEdit(annexMissing,2m,"=1+1",false));
+        var extraFormulaAck=LinkedApply(extraFormula);
+        var afterExtraFormula=ExtraGraph();
+        Check(afterExtraFormula.FixedExtras.SequenceEqual(freshExtraGraph.FixedExtras) &&
+            afterExtraFormula.Rows.Single(row=>row.PositionId==annexMissing).Formula=="=1+1",
+            "Ordinary formula changed fixed extra lines.");
+        LinkedApply(extraFormula.CreateInverse(session,extraFormulaAck,Guid.NewGuid()));
+        Check(ExtraGraph().Rows.SequenceEqual(freshExtraGraph.Rows) &&
+            ExtraGraph().FixedExtras.SequenceEqual(freshExtraGraph.FixedExtras),"Formula inverse changed fixed extras.");
+        // Positional SMR includes native work on fixed extras, even though
+        // the ordinary graph never changes their membership or amounts.
+        SqlActExtraCommand.Original PosExtraBasis()=>Await(SqlActExtraCommand.CaptureOwnedSchema32Async(
+            cs,nonce,signedContract,positionalAct,posRow.SystemId));
+        var positionalExtra=SqlActExtraCommand.Add(nonce,PosExtraBasis(),"S1 fixed positional extra","шт",2m,10m,Guid.NewGuid(),session);
+        var positionalExtraAck=ExtraApplied(positionalExtra);
+        var positionalExtraId=Await(positionalExtra.ReadConfirmedCreatedIdAsync(cs,session,positionalExtraAck));
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var seed=new SqlCommand("UPDATE dbo.act_lines SET work_price=2.5 WHERE act_id=@act AND position_id=@pos",conn,tx);
+            seed.Parameters.Add("@act",SqlDbType.BigInt).Value=positionalAct;
+            seed.Parameters.Add("@pos",SqlDbType.BigInt).Value=positionalExtraId;
+            Check(seed.ExecuteNonQuery()==1,"Missing fixed positional extra.");
+            SqlServerDatabase.SyncActWork(conn,tx,[positionalAct]);
+            tx.Commit();
+        }
+        var positionalExtraGraph=PosGraph();
+        Check(Equals(positionalExtraGraph.PositionalSmr?.Value,12.5d) &&
+            positionalExtraGraph.FixedExtras.Single().PositionId==positionalExtraId,"Fixed positional SMR original incomplete.");
+        var positionalExtraFormula=Formula(positionalExtraGraph,session,new SqlServerActs.ActQuantityEdit(posRow.PositionId,3m,"=1+2",false));
+        var positionalExtraFormulaAck=LinkedApply(positionalExtraFormula);
+        Check(Equals(PosGraph().PositionalSmr?.Value,16.25d) &&
+            PosGraph().FixedExtras.SequenceEqual(positionalExtraGraph.FixedExtras),"Positional calculation omitted fixed extra work.");
+        LinkedApply(positionalExtraFormula.CreateInverse(session,positionalExtraFormulaAck,Guid.NewGuid()));
+        Check(Equals(PosGraph().PositionalSmr?.Value,12.5d) &&
+            PosGraph().Rows.SequenceEqual(positionalExtraGraph.Rows),"Positional extra graph inverse failed.");
+        ExtraApplied(SqlActExtraCommand.Delete(nonce,PosExtraBasis(),positionalExtraId,Guid.NewGuid(),session));
+        Check(PosGraph().FixedExtras.Count==0 && PosGraph().Rows.SequenceEqual(posBefore.Rows) &&
+            Equals(PosGraph().PositionalSmr,posBefore.PositionalSmr),"Fixed positional extra fixture restoration failed.");
         var beforeExtraSign=ExtraBasis();
         var delayedExtraSign=SqlActExtraCommand.Edit(nonce,beforeExtraSign,extraId,"Blocked signed edit","шт",99m,Guid.NewGuid(),peer);
         var signExtraBasis=Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId));
