@@ -161,8 +161,7 @@ public static partial class SqlServerWorkspace
         if (old == v) return false;
 
         using var update = new SqlCommand(
-            "UPDATE dbo.objects SET name=@name,customer=@customer,address=@address," +
-            "folder=@folder,note=@note,form=@form WHERE id=@id", conn, tx);
+            SqlObjectHeaderCommand.UpdateSql, conn, tx);
         AddObjectFields(update, v);
         update.Parameters.Add("@id", SqlDbType.BigInt).Value = objectId;
         if (update.ExecuteNonQuery() != 1) throw new DBConcurrencyException("Объект был удалён.");

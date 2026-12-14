@@ -45,6 +45,7 @@ public sealed class AttachmentWindow : Window
     private bool _allowCloseDuringRead;
     private CancellationTokenSource? _readCancellation;
     private CancellationTokenSource? _openCancellation;
+    private long _selectionGeneration;
     // Accessed only from the owning WPF dispatcher; one direct-open request per window.
     private static readonly HashSet<Window> DirectOpenOwners = new();
     private readonly string? _scopedNonce;
@@ -188,7 +189,8 @@ public sealed class AttachmentWindow : Window
         DockPanel.SetDock(roleBar, Dock.Top); root.Children.Add(roleBar);
         _grid.SelectionChanged += (_, _) =>
         {
-            // Even A → B → A invalidates an in-flight file-open request.
+            // Even A → B → A invalidates a delayed menu, confirmation, or file-open request.
+            _selectionGeneration++;
             _openCancellation?.Cancel();
             UpdateCommands();
         };
@@ -389,6 +391,12 @@ public sealed class AttachmentWindow : Window
         using var process = Process.Start(new ProcessStartInfo(GmcSmeta.Core.Demo.DemoMode.ProfilePath(row.Path)) { UseShellExecute = true });
     }
 
+    private AttachmentSelectionStamp CaptureSelectionStamp() =>
+        new(_selectionGeneration, _rows, _scopedBasis, _revision);
+
+    private bool SelectionIsCurrent(AttachmentSelectionStamp stamp) =>
+        !_closed && stamp.Matches(CaptureSelectionStamp());
+
     private void AttachmentMenu_Opening(object sender, ContextMenuEventArgs e)
     {
         e.Handled = true;
@@ -397,15 +405,16 @@ public sealed class AttachmentWindow : Window
             Placement = e.CursorLeft < 0 && e.CursorTop < 0
                 ? System.Windows.Controls.Primitives.PlacementMode.Bottom
                 : System.Windows.Controls.Primitives.PlacementMode.MousePoint };
+        var selected = CaptureSelectionStamp();
         var open = ContextMenuIcons.Create("Открыть файл", "Open", _grid.SelectedItems.Count == 1);
         open.Click += async (_, _) =>
         {
-            if (_rows.Contains(row) && ReferenceEquals(_grid.SelectedItem, row)) await OpenSelectedAsync();
+            if (SelectionIsCurrent(selected) && ReferenceEquals(_grid.SelectedItem, row)) await OpenSelectedAsync();
         };
         menu.Items.Add(open);
         var revision = _revision;
         var singlePdf = _grid.SelectedItems.Count == 1 && Path.GetExtension(row.Path).Equals(".pdf", StringComparison.OrdinalIgnoreCase);
-        bool SameSelection() => CanWrite && revision == _revision && _rows.Contains(row) &&
+        bool SameSelection() => CanWrite && SelectionIsCurrent(selected) &&
             _grid.SelectedItems.Count == 1 && ReferenceEquals(_grid.SelectedItem, row);
         void RoleAction(string label, string glyph, bool signed, bool primary, bool enabled)
         {
@@ -424,7 +433,7 @@ public sealed class AttachmentWindow : Window
             var delete = ContextMenuIcons.Create("Удалить из списка…", "Trash", CanWrite, danger: true);
             delete.Click += (_, _) =>
             {
-                if (CanWrite && revision == _revision && _grid.SelectedItems.OfType<AttachmentRow>().Select(item => item.Id).OrderBy(id => id).SequenceEqual(ids))
+                if (CanWrite && SelectionIsCurrent(selected) && _grid.SelectedItems.OfType<AttachmentRow>().Select(item => item.Id).OrderBy(id => id).SequenceEqual(ids))
                     DeleteSelected();
             };
             menu.Items.Add(delete);
@@ -722,9 +731,10 @@ public sealed class AttachmentWindow : Window
         var original = _scopedBasis;
         var revision = _revision;
         var ids = _grid.SelectedItems.OfType<AttachmentRow>().Select(row => row.Id).OrderBy(id => id).ToArray();
+        var selected = CaptureSelectionStamp();
         if (MessageBox.Show(this, $"Удалить из списка {ids.Length} вложений? Файлы останутся на диске.",
                 Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes ||
-            !CanWrite || !ReferenceEquals(original, _scopedBasis) || revision != _revision ||
+            !CanWrite || !SelectionIsCurrent(selected) ||
             !_grid.SelectedItems.OfType<AttachmentRow>().Select(row => row.Id).OrderBy(id => id).SequenceEqual(ids)) return;
         _loading = true;
         UpdateCommands();

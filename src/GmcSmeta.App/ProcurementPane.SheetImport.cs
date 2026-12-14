@@ -12,31 +12,19 @@ public partial class ProcurementPane
     /// <summary>Python import_sheet: bounded spreadsheet intake, preview and explicit confirmation.</summary>
     private async void ProcurementImportSheet_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedBuyNonce is { } nonce)
+        {
+            await PreviewOwnedProcurementSheetAsync(nonce);
+            return;
+        }
         using var operation = TryBeginOperation();
         if (operation is null) return;
 
-        var chooser = new OpenFileDialog
-        {
-            Title = "Импорт контроля оборудования (только безопасное заполнение пустых полей)",
-            Filter = "Excel (*.xlsx;*.xlsm)|*.xlsx;*.xlsm"
-        };
-        if (chooser.ShowDialog(Window.GetWindow(this)) != true) return;
-
         try
         {
-            var sheets = await Task.Run(() =>
-            {
-                using var book = new XLWorkbook(chooser.FileName);
-                return book.Worksheets.Select(s => s.Name).ToArray();
-            });
-            if (sheets.Length == 0) throw new InvalidOperationException("В Excel нет листов.");
-            var chosenSheet = sheets.Length == 1 ? sheets[0] : PickSheet(sheets);
-            if (chosenSheet is null) return;
-            SetStatus("Предварительная проверка Excel без записи в SQL…");
-            var rows = await Task.Run(() => ParseSheet(chooser.FileName, chosenSheet));
-            if (rows.Count == 0) throw new InvalidOperationException("Не найдены строки закупок.");
-            if (rows.Count > 2500)
-                throw new InvalidOperationException("За один импорт допускается не более 2500 строк.");
+            var input = await ChooseProcurementSheetAsync(operation.IsCurrent);
+            if (input is null) return;
+            var (chosenSheet, rows) = input.Value;
             var preview = await Task.Run(() => SqlServerProcurement.PreviewSheet(
                 _connectionString, _contractId, rows));
             if (!await CheckPreviewRevisionAsync(operation, preview.Revision)) return;
@@ -95,6 +83,82 @@ public partial class ProcurementPane
             await TryReloadAsync(preserveStatus: true);
         }
 
+    }
+
+    private bool _ownedSheetPreviewBusy;
+
+    private async Task<(string Sheet, List<SqlServerProcurement.SheetRow> Rows)?> ChooseProcurementSheetAsync(
+        Func<bool> isCurrent)
+    {
+        if (!isCurrent()) return null;
+        var chooser = new OpenFileDialog
+        {
+            Title = "Предпросмотр контроля оборудования из Excel",
+            Filter = "Excel (*.xlsx;*.xlsm)|*.xlsx;*.xlsm"
+        };
+        if (chooser.ShowDialog(Window.GetWindow(this)) != true || !isCurrent()) return null;
+        var path = chooser.FileName;
+        var sheets = await Task.Run(() =>
+        {
+            using var book = new XLWorkbook(path);
+            return book.Worksheets.Select(s => s.Name).ToArray();
+        });
+        if (!isCurrent()) return null;
+        if (sheets.Length == 0) throw new InvalidOperationException("В Excel нет листов.");
+        var sheet = sheets.Length == 1 ? sheets[0] : PickSheet(sheets);
+        if (sheet is null || !isCurrent()) return null;
+        SetStatus("Предварительная проверка Excel без записи в SQL…");
+        var rows = await Task.Run(() => ParseSheet(path, sheet));
+        if (!isCurrent()) return null;
+        if (rows.Count == 0) throw new InvalidOperationException("Не найдены строки закупок.");
+        if (rows.Count > 2500) throw new InvalidOperationException("За один импорт допускается не более 2500 строк.");
+        return (sheet, rows);
+    }
+
+    private async Task PreviewOwnedProcurementSheetAsync(string nonce)
+    {
+        if (_ownedSheetPreviewBusy) return;
+        if (!ScopedBuyReportReady)
+        {
+            SetStatus("Сначала завершите ввод и обновите закупки.");
+            return;
+        }
+        var basis = _scopedBuySnapshot!;
+        var observed = _scopedBuyHistoryCursor!;
+        var visit = _controlExportVisibilityGeneration;
+        var attachment = _attachmentGeneration;
+        var generation = _reloadGeneration;
+        var contract = _contractId;
+        bool IsCurrent() => ScopedBuyReportReady && visit == _controlExportVisibilityGeneration &&
+            attachment == _attachmentGeneration && generation == _reloadGeneration &&
+            contract == _contractId && ReferenceEquals(basis, _scopedBuySnapshot) &&
+            ReferenceEquals(observed, _scopedBuyHistoryCursor);
+        _ownedSheetPreviewBusy = true;
+        try
+        {
+            var input = await ChooseProcurementSheetAsync(IsCurrent);
+            if (input is null || !IsCurrent()) return;
+            var (sheet, rows) = input.Value;
+            var preview = await SqlServerProcurement.PreviewOwnedSheetAsync(
+                _connectionString, nonce, contract, rows, observed, default);
+            if (!IsCurrent() || !preview.Cursor.IsCompletedContinuationOf(observed)) return;
+            var blocked = preview.Decisions.Count(d => d.State == "BLOCKED");
+            var ready = preview.Decisions.Count(d => d.State == "READY");
+            var details = string.Join("\n",preview.Decisions.Where(d => d.State == "BLOCKED").Take(12)
+                .Select(d => $"Строка {d.RowNumber}: {d.Reason}"));
+            MessageBox.Show(Window.GetWindow(this),
+                $"Лист: {sheet}\nГотово: {ready}\nЗаблокировано: {blocked}\n\n" +
+                "Только предпросмотр. Сохранение импорта в режиме S-01 пока недоступно." +
+                (details.Length == 0 ? "" : "\n\n" + details) +
+                (blocked > 12 ? "\n… остальные причины не показаны." : ""),
+                "Предпросмотр импорта закупок", MessageBoxButton.OK, MessageBoxImage.Information);
+            if (IsCurrent()) SetStatus("Предпросмотр завершён. SQL не изменён.");
+        }
+        catch (Exception ex)
+        {
+            if (IsCurrent()) SetStatus("Предпросмотр импорта не выполнен: " + ex.Message);
+        }
+        finally { _ownedSheetPreviewBusy = false; }
     }
 
     private static string? PickSheet(IReadOnlyList<string> sheets)

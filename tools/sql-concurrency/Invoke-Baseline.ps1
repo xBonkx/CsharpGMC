@@ -1,7 +1,8 @@
 [CmdletBinding()]
-param([switch]$ProtocolProbe, [switch]$LegacyBatchProbe, [switch]$ProcurementBatchProbe, [switch]$Schema32Review, [switch]$Schema32NoteWriter, [switch]$WithWpf)
+param([switch]$ProtocolProbe, [switch]$LegacyBatchProbe, [switch]$ProcurementBatchProbe, [switch]$Schema32Review, [switch]$Schema32NoteWriter, [switch]$WithWpf, [switch]$R66SingleNoteObservation)
 if (([int]$ProtocolProbe.IsPresent + [int]$LegacyBatchProbe.IsPresent + [int]$ProcurementBatchProbe.IsPresent + [int]$Schema32Review.IsPresent + [int]$Schema32NoteWriter.IsPresent) -gt 1) { throw "Choose one bounded probe mode" }
 if ($WithWpf -and -not ($ProtocolProbe -or $Schema32NoteWriter)) { throw "WithWpf requires ProtocolProbe or Schema32NoteWriter" }
+if ($R66SingleNoteObservation -and ($ProtocolProbe -or $LegacyBatchProbe -or $ProcurementBatchProbe -or $Schema32Review -or $WithWpf)) { throw "R66 observation requires plain baseline or Schema32NoteWriter without WPF" }
 $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $taskRun = Join-Path $taskRoot ('artifacts/sql-concurrency/baseline-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ'))
@@ -39,7 +40,9 @@ try {
     $env:GMC_SQL_CONCUR_SHA = (& git -C $taskRoot rev-parse HEAD).Trim()
     $env:GMC_PILOT_E2E_REPORT_DIR = $taskRun
     $taskMode = if ($ProcurementBatchProbe) { '--retained-s1' } elseif ($LegacyBatchProbe) { '--sql-concurrency-legacy-batch-probe' } elseif ($ProtocolProbe) { '--sql-concurrency-protocol-probe' } elseif ($Schema32Review) { '--sql-concurrency-schema32-review' } elseif ($Schema32NoteWriter) { '--sql-concurrency-schema32-note-writer' } else { '--sql-concurrency-baseline' }
-    & dotnet (Join-Path $taskRoot ('tests/' + $taskProject + '/bin/Debug/net10.0/' + $taskProject + '.dll')) $taskMode
+    $taskArgs = @($taskMode)
+    if ($R66SingleNoteObservation) { $taskArgs += '--r66-single-note-observation' }
+    & dotnet (Join-Path $taskRoot ('tests/' + $taskProject + '/bin/Debug/net10.0/' + $taskProject + '.dll')) @taskArgs
     if ($LASTEXITCODE -ne 0) { throw ('Baseline failed; evidence and database retained: ' + $taskRun) }
     $taskRunnerSucceeded = $true
 } finally {

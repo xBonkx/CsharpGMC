@@ -318,7 +318,11 @@ public partial class ProcurementPane
                 else SetStatus("Данные или выбор изменились. Откройте меню заново.");
             }, "File", shortcut: "F4", enabled: TryGetScopedOrderOriginals(selected, out _));
         }
-        MenuAction(menu, "Загрузить контроль оборудования из Excel…", Guard(ImportPlan_Click), "Upload", enabled: canWrite);
+        if (_scopedBuyNonce is null)
+            MenuAction(menu, "Загрузить контроль оборудования из Excel…", Guard(ImportPlan_Click), "Upload", enabled: canWrite);
+        else
+            MenuAction(menu, "Предпросмотр импорта контроля из Excel…", ImportPlan_Click, "Upload",
+                enabled: !_ownedSheetPreviewBusy && ScopedBuyReportReady);
         MenuAction(menu, "Сохранить в Excel / PDF…", ProcurementExport_Click, "Download",
             enabled: !_controlExportBusy && (_scopedBuyNonce is null || ScopedBuyReportReady));
         MenuAction(menu, _pendingScopedBuy is null ? "Обновить" : "Сверить запись закупок", ProcurementRefresh_Click, "Refresh");

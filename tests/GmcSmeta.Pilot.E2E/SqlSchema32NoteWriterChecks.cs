@@ -8,7 +8,8 @@ internal static class SqlSchema32NoteWriterChecks
 {
     internal static string[] Run(string cs, string nonce, int contract, long row, int otherContract, long otherRow,
         int signedContract, long signedRow, int percentContract, int structuralContract, long structuralRow, int reorderContract, long reorderRow,
-        int ksContract,long ksRow,int signedKsContract,long signedKsRow)
+        int ksContract,long ksRow,int signedKsContract,long signedKsRow,
+        long? noteObservationRow=null, Action<SqlR66NoteObservation.Evidence>? reportNoteObservation=null)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce);
         using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
@@ -580,7 +581,20 @@ internal static class SqlSchema32NoteWriterChecks
             tx.Rollback();
         }
         Pass("s1_schema32_freeze_waits_for_shared_protocol_owner");
-
+        if(reportNoteObservation is not null)
+        {
+            var observationRow=noteObservationRow ?? throw new InvalidOperationException("Missing exact R66 fixture row.");
+            reportNoteObservation(SqlR66NoteObservation.Observe("scoped",()=>
+            {
+                var basis=Capture(observationRow);
+                return (basis,basis.OriginalNote.Value as string);
+            },(basis,value)=>
+            {
+                var command=Make(basis,session,value);
+                var outcome=Execute(command);
+                return !outcome.AlreadyRecorded && SqlWriteReceipt.IsConfirmed(session,command.Intent,outcome);
+            },()=>Capture(observationRow).OriginalNote.Value as string));
+        }
         var originals = SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(contract,row),(contract,row+1)]);
         var left = Make(originals[0],session,"schema32 left");
         var right = Make(originals[1],peer,"schema32 right");
@@ -824,6 +838,7 @@ internal static class SqlSchema32NoteWriterChecks
         results.AddRange(ksCharge.Outcomes);
         var files = SqlSchema32FileChecks.Run(cs,nonce,session,peer,filesFixture);
         results.AddRange(files.Outcomes);
+        results.Add(SqlSchema32ObjectHeaderChecks.Run(cs,nonce,session,peer,contract));
         var wpf = Environment.GetEnvironmentVariable("GMC_S1_WPF_CHECK_EXE");
         if (!string.IsNullOrWhiteSpace(wpf))
         {

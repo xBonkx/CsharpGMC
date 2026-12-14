@@ -361,11 +361,8 @@ public partial class EstimateView
                 if (owner is null || displayed is null) return;
                 var scoped = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
                 {
-                    // One Snapshot for display, exact logical inputs and feed generation.
                     var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, owner);
-                    var data = SqlServerCostSummary.MaterialsDataInSnapshot(conn, tx, contract, ct);
-                    var cells = ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, ct);
-                    return (Cursor: cursor, Data: data, Cells: cells);
+                    return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, cursor, ct);
                 }, token);
                 // Release the SQL Snapshot before CPU-heavy UI projection.
                 var prepared = await Task.Run(() =>
@@ -374,15 +371,7 @@ public partial class EstimateView
                     _detached || _visibleEstimateMode != "materials" || expected != _serverRevision ||
                     !ReferenceEquals(displayed, _estimate) || !ReferenceEquals(owner, _scopedCursor) ||
                     Volatile.Read(ref _pendingWrites) != 0 || HasGridEdit(MaterialsGrid)) return;
-                _materialsData = scoped.Data;
-                _materialsPreparedProjection = prepared;
-                _materialsCellBaseline = null;
-                _materialsCellBaselineRevision = "";
-                _scopedMaterialsCells = scoped.Cells;
-                _scopedMaterialsCursor = scoped.Cursor;
-                MaterialsPrepareCache();
-                MaterialsRebuild(preserveRows: true);
-                _materialsRevision = expected; // local publication generation, not a SQL CAS
+                PublishScopedMaterialsSnapshot(scoped, prepared, expected);
                 return;
             }
             var snapshot = await Task.Run(async () =>

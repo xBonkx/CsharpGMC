@@ -30,11 +30,16 @@ public partial class EstimateView
         Unloaded += (_, _) => StopScopedEstimatePolling();
         EstimateTablePanel.IsVisibleChanged += (_, _) => UpdateScopedEstimatePolling();
         SummaryPanel.IsVisibleChanged += (_, _) => UpdateScopedEstimatePolling();
+        MaterialsPanel.IsVisibleChanged += (_, _) =>
+        {
+            ++_materialsFeedVisit;
+            UpdateScopedEstimatePolling();
+        };
     }
 
     private void UpdateScopedEstimatePolling()
     {
-        if (IsLoaded && IsVisible && (EstimateTablePanel.IsVisible || SummaryPanel.IsVisible))
+        if (IsLoaded && IsVisible && (EstimateTablePanel.IsVisible || SummaryPanel.IsVisible || MaterialsPanel.IsVisible))
             _scopedEstimatePollTimer?.Start();
         else StopScopedEstimatePolling();
     }
@@ -65,6 +70,11 @@ public partial class EstimateView
         if (_visibleEstimateMode == "summary")
         {
             await PollScopedSummaryAsync();
+            return;
+        }
+        if (_visibleEstimateMode == "materials")
+        {
+            await PollScopedMaterialsAsync();
             return;
         }
         if (!CanPollScopedEstimate()) return;

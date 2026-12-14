@@ -67,6 +67,14 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("if (CanPublish()) LaunchFile(row);", source);
         Assert.Contains("ReferenceEquals(_grid.SelectedItem, row) && _rows.Contains(row)", source);
         Assert.Contains("_openCancellation?.Cancel();", source);
+        Assert.Contains("_selectionGeneration++;", source);
+        Assert.Contains("SelectionIsCurrent(selected)", source);
+        var delete = source.IndexOf("private async void DeleteSelected()", StringComparison.Ordinal);
+        Assert.True(delete >= 0);
+        var confirmation = source.IndexOf("MessageBox.Show", delete, StringComparison.Ordinal);
+        var fence = source.IndexOf("!SelectionIsCurrent(selected)", confirmation, StringComparison.Ordinal);
+        var dispatch = source.IndexOf("Task.Run", fence, StringComparison.Ordinal);
+        Assert.True(confirmation > delete && fence > confirmation && dispatch > fence);
         var selection = source.IndexOf("_grid.SelectionChanged +=", StringComparison.Ordinal);
         Assert.True(selection >= 0);
         Assert.Contains("_openCancellation?.Cancel();", source.Substring(selection, Math.Min(400, source.Length - selection)));

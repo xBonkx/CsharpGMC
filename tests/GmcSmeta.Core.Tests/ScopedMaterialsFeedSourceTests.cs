@@ -1,0 +1,31 @@
+namespace GmcSmeta.Core.Tests;
+
+public sealed class ScopedMaterialsFeedSourceTests
+{
+    [Fact]
+    public void SettledMaterialsUsesSharedWorkerAndOnlyReadsFullSnapshotOnChangedWindow()
+    {
+        var timer = Source("EstimateView.ScopedFeed.cs");
+        Assert.Contains("MaterialsPanel.IsVisibleChanged", timer);
+        Assert.Contains("await PollScopedMaterialsAsync();", timer);
+        var route = Source("EstimateView.ScopedMaterialsFeed.cs");
+        Assert.Contains("_materialsFeedVisit == visit", route);
+        Assert.Contains("!HasGridEdit(MaterialsGrid)", route);
+        Assert.Contains("ReferenceEquals(displayed, _scopedMaterialsCursor)", route);
+        Assert.Contains("!checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner)", route);
+        Assert.Equal(1, route.Split("RunOwnedSchema32Async", StringSplitOptions.None).Length - 1);
+        Assert.DoesNotContain("LoadMaterialsAsync", route);
+        Assert.Contains("if (!Current() || _materialsMode != options.Mode || _materialsSort != options.Sort || options.OrderVersion != _materialsOrderVersion) return;", route);
+        Assert.Contains("PublishScopedMaterialsSnapshot(scoped, prepared, expected);", Source("EstimateView.Materials.cs"));
+        Assert.DoesNotContain("SqlServerDatabase.Revision", route);
+    }
+
+    private static string Source(string name)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", name)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", name));
+    }
+}
