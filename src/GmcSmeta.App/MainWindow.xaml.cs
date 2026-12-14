@@ -1287,6 +1287,14 @@ public partial class MainWindow : Window
                 acts.Click += (_, _) => RunDocumentWrite(() => OpenActs(doc));
                 menu.Items.Add(acts);
             }
+            else if (ScopedShellNonce is not null && parent is { Archived: false } &&
+                doc.Kind is ("main" or "dop") && !doc.IsStage && !doc.StageRest)
+            {
+                menu.Items.Add(new Separator());
+                var shipping = ContextMenuIcons.Create("Выдача на объект…", "Upload");
+                shipping.Click += (_, _) => RunDocumentCommand(() => OpenShipments(doc));
+                menu.Items.Add(shipping);
+            }
             menu.Items.Add(new Separator());
             if (!doc.IsKpArchived) AddDocumentFileMenu(menu, doc, ValidDocumentTarget);
             var link = ContextMenuIcons.Create("Создать ссылку .gmcs…", "FilePlus");
