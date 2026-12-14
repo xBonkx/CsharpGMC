@@ -218,12 +218,12 @@ public static partial class SqlServerTrash
             reader.IsDBNull(4) ? null : Convert.ToDateTime(reader.GetValue(4), CultureInfo.InvariantCulture), Text(5));
         if (entry.Kind != "contract" || reader.IsDBNull(6))
             throw new SqlWriteDependencyException("Запись корзины вне проверенной области восстановления этапов.");
-        JsonDocument document;
-        string digest;
-        using (var stream = reader.GetStream(6))
-            (document, digest) = ReadStagePayload(stream, token);
+        JsonDocument? document = null;
         try
         {
+            string digest;
+            using (var stream = reader.GetStream(6))
+                (document, digest) = ReadStagePayload(stream, token);
             if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Неоднозначная запись корзины.");
             token.ThrowIfCancellationRequested();
             // DaysLeft is a UI clock projection, not persisted evidence.
@@ -233,7 +233,7 @@ public static partial class SqlServerTrash
                 entry.DeletedAt, entry.DeletedBy, PayloadDigest = digest
             }));
         }
-        catch { document.Dispose(); throw; }
+        catch { document?.Dispose(); throw; }
     }
 
     // Both transaction owners share the exact same restore implementation.
@@ -263,7 +263,8 @@ public static partial class SqlServerTrash
         if (root.ValueKind != JsonValueKind.Object)
             throw new InvalidOperationException("Неверный формат снимка корзины.");
         // P1 #67: no partial restoration that silently drops protected history or FK.
-        // Runs under the existing SERIALIZABLE/meta.rev transaction, before INSERT.
+        // Runs before INSERT under either the legacy SERIALIZABLE transaction
+        // or the admitted scoped lifecycle transaction.
         TrashRestoreSafety.ValidateSnapshot(root, kind, allowStage: true);
         ValidateCurrentKpSourceLinks(conn, tx, root, restoring: true);
         var verifiedReferences = RequireNoExternalDependencies(conn, tx, root);
