@@ -1219,6 +1219,8 @@ public partial class EstimateView : UserControl
                 if (_saveError is not null)
                     SetStatus("Ошибка записи: " + _saveError +
                         ". Данные перечитаны с сервера; неподтверждённые правки не повторялись.", true);
+                else if (loaded.TrashNavigationError is { } navigationError)
+                    SetStatus("Восстановление сверено, список не обновлён: " + navigationError, true);
                 else if (_saveAwaitingReadback)
                     SetStatus("Сохранено и сверено с SQL Server ✓", false);
                 else if (firstLoad)
