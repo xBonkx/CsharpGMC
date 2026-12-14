@@ -354,6 +354,7 @@ public partial class MainWindow
     }
 
     private bool _ownedTreeWorkspaceOpening;
+    private CancellationTokenSource? _ownedTreeWorkspaceRead;
 
     // Both the tree command and the admitted editor use the same canonical
     // document identity. Do not open a cached stage parent or a stale card.
@@ -375,18 +376,22 @@ public partial class MainWindow
         var cursor = route.ScopedOwner?.ScopedCursor;
         var mode = CurrentMode;
         var page = PageHost.Content;
-        bool Current() => DocumentFileRouteCurrent(route) && CurrentMode == mode &&
+        using var cancellation = new CancellationTokenSource();
+        var token = cancellation.Token;
+        bool Current() => !token.IsCancellationRequested && DocumentFileRouteCurrent(route) && CurrentMode == mode &&
             IsEnabled && RootLayout.IsEnabled && !System.Windows.Interop.ComponentDispatcher.IsThreadModal &&
             ObjectRenameBox.Visibility != Visibility.Visible &&
             ReferenceEquals(page, PageHost.Content) && DocumentLocallyCurrent(doc) &&
             CanStartDocumentMutation(doc) && _objects.Any(o => Equals(o, parent)) &&
             (full is null || DocumentLocallyCurrent(full) && CanStartDocumentMutation(full)) &&
             (route.ScopedOwner is null || ReferenceEquals(cursor, route.ScopedOwner.ScopedCursor));
+        if (!Current()) return;
         _ownedTreeWorkspaceOpening = true;
+        _ownedTreeWorkspaceRead = cancellation;
         try
         {
             var snapshot = await Workspace.ReadOwnedDocumentLinkMetadataAsync(connection, nonce, doc.ObjectId,
-                doc.Id, cursor, fullId);
+                doc.Id, cursor, fullId, token);
             if (!Current()) return;
             if (!Equals(snapshot.Object, parent) || snapshot.Document is not { } actual ||
                 !Equals(DocumentMetadata(actual), DocumentMetadata(doc)) ||
@@ -410,7 +415,11 @@ public partial class MainWindow
                 StatusText.Text = "Не удалось открыть рабочую вкладку: " + ex.Message;
             }
         }
-        finally { _ownedTreeWorkspaceOpening = false; }
+        finally
+        {
+            if (ReferenceEquals(_ownedTreeWorkspaceRead, cancellation)) _ownedTreeWorkspaceRead = null;
+            _ownedTreeWorkspaceOpening = false;
+        }
     }
 
     /// <summary>Сравнить документ с другим КП/договором объекта (compare_view).</summary>
