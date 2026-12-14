@@ -44,10 +44,16 @@ public sealed class ShipmentWriteAccessSourceTests
         var route = shell[shell.LastIndexOf("private void OpenShipments(", modal, StringComparison.Ordinal)..modal];
         Assert.Contains("CaptureDocumentFileRoute(connection)", route);
         Assert.Contains("DocumentFileRouteCurrent(route)", route);
-        Assert.Contains("var nonce = route.Nonce;", route);
-        Assert.Contains("if (nonce is null)", route);
+        Assert.Contains("if (route.Nonce is not null)", route);
+        Assert.Contains("OpenOwnedTreeWorkspace(doc, \"shipments\")", route);
         Assert.Contains("!CanOpenContractWorkspace(doc)", route);
-        Assert.Contains("!DocumentLocallyCurrent(doc) || !CanStartDocumentMutation(doc)", route);
+        var owned = shell[shell.IndexOf("private async void OpenOwnedTreeWorkspace", StringComparison.Ordinal)..
+            shell.IndexOf("private void OpenCompare", StringComparison.Ordinal)];
+        Assert.Contains("DocumentLocallyCurrent(doc)", owned);
+        Assert.Contains("CanStartDocumentMutation(doc)", owned);
+        Assert.Contains("Workspace.ReadOwnedDocumentLinkMetadataAsync", owned);
+        Assert.Contains("else if (workspace == \"shipments\")", owned);
+        Assert.Contains("() => false, nonce", owned);
         var menu = Source("GmcSmeta.App/MainWindow.xaml.cs");
         Assert.Contains("else if (ScopedShellNonce is not null && parent is { Archived: false }", menu);
         Assert.Contains("RunDocumentCommand(() => OpenShipments(doc))", menu);
