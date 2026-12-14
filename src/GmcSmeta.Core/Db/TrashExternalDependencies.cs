@@ -85,8 +85,14 @@ public static partial class SqlServerTrash
             "document_id,agreement_id", DocumentIndex: 0, AgreementIndex: 1)
     ];
 
-    private static void RequireNoExternalDependencies(SqlConnection conn, SqlTransaction tx, JsonElement snapshot)
+    private static HashSet<(string Table, long Id)> RequireNoExternalDependencies(
+        SqlConnection conn, SqlTransaction tx, JsonElement snapshot)
     {
+        var verified = new HashSet<(string Table, long Id)>();
+        // Under the scoped READ COMMITTED writer, retain shared protection
+        // on the exact directory keys until commit. Legacy SERIALIZABLE
+        // already retains these locks. No transaction-wide isolation change.
+        var hint = tx.IsolationLevel == IsolationLevel.ReadCommitted ? " WITH (HOLDLOCK)" : "";
         foreach (var (section, column, table, label) in new[]
         {
             ("contracts", "company_id", "companies", "организация"),
@@ -97,13 +103,29 @@ public static partial class SqlServerTrash
             if (!snapshot.TryGetProperty(section, out var rows)) continue;
             var ids = rows.EnumerateArray().Where(row => row.TryGetProperty(column, out var id) &&
                     id.ValueKind != JsonValueKind.Null)
-                .Select(row => row.GetProperty(column).GetInt64()).Distinct();
-            foreach (var id in ids)
-                if (!Exists(conn, tx, table, id))
-                    throw new InvalidOperationException($"Отсутствует {label} (ID {id}). Удаление или восстановление отменено.");
+                .Select(row => row.GetProperty(column).GetInt64()).Distinct().OrderBy(id => id);
+            foreach (var batch in ids.Chunk(256))
+            {
+                using var command = new SqlCommand { Connection = conn, Transaction = tx };
+                var names = new string[batch.Length];
+                for (var i = 0; i < batch.Length; i++)
+                {
+                    names[i] = "@id" + i;
+                    command.Parameters.Add(names[i], SqlDbType.BigInt).Value = batch[i];
+                }
+                command.CommandText = $"SELECT id FROM dbo.[{table}]{hint} WHERE id IN ({string.Join(",", names)})";
+                using var reader = command.ExecuteReader();
+                while (reader.Read())
+                    if (!verified.Add((table, SqlInteger.ReadInt64(reader, 0))))
+                        throw new InvalidDataException("Неоднозначная ссылка справочника корзины.");
+                if (reader.NextResult()) throw new InvalidDataException("Неоднозначный результат проверки справочника.");
+                foreach (var id in batch)
+                    if (!verified.Contains((table, id)))
+                        throw new InvalidOperationException($"Отсутствует {label} (ID {id}). Удаление или восстановление отменено.");
+            }
         }
         var scope = TrashDependencyScope.FromSnapshot(snapshot);
-        if (!scope.OwnsObject && !scope.OwnsDocument && !scope.OwnsAgreement) return;
+        if (!scope.OwnsObject && !scope.OwnsDocument && !scope.OwnsAgreement) return verified;
 
         // Coordinate absent optional module tables with their existing schema
         // writers. SERIALIZABLE/HOLDLOCK also keeps the scanned table ranges
@@ -152,5 +174,6 @@ public static partial class SqlServerTrash
                         ". Удаление или восстановление со сменой ID требует отдельной процедуры.");
             }
         }
+        return verified;
     }
 }
