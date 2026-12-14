@@ -1531,6 +1531,20 @@ internal static class SqlSchema32StructuralChecks
         },default));
         Check(stageNav.RestoredDocumentId==restoredLegalStage && stageNav.Documents.Single(d=>d.Id==restoredLegalStage).StageOf==legalParent,
             "Restored legal stage missing from authoritative navigation.");
+        var stageEntry=Await(Workspace.ReadOwnedDocumentLinkMetadataAsync(cs,nonce,stageNav.Object.Id,
+            checked((int)restoredLegalStage),stageNav.Cursor,checked((int)legalParent)));
+        Check(stageEntry.Object==stageNav.Object && stageEntry.Document?.StageOf==legalParent &&
+            stageEntry.FullDocument?.Id==legalParent &&
+            stageEntry.FullDocument.ObjectId==stageNav.Object.Id &&
+            stageEntry.Cursor.IsCompletedContinuationOf(stageNav.Cursor),
+            "Owned tree entry lost exact restored legal stage/parent membership.");
+        var parentEntry=Await(Workspace.ReadOwnedDocumentLinkMetadataAsync(cs,nonce,stageNav.Object.Id,
+            checked((int)legalParent),stageEntry.Cursor,checked((int)legalParent)));
+        Check(parentEntry.Document is not null && ReferenceEquals(parentEntry.Document,parentEntry.FullDocument),
+            "Full KP tree entry did not reuse its own metadata.");
+        var wrongParent=Await(Workspace.ReadOwnedDocumentLinkMetadataAsync(cs,nonce,stageNav.Object.Id,
+            checked((int)restoredLegalStage),stageEntry.Cursor,checked((int)restoredLegalStage)));
+        Check(wrongParent.FullDocument is null,"Owned tree entry accepted a stage as the full KP.");
         var legalRestoredDistribution=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,legalParent));
         var legalStageLinks=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
