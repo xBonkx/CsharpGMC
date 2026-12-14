@@ -25,9 +25,8 @@ public sealed class OrderedWriteGate
         private readonly Task _predecessor;
         private readonly TaskCompletionSource<bool> _done =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private int _claimed;
-        private int _released;
-        private int _queueAdmission;
+        private const int Admitted = 1, Claimed = 2, Released = 4;
+        private int _state;
 
         internal Ticket(Task predecessor, object gateIdentity, long sequence)
         {
@@ -39,22 +38,39 @@ public sealed class OrderedWriteGate
         internal long Sequence { get; }
         // Transfer once, independently of physical WaitAsync. A duplicate
         // submitter must never dispose a ticket already owned by a consumer.
-        internal bool TryAdmitQueue() => Interlocked.CompareExchange(ref _queueAdmission, 1, 0) == 0;
-        internal bool HasQueueAdmission => Volatile.Read(ref _queueAdmission) != 0;
-        internal bool AvailableForQueueDispatch => Volatile.Read(ref _claimed) == 0 && Volatile.Read(ref _released) == 0;
+        internal bool TryAdmitQueue() => Interlocked.CompareExchange(ref _state, Admitted, 0) == 0;
+        internal bool HasQueueAdmission => (Volatile.Read(ref _state) & Admitted) != 0;
+
+        // Wrong-protocol rejection may release only a still-unused ticket.
+        // Claim and discard compete on the same state, not a check-then-act pair.
+        internal void DiscardIfUnused()
+        {
+            if (Interlocked.CompareExchange(ref _state, Released, 0) == 0)
+                CompleteRelease();
+        }
         internal Task Completion => _done.Task;
         internal bool ImmediatelyFollows(Ticket previous) => ReferenceEquals(_predecessor, previous.Completion);
 
-        public Task WaitAsync()
+        public Task WaitAsync() => Claim(0);
+
+        // Only the queue's physical writer uses this entry after transfer.
+        public Task WaitQueuedAsync() => Claim(Admitted);
+
+        private Task Claim(int expected)
         {
-            if (Volatile.Read(ref _released) != 0 || Interlocked.Exchange(ref _claimed, 1) != 0)
-                throw new InvalidOperationException("Write reservation is already used or discarded.");
+            if (Interlocked.CompareExchange(ref _state, expected | Claimed, expected) != expected)
+                throw new InvalidOperationException("Write reservation is already used, transferred or discarded.");
             return _predecessor;
         }
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _released, 1) != 0) return;
+            if ((Interlocked.Or(ref _state, Released) & Released) != 0) return;
+            CompleteRelease();
+        }
+
+        private void CompleteRelease()
+        {
             if (_predecessor.IsCompletedSuccessfully) _done.TrySetResult(true);
             else _ = CompleteAfterPredecessorAsync();
         }

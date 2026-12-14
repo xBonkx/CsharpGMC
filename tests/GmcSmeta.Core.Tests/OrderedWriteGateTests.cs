@@ -14,13 +14,14 @@ public sealed class OrderedWriteGateTests
         var observed = new List<string>();
         var queue = new ContractCellSaveQueue(async (edit, ticket) =>
         {
-            await ticket!.WaitAsync();
+            await ticket!.WaitQueuedAsync();
             observed.Add("cell-" + edit.PositionId);
             return ContractCellSaveQueue.Receipt.Success("rev-" + edit.PositionId);
         }, TimeSpan.FromMilliseconds(20));
         var structureTurn = structure.WaitAsync();
         Assert.False(structureTurn.IsCompleted);
         var a = queue.Enqueue(new(1, "note", "first"), first);
+        Assert.Throws<InvalidOperationException>(() => { _ = first.WaitAsync(); });
         var b = queue.Enqueue(new(2, "note", "second"), second);
         await structureTurn.WaitAsync(TimeSpan.FromSeconds(5));
         observed.Add("structure");
@@ -43,7 +44,7 @@ public sealed class OrderedWriteGateTests
         var calls = 0;
         var queue = new ContractCellSaveQueue(async (edit, ticket) =>
         {
-            await ticket!.WaitAsync();
+            await ticket!.WaitQueuedAsync();
             calls++;
             await release.Task;
             return ContractCellSaveQueue.Receipt.Reject("conflict", "foreign");
@@ -71,7 +72,9 @@ public sealed class OrderedWriteGateTests
         using var discarded = gate.Reserve();
         using var third = gate.Reserve();
         await first.WaitAsync();
-        discarded.Dispose();
+        Assert.False(first.TryAdmitQueue());
+        first.DiscardIfUnused(); // must not release an active direct writer
+        discarded.DiscardIfUnused();
         Assert.Throws<InvalidOperationException>(() => { _ = discarded.WaitAsync(); });
         var next = third.WaitAsync();
         Assert.False(next.IsCompleted);

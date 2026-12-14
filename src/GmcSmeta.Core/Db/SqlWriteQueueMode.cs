@@ -32,7 +32,7 @@ internal sealed class SqlWriteQueueMode
             { ScopedIntent = command.Intent, IsolatedConflict = decision == SqlWriteBurstDecision.PreserveOverlappingInput };
 
         // A reservation is claimed only on the physical dispatch path.
-        try { await reservation.WaitAsync().ConfigureAwait(false); }
+        try { await reservation.WaitQueuedAsync().ConfigureAwait(false); }
         catch (Exception)
         {
             // No SQL dispatch has occurred; never call this a lost COMMIT.

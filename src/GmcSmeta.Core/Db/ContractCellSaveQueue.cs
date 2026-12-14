@@ -109,8 +109,7 @@ public sealed class ContractCellSaveQueue
     // accepted prefix or a direct writer's already claimed reservation.
     private static void DiscardUnusedReservation(OrderedWriteGate.Ticket? reservation)
     {
-        if (reservation is not null && reservation.TryAdmitQueue() && reservation.AvailableForQueueDispatch)
-            reservation.Dispose();
+        reservation?.DiscardIfUnused();
     }
 
     // Candidate UI-owner bridge: use the EXISTING FIFO and document gate.
@@ -192,9 +191,7 @@ public sealed class ContractCellSaveQueue
                 // Transfer before any rejection that might dispose the reservation.
                 // A repeated submission must not release another in-flight entry.
                 if (!ticket.TryAdmitQueue())
-                    return Task.FromResult(RefuseScoped(command, "Повтор резерва очереди SQL."));
-                if (!ticket.AvailableForQueueDispatch)
-                    return Task.FromResult(RefuseScoped(command, "Резерв очереди SQL недоступен."));
+                    return Task.FromResult(RefuseScoped(command, "Резерв очереди SQL недоступен или уже передан."));
                 if (_blocked || _sealed)
                 {
                     ticket.Dispose();
@@ -221,7 +218,7 @@ public sealed class ContractCellSaveQueue
                 // Legacy and scoped admissions share the same one-time transfer.
                 // Never dispose a duplicate or already-claimed reservation: its
                 // original owner can still be writing under the ordered gate.
-                if (reservation is not null && (!reservation.TryAdmitQueue() || !reservation.AvailableForQueueDispatch))
+                if (reservation is not null && !reservation.TryAdmitQueue())
                 {
                     _blocked = true;
                     var refused = Receipt.Reject("Правка не отправлена: резерв очереди SQL недоступен.");

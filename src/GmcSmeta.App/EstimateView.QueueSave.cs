@@ -26,7 +26,7 @@ public partial class EstimateView
         var acquired = false;
         try
         {
-            await _writeLock.WaitReservedAsync(reservation ?? _writeLock.Reserve()).ConfigureAwait(false);
+            await _writeLock.WaitReservedAsync(reservation ?? _writeLock.Reserve(), queued: reservation is not null).ConfigureAwait(false);
             acquired = true;
             return WriteCellUnderLock(edit);
         }

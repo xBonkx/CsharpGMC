@@ -37,7 +37,11 @@ public sealed class SqlWriteScopedQueueTests
             return Task.FromResult(Confirm(command));
         }));
         var commands = Enumerable.Range(1, 10).Select(i => Command(session, epoch, i)).ToArray();
-        var tasks = commands.Select(c => queue.EnqueueScoped(c, gate.Reserve())).ToArray();
+        var reservations = commands.Select(_ => gate.Reserve()).ToArray();
+        var tasks = commands.Select((c, i) => queue.EnqueueScoped(c, reservations[i])).ToArray();
+        // The hold keeps the prefix pending. A direct writer cannot steal an
+        // admitted ticket even if the scoped consumer has not claimed it yet.
+        Assert.Throws<InvalidOperationException>(() => { _ = reservations[^1].WaitAsync(); });
         Assert.Equal(10, queue.PendingCount);
         Assert.Empty(seen);
         hold.Dispose();
@@ -294,7 +298,7 @@ public sealed class SqlWriteScopedQueueTests
         var finish = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var legacy = new ContractCellSaveQueue(async (_, ticket) =>
         {
-            await ticket!.WaitAsync();
+            await ticket!.WaitQueuedAsync();
             entered.TrySetResult(true);
             await finish.Task;
             return ContractCellSaveQueue.Receipt.Success("legacy");

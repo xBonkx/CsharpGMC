@@ -498,12 +498,12 @@ public partial class EstimateView
 
         public Task WaitAsync() => WaitReservedAsync(Reserve());
 
-        public async Task WaitReservedAsync(OrderedWriteGate.Ticket reservation, bool baseline = true)
+        public async Task WaitReservedAsync(OrderedWriteGate.Ticket reservation, bool baseline = true, bool queued = false)
         {
             var acquired = false;
             try
             {
-                await reservation.WaitAsync().ConfigureAwait(false);
+                await (queued ? reservation.WaitQueuedAsync() : reservation.WaitAsync()).ConfigureAwait(false);
                 await _inner.WaitAsync().ConfigureAwait(false);
                 acquired = true;
                 if (baseline) await _beforeWrite().ConfigureAwait(false);
