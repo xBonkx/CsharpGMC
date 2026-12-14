@@ -10,6 +10,7 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind = "fixture32_trash_restore";
     internal string FixtureNonce { get; }
+    internal bool AffectsLiveContract(long id) => original.LinkedContracts.Contains(id);
     internal SqlWriteIntent Intent { get; }
     public string Kind => FixtureKind;
     internal sealed record Original(SqlServerTrash.TrashEntry Entry, string Digest, Guid Epoch,
