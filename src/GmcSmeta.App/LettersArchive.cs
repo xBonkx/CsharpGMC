@@ -294,17 +294,92 @@ public sealed class LettersArchive
         AddJson(zip, "letters.json", letters);
         AddJson(zip, "revisions.json", letters.ToDictionary(d => d.Id.ToString("N"), d => d.Revision));
         AddJson(zip, "history.json", snapshot.History);
-        foreach (var folder in new[] { "files", "exports" })
+        AddJson(zip, "releases.json", snapshot.Releases);
+        WriteCommittedFiles(zip, snapshot, Resolve);
+    }
+
+    // Only immutable files referenced by the committed SQL snapshot belong to
+    // a logical backup. In particular, never enumerate another client's staged
+    // or not-yet-committed files, which may disappear on its rollback.
+    internal static void WriteCommittedFiles(ZipArchive zip, SqlServerLettersBackup.ArchiveSnapshot snapshot,
+        Func<string, string, string> resolve)
+    {
+        var originals = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        void AddOriginals(LetterDocument document)
         {
-            foreach (var file in GmcSmeta.Core.Demo.DemoArchivePaths.EnumerateProfileFiles(Path.Combine(Root, folder)))
+            foreach (var file in document.Files)
             {
-                var name = Path.GetRelativePath(Root, file).Replace('\\', '/');
-                if (name.Split('/').Any(x => x.StartsWith(".stage-", StringComparison.Ordinal) ||
-                                            x.Contains(".tmp-", StringComparison.Ordinal)))
-                    continue;
-                zip.CreateEntryFromFile(file, name, CompressionLevel.Optimal);
+                var path = LettersRules.SafeArchiveRelative(file.Path, "files");
+                if (!originals.TryAdd(path, file.Sha256) &&
+                    !originals[path].Equals(file.Sha256, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Несогласованная контрольная сумма оригинала: " + path);
             }
         }
+        foreach (var doc in snapshot.Letters) AddOriginals(doc);
+        foreach (var history in snapshot.History)
+        {
+            var doc = JsonSerializer.Deserialize<LetterDocument>(history.PayloadJson, LettersRules.Json)
+                ?? throw new InvalidDataException("Повреждена история письма.");
+            if (doc.Id != history.LetterId) throw new InvalidDataException("История относится к другому письму.");
+            AddOriginals(doc);
+        }
+
+        var expectedReleases = snapshot.Letters.SelectMany(doc => doc.Releases.Select(path => (doc.Id, Path: path)))
+            .ToHashSet();
+        if (expectedReleases.Count != snapshot.Releases.Count)
+            throw new InvalidDataException("Опись выпусков не соответствует письмам.");
+        var entries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var buffer = new byte[81920];
+
+        void Claim(string name)
+        {
+            if (name.Any(char.IsControl) || !entries.Add(name))
+                throw new InvalidDataException("Недопустимый или повторный путь резервной копии: " + name);
+        }
+        void CopyVerified(string name, string folder, string expected)
+        {
+            Claim(name);
+            using var input = File.OpenRead(resolve(name, folder));
+            using var output = zip.CreateEntry(name, CompressionLevel.Optimal).Open();
+            using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            int count;
+            while ((count = input.Read(buffer, 0, buffer.Length)) != 0)
+            {
+                digest.AppendData(buffer, 0, count);
+                output.Write(buffer, 0, count);
+            }
+            if (!Convert.ToHexString(digest.GetHashAndReset()).Equals(expected, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Файл изменён или повреждён: " + name);
+        }
+
+        foreach (var (path, hash) in originals) CopyVerified(path, "files", hash);
+        foreach (var receipt in snapshot.Releases)
+        {
+            var path = LettersRules.SafeArchiveRelative(receipt.Path, "exports");
+            if (!expectedReleases.Remove((receipt.LetterId, receipt.Path)))
+                throw new InvalidDataException("Выпуск относится к другому письму: " + path);
+            var manifestName = path + "/Состав.json";
+            Claim(manifestName);
+            // Hash, parse and archive the same manifest bytes, not three
+            // independently opened copies of a file.
+            var manifest = File.ReadAllBytes(resolve(manifestName, "exports"));
+            if (!Convert.ToHexString(SHA256.HashData(manifest)).Equals(receipt.ManifestSha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Опись выпуска не совпадает с SQL: " + path);
+            using var doc = JsonDocument.Parse(manifest);
+            if (doc.RootElement.GetProperty("fingerprint").GetString() != receipt.Fingerprint ||
+                doc.RootElement.GetProperty("combined").GetBoolean() != receipt.Combined)
+                throw new InvalidDataException("Реквизиты выпуска не совпадают с SQL: " + path);
+            using (var output = zip.CreateEntry(manifestName, CompressionLevel.Optimal).Open())
+                output.Write(manifest);
+            foreach (var file in doc.RootElement.GetProperty("files").EnumerateArray())
+            {
+                var relative = file.GetProperty("file").GetString() ?? "";
+                // Do not allow paths escaping the specific immutable release.
+                var name = LettersRules.SafeArchiveRelative(path + "/" + relative, "exports");
+                CopyVerified(name, "exports", file.GetProperty("sha256").GetString() ?? "");
+            }
+        }
+        if (expectedReleases.Count != 0) throw new InvalidDataException("Не все выпуски найдены.");
     }
 
     public static void ValidateRestoreZip(string zipPath)
@@ -318,7 +393,7 @@ public sealed class LettersArchive
             var s = e.FullName;
             if (s.Contains('\\') || s.StartsWith('/') || s.Contains(':') ||
                 s.Split('/').Any(x => x is "." or "..") ||
-                !(s is "letters.json" or "revisions.json" or "history.json" || s.StartsWith("files/", StringComparison.Ordinal) ||
+                !(s is "letters.json" or "revisions.json" or "history.json" or "releases.json" || s.StartsWith("files/", StringComparison.Ordinal) ||
                   s.StartsWith("exports/", StringComparison.Ordinal)) ||
                 !names.Add(s))
                 throw new InvalidDataException("Недопустимый ZIP path: " + s);
