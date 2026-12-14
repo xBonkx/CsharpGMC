@@ -32,6 +32,31 @@ public sealed class KsFinancialPolicyTests
         Assert.Equal(0.01m, KsFinancialPolicy.Materials(lines, true, false));
         Assert.Equal(0m, KsFinancialPolicy.Materials(lines, false, false));
         Assert.Equal(0.02m, KsFinancialPolicy.Materials(lines, false, true));
+
+        // Interleaved SQL rows for different acts must not share rounding state.
+        // Include an empty act, signed corrections and the 9-decimal pre-round.
+        var totals = new Dictionary<long, KsFinancialPolicy.MaterialAccumulator>
+        {
+            [1] = new(true, false),
+            [2] = new(false, false),
+            [3] = new(false, true),
+            [4] = new(false, true)
+        };
+        foreach (var (id, quantity, price) in new (long, decimal, decimal)[]
+        {
+            (1, 0.005m, 1m), (2, 0.005m, 1m), (3, 0.0049999996m, 1m),
+            (1, 0.005m, 1m), (2, 0.005m, 1m), (3, 0.005m, 1m),
+            (3, -0.005m, 1m), (2, 0m, 99m)
+        })
+        {
+            var accumulator = totals[id];
+            accumulator.Add(quantity, price);
+            totals[id] = accumulator;
+        }
+        Assert.Equal((0.01m, 2), (totals[1].Total, totals[1].Count));
+        Assert.Equal((0m, 3), (totals[2].Total, totals[2].Count));
+        Assert.Equal((0.01m, 3), (totals[3].Total, totals[3].Count));
+        Assert.Equal((0m, 0), (totals[4].Total, totals[4].Count));
     }
 
     [Theory]
