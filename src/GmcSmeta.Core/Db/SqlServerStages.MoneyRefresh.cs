@@ -111,7 +111,7 @@ public static partial class SqlServerStages
         if (reader.Read() || !reader.NextResult())
             throw new SqlWriteDependencyException("Неоднозначная форма остатка.");
         var sourceWork = new Dictionary<long, double>();
-        var existing = new Dictionary<long, (double Qty, decimal Price, double Work)>();
+        var existing = new Dictionary<long, double>();
         decimal materials = 0m;
         double work = 0d;
         while (reader.Read())
@@ -124,7 +124,7 @@ public static partial class SqlServerStages
             if (SqlInteger.ReadInt64(reader, 5) == fullId)
                 sourceWork.Add(id, rate);
             else if (!reader.IsDBNull(1))
-                existing.Add(SqlInteger.ReadInt64(reader, 1), (qty, price, rate));
+                existing.Add(SqlInteger.ReadInt64(reader, 1), qty);
             else
                 Add(qty, price, rate); // independent remainder rows are not changed
         }
@@ -138,8 +138,8 @@ public static partial class SqlServerStages
             var wanted = StageAllocationCommandPolicy.ComputedRest(raw);
             var hasExisting = existing.TryGetValue(row.SrcId, out var saved);
             if (wanted <= (hasExisting ? 0.000001m : 0m)) continue;
-            var qty = hasExisting && StageAllocationCommandPolicy.MatchesQuantity(Money.FromDouble(saved.Qty), wanted)
-                ? saved.Qty : (double)wanted;
+            var qty = hasExisting && StageAllocationCommandPolicy.MatchesQuantity(Money.FromDouble(saved), wanted)
+                ? saved : (double)wanted;
             if (!sourceWork.TryGetValue(row.SrcId, out var rate))
                 throw new SqlWriteDependencyException("Исходная позиция остатка изменена.");
             Add(qty, row.Price, rate);
