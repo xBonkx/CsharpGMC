@@ -7,7 +7,8 @@ namespace GmcSmeta.Core.Db;
 internal static class SqlWritePreparation
 {
     internal static SqlWriteJournalResult Read(SqlConnection connection, SqlTransaction transaction,
-        SqlWriteScopePlan plan, SqlWriteIntent intent, bool admitMissing, IReadOnlyList<string>? requiredKinds = null, string? schema32FixtureNonce = null)
+        SqlWriteScopePlan plan, SqlWriteIntent intent, bool admitMissing, IReadOnlyList<string>? requiredKinds = null,
+        string? schema32FixtureNonce = null, Action? matchingTerminalObserved = null)
     {
         using var command = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
         // The canonical first two locks are the exact operation and shared
@@ -38,7 +39,7 @@ internal static class SqlWritePreparation
         using var reader = command.ExecuteReader(CommandBehavior.SequentialAccess);
         SqlWriteScopeLocks.ReadAcquisition(reader);
         if (!reader.NextResult()) throw new InvalidDataException("Missing operation journal result.");
-        var prior = SqlWriteReceiptStore.ReadLookup(reader, intent);
+        var prior = SqlWriteReceiptStore.ReadLookup(reader, intent, matchingTerminalObserved);
         if (hasDomain && prior.State == SqlWriteJournalState.NotRecorded)
         {
             if (!reader.NextResult()) throw new InvalidDataException("Missing domain lock result.");
