@@ -329,6 +329,7 @@ public sealed class SqlFinancialArticleSnapshot
             foreach (var target in notification.Targets)
             {
                 token.ThrowIfCancellationRequested();
+                if (SqlTrashForgetCommand.IsTrashOnlyTarget(target)) continue;
                 if (target.Entity == SqlWriteEntity.Contract)
                 {
                     var group = SqlTotalsArticleFeed.GroupFor(target.Field);
