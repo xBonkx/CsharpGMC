@@ -33,7 +33,7 @@ public sealed class AttachmentReadLifecycleTests
         Assert.DoesNotContain("foreach (var row in rows) _rows.Add(row)", source);
         Assert.Contains("finally { await ReloadAsync(); }", source);
         Assert.Contains("private bool CanWrite => _scopedNonce is null ? CanWriteLegacy", source);
-        Assert.Contains("SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token,", source);
+        Assert.Contains("SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token)", source);
         Assert.Contains("ReferenceEquals(original, _scopedBasis)", source);
         Assert.Contains("SqlAttachmentRegisterCommand.CreateOwnedSchema32", source);
         Assert.Contains("queue.EnqueueScoped(prepared, _writeOrder.Reserve())", source);
@@ -136,8 +136,13 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("Dispatcher.InvokeAsync(() => SubmitScopedAsync", source);
         Assert.Contains("_pendingWrite = pending with { Result = result }", source);
         Assert.Contains("pending.Result ?? await Task.Run", source);
-        Assert.Contains("displayed: pending?.Cursor", source);
-        Assert.Contains("RequirePendingReadback(pending, snapshot.Scoped", source);
+        Assert.DoesNotContain("displayed: pending?.Cursor", source);
+        Assert.Contains("snapshot.Scoped?.Cursor.IsCompletedContinuationOf(pending.Cursor) == true", source);
+        Assert.Contains("pendingContinuation && RequirePendingReadback(pending, snapshot.Scoped!", source);
+        Assert.Contains("if (!pendingContinuation)", source);
+        Assert.Contains("Копии не удалялись", source);
+        Assert.Contains("snapshot.Scoped?.Cursor.IsCompletedContinuationOf(previousCursor)", source);
+        Assert.Contains("displayed: original.Cursor", source);
         Assert.Contains("if (pending?.Result is not null) _pendingWrite = null;", source);
         Assert.Contains("Список уже отличается от результата записи", source);
         var refresh = source[source.IndexOf("private async Task ReloadAsync", StringComparison.Ordinal)..source.IndexOf("private static AttachmentRow ToRow", StringComparison.Ordinal)];

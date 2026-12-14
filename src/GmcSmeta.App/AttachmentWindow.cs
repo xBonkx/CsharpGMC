@@ -234,6 +234,7 @@ public sealed class AttachmentWindow : Window
         _loading = true;
         _allowCloseDuringRead = allowClose;
         _revision = "";
+        var previousCursor = _scopedBasis?.Cursor;
         _scopedBasis = null;
         _objectFolder = "";
         _archived = true;
@@ -243,8 +244,7 @@ public sealed class AttachmentWindow : Window
             var snapshot = await Task.Run(async () =>
             {
                 SqlServerAttachments.ScopedSnapshot? scoped = _scopedNonce is { } nonce
-                    ? await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token,
-                        displayed: pending?.Cursor)
+                    ? await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token)
                     : null;
                 var data = scoped is null ? SqlServerAttachments.Read(_connectionString, _contractId, token) : null;
                 var entries = scoped?.Entries ?? data!.Entries;
@@ -258,9 +258,14 @@ public sealed class AttachmentWindow : Window
                     Revision: data?.Revision ?? "", Archived: scoped?.Archived ?? data!.Archived, Scoped: scoped);
             }, token);
             if (_closed || token.IsCancellationRequested) return;
-            var matches = pending is null || RequirePendingReadback(pending, snapshot.Scoped
-                ?? throw new InvalidOperationException("Нет нового снимка вложений."));
-            var selected = (_grid.SelectedItem as AttachmentRow)?.Id;
+            // A confirmed old receipt cannot certify a different journal
+            // generation, but it must not prevent a fresh standalone list.
+            var pendingContinuation = pending is null ||
+                snapshot.Scoped?.Cursor.IsCompletedContinuationOf(pending.Cursor) == true;
+            var matches = pending is null || pendingContinuation && RequirePendingReadback(pending, snapshot.Scoped!);
+            var selectionContinuation = _scopedNonce is null ||
+                snapshot.Scoped?.Cursor.IsCompletedContinuationOf(previousCursor) == true;
+            var selected = selectionContinuation ? (_grid.SelectedItem as AttachmentRow)?.Id : null;
             _rows = snapshot.Rows;
             _grid.ItemsSource = _rows;
             _grid.SelectedItem = _rows.FirstOrDefault(row => row.Id == selected);
@@ -269,7 +274,12 @@ public sealed class AttachmentWindow : Window
             _revision = snapshot.Revision;
             _scopedBasis = snapshot.Scoped;
             if (pending?.Result is not null) _pendingWrite = null;
-            if (!matches)
+            if (!pendingContinuation)
+                MessageBox.Show(this, "Операция подтверждена в прежней истории SQL. Загружен текущий список; не повторяйте запись автоматически." +
+                    (pending!.Files.Length == 0 ? "" : "\nКопии не удалялись:\n" +
+                        string.Join("\n", pending.Files.Select(file => file.Path))),
+                    Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+            else if (!matches)
                 MessageBox.Show(this, "Запись подтверждена журналом SQL. Список уже отличается от результата записи; показано текущее состояние. Повторная запись не выполнялась.",
                     Title, MessageBoxButton.OK, MessageBoxImage.Information);
         }
