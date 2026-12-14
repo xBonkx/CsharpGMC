@@ -29,13 +29,18 @@ public partial class EstimateView
     {
         _materialsData = scoped.Data;
         _materialsPreparedProjection = prepared;
+        PublishScopedMaterialsEvidence(scoped);
+        MaterialsPrepareCache();
+        MaterialsRebuild(preserveRows: true);
+        _materialsRevision = localRevision;
+    }
+
+    private void PublishScopedMaterialsEvidence(ScopedMaterialsSnapshot scoped)
+    {
         _materialsCellBaseline = null;
         _materialsCellBaselineRevision = "";
         _scopedMaterialsCells = scoped.Cells;
         _scopedMaterialsCursor = scoped.Cursor;
-        MaterialsPrepareCache();
-        MaterialsRebuild(preserveRows: true);
-        _materialsRevision = localRevision;
     }
 
     private bool CanPollScopedMaterials() =>
@@ -44,6 +49,7 @@ public partial class EstimateView
         Window.GetWindow(this) is { IsActive: true } && !_reloadAfterAttach &&
         !_reloadTimer.IsEnabled && CanTransferDocument && !_serverConflict &&
         !_materialsLoading && !_materialsBusy && !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
+        !_materialsProjection.IsPending && !_materialsSearchProjection.IsPending &&
         _costTabSavingMode is null && _materialsData is not null && _materialsRevision.Length != 0 &&
         _materialsRevision == _serverRevision && !HasGridEdit(MaterialsGrid) &&
         !(Keyboard.FocusedElement is TextBox input && IsInside(input, this));
@@ -52,7 +58,7 @@ public partial class EstimateView
     {
         if (!CanPollScopedMaterials() || _scopedMaterialsCursor is not { IsPartial: false } displayed ||
             _scopedCursor is not { IsPartial: false } owner || _scopedReadNonce is not { } nonce ||
-            !displayed.IsCompletedContinuationOf(owner))
+            !displayed.IsCompletedContinuationOf(owner) || _materialsData is not { } previous)
             return;
         using var cancellation = new CancellationTokenSource();
         BeginScopedEstimatePoll(MaterialsPanel, cancellation);
@@ -63,13 +69,21 @@ public partial class EstimateView
         var visit = _materialsFeedVisit;
         var revision = _materialsRevision;
         var options = CaptureMaterialsProjectionOptions();
+        // Only a fully published, settled display may skip its rebuild.
+        var published = options.Mode == "kp" && options.Sort == "kp"
+            ? _materialsKpContract == contract && ReferenceEquals(_materialsKpPublished, previous)
+            : _materialsOrderedPublished is { } ordered && ordered.Contract == contract &&
+                ordered.Mode == options.Mode && ordered.Sort == options.Sort &&
+                ordered.OrderVersion == options.OrderVersion && ReferenceEquals(ordered.Data, previous) &&
+                ReferenceEquals(ordered.Rows, _materialsBuilt);
         var sameBasis = ReferenceEquals(displayed, _materialsFeedBasis);
         var probeCursor = sameBasis ? _materialsFeedObserved ?? displayed : displayed;
         var probeKinds = sameBasis ? _materialsFeedKinds : null;
         bool Current() => !token.IsCancellationRequested && CanPollScopedMaterials() &&
             _contractId == contract && _sqlConnectionString == connection && _scopedReadNonce == nonce &&
             _materialsLoadVersion == version && _materialsFeedVisit == visit && _materialsRevision == revision &&
-            ReferenceEquals(displayed, _scopedMaterialsCursor) && ReferenceEquals(owner, _scopedCursor);
+            ReferenceEquals(displayed, _scopedMaterialsCursor) && ReferenceEquals(owner, _scopedCursor) &&
+            ReferenceEquals(previous, _materialsData);
         try
         {
             var result = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
@@ -91,9 +105,18 @@ public partial class EstimateView
             }
             if (result.Snapshot is { } snapshot)
             {
-                var prepared = await Task.Run(() => PrepareMaterialsProjection(snapshot.Data, options, token), token);
+                var prepared = await Task.Run(() =>
+                    published && MaterialsProjection.TryReuseEqualReadback(previous, snapshot.Data, token) is not null
+                        ? null : PrepareMaterialsProjection(snapshot.Data, options, token), token);
                 if (!Current() || _materialsMode != options.Mode || _materialsSort != options.Sort || options.OrderVersion != _materialsOrderVersion) return;
-                PublishScopedMaterialsSnapshot(snapshot, prepared, revision);
+                if (prepared is null)
+                {
+                    // SQL proved every display field equal. Keep the existing
+                    // immutable data and live rows, but never reuse write originals.
+                    PublishScopedMaterialsEvidence(snapshot);
+                    _materialsRevision = revision;
+                }
+                else PublishScopedMaterialsSnapshot(snapshot, prepared, revision);
             }
             _materialsFeedBasis = _scopedMaterialsCursor;
             _materialsFeedObserved = result.Checkpoint.Cursor;
