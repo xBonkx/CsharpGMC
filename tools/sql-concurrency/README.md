@@ -11,9 +11,9 @@ dotnet run --no-build --project tools/sql-concurrency/SqlWriteInventory -- . art
 
 Первый запуск собирает только эту утилиту. Не включать её в продуктовый solution/release. JSON содержит диагностические пометки, кандидатов из скриптов и имена вызываемых методов. CSV — компактный список SQL-кандидатов с точными file/method/line и видами свидетельств. Отчёты не содержат исходный SQL, значения параметров или строки подключения.
 
-Используется синтаксическое дерево C#: комментарии не становятся вызовами, перегрузки и локальные функции различаются, обычные/raw/interpolated строки распознаются. Ищутся не только LockRevision/BeginTransaction, но и ExecuteNonQuery, ExecuteScalar/Reader (запись может использовать OUTPUT), bulk copy, конструирование команд, CommandText и общие execution API. SQL-подобные строки — кандидаты, а не утверждение исполнения.
+Используется синтаксическое дерево C#: комментарии не становятся вызовами, перегрузки и локальные функции различаются, обычные/raw/interpolated строки распознаются. Ищутся не только LockRevision/BeginTransaction, но и ExecuteNonQuery, ExecuteScalar/Reader (запись может использовать OUTPUT), bulk copy, конструирование команд, CommandText и общие execution API. SQL-подобные строки — кандидаты, а не утверждение исполнения. Включены SELECT/OUTPUT INTO, BULK INSERT, EXEC/permissions, изменение trigger и смешанные статические/динамические цели; расширенные идентификаторы включают schema-qualified и временные цели.
 
-Охват: C# в src/tools, скрипты в src/tools и корне; исключены bin/obj/publish/artifacts, пакеты, reparse directories и собственные fixtures утилиты. Тестовые C#-наборы не входят в продуктовый инвентарь. SQL-миграции и reference schema отмечаются отдельно, не выполняются. Не обрабатывать отчёт как разрешение запускать инструменты/модули.
+Охват: C# и скрипты в src/tools/.github, скрипты также в корне (SQL, PowerShell, Python, shell, Windows BAT/CMD, YAML); исключены bin/obj/publish/artifacts, пакеты, reparse directories и собственные fixtures утилиты. Тестовые C#-наборы не входят в продуктовый инвентарь. SQL-миграции и reference schema отмечаются отдельно, не выполняются. Не обрабатывать отчёт как разрешение запускать инструменты/модули.
 
 Границы достоверности:
 
@@ -24,7 +24,7 @@ dotnet run --no-build --project tools/sql-concurrency/SqlWriteInventory -- . art
 - Ошибка C# parse даёт exit 1 и запись diagnostics. Неактивная ветвь #if отдельно помечается, но сама по себе не даёт exit 1; поддерживаемые конфигурации проверяются вручную. При ошибке нельзя объявлять полный охват.
 - Exit 0 означает завершённый синтаксический проход, а не проверенную безопасность SQL, полноту writers или приёмку совместной работы.
 
-19 адресных self-checks проверяют рискованные случаи инвентаризации, включая пропуск комментариев, точные границы методов, local function, overload, dynamic/raw/interpolated SQL, отсутствие транзакции, ошибки parse и скрытую #if-ветвь. Они не заменяют SQL/WPF-проверки продукта.
+29 адресных self-checks подготовлены для рискованных случаев инвентаризации, включая комментарии, границы методов, local function, overload, dynamic/raw/interpolated SQL, mixed targets, SELECT/OUTPUT INTO, bulk, EXEC, trigger/permissions, script candidates, отсутствие транзакции, ошибки parse и скрытую #if-ветвь. Расширенные проверки пока не запускались; прежние 19 PASS относятся к историческому проходу. Они не заменяют SQL/WPF-проверки продукта.
 
 ## Бюджеты скорости .05
 
