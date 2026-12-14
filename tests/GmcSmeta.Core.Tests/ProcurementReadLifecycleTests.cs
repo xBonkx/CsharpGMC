@@ -166,4 +166,30 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("MovementsForPosition(conn, contractId, displayed.PositionId, ct, tx)", history);
         Assert.DoesNotContain("SqlServerDatabase.Revision", history);
     }
+
+    [Fact]
+    public void LegalProcurementUsesTheSharedDocumentIdentityWithoutRelaxingPlainKpWriters()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlPlainPositionRead.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var db = Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db");
+        string Read(string name) => File.ReadAllText(Path.Combine(db, name));
+        var read = Read("SqlPlainPositionRead.cs");
+        Assert.Contains("schema32Fixture ? OwnedProcurementTemplate : ProcurementTemplate", read);
+        Assert.Contains("c.kind IN (N'main',N'dop')", read);
+        Assert.Contains("b.agreement_id=g.id", read);
+        Assert.Contains("g.object_id=c.object_id", read);
+        Assert.Contains("AND c.kind=N'kp' AND c.stage_of IS NULL", read);
+        var original = Read("SqlProcurementFieldOriginal.cs");
+        Assert.Contains("SqlSectionIdentity? LegalOwner", original);
+        Assert.Contains("LegalOwner.Dependencies()", original);
+        Assert.Contains("Equals(LegalOwner, other.LegalOwner)", original);
+        Assert.Contains("ReadLegalOwner(reader, identity, 15, budget)", original);
+        Assert.Contains("ReadLegalOwner(reader, identity, 22, textBudget)", Read("SqlProcurementFeedProjection.cs"));
+        var command = Read("SqlProcurementFieldCommand.cs");
+        Assert.Contains("IdentityScopes(exclusiveContract: false)", command);
+        Assert.Contains("Equals(before.LegalOwner, now.LegalOwner)", command);
+    }
 }

@@ -242,6 +242,37 @@ internal static class SqlSchema32NoteWriterChecks
                     SELECT id,@mainPos,2,30,0 FROM dbo.acts WHERE contract_id=@main AND number=N'1.1';
                 """,conn,tx))
                 linkedKs.ExecuteNonQuery();
+            // Separate existing-row procurement legal main/annex, before guards.
+            // Keep the act and ordinary KP fixtures unchanged.
+            Exec("""
+                INSERT dbo.objects(name,customer,address,folder,note,created_at,customer_full,site_full,
+                    cust_org,cust_post,cust_name,second_role,second_org,second_post,second_name,work_title,
+                    archived,form,works_start)
+                    VALUES(N'S1 procurement legal object',N'',N'',N'',N'',SYSUTCDATETIME(),N'',N'',N'',N'',N'',N'',N'',N'',N'',N'',0,N'',N'');
+                DECLARE @obj bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.agreements(object_id,number) VALUES(@obj,N'S1-PROC-LEGAL');
+                DECLARE @agreement bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number)
+                    VALUES(@obj,N'main',N'S1 procurement main',N'',N'S1-PROC-LEGAL',N'14.12.2026',22,0,0,N'',N'',0,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@agreement,N'');
+                DECLARE @main bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number,base_contract_id)
+                    VALUES(@obj,N'dop',N'S1 procurement annex',N'',N'1',N'14.12.2026',22,0,0,N'',N'',1,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@agreement,N'1',@main);
+                DECLARE @annex bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                    VALUES(@main,N'Procurement main system',0,N'',N''),(@annex,N'Procurement annex system',0,N'',N'');
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
+                    SELECT id,N'Procurement legal equipment',4,10,0,0 FROM dbo.systems WHERE contract_id IN(@main,@annex);
+                INSERT dbo.procurement(position_id,stage)
+                    SELECT p.id,N'plan' FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                    WHERE sy.contract_id IN(@main,@annex);
+                IF @@ROWCOUNT<>2 THROW 51007,'Missing legal procurement fixtures',1;
+                """,tx);
             // Independent stage group, before business guards. No changes to
             // existing ordinary estimate or legal KS fixture identities.
             Exec("""

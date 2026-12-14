@@ -180,20 +180,62 @@ internal static class SqlPlainPositionRead
             throw new InvalidOperationException("Active original-read transaction required.");
         SqlWriteClientAdmission.RequireScopedPilot(conn);
         var column = SqlProcurementFieldPolicy.Column(field);
-        var template = ProcurementTemplate
+        var template = (schema32Fixture ? OwnedProcurementTemplate : ProcurementTemplate)
             .Replace("{{value}}", "CAST(NULL AS nvarchar(max))")
             .Replace("{{extra}}", ",pr.id,pr.[" + column + "]," +
                 (SqlProcurementFieldPolicy.CompanionColumn(field) is string companion ? "pr.[" + companion + "]" : "CAST(NULL AS nvarchar(16))") +
-                (field == SqlProcurementField.Supplier ? ",(SELECT s.name FROM dbo.suppliers s WHERE s.id=pr.supplier_id)" : ""))
+                (field == SqlProcurementField.Supplier ? ",(SELECT s.name FROM dbo.suppliers s WHERE s.id=pr.supplier_id)" :
+                    schema32Fixture ? ",CAST(NULL AS nvarchar(255))" : "") +
+                (schema32Fixture ? ProcurementOwnerColumns : ""))
             .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
-        if (schema32Fixture) template = WithSchema32Eligibility(template);
         return ReadCore(conn, tx, targets, template, project, null);
     }
 
-    private static readonly string ProcurementTemplate = CandidateSql
+    private static string WithProcurementRow(string template) => template
         .Replace("CROSS JOIN dbo.gmc_write_protocol pm",
             "JOIN dbo.procurement pr ON pr.position_id=p.id CROSS JOIN dbo.gmc_write_protocol pm")
         .Replace("AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)", "");
+
+    private static readonly string ProcurementTemplate = WithProcurementRow(CandidateSql);
+
+    // Direct edits of existing legal-document procurement rows are not
+    // estimate-price or act writers. Keep the narrow KP branch unchanged;
+    // a separate explicit legal branch proves agreement/base ownership.
+    private const string LegalProcurementEligibility = """
+        c.kind IN (N'main',N'dop') AND c.stage_of IS NULL AND c.stage_rest=0 AND o.archived=0
+        {{lockPredicate}} AND p.parent_id IS NULL AND p.stage_src IS NULL
+        AND NOT EXISTS(SELECT 1 FROM dbo.positions linked WHERE linked.stage_src=p.id)
+        AND g.id IS NOT NULL AND g.object_id=c.object_id AND g.archived=0
+        AND (c.company_id=g.company_id OR (c.company_id IS NULL AND g.company_id IS NULL))
+        AND DATALENGTH(c.number)>0 AND c.form IS NOT NULL AND c.annex_number IS NOT NULL
+        AND ((c.kind=N'main' AND c.base_contract_id IS NULL AND DATALENGTH(c.annex_number)=0)
+          OR (c.kind=N'dop' AND b.kind=N'main' AND b.object_id=c.object_id
+              AND b.agreement_id=g.id AND b.base_contract_id IS NULL AND b.stage_of IS NULL
+              AND b.stage_rest=0 AND DATALENGTH(b.number)>0 AND DATALENGTH(b.annex_number)=0
+              AND (b.company_id=g.company_id OR (b.company_id IS NULL AND g.company_id IS NULL))))
+        AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.agreement_id=g.id
+            AND d.kind=N'main' AND d.id<>COALESCE(b.id,c.id))
+        AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
+            WHERE ml.document_id IN(c.id,b.id) AND ml.agreement_id<>g.id)
+        AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key] IN
+            (N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id),N'gmc_kp_archived:'+CONVERT(nvarchar(32),b.id))
+            AND m.[value] IS NOT NULL)
+        AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
+            WHERE al.position_id=p.id AND a.contract_id<>c.id)
+        """;
+
+    private const string ProcurementOwnerColumns = ",c.kind,c.company_id,c.agreement_id," +
+        "c.base_contract_id,c.annex_number,CONVERT(varchar(16),g.row_version,2),c.number,b.number";
+
+    private static readonly string OwnedProcurementTemplate = WithProcurementRow(CandidateSql
+        .Replace(PlainEligibility, "AND ((1=1 " + PlainEligibility +
+            " AND c.agreement_id IS NULL AND DATALENGTH(c.annex_number)=0 " +
+            "AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml WHERE ml.document_id=c.id)) OR (" +
+            LegalProcurementEligibility + "))")
+        .Replace("AND EXISTS(SELECT 1 FROM dbo.meta sv WHERE sv.[key]=N'schema_version' AND sv.[value]=N'28')",
+            "AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ")"))
+        .Replace("CROSS JOIN dbo.gmc_write_protocol pm",
+            "LEFT JOIN dbo.agreements g ON g.id=c.agreement_id LEFT JOIN dbo.contracts b ON b.id=c.base_contract_id CROSS JOIN dbo.gmc_write_protocol pm");
 
     internal static IReadOnlyList<T> ReadProcurementProjection<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId, SqlPositionFeedFields Fields)> targets,
@@ -209,7 +251,7 @@ internal static class SqlPlainPositionRead
         if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot)
             throw new InvalidOperationException("Procurement projection requires active Snapshot.");
         SqlWriteClientAdmission.RequireScopedPilot(conn);
-        var template = ProcurementTemplate.Replace("{{value}}", "CAST(NULL AS nvarchar(max))")
+        var template = (schema32Fixture ? OwnedProcurementTemplate : ProcurementTemplate).Replace("{{value}}", "CAST(NULL AS nvarchar(max))")
             .Replace("{{extra}}", """
                 ,pr.id,requested.mask
                 ,CASE WHEN (requested.mask & 128)<>0 THEN pr.cost_price END
@@ -221,9 +263,8 @@ internal static class SqlPlainPositionRead
                 ,CASE WHEN (requested.mask & 12288)<>0 THEN pr.source END
                 ,CASE WHEN (requested.mask & 8192)<>0 THEN pr.supplier_id END
                 ,CASE WHEN (requested.mask & 8192)<>0 THEN (SELECT s.name FROM dbo.suppliers s WHERE s.id=pr.supplier_id) END
-                """)
+                """ + (schema32Fixture ? ProcurementOwnerColumns : ""))
             .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
-        if (schema32Fixture) template = WithSchema32Eligibility(template);
         return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),
             template, project, targets.Select(t => (int)t.Fields).ToArray(), token, allowIneligible);
     }

@@ -86,6 +86,41 @@ internal static class SqlSchema32FinancialFieldsChecks
             .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
         Check(linkedScreen.Snapshot.Rows.Count>0 && linkedScreen.Originals.Count==0 && !linkedScreen.Snapshot.CanWrite,
             "Linked procurement view gained unsupported write originals.");
+        // Legal main and annex share a real agreement and a base relation.
+        // Read exact native originals from the displayed full screen, then
+        // change one document while a stale independent input exists on the other.
+        var legal = SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT c.id,p.id FROM dbo.contracts c JOIN dbo.systems sy ON sy.contract_id=c.id
+                JOIN dbo.positions p ON p.system_id=sy.id
+                WHERE c.name IN(N'S1 procurement main',N'S1 procurement annex') ORDER BY c.id
+                """,conn,tx);
+            using var reader=cmd.ExecuteReader();
+            var ids=new List<(int Document,long Position)>();
+            while(reader.Read()) ids.Add((SqlInteger.ReadInt32(reader,0),SqlInteger.ReadInt64(reader,1)));
+            return ids.ToArray();
+        },default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        Check(legal.Length==2,"Legal procurement seed missing.");
+        var mainBuy=SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs,nonce,legal[0].Document)
+            .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var annexBuy=SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs,nonce,legal[1].Document)
+            .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var mainCost=mainBuy.Originals[(legal[0].Position,SqlProcurementField.FactCost)];
+        var annexNote=annexBuy.Originals[(legal[1].Position,SqlProcurementField.Note)];
+        Check(mainCost.LegalOwner?.Kind=="main" && annexNote.LegalOwner?.Kind=="dop" &&
+            annexNote.LegalOwner.BaseContractId==legal[0].Document &&
+            annexNote.LegalOwner.AgreementId==mainCost.LegalOwner.AgreementId &&
+            mainCost.SameEvidence(P(legal[0].Position,SqlProcurementField.FactCost,legal[0].Document)),
+            "Legal screen or native scalar ownership proof differs.");
+        var ownMain=Proc(mainCost,"42");
+        SaveP(Proc(annexNote,"peer annex",peer));
+        var mainAck=SaveP(ownMain);
+        SaveP(ownMain.CreateInverse(session,mainAck,Guid.NewGuid()));
+        Check(P(legal[0].Position,SqlProcurementField.FactCost,legal[0].Document).Value.Equals(mainCost.Value) &&
+            Equals(P(legal[1].Position,SqlProcurementField.Note,legal[1].Document).Value.Value,"peer annex"),
+            "Legal procurement undo touched another document.");
+        Pass("s1_schema32_procurement_legal_main_annex_own_history");
         var cost=Proc(screen.Originals[(id,SqlProcurementField.FactCost)],"123.5");
         SetP(SqlProcurementField.Note,"foreign note");
         SetP(SqlProcurementField.InvoiceRef,"INV-1");
