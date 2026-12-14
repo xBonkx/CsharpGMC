@@ -211,8 +211,8 @@ public sealed class SqlWriteScopedQueueTests
             Assert.False((await legacy.Enqueue(new(2, "note", "wrong protocol"), reservation)).Saved);
             Assert.True(legacy.Blocked);
             Assert.Equal(0, legacyAttempts);
-            Assert.Throws<InvalidOperationException>(() => legacy.EnqueueScoped(duplicate, reservation));
-            Assert.Throws<InvalidOperationException>(() => queue.Enqueue(new(2, "note", "wrong protocol"), reservation));
+            Assert.Throws<InvalidOperationException>(() => { _ = legacy.EnqueueScoped(duplicate, reservation); });
+            Assert.Throws<InvalidOperationException>(() => { _ = queue.Enqueue(new(2, "note", "wrong protocol"), reservation); });
             var rejected = await queue.EnqueueScoped(duplicate, reservation);
             Assert.False(rejected.Saved);
             Assert.Same(duplicate.Intent, rejected.ScopedIntent);
