@@ -203,9 +203,7 @@ public static class SqlServerWorkspaceNavigation
         using var conn = token.CanBeCanceled
             ? SqlServerDatabase.OpenAsync(connectionString, token).GetAwaiter().GetResult()
             : SqlServerDatabase.Open(connectionString);
-        string Revision() => token.CanBeCanceled
-            ? SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult()
-            : SqlServerDatabase.Revision(conn);
+        string Revision() => SqlReadCancellation.Revision(conn, token);
         var before = Revision();
         if (string.IsNullOrWhiteSpace(before) || (expectedRevision is not null && before != expectedRevision))
             throw new DBConcurrencyException("Смета или каталог изменились. Обновите данные и повторите поиск.");
@@ -298,9 +296,7 @@ public static class SqlServerWorkspaceNavigation
         using var conn = token.CanBeCanceled
             ? SqlServerDatabase.OpenAsync(connectionString, token).GetAwaiter().GetResult()
             : SqlServerDatabase.Open(connectionString);
-        string Revision() => token.CanBeCanceled
-            ? SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult()
-            : SqlServerDatabase.Revision(conn);
+        string Revision() => SqlReadCancellation.Revision(conn, token);
         var before = Revision();
         if (string.IsNullOrWhiteSpace(before) || (expectedRevision is not null && before != expectedRevision))
             throw new DBConcurrencyException("Каталог изменился. Обновите страницу.");
@@ -352,11 +348,11 @@ public static class SqlServerWorkspaceNavigation
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
-        var before = SqlServerDatabase.Revision(conn);
+        var before = SqlWriteClientAdmission.ReadLegacyRevision(conn);
         if (string.IsNullOrWhiteSpace(before))
             throw new DBConcurrencyException("Ревизия справочника отсутствует.");
         var rows = read(conn);
-        if (before != SqlServerDatabase.Revision(conn))
+        if (before != SqlWriteClientAdmission.ReadLegacyRevision(conn))
             throw new DBConcurrencyException("Справочник изменён другим сотрудником. Повторите загрузку.");
         return rows;
     }

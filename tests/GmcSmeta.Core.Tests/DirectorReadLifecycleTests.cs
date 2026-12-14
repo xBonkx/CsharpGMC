@@ -78,7 +78,7 @@ public sealed class DirectorReadLifecycleTests
 
     [Theory]
     [InlineData("Db/SqlServerDirector.cs", "SqlServerDatabase.OpenAsync(connectionString, token)")]
-    [InlineData("Db/SqlServerDirector.cs", "SqlServerDatabase.RevisionAsync(conn, token)")]
+    [InlineData("Db/SqlServerDirector.cs", "string Revision() => SqlReadCancellation.Revision(conn, token);")]
     [InlineData("Db/SqlServerDirector.cs", "SqlServerAgreements.Enabled(conn, transaction, token)")]
     [InlineData("Db/SqlServerDirector.cs", "SqlReadCancellation.ExecuteReader(read, token)")]
     [InlineData("Db/SqlServerDirector.cs", "out var totals, token")]

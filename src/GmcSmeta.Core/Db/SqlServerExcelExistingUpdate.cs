@@ -94,11 +94,7 @@ public static partial class SqlServerExcelExistingUpdate
         VerifyConnectedWritableTarget(conn, connectionString, token);
         token.ThrowIfCancellationRequested();
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        string revision;
-        using (var cmd = new SqlCommand(
-            "SELECT [value] FROM dbo.meta WITH (HOLDLOCK) WHERE [key]=N'rev'", conn, tx))
-            revision = Convert.ToString(SqlReadCancellation.Scalar(cmd, token), CultureInfo.InvariantCulture) ??
-                throw new InvalidOperationException("Не найдена meta.rev.");
+        var revision = SqlWriteClientAdmission.ReadLegacyRevision(conn, token, tx);
         if (string.IsNullOrWhiteSpace(revision))
             throw new InvalidOperationException("Не найдена meta.rev.");
 

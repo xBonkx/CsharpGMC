@@ -9,15 +9,8 @@ public sealed partial class SqlServerPeopleAccess
     internal static bool IsSameReadRevision(string before, string after) =>
         !string.IsNullOrWhiteSpace(before) && string.Equals(before, after, StringComparison.Ordinal);
 
-    private static string ReadAccessRevision(SqlConnection conn, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        var revision = token.CanBeCanceled
-            ? SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult()
-            : SqlServerDatabase.Revision(conn);
-        token.ThrowIfCancellationRequested();
-        return revision;
-    }
+    private static string ReadAccessRevision(SqlConnection conn, CancellationToken token) =>
+        SqlReadCancellation.Revision(conn, token);
 
     private static (IReadOnlyList<PeoplePerson> People, IReadOnlyList<PeopleCar> Cars) ReadDirectory(
         SqlConnection conn, bool showInactive, CancellationToken token)

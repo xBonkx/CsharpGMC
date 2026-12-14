@@ -50,10 +50,15 @@ public static class SqlWriteClientAdmission
         return string.IsNullOrWhiteSpace(revision) ? null : revision;
     }
 
-    internal static string ReadLegacyRevision(SqlConnection connection, CancellationToken token = default)
+    internal static string ReadLegacyRevision(SqlConnection connection, CancellationToken token = default,
+        SqlTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
-        using var command = new SqlCommand(LegacyRevisionSql, connection) { CommandTimeout = 5 };
+        // Existing serializable previews retain their shared revision lock.
+        if (transaction is not null && transaction.IsolationLevel != IsolationLevel.Serializable)
+            throw new InvalidOperationException("Legacy preview requires a Serializable transaction.");
+        using var command = new SqlCommand(LegacyRevisionSql, connection, transaction)
+            { CommandTimeout = transaction is null ? 5 : 30 };
         return DecodeLegacyRevision(SqlReadCancellation.Scalar(command, token));
     }
 

@@ -31,22 +31,12 @@ public static class SqlServerCatalog
         if (name.Length == 0 || unit.Length > 32 || key.Length > 600)
             throw new ArgumentException("Некорректное имя, единица или ключ каталога.");
         using var conn = SqlServerDatabase.Open(connectionString);
-        RequireLegacyCatalogOperation(conn, null);
-        if (SqlServerDatabase.Revision(conn) != expectedRevision)
+        if (SqlWriteClientAdmission.ReadLegacyRevision(conn) != expectedRevision)
             throw new DBConcurrencyException("Справочник изменился. Обновите данные.");
         var target = ReadMergeTarget(conn, null, itemId, key);
-        if (SqlServerDatabase.Revision(conn) != expectedRevision)
+        if (SqlWriteClientAdmission.ReadLegacyRevision(conn) != expectedRevision)
             throw new DBConcurrencyException("Справочник изменился. Обновите данные.");
         return new MergePreview(itemId, key, expectedRevision, target);
-    }
-
-    private static void RequireLegacyCatalogOperation(SqlConnection conn, SqlTransaction? tx)
-    {
-        // A retained legacy dialog may outlive workspace admission. Probe
-        // actual metadata on its own connection, before any meta.rev access.
-        using var command = new SqlCommand(SqlWriteClientAdmission.ProtocolFootprintSql, conn, tx)
-            { CommandTimeout = 5 };
-        SqlWriteClientAdmission.RequireLegacyFootprint(command.ExecuteScalar());
     }
 
     private static MergeTarget? ReadMergeTarget(SqlConnection conn, SqlTransaction? tx, long itemId, string key)
@@ -90,7 +80,6 @@ public static class SqlServerCatalog
             throw new ArgumentException("Некорректное имя, единица или ключ каталога.");
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        RequireLegacyCatalogOperation(conn, tx);
         SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision);
 
         string oldName, oldUnit;
@@ -161,7 +150,6 @@ public static class SqlServerCatalog
         ValidateMutationScope(itemId, expectedRevision, expectedUses);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        RequireLegacyCatalogOperation(conn, tx);
         SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision);
 
         string name;

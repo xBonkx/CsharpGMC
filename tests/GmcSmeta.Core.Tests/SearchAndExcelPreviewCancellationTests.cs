@@ -84,7 +84,7 @@ public sealed class SearchAndExcelPreviewCancellationTests
         Assert.True(guard >= 0 && publish > guard);
         var sql = Source("GmcSmeta.Core/Db/SqlServerExcelExistingUpdate.cs");
         Assert.Contains("SqlReadCancellation.Open(connectionString, token)", sql);
-        Assert.Contains("SqlReadCancellation.Scalar(cmd, token)", sql);
+        Assert.Contains("SqlWriteClientAdmission.ReadLegacyRevision(conn, token, tx)", sql);
         Assert.Contains("SHA256.HashDataAsync(stream, token)", sql);
         Assert.Contains("ExcelExistingUpdatePlan.Flatten(blocks, token)", sql);
         Assert.Contains("plan.MappingCandidates(source.Ordinal, token)", ui);

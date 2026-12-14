@@ -58,7 +58,7 @@ public sealed class CompareReadLifecycleTests
         var sql = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerCompare.cs"));
         Assert.Contains("var revision = Revision();", sql);
         Assert.Contains("if (revision != Revision())", sql);
-        Assert.Contains("SqlServerDatabase.RevisionAsync(conn, token)", sql);
+        Assert.Contains("string Revision() => SqlReadCancellation.Revision(conn, token);", sql);
         var scoped = sql[sql.IndexOf("internal static CompareResult CompareOwnedSchema32", StringComparison.Ordinal)..];
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", scoped);
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", scoped);

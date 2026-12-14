@@ -12,22 +12,24 @@ public sealed class CatalogSnapshotLifecycleTests
             root = root.Parent;
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerCatalog.cs"));
-        Assert.Contains("SqlWriteClientAdmission.ProtocolFootprintSql, conn, tx", source);
-        Assert.Contains("SqlWriteClientAdmission.RequireLegacyFootprint(command.ExecuteScalar())", source);
+        Assert.DoesNotContain("RequireLegacyCatalogOperation(", source);
+        var workspace = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerWorkspace.cs"));
+        Assert.Contains("var actual = SqlServerDatabase.LockRevision(conn, tx);", workspace);
         foreach (var signature in new[] { "public static long UpdateCatalogItem", "public static void DeleteCatalogItem" })
         {
             var start = source.IndexOf(signature, StringComparison.Ordinal);
             Assert.True(start >= 0);
             var transaction = source.IndexOf("BeginTransaction(IsolationLevel.Serializable)", start, StringComparison.Ordinal);
-            var admission = source.IndexOf("RequireLegacyCatalogOperation(conn, tx)", start, StringComparison.Ordinal);
             var legacyRevision = source.IndexOf("CheckRevision(conn, tx", start, StringComparison.Ordinal);
-            Assert.True(transaction > start && admission > transaction && legacyRevision > admission);
+            Assert.True(transaction > start && legacyRevision > transaction);
         }
         var preview = source.IndexOf("public static MergePreview PreviewMerge", StringComparison.Ordinal);
         Assert.True(preview >= 0);
-        var firstProbe = source.IndexOf("RequireLegacyCatalogOperation(conn, null)", preview, StringComparison.Ordinal);
-        var firstRevision = source.IndexOf("SqlServerDatabase.Revision(conn)", preview, StringComparison.Ordinal);
-        Assert.True(firstProbe > preview && firstRevision > firstProbe);
+        var target = source.IndexOf("var target = ReadMergeTarget(conn, null", preview, StringComparison.Ordinal);
+        var firstRevision = source.IndexOf("SqlWriteClientAdmission.ReadLegacyRevision(conn)", preview, StringComparison.Ordinal);
+        Assert.True(firstRevision > preview && target > firstRevision);
+        var finalRevision = source.IndexOf("SqlWriteClientAdmission.ReadLegacyRevision(conn)", target, StringComparison.Ordinal);
+        Assert.True(finalRevision > target);
     }
 
     [Fact]
