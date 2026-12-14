@@ -72,6 +72,13 @@ public partial class EstimateView
                     "Окончательное удаление из корзины", "trash_snapshot", discard.Entry.Title);
                 return;
             }
+            if (dialog.ScopedStandaloneSelection is { } standalone)
+            {
+                var restore = SqlStandaloneTrashRestoreCommand.CreateOwnedSchema32(nonce, standalone, Guid.NewGuid(), _scopedSession);
+                await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(restore.Intent, restore),
+                    "Восстановление из корзины", "trash_restored", standalone.Entry.Title);
+                return;
+            }
             if (dialog.ScopedSelection is not { } original) return;
             if (original.Snapshot.FullId != _contractId ||
                 original.Snapshot.ObjectId != _objectId || original.Group.Epoch != _scopedCursor?.ProtocolEpoch ||
