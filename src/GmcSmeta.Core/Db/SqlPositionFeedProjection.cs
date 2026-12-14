@@ -39,14 +39,14 @@ internal static class SqlPositionFeedProjection
     }
     internal static Result Read(SqlConnection conn, SqlTransaction tx, long contractId,
         IReadOnlyList<(long Id, SqlPositionFeedFields Fields)> targets, CancellationToken token = default, SqlFeedProjectionBudget? budget = null,
-        bool schema32Fixture = false, bool includeEstimateFields = false)
+        bool schema32Fixture = false, bool includeEstimateFields = false, bool includeCostNote = false)
     {
         var notes = new List<SqlNoteWriteBaseline>();
         var numbers = new List<SqlPurchasePriceOriginal>();
         var additionalText = new List<SqlNoteWriteBaseline>();
         var textBudget = budget ?? new SqlFeedProjectionBudget();
         _ = SqlPlainPositionRead.ReadProjection(conn, tx,
-            targets.Select(t => (contractId, t.Id, t.Fields)).ToArray(), Project, token, schema32Fixture, includeEstimateFields);
+            targets.Select(t => (contractId, t.Id, t.Fields)).ToArray(), Project, token, schema32Fixture, includeEstimateFields, includeCostNote);
         return new(notes.AsReadOnly(), numbers.AsReadOnly()) { AdditionalText = additionalText.AsReadOnly() };
 
         bool Project(SqlDataReader reader, long contract, long position)
@@ -57,7 +57,7 @@ internal static class SqlPositionFeedProjection
             textBudget.Charge(reader, 15);
             var identity = new SqlNoteWriteBaseline(reader, contract, position, schema32Fixture);
             if ((fields & SqlPositionFeedFields.Note) != 0) notes.Add(identity);
-            if ((fields & SqlPositionFeedFields.Numeric) == 0 && !includeEstimateFields) return true;
+            if ((fields & SqlPositionFeedFields.Numeric) == 0 && !includeEstimateFields && !includeCostNote) return true;
             // Do not keep a potentially large note in the numeric command/history.
             identity = identity.WithConfirmedValue(SqlWriteValue.From(null));
             var map = SqlWriteValue.From(reader.IsDBNull(15) ? null : reader.GetString(15));
@@ -77,6 +77,12 @@ internal static class SqlPositionFeedProjection
                     textBudget.Charge(reader, 22);
                     additionalText.Add(new(reader, contract, position, schema32Fixture: true, field: "basis", valueOrdinal: 22));
                 }
+            }
+            if (includeCostNote)
+            {
+                var ordinal = includeEstimateFields ? 24 : 19;
+                textBudget.Charge(reader, ordinal);
+                additionalText.Add(new(reader, contract, position, schema32Fixture: true, field: "cost_note", valueOrdinal: ordinal));
             }
             return true;
         }
