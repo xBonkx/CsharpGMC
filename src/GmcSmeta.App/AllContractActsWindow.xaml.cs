@@ -95,7 +95,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     internal bool IsBusy => _loading || IsMutating;
     internal bool IsMutating => _mutating || _pendingScopedGroup is not null;
     internal bool OwnedNavigationOnly { private get; set; }
-    private bool CanUseTree => !_closed && !_loading && !IsMutating &&
+    private bool CanUseTree => !_closed && !_loading && !IsMutating && _confirmedGroupReadback is null &&
         _scope is not null && CanNavigate?.Invoke() == true;
 
     public AllContractActsWindow(string connectionString, int contractId, string title)
@@ -183,7 +183,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             _forceRefreshRequested |= force;
             return;
         }
-        force |= _forceRefreshRequested;
+        force |= _forceRefreshRequested || _confirmedGroupReadback is not null;
         _forceRefreshRequested = false;
 
         _refreshRequested = false;
@@ -298,9 +298,9 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             _rowViews = views!;
             _visibleGroups = null;
             PublishTreeRows();
-            OverviewStatus.Text = acts.Count == 0
+            OverviewStatus.Text = CompleteConfirmedGroupReadback(basis,cursor) ?? (acts.Count == 0
                 ? "Актов по договору и ДС пока нет."
-                : $"{acts.Count} КС-2 · {_groups.Count} КС-3 по договору и ДС";
+                : $"{acts.Count} КС-2 · {_groups.Count} КС-3 по договору и ДС");
             completed = true;
         }
         catch (Exception) when (token.IsCancellationRequested)
@@ -327,7 +327,9 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 _groupSelected = false;
                 _markedIds.Clear();
                 PublishTreeRows();
-                OverviewStatus.Text = "Ошибка чтения актов: " + ex.Message;
+                OverviewStatus.Text = (_confirmedGroupReadback is not null
+                    ? "Запись КС-3 подтверждена SQL. Обновите список, не повторяйте операцию: "
+                    : "Ошибка чтения актов: ") + ex.Message;
                 completed = false;
             }
         }
@@ -435,7 +437,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             ? $"Объединить ({selected.Length})"
             : "Объединить КС-2…";
         MergePreviewButton.Visibility = selected.Length >= 2 ? Visibility.Visible : Visibility.Collapsed;
-        TreePanel.IsEnabled = !_loading && !IsMutating;
+        TreePanel.IsEnabled = !_loading && !IsMutating && _confirmedGroupReadback is null;
         RecoverGroupButton.Visibility=_pendingScopedGroup is not null ? Visibility.Visible : Visibility.Collapsed;
         RecoverGroupButton.IsEnabled=_pendingScopedGroup is not null && !_loading && !_mutating;
         StateChanged?.Invoke(this, EventArgs.Empty);
