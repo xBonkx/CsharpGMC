@@ -228,7 +228,9 @@ public partial class EstimateView
         var expected = _serverRevision;
         var contract = _contractId;
         var connection = _sqlConnectionString;
-        var publishedBaseline = CapturePublishedCostBaseline(expected, force);
+        var nonce = _scopedReadNonce;
+        var displayed = _scopedCursor;
+        var publishedBaseline = nonce is null ? CapturePublishedCostBaseline(expected, force) : null;
         var ownRevision = _costSummaryData is not null && _summaryCellBaseline is not null &&
             _summaryCellBaselineRevision == _summaryRevision ? _summaryRevision : "";
         var cachedSummary = !force && TotalsSnapshotReady ? _totalsSourceSummary : null;
@@ -246,6 +248,24 @@ public partial class EstimateView
             var cache = CaptureSummaryPreparationCache();
             var snapshot = await Task.Run(async () =>
             {
+                if (nonce is not null)
+                {
+                    if (displayed is not { IsPartial: false })
+                        throw new InvalidOperationException("Сначала обновите документ S-01.");
+                    var scopedData = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connection, nonce, (conn, tx, ct) =>
+                    {
+                        _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+                        var summary = SqlServerCostSummary.Summary(conn, contract, out var document, out _, ct,
+                            transaction: tx, rehearsalSchema: 32);
+                        if (document is null || document.Id != contract)
+                            throw new SqlWriteDependencyException("Документ сводной недоступен.");
+                        return summary;
+                    }, token);
+                    var scopedPrepared = PrepareSummaryProjection(scopedData, options, token, cache);
+                    return (Data: (CostSummaryData?)scopedData, Revision: expected, Missing: (CostMissingPriceIndex?)scopedPrepared.Missing,
+                        Labels: (Dictionary<long, string>?)scopedPrepared.Input.Labels, Search: (CostSummarySearchIndex?)scopedPrepared.Input.Index,
+                        Baseline: (CellWriteBaseline?)null, Prepared: (PreparedSummaryProjection?)scopedPrepared);
+                }
                 using var conn = await SqlServerDatabase.OpenAsync(connection, token).ConfigureAwait(false);
                 var before = await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false);
                 if (string.IsNullOrWhiteSpace(before)) throw new InvalidOperationException("SQL Server не подтвердил ревизию.");
@@ -266,8 +286,15 @@ public partial class EstimateView
                     Labels: (Dictionary<long, string>?)prepared.Input.Labels, Search: (CostSummarySearchIndex?)prepared.Input.Index,
                     Baseline: baseline, Prepared: (PreparedSummaryProjection?)prepared);
             }, token);
-            if (!CostReadCurrent(request, version, _summaryLoadVersion, contract, connection) ||
-                _detached || !ConfirmCostTabRevision(expected, snapshot.Revision)) return;
+            if (!CostReadCurrent(request, version, _summaryLoadVersion, contract, connection) || _detached ||
+                _scopedReadNonce != nonce) return;
+            if (nonce is not null)
+            {
+                if (_visibleEstimateMode != "summary" || expected != _serverRevision ||
+                    !ReferenceEquals(displayed, _scopedCursor) || Volatile.Read(ref _pendingWrites) != 0 ||
+                    HasGridEdit(SummaryGrid)) return;
+            }
+            else if (!ConfirmCostTabRevision(expected, snapshot.Revision)) return;
             if (snapshot.Data is null)
             {
                 _summaryRevision = snapshot.Revision;
@@ -842,7 +869,7 @@ public partial class EstimateView
 
     private bool _summarySupplierDialogOpen;
 
-    private bool SummaryWriteReady => _visibleEstimateMode == "summary" &&
+    private bool SummaryWriteReady => _scopedReadNonce is null && _visibleEstimateMode == "summary" &&
         SummarySnapshotReady && !_summarySupplierDialogOpen && ActiveEstimateWriter() &&
         !_cellSaveQueue.Blocked && _saveError is null;
 
