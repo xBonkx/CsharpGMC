@@ -221,31 +221,41 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
                 ISNULL(peers.qty,CONVERT(float,0)) AS remaining_qty
             """;
 
-    private static string DigestFields(DbDataReader r,Func<string,bool> include)
+    private static string DigestFields(DbDataReader r,IReadOnlyList<int> ordinals)
     {
-        var fields=new List<object?>();
-        for(var i=0;i<r.FieldCount;i++)
-            if(include(r.GetName(i))) fields.Add(r.IsDBNull(i)?null:r.GetValue(i));
+        var fields=new List<object?>(ordinals.Count);
+        foreach(var i in ordinals) fields.Add(r.IsDBNull(i)?null:r.GetValue(i));
         return SqlActSignatureCommand.Digest(fields);
     }
 
     private static IReadOnlyList<Position> ReadPositions(DbDataReader r,CancellationToken token)
     {
         var positions=new List<Position>();
-        int Col(string field)=>r.GetOrdinal(field);
+        // Resolve native column ordinals and digest membership once per result,
+        // keeping the exact field order used by the original evidence.
+        var id=r.GetOrdinal("id"); var order=r.GetOrdinal("order");
+        var name=r.GetOrdinal("name"); var unit=r.GetOrdinal("unit");
+        var qty=r.GetOrdinal("qty"); var price=r.GetOrdinal("price");
+        var extra=r.GetOrdinal("out_of_kp"); var parent=r.GetOrdinal("parent_id");
+        var unsafeExtra=r.GetOrdinal("unsafe_extra"); var canonical=r.GetOrdinal("canonical_extra");
+        var number=r.GetOrdinal("num"); var copyable=r.GetOrdinal("copyable_extra");
+        var shared=r.GetOrdinal("shared_extra"); var remaining=r.GetOrdinal("remaining_qty");
+        var digestOrdinals=Enumerable.Range(0,r.FieldCount).Where(i=>r.GetName(i) is not
+            ("id" or "order" or "name" or "unit" or "qty" or "price" or "num" or "unsafe_extra" or
+             "canonical_extra" or "copyable_extra" or "shared_extra" or "remaining_qty")).ToArray();
         while(r.Read())
         {
             token.ThrowIfCancellationRequested();
             if(positions.Count>=MaxOriginalRows) throw new SqlWriteDependencyException("Состав раздела превышает проверенный пакет.");
-            positions.Add(new(SqlInteger.ReadInt64(r,Col("id")),SqlInteger.ReadInt32(r,Col("order")),
-                r.GetString(Col("name")),r.GetString(Col("unit")),r.GetDouble(Col("qty")),r.GetDouble(Col("price")),
-                SqlFlag.Read(r,Col("out_of_kp")),r.IsDBNull(Col("parent_id")),r.GetInt32(Col("unsafe_extra"))!=0,
-                r.GetInt32(Col("canonical_extra"))==1 && !r.IsDBNull(Col("num")) && r.GetString(Col("num")).Length==0,
-                r.GetInt32(Col("copyable_extra"))==1,
-                DigestFields(r,field=>field is not ("id" or "order" or "name" or "unit" or "qty" or "price" or "num" or "unsafe_extra" or "canonical_extra" or "copyable_extra" or "shared_extra" or "remaining_qty")),
-                r.GetInt32(Col("shared_extra"))==1,r.GetDouble(Col("remaining_qty")),
-                r.IsDBNull(Col("num"))?null:r.GetString(Col("num")),
-                r.GetInt32(Col("canonical_extra"))==1));
+            positions.Add(new(SqlInteger.ReadInt64(r,id),SqlInteger.ReadInt32(r,order),
+                r.GetString(name),r.GetString(unit),r.GetDouble(qty),r.GetDouble(price),
+                SqlFlag.Read(r,extra),r.IsDBNull(parent),r.GetInt32(unsafeExtra)!=0,
+                r.GetInt32(canonical)==1 && !r.IsDBNull(number) && r.GetString(number).Length==0,
+                r.GetInt32(copyable)==1,
+                DigestFields(r,digestOrdinals),
+                r.GetInt32(shared)==1,r.GetDouble(remaining),
+                r.IsDBNull(number)?null:r.GetString(number),
+                r.GetInt32(canonical)==1));
         }
         return positions.AsReadOnly();
     }
@@ -373,7 +383,7 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var r=SqlReadCancellation.ExecuteReader(cmd,token);
         if(!r.Read()) throw new SqlWriteDependencyException("Раздел не принадлежит договору.");
-        var systemDigest=DigestFields(r,_=>true);
+        var systemDigest=DigestFields(r,Enumerable.Range(0,r.FieldCount).ToArray());
         if(r.Read() || !r.NextResult() || !r.Read()) throw new InvalidDataException("Нет финансового оригинала КС.");
         var smr=r.GetDouble(0); var transport=r.GetDouble(1);
         if(r.Read() || !r.NextResult()) throw new InvalidDataException("Нет состава раздела КС.");
