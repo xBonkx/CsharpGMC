@@ -27,7 +27,10 @@ public static class SqlServerDirector
     private static readonly HashSet<string> Waiting = new()
     { "none", "ordered", "invoice", "paid", "shop_queued", "shop_work", "part_stock" };
 
-    public sealed record ReadSnapshot(IReadOnlyList<DirectorRow> Rows, string Revision, DateTime Day);
+    public sealed record ReadSnapshot(IReadOnlyList<DirectorRow> Rows, string Revision, DateTime Day)
+    {
+        internal SqlWriteFeedCursor? Cursor { get; init; }
+    }
 
     public static IReadOnlyList<DirectorRow> DirectorRows(string connectionString, string mode) =>
         ReadIfChanged(connectionString, mode, "", null)!.Rows;
@@ -67,12 +70,26 @@ public static class SqlServerDirector
         throw new InvalidOperationException("Данные сводки изменились при чтении. Обновите страницу.");
     }
 
+    // Owned reads use the same financial projection, but every SQL phase shares
+    // one admitted Snapshot. No legacy revision or fallback is consulted.
+    internal static ReadSnapshot ReadOwned(string connectionString, string nonce, string mode,
+        SqlWriteFeedCursor? displayed, CancellationToken token) =>
+        SqlFeedSnapshot.RunOwnedSchema32OnWorker(connectionString, nonce, (conn, tx, ct) =>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            var day = DateTime.Today;
+            var rows = ReadRows(conn, mode, day, ct, tx);
+            if (day != DateTime.Today)
+                throw new InvalidOperationException("Дата изменилась во время загрузки сводки.");
+            return new ReadSnapshot(rows, "", day) { Cursor = cursor };
+        }, token);
+
     private static IReadOnlyList<DirectorRow> ReadRows(SqlConnection conn, string mode,
-        DateTime day, CancellationToken token)
+        DateTime day, CancellationToken token, SqlTransaction? transaction = null)
     {
         var objects = new List<(long Id, string Name)>();
         var kpOnly = mode == "kp";
-        var legalEnabled = !kpOnly && SqlServerAgreements.Enabled(conn, token: token);
+        var legalEnabled = !kpOnly && SqlServerAgreements.Enabled(conn, transaction, token);
         var contracts = new Dictionary<long, List<(long Id, int Order, string Kind, int? StageOf, long? LegalId)>>();
         using (var read = new SqlCommand(
             "SELECT id,name FROM dbo.objects WHERE archived=0 ORDER BY name;" +
@@ -80,7 +97,7 @@ public static class SqlServerDirector
             (legalEnabled ? "a.id " : "CAST(NULL AS bigint) ") +
             "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id " +
             (legalEnabled ? "LEFT JOIN dbo.agreements a ON a.id=c.agreement_id AND a.object_id=c.object_id AND a.archived=0 " : "") +
-            "WHERE o.archived=0 ORDER BY c.[order],c.id;", conn))
+            "WHERE o.archived=0 ORDER BY c.[order],c.id;", conn, transaction))
         using (var cancellation = SqlReadCancellation.Register(read, token))
         using (var r = SqlReadCancellation.ExecuteReader(read, token))
         {
@@ -119,10 +136,11 @@ public static class SqlServerDirector
         }).Where(o => o.Docs.Count > 0).ToList();
         if (scopes.Count == 0) return Array.Empty<DirectorRow>();
         var selected = scopes.SelectMany(o => o.Docs).Select(d => d.Id).Distinct().ToArray();
-        var finance = FinanceReader.ReadSelected(conn, selected.Select(id => checked((int)id)), out var totals, token);
+        var finance = FinanceReader.ReadSelected(conn, selected.Select(id => checked((int)id)), out var totals, token,
+            transaction, transaction is null ? null : 32);
         token.ThrowIfCancellationRequested();
         var totalsById = totals.ToDictionary(t => t.Id);
-        var metrics = ReadContractMetrics(conn, selected, !kpOnly, day, token);
+        var metrics = ReadContractMetrics(conn, selected, !kpOnly, day, token, transaction);
         var rows = new List<DirectorRow>(scopes.Count);
         foreach (var (objectId, objectName, docs) in scopes)
         {
@@ -184,13 +202,15 @@ public static class SqlServerDirector
     internal const int ContractBatchSize = 512;
 
     private static Dictionary<long, ContractMetrics> ReadContractMetrics(SqlConnection conn,
-        IReadOnlyList<long> contractIds, bool countLate, DateTime today, CancellationToken token)
+        IReadOnlyList<long> contractIds, bool countLate, DateTime today, CancellationToken token,
+        SqlTransaction? transaction)
     {
         var result = contractIds.ToDictionary(id => id, _ => new ContractMetrics());
         foreach (var batch in contractIds.Chunk(ContractBatchSize))
         {
             token.ThrowIfCancellationRequested();
             using var read = CreateContractMetricsReadCommand(conn, batch, countLate);
+            read.Transaction = transaction;
             using var timing = StartupTrace.Measure("director_contract_metrics");
             using var cancellation = SqlReadCancellation.Register(read, token);
             using var r = SqlReadCancellation.ExecuteReader(read, token);
