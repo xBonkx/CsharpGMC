@@ -49,10 +49,10 @@ public sealed class SqlNoteWriteBaseline
         Form = Value(reader, 9);
     }
 
-    private SqlNoteWriteBaseline(SqlNoteWriteBaseline original, SqlWriteValue after)
+    private SqlNoteWriteBaseline(SqlNoteWriteBaseline original, SqlWriteValue after, string? projectedField = null)
     {
         Schema32Fixture = original.Schema32Fixture;
-        Field = original.Field;
+        Field = projectedField is null ? original.Field : RequireTextField(projectedField, Schema32Fixture);
         ProtocolEpoch = original.ProtocolEpoch; ContractId = original.ContractId; PositionId = original.PositionId;
         SystemId = original.SystemId; ObjectId = original.ObjectId; Name = original.Name; Unit = original.Unit;
         CatalogId = original.CatalogId; Form = original.Form; ContractName = original.ContractName; SystemName = original.SystemName; OriginalNote = after;
@@ -152,6 +152,11 @@ public sealed class SqlNoteWriteBaseline
 
     internal SqlNoteWriteBaseline WithConfirmedValue(SqlWriteValue after) =>
         after.Equals(OriginalNote) ? this : new(this, after);
+
+    // The same SQL row has already proved identity. Decode only the selected
+    // text value, retaining exact NULL, field policy and shared identity values.
+    internal SqlNoteWriteBaseline WithProjectedText(SqlDataReader reader, string field, int ordinal) =>
+        new(this, Value(reader, ordinal), field);
 
     internal IEnumerable<SqlWriteExpectation> Dependencies(bool requireUnsigned = true)
     {
