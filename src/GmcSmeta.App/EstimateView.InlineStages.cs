@@ -562,10 +562,7 @@ public partial class EstimateView
             return false;
         }
 
-        if (_scopedReadNonce is not null)
-            _ = CommitScopedStageCellAsync(snapshot, source, stage.Id, change, input);
-        else
-            AcceptStageCell(snapshot, row, index, change, input);
+        AcceptStageCell(snapshot, row, index, source, change, input);
         return true;
     }
 

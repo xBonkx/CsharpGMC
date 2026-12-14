@@ -487,6 +487,56 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         return values;
     }
 
+    internal sealed record ReadbackCell(long StageId, long SourceId, IReadOnlyList<long> NativeSourceIds,
+        IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> Expected)
+    {
+        internal bool Matches(Original current)
+        {
+            var row = current.Rows.SingleOrDefault(r => r.Id == SourceId);
+            if (row is null || !row.Source.Select(n => n.Id).SequenceEqual(NativeSourceIds)) return false;
+            var saved = row.Destination(StageId).ToDictionary(n => n.SourceId!.Value);
+            if (saved.Keys.Any(id => !NativeSourceIds.Contains(id))) return false;
+            var missing = SqlWriteValue.From(null);
+            foreach (var id in NativeSourceIds)
+            {
+                saved.TryGetValue(id, out var actual);
+                if (!Expected[Target(StageId, id, "qty")].Equals(actual?.Quantity ?? missing) ||
+                    !Expected[Target(StageId, id, "formulas")].Equals(actual?.Formulas ?? missing)) return false;
+            }
+            return true;
+        }
+    }
+
+    internal ReadbackCell DescribeSingleCellReadback(SqlWriteReceipt receipt)
+    {
+        if (inputs.Length != 1 || receipt.RequestFingerprint != Intent.RequestFingerprint)
+            throw new InvalidOperationException("Требуется точная квитанция одной ячейки этапа.");
+        var input = inputs[0];
+        return new(input.StageId, input.SourceId,
+            original.Rows.Single(r => r.Id == input.SourceId).Source.Select(n => n.Id).ToArray(),
+            receipt.Changes.ToDictionary(c => c.Target, c => c.After));
+    }
+
+    internal static bool VerifyReadbackCells(SqlConnection conn, SqlTransaction tx, long fullId,
+        IReadOnlyList<ReadbackCell> cells, CancellationToken token)
+    {
+        // Each group reads only the exact stage set touched by those roots.
+        // Repeated cells have already been replaced with their own latest
+        // receipt by the caller; all unrelated receipts remain in the proof.
+        if (cells.Count > SqlWriteQueueMode.MaxPendingCommands) return false;
+        foreach (var group in cells.GroupBy(c => c.SourceId)
+            .GroupBy(g => string.Join(",", g.Select(c => c.StageId).OrderBy(id => id))))
+        foreach (var batch in group.Chunk(32))
+        {
+            token.ThrowIfCancellationRequested();
+            var roots = batch.Select(g => g.Key).OrderBy(id => id).ToArray();
+            var stages = batch[0].Select(c => c.StageId).OrderBy(id => id).ToArray();
+            var current = Read(conn, tx, fullId, stages, roots, token);
+            if (batch.SelectMany(g => g).Any(cell => !cell.Matches(current))) return false;
+        }
+        return true;
+    }
+
     internal SqlStageAllocationCommand CreateInverse(Guid owner, SqlWriteExecutionResult result, Guid operation)
     {
         var inverse = SqlWriteUndoStep.FromConfirmed(owner, Intent, result).CreateInverse(operation, FixtureKind);

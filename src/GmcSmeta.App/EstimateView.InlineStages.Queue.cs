@@ -9,14 +9,15 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    private sealed record StageCellEdit(long StageId,
+    private sealed record StageCellEdit(long StageId, SqlServerStages.StageTableRow Before,
         StageQuantityPreview.Change Change, CellEditRecoveryLedger.Attempt Recovery);
 
     // Dispatcher-owned, separate from the authoritative stage snapshot.
     // One ordered document reservation covers the entire accepted burst.
-    private sealed class StageEditSession(InlineStagesSnapshot snapshot)
+    private sealed class StageEditSession(InlineStagesSnapshot snapshot, string? nonce)
     {
         public InlineStagesSnapshot Snapshot { get; } = snapshot;
+        public string? Nonce { get; } = nonce;
         public string Revision { get; set; } = snapshot.Revision;
         public CellWriteBaseline? WriteBaseline { get; set; } = snapshot.WriteBaseline;
         public Dictionary<int, SqlServerStages.StageTableRow> Rows { get; } = new();
@@ -47,7 +48,12 @@ public partial class EstimateView
     private bool StageCellContextCurrent(StageEditSession session) =>
         ReferenceEquals(_stageEditSession, session) &&
         ReferenceEquals(_inlineStagesData, session.Snapshot) &&
-        ActiveEstimateDeleteWriter() && _visibleEstimateMode == "estimate" &&
+        (session.Nonce is { } nonce
+            ? _scopedReadNonce == nonce && IsLoaded && IsVisible && IsEnabled && !_detached &&
+                session.Snapshot.ScopedCursor is { } cursor && cursor.ProtocolEpoch == _scopedCursor?.ProtocolEpoch &&
+                _scopedUnresolved is null && _scopedQueue?.Blocked != true
+            : _scopedReadNonce is null && ActiveEstimateDeleteWriter()) &&
+        _visibleEstimateMode == "estimate" &&
         _inlineStagesOn && !_inlineStagesLoading && !_inlineStageCommandBusy &&
         !_serverConflict && !_cellSaveQueue.Blocked && _saveError is null &&
         InlineStageParentEditable(session.Snapshot) && !session.Stopped &&
@@ -58,7 +64,8 @@ public partial class EstimateView
     private bool StageCellInputAllowed =>
         !_refreshing && _reloadCancellation is null && _stageCellConfirmation is null &&
         (_stageEditSession is { } session
-            ? StageCellContextCurrent(session) && session.Accepted < MaxStageCellEdits
+            ? StageCellContextCurrent(session) && session.Accepted <
+                (session.Nonce is null ? MaxStageCellEdits : SqlWriteQueueMode.MaxPendingCommands)
             : !_stageReadbackRequired && BulkStageAllowed);
 
     private async Task WaitForStageCellConfirmationAsync()
@@ -68,17 +75,17 @@ public partial class EstimateView
     }
 
     private void AcceptStageCell(InlineStagesSnapshot snapshot, EditableEstimateRow row,
-        int index, StageQuantityPreview.Change change, string input)
+        int index, SqlServerStages.StageTableRow before, StageQuantityPreview.Change change, string input)
     {
-        var session = _stageEditSession ?? new StageEditSession(snapshot);
+        var session = _stageEditSession ?? new StageEditSession(snapshot, _scopedReadNonce);
         var stage = snapshot.Stages[index];
         // Freeze original input and predecessor quantity/rest. Do not derive
         // expected values from a later snapshot or from formatted strings.
         var recovery = _cellRecovery.Begin(new long[] { change.Row.SrcId },
             $"stage_qty:{stage.Id}", input, $"{change.Row.Name} · этап «{ShortStageName(stage.Name)}»");
-        var edit = new StageCellEdit(stage.Id, change, recovery);
+        var edit = new StageCellEdit(stage.Id, before, change, recovery);
         var start = !session.Running;
-        var reservation = start ? _writeLock.Reserve() : null;
+        var reservation = start && session.Nonce is null ? _writeLock.Reserve() : null;
         if (start)
         {
             _reloadTimer.Stop();
@@ -86,6 +93,7 @@ public partial class EstimateView
             Interlocked.Increment(ref _pendingWrites);
             InvalidateSparseReadback();
             session.Running = true;
+            if (session.Nonce is not null) _scopedWritePending = true;
         }
         _stageEditSession = session;
         _stageReadbackRequired = true;
@@ -127,7 +135,11 @@ public partial class EstimateView
             _serverConflict = true;
             _saveError ??= "Не удалось показать распределение: " + ex.Message;
         }
-        if (start) _ = DrainStageCellsAsync(session, reservation!);
+        if (start)
+        {
+            if (session.Nonce is not null) _ = DrainScopedStageCellsAsync(session);
+            else _ = DrainStageCellsAsync(session, reservation!);
+        }
     }
 
     private async Task DrainStageCellsAsync(StageEditSession session, OrderedWriteGate.Ticket reservation)

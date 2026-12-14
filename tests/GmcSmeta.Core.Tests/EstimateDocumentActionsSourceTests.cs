@@ -171,7 +171,8 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("SqlStageRenameCommand.CreateOwnedSchema32", stages);
         Assert.Contains("SqlStageDeleteCommand.CreateOwnedSchema32", stages);
         Assert.Contains("deletion.ReadReceiptValues", stages);
-        Assert.Contains("!(_scopedReadNonce is not null && _inlineStageColumns.Contains(e.Column))", cells);
+        Assert.Contains("_scopedReadNonce is null", cells);
+        Assert.Contains("AcceptStageCell(snapshot, row, index, source, change, input)", Source("EstimateView.InlineStages.cs"));
         Assert.Contains("await SubmitScopedEstimateAsync", stages);
         Assert.Contains("MatchesScopedAllocation", stages);
         Assert.Contains("allocation.ReadReceiptValues", stages);

@@ -119,15 +119,17 @@ public partial class EstimateView
     }
 
     private static bool MatchesScopedAllocation(InlineStagesSnapshot snapshot, SqlStageAllocationCommand.Original original,
-        IReadOnlyList<long>? selected)
+        IReadOnlyList<long>? selected, SqlServerStages.StageTableRow? predecessor = null)
     {
         if (!MatchesScopedStageMembers(snapshot, original.Group) ||
             !(selected ?? snapshot.Rows.Keys.Select(id => (long)id).OrderBy(id => id).ToArray())
                 .OrderBy(id => id).SequenceEqual(original.Rows.Select(r => r.Id).OrderBy(id => id))) return false;
         foreach (var row in original.Rows)
         {
-            if (!snapshot.Rows.TryGetValue(checked((int)row.Id), out var shown) ||
-                row.Source[0].SystemId != shown.SystemId || row.Source[0].DisplayQuantity != shown.Qty) return false;
+            var shown = predecessor is not null && predecessor.SrcId == row.Id
+                ? predecessor : snapshot.Rows.GetValueOrDefault(checked((int)row.Id));
+            if (shown is null || row.Source[0].SystemId != shown.SystemId ||
+                row.Source[0].DisplayQuantity != shown.Qty) return false;
             var amounts = row.Allocations.ToDictionary(q => q.Stage,
                 q => q.Quantity.Value is double value ? Money.FromDouble(value) : 0m);
             for (var i = 0; i < snapshot.Stages.Count; i++)
@@ -262,31 +264,82 @@ public partial class EstimateView
         catch (Exception ex) { SetStatus("Этапы: " + ex.Message, true); }
     }
 
-    private async Task CommitScopedStageCellAsync(InlineStagesSnapshot snapshot, SqlServerStages.StageTableRow source,
-        long stageId, StageQuantityPreview.Change change, string input)
+    // The existing StageEditSession owns the projected input and its frozen
+    // predecessors. Only this drain prepares immutable commands; SQL itself
+    // always runs through the same EstimateView ContractCellSaveQueue.
+    private async Task DrainScopedStageCellsAsync(StageEditSession session)
     {
+        StageCellEdit? active = null;
         try
         {
-            // Let CellEditEnding unwind. The immutable displayed source stays
-            // pinned; another accepted command cannot rebase this one.
-            await Task.Yield();
-            if (_scopedReadNonce is not { } nonce || !ScopedStageReady(snapshot))
-                throw new SqlWriteDependencyException("Распределение изменилось.");
-            var original = await SqlStageAllocationCommand.CaptureOwnedSchema32Async(
-                _sqlConnectionString, nonce, _contractId, stageId, [source.SrcId]);
-            if (original.Group.Epoch != snapshot.ScopedCursor?.ProtocolEpoch ||
-                !MatchesScopedAllocation(snapshot, original, [source.SrcId]))
-                throw new SqlWriteDependencyException("Исходные количества или формулы изменились.");
-            var command = SqlStageAllocationCommand.CreateOwnedSchema32(nonce, original,
-                [new(stageId, source.SrcId, change.Quantity, change.Formula)], Guid.NewGuid(), _scopedSession);
-            await SubmitScopedStageAsync(snapshot, SqlWriteExecutor.Prepare(command.Intent, command),
-                "Объём этапа", $"stage_qty:{stageId}", input);
+            await Task.Yield(); // let WPF CellEditEnding unwind
+            var nonce = session.Nonce ?? throw new InvalidOperationException("Нет допуска S-01.");
+            var epoch = session.Snapshot.ScopedCursor?.ProtocolEpoch ??
+                throw new InvalidOperationException("Нет курсора распределения.");
+            var connection = _sqlConnectionString;
+            while (session.Waiting.Count > 0)
+            {
+                await WaitForStageCellConfirmationAsync();
+                if (!StageCellContextCurrent(session))
+                    throw new SqlWriteDependencyException("Распределение изменилось; оставшиеся правки не отправлены.");
+                var edit = session.Waiting.Dequeue();
+                active = edit;
+                var original = await SqlStageAllocationCommand.CaptureOwnedSchema32Async(
+                    connection, nonce, _contractId, edit.StageId, [edit.Before.SrcId]);
+                // A modal confirmation can run a nested Dispatcher loop while
+                // capture is outstanding. Do not send until it has resolved.
+                await WaitForStageCellConfirmationAsync();
+                if (!StageCellContextCurrent(session) || original.Group.Epoch != epoch ||
+                    !MatchesScopedAllocation(session.Snapshot, original, [edit.Before.SrcId], edit.Before))
+                    throw new SqlWriteDependencyException("Исходные количества или формулы изменились.");
+                // A repeated edit must also match its exact own native
+                // predecessor receipt, including components and NULLs.
+                if (_scopedStageReadbacks.TryGetValue((edit.StageId, edit.Before.SrcId), out var prior) &&
+                    !prior.Matches(original))
+                    throw new SqlWriteDependencyException("Ранее подтверждённая строка этапа изменилась.");
+                var command = SqlStageAllocationCommand.CreateOwnedSchema32(nonce, original,
+                    [new(edit.StageId, edit.Before.SrcId, edit.Change.Quantity, edit.Change.Formula)],
+                    Guid.NewGuid(), _scopedSession);
+                var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+                var outcome = await DispatchScopedEstimateAsync(prepared, connection, nonce, epoch);
+                if (outcome.Confirmed is null)
+                {
+                    if (outcome.Unknown)
+                    {
+                        _scopedUnresolved = new(prepared, edit.Recovery, 0, StageBurst: true);
+                        active = null; // exact intent retained for journal-only recovery
+                    }
+                    throw new SqlWriteDependencyException(outcome.Failure ?? "SQL Server не подтвердил объём этапа.");
+                }
+                RecordScopedFinancialHistory(prepared, outcome.Confirmed, 0, stageBurst: true);
+                _saveAwaitingReadback = true;
+                active = null;
+            }
         }
         catch (Exception ex)
         {
-            _cellRecovery.RecordFailure(_cellRecovery.Begin([source.SrcId], $"stage_qty:{stageId}", input, source.Name), false, ex.Message);
-            SetStatus("Этапы: " + ex.Message, true);
-            ScheduleCellRecoveryReport();
+            session.Stopped = true;
+            _serverConflict = true;
+            _saveError ??= (_scopedUnresolved is not null ? "Исход записи этапа неизвестен: " : "Этап не сохранён: ") + ex.Message;
+            if (active is not null) _cellRecovery.RecordFailure(active.Recovery, false, ex.Message);
+            while (session.Waiting.TryDequeue(out var skipped))
+                _cellRecovery.RecordFailure(skipped.Recovery, false, "Не отправлено: " + ex.Message);
+            if (!_detached)
+            {
+                InlineStagesCards.IsEnabled = false;
+                InlineStagesSummary.Text = "Распределение предварительное · ошибка записи, требуется сверка";
+            }
+        }
+        finally
+        {
+            session.Running = false;
+            _scopedWritePending = false;
+            _saveAwaitingReadback = true;
+            Interlocked.Decrement(ref _pendingWrites);
+            SetStatus(_saveError ?? "Этапы записаны · ожидается сверка…", _saveError is not null);
+            _reloadTimer.Stop();
+            _reloadTimer.Start();
+            RunRequestedRefreshNow();
         }
     }
 

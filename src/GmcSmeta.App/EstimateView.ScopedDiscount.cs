@@ -17,7 +17,9 @@ public partial class EstimateView
     private SqlSmrModeOriginal? _scopedModeOriginal;
     private readonly List<(SqlWritePreparedCommand Command, SqlWriteExecutionResult Result)> _scopedUndo = new(), _scopedRedo = new();
     private (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt)? _scopedConfirmedReadback;
-    private sealed record ScopedFinancialPending(SqlWritePreparedCommand Command, CellEditRecoveryLedger.Attempt Recovery, int Direction);
+    private sealed record ScopedFinancialPending(SqlWritePreparedCommand Command, CellEditRecoveryLedger.Attempt Recovery,
+        int Direction, bool StageBurst = false);
+    private readonly Dictionary<(long Stage, long Source), SqlStageAllocationCommand.ReadbackCell> _scopedStageReadbacks = new();
     private ScopedFinancialPending? _scopedUnresolved;
     private readonly Guid _scopedSession = Guid.NewGuid();
     private readonly OrderedWriteGate _scopedOrder = new();
@@ -71,13 +73,14 @@ public partial class EstimateView
         SqlTotalsArticleOriginal? ArticleOriginal = null, SqlSmrModeOriginal? ModeOriginal = null,
         IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? StructuralReadback = null, ScopedCells? Cells = null,
         SqlSectionIdentity? StructureIdentity = null, Workspace.ScopedObjectNavigation? TrashNavigation = null,
-        string? TrashNavigationError = null);
+        string? TrashNavigationError = null, bool? StageBurstReadback = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
     private Task<EstimateLoad> ReadOwnedEstimateSnapshotAsync(string nonce, CancellationToken token)
     {
         var pending = _scopedConfirmedReadback?.Command;
+        var stageReadbacks = _scopedStageReadbacks.Values.ToArray();
         return SqlFeedSnapshot.RunOwnedSchema32Async(_sqlConnectionString, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
@@ -132,9 +135,15 @@ public partial class EstimateView
                     trashNavigationError = ex.Message;
                 }
             }
+            bool? stageBurstReadback = null;
+            if (stageReadbacks.Length != 0)
+            {
+                try { stageBurstReadback = SqlStageAllocationCommand.VerifyReadbackCells(conn, tx, _contractId, stageReadbacks, ct); }
+                catch (SqlWriteDependencyException) { stageBurstReadback = false; }
+            }
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, null, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
-                trashNavigation, trashNavigationError);
+                trashNavigation, trashNavigationError, stageBurstReadback);
         }, token);
     }
 
@@ -240,9 +249,15 @@ public partial class EstimateView
         };
     }
 
-    private void RecordScopedFinancialHistory(SqlWritePreparedCommand prepared, SqlWriteExecutionResult confirmed, int direction)
+    private void RecordScopedFinancialHistory(SqlWritePreparedCommand prepared, SqlWriteExecutionResult confirmed,
+        int direction, bool stageBurst = false)
     {
-        _scopedConfirmedReadback = (prepared, confirmed.Receipt!);
+        if (stageBurst)
+        {
+            var cell = ((SqlStageAllocationCommand)prepared.Adapter).DescribeSingleCellReadback(confirmed.Receipt!);
+            _scopedStageReadbacks[(cell.StageId, cell.SourceId)] = cell;
+        }
+        else _scopedConfirmedReadback = (prepared, confirmed.Receipt!);
         // Discard changes only a separate trash snapshot, not any live
         // estimate field. Keep the existing local edit history intact.
         if (prepared.Adapter is SqlTrashForgetCommand ||
@@ -281,7 +296,7 @@ public partial class EstimateView
             SqlWriteExecutor.ReconcileOwnedSchema32(connectionString, nonce, pending.Command.Intent));
         if (SqlWriteReceipt.IsConfirmed(_scopedSession, pending.Command.Intent, result))
         {
-            RecordScopedFinancialHistory(pending.Command, result, pending.Direction);
+            RecordScopedFinancialHistory(pending.Command, result, pending.Direction, pending.StageBurst);
             _saveError = null;
         }
         else if (result.State == SqlWriteExecutionState.ConfirmedFenced)
@@ -370,36 +385,11 @@ public partial class EstimateView
         var unknown = false;
         try
         {
-            // Keep the local reference: tab unload may drop the field while
-            // this exact command is still in the shared FIFO.
-            var queue = _scopedQueue ??= new ContractCellSaveQueue(new SqlWriteQueueMode(
-                _scopedSession, cursor.ProtocolEpoch,
-                submitted => Task.FromResult(SqlWriteExecutor.ExecutePrepared(connectionString, submitted))));
-            unknown = true; // once handed to the queue, do not assume rejection on exception
-            var receipt = await queue.EnqueueScoped(prepared, _scopedOrder.Reserve());
-            await queue.WhenIdleAsync();
-            var execution = receipt.ScopedResult;
-            unknown = receipt.UnknownCommit || execution is null;
-            if (unknown || execution is null)
-            {
-                // Journal lookup/fence only; a possible COMMIT is never replayed.
-                execution = await Task.Run(() =>
-                    SqlWriteExecutor.ReconcileOwnedSchema32(connectionString, nonce, prepared.Intent));
-                unknown = execution.State != SqlWriteExecutionState.ConfirmedFenced &&
-                    !SqlWriteReceipt.IsConfirmed(_scopedSession, prepared.Intent, execution);
-            }
-            if (execution is not null &&
-                SqlWriteReceipt.IsConfirmed(_scopedSession, prepared.Intent, execution))
-                confirmed = execution;
-            else
-                failure = receipt.Error ?? "SQL Server не подтвердил запись.";
-            if (!receipt.Saved)
-            {
-                await queue.SealScopedAndDrainAsync();
-                if (ReferenceEquals(_scopedQueue, queue)) _scopedQueue = null;
-            }
+            var outcome = await DispatchScopedEstimateAsync(prepared, connectionString, nonce, cursor.ProtocolEpoch);
+            confirmed = outcome.Confirmed;
+            unknown = outcome.Unknown;
+            failure = outcome.Failure;
         }
-        catch (Exception ex) { failure = ex.Message; }
         finally
         {
             _scopedWritePending = false;
@@ -433,8 +423,64 @@ public partial class EstimateView
         UpdateUndoButtons();
     }
 
+    private sealed record ScopedDispatchOutcome(SqlWriteExecutionResult? Confirmed, bool Unknown, string? Failure);
+
+    private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync(SqlWritePreparedCommand prepared,
+        string connectionString, string nonce, Guid epoch)
+    {
+        string? failure = null;
+        SqlWriteExecutionResult? confirmed = null;
+        var unknown = false;
+        try
+        {
+            // Keep the local reference: tab unload may drop the field while
+            // this exact command is still in the shared FIFO.
+            var queue = _scopedQueue ??= new ContractCellSaveQueue(new SqlWriteQueueMode(
+                _scopedSession, epoch,
+                submitted => Task.FromResult(SqlWriteExecutor.ExecutePrepared(connectionString, submitted))));
+            unknown = true; // once handed to the queue, do not assume rejection on exception
+            var receipt = await queue.EnqueueScoped(prepared, _scopedOrder.Reserve());
+            await queue.WhenIdleAsync();
+            var execution = receipt.ScopedResult;
+            unknown = receipt.UnknownCommit || execution is null;
+            if (unknown || execution is null)
+            {
+                // Journal lookup/fence only; a possible COMMIT is never replayed.
+                execution = await Task.Run(() =>
+                    SqlWriteExecutor.ReconcileOwnedSchema32(connectionString, nonce, prepared.Intent));
+                unknown = execution.State != SqlWriteExecutionState.ConfirmedFenced &&
+                    !SqlWriteReceipt.IsConfirmed(_scopedSession, prepared.Intent, execution);
+            }
+            if (execution is not null &&
+                SqlWriteReceipt.IsConfirmed(_scopedSession, prepared.Intent, execution))
+                confirmed = execution;
+            else
+                failure = receipt.Error ?? "SQL Server не подтвердил запись.";
+            if (!receipt.Saved)
+            {
+                await queue.SealScopedAndDrainAsync();
+                if (ReferenceEquals(_scopedQueue, queue)) _scopedQueue = null;
+            }
+        }
+        catch (Exception ex) { failure = ex.Message; }
+        return new(confirmed, unknown, failure);
+    }
+
     private bool VerifyScopedFinancialReadback(EstimateLoad loaded)
     {
+        if (_scopedStageReadbacks.Count != 0)
+        {
+            var matches = loaded.StageBurstReadback == true;
+            _scopedStageReadbacks.Clear();
+            if (!matches)
+            {
+                _saveError = "Записи этапов подтверждены журналом, но текущие данные отличаются. Обновите документ.";
+                _saveAwaitingReadback = true;
+                _serverConflict = true;
+                SetStatus(_saveError, true);
+                return false;
+            }
+        }
         if (_scopedConfirmedReadback is not { } pending) return true;
         bool Matches(SqlWriteAppliedChange change)
         {
