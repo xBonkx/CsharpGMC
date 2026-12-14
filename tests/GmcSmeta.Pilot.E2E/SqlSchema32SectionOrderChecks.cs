@@ -270,17 +270,80 @@ internal static class SqlSchema32SectionOrderChecks
         Check(SqlWriteReceipt.IsConfirmed(session,stagedRenameUndo.Intent,SqlWriteExecutor.Execute(cs,stagedRenameUndo.Intent,stagedRenameUndo))
             && Capture(stagedParent).Entries.SequenceEqual(stagedBasis.Entries) && ChildEvidence()==stageEvidence,
             "Own parent history changed stage children or lost native order.");
+        // Open a real normal stage, not the automatic remainder. Its copied
+        // sections keep exact source IDs, while its own names/order are editable.
+        int stageDoc;
+        long copied;
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
             SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
-            using var cleanup=new SqlCommand("DELETE dbo.systems WHERE contract_id=@doc AND name=@tag",conn,tx);
+            using var seed=new SqlCommand("""
+                DECLARE @stage bigint=(SELECT id FROM dbo.contracts WHERE stage_of=@doc AND stage_no=2);
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num,stage_sys_src)
+                    SELECT @stage,name,[order],heading,source_num,id FROM dbo.systems WHERE contract_id=@doc AND name=@tag;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing linked sibling fixture',1;
+                SELECT @stage,CONVERT(bigint,SCOPE_IDENTITY());
+                """,conn,tx);
+            seed.Parameters.Add("@doc",SqlDbType.BigInt).Value=stagedParent;
+            seed.Parameters.Add("@tag",SqlDbType.NVarChar,64).Value=stagedTag;
+            using(var reader=seed.ExecuteReader())
+            {
+                Check(reader.Read(),"Missing stage sibling.");
+                stageDoc=checked((int)SqlInteger.ReadInt64(reader,0));
+                copied=SqlInteger.ReadInt64(reader,1);
+            }
+            tx.Commit();
+        }
+        var stageBefore=ChildEvidence();
+        var stageDisplay=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var document=EstimateReader.LoadSqlAsync(conn,stageDoc,ct,tx,includeDiscount:true,captureNativeSectionOrders:true)
+                .GetAwaiter().GetResult();
+            var identity=SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,stageDoc,ct);
+            return (Document:document,Identity:identity,Order:SqlSectionOrderOriginal.FromDisplayed(identity,document));
+        },default));
+        Check(stageDisplay.Identity.StageOf==stagedParent && stageDisplay.Order.Entries.Count==2 &&
+            stageDisplay.Order.Entries.All(e=>e.StageSource is not null),"Stage source evidence missing.");
+        var copyRename=SqlSectionRenameCommand.CreateOwnedSchema32(nonce,
+            SqlSectionRenameOriginal.FromDisplayed(stageDisplay.Identity,stageDisplay.Document,checked((int)copied)),
+            Guid.NewGuid(),session,"S1 stage-local section");
+        var copyAck=SqlWriteExecutor.Execute(cs,copyRename.Intent,copyRename);
+        Check(SqlWriteReceipt.IsConfirmed(session,copyRename.Intent,copyAck),"Stage-local rename failed.");
+        var copyOrder=Make(stageDisplay.Order,stageDisplay.Order.Entries.OrderByDescending(e=>e.Order).Select(e=>e.Id));
+        var orderAck=Applied(copyOrder);
+        Check(Capture(stageDoc).Entries.First(e=>e.Id==copied).Order==0 &&
+            Capture(stagedParent).Entries.SequenceEqual(stagedBasis.Entries),"Stage-local order changed parent.");
+        Applied(copyOrder.CreateInverse(session,orderAck,Guid.NewGuid()));
+        var copyUndo=copyRename.CreateInverse(session,copyAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,copyUndo.Intent,SqlWriteExecutor.Execute(cs,copyUndo.Intent,copyUndo)) &&
+            ChildEvidence()==stageBefore,"Stage own history changed linked rows.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var drift=new SqlCommand("UPDATE dbo.systems SET stage_sys_src=NULL WHERE id=@id AND contract_id=@stage",conn,tx);
+            drift.Parameters.Add("@id",SqlDbType.BigInt).Value=copied;
+            drift.Parameters.Add("@stage",SqlDbType.BigInt).Value=stageDoc;
+            Check(drift.ExecuteNonQuery()==1,"Missing stage source drift.");
+            tx.Commit();
+        }
+        Check(Execute(Make(stageDisplay.Order,stageDisplay.Order.Entries.OrderByDescending(e=>e.Order).Select(e=>e.Id))).State
+            ==SqlWriteExecutionState.Rejected,"Stale stage source silently rebased.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var cleanup=new SqlCommand("DELETE dbo.systems WHERE id=@copy AND contract_id=@stage; DELETE dbo.systems WHERE contract_id=@doc AND name=@tag",conn,tx);
+            cleanup.Parameters.Add("@copy",SqlDbType.BigInt).Value=copied;
+            cleanup.Parameters.Add("@stage",SqlDbType.BigInt).Value=stageDoc;
             cleanup.Parameters.Add("@doc",SqlDbType.BigInt).Value=stagedParent;
             cleanup.Parameters.Add("@tag",SqlDbType.NVarChar,64).Value=stagedTag;
-            Check(cleanup.ExecuteNonQuery()==1,"Missing staged sibling cleanup.");
+            Check(cleanup.ExecuteNonQuery()==2,"Missing staged sibling cleanup.");
             tx.Commit();
         }
         Pass("s1_schema32_parent_section_rename_order_history_preserve_linked_stage_rows");
+        Pass("s1_schema32_stage_section_order_rename_preserve_parent_and_source_identity");
         // Exercise the same native UI originals for a legal main document
         // with a draft KS line, then restore the isolated fixture identity.
         var ordinary=Capture();

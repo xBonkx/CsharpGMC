@@ -1,3 +1,5 @@
+14.12.2026 — R39 PARTIAL: редактирование собственных разделов обычного этапа, точные native source links; [S-01](SQL_CONCURRENCY_TODO_20261213.md). До Code Done — 58 R-ID. Без стенда.
+
 14.12.2026 — R39 PARTIAL: общий структурный identity для КП и main/dop, черновики КС без DML актов; [S-01](SQL_CONCURRENCY_TODO_20261213.md). До Code Done — 58 R-ID. Без стенда.
 
 14.12.2026 — R39 PARTIAL: порядок до 2500 разделов, общий транзакционный CAS и bulk staging, проверка конфликтов/Undo. Подробности: [S-01](SQL_CONCURRENCY_TODO_20261213.md). До Code Done — 58 R-ID. Сборка/стенд не запускались.

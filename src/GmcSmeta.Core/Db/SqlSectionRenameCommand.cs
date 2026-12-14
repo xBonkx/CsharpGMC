@@ -15,21 +15,23 @@ public sealed class SqlSectionRenameOriginal
     public long? ParentId { get; }
     public int Order { get; }
     public string Name { get; }
+    internal long? StageSource { get; }
 
-    private SqlSectionRenameOriginal(SqlSectionIdentity identity, long systemId, long? parentId, int order, string name)
-    { Identity = identity; SystemId = systemId; ParentId = parentId; Order = order; Name = name; }
+    private SqlSectionRenameOriginal(SqlSectionIdentity identity, long systemId, long? parentId, int order, string name,long? stageSource=null)
+    { Identity = identity; SystemId = systemId; ParentId = parentId; Order = order; Name = name; StageSource=stageSource; }
 
     internal static SqlSectionRenameOriginal FromDisplayed(SqlSectionIdentity identity,
         EstimateDocument document, int systemId)
     {
         if (!identity.Schema32Fixture || identity.ContractId != document.ContractId || document.Locked ||
             identity.Locked || document.NativeSectionOrders is not { } native ||
-            !native.TryGetValue(systemId, out var order) || order is null)
+            !native.TryGetValue(systemId, out var order) || order is null ||
+            document.NativeSectionSources is not { } sources || !sources.TryGetValue(systemId,out var stageSource))
             throw new SqlWriteDependencyException("Exact displayed section original is unavailable.");
         var row = document.Rows.SingleOrDefault(r => r.IsSystem && r.SystemId == systemId);
         if (row is null || row.Name.Length is < 1 or > 255)
             throw new SqlWriteDependencyException("Exact displayed section name is unavailable.");
-        return new(identity, systemId, row.ParentSystemId, order.Value, row.Name);
+        return new(identity, systemId, row.ParentSystemId, order.Value, row.Name,stageSource);
     }
 
     internal static SqlSectionRenameOriginal Read(SqlConnection conn, SqlTransaction tx, long contractId,
@@ -42,11 +44,11 @@ public sealed class SqlSectionRenameOriginal
         var identitySql = schema32Fixture ? SqlSectionOrderOriginal.OwnedIdentitySql
             : SqlTotalsArticleOriginal.OriginalSql;
         using var cmd = new SqlCommand(identitySql + "\n" + """
-            SELECT sy.parent_id,sy.[order],sy.name FROM dbo.systems sy
-            WHERE sy.id=@system AND sy.contract_id=@id AND sy.stage_sys_src IS NULL
+            SELECT sy.parent_id,sy.[order],sy.name,sy.stage_sys_src FROM dbo.systems sy
+            WHERE sy.id=@system AND sy.contract_id=@id AND (@owned=1 OR sy.stage_sys_src IS NULL)
               AND (sy.parent_id IS NULL OR EXISTS(
                   SELECT 1 FROM dbo.systems root WHERE root.id=sy.parent_id
-                    AND root.contract_id=@id AND root.parent_id IS NULL AND root.stage_sys_src IS NULL))
+                    AND root.contract_id=@id AND root.parent_id IS NULL AND (@owned=1 OR root.stage_sys_src IS NULL)))
               AND NOT EXISTS(SELECT 1 FROM dbo.systems child WHERE child.parent_id=sy.id
                     AND (child.contract_id<>@id OR sy.parent_id IS NOT NULL))
               AND (@owned=1 OR (
@@ -71,10 +73,11 @@ public sealed class SqlSectionRenameOriginal
         var parent = reader.IsDBNull(0) ? (long?)null : SqlInteger.ReadInt64(reader, 0);
         var order = SqlInteger.ReadInt32(reader, 1);
         var name = reader.GetString(2);
+        var stageSource=reader.IsDBNull(3)?(long?)null:SqlInteger.ReadInt64(reader,3);
         if (name.Length is < 1 or > 255 || reader.Read() || reader.NextResult())
             throw new SqlWriteDependencyException("Exact reversible section name unavailable.");
         token.ThrowIfCancellationRequested();
-        return new(identity, systemId, parent, order, name);
+        return new(identity, systemId, parent, order, name,stageSource);
     }
 
     public static SqlSectionRenameOriginal Capture(SqlConnection conn, SqlTransaction tx, long contractId,
@@ -100,15 +103,15 @@ public sealed class SqlSectionRenameOriginal
         yield return new(new(SqlWriteEntity.System, SystemId, "contract_id"), SqlWriteValue.From(ContractId));
         yield return new(new(SqlWriteEntity.System, SystemId, "parent_id"), SqlWriteValue.From(ParentId));
         yield return new(new(SqlWriteEntity.System, SystemId, "order"), SqlWriteValue.From(Order));
-        yield return new(new(SqlWriteEntity.System, SystemId, "stage_sys_src"), SqlWriteValue.From(null));
+        yield return new(new(SqlWriteEntity.System, SystemId, "stage_sys_src"), SqlWriteValue.From(StageSource));
     }
 
     internal bool SameScope(SqlSectionRenameOriginal current) =>
         Identity==current.Identity && SystemId == current.SystemId &&
-        ParentId == current.ParentId && Order == current.Order;
+        ParentId == current.ParentId && Order == current.Order && StageSource==current.StageSource;
 
     internal SqlSectionRenameOriginal WithName(string name) =>
-        new(Identity, SystemId, ParentId, Order, name);
+        new(Identity, SystemId, ParentId, Order, name,StageSource);
 }
 
 /// <summary>Conservative exact section rename. Contract structure/state/membership
@@ -198,7 +201,8 @@ public sealed class SqlSectionRenameCommand : ISqlWriteAdapter
                 OUTPUT deleted.name,inserted.name INTO @actual
                 WHERE id=@system AND contract_id=@contract
                   AND CONVERT(varbinary(max),name)=CONVERT(varbinary(max),@old)
-                  AND ([order]=@order) AND (parent_id=@parent OR (parent_id IS NULL AND @parent IS NULL));
+                  AND ([order]=@order) AND (parent_id=@parent OR (parent_id IS NULL AND @parent IS NULL))
+                  AND (stage_sys_src=@source OR (stage_sys_src IS NULL AND @source IS NULL));
             IF @@ROWCOUNT<>1 THROW 51007,'Section rename original changed',1;
             INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
                 VALUES(@time,@user,N'system',@system,N'rename',@details,@contract,@object);
@@ -212,6 +216,7 @@ public sealed class SqlSectionRenameCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@next", SqlDbType.NVarChar, 255).Value = change.Desired.Value!;
         cmd.Parameters.Add("@order", SqlDbType.Int).Value = original.Order;
         cmd.Parameters.Add("@parent", SqlDbType.BigInt).Value = (object?)original.ParentId ?? DBNull.Value;
+        cmd.Parameters.Add("@source", SqlDbType.BigInt).Value = (object?)original.StageSource ?? DBNull.Value;
         cmd.Parameters.Add("@time", SqlDbType.DateTime2).Value = DateTime.Now;
         cmd.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
         cmd.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = $"«{current.Name}» → «{change.Desired.Value}»; op={intent.OperationId:N}";

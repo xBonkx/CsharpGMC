@@ -14,7 +14,7 @@ internal sealed class SqlSectionOrderOriginal
     // thousands of redundant descendant locks. Full native tree proof and
     // the set-based CAS still cover every row; the receipt remains bounded.
     internal const int MaxSections = 2500;
-    internal sealed record Entry(long Id, long? ParentId, int Order);
+    internal sealed record Entry(long Id, long? ParentId, int Order, long? StageSource=null);
     internal SqlSectionIdentity Identity { get; }
     internal IReadOnlyList<Entry> Entries { get; }
     internal long ContractId => Identity.ContractId;
@@ -33,13 +33,15 @@ internal sealed class SqlSectionOrderOriginal
     {
         if (!identity.Schema32Fixture || identity.ContractId != document.ContractId || document.Locked ||
             identity.Locked || document.NativeSectionOrders is not { } native ||
+            document.NativeSectionSources is not { } sources || sources.Count != native.Count ||
             native.Count is < 2 or > MaxSections)
             throw new SqlWriteDependencyException("Exact displayed section tree is unavailable.");
         var displayed = document.Rows.Where(r => r.IsSystem).ToArray();
         if (displayed.Length != native.Count)
             throw new SqlWriteDependencyException("Displayed section membership is incomplete.");
         var entries = displayed.Select(r => native.TryGetValue(r.SystemId, out var order) && order is int value
-            ? new Entry(r.SystemId, r.ParentSystemId, value)
+            && sources.TryGetValue(r.SystemId,out var stageSource)
+            ? new Entry(r.SystemId, r.ParentSystemId, value,stageSource)
             : throw new SqlWriteDependencyException("Exact native section order is unavailable.")).ToArray();
         var original = new SqlSectionOrderOriginal(identity, entries);
         if (!MatchesDisplayedTree(original.Entries, displayed.Select(r => ((long)r.SystemId, (long?)r.ParentSystemId))))
@@ -144,9 +146,9 @@ internal sealed class SqlSectionOrderOriginal
         var index=OrdinaryIdentitySql.IndexOf(from,StringComparison.Ordinal);
         if(index<0) throw new InvalidOperationException("Exact ordinary identity projection required.");
         return SectionProjection+
-            " CAST(NULL AS varchar(16)),c.number,CAST(NULL AS nvarchar(64)),c.locked "+
+            " CAST(NULL AS varchar(16)),c.number,CAST(NULL AS nvarchar(64)),c.locked,c.stage_of "+
             OrdinaryIdentitySql[index..].TrimEnd().TrimEnd(';')+" UNION ALL "+
-            SectionProjection+" CONVERT(varchar(16),g.row_version,2),c.number,b.number,c.locked FROM dbo.contracts c "+
+            SectionProjection+" CONVERT(varchar(16),g.row_version,2),c.number,b.number,c.locked,c.stage_of FROM dbo.contracts c "+
             SqlActChargeOriginal.DocumentJoins+" WHERE c.id=@id AND ("+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+") "+
             SqlActChargeOriginal.DocumentEligibility.Replace("@unstaged","1",StringComparison.Ordinal)+" "+"""
               AND NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id AND a.signed<>0)
@@ -161,8 +163,53 @@ internal sealed class SqlSectionOrderOriginal
                           WHERE al.position_id=p.id AND (a.contract_id<>c.id OR a.signed<>0))))
               AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
                   JOIN dbo.positions p ON p.id=al.position_id JOIN dbo.systems sy ON sy.id=p.system_id
-                  WHERE a.contract_id=c.id AND sy.contract_id<>c.id);
-            """;
+                  WHERE a.contract_id=c.id AND sy.contract_id<>c.id)
+            """+" UNION ALL "+SectionProjection+"""
+                CONVERT(varchar(16),g.row_version,2),c.number,CAST(NULL AS nvarchar(64)),c.locked,c.stage_of
+            FROM dbo.contracts c JOIN dbo.contracts f ON f.id=c.stage_of AND f.object_id=c.object_id
+            JOIN dbo.objects o ON o.id=c.object_id
+            LEFT JOIN dbo.agreements g ON g.id=c.agreement_id AND g.object_id=c.object_id
+            CROSS JOIN dbo.gmc_write_protocol pm
+            WHERE c.id=@id AND pm.id=1 AND pm.protocol_version=2
+              AND c.kind=N'kp' AND f.kind=N'kp' AND f.stage_of IS NULL
+              AND c.stage_rest=0 AND f.stage_rest=0 AND c.stage_sum IS NULL
+              AND c.locked=0 AND f.locked=0 AND o.archived=0
+              AND c.base_contract_id IS NULL AND f.base_contract_id IS NULL
+              AND c.form IN(N'',N'kp') AND f.form IN(N'',N'kp')
+              AND DATALENGTH(c.annex_number)=0 AND DATALENGTH(f.annex_number)=0
+              AND (c.company_id=f.company_id OR (c.company_id IS NULL AND f.company_id IS NULL))
+              AND (c.agreement_id=f.agreement_id OR (c.agreement_id IS NULL AND f.agreement_id IS NULL))
+              AND (c.agreement_id IS NULL OR (g.id IS NOT NULL AND g.archived=0))
+              AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
+                  WHERE ml.document_id IN(c.id,f.id) AND (c.agreement_id IS NULL OR ml.agreement_id<>c.agreement_id))
+              AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key] IN
+                 (N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id),N'gmc_kp_archived:'+CONVERT(nvarchar(32),f.id))
+                 AND m.[value] IS NOT NULL)
+              AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.systems sy
+                  LEFT JOIN dbo.systems src ON src.id=sy.stage_sys_src
+                  LEFT JOIN dbo.systems parent ON parent.id=sy.parent_id
+                  WHERE sy.contract_id=c.id AND (
+                    (sy.stage_sys_src IS NOT NULL AND (
+                        src.id IS NULL OR src.contract_id<>f.id OR src.stage_sys_src IS NOT NULL
+                        OR (sy.parent_id IS NULL AND src.parent_id IS NOT NULL)
+                        OR (sy.parent_id IS NOT NULL AND (parent.id IS NULL OR parent.contract_id<>c.id
+                            OR parent.stage_sys_src IS NULL OR src.parent_id IS NULL OR parent.stage_sys_src<>src.parent_id))))
+                    OR EXISTS(SELECT 1 FROM dbo.systems linked WHERE linked.stage_sys_src=sy.id)
+                    OR EXISTS(SELECT 1 FROM dbo.systems child WHERE child.parent_id=sy.id AND child.contract_id<>c.id)))
+              AND NOT EXISTS(SELECT stage_sys_src FROM dbo.systems WHERE contract_id=c.id AND stage_sys_src IS NOT NULL
+                  GROUP BY stage_sys_src HAVING COUNT(*)>1)
+              AND NOT EXISTS(SELECT 1 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                  LEFT JOIN dbo.positions src ON src.id=p.stage_src
+                  LEFT JOIN dbo.systems srcsys ON srcsys.id=src.system_id
+                  WHERE sy.contract_id=c.id AND (
+                    (p.stage_src IS NOT NULL AND (src.id IS NULL OR srcsys.id IS NULL OR srcsys.contract_id<>f.id
+                        OR sy.stage_sys_src IS NULL OR src.system_id<>sy.stage_sys_src))
+                    OR EXISTS(SELECT 1 FROM dbo.positions linked WHERE linked.stage_src=p.id)
+                    OR EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)))
+              AND (
+            """+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+");";
     }
 
     internal static SqlSectionIdentity ReadOwnedIdentity(SqlConnection conn,SqlTransaction tx,long contractId,
@@ -184,8 +231,8 @@ internal sealed class SqlSectionOrderOriginal
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         using var cmd=new SqlCommand(OwnedIdentitySql + "\n" + """
-            SELECT TOP(@limit) sy.id,sy.parent_id,sy.[order] FROM dbo.systems sy
-            WHERE sy.contract_id=@id AND sy.stage_sys_src IS NULL
+            SELECT TOP(@limit) sy.id,sy.parent_id,sy.[order],sy.stage_sys_src FROM dbo.systems sy
+            WHERE sy.contract_id=@id
             ORDER BY sy.id;
             """,conn,tx);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;
@@ -200,7 +247,8 @@ internal sealed class SqlSectionOrderOriginal
         {
             token.ThrowIfCancellationRequested();
             if (reader.IsDBNull(2)) throw new SqlWriteDependencyException("Exact native section order is unavailable.");
-            entries.Add(new(SqlInteger.ReadInt64(reader,0),reader.IsDBNull(1)?null:SqlInteger.ReadInt64(reader,1),SqlInteger.ReadInt32(reader,2)));
+            entries.Add(new(SqlInteger.ReadInt64(reader,0),reader.IsDBNull(1)?null:SqlInteger.ReadInt64(reader,1),
+                SqlInteger.ReadInt32(reader,2),reader.IsDBNull(3)?null:SqlInteger.ReadInt64(reader,3)));
             if(entries.Count>MaxSections) throw new SqlWriteDependencyException("Section tree exceeds bounded reorder scope.");
         }
         if(reader.NextResult()) throw new InvalidDataException("Unexpected section tree result.");
@@ -216,7 +264,7 @@ internal sealed class SqlSectionOrderOriginal
         {
             yield return new(new(SqlWriteEntity.System,entry.Id,"contract_id"),SqlWriteValue.From(ContractId));
             yield return new(new(SqlWriteEntity.System,entry.Id,"parent_id"),SqlWriteValue.From(entry.ParentId));
-            yield return new(new(SqlWriteEntity.System,entry.Id,"stage_sys_src"),SqlWriteValue.From(null));
+            yield return new(new(SqlWriteEntity.System,entry.Id,"stage_sys_src"),SqlWriteValue.From(entry.StageSource));
         }
     }
 

@@ -77,6 +77,7 @@ public sealed record EstimateDocument(
     public bool BasisAllowed { get; init; }
     // Native values are retained only for an authoritative scoped-editor snapshot.
     internal IReadOnlyDictionary<int, int?>? NativeSectionOrders { get; init; }
+    internal IReadOnlyDictionary<int, long?>? NativeSectionSources { get; init; }
     // Print uses case-insensitive r4, unlike the editor's legacy numbering.
     public bool PrintManualNumbering { get; init; }
     // Этап подготовки КП (kp_workflow.PHASES эталона): volumes / prices / review / ready / sent.
@@ -176,6 +177,7 @@ public static partial class EstimateReader
         public int? ParentId;
         public int Order;
         public bool OrderWasNull;
+        public long? StageSource;
         public decimal SmrAmount;
         public string SourceNum = "";
     }
@@ -232,6 +234,9 @@ public static partial class EstimateReader
         using var sqlTiming = GmcSmeta.Core.StartupTrace.MeasureElapsed("estimate_sql_batch");
         GmcSmeta.Core.StartupTrace.Mark("estimate_sql_batch_begin");
         using var cmd = CreateLoadCommand(conn, contractId, includeDiscount);
+        if (captureNativeSectionOrders)
+            cmd.CommandText = cmd.CommandText.Replace("smr_amount, source_num FROM systems",
+                "smr_amount, source_num, stage_sys_src FROM systems", StringComparison.Ordinal);
         cmd.Transaction = transaction;
         using var r = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
         if (!await r.ReadAsync(token).ConfigureAwait(false))
@@ -404,6 +409,8 @@ public static partial class EstimateReader
             BasisAllowed = AreaCellPresentation.IsBasisAllowed(head.Form, rules.Has(head.Form, "basis")),
             NativeSectionOrders = captureNativeSectionOrders
                 ? systems.ToDictionary(s => s.Id, s => s.OrderWasNull ? (int?)null : s.Order) : null,
+            NativeSectionSources = captureNativeSectionOrders
+                ? systems.ToDictionary(s => s.Id, s => s.StageSource) : null,
             Statistics = Statistics(totals, positions),
             KpPhase = head.KpPhase,
             SupportsFinalDiscount=DiscountPolicy.SupportsDiscount(vatTop,rules.Has(head.Form,"ks_dns"),head.Form,head.ObjectName),
@@ -503,6 +510,7 @@ public static partial class EstimateReader
         OrderWasNull = r.IsDBNull(3),
         SmrAmount = Dec(r, 4),
         SourceNum = Str(r, 5),
+        StageSource = r.FieldCount > 6 && !r.IsDBNull(6) ? SqlInteger.ReadInt64(r, 6) : null,
     };
 
     private static List<PositionRow> ReadPositions(DbDataReader r)

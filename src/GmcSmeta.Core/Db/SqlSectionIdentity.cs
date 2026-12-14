@@ -6,7 +6,7 @@ namespace GmcSmeta.Core.Db;
 /// share the order/rename DML but never acquire a financial writer from it.</summary>
 internal sealed record SqlSectionIdentity(long ContractId,long ObjectId,Guid ProtocolEpoch,string Form,
     string Kind,long? CompanyId,long? AgreementId,long? BaseContractId,string AnnexNumber,
-    string? AgreementVersion,string? Number,string? BaseNumber,bool Locked,bool Schema32Fixture)
+    string? AgreementVersion,string? Number,string? BaseNumber,bool Locked,bool Schema32Fixture,long? StageOf=null)
 {
     internal static SqlSectionIdentity FromLegacy(SqlTotalsArticleOriginal original) =>
         new(original.ContractId,original.ObjectId,original.ProtocolEpoch,(string)original.Form.Value!,
@@ -21,7 +21,7 @@ internal sealed record SqlSectionIdentity(long ContractId,long ObjectId,Guid Pro
         string? Text(int i)=>reader.IsDBNull(i)?null:reader.GetString(i);
         var result=new SqlSectionIdentity(contractId,SqlInteger.ReadInt64(reader,1),reader.GetGuid(0),
             reader.GetString(2),reader.GetString(3),Id(4),Id(5),Id(6),reader.GetString(7),
-            Text(8),Text(9),Text(10),SqlFlag.Read(reader,11),true);
+            Text(8),Text(9),Text(10),SqlFlag.Read(reader,11),true,Id(12));
         if(reader.Read()) throw new InvalidDataException("Ambiguous section document identity.");
         token.ThrowIfCancellationRequested();
         return result;
@@ -35,7 +35,7 @@ internal sealed record SqlSectionIdentity(long ContractId,long ObjectId,Guid Pro
         yield return Contract("form",Form);
         yield return Contract("company_id",CompanyId);
         yield return Contract("base_contract_id",BaseContractId);
-        yield return Contract("stage_of",null);
+        yield return Contract("stage_of",StageOf);
         yield return Contract("stage_rest",false);
         yield return Contract("kp_archived",false);
         yield return new(new(SqlWriteEntity.Object,ObjectId,"archived"),SqlWriteValue.From(false));
@@ -49,6 +49,12 @@ internal sealed record SqlSectionIdentity(long ContractId,long ObjectId,Guid Pro
             yield return new(new(SqlWriteEntity.Agreement,agreement,"row_version"),SqlWriteValue.From(AgreementVersion));
         }
         else yield return Contract("agreement_mapping_present",false);
+        if(StageOf is long full)
+        {
+            yield return new(new(SqlWriteEntity.Contract,full,"object_id"),SqlWriteValue.From(ObjectId));
+            yield return new(new(SqlWriteEntity.Contract,full,"locked"),SqlWriteValue.From(false));
+            yield return new(new(SqlWriteEntity.Contract,full,"stage_rest"),SqlWriteValue.From(false));
+        }
         if(BaseContractId is long parent)
         {
             yield return new(new(SqlWriteEntity.Contract,parent,"object_id"),SqlWriteValue.From(ObjectId));
@@ -66,7 +72,9 @@ internal sealed record SqlSectionIdentity(long ContractId,long ObjectId,Guid Pro
         if(AgreementId is long agreement)
             foreach(var role in new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Identity,SqlWriteScopeRole.Membership})
                 yield return new(new(SqlWriteEntity.Agreement,agreement,role),SqlWriteLockMode.Shared);
-        if(BaseContractId is long parent)
+        // Stage allocation/rest and legal-act writers take the same parent
+        // fences; the selected stage's exclusive scopes remain local to it.
+        foreach(var parent in new[]{BaseContractId,StageOf}.OfType<long>().Distinct())
             foreach(var role in new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Structure,SqlWriteScopeRole.Membership,SqlWriteScopeRole.Identity})
                 yield return new(new(SqlWriteEntity.Contract,parent,role),SqlWriteLockMode.Shared);
     }

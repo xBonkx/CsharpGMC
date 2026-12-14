@@ -73,7 +73,7 @@ public partial class EstimateView
             // is captured in this same displayed Snapshot, including legal
             // contracts and their draft acts; never grant a money writer.
             SqlSectionIdentity? structureIdentity = null;
-            if ((metadata.Kind is "kp" or "main" or "dop") && !metadata.IsStage && !metadata.StageRest && !document.Locked)
+            if ((metadata.Kind is "kp" or "main" or "dop") && !metadata.StageRest && !document.Locked)
                 try { structureIdentity = SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, _contractId, ct); }
                 catch (SqlWriteDependencyException) { /* unsupported groups stay read-only */ }
             var cells = metadata.Kind == "kp" && !metadata.IsStage && !metadata.StageRest
