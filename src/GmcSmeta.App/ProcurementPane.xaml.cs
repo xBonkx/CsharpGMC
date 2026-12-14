@@ -595,8 +595,8 @@ public partial class ProcurementPane : UserControl
         ProcurementSelectionText.Tag = count > 0 ? "selected" : null;
         var canChangeSelection = _snapshotCanWrite && _buyCellSession is null && CurrentBuyingSelection(selected);
         if (ProcurementSupplierButton is not null) ProcurementSupplierButton.IsEnabled = canChangeSelection;
-        UpdateScopedSupplierButton();
         if (ProcurementStatusButton is not null) ProcurementStatusButton.IsEnabled = canChangeSelection;
+        UpdateScopedSupplierButton();
         // Loading is lazy: merely selecting cells does not query the network
         // while the Python-style history panel is collapsed.
         CancelMovementHistory();
@@ -1029,6 +1029,22 @@ public partial class ProcurementPane : UserControl
     private void BuyGrid_ContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
         MovementMenu.Items.Clear();
+        if (_scopedBuyNonce is not null)
+        {
+            e.Handled = true;
+            if (!CanStartScopedBuyCell || GridEditInteraction.HasPendingEdit(BuyGrid)) return;
+            var target = ContextMenuTarget.SelectCellRow<ProcurementPreviewRow>(BuyGrid, e);
+            if (target is null || !CurrentBuyingRow(target)) return;
+            var selected = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
+            if (!selected.Contains(target, ReferenceEqualityComparer.Instance) ||
+                !PopulateScopedBulkStatusMenu(MovementMenu, selected)) return;
+            MovementMenu.PlacementTarget = BuyGrid;
+            MovementMenu.Placement = e.CursorLeft < 0 && e.CursorTop < 0
+                ? System.Windows.Controls.Primitives.PlacementMode.Bottom
+                : System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+            MovementMenu.IsOpen = true;
+            return;
+        }
         if (!CanStartOperation)
         {
             e.Handled = true;
