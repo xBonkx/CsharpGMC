@@ -17,7 +17,7 @@ public partial class EstimateView
             if (target.Entity != SqlWriteEntity.Position) return false;
             if (target.Field == "note")
                 return Notes.TryGetValue(target.Id, out var note) && change.After.Equals(note.OriginalNote);
-            if (target.Field is "cost_color" or "basis")
+            if (target.Field is "cost_color" or "basis" or "cost_note")
                 return AdditionalText.TryGetValue((target.Id, target.Field), out var text) &&
                     change.After.Equals(text.OriginalNote);
             var formula = target.Field.StartsWith("formula_", StringComparison.Ordinal);
@@ -52,7 +52,7 @@ public partial class EstimateView
                 foreach (var batch in SqlFeedSnapshot.Batches(eligible, fields))
                 {
                     var projection = SqlPositionFeedProjection.Read(conn, tx, contractId,
-                        batch.Select(id => (id, fields)).ToArray(), token, budget, schema32Fixture: true, includeEstimateFields: true);
+                        batch.Select(id => (id, fields)).ToArray(), token, budget, schema32Fixture: true, includeEstimateFields: true, includeCostNote: true);
                     foreach (var note in projection.Notes) notes.Add(note.PositionId, note);
                     foreach (var text in projection.AdditionalText) additionalText.Add((text.PositionId, text.Field), text);
                     foreach (var number in SqlScopedNumericCell.FromProjection(projection.Numbers, token))
