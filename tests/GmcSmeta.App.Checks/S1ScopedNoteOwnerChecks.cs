@@ -461,6 +461,40 @@ internal static class S1ScopedNoteOwnerChecks
                 Check(redo.Published && published==3 && procurementIds.All(row=>cells[(row,SqlProcurementField.InvoiceRef)].Input.Text=="S1-GROUP-UI"),
                     "Atomic group redo failed.");
 
+                // The same protected owner and outer composite receipt also handle
+                // different existing procurement fields, without a second writer.
+                var mixedSelection = new[] { (procurementIds[0],SqlProcurementField.InvoiceRef),
+                    (procurementIds[1],SqlProcurementField.Note) };
+                var mixedBefore = mixedSelection.ToDictionary(k=>k.Item1,k=>cells[k].Input.Text);
+                var mixedInputs = new Dictionary<long,string> { [procurementIds[0]]="S1-MIXED-INVOICE",
+                    [procurementIds[1]]="S1-MIXED-NOTE" };
+                var mixedEdits=buyer.BeginMixedProcurementGroupEdit(mixedSelection);
+                Refuse(()=>buyer.SaveMixedProcurementGroupAsync([mixedEdits[0]],mixedInputs,new DateTime(2026,12,14),_=>{}));
+                Refuse(()=>buyer.BeginMixedProcurementGroupEdit([(procurementIds[0],SqlProcurementField.Supplier),
+                    (procurementIds[1],SqlProcurementField.Note)]));
+                var mixedPublished=0;
+                void PublishMixedProcurement(IReadOnlyList<SqlProcurementFieldOriginal> originals)
+                {
+                    Check(originals.Count==2,"Mixed procurement published partially.");
+                    mixedPublished++;
+                    Publish(originals);
+                }
+                var mixed=Await(buyer.SaveMixedProcurementGroupAsync(mixedEdits,mixedInputs,new DateTime(2026,12,14),
+                    PublishMixedProcurement),"mixed procurement save");
+                Check(mixed.Published && mixed.HasExactInverse && mixedPublished==1 && buyer.CanApplyInverse(mixed) &&
+                    mixedSelection.All(k=>cells[k].Input.Text==mixedInputs[k.Item1]),"Mixed procurement ACK mismatch.");
+                Refuse(()=>buyer.ApplyMixedGroupInverseAsync(mixed,(_,_)=>{}));
+                var mixedUndo=Await(buyer.ApplyMixedProcurementGroupInverseAsync(mixed,PublishMixedProcurement),"mixed procurement undo");
+                Check(mixedUndo.Published && mixedPublished==2 && !buyer.CanApplyInverse(mixed) &&
+                    mixedSelection.All(k=>cells[k].Input.Text==mixedBefore[k.Item1]),"Mixed procurement undo lost original.");
+                var mixedRedo=Await(buyer.ApplyMixedProcurementGroupInverseAsync(mixedUndo,PublishMixedProcurement),"mixed procurement redo");
+                Check(mixedRedo.Published && mixedPublished==3 && mixedSelection.All(k=>cells[k].Input.Text==mixedInputs[k.Item1]),
+                    "Mixed procurement redo failed.");
+                var mixedRestore=Await(buyer.ApplyMixedProcurementGroupInverseAsync(mixedRedo,PublishMixedProcurement),"mixed procurement restore");
+                Check(mixedRestore.Published && mixedPublished==4 && mixedSelection.All(k=>cells[k].Input.Text==mixedBefore[k.Item1]),
+                    "Mixed procurement final restore failed.");
+                Console.WriteLine("PASS s1_schema32_wpf_procurement_mixed_group_history");
+
                 Check(Await(colleague.RefreshProcurementAsync(_=>{}),"peer group catch-up")==SqlNoteFeedRefreshState.Ready,
                     "Peer did not obtain group originals.");
                 edits=buyer.BeginProcurementGroupEdit(procurementIds,SqlProcurementField.InvoiceRef);

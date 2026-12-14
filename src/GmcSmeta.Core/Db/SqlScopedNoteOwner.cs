@@ -375,15 +375,29 @@ public sealed class SqlScopedNoteOwner
     public IReadOnlyList<EditTicket> BeginMixedGroupEdit(
         IEnumerable<(long PositionId, SqlPositionNumericField? Field)> cells)
     {
+        ArgumentNullException.ThrowIfNull(cells);
+        return BeginMixedGroupCore(cells.Select(cell => new CellKey(cell.PositionId, cell.Field)));
+    }
+
+    /// <summary>Atomic group of different existing procurement fields on distinct rows.
+    /// Supplier selection uses its dedicated captured-choice command.</summary>
+    public IReadOnlyList<EditTicket> BeginMixedProcurementGroupEdit(
+        IEnumerable<(long PositionId, SqlProcurementField Field)> cells)
+    {
+        ArgumentNullException.ThrowIfNull(cells);
+        return BeginMixedGroupCore(cells.Select(cell => new CellKey(cell.PositionId, null, cell.Field)));
+    }
+
+    private EditTicket[] BeginMixedGroupCore(IEnumerable<CellKey> cells)
+    {
         RequireOwner();
         if (_schema32Nonce is null) throw new InvalidOperationException("Explicit owned schema32 group required.");
-        ArgumentNullException.ThrowIfNull(cells);
-        var keys = cells.Take(SqlMixedCellWriteCommand.MaxCells + 1)
-            .Select(cell => new CellKey(cell.PositionId, cell.Field)).ToArray();
+        var keys = cells.Take(SqlMixedCellWriteCommand.MaxCells + 1).ToArray();
         if (keys.Length is < 2 or > SqlMixedCellWriteCommand.MaxCells ||
             keys.Select(k => k.Id).Distinct().Count() != keys.Length ||
-            keys.Select(k => k.Field).Distinct().Count() < 2)
-            throw new ArgumentException("Mixed group requires distinct rows and at least two direct field kinds.");
+            keys.Select(k => (k.Field, k.Procurement)).Distinct().Count() < 2 ||
+            keys.Any(k => k.Procurement == SqlProcurementField.Supplier))
+            throw new ArgumentException("Mixed group requires distinct rows and at least two direct field kinds without supplier selection.");
         return BeginGroup(keys);
     }
 
@@ -391,23 +405,46 @@ public sealed class SqlScopedNoteOwner
         IReadOnlyDictionary<long, string> inputs,
         Action<IReadOnlyList<SqlNoteWriteBaseline>, IReadOnlyList<SqlScopedNumericCell>> publish)
     {
+        ArgumentNullException.ThrowIfNull(publish);
+        return SaveMixedGroupCore(edits, inputs, null, cells => PublishMixed(cells, publish));
+    }
+
+    public Task<SaveOutcome> SaveMixedProcurementGroupAsync(IReadOnlyList<EditTicket> edits,
+        IReadOnlyDictionary<long, string> inputs, DateTime inputDay,
+        Action<IReadOnlyList<SqlProcurementFieldOriginal>> publish)
+    {
+        ArgumentNullException.ThrowIfNull(publish);
+        return SaveMixedGroupCore(edits, inputs, inputDay,
+            cells => publish(cells.Select(cell => cell.Procurement!).ToArray()));
+    }
+
+    private Task<SaveOutcome> SaveMixedGroupCore(IReadOnlyList<EditTicket> edits,
+        IReadOnlyDictionary<long, string> inputs, DateTime? procurementInputDay, Action<IReadOnlyList<Cell>> publish)
+    {
         RequireOwner();
         ArgumentNullException.ThrowIfNull(inputs);
-        ArgumentNullException.ThrowIfNull(publish);
         if (_stopping || _requiresBootstrap || _schema32Nonce is null)
             throw new InvalidOperationException("Exact active owned mixed group required.");
         var group = RequireGroupTickets(edits, homogeneous: false);
-        if (group.Any(e => e.Procurement is not null) || group.Select(e => e.Numeric?.Field).Distinct().Count() < 2)
-            throw new ArgumentException("Mixed note/numeric group required.");
+        if (group.Any(e => (e.Procurement is not null) != procurementInputDay.HasValue ||
+                e.Procurement?.Field == SqlProcurementField.Supplier) ||
+            group.Select(e => (e.Numeric?.Field, e.Procurement?.Field)).Distinct().Count() < 2)
+            throw new ArgumentException("Mixed group does not match the displayed domain.");
         // Freeze both the command and recovery input from the same bounded raw map.
         if (inputs.Count != group.Length || group.Any(edit => !inputs.ContainsKey(edit.Original.PositionId)))
             throw new ArgumentException("Exact input for each displayed cell required.", nameof(inputs));
         var raw = group.ToDictionary(edit => edit.Original.PositionId, edit => inputs[edit.Original.PositionId]);
-        var adapter = SqlMixedCellWriteCommand.CreateOwnedLogical(_schema32Nonce, Guid.NewGuid(), _session,
-            group[0].GroupId!.Value, group.Where(e => e.Numeric is null).Select(e => e.Original).ToArray(),
-            group.Where(e => e.Numeric is not null).Select(e => e.Numeric!).ToArray(), raw);
+        var operation = Guid.NewGuid();
+        var groupId = group[0].GroupId!.Value;
+        var adapter = procurementInputDay is { } day
+            ? SqlMixedCellWriteCommand.CreateOwnedSchema32(_schema32Nonce, operation, _session, groupId,
+                procurements: group.Select(e => new SqlMixedCellWriteCommand.ProcurementEdit(e.Procurement!, raw[e.Original.PositionId])),
+                inputDay: day)
+            : SqlMixedCellWriteCommand.CreateOwnedLogical(_schema32Nonce, operation, _session, groupId,
+                group.Where(e => e.Numeric is null).Select(e => e.Original).ToArray(),
+                group.Where(e => e.Numeric is not null).Select(e => e.Numeric!).ToArray(), raw);
         return SubmitGroup(group, System.Text.Json.JsonSerializer.Serialize(raw),
-            SqlWriteExecutor.Prepare(adapter.Intent, adapter), cells => PublishMixed(cells, publish));
+            SqlWriteExecutor.Prepare(adapter.Intent, adapter), publish);
     }
 
     private static void PublishMixed(IReadOnlyList<Cell> cells,
@@ -533,7 +570,7 @@ public sealed class SqlScopedNoteOwner
     }
 
     private static CellKey[] HistoryKeys(SaveOutcome previous) => previous.MixedInverse is { } mixed
-        ? mixed.OwnedLogicalKeys().Select(key => new CellKey(key.Id, key.Field)).ToArray()
+        ? mixed.OwnedLogicalKeys().Select(key => new CellKey(key.Id, key.Field, key.Procurement)).ToArray()
         : previous.ProcurementInverse is { } procurement
         ? procurement.PositionIds.Select(id => new CellKey(id, null, procurement.Field)).ToArray()
         : previous.NumericInverse is { } numeric
@@ -653,8 +690,19 @@ public sealed class SqlScopedNoteOwner
     {
         ArgumentNullException.ThrowIfNull(previous);
         ArgumentNullException.ThrowIfNull(publish);
-        if (previous.MixedInverse is null) throw new ArgumentException("Exact mixed group inverse required.");
+        if (previous.MixedInverse is null || HistoryKeys(previous).Any(key => key.Procurement is not null))
+            throw new ArgumentException("Exact mixed note/numeric inverse required.");
         return ApplyInverseCore(previous, cells => PublishMixed(cells, publish));
+    }
+
+    public Task<SaveOutcome> ApplyMixedProcurementGroupInverseAsync(SaveOutcome previous,
+        Action<IReadOnlyList<SqlProcurementFieldOriginal>> publish)
+    {
+        ArgumentNullException.ThrowIfNull(previous);
+        ArgumentNullException.ThrowIfNull(publish);
+        if (previous.MixedInverse is null || HistoryKeys(previous).Any(key => key.Procurement is null))
+            throw new ArgumentException("Exact mixed procurement inverse required.");
+        return ApplyInverseCore(previous, cells => publish(cells.Select(cell => cell.Procurement!).ToArray()));
     }
 
     private Task<SaveOutcome> ApplyInverseCore(SaveOutcome previous, Action<IReadOnlyList<Cell>> publish)
@@ -691,7 +739,9 @@ public sealed class SqlScopedNoteOwner
         string Raw(CellKey key)
         {
             if (previous.ProcurementInverse is { } proc) return proc.DesiredInput(key.Id);
-            var changes = intent.Changes.Where(c => c.Target.Id == key.Id).ToArray();
+            if (previous.MixedInverse is { } mixedProcurement && key.Procurement is { } procurementField)
+                return mixedProcurement.DesiredProcurementInput(key.Id, procurementField);
+            var changes = intent.Changes.Where(c => c.Target.Entity == SqlWriteEntity.Position && c.Target.Id == key.Id).ToArray();
             return key.Field is { } field
                 ? SqlScopedNumericCell.DisplayEvidence(changes.Single(c => c.Target.Field == SqlPositionNumericPolicy.Column(field)).Desired,
                     changes.FirstOrDefault(c => c.Target.Field.StartsWith("formula_", StringComparison.Ordinal))?.Desired)
@@ -762,7 +812,7 @@ public sealed class SqlScopedNoteOwner
             {
                 var advanced = mixed.AdvanceOwnedLogical(_session, result);
                 return advanced.Notes.Select(note => new Cell(note, null))
-                    .Concat(advanced.Numbers.Select(Cell.From)).ToArray();
+                    .Concat(advanced.Numbers.Select(Cell.From)).Concat(advanced.Procurements.Select(Cell.From)).ToArray();
             }
             Cell[] next = pending.Adapter switch
             {
@@ -797,8 +847,8 @@ public sealed class SqlScopedNoteOwner
             foreach (var cell in next)
             {
                 if (cell.Procurement is not { } procurement) continue;
-                var changed = result.Receipt!.Changes.Where(change => change.Target.Id == procurement.ProcurementId &&
-                        !change.Before.Equals(change.After))
+                var changed = result.Receipt!.Changes.Where(change => change.Target.Entity == SqlWriteEntity.Procurement &&
+                        change.Target.Id == procurement.ProcurementId && !change.Before.Equals(change.After))
                     .Aggregate((SqlPositionFeedFields)0, (mask, change) => mask | SqlProcurementFeedProjection.GroupFor(change.Target.Field));
                 foreach (var field in ProcurementFields)
                 {

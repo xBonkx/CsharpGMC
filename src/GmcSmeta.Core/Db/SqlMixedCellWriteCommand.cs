@@ -164,27 +164,36 @@ public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
         return new(parts.ToArray(), operation, session, rows[0].ProtocolEpoch, groupId, history: false, fixtureNonce: nonce);
     }
 
-    internal IEnumerable<(long Id, SqlPositionNumericField? Field)> OwnedLogicalKeys()
+    internal IEnumerable<(long Id, SqlPositionNumericField? Field, SqlProcurementField? Procurement)> OwnedLogicalKeys()
     {
         foreach (var part in parts)
             if (part.Adapter is SqlPurchasePriceKeyCommand number)
             {
-                foreach (var id in number.PositionIds) yield return (id, number.Field);
+                foreach (var id in number.PositionIds) yield return (id, number.Field, null);
             }
             else if (part.Adapter is SqlSchema32NoteCommand)
             {
-                foreach (var change in part.Intent.Changes) yield return (change.Target.Id, null);
+                foreach (var change in part.Intent.Changes) yield return (change.Target.Id, null, null);
             }
-            else throw new InvalidOperationException("Not a displayed note/numeric mixed group.");
+            else if (part.Adapter is SqlProcurementFieldCommand procurement)
+            {
+                foreach (var id in procurement.PositionIds) yield return (id, null, procurement.Field);
+            }
+            else throw new InvalidOperationException("Not a displayed mixed group.");
     }
 
-    internal (SqlNoteWriteBaseline[] Notes, SqlScopedNumericCell[] Numbers) AdvanceOwnedLogical(
+    internal string DesiredProcurementInput(long positionId, SqlProcurementField field) =>
+        parts.Select(part => part.Adapter).OfType<SqlProcurementFieldCommand>()
+            .Single(part => part.Field == field && part.PositionIds.Contains(positionId)).DesiredInput(positionId);
+
+    internal (SqlNoteWriteBaseline[] Notes, SqlScopedNumericCell[] Numbers, SqlProcurementFieldOriginal[] Procurements) AdvanceOwnedLogical(
         Guid session, SqlWriteExecutionResult result)
     {
         if (FixtureNonce is null) throw new InvalidOperationException("Owned mixed group required.");
         var byTarget = SqlWriteReceipt.RequireConfirmed(session, Intent, result).Changes.ToDictionary(c => c.Target);
         var notes = new List<SqlNoteWriteBaseline>();
         var numbers = new List<SqlScopedNumericCell>();
+        var procurements = new List<SqlProcurementFieldOriginal>();
         foreach (var part in parts)
         {
             var confirmed = ConfirmPart(part, byTarget);
@@ -192,9 +201,11 @@ public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
                 notes.AddRange(note.AdvanceConfirmed(confirmed));
             else if (part.Adapter is SqlPurchasePriceKeyCommand number)
                 numbers.AddRange(number.AdvanceOwnedLogicalCells(session, confirmed));
-            else throw new InvalidOperationException("Not a displayed note/numeric mixed group.");
+            else if (part.Adapter is SqlProcurementFieldCommand procurement)
+                procurements.AddRange(procurement.AdvanceConfirmed(session, confirmed));
+            else throw new InvalidOperationException("Not a displayed mixed group.");
         }
-        return (notes.ToArray(), numbers.ToArray());
+        return (notes.ToArray(), numbers.ToArray(), procurements.ToArray());
     }
 
     private static SqlWriteExecutionResult ConfirmPart(Part part,
