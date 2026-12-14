@@ -88,9 +88,9 @@ public partial class ProcurementPane
     private bool SubmitScopedBuyPrepared(SqlWritePreparedCommand command, SqlServerProcurement.ScopedBuySnapshot basis,
         int direction = 0)
     {
-        var deletion = command.Adapter is SqlServerProcurement.OwnedExtraDelete;
-        if (!(deletion ? CanStartScopedExtraDeletion : CanStartScopedBuyCell) || !ReferenceEquals(basis, _scopedBuySnapshot) ||
-            command.Adapter is not (SqlProcurementFieldCommand or SqlMixedCellWriteCommand or SqlServerProcurement.OwnedSheetInvoiceWrite or SqlServerProcurement.OwnedExtraDelete) ||
+        var structural = command.Adapter is SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate;
+        if (!(structural ? CanStartScopedExtraDeletion : CanStartScopedBuyCell) || !ReferenceEquals(basis, _scopedBuySnapshot) ||
+            command.Adapter is not (SqlProcurementFieldCommand or SqlMixedCellWriteCommand or SqlServerProcurement.OwnedSheetInvoiceWrite or SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate) ||
             command.Intent.ClientSessionId != _scopedBuySession || command.Intent.ProtocolEpoch != basis.Cursor.ProtocolEpoch ||
             Window.GetWindow(this) is not { } owner) return false;
         if (command.Intent.Changes.All(c => c.Expected.Equals(c.Desired))) return true;
@@ -301,7 +301,7 @@ public partial class ProcurementPane
         SqlWriteReceipt.RequireConfirmed(_scopedBuySession, pending.Command.Intent,
             pending.Result ?? throw new InvalidOperationException("Нет квитанции закупок."));
         var historyRetained = continuation && matches;
-        var irreversible = pending.Command.Adapter is SqlServerProcurement.OwnedExtraDelete;
+        var irreversible = pending.Command.Adapter is SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate;
         if (historyRetained && !irreversible)
         {
             try { RecordScopedBuyHistory(pending); }
@@ -317,6 +317,8 @@ public partial class ProcurementPane
             ? "SQL подтвердил запись в прежней истории. Загружены текущие закупки; не повторяйте запись автоматически."
             : !matches
                 ? "Запись подтверждена. Список уже изменён; история отмены сброшена, повторная запись не выполнялась."
+                : pending.Command.Adapter is SqlServerProcurement.OwnedExtraCreate
+                    ? "Докупленная позиция создана; она не входит в КП и КС."
                 : irreversible
                     ? "Удаление подтверждено SQL и сверкой данных. Отмена удаления не предусмотрена."
                     : !historyRetained
@@ -340,6 +342,8 @@ public partial class ProcurementPane
         var result = pending.Result ?? throw new InvalidOperationException("Нет квитанции закупок.");
         if (pending.Command.Adapter is SqlServerProcurement.OwnedExtraDelete deletion)
             return deletion.MatchesReadback(current, _scopedBuySession, result);
+        if (pending.Command.Adapter is SqlServerProcurement.OwnedExtraCreate creation)
+            return creation.MatchesReadback(current, _scopedBuySession, result);
         var expected = pending.Command.Adapter switch
         {
             SqlProcurementFieldCommand command => command.AdvanceConfirmed(_scopedBuySession, result),
