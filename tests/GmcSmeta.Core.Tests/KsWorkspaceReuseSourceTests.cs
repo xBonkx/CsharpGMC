@@ -62,6 +62,17 @@ public sealed class KsWorkspaceReuseSourceTests
         Assert.Contains("throw new InvalidOperationException", scoped[refused..reconcile]);
         Assert.Contains("if(ack.UnknownCommit) result=null;", scoped);
         Assert.Contains("!ReferenceEquals(previousBasis,_scopedBasis)", scoped);
+        Assert.Contains("RememberConfirmedGroup(command,result)", scoped);
+        Assert.Contains("RememberConfirmedGroup((SqlKsGroupCommand)pending.Adapter,result)", scoped);
+        Assert.Contains("cursor?.IsCompletedContinuationOf(pending.Cursor)==true", scoped);
+        Assert.Contains("pending.Command.MatchesReadback(_groupSession,pending.Result,basis)", scoped);
+        Assert.Contains("_mutationResult=null;", scoped);
+        Assert.Contains("_confirmedGroupReadback is null", tree);
+        Assert.Contains("force |= _forceRefreshRequested || _confirmedGroupReadback is not null", tree);
+        var publish = tree.IndexOf("PublishTreeRows();", replace, StringComparison.Ordinal);
+        var verify = tree.IndexOf("CompleteConfirmedGroupReadback(basis,cursor)", replace, StringComparison.Ordinal);
+        Assert.True(publish >= replace && verify > publish);
+        Assert.Contains("Запись КС-3 подтверждена SQL. Обновите список, не повторяйте операцию", tree);
     }
 
     [Fact]
