@@ -51,7 +51,8 @@ public sealed class AttachmentWindow : Window
     private SqlServerAttachments.ScopedSnapshot? _scopedBasis;
     private readonly Guid _writeSession = Guid.NewGuid();
     private readonly OrderedWriteGate _writeOrder = new();
-    private sealed record PendingAttachmentWrite(SqlWritePreparedCommand Command, SqlServerAttachments.NewFile[] Files);
+    private sealed record PendingAttachmentWrite(SqlWritePreparedCommand Command, SqlServerAttachments.NewFile[] Files,
+        SqlWriteFeedCursor Cursor, SqlWriteExecutionResult? Result = null);
     private PendingAttachmentWrite? _pendingWrite;
     private string _revision = "";
     private string _objectFolder = "";
@@ -218,6 +219,15 @@ public sealed class AttachmentWindow : Window
     private async Task ReloadAsync(bool allowClose = false)
     {
         if (_closed || _readCancellation is not null) return;
+        var pending = _pendingWrite;
+        if (pending is { Result: null })
+        {
+            // Unknown outcome: retain the displayed original and allow only
+            // journal recovery. Do not query or publish a substitute baseline.
+            _loading = false;
+            UpdateCommands();
+            return;
+        }
         using var cancellation = new CancellationTokenSource();
         _readCancellation = cancellation;
         var token = cancellation.Token;
@@ -233,7 +243,8 @@ public sealed class AttachmentWindow : Window
             var snapshot = await Task.Run(async () =>
             {
                 SqlServerAttachments.ScopedSnapshot? scoped = _scopedNonce is { } nonce
-                    ? await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token)
+                    ? await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token,
+                        displayed: pending?.Cursor)
                     : null;
                 var data = scoped is null ? SqlServerAttachments.Read(_connectionString, _contractId, token) : null;
                 var entries = scoped?.Entries ?? data!.Entries;
@@ -247,6 +258,8 @@ public sealed class AttachmentWindow : Window
                     Revision: data?.Revision ?? "", Archived: scoped?.Archived ?? data!.Archived, Scoped: scoped);
             }, token);
             if (_closed || token.IsCancellationRequested) return;
+            var matches = pending is null || RequirePendingReadback(pending, snapshot.Scoped
+                ?? throw new InvalidOperationException("Нет нового снимка вложений."));
             var selected = (_grid.SelectedItem as AttachmentRow)?.Id;
             _rows = snapshot.Rows;
             _grid.ItemsSource = _rows;
@@ -255,13 +268,19 @@ public sealed class AttachmentWindow : Window
             _archived = snapshot.Archived;
             _revision = snapshot.Revision;
             _scopedBasis = snapshot.Scoped;
+            if (pending?.Result is not null) _pendingWrite = null;
+            if (!matches)
+                MessageBox.Show(this, "Запись подтверждена журналом SQL. Список уже отличается от результата записи; показано текущее состояние. Повторная запись не выполнялась.",
+                    Title, MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (Exception ex)
         {
             if (_closed || token.IsCancellationRequested) return;
             _rows = Array.Empty<AttachmentRow>();
             _grid.ItemsSource = _rows;
-            MessageBox.Show(this, ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, ex.Message + (pending?.Result is not null
+                ? " Запись подтверждена; повторите «Сверить запись…» для обновления списка." : ""),
+                Title, MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
         {
@@ -460,7 +479,8 @@ public sealed class AttachmentWindow : Window
                 if (_scopedNonce is { } nonce)
                 {
                     if (original is null) throw new InvalidOperationException("Нет исходного снимка вложений.");
-                    var confirmed = await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId);
+                    var confirmed = await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId,
+                        displayed: original.Cursor);
                     if (confirmed.Archived || confirmed.ObjectId != original.ObjectId ||
                         confirmed.Cursor.ProtocolEpoch != original.Cursor.ProtocolEpoch ||
                         !string.Equals(confirmed.Folder, original.Folder, StringComparison.Ordinal) ||
@@ -558,14 +578,21 @@ public sealed class AttachmentWindow : Window
         await RunScopedAsync(original, command.Intent, command, files);
     }
 
-    private async Task RunScopedAsync(SqlServerAttachments.ScopedSnapshot original, SqlWriteIntent intent,
+    private Task RunScopedAsync(SqlServerAttachments.ScopedSnapshot original, SqlWriteIntent intent,
+        ISqlWriteAdapter adapter, IReadOnlyList<SqlServerAttachments.NewFile> files) =>
+        Dispatcher.InvokeAsync(() => SubmitScopedAsync(original, intent, adapter, files)).Task.Unwrap();
+
+    private async Task SubmitScopedAsync(SqlServerAttachments.ScopedSnapshot original, SqlWriteIntent intent,
         ISqlWriteAdapter adapter, IReadOnlyList<SqlServerAttachments.NewFile> files)
     {
         var nonce = _scopedNonce ?? throw new InvalidOperationException("Нет допуска S-01.");
+        if (_closed || !_loading || _pendingWrite is not null || !ReferenceEquals(original, _scopedBasis))
+            throw new InvalidOperationException("Карточка вложений изменилась.");
         var prepared = SqlWriteExecutor.Prepare(intent, adapter);
         var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_writeSession, original.Cursor.ProtocolEpoch,
             c => Task.FromResult(SqlWriteExecutor.ExecutePrepared(_connectionString, c))));
-        _pendingWrite = new(prepared, files.ToArray());
+        var pending = new PendingAttachmentWrite(prepared, files.ToArray(), original.Cursor);
+        _pendingWrite = pending;
         try
         {
             ContractCellSaveQueue.Receipt ack;
@@ -578,10 +605,10 @@ public sealed class AttachmentWindow : Window
                 throw new InvalidOperationException(ack.Error ?? "Регистрация не отправлена.");
             }
             if (ack.UnknownCommit || result is null || result.State == SqlWriteExecutionState.Unconfirmed)
-                result = SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString, nonce, intent);
+                result = await Task.Run(() => SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString, nonce, intent));
             if (SqlWriteReceipt.IsConfirmed(_writeSession, intent, result))
             {
-                _pendingWrite = null;
+                _pendingWrite = pending with { Result = result };
                 return;
             }
             if (result.State is SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced)
@@ -597,6 +624,17 @@ public sealed class AttachmentWindow : Window
         }
     }
 
+    private static bool RequirePendingReadback(PendingAttachmentWrite pending, SqlServerAttachments.ScopedSnapshot current)
+    {
+        var result = pending.Result ?? throw new InvalidOperationException("Нет подтверждённой квитанции.");
+        return pending.Command.Adapter switch
+        {
+            SqlAttachmentRegisterCommand register => register.MatchesReadback(current, result),
+            SqlAttachmentMetadataCommand metadata => metadata.MatchesReadback(current, result),
+            _ => throw new InvalidOperationException("Неизвестная операция вложений.")
+        };
+    }
+
     private async Task RecoverAttachmentWriteAsync()
     {
         if (_loading || _scopedNonce is not { } nonce || _pendingWrite is not { } pending) return;
@@ -604,10 +642,10 @@ public sealed class AttachmentWindow : Window
         UpdateCommands();
         try
         {
-            var result = await Task.Run(() =>
+            var result = pending.Result ?? await Task.Run(() =>
                 SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString, nonce, pending.Command.Intent));
             if (SqlWriteReceipt.IsConfirmed(_writeSession, pending.Command.Intent, result))
-                _pendingWrite = null;
+                _pendingWrite = pending with { Result = result };
             else if (result.State == SqlWriteExecutionState.ConfirmedFenced)
             {
                 _pendingWrite = null;

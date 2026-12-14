@@ -18,10 +18,10 @@ public static class SqlServerAttachments
         IReadOnlyList<Entry> Entries, SqlWriteFeedCursor Cursor);
 
     internal static Task<ScopedSnapshot> CaptureOwnedSchema32Async(string cs, string nonce, long contractId,
-        CancellationToken token = default) =>
+        CancellationToken token = default, SqlWriteFeedCursor? displayed = null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
-            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
             var (context, entries) = ReadProjection(conn, tx, contractId, ct);
             return new ScopedSnapshot(contractId, context.ObjectId, context.Folder, context.Archived, entries, cursor);
         }, token);

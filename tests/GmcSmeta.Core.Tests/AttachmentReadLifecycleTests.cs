@@ -33,7 +33,7 @@ public sealed class AttachmentReadLifecycleTests
         Assert.DoesNotContain("foreach (var row in rows) _rows.Add(row)", source);
         Assert.Contains("finally { await ReloadAsync(); }", source);
         Assert.Contains("private bool CanWrite => _scopedNonce is null ? CanWriteLegacy", source);
-        Assert.Contains("SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token)", source);
+        Assert.Contains("SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token,", source);
         Assert.Contains("ReferenceEquals(original, _scopedBasis)", source);
         Assert.Contains("SqlAttachmentRegisterCommand.CreateOwnedSchema32", source);
         Assert.Contains("queue.EnqueueScoped(prepared, _writeOrder.Reserve())", source);
@@ -123,5 +123,25 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("SqlWriteReceipt Apply", scoped);
         Assert.DoesNotContain("LockRevision", scoped);
         Assert.DoesNotContain("BumpPositionRevision", scoped);
+    }
+
+    [Fact]
+    public void ConfirmedAttachmentReceiptSurvivesFailedRefreshAndDoesNotReplay()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "AttachmentWindow.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "AttachmentWindow.cs"));
+        Assert.Contains("Dispatcher.InvokeAsync(() => SubmitScopedAsync", source);
+        Assert.Contains("_pendingWrite = pending with { Result = result }", source);
+        Assert.Contains("pending.Result ?? await Task.Run", source);
+        Assert.Contains("displayed: pending?.Cursor", source);
+        Assert.Contains("RequirePendingReadback(pending, snapshot.Scoped", source);
+        Assert.Contains("if (pending?.Result is not null) _pendingWrite = null;", source);
+        Assert.Contains("Список уже отличается от результата записи", source);
+        var refresh = source[source.IndexOf("private async Task ReloadAsync", StringComparison.Ordinal)..source.IndexOf("private static AttachmentRow ToRow", StringComparison.Ordinal)];
+        Assert.True(refresh.IndexOf("_scopedBasis = snapshot.Scoped;", StringComparison.Ordinal) <
+            refresh.IndexOf("if (pending?.Result is not null) _pendingWrite = null;", StringComparison.Ordinal));
     }
 }

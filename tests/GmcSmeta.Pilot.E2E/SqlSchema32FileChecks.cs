@@ -113,9 +113,10 @@ internal static class SqlSchema32FileChecks
         var foreign=Register(second,peer,"a.pdf","b.pdf");
         Check(!register.PrepareScope(register.Intent).ConflictsWith(foreign.PrepareScope(foreign.Intent)),
             "Independent attachment logical scopes overlap.");
-        Applied(register.Intent,register);
+        var attachmentAck=Applied(register.Intent,register);
         Applied(foreign.Intent,foreign);
         var before=Attach(fixture.FirstContract);
+        Check(register.MatchesReadback(before,attachmentAck),"Registered metadata not visible in readback.");
         Check(before.Entries.Count==2 && before.Entries.Single(x=>x.Name=="a.pdf").IsPrimary &&
             !before.Entries.Single(x=>x.Name=="b.pdf").IsPrimary,"Incorrect registered PDF primary.");
         // Real SQL independence gate: keep the first registration's actual
@@ -166,12 +167,18 @@ internal static class SqlSchema32FileChecks
         var b=before.Entries.Single(x=>x.Name=="b.pdf");
         var stale=SqlAttachmentMetadataCommand.CreateRole(cs,nonce,before,a.Id,false,false,Guid.NewGuid(),session);
         var promote=SqlAttachmentMetadataCommand.CreateRole(cs,nonce,before,b.Id,true,true,Guid.NewGuid(),peer);
-        Applied(promote.Intent,promote);
+        var promotionAck=Applied(promote.Intent,promote);
+        Check(!register.MatchesReadback(Attach(fixture.FirstContract),attachmentAck),
+            "Later primary change was mistaken for original registration state.");
         Check(Execute(stale.Intent,stale).State==SqlWriteExecutionState.Rejected,"Stale attachment unmark accepted.");
         var promoted=Attach(fixture.FirstContract);
+        Check(promote.MatchesReadback(promoted,promotionAck),"Promotion readback not exact.");
         Check(promoted.Entries.Single(x=>x.IsPrimary).Id==b.Id,"Primary PDF not promoted.");
         var delete=SqlAttachmentMetadataCommand.CreateDelete(cs,nonce,promoted,[b.Id],Guid.NewGuid(),session);
-        Applied(delete.Intent,delete);
+        var deletionAck=Applied(delete.Intent,delete);
+        Check(delete.MatchesReadback(Attach(fixture.FirstContract),deletionAck) &&
+            !promote.MatchesReadback(Attach(fixture.FirstContract),promotionAck),
+            "Metadata delete or superseded promotion readback incorrect.");
         Check(Attach(fixture.FirstContract).Entries.Single().Id==a.Id &&
             !Attach(fixture.FirstContract).Entries.Single().IsPrimary &&
             Attach(fixture.SecondContract).Entries.Single(x=>x.Name=="a.pdf").IsPrimary &&

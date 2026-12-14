@@ -64,6 +64,24 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
         SqlServerAttachments.ScopedSnapshot original, IReadOnlyList<SqlServerAttachments.NewFile> files,
         bool signed, Guid operation, Guid session) => new(cs, nonce, original, files, signed, operation, session);
 
+    // The transaction's receipt proves its historical outcome. A later peer
+    // may legitimately change the rows, so a mismatch is reported, not replayed.
+    internal bool MatchesReadback(SqlServerAttachments.ScopedSnapshot current, SqlWriteExecutionResult result)
+    {
+        SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId, Intent, result);
+        if (current.ContractId != contractId || current.ObjectId != objectId)
+            throw new SqlWriteDependencyException("Владелец списка вложений изменился.");
+        foreach (var proof in expected)
+        {
+            var rows = current.Entries.Where(row => string.Equals(row.Path, proof.Path, StringComparison.Ordinal)).Take(2).ToArray();
+            if (rows.Length != 1) return false;
+            var row = rows[0];
+            if (new FileProof(row.Name, row.Path, row.Size, row.Role, row.IsPrimary, row.Note) != proof)
+                return false;
+        }
+        return true;
+    }
+
     private void RequireIntent(SqlWriteIntent intent)
     {
         if (intent.RequestFingerprint != Intent.RequestFingerprint)

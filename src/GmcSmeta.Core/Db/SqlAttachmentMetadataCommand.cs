@@ -83,6 +83,16 @@ internal sealed class SqlAttachmentMetadataCommand : ISqlWriteAdapter
         SqlServerAttachments.ScopedSnapshot original, IReadOnlyList<long> ids, Guid operation, Guid session) =>
         new(cs, nonce, original, ids, true, false, false, operation, session);
 
+    internal bool MatchesReadback(SqlServerAttachments.ScopedSnapshot current, SqlWriteExecutionResult result)
+    {
+        SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId, Intent, result);
+        if (current.ContractId != contractId || current.ObjectId != objectId)
+            throw new SqlWriteDependencyException("Владелец списка вложений изменился.");
+        var ids = affected.ToHashSet();
+        return current.Entries.Where(row => ids.Contains(row.Id) || includePrimary && row.IsPrimary)
+            .OrderBy(row => row.Id).SequenceEqual(after);
+    }
+
     private void RequireIntent(SqlWriteIntent intent)
     {
         if (intent.RequestFingerprint != Intent.RequestFingerprint)
