@@ -165,4 +165,21 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId,Intent,result)",command);
         Assert.Contains("RequireReadback",command);
     }
+
+    [Fact]
+    public void ConfirmedPdfIsRetainedUntilSuccessfulExactCardReadback()
+    {
+        var host=ReadSource("src/GmcSmeta.App/AgreementCardView.xaml.cs");
+        var ui=ReadSource("src/GmcSmeta.App/AgreementCardView.Legal.cs");
+        Assert.Contains("_pendingPdfResult is null || validateReadback is null",host);
+        Assert.Contains("Dispatcher.InvokeAsync(() => SubmitPdfAsync(command))",ui);
+        Assert.Contains("await queue.EnqueueScoped(prepared, _pdfOrder.Reserve())",ui);
+        Assert.Contains("await queue.SealScopedAndDrainAsync()",ui);
+        Assert.Contains("_pendingPdfResult = result; // keep exact receipt until readback",ui);
+        Assert.Contains("var result = _pendingPdfResult ?? await Task.Run",ui);
+        Assert.Contains("if (await LoadCard(legalId, verify) && IsLoaded)",ui);
+        Assert.Contains("if (confirmed) ClearPendingPdf();",ui);
+        Assert.Contains("Повторите сверку записи PDF",ui);
+        Assert.DoesNotContain("File.Delete",ui);
+    }
 }

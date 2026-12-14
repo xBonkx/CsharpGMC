@@ -64,7 +64,8 @@ public partial class AgreementCardView : UserControl
     private async Task<bool> LoadCard(long? legalId,
         Action<SqlServerWorkspace.AgreementCardSnapshot>? validateReadback = null)
     {
-        if (_loadingCard || _pendingPdf is not null) return false;
+        if (_loadingCard || (_pendingPdf is not null &&
+            (_pendingPdfResult is null || validateReadback is null))) return false;
         _loadingCard = true;
         _snapshot = null; // never retain writable stale identity after failed load
         Fields.IsEnabled = SaveButton.IsEnabled = false;
@@ -232,7 +233,7 @@ public partial class AgreementCardView : UserControl
     private void Back_Click(object sender, RoutedEventArgs e)
     {
         if (_saving || _loadingCard || _pendingPdf is not null) return;
-        if (HasUnsavedChanges() &&
+        if (_scopedNonce is null && HasUnsavedChanges() &&
             MessageBox.Show(Window.GetWindow(this), "Вернуться без сохранения изменений?", "Реквизиты",
                 MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         BackRequested?.Invoke();
