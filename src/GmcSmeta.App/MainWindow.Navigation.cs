@@ -277,6 +277,12 @@ public partial class MainWindow
     // synchronous post-write reload path, and never publish an obsolete result.
     private async void RefreshWorkspaceNavigation()
     {
+        if (_shellTrashBusy) return;
+        if (_shellTrashPending is not null && ScopedShellNonce is { } recoveryNonce)
+        {
+            await OpenOwnedShellTrashAsync(recoveryNonce);
+            return;
+        }
         if (!_ready || _startupClosed || _navigationRefreshInProgress ||
             _serverConn is null || _sqlConnectionString is not { } connection) return;
         if (ObjectRenameBox.Visibility == Visibility.Visible)
@@ -293,16 +299,19 @@ public partial class MainWindow
         var navigationGeneration = _estimateOpenGeneration;
         var dataGeneration = _navigationDataGeneration;
         var selected = CommandObject()?.Id;
+        var nonce = ScopedShellNonce;
         bool IsCurrent() => !token.IsCancellationRequested && !_startupClosed && _ready &&
             navigationGeneration == _estimateOpenGeneration &&
             dataGeneration == _navigationDataGeneration &&
-            connection == _sqlConnectionString;
+            connection == _sqlConnectionString && nonce == ScopedShellNonce;
 
         const string loading = "Обновление списка объектов и документов…";
         StatusText.Text = loading;
         try
         {
-            var loaded = await Task.Run(() =>
+            var loaded = nonce is not null
+                ? await Workspace.ReadOwnedNavigationAsync(connection, nonce, token)
+                : await Task.Run(() =>
             {
                 StartupTrace.Mark("main_navigation_refresh_begin");
                 using var timing = StartupTrace.MeasureElapsed("navigation_refresh_sql_open");
@@ -402,13 +411,16 @@ public partial class MainWindow
             ?? throw new InvalidOperationException("Нет открытого подключения к SQL Server.");
         using var cancellation = new CancellationTokenSource();
         var token = cancellation.Token;
-        var loaded = await Task.Run(() =>
-        {
-            using var read = SqlServerDatabase.OpenAsync(connection, token).GetAwaiter().GetResult();
-            return Workspace.ReadConsistentNavigation(read, token);
-        }, token).ConfigureAwait(true);
+        var nonce = ScopedShellNonce;
+        var loaded = nonce is not null
+            ? await Workspace.ReadOwnedNavigationAsync(connection, nonce, token)
+            : await Task.Run(() =>
+            {
+                using var read = SqlServerDatabase.OpenAsync(connection, token).GetAwaiter().GetResult();
+                return Workspace.ReadConsistentNavigation(read, token);
+            }, token).ConfigureAwait(true);
         if (_startupClosed) return;
-        if (!WorkspaceNavigationPolicy.CanPublishData(generation, _navigationDataGeneration,
+        if (nonce != ScopedShellNonce || !WorkspaceNavigationPolicy.CanPublishData(generation, _navigationDataGeneration,
                 connection, _sqlConnectionString, _startupClosed))
             throw new OperationCanceledException("Обновление списка устарело. Повторите F5.");
         ApplyNavigationData(loaded.Objects, loaded.Documents);
