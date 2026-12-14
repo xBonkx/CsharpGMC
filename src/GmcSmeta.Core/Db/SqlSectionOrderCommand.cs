@@ -8,10 +8,12 @@ namespace GmcSmeta.Core.Db;
 /// stage or act references. Names and monetary values are not order originals.</summary>
 internal sealed class SqlSectionOrderOriginal
 {
-    // Position order has the larger plan: at most 8 scopes per row plus
-    // document/system identity and the two executor reservations. 96 keeps
-    // both complete trees below the common 1000-scope and SQL parameter limits.
-    internal const int MaxSections = 96;
+    // Section reorder already excludes concurrent structural mutations
+    // through contract State/Structure/Membership and per-system Structure/
+    // Identity. 480 * 2 + fixed identity scopes + executor reservations fits
+    // the 1000-lock budget; the set-based CAS uses at most 1447 parameters.
+    // Position reorder retains its independent, more expensive per-row plan.
+    internal const int MaxSections = 480;
     internal sealed record Entry(long Id, long? ParentId, int Order);
     internal SqlTotalsArticleOriginal Identity { get; }
     internal IReadOnlyList<Entry> Entries { get; }
@@ -45,11 +47,11 @@ internal sealed class SqlSectionOrderOriginal
         return original;
     }
 
-    internal static void RequireTree(IReadOnlyList<Entry> entries)
+    internal static void RequireTree(IReadOnlyList<Entry> entries, int maxEntries = MaxSections)
     {
-        if (entries.Count is < 2 or > MaxSections || entries.Any(e => e.Id <= 0) ||
+        if (entries.Count < 2 || entries.Count > maxEntries || entries.Any(e => e.Id <= 0) ||
             entries.Select(e => e.Id).Distinct().Count() != entries.Count)
-            throw new SqlWriteDependencyException($"Exact complete section tree of 2–{MaxSections} entries required.");
+            throw new SqlWriteDependencyException($"Exact complete section tree of 2–{maxEntries} entries required.");
         var roots = entries.Where(e => e.ParentId is null).Select(e => e.Id).ToHashSet();
         if (entries.Any(e => e.ParentId is long parent && !roots.Contains(parent)))
             throw new SqlWriteDependencyException("Only a two-level section tree is admitted.");
@@ -59,21 +61,22 @@ internal sealed class SqlSectionOrderOriginal
     // order value. Compare exact membership/parents and sibling ordering,
     // then retain the native values for the command's transaction CAS.
     internal static bool MatchesDisplayedTree(IReadOnlyList<Entry> entries,
-        IEnumerable<(long Id, long? ParentId)> displayed)
+        IEnumerable<(long Id, long? ParentId)> displayed, int maxEntries = MaxSections)
     {
-        RequireTree(entries);
+        RequireTree(entries, maxEntries);
         var children = entries.ToLookup(e => e.ParentId);
         var expected = children[null].OrderBy(e => e.Order).ThenBy(e => e.Id)
             .SelectMany(root => new[] { root }.Concat(children[root.Id].OrderBy(e => e.Order).ThenBy(e => e.Id)))
             .Select(e => (e.Id, e.ParentId));
-        return expected.SequenceEqual(displayed.Take(MaxSections + 1));
+        return expected.SequenceEqual(displayed.Take(maxEntries + 1));
     }
 
-    internal static long[] RequirePermutation(IReadOnlyList<Entry> entries, IEnumerable<long> requested)
+    internal static long[] RequirePermutation(IReadOnlyList<Entry> entries, IEnumerable<long> requested,
+        int maxEntries = MaxSections)
     {
-        RequireTree(entries);
+        RequireTree(entries, maxEntries);
         ArgumentNullException.ThrowIfNull(requested);
-        var ids = requested.Take(MaxSections + 1).ToArray();
+        var ids = requested.Take(maxEntries + 1).ToArray();
         if (ids.Length != entries.Count || ids.Distinct().Count() != ids.Length ||
             !ids.ToHashSet().SetEquals(entries.Select(e => e.Id)))
             throw new ArgumentException("Reorder must include every existing section exactly once.", nameof(requested));
@@ -176,8 +179,14 @@ internal sealed class SqlSectionOrderCommand : ISqlWriteAdapter
                 new(new(SqlWriteEntity.System,e.Id,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive),
                 new(new(SqlWriteEntity.System,e.Id,SqlWriteScopeRole.Identity),SqlWriteLockMode.Exclusive)
             }))
-            .Concat(intent.Expectations.Select(e=>SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared)))
-            .Concat(intent.Changes.Select(c=>SqlPlainPositionRead.FieldScope(c.Target,SqlWriteLockMode.Exclusive))));
+            // The currently admitted system writers (rename, order, system
+            // SMR, position/act and stage structure) intersect the exclusive
+            // contract barrier or system Structure/Identity above. No second
+            // field lock per system is needed. Retain all native expectations
+            // in the intent and complete transactional tree recheck; future
+            // structural writers must respect these same domain fences.
+            .Concat(intent.Expectations.Where(e=>e.Target.Entity!=SqlWriteEntity.System)
+                .Select(e=>SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared))));
         if(scope.Requests.Count+2>SqlWriteScopeLocks.MaxRequests)
             throw new SqlWriteDependencyException("Complete reorder exceeds the transaction scope budget.");
     }

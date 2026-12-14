@@ -120,6 +120,63 @@ internal static class SqlSchema32SectionOrderChecks
         Check(SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,stale.Intent).State==SqlWriteExecutionState.ConfirmedFenced &&
             Execute(stale).State==SqlWriteExecutionState.ConfirmedFenced,"Stale reorder replayed.");
         Pass("s1_schema32_section_order_peer_overlap_refuses_whole_tree_and_fences");
+        // Exercise the new maximum in the same owned fixture, without changing
+        // the original four-section layout needed by the position-order scenario.
+        var count=SqlSectionOrderOriginal.MaxSections-before.Length;
+        var seedTag="S1 section order "+Guid.NewGuid().ToString("N");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var seed=new SqlCommand("""
+                WITH numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<@count)
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                SELECT @doc,@tag,1000+n,N'',N'' FROM numbers OPTION(MAXRECURSION 1000);
+                """,conn,tx);
+            seed.Parameters.Add("@doc",SqlDbType.BigInt).Value=contract;
+            seed.Parameters.Add("@tag",SqlDbType.NVarChar,64).Value=seedTag;
+            seed.Parameters.Add("@count",SqlDbType.Int).Value=count;
+            Check(seed.ExecuteNonQuery()==count,"Incomplete maximum section fixture.");
+            tx.Commit();
+        }
+        var maximum=Capture();
+        Check(maximum.Entries.Count==SqlSectionOrderOriginal.MaxSections,"Missing maximum section tree.");
+        var childrenByRoot=maximum.Entries.ToLookup(e=>e.ParentId);
+        var largeOrder=childrenByRoot[null].OrderByDescending(e=>e.Order).ThenByDescending(e=>e.Id)
+            .SelectMany(root=>new[]{root}.Concat(childrenByRoot[root.Id].OrderBy(e=>e.Order).ThenBy(e=>e.Id)))
+            .Select(e=>e.Id).ToArray();
+        var large=Make(maximum,largeOrder);
+        var largeScope=large.PrepareScope(large.Intent);
+        Check(largeScope.Requests.Count+2<=SqlWriteScopeLocks.MaxRequests &&
+            largeScope.ConflictsWith(localNote.PrepareScope(localNote.Intent)) &&
+            !largeScope.ConflictsWith(foreignNote.PrepareScope(foreignNote.Intent)),
+            "Maximum section plan lost its bounded contract-local fence.");
+        var peerRenameBasis=Await(SqlSectionRenameOriginal.CaptureOwnedSchema32Async(cs,nonce,contract,roots[0].Id));
+        var peerRename=SqlSectionRenameCommand.CreateOwnedSchema32(nonce,peerRenameBasis,Guid.NewGuid(),peer,"large tree peer name");
+        Check(largeScope.ConflictsWith(peerRename.PrepareScope(peerRename.Intent)),
+            "Maximum section plan lost the rename fence.");
+        Check(SqlWriteReceipt.IsConfirmed(peer,peerRename.Intent,SqlWriteExecutor.Execute(cs,peerRename.Intent,peerRename)),
+            "Peer rename on large tree failed.");
+        var largeAck=Applied(large);
+        Check(largeAck.Receipt?.Changes.Count==maximum.Entries.Count &&
+            Capture().Entries.OrderBy(e=>e.Order).Select(e=>e.Id).SequenceEqual(largeOrder),
+            "Maximum section reorder lost the atomic receipt.");
+        Applied(large.CreateInverse(session,largeAck,Guid.NewGuid()));
+        Check(Capture().Entries.SequenceEqual(maximum.Entries) &&
+            Await(SqlSectionRenameOriginal.CaptureOwnedSchema32Async(cs,nonce,contract,roots[0].Id)).Name=="large tree peer name",
+            "Maximum section inverse lost native order or peer name.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var cleanup=new SqlCommand("DELETE dbo.systems WHERE contract_id=@doc AND name=@tag",conn,tx);
+            cleanup.Parameters.Add("@doc",SqlDbType.BigInt).Value=contract;
+            cleanup.Parameters.Add("@tag",SqlDbType.NVarChar,64).Value=seedTag;
+            Check(cleanup.ExecuteNonQuery()==count,"Maximum section fixture cleanup failed.");
+            tx.Commit();
+        }
+        Check(Capture().Entries.SequenceEqual(before),"Maximum section fixture changed existing order.");
+        Pass("s1_schema32_section_order_maximum_tree_atomic_receipt_and_inverse");
         return new(outcomes.ToArray(),redo,Make(Capture(),reordered));
     }
 }

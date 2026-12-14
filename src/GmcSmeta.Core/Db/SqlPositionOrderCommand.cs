@@ -7,6 +7,7 @@ namespace GmcSmeta.Core.Db;
 /// No move between systems, stage copy, extra or dependent act/stock rows.</summary>
 internal sealed class SqlPositionOrderOriginal
 {
+    internal const int MaxPositions = 96;
     internal SqlTotalsArticleOriginal Identity { get; }
     internal long SystemId { get; }
     internal long? SystemParent { get; }
@@ -19,7 +20,7 @@ internal sealed class SqlPositionOrderOriginal
     {
         Identity=identity; SystemId=systemId; SystemParent=systemParent;
         Entries=Array.AsReadOnly(entries.OrderBy(e=>e.Id).ToArray());
-        SqlSectionOrderOriginal.RequireTree(Entries);
+        SqlSectionOrderOriginal.RequireTree(Entries,MaxPositions);
     }
 
     internal static Task<SqlPositionOrderOriginal> CaptureOwnedSchema32Async(string cs,string nonce,long contractId,
@@ -50,7 +51,7 @@ internal sealed class SqlPositionOrderOriginal
             """,conn,tx);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;
         cmd.Parameters.Add("@system",SqlDbType.BigInt).Value=systemId;
-        cmd.Parameters.Add("@limit",SqlDbType.Int).Value=SqlSectionOrderOriginal.MaxSections+1;
+        cmd.Parameters.Add("@limit",SqlDbType.Int).Value=MaxPositions+1;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token);
         var identity=SqlTotalsArticleOriginal.ReadCurrentResult(reader,contractId,token,true);
@@ -58,12 +59,12 @@ internal sealed class SqlPositionOrderOriginal
             throw new SqlWriteDependencyException("Signed or ineligible section for position order.");
         var parent=reader.IsDBNull(0)?(long?)null:SqlInteger.ReadInt64(reader,0);
         if(reader.Read() || !reader.NextResult()) throw new SqlWriteDependencyException("Ambiguous section.");
-        var entries=new List<SqlSectionOrderOriginal.Entry>(SqlSectionOrderOriginal.MaxSections);
+        var entries=new List<SqlSectionOrderOriginal.Entry>(MaxPositions);
         while(reader.Read())
         {
             token.ThrowIfCancellationRequested();
             entries.Add(new(SqlInteger.ReadInt64(reader,0),reader.IsDBNull(1)?null:SqlInteger.ReadInt64(reader,1),SqlInteger.ReadInt32(reader,2)));
-            if(entries.Count>SqlSectionOrderOriginal.MaxSections) throw new SqlWriteDependencyException("Position order exceeds bounded scope.");
+            if(entries.Count>MaxPositions) throw new SqlWriteDependencyException("Position order exceeds bounded scope.");
         }
         if(reader.NextResult()) throw new InvalidDataException("Unexpected position order result.");
         token.ThrowIfCancellationRequested();
@@ -131,7 +132,7 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
         ArgumentNullException.ThrowIfNull(original);
         if(!Guid.TryParseExact(nonce,"N",out _) || group==Guid.Empty || !original.Identity.Schema32Fixture)
             throw new InvalidOperationException("Exact owned reorder and group required.");
-        var ids=SqlSectionOrderOriginal.RequirePermutation(original.Entries,requested);
+        var ids=SqlSectionOrderOriginal.RequirePermutation(original.Entries,requested,SqlPositionOrderOriginal.MaxPositions);
         var orders=ids.Select((id,index)=>(id,index)).ToDictionary(x=>x.id,x=>x.index);
         return new(nonce,original,new(operation,session,FixtureKind,
             original.Entries.Select(e=>new SqlWriteChange(new(SqlWriteEntity.Position,e.Id,"order"),

@@ -44,7 +44,7 @@ internal static class SqlSchema32PositionOrderChecks
             cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=largeSystem;
             return Convert.ToInt32(cmd.ExecuteScalar());
         },default));
-        if(largeCount>SqlSectionOrderOriginal.MaxSections)
+        if(largeCount>SqlPositionOrderOriginal.MaxPositions)
         {
             try { _=Capture(largeSystem); throw new Exception("Oversized position scope admitted."); }
             catch(SqlWriteDependencyException) { }
@@ -101,7 +101,7 @@ internal static class SqlSchema32PositionOrderChecks
 
         // Extend the same owned fixture to the exact common limit, exercise
         // one complete atomic reorder and inverse, then restore its shape.
-        var count=SqlSectionOrderOriginal.MaxSections-before.Length;
+        var count=SqlPositionOrderOriginal.MaxPositions-before.Length;
         var seedTag="S1 order "+Guid.NewGuid().ToString("N");
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
@@ -119,7 +119,7 @@ internal static class SqlSchema32PositionOrderChecks
             tx.Commit();
         }
         var maximum=Capture();
-        Check(maximum.Entries.Count==SqlSectionOrderOriginal.MaxSections,"Missing maximum reorder tree.");
+        Check(maximum.Entries.Count==SqlPositionOrderOriginal.MaxPositions,"Missing maximum reorder tree.");
         var childrenByRoot=maximum.Entries.ToLookup(e=>e.ParentId);
         var largeOrder=childrenByRoot[null].OrderByDescending(e=>e.Order).ThenByDescending(e=>e.Id)
             .SelectMany(root=>new[]{root}.Concat(childrenByRoot[root.Id].OrderBy(e=>e.Order).ThenBy(e=>e.Id)))

@@ -45,6 +45,14 @@ public sealed class SqlScopedOrderTests
         IEnumerable<long> TooMany() { while(true) yield return ++count; }
         Assert.Throws<ArgumentException>(()=>SqlSectionOrderOriginal.RequirePermutation(Tree(),TooMany()));
         Assert.Equal(limit+1,count);
+        // Larger section capacity must not silently expand the position lock plan.
+        var positionLimit=SqlPositionOrderOriginal.MaxPositions;
+        var positions=maximum.Take(positionLimit).ToArray();
+        SqlSectionOrderOriginal.RequireTree(positions,positionLimit);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlSectionOrderOriginal.RequireTree(
+            maximum.Take(positionLimit+1).ToArray(),positionLimit));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlSectionOrderOriginal.RequirePermutation(
+            maximum.Take(positionLimit+1).ToArray(),maximum.Select(e=>e.Id),positionLimit));
     }
 
     [Fact]

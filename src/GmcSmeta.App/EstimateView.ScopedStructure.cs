@@ -118,7 +118,7 @@ public partial class EstimateView
                 var original = await SqlPositionOrderOriginal.CaptureOwnedSchema32Async(
                     _sqlConnectionString, nonce, _contractId, systemId);
                 if (original.ProtocolEpoch != _scopedCursor?.ProtocolEpoch ||
-                    !SqlSectionOrderOriginal.MatchesDisplayedTree(original.Entries, Positions(snapshot, systemId)))
+                    !SqlSectionOrderOriginal.MatchesDisplayedTree(original.Entries, Positions(snapshot, systemId), SqlPositionOrderOriginal.MaxPositions))
                     throw new SqlWriteDependencyException("Порядок позиций изменился. Обновите смету.");
                 var command = SqlPositionOrderCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(),
                     _scopedSession, Guid.NewGuid(), Positions(preview, systemId).Select(x => x.Id));
