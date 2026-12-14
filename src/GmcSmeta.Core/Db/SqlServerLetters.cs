@@ -198,20 +198,34 @@ END;
         return Read(conn, null, id, false) ?? throw new KeyNotFoundException("Письмо не найдено.");
     }
 
+    internal const string ListSql =
+        "SELECT payload_json,revision FROM dbo.gmc_letters ORDER BY updated_utc DESC,id DESC";
+
     public IReadOnlyList<LetterDocument> List(string query = "", string status = "Все")
     {
         using var conn = Open();
-        using var cmd = new SqlCommand(
-            "SELECT payload_json,revision FROM dbo.gmc_letters ORDER BY updated_utc DESC,id DESC", conn);
+        using var cmd = new SqlCommand(ListSql, conn);
         using var reader = cmd.ExecuteReader();
+        return ReadList(reader, query, status);
+    }
+
+    internal static IReadOnlyList<LetterDocument> ReadList(SqlDataReader reader, string query = "", string status = "Все")
+    {
         var list = new List<LetterDocument>();
         while (reader.Read())
         {
-            var item = JsonSerializer.Deserialize<LetterDocument>(reader.GetString(0), LettersRules.Json)!;
-            item.Revision = SqlInteger.ReadInt64(reader, 1);
+            var item = ReadListItem(reader);
             if (MatchesList(item, query, status)) list.Add(item);
         }
         return list;
+    }
+
+    private static LetterDocument ReadListItem(SqlDataReader reader)
+    {
+        var item = JsonSerializer.Deserialize<LetterDocument>(reader.GetString(0), LettersRules.Json)
+            ?? throw new InvalidDataException("Повреждён JSON письма.");
+        item.Revision = SqlInteger.ReadInt64(reader, 1);
+        return item;
     }
 
     // Keep the original payload and culture-based filtering semantics. Scope is applied
@@ -222,15 +236,13 @@ END;
         token.ThrowIfCancellationRequested();
         using var conn = await OpenReadAsync(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        using var cmd = new SqlCommand(
-            "SELECT payload_json,revision FROM dbo.gmc_letters ORDER BY updated_utc DESC,id DESC", conn);
+        using var cmd = new SqlCommand(ListSql, conn);
         using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
         var list = new List<LetterDocument>();
         while (await reader.ReadAsync(token).ConfigureAwait(false))
         {
             token.ThrowIfCancellationRequested();
-            var item = JsonSerializer.Deserialize<LetterDocument>(reader.GetString(0), LettersRules.Json)!;
-            item.Revision = SqlInteger.ReadInt64(reader, 1);
+            var item = ReadListItem(reader);
             if (MatchesList(item, query, status) && (belongs is null || belongs(item)))
                 list.Add(item);
         }
