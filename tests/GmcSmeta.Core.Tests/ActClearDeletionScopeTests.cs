@@ -65,5 +65,15 @@ public sealed class ActClearDeletionScopeTests
         var guard = sql.IndexOf("RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Delete)", start, StringComparison.Ordinal);
         Assert.True(check > start && guard > check);
         Assert.Contains("documentBaseline.ContractId != fullId", sql[start..guard]);
+        Assert.Contains("RequireStageLifecycleSafety(conn, tx, stageId, proof is not null ? fullId : null", sql);
+        var safety = Source("GmcSmeta.Core/Db/SqlServerStages.Safety.cs");
+        var first = safety.IndexOf("private static void RequireStageLifecycleSafety(", StringComparison.Ordinal);
+        var last = safety.IndexOf("internal static SqlServerTrash.StageDeletionProof CaptureScopedStageDeletionProof(", first, StringComparison.Ordinal);
+        Assert.True(first >= 0 && last > first);
+        var batch = safety[first..last];
+        Assert.Contains("DECLARE @positions TABLE", batch);
+        foreach (var table in new[] { "contracts", "acts", "procurement", "movements", "shipment_lines", "act_lines" })
+            Assert.Contains("dbo." + table, batch);
+        Assert.Equal(1, batch.Split("new SqlCommand", StringSplitOptions.None).Length - 1);
     }
 }
