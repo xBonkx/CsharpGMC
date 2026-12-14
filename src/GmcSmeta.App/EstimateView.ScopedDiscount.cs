@@ -391,7 +391,7 @@ public partial class EstimateView
                 return discount.Acts.Any(act => act.Id == change.Target.Id &&
                     change.After.Equals(SqlWriteValue.From(act.Rate)));
             }
-            if (pending.Command.Adapter is SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlTrashForgetCommand ||
+            if (pending.Command.Adapter is SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand ||
                 IsScopedStageCommand(pending.Command.Adapter))
                 return loaded.StructuralReadback is { } native &&
                     native.TryGetValue(change.Target, out var value) && change.After.Equals(value);
