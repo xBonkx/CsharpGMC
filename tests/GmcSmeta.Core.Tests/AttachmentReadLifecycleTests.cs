@@ -32,7 +32,27 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("_grid.SelectedItem = _rows.FirstOrDefault(row => row.Id == selected);", source);
         Assert.DoesNotContain("foreach (var row in rows) _rows.Add(row)", source);
         Assert.Contains("finally { await ReloadAsync(); }", source);
-        Assert.Contains("private bool CanWrite => !_loading && !string.IsNullOrWhiteSpace(_revision)", source);
+        Assert.Contains("private bool CanWrite => _scopedNonce is null ? CanWriteLegacy", source);
+        Assert.Contains("SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token)", source);
+        Assert.Contains("ReferenceEquals(original, _scopedBasis)", source);
+        Assert.Contains("SqlAttachmentRegisterCommand.CreateOwnedSchema32", source);
+        Assert.Contains("queue.EnqueueScoped(prepared, _writeOrder.Reserve())", source);
+        Assert.Contains("await queue.SealScopedAndDrainAsync()", source);
+        Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32", source);
+        Assert.Contains("SqlWriteReceipt.IsConfirmed(_writeSession", source);
+        Assert.Contains("_pendingWrite is not null", source);
+        Assert.Contains("RegistrationUnconfirmedException(files, error)", source);
+        Assert.Contains("if (_scopedNonce is null)\n                        SqlServerAttachments.Register", source.Replace("\r\n", "\n"));
+        Assert.Contains("if (!CanWrite || !ReferenceEquals(original, _scopedBasis)", source);
+        Assert.Contains("if (result.State is SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced)", source);
+        Assert.Contains("if (_pendingWrite is not null) e.Cancel = true;", source);
+        Assert.Contains("SqlAttachmentMetadataCommand.CreateRole", source.Replace("\r\n", "\n"));
+        Assert.Contains("SqlAttachmentMetadataCommand.CreateDelete", source.Replace("\r\n", "\n"));
+        Assert.Contains("await RunScopedAsync(original, command.Intent, command, [])", source.Replace("\r\n", "\n"));
+        Assert.Contains("if (_scopedNonce is null) SqlServerAttachments.Delete", source.Replace("\r\n", "\n"));
+        Assert.Contains("if (_scopedNonce is null)\n                    SqlServerAttachments.SetSigned", source.Replace("\r\n", "\n"));
+        Assert.Contains("!ReferenceEquals(original, _scopedBasis)", source.Replace("\r\n", "\n"));
+        Assert.Equal(1, source.Split("new ContractCellSaveQueue").Length - 1);
     }
     [Fact]
     public void FileOpenChecksNetworkOnWorkerAndRevalidatesTargetBeforeShell()

@@ -47,13 +47,21 @@ public sealed class AttachmentWindow : Window
     private CancellationTokenSource? _openCancellation;
     // Accessed only from the owning WPF dispatcher; one direct-open request per window.
     private static readonly HashSet<Window> DirectOpenOwners = new();
+    private readonly string? _scopedNonce;
+    private SqlServerAttachments.ScopedSnapshot? _scopedBasis;
+    private readonly Guid _writeSession = Guid.NewGuid();
+    private readonly OrderedWriteGate _writeOrder = new();
+    private sealed record PendingAttachmentWrite(SqlWritePreparedCommand Command, SqlServerAttachments.NewFile[] Files);
+    private PendingAttachmentWrite? _pendingWrite;
     private string _revision = "";
     private string _objectFolder = "";
     private bool _archived = true;
     private readonly List<(Button Button, Func<bool> Available)> _commands = new();
-    private bool CanWrite => !_loading && !string.IsNullOrWhiteSpace(_revision) &&
+    private bool CanWriteLegacy => !_loading && !string.IsNullOrWhiteSpace(_revision) &&
         !_archived && SqlSchemaCompatibility.IsWritablePilot(new SqlConnectionStringBuilder(_connectionString).InitialCatalog,
             new SqlConnectionStringBuilder(_connectionString).DataSource);
+    private bool CanWrite => _scopedNonce is null ? CanWriteLegacy :
+        !_closed && !_loading && !_archived && _scopedBasis is not null && _pendingWrite is null;
     private IReadOnlyList<AttachmentRow> _rows = Array.Empty<AttachmentRow>();
     private readonly DataGrid _grid = new()
     {
@@ -64,7 +72,14 @@ public sealed class AttachmentWindow : Window
     };
 
     public AttachmentWindow(string connectionString, long contractId, string contractTitle, bool signedOnly = false)
+        : this(connectionString, contractId, contractTitle, signedOnly, null) { }
+
+    internal AttachmentWindow(string connectionString, long contractId, string contractTitle, bool signedOnly,
+        string? ownedSchema32Nonce)
     {
+        if (ownedSchema32Nonce is not null)
+            SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, ownedSchema32Nonce);
+        _scopedNonce = ownedSchema32Nonce;
         _connectionString = connectionString;
         _contractId = contractId;
         _signedOnly = signedOnly;
@@ -117,13 +132,21 @@ public sealed class AttachmentWindow : Window
             var existing = new Button { Content = "Из прикреплённых…", Padding = LayoutSpacing.Get("LayoutCompactAttachmentPadding"), Margin = LayoutSpacing.Get("LayoutHeaderActionGap") };
             existing.Click += async (_, _) =>
             {
-                if (_loading) return;
-                new AttachmentWindow(_connectionString, _contractId, Title) { Owner = this }.ShowDialog();
+                if (_loading || _pendingWrite is not null) return;
+                new AttachmentWindow(_connectionString, _contractId, Title, false, _scopedNonce) { Owner = this }.ShowDialog();
                 await ReloadAsync(allowClose: true);
             };
             footer.Children.Add(existing);
         }
         else footer.Children.Add(del);
+        if (_scopedNonce is not null)
+        {
+            var recover = new Button { Content = "Сверить запись…" };
+            WorkspaceWindowUi.StyleButton(recover);
+            recover.Click += async (_, _) => await RecoverAttachmentWriteAsync();
+            footer.Children.Add(recover);
+            _commands.Add((recover, () => !_loading && _pendingWrite is not null));
+        }
         footer.Children.Add(close);
         void StyleButton(Button button, string icon, bool primary = false)
         {
@@ -174,7 +197,11 @@ public sealed class AttachmentWindow : Window
         root.Children.Add(_grid);
 
         Loaded += async (_, _) => await ReloadAsync(allowClose: true);
-        Closing += (_, e) => { if (_loading && !_allowCloseDuringRead) e.Cancel = true; };
+        Closing += (_, e) =>
+        {
+            if (_loading && !_allowCloseDuringRead) e.Cancel = true;
+            if (_pendingWrite is not null) e.Cancel = true;
+        };
         Closed += (_, _) =>
         {
             _closed = true;
@@ -197,21 +224,27 @@ public sealed class AttachmentWindow : Window
         _loading = true;
         _allowCloseDuringRead = allowClose;
         _revision = "";
+        _scopedBasis = null;
         _objectFolder = "";
         _archived = true;
         UpdateCommands();
         try
         {
-            var snapshot = await Task.Run(() =>
+            var snapshot = await Task.Run(async () =>
             {
-                var data = SqlServerAttachments.Read(_connectionString, _contractId, token);
-                var rows = new List<AttachmentRow>(data.Entries.Count);
-                foreach (var entry in data.Entries)
+                SqlServerAttachments.ScopedSnapshot? scoped = _scopedNonce is { } nonce
+                    ? await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token)
+                    : null;
+                var data = scoped is null ? SqlServerAttachments.Read(_connectionString, _contractId, token) : null;
+                var entries = scoped?.Entries ?? data!.Entries;
+                var rows = new List<AttachmentRow>(entries.Count);
+                foreach (var entry in entries)
                 {
                     token.ThrowIfCancellationRequested();
                     if (!_signedOnly || entry.Role == "signed_contract") rows.Add(ToRow(entry));
                 }
-                return (Rows: rows.AsReadOnly(), data.Folder, data.Revision, data.Archived);
+                return (Rows: rows.AsReadOnly(), Folder: scoped?.Folder ?? data!.Folder,
+                    Revision: data?.Revision ?? "", Archived: scoped?.Archived ?? data!.Archived, Scoped: scoped);
             }, token);
             if (_closed || token.IsCancellationRequested) return;
             var selected = (_grid.SelectedItem as AttachmentRow)?.Id;
@@ -221,6 +254,7 @@ public sealed class AttachmentWindow : Window
             _objectFolder = snapshot.Folder;
             _archived = snapshot.Archived;
             _revision = snapshot.Revision;
+            _scopedBasis = snapshot.Scoped;
         }
         catch (Exception ex)
         {
@@ -357,15 +391,24 @@ public sealed class AttachmentWindow : Window
 
     private async Task ChangeRoleAsync(AttachmentRow row, bool signed, bool primary, string revision)
     {
-        if (!CanWrite || _revision != revision) return;
+        if (!CanWrite || _revision != revision || !_rows.Contains(row)) return;
+        var original = _scopedBasis;
         _loading = true;
         UpdateCommands();
         try
         {
-            await Task.Run(() =>
+            await Task.Run(async () =>
             {
                 if (signed) ValidatePdf(GmcSmeta.Core.Demo.DemoMode.ProfilePath(row.Path));
-                SqlServerAttachments.SetSigned(_connectionString, _contractId, row.Id, row.Path, signed, primary, revision);
+                if (_scopedNonce is null)
+                    SqlServerAttachments.SetSigned(_connectionString, _contractId, row.Id, row.Path, signed, primary, revision);
+                else
+                {
+                    if (original is null) throw new InvalidOperationException("Нет исходного снимка вложений.");
+                    var command = SqlAttachmentMetadataCommand.CreateRole(_connectionString, _scopedNonce, original,
+                        row.Id, signed, primary, Guid.NewGuid(), _writeSession);
+                    await RunScopedAsync(original, command.Intent, command, []);
+                }
             });
         }
         catch (Exception ex) { MessageBox.Show(this, ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Warning); }
@@ -375,24 +418,39 @@ public sealed class AttachmentWindow : Window
     private async void AddFiles()
     {
         if (!CanWrite) return;
+        var original = _scopedBasis;
         var revision = _revision;
         var objectFolder = _objectFolder;
         var dlg = new OpenFileDialog { Multiselect = true, Title = "Добавить вложения",
             Filter = _signedOnly ? "PDF (*.pdf)|*.pdf" : "Все файлы (*.*)|*.*" };
-        if (dlg.ShowDialog(this) != true || !CanWrite || revision != _revision) return;
+        if (dlg.ShowDialog(this) != true) return;
+        if (!CanWrite || !ReferenceEquals(original, _scopedBasis) || revision != _revision) return;
         var selected = dlg.FileNames.ToArray();
         _loading = true;
         UpdateCommands();
         try
         {
-            await Task.Run(() =>
+            await Task.Run(async () =>
             {
-                // Check the archived state and the original revision before
-                // touching the filesystem; Register repeats this under its transaction.
-                var confirmed = SqlServerAttachments.Read(_connectionString, _contractId);
-                if (confirmed.Archived || confirmed.Revision != revision ||
-                    !string.Equals(confirmed.Folder, objectFolder, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("Карточка или вложения изменились. Обновите список.");
+                // Preflight is not a new edit baseline. The submitted command keeps
+                // the displayed original and checks it again inside the SQL transaction.
+                if (_scopedNonce is { } nonce)
+                {
+                    if (original is null) throw new InvalidOperationException("Нет исходного снимка вложений.");
+                    var confirmed = await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId);
+                    if (confirmed.Archived || confirmed.ObjectId != original.ObjectId ||
+                        confirmed.Cursor.ProtocolEpoch != original.Cursor.ProtocolEpoch ||
+                        !string.Equals(confirmed.Folder, original.Folder, StringComparison.Ordinal) ||
+                        (_signedOnly && !PrimaryIds(confirmed).SequenceEqual(PrimaryIds(original))))
+                        throw new InvalidOperationException("Карточка, папка или основной PDF изменились. Обновите список.");
+                }
+                else
+                {
+                    var confirmed = SqlServerAttachments.Read(_connectionString, _contractId);
+                    if (confirmed.Archived || confirmed.Revision != revision ||
+                        !string.Equals(confirmed.Folder, objectFolder, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("Карточка или вложения изменились. Обновите список.");
+                }
                 var folder = SqlServerAttachments.StorageFolder(_connectionString, _contractId, objectFolder);
                 if (!GmcSmeta.Core.Demo.DemoMode.Active && !Directory.Exists(objectFolder)) throw new DirectoryNotFoundException("Общая папка объекта недоступна.");
                 // Validate all PDFs before copying anything.
@@ -427,7 +485,10 @@ public sealed class AttachmentWindow : Window
                         if (_signedOnly) ValidatePdf(dst);
                         files.Add(new SqlServerAttachments.NewFile(name, dst, new FileInfo(dst).Length));
                     }
-                    SqlServerAttachments.Register(_connectionString, _contractId, files, _signedOnly, revision);
+                    if (_scopedNonce is null)
+                        SqlServerAttachments.Register(_connectionString, _contractId, files, _signedOnly, revision);
+                    else
+                        await RegisterScopedAsync(original!, files);
                 }
                 catch (Exception error) when (error is not SqlServerAttachments.RegistrationUnconfirmedException)
                 {
@@ -455,6 +516,92 @@ public sealed class AttachmentWindow : Window
         catch (Exception ex)
         {
             MessageBox.Show(this, ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally { await ReloadAsync(); }
+    }
+
+    private static IEnumerable<long> PrimaryIds(SqlServerAttachments.ScopedSnapshot snapshot) =>
+        snapshot.Entries.Where(row => row.Role == "signed_contract" && row.IsPrimary)
+            .Select(row => row.Id).OrderBy(id => id);
+
+    // Called on the existing background file worker; the window's mutation
+    // gate remains held until journal resolution and authoritative reload.
+    private async Task RegisterScopedAsync(SqlServerAttachments.ScopedSnapshot original,
+        IReadOnlyList<SqlServerAttachments.NewFile> files)
+    {
+        var nonce = _scopedNonce ?? throw new InvalidOperationException("Нет допуска S-01.");
+        var command = SqlAttachmentRegisterCommand.CreateOwnedSchema32(_connectionString, nonce, original,
+            files, _signedOnly, Guid.NewGuid(), _writeSession);
+        await RunScopedAsync(original, command.Intent, command, files);
+    }
+
+    private async Task RunScopedAsync(SqlServerAttachments.ScopedSnapshot original, SqlWriteIntent intent,
+        ISqlWriteAdapter adapter, IReadOnlyList<SqlServerAttachments.NewFile> files)
+    {
+        var nonce = _scopedNonce ?? throw new InvalidOperationException("Нет допуска S-01.");
+        var prepared = SqlWriteExecutor.Prepare(intent, adapter);
+        var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_writeSession, original.Cursor.ProtocolEpoch,
+            c => Task.FromResult(SqlWriteExecutor.ExecutePrepared(_connectionString, c))));
+        _pendingWrite = new(prepared, files.ToArray());
+        try
+        {
+            ContractCellSaveQueue.Receipt ack;
+            try { ack = await queue.EnqueueScoped(prepared, _writeOrder.Reserve()); }
+            finally { await queue.SealScopedAndDrainAsync(); }
+            var result = ack.ScopedResult;
+            if (!ack.Saved && !ack.UnknownCommit && result is null)
+            {
+                _pendingWrite = null; // fresh FIFO refused dispatch
+                throw new InvalidOperationException(ack.Error ?? "Регистрация не отправлена.");
+            }
+            if (ack.UnknownCommit || result is null || result.State == SqlWriteExecutionState.Unconfirmed)
+                result = SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString, nonce, intent);
+            if (SqlWriteReceipt.IsConfirmed(_writeSession, intent, result))
+            {
+                _pendingWrite = null;
+                return;
+            }
+            if (result.State is SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced)
+                _pendingWrite = null;
+            throw new InvalidOperationException(ack.Error ?? "Регистрация не подтверждена.");
+        }
+        catch (Exception error) when (_pendingWrite is not null)
+        {
+            // An uncertain outcome must never enter the pre-COMMIT file cleanup.
+            if (files.Count != 0)
+                throw new SqlServerAttachments.RegistrationUnconfirmedException(files, error);
+            throw new InvalidOperationException("Исход записи вложений не подтверждён. Используйте «Сверить запись…».", error);
+        }
+    }
+
+    private async Task RecoverAttachmentWriteAsync()
+    {
+        if (_loading || _scopedNonce is not { } nonce || _pendingWrite is not { } pending) return;
+        _loading = true;
+        UpdateCommands();
+        try
+        {
+            var result = await Task.Run(() =>
+                SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString, nonce, pending.Command.Intent));
+            if (SqlWriteReceipt.IsConfirmed(_writeSession, pending.Command.Intent, result))
+                _pendingWrite = null;
+            else if (result.State == SqlWriteExecutionState.ConfirmedFenced)
+            {
+                _pendingWrite = null;
+                // Do not delete files after a delayed recovery: other users may
+                // now have referenced them. Report every retained path.
+                var message = pending.Files.Length == 0 ? "Запись не выполнена." :
+                    "Запись не выполнена. Копии сохранены:\n" +
+                    string.Join("\n", pending.Files.Select(file => file.Path));
+                MessageBox.Show(this, message, Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            else throw new InvalidOperationException("Исход записи пока не подтверждён.");
+        }
+        catch (Exception error)
+        {
+            var message = pending.Files.Length == 0 ? "Исход записи не подтверждён: " + error.Message :
+                new SqlServerAttachments.RegistrationUnconfirmedException(pending.Files, error).Message;
+            MessageBox.Show(this, message, Title, MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally { await ReloadAsync(); }
     }
@@ -491,15 +638,29 @@ public sealed class AttachmentWindow : Window
     private async void DeleteSelected()
     {
         if (!CanWrite || _signedOnly || _grid.SelectedItems.Count == 0) return;
+        var original = _scopedBasis;
         var revision = _revision;
         var ids = _grid.SelectedItems.OfType<AttachmentRow>().Select(row => row.Id).OrderBy(id => id).ToArray();
         if (MessageBox.Show(this, $"Удалить из списка {ids.Length} вложений? Файлы останутся на диске.",
                 Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes ||
-            !CanWrite || revision != _revision ||
+            !CanWrite || !ReferenceEquals(original, _scopedBasis) || revision != _revision ||
             !_grid.SelectedItems.OfType<AttachmentRow>().Select(row => row.Id).OrderBy(id => id).SequenceEqual(ids)) return;
         _loading = true;
         UpdateCommands();
-        try { await Task.Run(() => SqlServerAttachments.Delete(_connectionString, _contractId, ids, revision)); }
+        try
+        {
+            await Task.Run(async () =>
+            {
+                if (_scopedNonce is null) SqlServerAttachments.Delete(_connectionString, _contractId, ids, revision);
+                else
+                {
+                    if (original is null) throw new InvalidOperationException("Нет исходного снимка вложений.");
+                    var command = SqlAttachmentMetadataCommand.CreateDelete(_connectionString, _scopedNonce, original,
+                        ids, Guid.NewGuid(), _writeSession);
+                    await RunScopedAsync(original, command.Intent, command, []);
+                }
+            });
+        }
         catch (Exception ex) { MessageBox.Show(this, ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Warning); }
         finally { await ReloadAsync(); }
     }
