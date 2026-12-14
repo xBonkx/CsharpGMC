@@ -88,7 +88,8 @@ public partial class ContractActsWorkspace
                 }, token);
             }
             finally { _ownedProgressReadGate.Release(); }
-            if (!Current() || Mouse.LeftButton != MouseButtonState.Released ||
+            if (!Current() || Window.GetWindow(this) is not { IsActive: true } ||
+                Mouse.LeftButton != MouseButtonState.Released ||
                 SummaryGrid.IsMouseCaptureWithin || System.Windows.Interop.ComponentDispatcher.IsThreadModal) return;
             if (result.Summary is { } summary)
                 PublishProgress(summary, result.Extras!, result.Totals, "");
@@ -121,7 +122,8 @@ public partial class ContractActsWorkspace
         {
             if (_ownedKs2Nonce != nonce || _contractId != contractId || _connectionString != connection)
                 throw new InvalidOperationException("Контекст КС-2 изменился. Откройте договор заново.");
-            EmbeddedEditor.RefreshOnTabReturn();
+            if (ActsPage.IsVisible) EmbeddedEditor.RefreshOnTabReturn();
+            else ResumeSummaryIfNeeded();
             return;
         }
 
