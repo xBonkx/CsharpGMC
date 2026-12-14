@@ -71,22 +71,22 @@ internal static class SqlPositionFeedProjection
                     numbers.Add(new(identity, SqlWriteValue.From(reader.IsDBNull(19) ? null : reader.GetDouble(19)),
                         SqlWriteValue.From(null), SqlPositionNumericField.ManualArea));
                 textBudget.Charge(reader, 21);
-                additionalText.Add(new(reader, contract, position, schema32Fixture: true, field: "cost_color", valueOrdinal: 21));
+                additionalText.Add(identity.WithProjectedText(reader, "cost_color", 21));
                 if (SqlPlainPositionRead.BasisAllowed(reader, 23, textBudget))
                 {
                     textBudget.Charge(reader, 22);
-                    additionalText.Add(new(reader, contract, position, schema32Fixture: true, field: "basis", valueOrdinal: 22));
+                    additionalText.Add(identity.WithProjectedText(reader, "basis", 22));
                 }
             }
             if (includeCostNote)
             {
                 var ordinal = includeEstimateFields ? 24 : 19;
                 textBudget.Charge(reader, ordinal);
-                additionalText.Add(new(reader, contract, position, schema32Fixture: true, field: "cost_note", valueOrdinal: ordinal));
+                additionalText.Add(identity.WithProjectedText(reader, "cost_note", ordinal));
                 if (!includeEstimateFields)
                 {
                     textBudget.Charge(reader, ordinal + 1);
-                    additionalText.Add(new(reader, contract, position, schema32Fixture: true, field: "cost_color", valueOrdinal: ordinal + 1));
+                    additionalText.Add(identity.WithProjectedText(reader, "cost_color", ordinal + 1));
                 }
             }
             return true;
