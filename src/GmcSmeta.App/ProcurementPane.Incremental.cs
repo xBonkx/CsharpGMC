@@ -252,6 +252,9 @@ public partial class ProcurementPane
 
     private async Task<bool> TryPatchScopedBuyRowsAsync(ScopedBuyPending pending)
     {
+        // Structural removal also changes the remaining order, filters and
+        // category counts. Publish a coherent full projection instead.
+        if (pending.Command.Adapter is SqlServerProcurement.OwnedExtraDelete) return false;
         if (_scopedBuyNonce is not { } nonce || _scopedBuySnapshot is not { } basis ||
             _scopedBuyHistoryCursor is not { } observed || !IsLoaded || _needsReloadAfterAttach || _snapshotDay != DateTime.Today ||
             BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false }) return false;
