@@ -213,6 +213,7 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
     {
         RequireIntent(intent);
         var s = original.Snapshot;
+        SqlServerTrash.RequireActiveStageAgreement(conn, tx, s.ObjectId, s.AgreementId);
         using var record = SqlServerTrash.ReadStageRestoreRecord(conn, tx, s.TrashId, forWrite: true);
         var current = Read(conn, tx, s.TrashId, record);
         if (SqlActSignatureCommand.Digest(current) != SqlActSignatureCommand.Digest(original))
