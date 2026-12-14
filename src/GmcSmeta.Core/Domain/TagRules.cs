@@ -41,10 +41,12 @@ public sealed class TagRules
     // Object cards need names and exactly the same rule snapshot for both
     // estimate and finance projections. Read both in one SQL Server command.
     internal static TagRules LoadWithNames(Microsoft.Data.SqlClient.SqlConnection conn,
-        out Dictionary<string, string> names, CancellationToken token = default)
+        out Dictionary<string, string> names, CancellationToken token = default,
+        Microsoft.Data.SqlClient.SqlTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
         using var cmd = conn.CreateCommand();
+        cmd.Transaction = transaction;
         cmd.CommandText = "SELECT [key], rules, name FROM tags";
         using var registration = GmcSmeta.Core.Db.SqlReadCancellation.Register(cmd, token);
         using var reader = GmcSmeta.Core.Db.SqlReadCancellation.ExecuteReader(cmd, token);
