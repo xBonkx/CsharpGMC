@@ -152,6 +152,21 @@ internal static class S1ScopedNoteOwnerChecks
                     Wait(view.ApplyScopedHistoryAsync(false),"actual KS insertion undo");
                     Check(!grid.Items.OfType<KsRowVm>().Single(r=>r.PositionId==missing.PositionId&&!r.IsSection).InAct,
                         "Insertion undo did not remove the ordinary line.");
+                    var formulaRow=grid.Items.OfType<KsRowVm>().Single(r=>r.PositionId==missing.PositionId&&!r.IsSection);
+                    grid.ScrollIntoView(formulaRow,column);
+                    grid.UpdateLayout();
+                    grid.CurrentCell=new DataGridCellInfo(formulaRow,column);
+                    Check(grid.BeginEdit(),"Actual KS formula editor unavailable.");
+                    var formulaBox=column.GetCellContent(formulaRow) as TextBox ??
+                        throw new InvalidOperationException("Actual formula editor missing.");
+                    formulaBox.Text="=@"+row.PositionId.ToString(System.Globalization.CultureInfo.InvariantCulture)+"*2";
+                    Check(grid.CommitEdit(DataGridEditingUnit.Row,true),"Formula did not submit.");
+                    Wait(view.ScopedWriteCompletion!,"actual KS linked formula");
+                    Check(grid.Items.OfType<KsRowVm>().Single(r=>r.PositionId==formulaRow.PositionId&&!r.IsSection).NowValue==oldQty*2,
+                        "Actual linked formula amount was not published.");
+                    Wait(view.ApplyScopedHistoryAsync(false),"actual KS formula undo");
+                    Check(!grid.Items.OfType<KsRowVm>().Single(r=>r.PositionId==formulaRow.PositionId&&!r.IsSection).InAct,
+                        "Actual formula undo did not restore absence.");
                     view.SelectAct(acts.Single(a=>a.Number=="0").Id);
                     Program.PumpUntil(()=>view.ScopedReadCursor is not null,"signed scoped navigation");
                     Check(!pnr.IsEnabled && !view.CanCreateAct,"Signed act became editable.");

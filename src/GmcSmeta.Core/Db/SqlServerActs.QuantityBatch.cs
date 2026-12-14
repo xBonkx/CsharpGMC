@@ -13,14 +13,20 @@ public static partial class SqlServerActs
     // Called ONLY after act/document/signature/line-scope checks and inside
     // the existing SERIALIZABLE revision transaction or the reviewed scoped
     // sum-mode existing-line command with original checks and application locks.
-    // False is returned only
-    // before ANY business DML. Never use this for dependent formulas, extra
-    // rows, repeated IDs, or the user's individually confirmed overrun route.
+    // False is returned only before ANY business DML. Ordinary callers
+    // cannot bypass the no-formula guard. Only the exact scoped full graph
+    // caller may supply final formula strings after the shared domain planner.
+    // Never use for extras, repeated IDs or individually confirmed overruns.
     internal static bool TryApplyPlainQuantityBatch(SqlConnection conn, SqlTransaction tx,
         long actId, long contractId, IReadOnlyList<(long PositionId, decimal Qty)> changes,
-        bool allowSingle = false)
+        bool allowSingle = false,IReadOnlyDictionary<long,string>? plannedFormulas=null)
     {
         if (changes.Count < (allowSingle ? 1 : 2)) return false;
+        if(plannedFormulas is not null && (!allowSingle || plannedFormulas.Count!=changes.Count ||
+            changes.Any(change=>!plannedFormulas.TryGetValue(change.PositionId,out var expression) ||
+                expression is null || expression.Length>1024 || (change.Qty<=Eps && expression.Length!=0))))
+            throw new ArgumentException("Exact final formula plan required.",nameof(plannedFormulas));
+        if(plannedFormulas is null)
         using (var guard = new SqlCommand("""
             SELECT TOP(1) 1 FROM dbo.act_lines
             WHERE act_id=@act AND DATALENGTH(ISNULL(qty_formula,N''))<>0;
@@ -88,18 +94,20 @@ public static partial class SqlServerActs
             {
                 var (id, qty) = chunk[index];
                 var row = originals[id];
-                values[index] = $"(@id{index},@line{index},@q{index},@price{index},@work{index},@keep{index})";
+                values[index] = $"(@id{index},@line{index},@q{index},@price{index},@work{index},@keep{index},@formula{index})";
                 write.Parameters.Add($"@id{index}", SqlDbType.BigInt).Value = id;
                 write.Parameters.Add($"@line{index}", SqlDbType.BigInt).Value = (object?)row.LineId ?? DBNull.Value;
                 write.Parameters.Add($"@q{index}", SqlDbType.Float).Value = (double)qty;
                 write.Parameters.Add($"@price{index}", SqlDbType.Float).Value = (double)row.Price;
                 write.Parameters.Add($"@work{index}", SqlDbType.Float).Value = (double)row.WorkPrice;
                 write.Parameters.Add($"@keep{index}", SqlDbType.Bit).Value = qty > Eps;
+                write.Parameters.Add($"@formula{index}",SqlDbType.NVarChar,1024).Value =
+                    plannedFormulas is null ? "" : plannedFormulas[id];
             }
             write.CommandText = """
                 SET NOCOUNT ON;
-                DECLARE @v TABLE(pos bigint PRIMARY KEY,line bigint NULL,qty float,price float,work float,[keep] bit);
-                INSERT @v(pos,line,qty,price,work,[keep]) VALUES
+                DECLARE @v TABLE(pos bigint PRIMARY KEY,line bigint NULL,qty float,price float,work float,[keep] bit,formula nvarchar(1024));
+                INSERT @v(pos,line,qty,price,work,[keep],formula) VALUES
                 """ + " " + string.Join(",", values) + ";" + """
                 IF NOT EXISTS(SELECT 1 FROM dbo.acts WHERE id=@act AND contract_id=@cid AND signed=0)
                     THROW 51007,'Act scope changed',1;
@@ -117,12 +125,12 @@ public static partial class SqlServerActs
                     WHERE al.act_id=@act AND v.[keep]=0;
                 IF @@ROWCOUNT<>(SELECT COUNT(*) FROM @v WHERE line IS NOT NULL AND [keep]=0)
                     THROW 51007,'Act quantity deletion incomplete',1;
-                UPDATE al SET qty=v.qty,qty_formula=N'' FROM dbo.act_lines al
+                UPDATE al SET qty=v.qty,qty_formula=v.formula FROM dbo.act_lines al
                     JOIN @v v ON v.line=al.id AND v.pos=al.position_id WHERE al.act_id=@act AND v.[keep]=1;
                 IF @@ROWCOUNT<>(SELECT COUNT(*) FROM @v WHERE line IS NOT NULL AND [keep]=1)
                     THROW 51007,'Act quantity update incomplete',1;
                 INSERT dbo.act_lines(act_id,position_id,qty,qty_formula,price,work_price)
-                    SELECT @act,pos,qty,N'',price,work FROM @v WHERE line IS NULL AND [keep]=1;
+                    SELECT @act,pos,qty,formula,price,work FROM @v WHERE line IS NULL AND [keep]=1;
                 IF @@ROWCOUNT<>(SELECT COUNT(*) FROM @v WHERE line IS NULL AND [keep]=1)
                     THROW 51007,'Act quantity insertion incomplete',1;
                 """;

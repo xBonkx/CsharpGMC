@@ -16,7 +16,8 @@ public partial class ActsEditorView
     // originals from the same owned Snapshot authorize these narrow inputs.
     private sealed record ScopedActInputs(
         Dictionary<ActChargeKind,SqlActChargeOriginal> Charges,
-        Dictionary<long,SqlActQuantityCommand.Original> Quantities);
+        Dictionary<long,SqlActQuantityCommand.Original> Quantities,
+        SqlActQuantityCommand.Original? FormulaGraph);
     private bool _scopedEditable;
     private ScopedActInputs? _scopedInputs;
     private readonly Guid _scopedSession=Guid.NewGuid();
@@ -57,13 +58,28 @@ public partial class ActsEditorView
                 }
                 catch(SqlWriteDependencyException) { charges.Clear(); } // unsupported legal scope: view only
         }
-        if(enabled.Contains(SqlActQuantityCommand.FixtureKind) && details.SmrMode=="sum" &&
-            !sheet.Positions.Any(row=>!string.IsNullOrEmpty(row.LineFormula)))
+        SqlActQuantityCommand.Original? graph=null;
+        if(enabled.Contains(SqlActQuantityCommand.FixtureKind) && details.SmrMode=="sum")
         {
-            // Bounded batches of native originals, not one SQL request per cell.
-            // Ineligible batches are left read-only, never freshly based at commit.
-            foreach(var batch in sheet.Positions.Where(row=>!row.OutOfKp)
-                .Select(row=>row.PositionId).Chunk(SqlServerActs.QuantityWriteBatchLimit))
+            var ids=sheet.Positions.Where(row=>!row.OutOfKp).Select(row=>row.PositionId).ToArray();
+            var hasFormula=sheet.Positions.Any(row=>!string.IsNullOrEmpty(row.LineFormula));
+            if(ids.Length is >0 and <=SqlActQuantityCommand.MaxFormulaRows)
+                try
+                {
+                    graph=SqlActQuantityCommand.Read(conn,tx,contractId,actId,ids,token,fullFormulaScope:true);
+                }
+                catch(SqlWriteDependencyException) { /* incomplete graph stays unsupported */ }
+
+            // Reuse the full native capture for narrow plain edits. Larger
+            // formula-free sheets keep the existing bounded batch capture.
+            if(graph is not null)
+            {
+                foreach(var row in graph.Rows)
+                    quantities.Add(row.PositionId,new(graph.Header,[row],
+                        graph.OtherLines.Where(other=>other.PositionId==row.PositionId).ToArray()));
+            }
+            else if(!hasFormula)
+            foreach(var batch in ids.Chunk(SqlServerActs.QuantityWriteBatchLimit))
             {
                 token.ThrowIfCancellationRequested();
                 try
@@ -76,7 +92,7 @@ public partial class ActsEditorView
                 catch(SqlWriteDependencyException) { /* unsupported batch is read-only */ }
             }
         }
-        return new(charges,quantities);
+        return new(charges,quantities,graph);
     }
 
     private void ApplyScopedInputAccess()
@@ -138,10 +154,9 @@ public partial class ActsEditorView
         try
         {
             var parsed=ActQuantityInput.Parse(raw,RefNumbers());
-            if(!string.IsNullOrEmpty(parsed.Formula))
-                throw new InvalidOperationException("S-01: формулы пока недоступны.");
-            if(parsed.Quantity==row.NowValue) { box.Text=row.Now; DetachQuantityEditor(); return; }
-            var prepared=PrepareScopedQuantities([(row.PositionId,parsed.Quantity)]);
+            if(parsed.Quantity==row.NowValue && parsed.Formula==basis.Rows.Single().Formula)
+            { box.Text=row.Now; DetachQuantityEditor(); return; }
+            var prepared=PrepareScopedQuantityEdits([new(row.PositionId,parsed.Quantity,parsed.Formula,false)]);
             // WPF commits the old confirmed text, not an unacknowledged value.
             box.Text=row.Now;
             DetachQuantityEditor();
@@ -155,9 +170,23 @@ public partial class ActsEditorView
         }
     }
 
-    private SqlWritePreparedCommand PrepareScopedQuantities(IReadOnlyList<(long PositionId,decimal Qty)> edits)
+    private SqlWritePreparedCommand PrepareScopedQuantities(IReadOnlyList<(long PositionId,decimal Qty)> edits) =>
+        PrepareScopedQuantityEdits(edits.Select(edit=>new SqlServerActs.ActQuantityEdit(edit.PositionId,edit.Qty,"",false)).ToArray());
+
+    private SqlWritePreparedCommand PrepareScopedQuantityEdits(IReadOnlyList<SqlServerActs.ActQuantityEdit> edits)
     {
-        if(!ScopedCanSubmit || edits.Count==0 || edits.Count>SqlServerActs.QuantityWriteBatchLimit ||
+        if(!ScopedCanSubmit || edits.Count==0)
+            throw new InvalidOperationException("S-01: контекст изменился; ничего не сохранено.");
+        if(edits.Any(edit=>edit.Formula.Length!=0) ||
+            _sheet?.Positions.Any(row=>!string.IsNullOrEmpty(row.LineFormula))==true)
+        {
+            var graph=_scopedInputs!.FormulaGraph ??
+                throw new InvalidOperationException("S-01: для формул нужен полный проверенный состав акта; ничего не сохранено.");
+            var formulaCommand=SqlActQuantityCommand.CreateFormulaOwnedSchema32(_scopedReadNonce!,graph,
+                Guid.NewGuid(),_scopedSession,edits,Guid.NewGuid());
+            return SqlWriteExecutor.Prepare(formulaCommand.Intent,formulaCommand);
+        }
+        if(edits.Count>SqlServerActs.QuantityWriteBatchLimit ||
             edits.Select(edit=>edit.PositionId).Distinct().Count()!=edits.Count)
             throw new InvalidOperationException("S-01: недопустимый размер или состав пакета; ничего не сохранено.");
         var originals=edits.Select(edit=>_scopedInputs!.Quantities.TryGetValue(edit.PositionId,out var basis)

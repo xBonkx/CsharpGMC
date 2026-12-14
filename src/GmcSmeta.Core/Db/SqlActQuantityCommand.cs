@@ -5,7 +5,7 @@ using Microsoft.Data.SqlClient;
 namespace GmcSmeta.Core.Db;
 
 /// <summary>Exact ordinary KS-2 logical line membership and quantity,
-/// including insertion/deletion without formulas or calculated SMR effects.
+/// including insertion/deletion and bounded formula graphs, without calculated SMR effects.
 /// Uses the ordinary batch mutation/audit and common protocol/inverse.
 /// The logical line key is (act,position), not the disposable identity of
 /// a row in act_lines. Only the reviewed leaf schema without inbound FKs
@@ -17,11 +17,14 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     internal SqlWriteIntent Intent { get; }
     public string Kind => FixtureKind;
     internal sealed record Row(long ActId, long PositionId, long SystemId,
-        SqlWriteValue Quantity, SqlWriteValue Limit, SqlWriteValue Price, SqlWriteValue WorkPrice)
+        SqlWriteValue Quantity, SqlWriteValue Limit, SqlWriteValue Price, SqlWriteValue WorkPrice,
+        string Formula = "")
     {
         // NULL means absent, not a persisted zero-quantity row. Prices are
         // separate exact dependencies, also when the line does not exist.
         internal SqlWriteTarget Target => LogicalQuantity(ActId,PositionId);
+        internal SqlWriteTarget FormulaTarget => new(SqlWriteEntity.Act,ActId,
+            "position_"+PositionId.ToString(System.Globalization.CultureInfo.InvariantCulture)+"_formula");
     }
 
     private static SqlWriteTarget LogicalQuantity(long actId,long positionId) =>
@@ -34,7 +37,11 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     // and native quantity, not merely a potentially equal rounded sum.
     private const int MaxOtherLines = 200; // bounded field-lock parameter budget
     internal sealed record OtherLine(long LineId, long ActId, long PositionId, SqlWriteValue Quantity);
-    internal sealed record Original(SqlActChargeOriginal Header, Row[] Rows, OtherLine[] OtherLines)
+    // A linked graph is admitted only with the entire ordinary root set.
+    // The limit also bounds the existing 1000-lock SQL parameter budget.
+    internal const int MaxFormulaRows = 32;
+    internal sealed record Original(SqlActChargeOriginal Header, Row[] Rows, OtherLine[] OtherLines,
+        bool FullFormulaScope = false)
     {
         internal decimal ClosedElsewhere(long positionId) => OtherLines
             .Where(line => line.PositionId == positionId)
@@ -47,6 +54,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     {
         FixtureNonce = nonce; this.original = original; Intent = intent;
         scope = new(SqlActChargeCommand.SharedScopeRequests(original.Header)
+            .Append(new(new(SqlWriteEntity.Act,original.Header.ActId,SqlWriteScopeRole.Aggregate,"quantity_graph"),
+                original.FullFormulaScope ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared))
             .Concat(original.Rows.SelectMany(row => new SqlWriteScopeRequest[]
             {
                 new(new(SqlWriteEntity.System,row.SystemId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared),
@@ -58,37 +67,41 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
     }
 
-    private static long[] Selection(IEnumerable<long> ids)
+    private static long[] Selection(IEnumerable<long> ids,bool fullFormulaScope=false)
     {
         ArgumentNullException.ThrowIfNull(ids);
-        var selected = ids.Take(SqlServerActs.QuantityWriteBatchLimit + 1).ToArray();
-        if (selected.Length is < 1 or > SqlServerActs.QuantityWriteBatchLimit ||
+        var limit=fullFormulaScope ? MaxFormulaRows : SqlServerActs.QuantityWriteBatchLimit;
+        var selected = ids.Take(limit + 1).ToArray();
+        if (selected.Length < 1 || selected.Length > limit ||
             selected.Any(id => id <= 0) || selected.Distinct().Count() != selected.Length)
             throw new ArgumentException("Exact bounded KS quantity selection required.", nameof(ids));
         return selected;
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs, string nonce,
-        long contractId, long actId, IEnumerable<long> positionIds, CancellationToken token = default)
+        long contractId, long actId, IEnumerable<long> positionIds, CancellationToken token = default,
+        bool fullFormulaScope=false)
     {
-        var selected = Selection(positionIds);
+        var selected = Selection(positionIds,fullFormulaScope);
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce,
-            (conn, tx, ct) => Read(conn, tx, contractId, actId, selected, ct), token);
+            (conn, tx, ct) => Read(conn, tx, contractId, actId, selected, ct,fullFormulaScope), token);
     }
 
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long contractId, long actId,
-        long[] ids, CancellationToken token = default)
+        long[] ids, CancellationToken token = default,bool fullFormulaScope=false)
     {
         // Reuse the complete legal identity, archive, signed, membership,
         // explicit KS-3 override exclusions of the charge writer. Other acts
         // are read below as exact remaining-quantity dependencies.
-        ids=Selection(ids);
+        ids=Selection(ids,fullFormulaScope);
         var header = SqlActChargeOriginal.Read(conn, tx, contractId, actId, SqlActChargeField.Pnr, token);
         if (header.Identity.SmrMode != "sum")
             throw new SqlWriteDependencyException("Quantity candidate requires independent sum-mode SMR.");
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
         cmd.Parameters.Add("@act", SqlDbType.BigInt).Value = actId;
         cmd.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
+        cmd.Parameters.Add("@full",SqlDbType.Bit).Value=fullFormulaScope;
+        cmd.Parameters.Add("@count",SqlDbType.Int).Value=ids.Length;
         var names = ids.Select((id,i) =>
         {
             var name = "@pos" + i;
@@ -97,18 +110,21 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         }).ToArray();
         cmd.CommandText = """
             SELECT al.id,p.id,p.system_id,al.qty,p.qty,p.price,ISNULL(p.work_price,0),
-                   al.price,al.work_price
+                   al.price,al.work_price,al.qty_formula
             FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
             LEFT JOIN dbo.act_lines al ON al.position_id=p.id AND al.act_id=@act
             WHERE sy.contract_id=@cid AND p.parent_id IS NULL
               AND p.out_of_kp=0 AND p.stage_src IS NULL
-              AND (al.id IS NULL OR DATALENGTH(al.qty_formula)=0)
-              AND NOT EXISTS(SELECT 1 FROM dbo.act_lines f WHERE f.act_id=@act
-                AND (f.qty_formula IS NULL OR DATALENGTH(f.qty_formula)<>0))
+              AND (al.id IS NULL OR al.qty_formula IS NOT NULL)
+              AND (@full=1 OR NOT EXISTS(SELECT 1 FROM dbo.act_lines f WHERE f.act_id=@act
+                AND (f.qty_formula IS NULL OR DATALENGTH(f.qty_formula)<>0)))
+              AND (@full=0 OR @count=(SELECT COUNT_BIG(*) FROM dbo.positions root
+                JOIN dbo.systems root_system ON root_system.id=root.system_id
+                WHERE root_system.contract_id=@cid AND root.parent_id IS NULL AND root.out_of_kp=0))
               AND NOT EXISTS(SELECT 1 FROM sys.foreign_keys WHERE referenced_object_id=OBJECT_ID(N'dbo.act_lines'))
               AND (SELECT COUNT(*) FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.act_lines'))=7
               AND p.id IN (
-            """ + string.Join(",",names) + ") ORDER BY al.position_id; " +
+            """ + string.Join(",",names) + ") ORDER BY p.id; " +
             "SELECT TOP (" + (MaxOtherLines + 1) + ") al.id,al.act_id,al.position_id,al.qty " +
             "FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id " +
             "WHERE a.contract_id=@cid AND a.id<>@act AND al.position_id IN (" +
@@ -127,17 +143,21 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             if(Amount(limit)<0 || !Reversible(price) || !Reversible(work))
                 throw new SqlWriteDependencyException("Position prices cannot be restored exactly.");
             var quantity=SqlWriteValue.From(null);
+            var formula="";
             if(!reader.IsDBNull(0))
             {
                 if(reader.IsDBNull(3)||reader.IsDBNull(7)||reader.IsDBNull(8))
                     throw new SqlWriteDependencyException("Exact native line evidence unavailable.");
                 quantity=Native(3);
+                formula=reader.GetString(9);
+                if(formula.Length>1024 || (!fullFormulaScope && formula.Length!=0))
+                    throw new SqlWriteDependencyException("Formula outside exact reviewed graph.");
                 if(Amount(quantity)<=0.000001m || !Reversible(quantity) ||
                     !Native(7).Equals(price) || !Native(8).Equals(work))
                     throw new SqlWriteDependencyException("Existing line is not exactly reproducible at position prices.");
             }
             rows.Add(new(actId,SqlInteger.ReadInt64(reader,1),SqlInteger.ReadInt64(reader,2),
-                quantity,limit,price,work));
+                quantity,limit,price,work,formula));
 
             SqlWriteValue Native(int index)
             {
@@ -165,7 +185,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         }
         if(reader.NextResult() || otherLines.Select(line=>(line.ActId,line.PositionId)).Distinct().Count()!=otherLines.Count)
             throw new SqlWriteDependencyException("Ambiguous other-act line membership.");
-        var original=new Original(header,rows.ToArray(),otherLines.ToArray());
+        var original=new Original(header,rows.ToArray(),otherLines.ToArray(),fullFormulaScope);
         if(rows.Any(row=>ActQuantityPolicy.ExceedsKp(Amount(row.Quantity),
             Amount(row.Limit),original.ClosedElsewhere(row.PositionId),0m)))
             throw new SqlWriteDependencyException("Existing quantity is above the remaining KP balance.");
@@ -197,6 +217,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         ArgumentNullException.ThrowIfNull(captured);
         ArgumentNullException.ThrowIfNull(inputs);
         if(!Guid.TryParseExact(nonce,"N",out _)) throw new InvalidOperationException("Exact owned fixture nonce required.");
+        if(captured.FullFormulaScope || captured.Rows.Any(row=>row.Formula.Length!=0))
+            throw new ArgumentException("Formula graphs require the shared graph planner.",nameof(captured));
         var ids = Selection(captured.Rows.Select(row=>row.PositionId));
         if(inputs.Count!=ids.Length || ids.Any(id=>!inputs.ContainsKey(id)) ||
             (ids.Length>1 && atomicGroup is null))
@@ -218,11 +240,73 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             Dependencies(original),atomicGroup,original.Header.Identity.Epoch));
     }
 
+    internal static SqlActQuantityCommand CreateFormulaOwnedSchema32(string nonce,Original captured,
+        Guid operation,Guid session,IReadOnlyList<SqlServerActs.ActQuantityEdit> edits,Guid group)
+    {
+        ArgumentNullException.ThrowIfNull(captured);
+        ArgumentNullException.ThrowIfNull(edits);
+        if(!Guid.TryParseExact(nonce,"N",out _) || !captured.FullFormulaScope || group==Guid.Empty)
+            throw new ArgumentException("Exact owned full formula graph required.");
+        var ids=Selection(captured.Rows.Select(row=>row.PositionId),true);
+        var sources=ids.ToHashSet();
+        if(edits.Count==0 || edits.Count>ids.Length || edits.Select(edit=>edit.PositionId).Distinct().Count()!=edits.Count ||
+            edits.Any(edit=>!sources.Contains(edit.PositionId)||edit.AllowOver||edit.Formula is null||edit.Formula.Length>1024))
+            throw new ArgumentException("Exact formula edit selection without overruns required.",nameof(edits));
+        var original=captured with { Rows=captured.Rows.ToArray(),OtherLines=captured.OtherLines.ToArray() };
+        var byId=original.Rows.ToDictionary(row=>row.PositionId);
+        var lines=original.Rows.Where(row=>row.Quantity.Value is not null).ToDictionary(row=>row.PositionId,
+            row=>(QtyFormula:row.Formula,Qty:Amount(row.Quantity)));
+
+        // Validate existing reference ownership as well as edited references.
+        // The ordinary calculator validates syntax, cycles, bounds and order.
+        _=ActQuantityFormulas.Calculate(lines,lines.ToDictionary(pair=>pair.Key,
+            pair=>(pair.Value.Qty,pair.Value.QtyFormula)),sources);
+        foreach(var edit in edits)
+        {
+            if(edit.Qty<0m || edit.Qty>1_000_000_000_000m)
+                throw new ArgumentOutOfRangeException(nameof(edits));
+            if(edit.Formula.Length!=0 && !edit.Formula.Contains('@'))
+            {
+                var parsed=ActQuantityInput.Parse(edit.Formula,new Dictionary<long,string>());
+                if(parsed.Quantity!=edit.Qty || parsed.Formula!=edit.Formula)
+                    throw new ArgumentException("Exact parsed literal formula required.",nameof(edits));
+            }
+            // Same sequential plan as the ordinary batch. Keep native SQL
+            // roundtrip between input edits, just as a preceding write would.
+            foreach(var (pid,newQty,formula,_) in ActCommandPolicy.PlanFormulaUpdates(
+                lines,sources,edit.PositionId,edit.Qty,edit.Formula))
+            {
+                var row=byId[pid];
+                var old=lines.GetValueOrDefault(pid).Qty;
+                if(newQty<0m || newQty>1_000_000_000_000m ||
+                    ActQuantityPolicy.ExceedsKp(newQty,Amount(row.Limit),original.ClosedElsewhere(pid),old))
+                    throw new ArgumentOutOfRangeException(nameof(edits),"Formula quantity exceeds remaining KP balance.");
+                if(newQty<=0.000001m) lines.Remove(pid);
+                else lines[pid]=(formula,Money.FromDouble((double)newQty));
+            }
+        }
+        var changes=original.Rows.SelectMany(row=>
+        {
+            var exists=lines.TryGetValue(row.PositionId,out var planned);
+            return new SqlWriteChange[]
+            {
+                new(row.Target,row.Quantity,SqlWriteValue.From(exists ? (object)(double)planned.Qty : null)),
+                new(row.FormulaTarget,SqlWriteValue.From(row.Formula),SqlWriteValue.From(exists ? planned.QtyFormula : ""))
+            };
+        });
+        return new(nonce,original,new(operation,session,FixtureKind,changes,
+            Dependencies(original),group,original.Header.Identity.Epoch));
+    }
+
     internal SqlActQuantityCommand CreateInverse(Guid owner,SqlWriteExecutionResult result,Guid operation)
     {
         var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
         var next=original with { Rows=original.Rows.Select(row=>row with
-        { Quantity=receipt.Changes.Single(c=>c.Target==row.Target).After }).ToArray() };
+        {
+            Quantity=receipt.Changes.Single(c=>c.Target==row.Target).After,
+            Formula=original.FullFormulaScope
+                ? (string)receipt.Changes.Single(c=>c.Target==row.FormulaTarget).After.Value! : row.Formula
+        }).ToArray() };
         return new(FixtureNonce,next,SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind));
     }
 
@@ -238,38 +322,66 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         RequireIntent(intent);
         var header=original.Header;
         var ids=original.Rows.Select(row=>row.PositionId).ToArray();
-        var current=Read(conn,tx,header.Identity.ContractId,header.ActId,ids);
+        var current=Read(conn,tx,header.Identity.ContractId,header.ActId,ids,fullFormulaScope:original.FullFormulaScope);
         if(current.Header.Identity!=header.Identity || !current.OtherLines.SequenceEqual(original.OtherLines))
             throw new SqlWriteDependencyException("Act legal identity or other-act remaining quantity changed.");
         var desired=new List<(long PositionId,decimal Qty)>();
+        var formulas=original.FullFormulaScope ? new Dictionary<long,string>() : null;
+        var beforeById=original.Rows.ToDictionary(row=>row.PositionId);
         foreach(var row in current.Rows)
         {
-            var before=original.Rows.Single(o=>o.PositionId==row.PositionId);
-            if(row with { Quantity=before.Quantity } != before)
+            var before=beforeById[row.PositionId];
+            if(row with { Quantity=before.Quantity,Formula=before.Formula } != before)
                 throw new SqlWriteDependencyException("Quantity line membership or dependency changed.");
             var change=intent.Changes.Single(c=>c.Target==row.Target);
             if(!change.Expected.Equals(row.Quantity))
                 throw new SqlWriteConflictException(new(change.Target,change.Expected,row.Quantity,change.Desired,Isolated:false));
-            if(!change.Expected.Equals(change.Desired))
+            var changed=!change.Expected.Equals(change.Desired);
+            var expression=row.Formula;
+            if(formulas is not null)
+            {
+                var formulaChange=intent.Changes.Single(c=>c.Target==row.FormulaTarget);
+                var actual=SqlWriteValue.From(row.Formula);
+                if(!formulaChange.Expected.Equals(actual))
+                    throw new SqlWriteConflictException(new(formulaChange.Target,formulaChange.Expected,actual,formulaChange.Desired,Isolated:false));
+                changed|=!formulaChange.Expected.Equals(formulaChange.Desired);
+                expression=(string)formulaChange.Desired.Value!;
+            }
+            if(changed)
+            {
                 desired.Add((row.PositionId,Amount(change.Desired)));
+                formulas?.Add(row.PositionId,expression);
+            }
         }
         if(desired.Count==0)
-            return new(intent,current.Rows.Select(row=>new SqlWriteAppliedChange(row.Target,row.Quantity,row.Quantity)));
+            return Receipt(intent,current,current);
 
-        // No fallback or formula/positional SMR effects. The ordinary batch
-        // inserts/deletes/updates the logical line, with exact current physical
-        // membership in its DML and the same balance policy. Re-read all logical
-        // rows (including absence) before the journal and commit.
-        if(!SqlServerActs.TryApplyPlainQuantityBatch(conn,tx,header.ActId,header.Identity.ContractId,desired,allowSingle:true))
+        // No fallback or positional SMR effects. The ordinary set-based
+        // batch applies the exact graph plan or direct quantities, including
+        // logical absence, under the same membership and balance checks.
+        if(!SqlServerActs.TryApplyPlainQuantityBatch(conn,tx,header.ActId,header.Identity.ContractId,desired,
+            allowSingle:true,plannedFormulas:formulas))
             throw new SqlWriteDependencyException("Ordinary quantity batch no longer eligible.");
         SqlServerActs.LogQuantityBatch(conn,tx,header.ActId,header.Identity.ContractId,desired.Count);
-        var after=Read(conn,tx,header.Identity.ContractId,header.ActId,ids);
+        var after=Read(conn,tx,header.Identity.ContractId,header.ActId,ids,fullFormulaScope:original.FullFormulaScope);
         if(after.Header.Identity!=header.Identity || !after.OtherLines.SequenceEqual(current.OtherLines) ||
-            after.Rows.Any(row=>
-            row with { Quantity=current.Rows.Single(o=>o.PositionId==row.PositionId).Quantity } !=
-                current.Rows.Single(o=>o.PositionId==row.PositionId)))
+            after.Rows.Any(row=>row with { Quantity=beforeById[row.PositionId].Quantity,
+                Formula=beforeById[row.PositionId].Formula } != beforeById[row.PositionId]))
             throw new InvalidDataException("Quantity batch changed an unjournaled dependency.");
-        return new(intent,after.Rows.Select(row=>new SqlWriteAppliedChange(row.Target,
-            current.Rows.Single(o=>o.PositionId==row.PositionId).Quantity,row.Quantity)));
+        return Receipt(intent,current,after);
+    }
+
+    private static SqlWriteReceipt Receipt(SqlWriteIntent intent,Original before,Original after)
+    {
+        var previous=before.Rows.ToDictionary(row=>row.PositionId);
+        return new(intent,after.Rows.SelectMany(row=>
+        {
+            var prior=previous[row.PositionId];
+            var quantity=new SqlWriteAppliedChange(row.Target,prior.Quantity,row.Quantity);
+            return before.FullFormulaScope
+                ? new[]{quantity,new SqlWriteAppliedChange(row.FormulaTarget,
+                    SqlWriteValue.From(prior.Formula),SqlWriteValue.From(row.Formula))}
+                : new[]{quantity};
+        }));
     }
 }

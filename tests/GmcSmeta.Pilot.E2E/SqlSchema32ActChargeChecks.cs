@@ -234,6 +234,47 @@ internal static class SqlSchema32ActChargeChecks
         Check(CaptureBoth().Rows.SequenceEqual(structuralAfter.Rows),"Structural redo failed.");
         Queue(structuralRedo.CreateInverse(session,structuralRedone,Guid.NewGuid()));
         Pass("s1_schema32_act_quantity_atomic_insert_delete_and_undo");
+
+        var allRoots=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("SELECT p.id FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@cid AND p.parent_id IS NULL AND p.out_of_kp=0 ORDER BY p.id",conn,tx);
+            cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contract;
+            using var reader=cmd.ExecuteReader();
+            var ids=new List<long>();
+            while(reader.Read()) ids.Add(SqlInteger.ReadInt64(reader,0));
+            return ids.ToArray();
+        },default));
+        SqlActQuantityCommand.Original Graph()=>Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(
+            cs,nonce,contract,act,allRoots,fullFormulaScope:true));
+        SqlActQuantityCommand Formula(SqlActQuantityCommand.Original basis,Guid owner,params SqlServerActs.ActQuantityEdit[] edits)=>
+            SqlActQuantityCommand.CreateFormulaOwnedSchema32(nonce,basis,Guid.NewGuid(),owner,edits,Guid.NewGuid());
+        var graphBefore=Graph();
+        var expression="@"+positions.Single().ToString(System.Globalization.CultureInfo.InvariantCulture)+"*2";
+        var formula=Formula(graphBefore,session,new SqlServerActs.ActQuantityEdit(missing,0m,expression,false));
+        var plainPeer=Quantity(quantity,0.5m,peer);
+        Check(formula.PrepareScope(formula.Intent).ConflictsWith(plainPeer.PrepareScope(plainPeer.Intent)),
+            "Formula graph must fence direct quantities.");
+        var formulaAck=Queue(formula);
+        var graphAfter=Graph();
+        Check(graphAfter.Rows.Single(r=>r.PositionId==missing).Formula==expression &&
+            Equals(graphAfter.Rows.Single(r=>r.PositionId==missing).Quantity.Value,2d),
+            "Linked formula was not calculated by ordinary planner.");
+        var changeSource=Formula(graphAfter,session,new SqlServerActs.ActQuantityEdit(positions.Single(),0.5m,"",false));
+        var sourceAck=Queue(changeSource);
+        Check(Equals(Graph().Rows.Single(r=>r.PositionId==missing).Quantity.Value,1d),
+            "Dependent quantity did not follow edited source.");
+        var inverseSource=changeSource.CreateInverse(session,sourceAck,Guid.NewGuid());
+        Queue(inverseSource);
+        Check(Graph().Rows.SequenceEqual(graphAfter.Rows),"Dependent inverse lost exact graph.");
+        var inverseFormula=formula.CreateInverse(session,formulaAck,Guid.NewGuid());
+        var inverseAck=Queue(inverseFormula);
+        Check(Graph().Rows.SequenceEqual(graphBefore.Rows),"Formula undo did not restore absence.");
+        var redoFormula=inverseFormula.CreateInverse(session,inverseAck,Guid.NewGuid());
+        var redoAck=Queue(redoFormula);
+        Check(Graph().Rows.SequenceEqual(graphAfter.Rows),"Formula redo did not restore expression.");
+        Queue(redoFormula.CreateInverse(session,redoAck,Guid.NewGuid()));
+        Check(Graph().Rows.SequenceEqual(graphBefore.Rows),"Formula restoration failed.");
+        Pass("s1_schema32_act_formula_graph_atomic_recalculation_and_own_history");
         queue.SealScopedAndDrainAsync().WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
         var fresh=Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,contract,act,positions));
         var staleQty=Quantity(fresh,0.75m,session);
