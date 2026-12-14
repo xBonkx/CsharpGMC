@@ -1016,9 +1016,8 @@ public partial class EstimateView : UserControl
                             opened = await SqlServerDatabase.OpenAsync(_sqlConnectionString, token).ConfigureAwait(false);
                         using var read = opened;
                         StartupTrace.Mark("estimate_sql_open_end");
-                        // Startup navigation admitted a different connection. Check the first
-                        // document read before it can enter the legacy revision/projection path.
-                        if (initialEstimateLoad) SqlWriteClientAdmission.RequireLegacyWorkspace(read, token);
+                        // Every legacy revision batch rechecks protocol admission on this
+                        // actual connection, including cache hits and Snapshot retries.
                         // First use the existing cheap global revision fence.
                         // If another writer overtakes it, prefer one coherent
                         // SQL SNAPSHOT (only when already enabled). Otherwise

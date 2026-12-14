@@ -100,8 +100,8 @@ public static partial class SqlServerDatabase
     public static string Revision(DbConnection conn)
     {
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = RevisionSql;
-        return Convert.ToString(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) ?? "";
+        cmd.CommandText = SqlWriteClientAdmission.LegacyRevisionSql;
+        return SqlWriteClientAdmission.DecodeLegacyRevision(cmd.ExecuteScalar());
     }
 
     /// <summary>Read the same global revision, with cancellation of the SQL command.</summary>
@@ -111,10 +111,10 @@ public static partial class SqlServerDatabase
         token.ThrowIfCancellationRequested();
         using var cmd = conn.CreateCommand();
         cmd.Transaction = transaction;
-        cmd.CommandText = RevisionSql;
+        cmd.CommandText = SqlWriteClientAdmission.LegacyRevisionSql;
         var value = await cmd.ExecuteScalarAsync(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        return Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
+        return SqlWriteClientAdmission.DecodeLegacyRevision(value);
     }
 
     /// <summary>Open a guarded SQL connection with cancellation through login and schema checks.</summary>

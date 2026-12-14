@@ -23,6 +23,35 @@ public sealed class SqlWriteClientAdmissionTests
     }
 
     [Fact]
+    public void PublicRevisionReadersCannotBypassLegacyAdmission()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        var relative = Path.Combine("src", "GmcSmeta.Core", "Db", "SqlServerDatabase.cs");
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var sync = source.IndexOf("public static string Revision(DbConnection conn)", StringComparison.Ordinal);
+        Assert.True(sync >= 0);
+        var asyncRead = source.IndexOf("public static async Task<string> RevisionAsync(", sync, StringComparison.Ordinal);
+        Assert.True(asyncRead > sync);
+        var end = source.IndexOf("public static async Task<SqlConnection> OpenAsync(", asyncRead, StringComparison.Ordinal);
+        Assert.True(end > asyncRead);
+        var synchronous = source[sync..asyncRead];
+        var asynchronous = source[asyncRead..end];
+        foreach (var reader in new[] { synchronous, asynchronous })
+        {
+            Assert.Contains("cmd.CommandText = SqlWriteClientAdmission.LegacyRevisionSql;", reader);
+            Assert.Contains("SqlWriteClientAdmission.DecodeLegacyRevision(", reader);
+            Assert.DoesNotContain("cmd.CommandText = RevisionSql;", reader);
+        }
+        Assert.Contains("cmd.Transaction = transaction;", asynchronous);
+        Assert.Contains("ExecuteScalarAsync(token).ConfigureAwait(false)", asynchronous);
+        using var closed = new SqlConnection();
+        Assert.ThrowsAny<OperationCanceledException>(() =>
+            SqlServerDatabase.RevisionAsync(closed, new CancellationToken(true)).GetAwaiter().GetResult());
+    }
+
+    [Fact]
     public void LegacyWriterLocksTheProtocolBeforeReadingGlobalRevision()
     {
         var sql = SqlWriteClientAdmission.LegacyLockedRevisionSql;

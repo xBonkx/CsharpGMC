@@ -87,10 +87,9 @@ public sealed class EagerWorkspaceStartupSourceTests
         Assert.True(scoped > capture);
         var open = estimate.IndexOf("using var read = opened;", scoped, StringComparison.Ordinal);
         Assert.True(open > scoped);
-        var guard = estimate.IndexOf("if (initialEstimateLoad) SqlWriteClientAdmission.RequireLegacyWorkspace(read, token);", open, StringComparison.Ordinal);
-        Assert.True(guard > open);
         var revision = estimate.IndexOf("SqlServerDatabase.RevisionAsync(read, token", open, StringComparison.Ordinal);
-        Assert.True(revision > guard);
+        Assert.True(revision > open);
+        Assert.DoesNotContain("RequireLegacyWorkspace(read, token)", estimate[open..revision]);
     }
 
     private static string Read(string name)

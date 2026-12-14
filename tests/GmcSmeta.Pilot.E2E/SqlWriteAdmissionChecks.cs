@@ -20,7 +20,32 @@ internal static class SqlWriteAdmissionChecks
         if (!refusedPartial) throw new Exception("Legacy workspace admitted partial protocol footprint.");
         Pass("s1_legacy_workspace_refuses_partial_journal_footprint");
 
-        var beforeRevision = SqlServerDatabase.Revision(conn);
+        // A protocol test may inspect the retained marker as evidence, not as
+        // admission to a legacy business path. The preceding journal already
+        // makes ordinary revision readers ineligible.
+        string ReadRetainedRevision()
+        {
+            using var query = new SqlCommand(SqlServerDatabase.RevisionSql, conn);
+            return query.ExecuteScalar() as string
+                ?? throw new InvalidOperationException("Missing retained fixture revision.");
+        }
+        void RequireLegacyReadRefused()
+        {
+            foreach (var read in new Func<string>[]
+            {
+                () => SqlServerDatabase.Revision(conn),
+                () => SqlServerDatabase.RevisionAsync(conn, default).GetAwaiter().GetResult()
+            })
+            {
+                var refused = false;
+                try { _ = read(); }
+                catch (InvalidOperationException ex) when (ex.Message.Contains("протокол S-1", StringComparison.Ordinal))
+                { refused = true; }
+                if (!refused) throw new InvalidOperationException("Legacy revision reader admitted protocol footprint.");
+            }
+        }
+        RequireLegacyReadRefused();
+        var beforeRevision = ReadRetainedRevision();
         var beforeNote = ReadScalar(row, "note");
         // An unknown enabled business trigger must refuse installation before
         // metadata/guards are created. Test-only trigger on the owned fixture.
@@ -45,7 +70,8 @@ internal static class SqlWriteAdmissionChecks
         var epoch = SqlWriteProtocolFixtureInstaller.InstallOwnedFixture(cs, nonce);
         using (var verify = new SqlCommand("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE enabled=1", conn))
             if (!Equals(verify.ExecuteScalar(), 0)) throw new Exception("Installer enabled a business adapter.");
-        if (SqlServerDatabase.Revision(conn) != beforeRevision || !ReadScalar(row, "note").Equals(beforeNote))
+        RequireLegacyReadRefused();
+        if (ReadRetainedRevision() != beforeRevision || !ReadScalar(row, "note").Equals(beforeNote))
             throw new Exception("Additive installer altered fixture business data or legacy revision.");
         Pass("s1_additive_install_keeps_adapters_disabled_and_business_original_unchanged");
         // Explicit owned-fixture-only probe admission, outside the installer.
@@ -162,13 +188,34 @@ internal static class SqlWriteAdmissionChecks
         }
         Pass("executor_reconcile_fences_never_started_attempt");
 
-        var oldRevision = SqlServerDatabase.Revision(conn);
+        var oldRevision = ReadRetainedRevision();
+        var legacyRefused = false;
         try
         {
-            SqlServerDatabase.SaveCell(cs, row, "note", "legacy overwrite", oldRevision, document);
-            throw new InvalidOperationException("Legacy global revision writer bypassed SQL protocol guards.");
+            _ = SqlServerDatabase.SaveCell(cs, row, "note", "legacy overwrite", oldRevision, document);
         }
-        catch (SqlException ex) when (ex.Number == 51005) { }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("протокол S-1", StringComparison.Ordinal))
+        { legacyRefused = true; }
+        if (!legacyRefused)
+            throw new InvalidOperationException("Legacy global revision writer bypassed the client admission guard.");
+        // Simulate an older binary which never calls the new client gate:
+        // the database trigger must still reject actual business DML.
+        using (var raw = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            var rawRefused = false;
+            try
+            {
+                using var bypass = new SqlCommand("UPDATE dbo.positions SET note=N'legacy overwrite' WHERE id=@id", conn, raw);
+                bypass.Parameters.Add("@id", SqlDbType.BigInt).Value = row;
+                bypass.ExecuteNonQuery();
+            }
+            catch (SqlException ex) when (ex.Number == 51005) { rawRefused = true; }
+            finally
+            {
+                if (raw.Connection is not null) raw.Rollback();
+            }
+            if (!rawRefused) throw new InvalidOperationException("Unadmitted raw business DML bypassed the SQL trigger.");
+        }
         using (var verify = new SqlCommand("SELECT note FROM dbo.positions WHERE id=@id", conn))
         {
             verify.Parameters.Add("@id", SqlDbType.BigInt).Value = row;
