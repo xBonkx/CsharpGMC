@@ -65,19 +65,24 @@ internal static class SqlFeedSnapshot
         Func<SqlConnection, SqlTransaction, CancellationToken, T> read, CancellationToken token)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, nonce);
-        return Task.Run(() =>
-        {
-            token.ThrowIfCancellationRequested();
-            using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(connectionString, nonce);
-            token.ThrowIfCancellationRequested();
-            using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
-            SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
-            var result = read(conn, tx, token);
-            token.ThrowIfCancellationRequested();
-            tx.Commit();
-            token.ThrowIfCancellationRequested();
-            return result;
-        }, token);
+        return Task.Run(() => RunOwnedSchema32OnWorker(connectionString, nonce, read, token), token);
+    }
+
+    // Existing export workers can reuse the same snapshot lifecycle without
+    // occupying a second worker just to wait for synchronous SQL.
+    internal static T RunOwnedSchema32OnWorker<T>(string connectionString, string nonce,
+        Func<SqlConnection, SqlTransaction, CancellationToken, T> read, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(connectionString, nonce);
+        token.ThrowIfCancellationRequested();
+        using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
+        SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
+        var result = read(conn, tx, token);
+        token.ThrowIfCancellationRequested();
+        tx.Commit();
+        token.ThrowIfCancellationRequested();
+        return result;
     }
 
     // Caller has already captured the fully guarded schema32 cursor in this
