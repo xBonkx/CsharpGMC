@@ -230,4 +230,40 @@ internal sealed class SqlRootPositionInsertCommand : ISqlWriteAdapter
         if(id<=0 || reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous removed root ID.");
         return id;
     }
+    internal bool RemovesRoot => reverse is { Delete:true };
+
+    internal static Task<Original> CaptureForDisplayedAsync(string cs,string nonce,long contract,long system,
+        SqlWriteFeedCursor displayed,CancellationToken token=default) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:displayed);
+            // The common checkpoint checks complete continuity from the
+            // displayed feed. A commit to another document isn't a conflict;
+            // this command still rereads the exact empty section below.
+            if(!checkpoint.Cursor.IsCompletedContinuationOf(displayed) || !checkpoint.EnabledKinds.Contains(FixtureKind))
+                throw new SqlWriteDependencyException("The displayed empty section or its writer admission changed.");
+            return Read(conn,tx,contract,system,expectEmpty:true,token:ct);
+        },token);
+
+    internal Task<long> ResolveConfirmedNativeIdAsync(string cs,Guid owner,SqlWriteExecutionResult result,
+        SqlWriteFeedCursor displayed,CancellationToken token=default)
+    {
+        _=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
+        return SqlFeedSnapshot.RunOwnedSchema32Async(cs,FixtureNonce,(conn,tx,ct)=>
+        {
+            var current=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
+            if(current.ProtocolEpoch!=Intent.ProtocolEpoch)
+                throw new SqlWriteDependencyException("The historical root journal generation changed.");
+            return RemovesRoot?ReadRemovedId(conn,tx,ct):ReadCreatedId(conn,tx,ct);
+        },token);
+    }
+
+    internal IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> ReadReceiptValues(
+        SqlConnection conn,SqlTransaction tx,CancellationToken token)
+    {
+        _=RemovesRoot?ReadRemovedId(conn,tx,token):ReadCreatedId(conn,tx,token);
+        var native=RemovesRoot?SqlWriteValue.From(null):SqlWriteValue.From(Intent.OperationId.ToString("N"));
+        return new Dictionary<SqlWriteTarget,SqlWriteValue> { [Intent.Changes.Single().Target]=native };
+    }
+
 }

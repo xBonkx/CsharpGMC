@@ -166,9 +166,13 @@ public partial class EstimateView
             await PasteRowsAsync(clipboardPreview);
         }
         // Python kp_editor._context_menu: тот же порядок и те же подписи.
+        bool RootInsertReady() => _scopedReadNonce is not null
+            ? CanStartScopedBlankRoot(selected)
+            : CanWrite() && revision == _serverRevision;
         Add("Добавить строку", () => AddRow_Click(this, new RoutedEventArgs()),
+            _scopedReadNonce is not null ? CanStartScopedBlankRoot(selected) :
             canWrite && (ordinaryAnchor || (singleReal && IsAreaStructuralAnchor(selected!)) || (emptyDocument && CanAutoCreateFirstSection())),
-            "Insert", needsAnchor: !emptyDocument, glyph: "RowPlus");
+            "Insert", needsAnchor: !emptyDocument, glyph: "RowPlus", writeGuard: RootInsertReady);
         if (realSelected)
         {
             var block = selection.Length > 1 && IsRealCommandSelection(selection, allowAreaSummary: true) &&

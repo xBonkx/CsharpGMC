@@ -72,7 +72,11 @@ internal static class SqlSchema32RootPositionInsertChecks
             Check(enable.ExecuteNonQuery()==1,"Exact disabled R36 registration missing.");
             tx.Commit();
         }
-        var good=Command(Good,owner);
+        var displayed=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct),default));
+        var target=ids[Good];
+        var basis=Await(SqlRootPositionInsertCommand.CaptureForDisplayedAsync(cs,nonce,target.Contract,target.Section,displayed));
+        var good=SqlRootPositionInsertCommand.CreateOwnedSchema32(nonce,basis,Guid.NewGuid(),owner);
         var stale=Command(Good,peer);
         Check(good.PrepareScope(good.Intent).ConflictsWith(stale.PrepareScope(stale.Intent)),"Root structural fence missing.");
         var committed=Execute(good);
@@ -80,7 +84,7 @@ internal static class SqlSchema32RootPositionInsertChecks
             !SqlWriteReceipt.IsConfirmed(peer,good.Intent,committed) && Execute(good).AlreadyRecorded,"Root receipt/owner/replay failed.");
         var recovered=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,good.Intent);
         Check(SqlWriteReceipt.IsConfirmed(owner,good.Intent,recovered),"Committed root receipt not recoverable.");
-        var id=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>good.ReadCreatedId(conn,tx,ct),default));
+        var id=Await(good.ResolveConfirmedNativeIdAsync(cs,owner,recovered,displayed));
         Check(id>0,"Durable root ID missing.");
         Check(Execute(stale).State==SqlWriteExecutionState.Rejected &&
               SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,stale.Intent).State==SqlWriteExecutionState.ConfirmedFenced,
@@ -96,13 +100,13 @@ internal static class SqlSchema32RootPositionInsertChecks
         var undo=good.CreateUndo(owner,committed,Guid.NewGuid(),id);
         var removed=Execute(undo);
         Check(SqlWriteReceipt.IsConfirmed(owner,undo.Intent,removed) && Execute(undo).AlreadyRecorded &&
-            Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>undo.ReadRemovedId(conn,tx,ct),default))==id,
+            Await(undo.ResolveConfirmedNativeIdAsync(cs,owner,removed,displayed))==id,
             "Own root removal/readback or replay failed.");
         var redo=undo.CreateRedo(owner,removed,Guid.NewGuid());
         var redone=Execute(redo);
         Check(SqlWriteReceipt.IsConfirmed(owner,redo.Intent,redone) && Execute(redo).AlreadyRecorded,
             "Own root redo failed.");
-        var newId=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>redo.ReadCreatedId(conn,tx,ct),default));
+        var newId=Await(redo.ResolveConfirmedNativeIdAsync(cs,owner,redone,displayed));
         Check(newId>0 && newId!=id,"Redo reused the prior generated ID.");
         var retired=good.CreateUndo(owner,committed,Guid.NewGuid(),id);
         Check(Execute(retired).State==SqlWriteExecutionState.Rejected &&

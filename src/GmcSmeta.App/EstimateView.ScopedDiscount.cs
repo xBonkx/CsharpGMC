@@ -226,6 +226,7 @@ public partial class EstimateView
         var previous = (undo ? _scopedUndo : _scopedRedo)[^1];
         try
         {
+            if (await TryRunScopedRootHistoryAsync(undo, previous)) return;
             var operation = Guid.NewGuid();
             var prepared = previous.Command.Adapter switch
             {
@@ -294,7 +295,7 @@ public partial class EstimateView
         {
             _scopedRedo.Clear();
             if (prepared.Adapter is SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or SqlTotalsArticleCommand or SqlSmrModeCommand or
-                SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlStageRenameCommand ||
+                SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlRootPositionInsertCommand or SqlStageRenameCommand ||
                 CanReverseScopedStage(prepared, confirmed))
                 Append(_scopedUndo);
             else _scopedUndo.Clear(); // explicit irreversible financial barrier
@@ -539,7 +540,7 @@ public partial class EstimateView
                 return discount.Acts.Any(act => act.Id == change.Target.Id &&
                     change.After.Equals(SqlWriteValue.From(act.Rate)));
             }
-            if (pending.Command.Adapter is SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand ||
+            if (pending.Command.Adapter is SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlRootPositionInsertCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand ||
                 IsScopedStageCommand(pending.Command.Adapter))
                 return loaded.StructuralReadback is { } native &&
                     native.TryGetValue(change.Target, out var value) && change.After.Equals(value);

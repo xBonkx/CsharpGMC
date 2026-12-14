@@ -314,6 +314,11 @@ public partial class EstimateView
     /// </summary>
     private async Task AddPositionAsync(bool component)
     {
+        if (_scopedReadNonce is not null)
+        {
+            if (!component) await InsertScopedBlankRootAsync();
+            return;
+        }
         if (_estimate is not { Locked: false } snapshot || !ActiveEstimateWriter() || _refreshing ||
             string.IsNullOrWhiteSpace(_publishedEstimateRevision) || _doc.StageRest) return;
         if (_serverConflict || _cellSaveQueue.Blocked || _saveError is not null)

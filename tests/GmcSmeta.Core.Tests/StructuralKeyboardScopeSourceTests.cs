@@ -98,4 +98,32 @@ public sealed class StructuralKeyboardScopeSourceTests
         Assert.Contains("connectionString, contractId, systemId, realAfterId, realParentId", source[write..]);
     }
 
+    [Fact]
+    public void OwnedBlankRootBindsDisplayedVisitAndResolvesGeneratedHistoryBeforeDispatch()
+    {
+        var route=Source("EstimateView.ScopedRootInsert.cs");
+        Assert.Contains("snapshot.Systems==1 && snapshot.Positions==0",route);
+        Assert.Contains("CaptureForDisplayedAsync",route);
+        var workspace = new DirectoryInfo(AppContext.BaseDirectory);
+        while (workspace is not null && !File.Exists(Path.Combine(workspace.FullName, "src", "GmcSmeta.Core", "Db", "SqlRootPositionInsertCommand.cs")))
+            workspace = workspace.Parent;
+        Assert.NotNull(workspace);
+        var adapter=File.ReadAllText(Path.Combine(workspace!.FullName, "src", "GmcSmeta.Core", "Db", "SqlRootPositionInsertCommand.cs"));
+        Assert.Contains("checkpoint.Cursor.IsCompletedContinuationOf(displayed)", adapter);
+        Assert.DoesNotContain("checkpoint.Cursor.Version!=displayed.Version", adapter);
+        Assert.Contains("!ReferenceEquals(cursor,_scopedCursor)",route);
+        Assert.Contains("original.Identity!=identity || original.Name!=row.Source.Name",route);
+        Assert.DoesNotContain("SqlServerDatabase.AddPosition",route);
+        Assert.DoesNotContain("new ContractCellSaveQueue",route);
+        Assert.Contains("_scopedFeedKinds?.Contains(SqlRootPositionInsertCommand.FixtureKind) != true",route);
+        Assert.Contains("writeGuard: RootInsertReady",Source("EstimateView.TemporaryView.cs"));
+        Assert.Contains("await TryRunScopedRootHistoryAsync(undo, previous)",Source("EstimateView.ScopedDiscount.cs"));
+        var resolve=route.IndexOf("ResolveConfirmedNativeIdAsync",StringComparison.Ordinal);
+        var current=route.IndexOf("(undo?_scopedUndo:_scopedRedo)[^1]!=previous",StringComparison.Ordinal);
+        var submit=route.IndexOf("await SubmitScopedEstimateAsync",current,StringComparison.Ordinal);
+        Assert.True(resolve>=0 && current>resolve && submit>current);
+        Assert.Contains("root.CreateUndo(owner,previous.Result,Guid.NewGuid(),id)",route);
+        Assert.Contains("root.CreateRedo(owner,previous.Result,Guid.NewGuid())",route);
+    }
+
 }

@@ -169,6 +169,8 @@ public partial class EstimateView
             }
             if (pending.Adapter is SqlSectionOrderCommand)
                 return Orders(SqlSectionOrderOriginal.Read(conn, tx, contractId, ct).Entries, SqlWriteEntity.System);
+            if (pending.Adapter is SqlRootPositionInsertCommand root)
+                return root.ReadReceiptValues(conn, tx, ct);
             if (pending.Adapter is SqlPositionOrderCommand)
             {
                 var system = pending.Intent.Expectations.Where(e => e.Target.Entity == SqlWriteEntity.Position &&
