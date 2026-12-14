@@ -40,7 +40,8 @@ public sealed class ShipmentReadLifecycleTests
         Assert.Contains("token.IsCancellationRequested || generation != _loadGeneration", loader);
         Assert.Contains("SqlServerDatabase.RevisionAsync(conn, token)", loader);
         Assert.Contains("SqlServerShipments.IssuableRows(conn, _objectId, token: token, transaction: transaction)", loader);
-        Assert.Contains("else CancelOrdinaryShipmentRead();", pane);
+        Assert.Contains("StopScopedShipmentTimer();", pane);
+        Assert.Contains("CancelOrdinaryShipmentRead();", pane);
         Assert.Contains("await ReloadAsync(preserveStatus: true)", pane);
         Assert.Contains("if (attachment != _attachmentGeneration) ResumeShipmentReadIfNeeded();", pane);
         Assert.Contains("SqlServerShipments.ReadChangedRows(", pane);
@@ -63,9 +64,26 @@ public sealed class ShipmentReadLifecycleTests
         Assert.Contains("DateTime.Today != day", owned);
         Assert.DoesNotContain("SqlServerDatabase.Revision", owned);
         Assert.True(owned.IndexOf("}, token);", StringComparison.Ordinal) <
-            owned.IndexOf("return BuildShipmentSnapshot", StringComparison.Ordinal));
+            owned.IndexOf(": BuildShipmentSnapshot", StringComparison.Ordinal));
         Assert.Contains("var displayed = _objectSnapshot?.Cursor;", loader);
-        Assert.Contains("ReadScopedSnapshot(nonce, targetId, displayed, cached, token)", loader);
+        Assert.Contains("ReadScopedShipmentAsync(nonce, targetId, displayed, epoch, cached, reuseScoped, token)", loader);
+        Assert.Contains("await _scopedShipmentReadGate.WaitAsync(token)", loader);
+        Assert.Contains("finally { _scopedShipmentReadGate.Release(); }", loader);
+        Assert.Contains("var lines = unchanged ? null :", owned);
+        Assert.Contains("ReusePublished: true", owned);
+        Assert.Contains("RequireEpoch(expectedEpoch, checkpoint.Cursor.ProtocolEpoch)", owned);
+        Assert.Contains("if (snapshot.Object.Cursor is { } cursor) _scopedShipmentEpoch = cursor.ProtocolEpoch;", loader);
+        var poll = loader[loader.IndexOf("private async Task PollScopedShipmentAsync", StringComparison.Ordinal)..
+            loader.IndexOf("private void CancelOrdinaryShipmentRead", StringComparison.Ordinal)];
+        Assert.Contains("ReferenceEquals(basis, _objectSnapshot)", poll);
+        Assert.Contains("selected == (Current?.Id ?? 0)", poll);
+        Assert.Contains("if (!CurrentPoll()) return;", poll);
+        Assert.Contains("if (snapshot.ReusePublished)", poll);
+        Assert.Contains("CaptureGridState()", poll);
+        Assert.Contains("PublishShipmentSnapshot(snapshot, state, target)", poll);
+        Assert.Contains("_needsReloadAfterAttach = true;", poll);
+        Assert.Contains("_scopedShipmentPoll?.Cancel();", pane);
+        Assert.Contains("StartScopedShipmentTimer();", pane);
         Assert.Contains("DocumentsOf(conn, _objectId, token, transaction)", loader);
         Assert.Contains("if (!ReadAdmissionCurrent)", loader);
     }
