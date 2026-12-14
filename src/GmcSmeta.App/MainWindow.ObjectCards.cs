@@ -200,10 +200,13 @@ public partial class MainWindow
         if (scoped is not null)
         {
             if (ScopedShellNonce != nonce) return;
-            PublishScopedObjectRows(scoped);
+            if (!ReferenceEquals(scoped, restored))
+            {
+                PublishScopedObjectRows(scoped);
+                RefreshNavigation();
+            }
             o = scoped.Object;
             _selectedObject = o;
-            RefreshNavigation();
         }
         else _objectCardCache.Store(connectionString, o.Id, mode, loaded.Revision, documents);
         // Prepare the header, totals and cards on this dispatcher turn, with
