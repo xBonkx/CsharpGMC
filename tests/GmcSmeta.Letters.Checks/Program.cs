@@ -113,6 +113,22 @@ internal static class Program
             {
                 SqlServerWorkspace.RequirePilotDatabase(connection);
                 var service = new SqlServerLetters(connection);
+                // Ready schema must not wait on another client's legacy installer lock.
+                // Keep the lock held until the second archive has opened.
+                using (var locked = new Microsoft.Data.SqlClient.SqlConnection(connection))
+                {
+                    locked.Open();
+                    if (!locked.Database.StartsWith("GmcSmetaPilot_", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("Expected isolated Pilot database.");
+                    using var tx = locked.BeginTransaction();
+                    using var command = new Microsoft.Data.SqlClient.SqlCommand(
+                        "DECLARE @r int; EXEC @r=sys.sp_getapplock @Resource=N'GMC.Letters.Schema'," +
+                        "@LockMode='Exclusive',@LockOwner='Transaction',@LockTimeout=0; SELECT @r;", locked, tx);
+                    if (command.ExecuteScalar() is not int result || result < 0)
+                        throw new Exception("Could not acquire the installer lock for the ready-schema check.");
+                    _ = new SqlServerLetters(connection);
+                    tx.Rollback();
+                }
                 var generated = new ConcurrentBag<LetterDocument>();
                 Parallel.For(0, 2, _ => generated.Add(new SqlServerLetters(connection).Create()));
                 if (generated.Select(x => x.Number).Distinct(StringComparer.OrdinalIgnoreCase).Count() != 2)
@@ -131,7 +147,7 @@ internal static class Program
                     throw new Exception("Stale revision was not rejected.");
                 }
                 catch (System.Data.DBConcurrencyException) { /* expected */ }
-                Console.WriteLine("LETTERS PILOT SQL CHECKS PASSED: 3/3 (two clients, persistence, stale revision).");
+                Console.WriteLine("LETTERS PILOT SQL CHECKS PASSED: 4/4 (ready schema without installer lock, two clients, persistence, stale revision).");
             }
             else Console.WriteLine("LETTERS PILOT SQL CHECKS NOT RUN: GMC_SMETA_LETTERS_TEST_SQL unset.");
             return 0;
