@@ -75,5 +75,14 @@ public sealed class DocumentTreeReadPermissionSourceTests
         var simple = Source("MainWindow.SqlServer.cs");
         Assert.Contains("!DocumentMatchesServer(doc, revision)", simple);
         Assert.Contains("Данные изменились во время чтения сметы", simple);
+        var scoped = simple[simple.IndexOf("private async void ExportEstimate", StringComparison.Ordinal)..
+            simple.IndexOf("private void OpenProcurement", StringComparison.Ordinal)];
+        Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async", scoped);
+        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, token, displayed)", scoped);
+        Assert.Contains("Workspace.ReadDocumentMetadata(conn, doc.Id, token, tx)", scoped);
+        Assert.Contains("EstimateReader.LoadSqlAsync(conn, doc.Id, token, tx, includeDiscount: true)", scoped);
+        Assert.Contains("if (!DocumentFileRouteCurrent(route) || !CanStartDocumentMutation(doc)", scoped);
+        Assert.True(scoped.IndexOf("if (!DocumentFileRouteCurrent(route) || !CanStartDocumentMutation(doc)", StringComparison.Ordinal) <
+            scoped.IndexOf("XlsxExport.Save", StringComparison.Ordinal));
     }
 }
