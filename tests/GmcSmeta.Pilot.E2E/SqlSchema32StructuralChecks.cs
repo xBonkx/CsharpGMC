@@ -935,6 +935,14 @@ internal static class SqlSchema32StructuralChecks
                 VALUES(@obj,N'kp',N'S1 standalone restore',N'',N'',N'',22,100,20,N'',N'',0,
                     SYSUTCDATETIME(),N'sum',0,N'contract note',N'',0,N'',N'',10,N'',0,N'',@company);
                 DECLARE @doc bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                IF @linked=1 BEGIN
+                    INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                        source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                        pnr_amount,transport_note,locked,locked_by,company_id,base_contract_id)
+                    SELECT @obj,N'kp',N'S1 derived '+CONVERT(nvarchar(10),v.n),N'',N'',N'',22,0,0,N'',N'',v.n,
+                        SYSUTCDATETIME(),N'sum',0,N'unchanged derived',N'',0,N'',N'',0,N'',0,N'',@company,@doc
+                    FROM (VALUES(1),(2)) v(n);
+                END;
                 INSERT dbo.systems(contract_id,name,[order],heading,source_num)
                 VALUES(@doc,N'S1 restore system',0,N'',N'');
                 DECLARE @sys bigint=CONVERT(bigint,SCOPE_IDENTITY());
@@ -946,6 +954,7 @@ internal static class SqlSchema32StructuralChecks
                 SELECT @obj,@doc,@legal,@company;
                 """,conn,tx);
             seed.Parameters.Add("@whole",SqlDbType.Bit).Value=wholeObject;
+            seed.Parameters.Add("@linked",SqlDbType.Bit).Value=!wholeObject&&!removeObject;
             long obj,doc,legal,company;
             using(var reader=seed.ExecuteReader())
             {
@@ -955,6 +964,7 @@ internal static class SqlSchema32StructuralChecks
                 Check(!reader.Read()&&!reader.NextResult(),"Ambiguous standalone restore fixture.");
             }
             var trash=wholeObject ? SqlServerTrash.KeepObject(conn,tx,obj) : SqlServerTrash.KeepContract(conn,tx,doc,expectedObjectId:obj);
+            if(!wholeObject&&!removeObject) SqlServerTrash.DetachKpSourceLinks(conn,tx,doc);
             using var delete=new SqlCommand("""
                 DELETE p FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=@doc;
                 IF @@ROWCOUNT<>2 THROW 51007,'Missing owned restore positions',1;
@@ -1002,6 +1012,25 @@ internal static class SqlSchema32StructuralChecks
         var competingDiscard=Forget(standaloneFixture.Trash,peer);
         Check(standaloneRestore.PrepareScope(standaloneRestore.Intent).ConflictsWith(competingDiscard.PrepareScope(competingDiscard.Intent)),
             "Restore and permanent discard did not fence the same trash record.");
+        // A peer may protect one detached document after confirmation.
+        // Neither the other derived link nor the trash may be consumed.
+        void SetDerivedLock(bool locked)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            AdmitFixtureDrift(conn,tx,SqlStageRestoreCommand.FixtureKind,creationParent);
+            using var cmd=new SqlCommand("UPDATE dbo.contracts SET locked=@locked WHERE object_id=@obj AND name=N'S1 derived 2'",conn,tx);
+            cmd.Parameters.Add("@obj",SqlDbType.BigInt).Value=standaloneFixture.Object;
+            cmd.Parameters.Add("@locked",SqlDbType.Bit).Value=locked;
+            Check(SqlDmlCount.Execute(cmd)==1,"Missing derived document.");
+            tx.Commit();
+        }
+        SetDerivedLock(true);
+        var blockedRestore=RestoreStandalone(standaloneFixture.Trash,peer);
+        Check(Execute(blockedRestore.Intent,blockedRestore).State==SqlWriteExecutionState.Rejected,
+            "Restore rewrote a protected derived document.");
+        Check(Shown(standaloneFixture.Trash).Id==standaloneFixture.Trash,"Rejected relink consumed the trash.");
+        SetDerivedLock(false);
         var standaloneAck=Applied(standaloneRestore.Intent,standaloneRestore);
         var restoredStandalone=Await(standaloneRestore.ReadConfirmedRestoredIdAsync(cs,session,standaloneAck));
         Check(restoredStandalone!=standaloneFixture.Contract &&
@@ -1058,6 +1087,18 @@ internal static class SqlSchema32StructuralChecks
             return SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct));
         },default));
         Check(legalReadback==1,"Independent legal card, directory ID or restored dates were lost.");
+        var derivedReadback=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT COUNT_BIG(*) FROM dbo.contracts
+                WHERE object_id=@object AND base_contract_id=@source AND name IN(N'S1 derived 1',N'S1 derived 2')
+                  AND note=N'unchanged derived' AND locked=0
+                """,conn,tx);
+            cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=standaloneFixture.Object;
+            cmd.Parameters.Add("@source",SqlDbType.BigInt).Value=restoredStandalone;
+            return SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct));
+        },default));
+        Check(derivedReadback==2,"Restore did not relink both derived documents exactly.");
         Pass("s1_schema32_trash_restore_standalone_object_kp_and_missing_destination");
         var delayedAllocation=Allocation(2m,null,session);
         var delayedCreation=CreateStage(false,session);
