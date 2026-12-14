@@ -106,6 +106,13 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         var projectionSource=Read("Db/SqlPositionFeedProjection.cs");
         Assert.Contains("field: \"cost_color\", valueOrdinal: ordinal + 1",projectionSource);
         Assert.Contains("@supplierDependent=1",Read("Db/SqlCostGroupOriginal.cs"));
+        Assert.Contains("estimate.Locked && field != \"purchase_price\"",scoped);
+        Assert.Contains("data.Locked ? SqlPositionFeedFields.PurchasePrice",scoped);
+        Assert.Contains("includeCostNote: !data.Locked",scoped);
+        Assert.Contains("requireInEstimate: true",scoped);
+        Assert.Contains("allowSignedPurchase: fields == SqlPositionFeedFields.PurchasePrice",shared);
+        Assert.Contains("includeSignedPurchase: pending?.Adapter is SqlPurchasePriceKeyCommand",Read("EstimateView.ScopedDiscount.cs","GmcSmeta.App"));
+        Assert.Contains("requireInEstimate: RequiresInEstimate",Read("Db/SqlPurchasePriceKeyCommand.cs"));
         Assert.Contains("!TrySubmitScopedMaterialsCell(scopedRow",code);
         Assert.Contains("ActiveEstimateDeleteWriter() => _scopedReadNonce is null",
             Read("EstimateView.CommandSelection.cs","GmcSmeta.App"));
