@@ -1610,6 +1610,27 @@ internal static class SqlSchema32ActChargeChecks
         Check(sharedBasis.Positions.Single(p=>p.Id==sharedId) is {Shared:true,CanonicalNew:false,Copyable:true} &&
             sharedBasis.PeerLines.Single(p=>p.Line.PositionId==sharedId).Signed,
             "Missing shared signed extra fixture.");
+        // A shared aggregate must preserve a signed peer, including its
+        // native quantity and prices, while the draft changes and undoes its own quantity.
+        var sharedQty=SqlActExtraCommand.SetQuantity(nonce,sharedBasis,sharedId,4.125m,Guid.NewGuid(),session);
+        var staleSharedQty=SqlActExtraCommand.SetQuantity(nonce,sharedBasis,sharedId,6m,Guid.NewGuid(),peer);
+        var sharedQtyAck=ExtraApplied(sharedQty);
+        var sharedQtyAfter=ExtraBasis();
+        Check(sharedQtyAfter.Positions.Single(p=>p.Id==sharedId).Qty==7.125d &&
+            sharedQtyAfter.Lines.Single(l=>l.PositionId==sharedId).Qty==4.125d &&
+            sharedQtyAfter.PeerLines.SequenceEqual(sharedBasis.PeerLines) &&
+            ExtraWrite(staleSharedQty).State==SqlWriteExecutionState.Rejected,
+            "Shared quantity changed signed data or accepted a stale write.");
+        var sharedQtyUndo=sharedQty.CreateInverse(session,sharedQtyAck,Guid.NewGuid());
+        var sharedQtyUndoAck=ExtraApplied(sharedQtyUndo);
+        Check(ExtraBasis().Digest==sharedBasis.Digest,"Shared quantity undo did not restore the exact aggregate.");
+        var sharedQtyRedo=sharedQtyUndo.CreateInverse(session,sharedQtyUndoAck,Guid.NewGuid());
+        var sharedQtyRedoAck=ExtraApplied(sharedQtyRedo);
+        Check(ExtraBasis().Digest==sharedQtyAfter.Digest,"Shared quantity redo did not restore its own change.");
+        ExtraApplied(sharedQtyRedo.CreateInverse(session,sharedQtyRedoAck,Guid.NewGuid()));
+        var inconsistentShared=sharedBasis with {Positions=sharedBasis.Positions.Select(p=>
+            p.Id==sharedId?p with {Qty=p.Qty+1d}:p).ToArray()};
+        Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,inconsistentShared,sharedId,4m,Guid.NewGuid(),session));
         var sharedPrice=SqlActExtraCommand.Edit(nonce,sharedBasis,sharedId,"S1 shared extra","шт",19m,Guid.NewGuid(),session);
         var sharedPriceAck=ExtraApplied(sharedPrice);
         var sharedPriceAfter=ExtraBasis();

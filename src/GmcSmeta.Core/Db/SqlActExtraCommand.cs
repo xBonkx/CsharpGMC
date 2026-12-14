@@ -35,7 +35,7 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
     private readonly decimal requestedQty,requestedPrice;
     private readonly decimal? inverseLinePrice;
     private readonly double qty,price,linePrice;
-    private readonly double expectedSmr;
+    private readonly double expectedSmr,expectedPositionQty;
     private readonly bool shared,clone;
     private readonly IReadOnlyDictionary<long,int>? order;
     private readonly SqlWriteScopePlan scope;
@@ -122,12 +122,26 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
             {
                 // Positive in-place quantities keep both identities and can
                 // be undone exactly. Zero uses the existing deletion command.
-                // Shared aggregates require their own native sum proof.
-                if(shared || line.Formula.Length!=0 || p.Qty!=line.Qty ||
-                    qty<=0.000001m || qty>NumberText.MaxNumber || Money.FromDouble(this.qty)!=qty ||
-                    (double)Money.FromDouble(line.Qty)!=line.Qty)
-                    throw new SqlWriteDependencyException("Объём общей или невоспроизводимой доппозиции не подтверждён.");
-                changes.Add(new(Pos("qty"),SqlWriteValue.From(p.Qty),SqlWriteValue.From(this.qty)));
+                if(line.Formula.Length!=0 || qty<=0.000001m || qty>NumberText.MaxNumber ||
+                    Money.FromDouble(this.qty)!=qty || line.Qty<=0.000001d ||
+                    !ExactQuantity(line.Qty))
+                    throw new SqlWriteDependencyException("Объём доппозиции не воспроизводится точно.");
+                // Derive the new aggregate from exact native peer lines, not
+                // from the displayed rounded quantity or the requested delta.
+                // The shared legacy SUM remains authoritative in Apply; any
+                // difference from this planned aggregate rolls back the write.
+                var peers=original.PeerLines.Where(peer=>peer.Line.PositionId==positionId).ToArray();
+                if(shared!=(peers.Length!=0) || peers.Any(peer=>!ExactQuantity(peer.Line.Qty)))
+                    throw new SqlWriteDependencyException("Объёмы других актов не воспроизводятся точно.");
+                var remaining=peers.Sum(peer=>Money.FromDouble(peer.Line.Qty));
+                var oldTotal=remaining+Money.FromDouble(line.Qty);
+                var newTotal=remaining+qty;
+                if(oldTotal>NumberText.MaxNumber || newTotal>NumberText.MaxNumber ||
+                    (double)remaining!=p.RemainingQty || (double)oldTotal!=p.Qty ||
+                    Money.FromDouble((double)oldTotal)!=oldTotal || Money.FromDouble((double)newTotal)!=newTotal)
+                    throw new SqlWriteDependencyException("Общий объём доппозиции не подтверждён.");
+                expectedPositionQty=(double)newTotal;
+                changes.Add(new(Pos("qty"),SqlWriteValue.From(p.Qty),SqlWriteValue.From(expectedPositionQty)));
                 changes.Add(new(new(SqlWriteEntity.ActLine,line.Id,"qty"),SqlWriteValue.From(line.Qty),SqlWriteValue.From(this.qty)));
             }
             else
@@ -156,6 +170,10 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
     internal bool IsCreation => action==Action.Add || clone;
     internal bool IsStructural => action is Action.Add or Action.Delete || clone;
     internal long SelectionId => action==Action.Delete ? 0 : positionId;
+
+    private static bool ExactQuantity(double value) =>
+        double.IsFinite(value) && value>=0d && value<=(double)NumberText.MaxNumber &&
+        (double)Money.FromDouble(value)==value;
 
     private static Position RequirePosition(Original original,long positionId)
     {
@@ -542,7 +560,7 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
         {
             var old=current.Positions.Single(p=>p.Id==positionId);
             var oldLine=current.Lines.Single(l=>l.PositionId==positionId);
-            if(saved!=(old with {Qty=qty}) || line!=(oldLine with {Qty=qty}))
+            if(saved!=(old with {Qty=expectedPositionQty}) || line!=(oldLine with {Qty=qty}))
                 throw new InvalidDataException("Объём доппозиции не подтверждён.");
         }
         var savedOrders=order is not null?after.Positions.ToDictionary(p=>p.Id,p=>p.Order):null;

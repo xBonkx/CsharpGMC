@@ -302,8 +302,8 @@ public static partial class SqlServerActs
         long positionId,long contractId,decimal qty)
     {
         var row=RequireExtraCore(conn,tx,actId,positionId,contractId);
-        if(qty<=Eps || SharedExtra(conn,tx,actId,positionId))
-            throw new SqlWriteDependencyException("Нужна положительная собственная доппозиция.");
+        if(qty<=Eps)
+            throw new SqlWriteDependencyException("Нужен положительный объём доппозиции.");
         UpdateActLineQuantityCore(conn,tx,actId,positionId,qty,"");
         UpdateExtraQuantityTotalCore(conn,tx,positionId);
         SqlServerDatabase.SyncActWork(conn,tx,new[]{actId});
