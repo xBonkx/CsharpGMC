@@ -23,5 +23,11 @@ public sealed class SqlFixtureAdapterManifestTests
             SqlWriteProtocolAdmission.BindAdapterManifest(command, [], requireDisabled));
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             SqlWriteProtocolAdmission.BindAdapterManifest(command, new string[513], requireDisabled));
+        using var rejected = new SqlCommand();
+        Assert.Throws<ArgumentException>(() =>
+            SqlWriteProtocolAdmission.BindAdapterManifest(rejected, ["kind_a", "kind_a"], requireDisabled));
+        Assert.Throws<ArgumentException>(() =>
+            SqlWriteProtocolAdmission.BindAdapterManifest(rejected, ["KIND_A"], requireDisabled));
+        Assert.Empty(rejected.Parameters);
     }
 }

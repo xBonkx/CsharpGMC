@@ -564,6 +564,11 @@ internal static class SqlSchema32NoteWriterChecks
             Check(SqlFeedSnapshot.IsSchema32ReadAdmitted(conn,tx,default),"Exact manifest was not restored after rollback.");
             tx.Rollback();
         }
+        // A manifest check must reject case/padding aliases even on the
+        // fixture's usual case-insensitive SQL collation.
+        Check(SqlWriteProtocolAdmission.Fixture32SchemaPredicate.Contains("COLLATE Latin1_General_100_BIN2",StringComparison.Ordinal)
+            && SqlWriteProtocolAdmission.Fixture32SchemaPredicate.Contains("DATALENGTH",StringComparison.Ordinal),
+            "Schema markers are not compared exactly.");
         Pass("s1_schema32_exact_adapter_and_guard_manifest_refuses_incomplete_or_aliased_evidence");
 
         var session = Guid.NewGuid();

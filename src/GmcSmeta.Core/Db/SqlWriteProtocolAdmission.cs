@@ -142,12 +142,16 @@ internal static class SqlWriteProtocolAdmission
     internal static string BindAdapterManifest(SqlCommand command, IReadOnlyList<string> kinds, bool requireDisabled)
     {
         if (kinds.Count is < 1 or > 512) throw new ArgumentOutOfRangeException(nameof(kinds));
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var kind in kinds)
+            if (!string.Equals(kind, SqlWriteTarget.Identifier(kind), StringComparison.Ordinal) || !seen.Add(kind))
+                throw new ArgumentException("Expected unique canonical adapter kinds.", nameof(kinds));
         command.Parameters.Add("@manifestKindCount", SqlDbType.Int).Value = kinds.Count;
         var values = new string[kinds.Count];
         for (var index = 0; index < kinds.Count; index++)
         {
             var parameter = "@manifestKind" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            command.Parameters.Add(parameter, SqlDbType.NVarChar, 64).Value = SqlWriteTarget.Identifier(kinds[index]);
+            command.Parameters.Add(parameter, SqlDbType.NVarChar, 64).Value = kinds[index];
             values[index] = "(" + parameter + ")";
         }
         return "(SELECT COUNT(*) FROM dbo.gmc_write_adapters)=@manifestKindCount AND " +
@@ -166,8 +170,11 @@ internal static class SqlWriteProtocolAdmission
     }
 
     internal const string Fixture32SchemaPredicate =
-        "EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'32') AND " +
-        "EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'agr10_schema_manifest' AND [value]=N'AGR10-expand-1')";
+        "EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'32' " +
+        "AND DATALENGTH(CONVERT(nvarchar(max),[value]))=DATALENGTH(N'32')) AND " +
+        "EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'agr10_schema_manifest' AND [value]=N'AGR10-expand-1' " +
+        "AND CONVERT(nvarchar(max),[value]) COLLATE Latin1_General_100_BIN2=N'AGR10-expand-1' " +
+        "AND DATALENGTH(CONVERT(nvarchar(max),[value]))=DATALENGTH(N'AGR10-expand-1'))";
 
     // Called only for missing journal evidence, so previously recorded ACKs
     // and fences can still be reconciled after a schema/admission change.
