@@ -260,8 +260,11 @@ public partial class EstimateView
             : null;
     }
 
-    private bool CanStartPriceLike() => ActiveEstimateWriter() && PriceLikeBatchPlan.CanStart(
-        _estimate?.Locked, _serverConflict, HasUnsettledCacheWrites, _detached, _serverRevision);
+    private bool CanStartPriceLike() => _scopedReadNonce is not null
+        ? _estimate is { Locked: false } snapshot && ScopedEstimateReady(snapshot) &&
+            EstimateWriteStateCurrent() && _visibleEstimateMode == "estimate" && !_inlineStagesOn
+        : ActiveEstimateWriter() && PriceLikeBatchPlan.CanStart(
+            _estimate?.Locked, _serverConflict, HasUnsettledCacheWrites, _detached, _serverRevision);
 
     private async Task SavePriceLikeAsync(long sourceId, string field,
         PriceLikeBatchPlan.Plan expectedPlan, Func<bool> selectionCurrent)
@@ -272,6 +275,11 @@ public partial class EstimateView
         var revision = _serverRevision;
         var snapshot = _estimate;
         if (snapshot is null || !snapshot.PositionsInOrder.Any(row => row.Id == sourceId && !row.IsSystem)) return;
+        if (_scopedReadNonce is not null)
+        {
+            await SaveScopedPriceLikeAsync(sourceId, field, expectedPlan, snapshot);
+            return;
+        }
         var connection = _sqlConnectionString;
         var contractId = _contractId;
         // One operation on the same queue as ordinary cell writes: no stale

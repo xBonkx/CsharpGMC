@@ -89,6 +89,8 @@ public sealed class PriceLikeBatchPlanTests
         Assert.Equal(1, preview.PurchaseCount);
         Assert.Equal(new long[] { 2 }, preview.ClientIds);
         Assert.Equal(new long[] { 3 }, preview.PurchaseIds);
+        Assert.Equal(new long[] { 1, 2, 3 }, preview.GroupIds);
+        Assert.Equal(Catalog.Key("Решётка", "шт"), preview.GroupKey);
         var persisted = rows.Where(r => !r.IsSystem).Select(r =>
             new PriceLikeBatchPlan.Position(r.Id, r.Name, r.Unit, r.ParentPositionId is null,
                 r.OutOfKp, r.Price, r.PurchasePrice, r.Formulas)).ToArray();

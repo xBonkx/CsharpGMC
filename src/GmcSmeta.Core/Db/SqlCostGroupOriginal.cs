@@ -5,7 +5,7 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-public enum SqlCostGroupMode { System, Same, Supplier, SupplierSame, EstimateSame }
+public enum SqlCostGroupMode { System, Same, Supplier, SupplierSame, EstimateSame, EstimateCatalog }
 
 /// <summary>Frozen full, unfiltered top-row group. Never infer a group from just the
 /// selected IDs; compare the exact displayed membership with a caller-owned Snapshot.
@@ -39,16 +39,21 @@ public sealed class SqlCostGroupOriginal
         if ((mode == SqlCostGroupMode.System) != (systemId is > 0) ||
             mode != SqlCostGroupMode.System && systemId is not null)
             throw new ArgumentException("System group requires its exact system ID.", nameof(systemId));
-        if (mode is not (SqlCostGroupMode.Same or SqlCostGroupMode.SupplierSame or SqlCostGroupMode.EstimateSame) &&
+        if (mode is not (SqlCostGroupMode.Same or SqlCostGroupMode.SupplierSame or SqlCostGroupMode.EstimateSame or SqlCostGroupMode.EstimateCatalog) &&
             (name is not null || unit is not null) ||
             mode is not (SqlCostGroupMode.Supplier or SqlCostGroupMode.SupplierSame) && supplier is not null)
             throw new ArgumentException("Unexpected group key.");
         if (new[] { name, unit, supplier }.Any(s => s?.Length > MaxKeyChars))
             throw new ArgumentException("Group key budget exceeded.");
         ContractId = contractId; Mode = mode; SystemId = systemId;
-        (Name, Unit) = mode == SqlCostGroupMode.EstimateSame
+        (Name, Unit) = mode is SqlCostGroupMode.EstimateSame or SqlCostGroupMode.EstimateCatalog
             ? (name ?? "", unit ?? "") : MaterialsMerge.IdentityKey(name, unit);
-        estimateKey = mode == SqlCostGroupMode.EstimateSame ? EstimateGroups.Key(Name, Unit) : null;
+        estimateKey = mode switch
+        {
+            SqlCostGroupMode.EstimateSame => EstimateGroups.Key(Name, Unit),
+            SqlCostGroupMode.EstimateCatalog => Catalog.Key(Name, Unit),
+            _ => null
+        };
         Supplier = supplier ?? "";
         PositionIds = Array.AsReadOnly(ids);
         // Bind the exact group selector and membership to the operation identity.
@@ -72,11 +77,13 @@ public sealed class SqlCostGroupOriginal
 
     // The KP selector uses its own normalization and exact displayed members.
     // The existing transactional RequireCurrent rechecks full membership.
-    internal static SqlCostGroupOriginal FromOwnedEstimate(IReadOnlyList<SqlScopedNumericCell> rows, string displayedKey)
+    internal static SqlCostGroupOriginal FromOwnedEstimate(IReadOnlyList<SqlScopedNumericCell> rows, string displayedKey,
+        SqlCostGroupMode mode = SqlCostGroupMode.EstimateSame)
     {
-        if (rows.Count < 2) throw new ArgumentException("Exact displayed KP group required.");
+        if (rows.Count < 2 || mode is not (SqlCostGroupMode.EstimateSame or SqlCostGroupMode.EstimateCatalog))
+            throw new ArgumentException("Exact displayed KP group required.");
         var first = rows[0].Identity;
-        var result = new SqlCostGroupOriginal(first.ContractId, SqlCostGroupMode.EstimateSame, null,
+        var result = new SqlCostGroupOriginal(first.ContractId, mode, null,
             first.Name.Value as string, first.Unit.Value as string, null, rows.Select(row => row.PositionId))
         { ProtocolEpoch = first.ProtocolEpoch };
         if (result.estimateKey != displayedKey)
@@ -87,17 +94,18 @@ public sealed class SqlCostGroupOriginal
 
     internal void RequireOwnedEstimateTargets(IReadOnlyList<SqlScopedNumericCell> rows)
     {
-        if (Mode != SqlCostGroupMode.EstimateSame || ProtocolEpoch == Guid.Empty ||
+        if (Mode is not (SqlCostGroupMode.EstimateSame or SqlCostGroupMode.EstimateCatalog) || ProtocolEpoch == Guid.Empty ||
             !rows.Select(row => row.PositionId).Order().SequenceEqual(PositionIds) ||
             rows.Any(row => !row.Identity.Schema32Fixture || row.ContractId != ContractId ||
                 row.Identity.ProtocolEpoch != ProtocolEpoch ||
-                EstimateGroups.Key(row.Identity.Name.Value as string, row.Identity.Unit.Value as string) != estimateKey))
+                !Matches(row.Identity.SystemId, row.Identity.Name.Value as string, row.Identity.Unit.Value as string, null)))
             throw new SqlWriteDependencyException("Numeric originals do not exactly cover the displayed KP group.");
     }
 
     internal bool Matches(long system, string? name, string? unit, string? supplier)
     {
         if (Mode == SqlCostGroupMode.EstimateSame) return EstimateGroups.Key(name, unit) == estimateKey;
+        if (Mode == SqlCostGroupMode.EstimateCatalog) return Catalog.Key(name, unit) == estimateKey;
         if (Mode == SqlCostGroupMode.System) return system == SystemId;
         if (Mode is SqlCostGroupMode.Supplier or SqlCostGroupMode.SupplierSame &&
             !string.Equals(Supplier, supplier ?? "", StringComparison.Ordinal)) return false;
@@ -124,15 +132,19 @@ public sealed class SqlCostGroupOriginal
         using var cmd = new SqlCommand("""
             SELECT p.id,p.system_id,p.name,p.unit,sup.name,pm.epoch
             FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
-            LEFT JOIN dbo.procurement pr ON pr.position_id=p.id
+            LEFT JOIN dbo.procurement pr ON @estimate=0 AND pr.position_id=p.id
             LEFT JOIN dbo.suppliers sup ON sup.id=pr.supplier_id
             CROSS JOIN dbo.gmc_write_protocol pm
             WHERE pm.id=1 AND pm.protocol_version=2 AND sy.contract_id=@contract AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0
               AND (@system IS NULL OR sy.id=@system)
+              AND (@unsigned=0 OR EXISTS(SELECT 1 FROM dbo.contracts c WHERE c.id=sy.contract_id AND c.locked=0))
             ORDER BY p.id;
             """, connection, transaction);
         cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = ContractId;
         cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = (object?)SystemId ?? DBNull.Value;
+        cmd.Parameters.Add("@unsigned", SqlDbType.Bit).Value = Mode == SqlCostGroupMode.EstimateCatalog;
+        cmd.Parameters.Add("@estimate", SqlDbType.Bit).Value =
+            Mode is SqlCostGroupMode.EstimateSame or SqlCostGroupMode.EstimateCatalog;
         using var reader = cmd.ExecuteReader();
         var index = 0;
         var scanned = 0;

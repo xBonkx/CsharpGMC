@@ -23,6 +23,8 @@ public static class PriceLikeBatchPlan
     {
         public IReadOnlyList<long> ClientIds { get; init; } = Array.Empty<long>();
         public IReadOnlyList<long> PurchaseIds { get; init; } = Array.Empty<long>();
+        public IReadOnlyList<long> GroupIds { get; init; } = Array.Empty<long>();
+        public string GroupKey { get; init; } = "";
         public Plan ExpectedPlan(string field) => field switch
         {
             "price" => new(ClientPrice, ClientIds),
@@ -52,19 +54,23 @@ public static class PriceLikeBatchPlan
         var key = Catalog.Key(source.Name, source.Unit);
         var clientIds = new List<long>();
         var purchaseIds = new List<long>();
+        var groupIds = new List<long> { source.Id };
         foreach (var row in positions)
         {
             if (row.Id <= 0 || row.Id == source.Id || row.IsSystem || row.IsSub ||
                 row.ParentPositionId is not null || row.OutOfKp ||
                 Catalog.Key(row.Name, row.Unit) != key)
                 continue;
+            groupIds.Add(row.Id);
             if (client && row.Price != source.Price) clientIds.Add(row.Id);
             if (purchase && row.PurchasePrice != source.PurchasePrice) purchaseIds.Add(row.Id);
         }
         return new(source.Price, clientIds.Count, source.PurchasePrice, purchaseIds.Count)
         {
             ClientIds = clientIds.ToArray(),
-            PurchaseIds = purchaseIds.ToArray()
+            PurchaseIds = purchaseIds.ToArray(),
+            GroupIds = groupIds.ToArray(),
+            GroupKey = key
         };
     }
 

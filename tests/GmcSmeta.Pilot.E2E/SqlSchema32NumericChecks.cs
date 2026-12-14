@@ -143,6 +143,38 @@ internal static class SqlSchema32NumericChecks
         Check(logicalGroupRows.Select(position=>SqlScopedNumericCell.From(Read(position,SqlPositionNumericField.PurchasePrice)))
             .Zip(kpOriginals).All(pair=>pair.First.Value.Equals(pair.Second.Value) &&
                 pair.First.FormulaEvidence.Equals(pair.Second.FormulaEvidence)),"Rejected KP group changed a member.");
+        // Catalog-key price-like group: source and already-equal price must
+        // survive without clearing their formulas. Their changes fence Undo.
+        foreach(var position in kpIds) SetIdentity(position,tag+" price-like","шт");
+        var seeds=kpIds.Select((position,index)=>Make(Read(position,SqlPositionNumericField.PurchasePrice),
+            index==0 ? "43*2" : index==1 ? "40+46" : "10+1")).ToArray();
+        var seedAcks=seeds.Select(Applied).ToArray();
+        var priceRows=kpIds.Select(position=>SqlScopedNumericCell.From(Read(position,SqlPositionNumericField.PurchasePrice))).ToArray();
+        var catalogKey=GmcSmeta.Core.Domain.Catalog.Key(tag+" price-like","шт");
+        var expectedPrice=new GmcSmeta.Core.Domain.PriceLikeBatchPlan.Plan(86m,[kpIds[2]]);
+        SqlPurchasePriceKeyCommand MakePriceLike()=>SqlPurchasePriceKeyCommand.CreateOwnedLogicalPriceLike(
+            nonce,priceRows,kpIds[0],catalogKey,expectedPrice,Guid.NewGuid(),session,Guid.NewGuid());
+        var stalePriceLike=MakePriceLike();
+        var peerSource=Make(Read(kpIds[0],SqlPositionNumericField.PurchasePrice),"99",peer);
+        var peerSourceAck=Applied(peerSource);
+        Check(Execute(stalePriceLike).State==SqlWriteExecutionState.Rejected,"Price-like used a stale source.");
+        Value(kpIds[2],SqlPositionNumericField.PurchasePrice,11d,"10+1");
+        Applied(peerSource.CreateInverse(peer,peerSourceAck,Guid.NewGuid()));
+        var priceLike=MakePriceLike();
+        var priceAck=Applied(priceLike);
+        Value(kpIds[0],SqlPositionNumericField.PurchasePrice,86d,"43*2");
+        Value(kpIds[1],SqlPositionNumericField.PurchasePrice,86d,"40+46");
+        Value(kpIds[2],SqlPositionNumericField.PurchasePrice,86d);
+        Check(priceAck.Receipt!.Changes.Count(c=>!c.Before.Equals(c.After))==2,"Price-like modified a witness.");
+        var inversePrice=priceLike.CreateInverse(session,priceAck,Guid.NewGuid());
+        var peerWitness=Make(Read(kpIds[1],SqlPositionNumericField.PurchasePrice),"87",peer);
+        var peerAck=Applied(peerWitness);
+        Check(Execute(inversePrice).State==SqlWriteExecutionState.Rejected,"Price-like inverse ignored peer witness.");
+        Value(kpIds[2],SqlPositionNumericField.PurchasePrice,86d);
+        Applied(peerWitness.CreateInverse(peer,peerAck,Guid.NewGuid()));
+        Applied(priceLike.CreateInverse(session,priceAck,Guid.NewGuid()));
+        Value(kpIds[2],SqlPositionNumericField.PurchasePrice,11d,"10+1");
+        for(var i=0;i<seeds.Length;i++) Applied(seeds[i].CreateInverse(session,seedAcks[i],Guid.NewGuid()));
         for(var i=0;i<kpIds.Length;i++) SetIdentity(kpIds[i],names[i].Name.Value,names[i].Unit.Value);
         Pass("s1_schema32_kp_group_selector_normalization_atomic_history_and_membership");
 

@@ -77,6 +77,9 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogical", owner);
         Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup", owner);
         Assert.Contains("SqlCostGroupOriginal.FromOwnedEstimate(rows, groupKey)", owner);
+        Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogicalPriceLike", owner);
+        Assert.Contains("await SaveScopedPriceLikeAsync(sourceId, field, expectedPlan, snapshot)", grid);
+        Assert.Contains("ScopedPriceLikeReady(preview, field)", Source("EstimateView.TemporaryView.cs"));
         Assert.Contains("CanPasteScopedNumber", Source("EstimateView.Undo.cs"));
         Assert.Contains("ScopedPasteReady()", Source("EstimateView.TemporaryView.cs"));
         var paste = Source("EstimateView.Work.cs");

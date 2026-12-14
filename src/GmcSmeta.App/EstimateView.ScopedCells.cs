@@ -92,6 +92,30 @@ public partial class EstimateView
         return SqlWriteExecutor.Prepare(command.Intent, command);
     }
 
+    private bool ScopedPriceLikeReady(PriceLikeBatchPlan.MenuPreview preview, string field) =>
+        _scopedCells is { } originals && preview.GroupIds.Count is >= 2 and <= SqlPurchasePriceWriteCommand.MaxPositions &&
+        preview.GroupIds.All(id => originals.Numbers.ContainsKey((id, field)));
+
+    private async Task SaveScopedPriceLikeAsync(long sourceId, string field, PriceLikeBatchPlan.Plan expected,
+        EstimateDocument snapshot)
+    {
+        try
+        {
+            var preview = PriceLikeBatchPlan.Preview(snapshot.PositionsInOrder, sourceId);
+            if (!CanStartPriceLike() || !ReferenceEquals(snapshot, _estimate) ||
+                !PriceLikeBatchPlan.Matches(expected, preview.ExpectedPlan(field)) ||
+                !ScopedPriceLikeReady(preview, field) || _scopedReadNonce is not { } nonce ||
+                _scopedCells is not { } originals)
+                throw new SqlWriteDependencyException("Состав или цена одинаковых позиций изменились. Откройте меню заново.");
+            var rows = preview.GroupIds.Select(id => originals.Numbers[(id, field)]);
+            var command = SqlPurchasePriceKeyCommand.CreateOwnedLogicalPriceLike(nonce, rows, sourceId,
+                preview.GroupKey, expected, Guid.NewGuid(), _scopedSession, Guid.NewGuid());
+            await SubmitScopedCellAsync(SqlWriteExecutor.Prepare(command.Intent, command), expected.TargetIds,
+                "Перенос цены", field, expected.Price!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+        catch (Exception ex) { SetStatus(ex.Message, true); }
+    }
+
     private bool TrySubmitScopedCell(EditableEstimateRow row, string field, string input)
     {
         if (!CanEditScopedCell(row, field) || _scopedCells is not { } originals || _scopedReadNonce is not { } nonce)

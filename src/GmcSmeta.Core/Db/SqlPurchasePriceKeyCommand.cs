@@ -1,4 +1,5 @@
 using System.Globalization;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -43,6 +44,8 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 Target(o, "formulas"), SqlWriteLockMode.Exclusive)) : [])
             .Concat(intent.Expectations.Select(e => SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
             .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
+        if (scope.Requests.Count + 2 > SqlWriteScopeLocks.MaxRequests)
+            throw new SqlWriteDependencyException("Complete numeric group exceeds the transaction scope budget.");
         details = new string[originals.Length];
         for (var i = 0; i < originals.Length; i++)
         {
@@ -141,6 +144,32 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             operation, session, inputs, atomicGroupId, displayGroup: displayGroup);
     }
 
+    // Copy only differing prices. The source and already-equal rows remain
+    // exact no-op witnesses (including formula keys) in the same receipt.
+    internal static SqlPurchasePriceKeyCommand CreateOwnedLogicalPriceLike(string nonce,
+        IEnumerable<SqlScopedNumericCell> originals, long sourceId, string catalogKey,
+        PriceLikeBatchPlan.Plan expected, Guid operation, Guid session, Guid atomicGroupId)
+    {
+        var rows = originals.Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).ToArray();
+        if (rows.Length is < 2 or > SqlPurchasePriceWriteCommand.MaxPositions ||
+            rows.Select(row => row.Field).Distinct().Count() != 1 ||
+            rows[0].Field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice))
+            throw new ArgumentException("Exact bounded price-like group required.");
+        var field = SqlPositionNumericPolicy.Column(rows[0].Field);
+        var group = SqlCostGroupOriginal.FromOwnedEstimate(rows, catalogKey, SqlCostGroupMode.EstimateCatalog);
+        decimal? Price(SqlScopedNumericCell row) => row.Value.Value is double value ? Money.FromDouble(value) : null;
+        var plan = PriceLikeBatchPlan.Build(rows.Select(row => new PriceLikeBatchPlan.Position(row.PositionId,
+            row.Identity.Name.Value as string ?? "", row.Identity.Unit.Value as string ?? "", true, false,
+            field == "price" ? Price(row) ?? 0m : 0m, field == "purchase_price" ? Price(row) : null, null)).ToArray(),
+            sourceId, field);
+        if (!PriceLikeBatchPlan.PositivePrice(plan.Price) || plan.TargetIds.Count == 0 ||
+            !PriceLikeBatchPlan.Matches(expected, plan))
+            throw new SqlWriteDependencyException("Displayed source price or identical rows changed.");
+        var input = plan.Price!.Value.ToString(CultureInfo.InvariantCulture);
+        return BuildOwnedLogical(nonce, rows, operation, session, plan.TargetIds.ToDictionary(id => id, _ => input),
+            atomicGroupId, displayGroup: group, keepUnspecified: true);
+    }
+
     // A single logical cell may be part of an explicitly atomic mixed group.
     // No raw formula-map snapshot is needed by the displayed owner.
     internal static SqlPurchasePriceKeyCommand CreateOwnedLogicalMixedPart(string nonce,
@@ -151,7 +180,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 
     private static SqlPurchasePriceKeyCommand BuildOwnedLogical(string nonce, SqlScopedNumericCell[] rows,
         Guid operation, Guid session, IReadOnlyDictionary<long, string> inputs, Guid? group, bool mixedPart = false,
-        SqlCostGroupOriginal? displayGroup = null)
+        SqlCostGroupOriginal? displayGroup = null, bool keepUnspecified = false)
     {
         if (!Guid.TryParseExact(nonce, "N", out _) || group == Guid.Empty)
             throw new InvalidOperationException("Exact owned logical original and group identity required.");
@@ -163,7 +192,10 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             rows.Select(o => o.ContractId).Distinct().Count() != 1 ||
             rows.Select(o => o.Identity.ProtocolEpoch).Distinct().Count() != 1 ||
             rows.Select(o => o.Field).Distinct().Count() != 1 ||
-            inputs.Count != rows.Length || rows.Any(o => !inputs.ContainsKey(o.PositionId)))
+            (keepUnspecified
+                ? displayGroup?.Mode != SqlCostGroupMode.EstimateCatalog || inputs.Count < 1 ||
+                    inputs.Count >= rows.Length || inputs.Keys.Any(id => !rows.Any(row => row.PositionId == id))
+                : inputs.Count != rows.Length || rows.Any(o => !inputs.ContainsKey(o.PositionId))))
             throw new ArgumentException("Exact bounded homogeneous logical group required.");
         if (displayGroup is not null)
         {
@@ -172,7 +204,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         }
         var basis = rows.OrderBy(o => o.PositionId)
             .Select(o => new Basis(o.Identity, o.Value, o.FormulaEvidence, null)).ToArray();
-        return Build(basis, rows[0].Field, operation, session, inputs, group, displayGroup, null, nonce);
+        return Build(basis, rows[0].Field, operation, session, inputs, group, displayGroup, null, nonce, keepUnspecified);
     }
 
     internal IEnumerable<long> PositionIds => originals.Select(o => o.Identity.PositionId);
@@ -218,7 +250,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 
     private static SqlPurchasePriceKeyCommand Build(Basis[] originals, SqlPositionNumericField field,
         Guid operationId, Guid session, IReadOnlyDictionary<long, string>? inputs, Guid? group,
-        SqlCostGroupOriginal? displayGroup, decimal? markupPercent, string? fixtureNonce = null)
+        SqlCostGroupOriginal? displayGroup, decimal? markupPercent, string? fixtureNonce = null, bool keepUnspecified = false)
     {
         var column = SqlPositionNumericPolicy.Column(field);
         var hasFormula = SqlPositionNumericPolicy.HasFormula(field);
@@ -230,13 +262,18 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             var formula = original.Formula;
             var desired = markupPercent is decimal percent
                 ? (Value: SqlPositionNumericPolicy.PrepareMarkup(original.Price, original.MarkupCost!, percent), Formula: formula)
-                : SqlPositionNumericPolicy.Prepare(field, original.Price, formula, inputs![original.Identity.PositionId]);
+                : keepUnspecified && !inputs!.ContainsKey(original.Identity.PositionId)
+                    ? (Value: original.Price, Formula: formula)
+                    : SqlPositionNumericPolicy.Prepare(field, original.Price, formula, inputs![original.Identity.PositionId]);
             if (hasFormula)
                 changes[i * stride] = new(Target(original, SqlPositionNumericPolicy.FormulaTarget(field)), formula, desired.Formula);
             changes[i * stride + stride - 1] = new(Target(original, column), original.Price, desired.Value);
         }
         var dependencies = originals.SelectMany(o => SqlPositionNumericPolicy.Dependencies(o.Identity, field));
         if (displayGroup is not null) dependencies = dependencies.Append(displayGroup.Evidence);
+        if (displayGroup?.Mode == SqlCostGroupMode.EstimateCatalog)
+            dependencies = dependencies.Append(new(new(SqlWriteEntity.Contract, displayGroup.ContractId, "locked"),
+                SqlWriteValue.From(false)));
         if (markupPercent is not null)
             dependencies = dependencies.Concat(originals.Select(o => new SqlWriteExpectation(Target(o, "work_cost"), o.MarkupCost!)));
         var intent = new SqlWriteIntent(operationId, session,

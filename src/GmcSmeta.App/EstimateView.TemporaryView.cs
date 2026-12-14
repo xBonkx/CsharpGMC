@@ -232,21 +232,25 @@ public partial class EstimateView
                 needsAnchor: false, glyph: "Layers");
             Add("Перенести в другую систему…", () => MoveSection_Click(this, new RoutedEventArgs()),
                 canWrite && positionsOnly && CanPlaceEstimateRows, "Ctrl+M", needsAnchor: false, glyph: "Layers");
-            if (canWrite && CanStartPriceLike() && ordinaryAnchor && sameAnchor && !selected.IsSub &&
+            if ((canWrite || _scopedReadNonce is not null) && CanStartPriceLike() && ordinaryAnchor && sameAnchor && !selected.IsSub &&
                 selected.Source.ParentPositionId is null && _estimate is { } snapshot)
             {
                 var preview = PriceLikeBatchPlan.Preview(snapshot.PositionsInOrder, selected.Id);
                 var culture = CultureInfo.GetCultureInfo("ru-RU");
+                bool PriceReady(string field) => CanStartPriceLike() &&
+                    (_scopedReadNonce is null ? CanWrite() : ScopedPriceLikeReady(preview, field));
                 if (preview.ClientCount > 0)
                     Add($"Цену {preview.ClientPrice.ToString("N2", culture)} ₽ — всем таким же строкам ({preview.ClientCount})",
                         () => _ = SavePriceLikeAsync(selected.Id, "price", preview.ExpectedPlan("price"), SelectionCurrent),
-                        preview.ClientCount <= PriceLikeBatchPlan.MaxChanges, glyph: "Check");
+                        preview.ClientCount <= PriceLikeBatchPlan.MaxChanges && PriceReady("price"), glyph: "Check",
+                        writeGuard: _scopedReadNonce is null ? null : () => PriceReady("price"));
                 // C# extension: only a positive purchase price, never silently
                 // clear other rows with an empty/zero source.
                 if (preview.PurchaseCount > 0 && preview.PurchasePrice is decimal purchase)
                     Add($"Закупочную цену {purchase.ToString("N2", culture)} ₽ — всем таким же строкам ({preview.PurchaseCount})",
                         () => _ = SavePriceLikeAsync(selected.Id, "purchase_price", preview.ExpectedPlan("purchase_price"), SelectionCurrent),
-                        preview.PurchaseCount <= PriceLikeBatchPlan.MaxChanges);
+                        preview.PurchaseCount <= PriceLikeBatchPlan.MaxChanges && PriceReady("purchase_price"),
+                        writeGuard: _scopedReadNonce is null ? null : () => PriceReady("purchase_price"));
             }
         }
         if (realSelected)
