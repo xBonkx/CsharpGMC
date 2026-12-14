@@ -286,7 +286,8 @@ public static class Workspace
     }
 
     internal sealed record ScopedObjectNavigation(ObjectRow Object, IReadOnlyList<DocRow> Documents,
-        int? RestoredDocumentId, SqlWriteFeedCursor Cursor);
+        int? RestoredDocumentId, SqlWriteFeedCursor Cursor,
+        ObjectDocuments? Cards = null, NavigationMode? CardMode = null);
 
     // Reuse the canonical navigation projection inside the caller's owned
     // Snapshot. Only the affected object's documents/totals are read.
@@ -303,8 +304,22 @@ public static class Workspace
         if (obj.Archived || (restoredDocumentId is int target &&
             !metadata.Documents.Any(d => d.Id == target && d.ObjectId == objectId && !d.IsKpArchived)))
             throw new SqlWriteDependencyException("Восстановленный документ или объект изменился.");
-        var totals = Totals.ReadSelected(conn, metadata.Documents.Select(d => d.Id), token, tx, rehearsalSchema: 32)
-            .ToDictionary(t => t.Id);
+        // Whole-object restoration opens the existing card page. Reuse its
+        // totals for navigation; only read totals of documents outside the
+        // visible card mode separately.
+        var cardMode = restoredDocumentId is null
+            ? WorkspaceNavigationPolicy.ForObject(false, NavigationMode.Kp,
+                metadata.Documents.Select(d => d.Kind), obj.EmptyMode)
+            : (NavigationMode?)null;
+        var cards = cardMode is { } mode
+            ? ReadObjectDocuments(conn, obj, metadata.Documents, mode, token, tx, rehearsalSchema: 32)
+            : null;
+        var totals = cards?.Cards.ToDictionary(c => c.Id, c => c.Estimate.Totals)
+            ?? new Dictionary<int, ContractTotals>();
+        foreach (var total in Totals.ReadSelected(conn,
+            metadata.Documents.Where(d => !totals.ContainsKey(d.Id)).Select(d => d.Id),
+            token, tx, rehearsalSchema: 32))
+            totals.Add(total.Id, total);
         if (totals.Count != metadata.Documents.Count)
             throw new SqlWriteDependencyException("Не подтверждён состав восстановленного объекта.");
         var documents = metadata.Documents.Select(d =>
@@ -312,7 +327,12 @@ public static class Workspace
             var t = totals[d.Id];
             return d with { Materials = t.Materials, Smr = t.Smr, Total = t.Total, Positions = t.Positions };
         }).ToArray();
-        return new(obj, documents, restoredDocumentId, cursor);
+        if (cards is not null)
+        {
+            var byId = documents.ToDictionary(d => d.Id);
+            cards = cards with { Cards = cards.Cards.Select(card => card with { Document = byId[card.Id] }).ToArray() };
+        }
+        return new(obj, documents, restoredDocumentId, cursor, cards, cardMode);
     }
 
     private static (List<ObjectRow> Objects, List<DocRow> Documents) ReadNavigationMetadata(
@@ -373,9 +393,16 @@ public static class Workspace
         ReadObjectDocuments(conn, obj, allDocuments, mode, CancellationToken.None);
 
     public static ObjectDocuments ReadObjectDocuments(DbConnection conn, ObjectRow obj,
-        IReadOnlyList<DocRow> allDocuments, NavigationMode mode, CancellationToken token)
+        IReadOnlyList<DocRow> allDocuments, NavigationMode mode, CancellationToken token) =>
+        ReadObjectDocuments(conn, obj, allDocuments, mode, token, null, null);
+
+    private static ObjectDocuments ReadObjectDocuments(DbConnection conn, ObjectRow obj,
+        IReadOnlyList<DocRow> allDocuments, NavigationMode mode, CancellationToken token,
+        Microsoft.Data.SqlClient.SqlTransaction? transaction, int? rehearsalSchema)
     {
         token.ThrowIfCancellationRequested();
+        if (transaction is not null && (!ReferenceEquals(transaction.Connection, conn) || rehearsalSchema is null))
+            throw new InvalidOperationException("Transaction-bound cards require an explicitly validated schema.");
         var all = allDocuments.Where(d => d.ObjectId == obj.Id).ToList();
         var docs = Navigation.VisibleDocuments(obj, all, mode).ToList();
         var counted = CountedDocumentIds(docs, mode);
@@ -386,13 +413,13 @@ public static class Workspace
         {
             TagRules rules;
             using (StartupTrace.Measure("object_cards_tags"))
-                rules = TagRules.LoadWithNames(sql, out tags, token);
+                rules = TagRules.LoadWithNames(sql, out tags, token, transaction);
             token.ThrowIfCancellationRequested();
             using (StartupTrace.Measure("object_cards_estimate_projection"))
-                estimates = EstimateReader.LoadCardsSql(sql, docs.Select(doc => doc.Id), rules, token);
+                estimates = EstimateReader.LoadCardsSql(sql, docs.Select(doc => doc.Id), rules, token, transaction, rehearsalSchema);
             token.ThrowIfCancellationRequested();
             using (StartupTrace.Measure("object_cards_finance_projection"))
-                finances = FinanceReader.ReadForCards(sql, estimates.Values.Select(e => e.Totals).ToArray(), rules, token);
+                finances = FinanceReader.ReadForCards(sql, estimates.Values.Select(e => e.Totals).ToArray(), rules, token, transaction, rehearsalSchema);
         }
         else
         {
