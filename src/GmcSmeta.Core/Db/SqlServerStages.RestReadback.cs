@@ -1,0 +1,83 @@
+using System.Data;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+public static partial class SqlServerStages
+{
+    // A rest root can keep the same quantity while its source components
+    // change. Inspect the complete derived component graph in one read,
+    // repairing only the affected roots with the existing scaling helper.
+    // Unknown links and user-owned auxiliary data must never be discarded.
+    private static int VerifyAndRepairRestComponents(SqlConnection conn, SqlTransaction tx,
+        long fullId, long restId, IReadOnlyList<StageTableRow> rows,
+        IReadOnlyDictionary<long, StageExistingRowReader.Row> actual)
+    {
+        if (actual.Count == 0) return 0;
+        var sourceRows = rows.Where(r => actual.ContainsKey(r.SrcId)).ToDictionary(r => r.SrcId);
+        var repairs = Scan();
+        foreach (var (source, system) in repairs)
+        {
+            var root = actual[source];
+            RequireNoAllocationCascade(conn, tx, root.Id);
+            if (HasReference(conn, tx, "SELECT TOP(1) id FROM dbo.act_lines WHERE position_id IN " + StageRowPositionSet, root.Id))
+                throw new SqlWriteDependencyException("Комплектующие остатка связаны с КС-2.");
+            var row = sourceRows[source];
+            SyncStageChildren(conn, tx, restId, source, root.Id, system, row.Qty,
+                StageAllocationCommandPolicy.ComputedRest(row.Rest));
+        }
+        if (repairs.Count != 0 && Scan().Count != 0)
+            throw new InvalidDataException("Не подтверждены количества комплектующих остатка.");
+        return repairs.Count;
+
+        Dictionary<long, long> Scan()
+        {
+            using var cmd = new SqlCommand("""
+                SELECT p.stage_src,p.id,p.system_id,s.id,s.qty,d.id,d.qty,d.formulas,
+                    CASE WHEN ss.contract_id=@full AND
+                        NOT EXISTS(SELECT 1 FROM dbo.positions nested WHERE nested.parent_id=s.id)
+                        THEN 1 ELSE 0 END
+                FROM dbo.positions p JOIN dbo.systems ps ON ps.id=p.system_id
+                JOIN dbo.positions s ON s.parent_id=p.stage_src AND s.out_of_kp=0
+                JOIN dbo.systems ss ON ss.id=s.system_id
+                LEFT JOIN dbo.positions d ON d.parent_id=p.id AND d.stage_src=s.id
+                WHERE ps.contract_id=@rest AND p.parent_id IS NULL AND p.stage_src IS NOT NULL AND p.out_of_kp=0;
+                SELECT TOP(1) p.id FROM dbo.positions p JOIN dbo.systems ps ON ps.id=p.system_id
+                LEFT JOIN dbo.positions src ON src.id=p.stage_src
+                WHERE ps.contract_id=@rest AND p.parent_id IS NULL AND p.stage_src IS NOT NULL
+                  AND p.out_of_kp=0 AND (src.id IS NULL OR ps.stage_sys_src IS NULL OR ps.stage_sys_src<>src.system_id)
+                UNION ALL
+                SELECT TOP(1) d.id FROM dbo.positions d
+                JOIN dbo.positions p ON p.id=d.parent_id JOIN dbo.systems ps ON ps.id=p.system_id
+                LEFT JOIN dbo.positions s ON s.id=d.stage_src
+                WHERE ps.contract_id=@rest AND p.parent_id IS NULL AND p.stage_src IS NOT NULL AND p.out_of_kp=0
+                  AND (d.system_id<>p.system_id OR d.out_of_kp<>0 OR s.id IS NULL
+                    OR s.parent_id IS NULL OR s.parent_id<>p.stage_src OR s.out_of_kp<>0
+                    OR EXISTS(SELECT 1 FROM dbo.positions nested WHERE nested.parent_id=d.id));
+                """, conn, tx);
+            cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+            cmd.Parameters.Add("@rest", SqlDbType.BigInt).Value = restId;
+            using var reader = cmd.ExecuteReader();
+            var needsRepair = new Dictionary<long, long>();
+            var seen = new HashSet<long>();
+            while (reader.Read())
+            {
+                var source = SqlInteger.ReadInt64(reader, 0);
+                if (!sourceRows.TryGetValue(source, out var row) ||
+                    actual[source].Id != SqlInteger.ReadInt64(reader, 1) ||
+                    !seen.Add(SqlInteger.ReadInt64(reader, 3)) || reader.GetInt32(8) != 1)
+                    throw new SqlWriteDependencyException("Неоднозначный состав комплектующих остатка.");
+                var want = StageAllocationCommandPolicy.ScaleChild(reader.IsDBNull(4) ? 0d : reader.GetDouble(4),
+                    row.Qty, StageAllocationCommandPolicy.ComputedRest(row.Rest));
+                if (reader.IsDBNull(5) || reader.IsDBNull(6) ||
+                    !StageAllocationCommandPolicy.MatchesQuantity(Money.FromDouble(reader.GetDouble(6)), Money.FromDouble(want)) ||
+                    !string.IsNullOrEmpty(EstimateCellFormula.Read(reader.IsDBNull(7) ? "" : reader.GetString(7), "qty")))
+                    needsRepair[source] = SqlInteger.ReadInt64(reader, 2);
+            }
+            if (!reader.NextResult() || reader.Read() || reader.NextResult())
+                throw new SqlWriteDependencyException("Неверная связь позиции или комплектующего остатка.");
+            return needsRepair;
+        }
+    }
+}

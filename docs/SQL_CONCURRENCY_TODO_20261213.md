@@ -16,6 +16,8 @@
 
 [Потеря ACK после возобновления](S1_UNKNOWN_COMMIT_QUEUE_20261213.md):190/190 combined SQL PASS — unknown outcome в actual FIFO, exact journal reconciliation, новый контекст очереди, own Undo и terminal fence. Физическая потеря сети и WPF-владелец не проверены.
 
+14.12.2026 — R18 PARTIAL: existing calculated rest now checks its direct component graph under the allocation transaction even when the root quantity does not change; one batched scan, guarded targeted repair using existing SyncStageChildren/ScaleChild, repeat scan only after repair. Ambiguous links/auxiliary references refuse repair. Existing structural Pilot covers a drifted rest component on formula-only allocation. No compile/SQL/WPF/performance run; no DB/release. Other routes, exact cascades and normal UI remain open.
+
 ## Результат для сотрудников
 
 Независимые изменения сохраняются без общего замка программы **и без замка всей сметы**. Разные сметы, разные строки одной сметы и независимые поля одной строки не получают ложных конфликтов и не выстраиваются в общую очередь. Одна ячейка и действительно связанные операции согласуются с проверкой исходных значений. Чужие изменения не теряются; конфликт одной команды не сбрасывает остальные независимые правки; Undo отменяет только собственные подтверждённые изменения.

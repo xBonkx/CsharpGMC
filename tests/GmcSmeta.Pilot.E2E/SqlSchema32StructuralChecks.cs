@@ -369,6 +369,33 @@ internal static class SqlSchema32StructuralChecks
             "Allocation, components, formula or derived money not confirmed.");
         Check(Execute(staleAllocation.Intent,staleAllocation).State==SqlWriteExecutionState.Rejected,
             "Stale stage allocation applied.");
+        // Owned fixture only: simulate a drifted derived component whose
+        // parent quantity remains correct. A formula-only edit must repair
+        // it in the same transaction, without a second allocation writer.
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var drift=new SqlCommand("""
+                UPDATE p SET qty=999 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE sy.contract_id=@rest AND p.parent_id IS NOT NULL AND p.name=N'S1 creation component'
+                """,conn,tx);
+            drift.Parameters.Add("@rest",SqlDbType.BigInt).Value=restId;
+            Check(drift.ExecuteNonQuery()==1,"Missing owned rest component.");
+            tx.Commit();
+        }
+        var formulaOnly=Allocation(3m,"=2+1",session);
+        Applied(formulaOnly.Intent,formulaOnly);
+        var repaired=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT p.qty FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE sy.contract_id=@rest AND p.parent_id IS NOT NULL AND p.name=N'S1 creation component'
+                """,conn,tx);
+            cmd.Parameters.Add("@rest",SqlDbType.BigInt).Value=restId;
+            return SqlReadCancellation.Scalar(cmd,ct);
+        },default));
+        Check(Equals(repaired,2.8d),"Existing rest component was not repaired when root quantity stayed unchanged.");
         var editAllocation=Allocation(5m,"=2+3",session);
         var editAck=Applied(editAllocation.Intent,editAllocation);
         var inverseAllocation=editAllocation.CreateInverse(session,editAck,Guid.NewGuid());
