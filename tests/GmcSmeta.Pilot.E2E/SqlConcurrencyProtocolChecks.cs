@@ -73,6 +73,30 @@ internal static class SqlConcurrencyProtocolChecks
             Pass("transaction_owned_locks_released");
         }
 
+        // Failure at the second lock must not be mistaken for an implicit rollback.
+        using (var held = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        using (var partial = second.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteScopeLocks.Acquire(conn, held, new([new(Field(row, "note"), SqlWriteLockMode.Exclusive)]), 0);
+            try
+            {
+                SqlWriteScopeLocks.Acquire(second, partial, CellPlan(document, row, "note"), 0);
+                throw new InvalidOperationException("Partial lock acquisition unexpectedly succeeded.");
+            }
+            catch (SqlWriteScopeLockException ex) when (ex.ReturnCode == -1 && ex.FailedIndex == 1) { }
+
+            using var observer = new SqlConnection(cs);
+            observer.Open();
+            var parentPlan = new SqlWriteScopePlan([new(Structure(document), SqlWriteLockMode.Exclusive)]);
+            ExpectBlocked(observer, parentPlan);
+            partial.Rollback();
+            using var afterRollback = observer.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteScopeLocks.Acquire(observer, afterRollback, parentPlan, 0);
+            afterRollback.Rollback();
+            held.Rollback();
+            Pass("partial_scope_acquisition_rollback_releases_prefix");
+        }
+
         // Test-only receipt table. No existing product table is rebuilt or migrated.
         using (var ddl = new SqlCommand("CREATE TABLE dbo.__sql_concur_probe_receipts(" +
                    "operation_id uniqueidentifier NOT NULL PRIMARY KEY,document_id int NOT NULL," +
@@ -87,6 +111,18 @@ internal static class SqlConcurrencyProtocolChecks
         }
         using (var track = new SqlCommand("ALTER TABLE dbo.__sql_concur_probe_receipts ENABLE CHANGE_TRACKING", conn))
             track.ExecuteNonQuery();
+
+        using (var readTx = conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            try
+            {
+                SqlWriteScopeLocks.Acquire(conn, readTx, CellPlan(document, row, "note"), 0);
+                throw new InvalidOperationException("Snapshot accepted by write scope acquisition.");
+            }
+            catch (InvalidOperationException ex) when (ex.Message.StartsWith("Scope locks require READ COMMITTED", StringComparison.Ordinal)) { }
+            readTx.Rollback();
+        }
+        Pass("snapshot_write_scope_rejected");
 
         var firstOperation = Guid.NewGuid();
         var secondOperation = Guid.NewGuid();

@@ -58,6 +58,8 @@ public static class SqlWriteScopeLocks
         if (plan.Requests.Count > MaxRequests) throw new ArgumentException("Scope plan exceeds the bounded SQL parameter budget.", nameof(plan));
         if (!ReferenceEquals(transaction.Connection, connection))
             throw new InvalidOperationException("Scope locks require the caller's active transaction on this connection.");
+        if (transaction.IsolationLevel != IsolationLevel.ReadCommitted)
+            throw new InvalidOperationException("Scope locks require READ COMMITTED; Snapshot is only for readback.");
         SqlWriteClientAdmission.RequireScopedPilot(connection);
 
         BindAcquisition(command, plan, lockTimeoutMs, prefixCount);
