@@ -141,27 +141,53 @@ public partial class EstimateView
     };
 
     private bool CanEditScopedMaterialsCell(MaterialsRow row, string column) =>
-        _estimate is { Locked: false } estimate && ScopedEstimateReady(estimate) &&
-        _visibleEstimateMode == "materials" && !_materialsLoading && !_materialsBusy &&
-        !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
-        _materialsRevision == _serverRevision && _materialsData is { Locked: false } &&
-        _scopedMaterialsCursor is { } cursor && _scopedCursor is { } owner &&
-        cursor.ProtocolEpoch == owner.ProtocolEpoch &&
-        cursor.TrackingStartVersion == owner.TrackingStartVersion &&
-        cursor.JournalTableObjectId == owner.JournalTableObjectId &&
-        !row.IsSystemHeader && !row.IsGroup && !row.IsSub && !row.IsWork &&
-        row.PositionId > 0 && MaterialsGrid?.Items.Contains(row) == true &&
-        _materialsById.TryGetValue(row.PositionId, out var source) &&
-        source.ParentId is null && !source.IsAreaSummary && Equals(row.Source, source) &&
-        ScopedMaterialsField(column) is { } field &&
-        _scopedMaterialsCells is { } originals &&
-        (field == "cost_note" ? originals.AdditionalText.ContainsKey((row.PositionId, field)) :
-            originals.Numbers.ContainsKey((row.PositionId, field)));
+        ScopedMaterialsField(column) is { } field && ScopedMaterialsTargets(row, field) is not null;
+
+    // One admission/target planner at both edit start and commit. A group
+    // represents every matching top position, not just its visible children.
+    private long[]? ScopedMaterialsTargets(MaterialsRow row, string field)
+    {
+        if (_estimate is not { Locked: false } estimate || !ScopedEstimateReady(estimate) ||
+            _visibleEstimateMode != "materials" || _materialsLoading || _materialsBusy ||
+            _materialsSearchDirty || _materialsViewProjection.IsPending ||
+            _materialsRevision != _serverRevision || _materialsData is not { Locked: false } ||
+            _scopedMaterialsCursor is not { } cursor || _scopedCursor is not { } owner ||
+            cursor.ProtocolEpoch != owner.ProtocolEpoch ||
+            cursor.TrackingStartVersion != owner.TrackingStartVersion ||
+            cursor.JournalTableObjectId != owner.JournalTableObjectId ||
+            row.IsSystemHeader || row.IsSub || row.IsWork ||
+            MaterialsGrid?.Items.Contains(row) != true || _scopedMaterialsCells is not { } originals)
+            return null;
+
+        bool Eligible(long id) => id > 0 && _materialsById.TryGetValue(id, out var source) &&
+            source.ParentId is null && !source.Work && !source.IsAreaSummary &&
+            (field == "cost_note" ? originals.AdditionalText.ContainsKey((id, field)) :
+                originals.Numbers.ContainsKey((id, field)));
+
+        if (!row.IsGroup)
+            return Eligible(row.PositionId) && Equals(row.Source, _materialsById[row.PositionId])
+                ? new[] { row.PositionId } : null;
+
+        // Supplier-dependent and filtered groups have separate semantics.
+        // Do not infer their membership or silently change hidden rows.
+        if (_materialsMode != "same" || field is not ("price" or "purchase_price") ||
+            !string.IsNullOrWhiteSpace(MaterialsSearch?.Text) ||
+            MaterialsNoCostToggle?.IsChecked == true || MaterialsNoPriceToggle?.IsChecked == true ||
+            (MaterialsSystemFilter?.SelectedItem as MatSystemOption)?.Id is not null ||
+            row.MemberIds.Length is < 2 or > SqlPurchasePriceWriteCommand.MaxPositions ||
+            !row.MemberIds.All(Eligible))
+            return null;
+        var key = MaterialsMerge.IdentityKey(row.Name, row.Unit);
+        var ids = row.MemberIds.Order().ToArray();
+        return _materialsTop.Where(p => MaterialsMerge.IdentityKey(p.Name, p.Unit) == key)
+            .Select(p => p.Id).Order().SequenceEqual(ids) ? ids : null;
+    }
 
     private bool TrySubmitScopedMaterialsCell(MaterialsRow row, string column, string input)
     {
-        if (!CanEditScopedMaterialsCell(row, column) || _scopedReadNonce is not { } nonce ||
-            ScopedMaterialsField(column) is not { } field || _scopedMaterialsCells is not { } originals)
+        if (ScopedMaterialsField(column) is not { } field ||
+            ScopedMaterialsTargets(row, field) is not { } ids ||
+            _scopedReadNonce is not { } nonce || _scopedMaterialsCells is not { } originals)
             return false;
         // The visible numeric editor has the same no-op rule as the legacy
         // grid, including a formatted zero or empty plan and retained formula.
@@ -178,18 +204,22 @@ public partial class EstimateView
             SqlWritePreparedCommand prepared;
             if (field == "cost_note")
             {
-                var command = SqlSchema32NoteCommand.Create(nonce, originals.AdditionalText[(row.PositionId, field)],
+                var command = SqlSchema32NoteCommand.Create(nonce, originals.AdditionalText[(ids[0], field)],
                     Guid.NewGuid(), _scopedSession, input.Trim());
                 prepared = SqlWriteExecutor.Prepare(command.Intent, command);
             }
             else
             {
-                var command = SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, originals.Numbers[(row.PositionId, field)],
-                    Guid.NewGuid(), _scopedSession, input.Trim());
+                var rows = ids.Select(id => originals.Numbers[(id, field)]).ToArray();
+                var operation = Guid.NewGuid();
+                var command = row.IsGroup
+                    ? SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, rows, operation, _scopedSession,
+                        ids.ToDictionary(id => id, _ => input.Trim()), Guid.NewGuid(),
+                        SqlCostGroupOriginal.FromOwnedMaterials(rows, row.Name, row.Unit))
+                    : SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, _scopedSession, input.Trim());
                 prepared = SqlWriteExecutor.Prepare(command.Intent, command);
             }
-            _ = SubmitScopedCellAsync(prepared,
-                new[] { row.PositionId }, "Материалы: " + row.Name, field, input);
+            _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input);
             return true;
         }
         catch (Exception ex) { SetStatus(ex.Message, true); return false; }
