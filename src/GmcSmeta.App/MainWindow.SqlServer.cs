@@ -349,6 +349,57 @@ public partial class MainWindow
             SynchronizeNavigation(doc, rebuildTree: true);
     }
 
+    // The source is still the exact owner of the verified restoration.
+    // Patch only its affected object, not unrelated cached navigation rows.
+    // A restored document must open through the same admitted protocol.
+    internal void PublishScopedTrashNavigation(EstimateView source, Workspace.ScopedObjectNavigation navigation)
+    {
+        if (_startupClosed || _serverConn is null || _sqlConnectionString is not { } connection ||
+            source.ScopedNonce is not { } nonce || source.ScopedCursor != navigation.Cursor ||
+            !ReferenceEquals(PageHost.Content, source) || !source.CanOpenOwnedFiles(connection, nonce)) return;
+        try
+        {
+            var obj = navigation.Object;
+            var restored = navigation.RestoredDocumentId is int target
+                ? navigation.Documents.Single(d => d.Id == target && d.ObjectId == obj.Id) : null;
+            if (restored is not null && _estimateCache.TryGetValue(restored.Id, out var cached) &&
+                !cached.CanTransferDocument)
+                throw new InvalidOperationException("Восстановленный документ уже содержит незавершённые локальные операции.");
+            ++_navigationDataGeneration;
+            CancelNavigationRefresh();
+            _objects.RemoveAll(o => o.Id == obj.Id);
+            _objects.Add(obj);
+            _docs.RemoveAll(d => d.ObjectId == obj.Id);
+            _docs.AddRange(navigation.Documents);
+            if (restored is null)
+            {
+                // Object-card ownership belongs to the general scoped shell
+                // (R62/R63). Publish the restored node now, but do not enter
+                // its legacy revision-based page from this scoped editor.
+                RefreshNavigation();
+                StatusText.Text = $"Объект «{obj.Name}» восстановлен и появился в списке.";
+                return;
+            }
+
+            _pendingEstimateFocus = null;
+            _pendingEstimateActs = false;
+            _estimateCache.Remove(restored.Id);
+            _estimateCacheOrder.Remove(restored.Id);
+            var page = new EstimateView(_serverConn, restored, connection, nonce);
+            CacheEstimate(restored.Id, page);
+            ShowPage(page);
+            _selectedObject = null;
+            _openDocumentId = restored.Id;
+            SynchronizeNavigation(restored, rebuildTree: true);
+            CompleteEstimateOpen(restored, page, loading: true);
+        }
+        catch (Exception ex)
+        {
+            LogError(ex);
+            StatusText.Text = "Восстановление подтверждено; не удалось открыть результат: " + ex.Message;
+        }
+    }
+
     /// <summary>
     /// Open a stage from the embedded estimate stage card. The existing main
     /// window remains the sole owner of navigation and document selection.
