@@ -40,6 +40,11 @@ public sealed class SqlWriteNotificationTests
         Assert.Throws<InvalidDataException>(() => Decode([.. payload, 0]));
         var badVersion = payload.ToArray(); badVersion[0] = 100;
         Assert.Throws<InvalidDataException>(() => Decode(badVersion));
+        // Header 88 + entity/id/length 16. The v1 writer always emits lowercase fields.
+        var alias = payload.ToArray();
+        Assert.Equal((byte)'n', alias[104]);
+        alias[104] = (byte)'N';
+        Assert.Throws<InvalidDataException>(() => Decode(alias));
     }
 
     [Fact]
