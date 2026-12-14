@@ -57,6 +57,25 @@ public static class ActQuantityFormulas
 
     private static readonly Regex Junk = new("\\s+", RegexOptions.Compiled);
 
+    // Share the stored grammar and stable-ID validation with readers that
+    // preserve a foreign formula without recalculating that foreign act.
+    private static (string Text,HashSet<long> References) ParseStored(string formula)
+    {
+        var text=Junk.Replace(formula,"").TrimStart('=')
+            .Replace(',', '.').Replace('−', '-').Replace('–', '-');
+        if(text.Length>1024 || text.Contains("**") ||
+            !Regex.IsMatch(Stored.Replace(text,"0"),"^[0-9+*/().-]+$"))
+            throw new InvalidOperationException("Проверьте формулу объёма.");
+        return (text,Stored.Matches(text).Select(m=>long.Parse(m.Groups[1].Value,CultureInfo.InvariantCulture)).ToHashSet());
+    }
+
+    internal static void RequireAllowedStoredReferences(string formula,IReadOnlySet<long> sources)
+    {
+        var (_,references)=ParseStored(formula);
+        if(references.Count==0 || !references.IsSubsetOf(sources))
+            throw new InvalidOperationException("Ссылка должна вести на позицию сметы в этом акте.");
+    }
+
     /// <summary>
     /// Пересчитать значения формул без изменения строк (act_qty.calculate).
     /// lines: qty-формулы текущих строк; edits: (новое количество, новая формула);
@@ -82,14 +101,8 @@ public static class ActQuantityFormulas
         var graph = new Dictionary<long, List<long>>();
         foreach (var pid in formulas.Keys.ToList())
         {
-            var text = Junk.Replace(formulas[pid], "").TrimStart('=')
-                .Replace(',', '.').Replace('−', '-').Replace('–', '-');
-            if (text.Length > 1024 || text.Contains("**") ||
-                !Regex.IsMatch(Stored.Replace(text, "0"), "^[0-9+*/().-]+$"))
-                throw new InvalidOperationException("Проверьте формулу объёма.");
+            var (text,refs)=ParseStored(formulas[pid]);
             formulas[pid] = text;
-            var refs = Stored.Matches(text).Select(m => long.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture))
-                .ToHashSet();
             if (edits.ContainsKey(pid) && !refs.IsSubsetOf(sources.Select(s => s)))
                 throw new InvalidOperationException("Ссылка должна вести на позицию сметы в этом акте.");
             graph[pid] = refs.Where(refs_ => formulas.ContainsKey(refs_)).ToList();

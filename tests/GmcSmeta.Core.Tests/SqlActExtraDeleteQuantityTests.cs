@@ -19,6 +19,23 @@ public sealed class SqlActExtraDeleteQuantityTests
     }
 
     [Fact]
+    public void LinkedDeletionRequiresExplicitValidatedReferenceMode()
+    {
+        var own=Own with {Formula="@12*2"};
+        var peer=SignedPeer with {Line=SignedPeer.Line with {Formula="@13*3"}};
+        Assert.Throws<SqlWriteDependencyException>(()=>
+            SqlActExtraCommand.RequireExactDeletionQuantity(Shared,own,[peer]));
+        SqlActExtraCommand.RequireExactDeletionQuantity(Shared,own,[peer],linkedReferencesVerified:true);
+        var sources=new HashSet<long>{12,13};
+        GmcSmeta.Core.Domain.ActQuantityFormulas.RequireAllowedStoredReferences(own.Formula,sources);
+        GmcSmeta.Core.Domain.ActQuantityFormulas.RequireAllowedStoredReferences(peer.Line.Formula,sources);
+        Assert.Throws<InvalidOperationException>(()=>
+            GmcSmeta.Core.Domain.ActQuantityFormulas.RequireAllowedStoredReferences("@7+1",sources));
+        Assert.Throws<InvalidOperationException>(()=>
+            GmcSmeta.Core.Domain.ActQuantityFormulas.RequireAllowedStoredReferences("@12**2",sources));
+    }
+
+    [Fact]
     public void DeleteRefusesUnsafeLinksWrongAggregateAndAmbiguousPeerSet()
     {
         Assert.Throws<SqlWriteDependencyException>(() =>

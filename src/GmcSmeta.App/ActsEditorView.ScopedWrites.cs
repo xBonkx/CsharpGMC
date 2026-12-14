@@ -49,12 +49,13 @@ public partial class ActsEditorView
         row.OutOfKp && row.InAct && !row.IsSection;
 
     private async Task<SqlActExtraCommand.Original> ReadScopedExtraAsync(ActCommandTarget target,
-        SqlServerActs.ActSheetData sheet,long systemId)
+        SqlServerActs.ActSheetData sheet,long systemId,long? linkedDeletionTarget=null)
     {
         if(!ScopedExtraCanSubmit || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet))
             throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
         var basis=await SqlActExtraCommand.CaptureForSheetAsync(target.ConnectionString,target.ScopedNonce!,
-            target.ContractId,target.ActId,systemId,sheet,target.ScopedCursor!.ProtocolEpoch);
+            target.ContractId,target.ActId,systemId,sheet,target.ScopedCursor!.ProtocolEpoch,
+            linkedDeletionTarget:linkedDeletionTarget);
         if(!ScopedExtraCanSubmit || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet))
             throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
         return basis;
@@ -68,7 +69,7 @@ public partial class ActsEditorView
         try
         {
             if(!current() || !ScopedExtraRowAvailable(row) || _sheet is not { } sheet) return;
-            var basis=await ReadScopedExtraAsync(target,sheet,row.SystemId);
+            var basis=await ReadScopedExtraAsync(target,sheet,row.SystemId,row.PositionId);
             if(!current() || !ScopedExtraRowAvailable(row)) return;
             if(!Confirm("Удаление доппозиции","Удалить из КС-2 позицию «"+row.Name+"»?")) return;
             if(!current() || !ScopedExtraRowAvailable(row) || !GridEditInteraction.TryCommitEditor(ActGrid) || !current()) return;
@@ -280,7 +281,8 @@ public partial class ActsEditorView
             // Finish WPF's current edit before the asynchronous capture. Do
             // not retain an editor that may belong to a newer cell afterward.
             await Task.Yield();
-            var basis=await ReadScopedExtraAsync(target,sheet,row.SystemId);
+            var basis=await ReadScopedExtraAsync(target,sheet,row.SystemId,
+                parsed.Quantity<=0.000001m ? row.PositionId : null);
             if(!ScopedExtraRowAvailable(row) || GridEditInteraction.HasPendingEdit(ActGrid) ||
                 ScopedChargeHasPendingInput())
                 throw new InvalidOperationException("Появился новый ввод; объём доппозиции не отправлен.");

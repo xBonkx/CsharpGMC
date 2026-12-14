@@ -1805,12 +1805,31 @@ internal static class SqlSchema32ActChargeChecks
         Check(ExtraBasis().Positions.SequenceEqual(movedExtra.Positions) &&
             ExtraBasis().Lines.SequenceEqual(movedExtra.Lines),"Extra move redo did not restore the confirmed result.");
         ExtraApplied(moveRedo.CreateInverse(peer,moveRedoAck,Guid.NewGuid()));
-        var privateDeleteBasis=ExtraBasis();
+        void SeedExtraFormula(long act,long position,string formula)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var cmd=new SqlCommand("UPDATE dbo.act_lines SET qty_formula=@formula WHERE act_id=@act AND position_id=@pos",conn,tx);
+            cmd.Parameters.Add("@formula",SqlDbType.NVarChar,-1).Value=formula;
+            cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=act;
+            cmd.Parameters.Add("@pos",SqlDbType.BigInt).Value=position;
+            Check(cmd.ExecuteNonQuery()==1,"Synthetic extra formula seed missing line.");
+            tx.Commit();
+        }
+        SqlActExtraCommand.Original LinkedDeleteBasis(long id)=>Await(SqlActExtraCommand.CaptureOwnedSchema32Async(
+            cs,nonce,linked[1],extraActId,sectionId,linkedDeletionTarget:id));
+        SeedExtraFormula(extraActId,extraId,"@"+secondExtraId+"*0+2");
+        Refuse(()=>LinkedDeleteBasis(extraId)); // Extras cannot be formula sources.
+        SeedExtraFormula(extraActId,extraId,"@"+annexMissing+"*0+2");
+        Refuse(()=>ExtraBasis()); // Linked deletion cannot admit another mutation.
+        var privateDeleteBasis=LinkedDeleteBasis(extraId);
+        Refuse(()=>SqlActExtraCommand.Edit(nonce,privateDeleteBasis,extraId,"wrong","шт",10m,Guid.NewGuid(),session));
         var privateDeleteLine=privateDeleteBasis.Lines.Single(l=>l.PositionId==extraId);
         var privateProof=new SqlActExtraCommand.DeletionProof(extraId,privateDeleteLine.Id,false,0);
         SqlActExtraCommand.Original VerifyDeletedExtra(SqlActExtraCommand.DeletionProof proof) =>
             Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
-                SqlActExtraCommand.Read(conn,tx,linked[1],extraActId,sectionId,ct,proof),default));
+                SqlActExtraCommand.Read(conn,tx,linked[1],extraActId,sectionId,ct,proof,proof.PositionId),default));
         void RefuseDeletionProof(SqlActExtraCommand.DeletionProof proof)
         {
             try { _=VerifyDeletedExtra(proof); }
@@ -1960,11 +1979,13 @@ internal static class SqlSchema32ActChargeChecks
             seed.ExecuteNonQuery();
             tx.Commit();
         }
-        var detachBasis=ExtraBasis();
+        SeedExtraFormula(extraActId,sharedId,"@"+annexMissing+"*0+2");
+        SeedExtraFormula(linked[4],sharedId,"@"+annexMissing+"*0+3");
+        var detachBasis=LinkedDeleteBasis(sharedId);
         var detachLine=detachBasis.Lines.Single(l=>l.PositionId==sharedId);
         var detachProof=new SqlActExtraCommand.DeletionProof(sharedId,detachLine.Id,true,1);
         RefuseDeletionProof(detachProof);
-        var detach=SqlActExtraCommand.Delete(nonce,detachBasis,sharedId,Guid.NewGuid(),session);
+        var detach=SqlActExtraCommand.SetQuantity(nonce,detachBasis,sharedId,0m,Guid.NewGuid(),session);
         var staleDetach=SqlActExtraCommand.Delete(nonce,detachBasis,sharedId,Guid.NewGuid(),peer);
         var detachAck=ExtraApplied(detach);
         var detached=VerifyDeletedExtra(detachProof);
@@ -1978,6 +1999,9 @@ internal static class SqlSchema32ActChargeChecks
                 c.Target.Id==detachLine.Id && c.Target.Field=="extra_exists" && Equals(c.After.Value,false)) &&
             ExtraWrite(detach).AlreadyRecorded && ExtraWrite(staleDetach).State==SqlWriteExecutionState.Rejected,
             "Shared detach changed signed data, lost exact identity evidence or accepted a stale write.");
+        // Restore the synthetic historical formula only after checking that
+        // the scoped deletion left the signed reference unchanged.
+        SeedExtraFormula(linked[4],sharedId,sharedBasis.PeerLines.Single(p=>p.Line.PositionId==sharedId).Line.Formula);
         var clearedExtra=ExtraBasis();
         Check(clearedExtra.Positions.Where(p=>p.Id!=sharedId).SequenceEqual(emptyExtra.Positions) &&
             clearedExtra.Lines.SequenceEqual(emptyExtra.Lines) && clearedExtra.Smr==emptyExtra.Smr,
