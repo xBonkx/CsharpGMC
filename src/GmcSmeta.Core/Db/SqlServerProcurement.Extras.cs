@@ -42,6 +42,19 @@ public static partial class SqlServerProcurement
         if (rev is null) return ExtraResult.Fail("Отсутствует meta.rev.", expectedRevision);
         if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
             return ExtraResult.Fail("Данные изменены. Обновите закупки.", rev);
+        var applied = ApplyAddExtra(conn, tx, contractId, targetSystemId, name, unit, qty, purchaseCost);
+        if (!applied.Saved) return applied with { Revision = rev };
+        var next = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        tx.Commit();
+        return applied with { Revision = next };
+    }
+
+    // One business implementation for the legacy and scoped transaction owner.
+    // The operation marker is written atomically with the created row.
+    private static ExtraResult ApplyAddExtra(SqlConnection conn, SqlTransaction tx, int contractId,
+        long? targetSystemId, string name, string unit, decimal qty, decimal? purchaseCost, Guid? operation = null)
+    {
+        if (!ReferenceEquals(tx.Connection, conn)) throw new InvalidOperationException("Требуется активная транзакция.");
         var objectId = 0L;
         using (var contract = new SqlCommand(
             "SELECT c.object_id,c.locked FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK) " +
@@ -50,10 +63,10 @@ public static partial class SqlServerProcurement
         {
             contract.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
             using var reader = contract.ExecuteReader();
-            if (!reader.Read()) return ExtraResult.Fail("Договор не найден.", rev);
+            if (!reader.Read()) return ExtraResult.Fail("Договор не найден.", "");
             objectId = Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
             if (Convert.ToBoolean(reader.GetValue(1), CultureInfo.InvariantCulture))
-                return ExtraResult.Fail("Подписанный документ заблокирован.", rev);
+                return ExtraResult.Fail("Подписанный документ заблокирован.", "");
         }
         var systemId = targetSystemId ?? 0L;
         if (systemId == 0)
@@ -68,10 +81,11 @@ public static partial class SqlServerProcurement
             else
             {
                 using var create = new SqlCommand(
+                    "SET NOCOUNT ON; DECLARE @created TABLE(id bigint NOT NULL); " +
                     "INSERT dbo.systems (contract_id,name,[order],parent_id,smr_amount,heading,source_num,stage_sys_src) " +
-                    "OUTPUT INSERTED.id VALUES (@id,N'Вне КП'," +
+                    "OUTPUT INSERTED.id INTO @created VALUES (@id,N'Вне КП'," +
                     "(SELECT COALESCE(MAX([order]),-1)+1 FROM dbo.systems WHERE contract_id=@id)," +
-                    "NULL,NULL,N'',N'',NULL)", conn, tx);
+                    "NULL,NULL,N'',N'',NULL); SELECT id FROM @created;", conn, tx);
                 create.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
                 systemId = SqlInteger.RequireInt64(create.ExecuteScalar());
             }
@@ -82,16 +96,17 @@ public static partial class SqlServerProcurement
             scope.Parameters.Add("@sys", SqlDbType.BigInt).Value = systemId;
             scope.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             if (SqlInteger.RequireInt64(scope.ExecuteScalar()) != 1)
-                return ExtraResult.Fail("Выбранная система не принадлежит договору.", rev);
+                return ExtraResult.Fail("Выбранная система не принадлежит договору.", "");
         }
         long id;
         using (var insert = new SqlCommand(
+            "SET NOCOUNT ON; DECLARE @created TABLE(id bigint NOT NULL); " +
             "INSERT dbo.positions (system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price," +
             "purchase_price,note,extra_json,source_row,[order],out_of_kp,formulas,stage_src,area_manual," +
             "work_price,cost_note,cost_color,work_sell,work_cost) " +
-            "OUTPUT INSERTED.id VALUES (@system,NULL,NULL,N'',N'',@name,@unit,@qty,0," +
+            "OUTPUT INSERTED.id INTO @created VALUES (@system,NULL,NULL,N'',N'',@name,@unit,@qty,0," +
             "NULL,N'',N'',NULL,(SELECT COALESCE(MAX([order]),-1)+1 FROM dbo.positions WHERE system_id=@system)," +
-            "1,N'',NULL,NULL,NULL,N'',N'',NULL,NULL)", conn, tx))
+            "1,N'',NULL,NULL,NULL,N'',N'',NULL,NULL); SELECT id FROM @created;", conn, tx))
         {
             insert.Parameters.Add("@system", SqlDbType.BigInt).Value = systemId;
             insert.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = name.Trim();
@@ -109,7 +124,8 @@ public static partial class SqlServerProcurement
             cost.Parameters.Add("@cost", SqlDbType.Float).Value = (double)purchaseCost.Value;
             cost.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = name.Trim();
             cost.Parameters.Add("@user", SqlDbType.NVarChar, 255).Value = ChangeLog.CurrentUser;
-            cost.ExecuteNonQuery();
+            if (SqlDmlCount.Execute(cost) != 1)
+                throw new DBConcurrencyException("Закупочная строка не создана.");
         }
         using (var log = new SqlCommand(
             "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id) " +
@@ -117,14 +133,14 @@ public static partial class SqlServerProcurement
         {
             log.Parameters.Add("@user", SqlDbType.NVarChar, 255).Value = ChangeLog.CurrentUser;
             log.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-            log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = "вне КП: " + name.Trim();
+            log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = "вне КП: " + name.Trim() +
+                (operation is Guid op ? SqlActLifecycleCommand.CreationMarker(op) : "");
             log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             log.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
-            log.ExecuteNonQuery();
+            if (SqlDmlCount.Execute(log) != 1)
+                throw new DBConcurrencyException("Запись журнала создания не подтверждена.");
         }
-        var next = SqlServerDatabase.BumpPositionRevision(conn, tx);
-        tx.Commit();
-        return new ExtraResult(true, id, null, next);
+        return new ExtraResult(true, id, null, "");
     }
 
     /// <summary>Change only an existing out-of-KP row, without changing client selling price.</summary>
