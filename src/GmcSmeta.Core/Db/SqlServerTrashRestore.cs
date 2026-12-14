@@ -148,17 +148,27 @@ public static partial class SqlServerTrash
     }
 
     internal sealed record RestoreRecord(string Kind, string Title, string ObjectName, string Payload, long Rows);
+    internal const int MaxStageRestorePayloadChars = 16 * 1024 * 1024;
 
     internal static RestoreRecord ReadRestoreRecord(SqlConnection conn, SqlTransaction tx, long trashId,
-        bool forWrite = false, CancellationToken token = default)
+        bool forWrite = false, CancellationToken token = default, bool boundedStage = false)
     {
         var hint = forWrite ? " WITH (UPDLOCK,HOLDLOCK)" : "";
+        // Keep the existing stage restore character limit, but reject before
+        // transmitting or materializing an oversized nvarchar(max).
+        var data = boundedStage
+            ? "CASE WHEN DATALENGTH(data) BETWEEN 2 AND @maxBytes THEN data END"
+            : "data";
         using var cmd = new SqlCommand(
-            "SELECT kind,title,object_name,data,[rows] FROM dbo.trash" + hint + " WHERE id=@id", conn, tx);
+            "SELECT kind,title,object_name," + data + ",[rows] FROM dbo.trash" + hint + " WHERE id=@id", conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = trashId;
+        if (boundedStage)
+            cmd.Parameters.Add("@maxBytes", SqlDbType.Int).Value = MaxStageRestorePayloadChars * 2;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
         if (!r.Read()) throw new SqlWriteDependencyException("Запись корзины не найдена.");
+        if (boundedStage && r.IsDBNull(3))
+            throw new SqlWriteDependencyException("Снимок этапа пуст или превышает допустимый размер восстановления.");
         string Text(int i) => r.IsDBNull(i) ? "" : Convert.ToString(r.GetValue(i), CultureInfo.InvariantCulture) ?? "";
         var record = new RestoreRecord(Text(0), Text(1), Text(2), Text(3),
             r.IsDBNull(4) ? 0 : SqlInteger.ReadInt64(r, 4));
