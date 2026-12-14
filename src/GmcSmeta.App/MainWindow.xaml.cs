@@ -772,21 +772,27 @@ public partial class MainWindow : Window
         menu.IsOpen = true;
     }
 
-    private sealed record DocumentFileRoute(string Connection, EstimateView? ScopedOwner, string? Nonce);
+    private sealed record DocumentFileRoute(string Connection, EstimateView? ScopedOwner, string? Nonce,
+        long NavigationGeneration);
 
     private DocumentFileRoute? CaptureDocumentFileRoute(string connection)
     {
-        if (connection != _sqlConnectionString) return null;
-        if (PageHost.Content is EstimateView { ScopedNonce: { } nonce } owner)
-            return owner.CanOpenOwnedFiles(connection, nonce) ? new(connection, owner, nonce) : null;
-        return new(connection, null, null);
+        if (_startupClosed || connection != _sqlConnectionString) return null;
+        // An explicitly admitted shell retains its protocol after leaving an
+        // estimate. Object cards and the tree must not reopen legacy windows.
+        var nonce = ScopedShellNonce;
+        if (nonce is not null && PageHost.Content is EstimateView owner)
+            return owner.CanOpenOwnedFiles(connection, nonce)
+                ? new(connection, owner, nonce, _estimateOpenGeneration) : null;
+        return new(connection, null, nonce, _estimateOpenGeneration);
     }
 
     private bool DocumentFileRouteCurrent(DocumentFileRoute route) =>
-        route.Connection == _sqlConnectionString &&
+        !_startupClosed && route.Connection == _sqlConnectionString &&
+        route.NavigationGeneration == _estimateOpenGeneration && route.Nonce == ScopedShellNonce &&
         (route.ScopedOwner is { } owner
             ? ReferenceEquals(PageHost.Content, owner) && owner.CanOpenOwnedFiles(route.Connection, route.Nonce!)
-            : PageHost.Content is not EstimateView { ScopedNonce: not null });
+            : route.Nonce is null || PageHost.Content is not EstimateView);
 
     private void AddDocumentFileMenu(ContextMenu menu, DocRow doc, Func<bool>? menuTarget = null)
     {
