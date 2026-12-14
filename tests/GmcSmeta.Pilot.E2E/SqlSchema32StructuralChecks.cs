@@ -343,6 +343,12 @@ internal static class SqlSchema32StructuralChecks
             "Stage system money and parent aggregate not confirmed.");
         Check(Execute(delayedMoneyUndo.Intent,delayedMoneyUndo).State==SqlWriteExecutionState.Rejected,
             "Stage money inverse overwrote a later system-mode change.");
+        var modeUndo=systemMoney.CreateInverse(session,systemAck,Guid.NewGuid());
+        var modeUndoAck=Applied(modeUndo.Intent,modeUndo);
+        Check(StageMoneyBasis().Digest==systemBasis.Digest,"Own mode conversion inverse lost the old native mode or system values.");
+        var modeRedo=modeUndo.CreateInverse(session,modeUndoAck,Guid.NewGuid());
+        Applied(modeRedo.Intent,modeRedo);
+        Check(StageMoneyBasis().Digest==systemAfter.Digest,"Own mode conversion redo did not restore the system mode.");
         var nextSystems=SqlStageTargetCommand.CreateSystemsOwnedSchema32(nonce,systemAfter,
             systemAmounts.ToDictionary(p=>p.Key,_=>23.75m),Guid.NewGuid(),peer);
         var nextSystemsAck=Applied(nextSystems.Intent,nextSystems);
@@ -381,7 +387,8 @@ internal static class SqlSchema32StructuralChecks
             using var seed=new SqlCommand("""
                 WITH numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<@count)
                 INSERT dbo.systems(contract_id,name,[order],heading,source_num,smr_amount)
-                SELECT @stage,@tag,10000+n,N'',N'',0 FROM numbers OPTION(MAXRECURSION 0);
+                SELECT @stage,@tag,10000+n,N'',N'',CASE WHEN n%2=0 THEN NULL ELSE 0 END
+                FROM numbers OPTION(MAXRECURSION 0);
                 """,conn,tx);
             seed.Parameters.Add("@count",SqlDbType.Int).Value=extraSystemCount;
             seed.Parameters.Add("@stage",SqlDbType.BigInt).Value=stages[1].Stage;
@@ -392,7 +399,9 @@ internal static class SqlSchema32StructuralChecks
         var largeBasis=StageMoneyBasis();
         var largeAmounts=largeBasis.Finance!.Systems.ToDictionary(s=>s.Id,
             s=>s.Name==extraTag?0.25m:s.Presentation.Amount);
-        Check(largeAmounts.Count==systemAmounts.Count+extraSystemCount,"Incomplete large native stage system capture.");
+        Check(largeAmounts.Count==systemAmounts.Count+extraSystemCount &&
+            largeBasis.Finance!.Systems.Count(s=>s.Name==extraTag && s.Amount.Value is null)==extraSystemCount/2,
+            "Incomplete large native stage system capture (including SQL NULL).");
         var large=SqlStageTargetCommand.CreateSystemsOwnedSchema32(nonce,largeBasis,largeAmounts,Guid.NewGuid(),session);
         var largeStale=SqlStageTargetCommand.CreateSystemsOwnedSchema32(nonce,largeBasis,largeAmounts,Guid.NewGuid(),peer);
         var largeAck=Applied(large.Intent,large);
@@ -413,13 +422,89 @@ internal static class SqlSchema32StructuralChecks
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
             AdmitFixtureDrift(conn,tx,SqlStageTargetCommand.FixtureKind,stages[1].Full);
-            using var remove=new SqlCommand("DELETE dbo.systems WHERE contract_id=@stage AND name=@tag AND smr_amount=0",conn,tx);
+            using var remove=new SqlCommand("DELETE dbo.systems WHERE contract_id=@stage AND name=@tag AND (smr_amount=0 OR smr_amount IS NULL)",conn,tx);
             remove.Parameters.Add("@stage",SqlDbType.BigInt).Value=stages[1].Stage;
             remove.Parameters.Add("@tag",SqlDbType.NVarChar,100).Value=extraTag;
             Check(remove.ExecuteNonQuery()==extraSystemCount,"Large stage-system fixture cleanup failed.");
             tx.Commit();
         }
         Pass("s1_schema32_stage_systems_bounded_large_atomic_native_receipt_and_inverse");
+
+        // A signed sibling act is historical and must not prevent unrelated
+        // own-stage money. A malformed line from that act into the edited
+        // stage is a different dependency and must reject a stale intent.
+        long siblingActId, siblingLineId, siblingPosition, editedPosition;
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlStageTargetCommand.FixtureKind,stages[1].Full);
+            using var seed=new SqlCommand("""
+                DECLARE @old bigint=(SELECT TOP(1) p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                    WHERE sy.contract_id=@sibling AND p.parent_id IS NULL ORDER BY p.id);
+                DECLARE @edited bigint=(SELECT TOP(1) p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                    WHERE sy.contract_id=@stage AND p.parent_id IS NULL ORDER BY p.id);
+                INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed)
+                    VALUES(@sibling,N'S1 money sibling','20261214','20261201','20261214',1);
+                DECLARE @act bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.act_lines(act_id,position_id,qty,price,work_price) VALUES(@act,@old,1,2,3);
+                SELECT @act,CONVERT(bigint,SCOPE_IDENTITY()),@old,@edited;
+                """,conn,tx);
+            seed.Parameters.Add("@sibling",SqlDbType.BigInt).Value=stages[0].Stage;
+            seed.Parameters.Add("@stage",SqlDbType.BigInt).Value=stages[1].Stage;
+            using(var rr=seed.ExecuteReader())
+            {
+                Check(rr.Read(),"Missing signed sibling act fixture.");
+                siblingActId=SqlInteger.ReadInt64(rr,0); siblingLineId=SqlInteger.ReadInt64(rr,1);
+                siblingPosition=SqlInteger.ReadInt64(rr,2); editedPosition=SqlInteger.ReadInt64(rr,3);
+            }
+            tx.Commit();
+        }
+        var siblingSafeBasis=StageMoneyBasis();
+        Check(!siblingSafeBasis.Money.HasProtectedDocuments,"Local signed sibling wrongly blocks own stage money.");
+        var ownMoney=SetStageMoney(31m,4m,session);
+        var ownMoneyAck=Applied(ownMoney.Intent,ownMoney);
+        var ownMoneyUndo=ownMoney.CreateInverse(session,ownMoneyAck,Guid.NewGuid());
+        Applied(ownMoneyUndo.Intent,ownMoneyUndo);
+        Check(StageMoneyBasis().Digest==siblingSafeBasis.Digest,"Own money inverse changed signed sibling amounts.");
+        var crossOwnerStale=SetStageMoney(70m,5m,session);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlStageTargetCommand.FixtureKind,stages[1].Full);
+            using var point=new SqlCommand("""
+                UPDATE dbo.act_lines SET position_id=@edited
+                WHERE id=@line AND act_id=@act AND position_id=@old AND qty=1 AND price=2 AND work_price=3
+                    AND EXISTS(SELECT 1 FROM dbo.acts WHERE id=@act AND signed=1);
+                """,conn,tx);
+            point.Parameters.Add("@edited",SqlDbType.BigInt).Value=editedPosition;
+            point.Parameters.Add("@line",SqlDbType.BigInt).Value=siblingLineId;
+            point.Parameters.Add("@act",SqlDbType.BigInt).Value=siblingActId;
+            point.Parameters.Add("@old",SqlDbType.BigInt).Value=siblingPosition;
+            Check(point.ExecuteNonQuery()==1,"Own money changed signed sibling line or fixture missing.");
+            tx.Commit();
+        }
+        Check(!Await(SqlStageTargetCommand.CaptureOwnedDialogAsync(cs,nonce,stages[1].Full,stages[1].Stage)).CanSubmit &&
+            Execute(crossOwnerStale.Intent,crossOwnerStale).State==SqlWriteExecutionState.Rejected,
+            "Cross-owner act line did not block own-stage money.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlStageTargetCommand.FixtureKind,stages[1].Full);
+            using var cleanup=new SqlCommand("""
+                DELETE dbo.act_lines WHERE id=@line AND act_id=@act AND position_id=@edited
+                    AND qty=1 AND price=2 AND work_price=3;
+                IF @@ROWCOUNT<>1 THROW 51007,'Unexpected sibling line',1;
+                DELETE dbo.acts WHERE id=@act AND signed=1;
+                IF @@ROWCOUNT<>1 THROW 51007,'Unexpected sibling act',1;
+                """,conn,tx);
+            cleanup.Parameters.Add("@line",SqlDbType.BigInt).Value=siblingLineId;
+            cleanup.Parameters.Add("@act",SqlDbType.BigInt).Value=siblingActId;
+            cleanup.Parameters.Add("@edited",SqlDbType.BigInt).Value=editedPosition;
+            cleanup.ExecuteNonQuery();
+            tx.Commit();
+        }
+        Check(StageMoneyBasis().Digest==siblingSafeBasis.Digest,"Rejected cross-owner money changed the group.");
+        Pass("s1_schema32_stage_money_signed_sibling_and_cross_owner_guard");
         var beforeAct=SetStageMoney(70m,5m,session);
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))

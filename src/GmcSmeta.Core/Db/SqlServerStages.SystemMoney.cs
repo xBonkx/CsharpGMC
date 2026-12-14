@@ -115,7 +115,12 @@ public static partial class SqlServerStages
     // Shared for proportional refresh and explicit stage system amounts.
     // The callers retain their different rounding and permission policies.
     private static void WriteStageSystemAmounts(SqlConnection conn, SqlTransaction tx, long stageId,
-        IEnumerable<KeyValuePair<long, decimal>> amounts)
+        IEnumerable<KeyValuePair<long, decimal>> amounts) =>
+        WriteNativeStageSystemAmounts(conn, tx, stageId, amounts.Select(entry =>
+            new KeyValuePair<long, double?>(entry.Key, (double)entry.Value)));
+
+    private static void WriteNativeStageSystemAmounts(SqlConnection conn, SqlTransaction tx, long stageId,
+        IEnumerable<KeyValuePair<long, double?>> amounts)
     {
         foreach (var chunk in amounts.Chunk(500))
         {
@@ -126,7 +131,8 @@ public static partial class SqlServerStages
             {
                 values[index] = $"(@id{index},@amount{index})";
                 update.Parameters.Add($"@id{index}", SqlDbType.BigInt).Value = chunk[index].Key;
-                update.Parameters.Add($"@amount{index}", SqlDbType.Float).Value = (double)chunk[index].Value;
+                update.Parameters.Add($"@amount{index}", SqlDbType.Float).Value =
+                    chunk[index].Value is double amount ? (object)amount : DBNull.Value;
             }
             update.CommandText = "UPDATE sy SET smr_amount=v.amount FROM dbo.systems sy " +
                 "JOIN (VALUES " + string.Join(",", values) + ") v(id,amount) ON v.id=sy.id " +

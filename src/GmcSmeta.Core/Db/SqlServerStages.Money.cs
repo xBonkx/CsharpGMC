@@ -233,4 +233,33 @@ public static partial class SqlServerStages
         }
         return SyncParentMoney(conn, tx, fullId);
     }
+
+    // Own receipt inverse of independent stage money. Preserve SQL-native
+    // NULL/FLOAT and the prior mode instead of re-entering rounded UI values.
+    // The adapter verifies the full native membership before DML and all
+    // desired values plus canonical parent money afterwards.
+    internal static IReadOnlyList<ParentMoneyPart>? RestoreStageMoneyCore(SqlConnection conn, SqlTransaction tx,
+        long fullId, long stageId, SqlStageTargetCommand.StageMoney wanted,
+        IReadOnlyDictionary<long, SqlWriteValue>? systems)
+    {
+        RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Target);
+        if (!HasSignedStage(conn, tx, fullId) || wanted.Id != stageId ||
+            wanted.Target.Value is not null || wanted.Mode.Value is not ("sum" or "pos" or "percent" or "systems"))
+            throw new SqlWriteDependencyException("Изменился независимый денежный режим этапа.");
+        if (systems is not null)
+            WriteNativeStageSystemAmounts(conn, tx, stageId, systems.Select(entry =>
+                new KeyValuePair<long, double?>(entry.Key, (double?)entry.Value.Value)));
+        using var update = new SqlCommand("""
+            UPDATE dbo.contracts SET smr_mode=@mode,smr_amount=@smr,transport_amount=@tr
+            WHERE id=@id AND stage_of=@full AND stage_sum IS NULL AND locked=0 AND stage_rest=0;
+            """, conn, tx);
+        update.Parameters.Add("@mode", SqlDbType.NVarChar, 16).Value = wanted.Mode.Value!;
+        update.Parameters.Add("@smr", SqlDbType.Float).Value = wanted.Smr.Value ?? DBNull.Value;
+        update.Parameters.Add("@tr", SqlDbType.Float).Value = wanted.Transport.Value ?? DBNull.Value;
+        update.Parameters.Add("@id", SqlDbType.BigInt).Value = stageId;
+        update.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+        if (SqlDmlCount.Execute(update) != 1)
+            throw new DBConcurrencyException("Этап изменил принадлежность.");
+        return SyncParentMoney(conn, tx, fullId);
+    }
 }

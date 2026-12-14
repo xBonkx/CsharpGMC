@@ -75,7 +75,12 @@ public sealed class StageMoneyAllocationTests
         Assert.Contains("limit: MaxSystems", scoped);
         Assert.Contains("money.Stages.Select(s => s.Id).Append(h.FullId)", scoped);
         Assert.Contains("SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive", scoped);
-        Assert.Contains("Intent.Changes.Where(c => c.Target.Entity != SqlWriteEntity.System)", scoped);
+        Assert.Contains("intent.Changes.Where(c => c.Target.Entity != SqlWriteEntity.System)", scoped);
+        Assert.Contains("intent.Expectations.Where(e => e.Target.Entity != SqlWriteEntity.System)", scoped);
+        Assert.Contains("RestoreStageMoneyCore(conn, tx", scoped);
+        Assert.Contains("wanted.Money.Mode.Equals(SqlWriteValue.From(\"sum\"))", scoped);
+        Assert.Contains("WriteNativeStageSystemAmounts(conn, tx, stageId", money);
+        Assert.Contains("return SyncParentMoney(conn, tx, fullId)", money);
         Assert.Contains("FROM dbo.act_lines al", scoped);
         Assert.Contains("sy.contract_id IN (@full,@stage)", scoped);
         Assert.Contains("scope.Requests.Count + 2 > SqlWriteScopeLocks.MaxRequests", scoped);
