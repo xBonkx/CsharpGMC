@@ -121,11 +121,8 @@ internal static class SqlFeedSnapshot
         CancellationToken token,SqlWriteFeedCursor? displayed=null)
     {
         var current=SqlWriteNotificationFeed.CaptureCursor(conn,tx,token,requireCompleteGuardCoverage:true);
-        if((displayed is not null && (displayed.IsPartial ||
-            current.ProtocolEpoch!=displayed.ProtocolEpoch ||
-            current.TrackingStartVersion!=displayed.TrackingStartVersion ||
-            current.JournalTableObjectId!=displayed.JournalTableObjectId ||
-            current.Version<displayed.Version)) || !IsSchema32ReadAdmitted(conn,tx,token))
+        if((displayed is not null && !current.IsCompletedContinuationOf(displayed)) ||
+            !IsSchema32ReadAdmitted(conn,tx,token))
             throw new InvalidOperationException("S-01: недоступен согласованный снимок. Обновите данные.");
         return current;
     }
