@@ -163,6 +163,7 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
     {
         RequireIntent(intent);
         var h = original.Context.Financial.Identity;
+        SqlServerTrash.RequireActiveStageAgreement(conn, tx, h.ObjectId, h.AgreementId);
         var current = ReadContext(conn, tx, h.FullId, h.StageId);
         if (SqlActSignatureCommand.Digest(current) != SqlActSignatureCommand.Digest(original.Context))
             throw new SqlWriteDependencyException("Состав этапов или остатка изменился после подтверждения.");
