@@ -974,8 +974,7 @@ public static partial class SqlServerStages
         SqlServerTrash.StageDeletionProof? proof = null, Guid? operation = null)
     {
         RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Delete);
-        RequireNoDependentDocuments(conn, tx, stageId);
-        if (proof is not null) RequireScopedStageDeleteLinks(conn, tx, fullId, stageId);
+        RequireStageLifecycleSafety(conn, tx, stageId, proof is not null ? fullId : null, checkDependents: true);
         var info = DescribeContract(conn, tx, stageId);
         var trashId = proof is null ? SqlServerTrash.KeepContract(conn, tx, stageId, allowStage: true) :
             SqlServerTrash.KeepStageContract(conn, tx, stageId, proof);
