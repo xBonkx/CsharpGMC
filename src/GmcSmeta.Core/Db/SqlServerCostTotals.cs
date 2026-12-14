@@ -57,27 +57,46 @@ public static class SqlServerCostTotals
     // Always read the canonical projection, including protected documents.
     // The optional writer original is independently admitted in this Snapshot.
     internal sealed record OwnedTotals(CostTotalsData Totals, SqlTotalsArticleOriginal? Original,
-        SqlWriteFeedCursor Cursor);
+        SqlWriteFeedCursor Cursor, IReadOnlySet<string> EnabledKinds);
 
     internal static Task<OwnedTotals> CaptureOwnedTotalsAsync(string connection, string nonce,
         int contractId, SqlWriteFeedCursor displayed, CancellationToken token = default) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
-            var summary = SqlServerCostSummary.Summary(conn, contractId, out var document, out var rules, ct,
-                transaction: tx, rehearsalSchema: 32);
-            if (document is null || document.Id != contractId)
-                throw new SqlWriteDependencyException("Документ итогов недоступен.");
-            var totals = BuildTotals(conn, contractId, summary, document, rules, ct, tx);
-            SqlTotalsArticleOriginal? original = null;
-            if (SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct).Contains(SqlTotalsArticleCommand.FixtureKind))
-            {
-                try { original = SqlTotalsArticleOriginal.Read(conn, tx, contractId, ct, schema32Fixture: true); }
-                catch (SqlWriteDependencyException) { /* canonical read-only projection; no writer fallback */ }
-            }
-            ct.ThrowIfCancellationRequested();
-            return new OwnedTotals(totals, original, cursor);
+            var kinds = SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct);
+            return ReadOwnedTotals(conn, tx, contractId, cursor, kinds, ct);
         }, token);
+
+    internal static Task<(SqlFeedSnapshot.OwnedProjectionCheckpoint Checkpoint, OwnedTotals? Data)> PollOwnedTotalsAsync(
+        string connection, string nonce, int contractId, SqlWriteFeedCursor owner,
+        SqlWriteFeedCursor? observed, IReadOnlySet<string>? kinds, CancellationToken token) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+        {
+            var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
+                probeCursor: observed, probeKinds: kinds);
+            var data = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner)
+                ? ReadOwnedTotals(conn, tx, contractId, checkpoint.Cursor, checkpoint.EnabledKinds, ct) : null;
+            return (Checkpoint: checkpoint, Data: data);
+        }, token);
+
+    private static OwnedTotals ReadOwnedTotals(SqlConnection conn, SqlTransaction tx, int contractId,
+        SqlWriteFeedCursor cursor, IReadOnlySet<string> kinds, CancellationToken ct)
+    {
+        var summary = SqlServerCostSummary.Summary(conn, contractId, out var document, out var rules, ct,
+            transaction: tx, rehearsalSchema: 32);
+        if (document is null || document.Id != contractId)
+            throw new SqlWriteDependencyException("Документ итогов недоступен.");
+        var totals = BuildTotals(conn, contractId, summary, document, rules, ct, tx);
+        SqlTotalsArticleOriginal? original = null;
+        if (kinds.Contains(SqlTotalsArticleCommand.FixtureKind))
+        {
+            try { original = SqlTotalsArticleOriginal.Read(conn, tx, contractId, ct, schema32Fixture: true); }
+            catch (SqlWriteDependencyException) { /* canonical read-only projection; no writer fallback */ }
+        }
+        ct.ThrowIfCancellationRequested();
+        return new OwnedTotals(totals, original, cursor, kinds);
+    }
 
     // Caller supplies the summary from the same revision-checked read.
     public static CostTotalsData Totals(SqlConnection conn, int contractId, CostSummaryData summary,
