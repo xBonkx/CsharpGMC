@@ -174,7 +174,7 @@ public partial class ActsEditorView
         // section only when the corresponding modal command is requested.
         var extras=!details.Signed && enabled.Contains(SqlActExtraCommand.FixtureKind) &&
             sheet.Form.Length==0 && string.IsNullOrEmpty(details.SectionAmountsJson) &&
-            !sheet.Positions.Any(p=>p.OutOfKp && p.LineId is not null && !string.IsNullOrEmpty(p.LineFormula));
+            !sheet.Positions.Any(p=>p.OutOfKp && p.LineId is not null && p.LineFormula?.Contains('@')==true);
         return new(charges,quantities,graph,fullRest,signature,deletion,properties,adjustment,extras);
     }
 
@@ -279,9 +279,10 @@ public partial class ActsEditorView
         try
         {
             var parsed=ActQuantityInput.Parse(input,RefNumbers());
-            if(parsed.Formula.Length!=0)
-                throw new InvalidOperationException("Формулы объёма доппозиции пока не перенесены в S-01.");
-            if(parsed.Quantity==row.NowValue) return;
+            if(parsed.Formula.Contains('@'))
+                throw new InvalidOperationException("Связанные формулы доппозиций пока не перенесены в S-01.");
+            if(parsed.Quantity==row.NowValue &&
+                parsed.Formula==(sheet.Positions.Single(p=>p.PositionId==row.PositionId).LineFormula??"")) return;
             // Finish WPF's current edit before the asynchronous capture. Do
             // not retain an editor that may belong to a newer cell afterward.
             await Task.Yield();
@@ -290,7 +291,7 @@ public partial class ActsEditorView
                 ScopedChargeHasPendingInput())
                 throw new InvalidOperationException("Появился новый ввод; объём доппозиции не отправлен.");
             var command=SqlActExtraCommand.SetQuantity(target.ScopedNonce!,basis,row.PositionId,
-                parsed.Quantity,Guid.NewGuid(),_scopedSession);
+                parsed.Quantity,Guid.NewGuid(),_scopedSession,parsed.Formula);
             await SubmitScopedExtraAsync(command,row.Name+": "+input);
         }
         catch(Exception ex)

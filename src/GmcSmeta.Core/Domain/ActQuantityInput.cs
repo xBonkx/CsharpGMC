@@ -14,6 +14,21 @@ public static class ActQuantityInput
     private static readonly Regex Plain = new(@"^[+-]?(\d+\.?\d*|\.\d+)$", RegexOptions.Compiled);
     private static readonly Regex ExprOk = new(@"^[0-9+\-*/().]+$", RegexOptions.Compiled);
 
+    // A literal expression has no graph dependencies. Validate its stored
+    // spelling and quantity with the same parser used by the normal editor.
+    internal static bool MatchesIndependentFormula(string? formula,double quantity)
+    {
+        if(formula=="") return true;
+        if(formula is null || formula.Length>1024 || formula.Contains('@') ||
+            !double.IsFinite(quantity)) return false;
+        try
+        {
+            var parsed=Parse(formula,new Dictionary<long,string>());
+            return parsed.Formula==formula && (double)parsed.Quantity==quantity;
+        }
+        catch(InvalidOperationException) { return false; }
+    }
+
     public static Parsed Parse(string? text, IReadOnlyDictionary<long, int> visibleNumbers) =>
         Parse(text,visibleNumbers.ToDictionary(p=>p.Key,p=>p.Value.ToString(CultureInfo.InvariantCulture)));
 

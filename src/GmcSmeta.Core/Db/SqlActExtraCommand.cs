@@ -31,7 +31,7 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
     private readonly Original original;
     private readonly Action action;
     private readonly long positionId;
-    private readonly string name,unit;
+    private readonly string name,unit,quantityFormula;
     private readonly decimal requestedQty,requestedPrice;
     private readonly decimal? inverseLinePrice;
     private readonly double qty,price,linePrice;
@@ -44,11 +44,11 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
     private SqlActExtraCommand(string nonce,Original original,Action action,long positionId,
         string name,string unit,decimal qty,decimal price,Guid operation,Guid session,
         int direction=0,long? anchorId=null,bool before=false,IReadOnlyDictionary<long,int>? inverseOrder=null,
-        decimal? inverseLinePrice=null)
+        decimal? inverseLinePrice=null,string quantityFormula="")
     {
         if(!Guid.TryParseExact(nonce,"N",out _)) throw new ArgumentException("Exact owned fixture nonce required.");
         FixtureNonce=nonce; this.original=original; this.action=action; this.positionId=positionId;
-        this.name=name.Trim(); this.unit=unit.Trim();
+        this.name=name.Trim(); this.unit=unit.Trim(); this.quantityFormula=quantityFormula;
         requestedQty=qty; requestedPrice=price; this.qty=(double)qty; this.price=(double)price;
         this.inverseLinePrice=inverseLinePrice; linePrice=(double)(inverseLinePrice??price);
         if(inverseLinePrice is <0m or >NumberText.MaxNumber || inverseLinePrice.HasValue && action!=Action.Edit)
@@ -122,7 +122,9 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
             {
                 // Positive in-place quantities keep both identities and can
                 // be undone exactly. Zero uses the existing deletion command.
-                if(line.Formula.Length!=0 || qty<=0.000001m || qty>NumberText.MaxNumber ||
+                if(!ActQuantityInput.MatchesIndependentFormula(line.Formula,line.Qty) ||
+                    !ActQuantityInput.MatchesIndependentFormula(quantityFormula,this.qty) ||
+                    qty<=0.000001m || qty>NumberText.MaxNumber ||
                     Money.FromDouble(this.qty)!=qty || line.Qty<=0.000001d ||
                     !ExactQuantity(line.Qty))
                     throw new SqlWriteDependencyException("Объём доппозиции не воспроизводится точно.");
@@ -143,6 +145,7 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
                 expectedPositionQty=(double)newTotal;
                 changes.Add(new(Pos("qty"),SqlWriteValue.From(p.Qty),SqlWriteValue.From(expectedPositionQty)));
                 changes.Add(new(new(SqlWriteEntity.ActLine,line.Id,"qty"),SqlWriteValue.From(line.Qty),SqlWriteValue.From(this.qty)));
+                changes.Add(new(new(SqlWriteEntity.ActLine,line.Id,"qty_formula"),SqlWriteValue.From(line.Formula),SqlWriteValue.From(quantityFormula)));
             }
             else
             {
@@ -253,7 +256,8 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
             if(peerLines.Count>=10000 || r.IsDBNull(0) || r.IsDBNull(1) ||
                 SqlInteger.ReadInt64(r,1)!=contractId ||
                 !peerMembership.Add((SqlInteger.ReadInt64(r,0),SqlInteger.ReadInt64(r,4))) ||
-                r.IsDBNull(6) || r.GetString(6).Length!=0)
+                r.IsDBNull(5) || r.IsDBNull(6) ||
+                !ActQuantityInput.MatchesIndependentFormula(r.GetString(6),r.GetDouble(5)))
                 throw new SqlWriteDependencyException("Общая доппозиция имеет неподтверждённые ссылки или формулы.");
             peerLines.Add(new(SqlInteger.ReadInt64(r,0),SqlInteger.ReadInt64(r,1),SqlFlag.Read(r,2),
                 new(SqlInteger.ReadInt64(r,3),SqlInteger.ReadInt64(r,4),r.GetDouble(5),r.GetString(6),r.GetDouble(7),r.GetDouble(8))));
@@ -390,9 +394,11 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
         if(r.NextResult()) throw new InvalidDataException("Unexpected extra original result.");
         // Extra operations preserve ordinary formula quantities verbatim.
         // Validate every existing reference with the shared calculator; an
-        // extra line can neither own a formula nor be a formula source.
-        if(lines.Any(line=>line.Formula.Length!=0 && !sources.Contains(line.PositionId)))
-            throw new SqlWriteDependencyException("Формулы доппозиций требуют отдельной проверки.");
+        // extra may own a validated literal expression, but cannot take
+        // part in the reference graph as a source or a dependent.
+        if(lines.Any(line=>line.Formula.Length!=0 && !sources.Contains(line.PositionId) &&
+            !ActQuantityInput.MatchesIndependentFormula(line.Formula,line.Qty)))
+            throw new SqlWriteDependencyException("Связанные формулы доппозиций требуют отдельной проверки.");
         if(lines.Any(line=>line.Formula.Length!=0))
         {
             var formulaLines=lines.ToDictionary(line=>line.PositionId,
@@ -440,9 +446,14 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
         =>new(nonce,original,Action.Move,positionId,"","",0m,0m,operation,session,direction,anchorId,before);
     internal static SqlActExtraCommand Delete(string nonce,Original original,long positionId,Guid operation,Guid session)
         =>new(nonce,original,Action.Delete,positionId,"","",0m,0m,operation,session);
-    internal static SqlActExtraCommand SetQuantity(string nonce,Original original,long positionId,decimal qty,Guid operation,Guid session)
-        =>qty<=0.000001m && qty>=0m ? Delete(nonce,original,positionId,operation,session) :
-            new(nonce,original,Action.Quantity,positionId,"","",qty,0m,operation,session);
+    internal static SqlActExtraCommand SetQuantity(string nonce,Original original,long positionId,decimal qty,Guid operation,Guid session,
+        string formula="")
+    {
+        if(!ActQuantityInput.MatchesIndependentFormula(formula,(double)qty))
+            throw new SqlWriteDependencyException("Связанная или неточная формула доппозиции.");
+        return qty<=0.000001m && qty>=0m ? Delete(nonce,original,positionId,operation,session) :
+            new(nonce,original,Action.Quantity,positionId,"","",qty,0m,operation,session,quantityFormula:formula);
+    }
 
     private long CreatedId(SqlConnection conn,SqlTransaction tx)
     {
@@ -512,7 +523,7 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
                 SqlServerActs.MoveExtraLineCore(conn,tx,h.Identity.ContractId,h.ActId,id,original.SystemId,
                     order!.Select(p=>(p.Key,p.Value)));
             else if(action==Action.Quantity)
-                SqlServerActs.SetExtraQuantityCore(conn,tx,h.ActId,id,h.Identity.ContractId,requestedQty);
+                SqlServerActs.SetExtraQuantityCore(conn,tx,h.ActId,id,h.Identity.ContractId,requestedQty,quantityFormula);
             else SqlServerActs.DeleteExtraLineCore(conn,tx,h.ActId,id,h.Identity.ContractId);
         }
         var after=Read(conn,tx,h.Identity.ContractId,h.ActId,original.SystemId);
@@ -560,7 +571,7 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
         {
             var old=current.Positions.Single(p=>p.Id==positionId);
             var oldLine=current.Lines.Single(l=>l.PositionId==positionId);
-            if(saved!=(old with {Qty=expectedPositionQty}) || line!=(oldLine with {Qty=qty}))
+            if(saved!=(old with {Qty=expectedPositionQty}) || line!=(oldLine with {Qty=qty,Formula=quantityFormula}))
                 throw new InvalidDataException("Объём доппозиции не подтверждён.");
         }
         var savedOrders=order is not null?after.Positions.ToDictionary(p=>p.Id,p=>p.Order):null;
@@ -576,6 +587,7 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
                 "extra_exists"=>SqlWriteValue.From(false),
                 "qty"=>SqlWriteValue.From(c.Target.Entity==SqlWriteEntity.ActLine
                     ? line!.Qty : after.Positions.Single(p=>p.Id==c.Target.Id).Qty),
+                "qty_formula"=>SqlWriteValue.From(line!.Formula),
                 "order"=>SqlWriteValue.From(savedOrders![c.Target.Id]),
                 "name"=>SqlWriteValue.From(saved!.Name),
                 "unit"=>SqlWriteValue.From(saved!.Unit),
@@ -606,8 +618,10 @@ internal sealed class SqlActExtraCommand : ISqlWriteAdapter
             command=new(FixtureNonce,after,Action.Move,positionId,"","",0m,0m,operation,owner,inverseOrder:old);
         }
         else if(action==Action.Quantity)
-            command=SetQuantity(FixtureNonce,after,positionId,
-                Money.FromDouble(original.Lines.Single(l=>l.PositionId==positionId).Qty),operation,owner);
+        {
+            var oldLine=original.Lines.Single(l=>l.PositionId==positionId);
+            command=SetQuantity(FixtureNonce,after,positionId,Money.FromDouble(oldLine.Qty),operation,owner,oldLine.Formula);
+        }
         else throw new InvalidOperationException("Создание и удаление доппозиции меняют ID; требуется отдельное восстановление.");
         if(!command.Intent.Changes.SequenceEqual(inverse.Changes))
             throw new InvalidOperationException("Точное обратное изменение доппозиции не подтверждено.");

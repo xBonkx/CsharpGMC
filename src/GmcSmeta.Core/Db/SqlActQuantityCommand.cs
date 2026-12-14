@@ -50,9 +50,10 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     private const int MaxOtherLines = 4096; // bounded exact evidence, independent of lock count
     internal sealed record OtherLine(long LineId, long ActId, long PositionId, SqlWriteValue Quantity);
     private const int MaxFixedExtras=64;
-    internal sealed record FixedExtra(long LineId,long PositionId,SqlWriteValue Quantity,SqlWriteValue Price,SqlWriteValue WorkPrice);
+    internal sealed record FixedExtra(long LineId,long PositionId,SqlWriteValue Quantity,SqlWriteValue Price,SqlWriteValue WorkPrice,
+        string Formula="");
     // A linked graph is admitted only with the entire ordinary root set.
-    // Formula-free extras are fixed native lines, never graph edit targets.
+    // Independent literal extras are fixed native lines, never graph edit targets.
     // Keep the actual domain lock plan within the common SQL budget;
     // ordinary group limits no longer depend on the legacy typing burst.
     internal const int MaxSelectionRows = 72;
@@ -361,7 +362,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             {
                 token.ThrowIfCancellationRequested();
                 if(extras.Count==MaxFixedExtras || Enumerable.Range(2,4).Any(reader.IsDBNull) ||
-                    reader.GetString(5).Length!=0)
+                    !ActQuantityInput.MatchesIndependentFormula(reader.GetString(5),reader.GetDouble(2)))
                     throw new SqlWriteDependencyException("Extra formulas or incomplete fixed-extra evidence.");
                 var qty=reader.GetDouble(2);
                 var price=reader.GetDouble(3);
@@ -371,7 +372,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                     !double.IsFinite(work)||Math.Abs(work)>1_000_000_000_000d)
                     throw new SqlWriteDependencyException("Fixed extra native values outside reviewed bounds.");
                 extras.Add(new(SqlInteger.ReadInt64(reader,0),SqlInteger.ReadInt64(reader,1),
-                    SqlWriteValue.From(qty),SqlWriteValue.From(price),SqlWriteValue.From(work)));
+                    SqlWriteValue.From(qty),SqlWriteValue.From(price),SqlWriteValue.From(work),reader.GetString(5)));
             }
             if(reader.NextResult()!=positional)
                 throw new InvalidDataException("Unexpected fixed-extra result shape.");

@@ -1494,7 +1494,16 @@ internal static class SqlSchema32ActChargeChecks
         LinkedApply(extraOrdinary.CreateInverse(session,extraOrdinaryAck,Guid.NewGuid()));
         Check(ExtraBasis().Digest==afterExtraPeer.Digest,"Ordinary inverse changed the peer extra.");
         ExtraApplied(extraPeerEdit.CreateInverse(peer,extraPeerAck,Guid.NewGuid()));
+        var literalBefore=ExtraBasis();
+        var literalExtra=SqlActExtraCommand.SetQuantity(nonce,literalBefore,extraId,2m,Guid.NewGuid(),session,"=1+1");
+        var literalAck=ExtraApplied(literalExtra);
+        Check(ExtraBasis().Lines.Single(l=>l.PositionId==extraId).Formula=="=1+1",
+            "Same-quantity extra literal formula was lost.");
+        Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,ExtraBasis(),extraId,2m,Guid.NewGuid(),session,"=1+2"));
+        Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,ExtraBasis(),extraId,2m,Guid.NewGuid(),session,"@"+annexMissing));
         var freshExtraGraph=ExtraGraph();
+        Check(freshExtraGraph.FixedExtras.Single(l=>l.PositionId==extraId).Formula=="=1+1",
+            "Full graph omitted the exact independent extra formula.");
         var extraFormula=Formula(freshExtraGraph,session,new SqlServerActs.ActQuantityEdit(annexMissing,2m,"=1+1",false));
         var extraFormulaAck=LinkedApply(extraFormula);
         var afterExtraFormula=ExtraGraph();
@@ -1504,6 +1513,13 @@ internal static class SqlSchema32ActChargeChecks
         LinkedApply(extraFormula.CreateInverse(session,extraFormulaAck,Guid.NewGuid()));
         Check(ExtraGraph().Rows.SequenceEqual(freshExtraGraph.Rows) &&
             ExtraGraph().FixedExtras.SequenceEqual(freshExtraGraph.FixedExtras),"Formula inverse changed fixed extras.");
+        var literalUndo=literalExtra.CreateInverse(session,literalAck,Guid.NewGuid());
+        var literalUndoAck=ExtraApplied(literalUndo);
+        Check(ExtraBasis().Digest==literalBefore.Digest,"Literal extra undo failed.");
+        var literalRedo=literalUndo.CreateInverse(session,literalUndoAck,Guid.NewGuid());
+        var literalRedoAck=ExtraApplied(literalRedo);
+        Check(ExtraBasis().Lines.Single(l=>l.PositionId==extraId).Formula=="=1+1","Literal extra redo failed.");
+        ExtraApplied(literalRedo.CreateInverse(session,literalRedoAck,Guid.NewGuid()));
         // Positional SMR includes native work on fixed extras, even though
         // the ordinary graph never changes their membership or amounts.
         SqlActExtraCommand.Original PosExtraBasis()=>Await(SqlActExtraCommand.CaptureOwnedSchema32Async(
@@ -1612,12 +1628,12 @@ internal static class SqlSchema32ActChargeChecks
             "Missing shared signed extra fixture.");
         // A shared aggregate must preserve a signed peer, including its
         // native quantity and prices, while the draft changes and undoes its own quantity.
-        var sharedQty=SqlActExtraCommand.SetQuantity(nonce,sharedBasis,sharedId,4.125m,Guid.NewGuid(),session);
+        var sharedQty=SqlActExtraCommand.SetQuantity(nonce,sharedBasis,sharedId,4.125m,Guid.NewGuid(),session,"=3+1.125");
         var staleSharedQty=SqlActExtraCommand.SetQuantity(nonce,sharedBasis,sharedId,6m,Guid.NewGuid(),peer);
         var sharedQtyAck=ExtraApplied(sharedQty);
         var sharedQtyAfter=ExtraBasis();
         Check(sharedQtyAfter.Positions.Single(p=>p.Id==sharedId).Qty==7.125d &&
-            sharedQtyAfter.Lines.Single(l=>l.PositionId==sharedId).Qty==4.125d &&
+            sharedQtyAfter.Lines.Single(l=>l.PositionId==sharedId) is {Qty:4.125d,Formula:"=3+1.125"} &&
             sharedQtyAfter.PeerLines.SequenceEqual(sharedBasis.PeerLines) &&
             ExtraWrite(staleSharedQty).State==SqlWriteExecutionState.Rejected,
             "Shared quantity changed signed data or accepted a stale write.");
