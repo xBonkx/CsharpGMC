@@ -83,6 +83,11 @@ internal static class SqlPositionFeedProjection
                 var ordinal = includeEstimateFields ? 24 : 19;
                 textBudget.Charge(reader, ordinal);
                 additionalText.Add(new(reader, contract, position, schema32Fixture: true, field: "cost_note", valueOrdinal: ordinal));
+                if (!includeEstimateFields)
+                {
+                    textBudget.Charge(reader, ordinal + 1);
+                    additionalText.Add(new(reader, contract, position, schema32Fixture: true, field: "cost_color", valueOrdinal: ordinal + 1));
+                }
             }
             return true;
         }
