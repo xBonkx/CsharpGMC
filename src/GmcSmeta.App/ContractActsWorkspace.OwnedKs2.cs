@@ -1,5 +1,8 @@
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Input;
+using System.Windows.Threading;
+using GmcSmeta.Core.Domain;
 using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
@@ -8,6 +11,105 @@ public partial class ContractActsWorkspace
 {
     private string? _ownedKs2Nonce;
     private Window? _ownedKs2Host;
+    private DispatcherTimer? _ownedProgressTimer;
+    private SqlWriteFeedCursor? _ownedProgressCursor;
+    private IReadOnlySet<string>? _ownedProgressKinds;
+    private Guid? _ownedProgressEpoch;
+    private readonly SemaphoreSlim _ownedProgressReadGate = new(1, 1);
+
+    private bool OwnedProgressVisible => _ownedKs2Nonce is not null && _bound && IsLoaded &&
+        IsVisible && SummaryPage.Visibility == Visibility.Visible;
+
+    private void UpdateOwnedProgressPolling()
+    {
+        if (!OwnedProgressVisible)
+        {
+            _ownedProgressTimer?.Stop();
+            return;
+        }
+        if (_ownedProgressTimer is null)
+        {
+            _ownedProgressTimer = new DispatcherTimer(DispatcherPriority.Background)
+                { Interval = TimeSpan.FromSeconds(10) };
+            _ownedProgressTimer.Tick += async (_, _) =>
+            {
+                if (OwnedProgressVisible && Window.GetWindow(this) is { IsActive: true } &&
+                    !System.Windows.Interop.ComponentDispatcher.IsThreadModal &&
+                    Mouse.LeftButton == MouseButtonState.Released && !SummaryGrid.IsMouseCaptureWithin &&
+                    _summaryExportCancellation is null)
+                    await RefreshSummaryAsync();
+            };
+        }
+        _ownedProgressTimer.Start();
+    }
+
+    private async Task RefreshOwnedProgressAsync(string nonce)
+    {
+        if (!OwnedProgressVisible || _summaryCancellation is not null ||
+            _summaryExportCancellation is not null || nonce != _ownedKs2Nonce) return;
+        var version = ++_summaryVersion;
+        var connection = _connectionString;
+        var contract = _contractId;
+        var displayed = _ownedProgressCursor;
+        var kinds = _ownedProgressKinds;
+        var epoch = _ownedProgressEpoch;
+        var previous = _summary;
+        using var cancellation = new CancellationTokenSource();
+        _summaryCancellation = cancellation;
+        var token = cancellation.Token;
+        bool Current() => !token.IsCancellationRequested && version == _summaryVersion &&
+            OwnedProgressVisible && nonce == _ownedKs2Nonce && connection == _connectionString &&
+            contract == _contractId && ReferenceEquals(previous, _summary) &&
+            ReferenceEquals(displayed, _ownedProgressCursor);
+        try
+        {
+            await _ownedProgressReadGate.WaitAsync(token);
+            (SqlFeedSnapshot.OwnedProjectionCheckpoint Checkpoint,
+                SqlServerActs.SummaryData? Summary, IReadOnlyList<SqlServerActs.ExtraRow>? Extras,
+                ContractTotals? Totals) result;
+            try
+            {
+                result = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+                {
+                    var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
+                        probeCursor: previous is not null ? displayed : null, probeKinds: kinds);
+                    if (epoch is Guid expected)
+                        SqlWorkspaceStartupAdmission.RequireEpoch(expected, checkpoint.Cursor.ProtocolEpoch);
+                    if (checkpoint.Unchanged)
+                        return (Checkpoint: checkpoint, Summary: (SqlServerActs.SummaryData?)null,
+                            Extras: (IReadOnlyList<SqlServerActs.ExtraRow>?)null, Totals: (ContractTotals?)null);
+                    var (totals, rules) = Totals.ReadOneWithRules(conn, contract, ct, tx, rehearsalSchema: 32);
+                    if (totals is null || totals.Id != contract)
+                        throw new SqlWriteDependencyException("Договор сводной недоступен.");
+                    var (summary, extras) = SqlServerActs.SummaryWithExtras(conn, contract, ct,
+                        snapshotRules: rules, snapshotForm: totals.Form, transaction: tx, rehearsalSchema: 32);
+                    return (Checkpoint: checkpoint, Summary: (SqlServerActs.SummaryData?)summary,
+                        Extras: (IReadOnlyList<SqlServerActs.ExtraRow>?)extras, Totals: (ContractTotals?)totals);
+                }, token);
+            }
+            finally { _ownedProgressReadGate.Release(); }
+            if (!Current() || Mouse.LeftButton != MouseButtonState.Released ||
+                SummaryGrid.IsMouseCaptureWithin || System.Windows.Interop.ComponentDispatcher.IsThreadModal) return;
+            if (result.Summary is { } summary)
+                PublishProgress(summary, result.Extras!, result.Totals, "");
+            _ownedProgressCursor = result.Checkpoint.Cursor;
+            _ownedProgressKinds = result.Checkpoint.EnabledKinds;
+            _ownedProgressEpoch = result.Checkpoint.Cursor.ProtocolEpoch;
+            SummarySourceText.Text = "Сводная: " + _title;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (!Current()) return;
+            _ownedProgressCursor = null;
+            _ownedProgressKinds = null;
+            SummarySourceText.Text = "Сводная: ошибка чтения — " + ex.Message;
+        }
+        finally
+        {
+            if (ReferenceEquals(_summaryCancellation, cancellation)) _summaryCancellation = null;
+        }
+    }
 
     // This is the explicitly admitted owned schema32 mode only. It must not
     // mount the legacy overview, settings, or progress readers alongside KS2.
@@ -28,7 +130,8 @@ public partial class ContractActsWorkspace
         _connectionString = connection;
         _contractId = contractId;
         _title = title;
-        ModeBarPanel.Visibility = Visibility.Collapsed;
+        ModeBarPanel.Visibility = Visibility.Visible;
+        SummarySourceText.Text = "Сводная: " + title;
         ListToggleApply(true, save: false);
         ShowMode("acts");
         EmbeddedEditor.ShowActSelector(true);
