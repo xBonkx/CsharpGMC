@@ -102,7 +102,7 @@ internal static class SqlSchema32ActChargeChecks
             annexOriginal.Identity.AgreementId==mainOriginal.Identity.AgreementId,"Wrong legal annex identity.");
         Refuse(()=>Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[4],SqlActChargeField.Pnr)));
         Refuse(()=>Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[0],linked[3],SqlActChargeField.Pnr)));
-        Refuse(()=>Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3],[linked[5]])));
+        Refuse(()=>Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],linked[3],[linked[5]])));
         var mainEdit=Make(mainOriginal,11m,session);
         var annexEdit=Make(annexOriginal,22m,peer);
         Check(!mainEdit.PrepareScope(mainEdit.Intent).ConflictsWith(annexEdit.PrepareScope(annexEdit.Intent)),
@@ -232,6 +232,86 @@ internal static class SqlSchema32ActChargeChecks
             Check(enable.ExecuteNonQuery()==1,"Exact KS quantity registration missing.");
             tx.Commit();
         }
+        // Both legal documents now reuse the exact same quantity writer.
+        // Capture independently, then prove no cross-document conflict or undo.
+        var linkedRoots=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT sy.contract_id,p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE sy.contract_id IN (@main,@annex) AND p.parent_id IS NULL ORDER BY p.id;
+                """,conn,tx);
+            cmd.Parameters.Add("@main",SqlDbType.BigInt).Value=linked[0];
+            cmd.Parameters.Add("@annex",SqlDbType.BigInt).Value=linked[1];
+            using var reader=cmd.ExecuteReader();
+            var roots=new List<(long Doc,long Id)>();
+            while(reader.Read()) roots.Add((SqlInteger.ReadInt64(reader,0),SqlInteger.ReadInt64(reader,1)));
+            return roots.ToArray();
+        },default));
+        var mainRoot=linkedRoots.Single(x=>x.Doc==linked[0]).Id;
+        var annexRoots=linkedRoots.Where(x=>x.Doc==linked[1]).Select(x=>x.Id).ToArray();
+        var annexMissing=annexRoots.Single(id=>id!=linked[5]);
+        Refuse(()=>Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3],[mainRoot])));
+        Refuse(()=>Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[4],[linked[5]])));
+        SqlActQuantityCommand.Original LinkedBasis(bool main,bool graph=false)=>Await(
+            SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,main?linked[0]:linked[1],
+                main ? linked[2] : linked[3],main ? new[]{mainRoot} : graph ? annexRoots : new[]{linked[5]},fullFormulaScope:graph));
+        SqlWriteExecutionResult LinkedApply(SqlActQuantityCommand command)
+        {
+            var result=SqlWriteExecutor.Execute(cs,command.Intent,command);
+            Check(SqlWriteReceipt.IsConfirmed(command.Intent.ClientSessionId,command.Intent,result),
+                "Linked quantity failed: "+result.ErrorType+"/"+result.SqlErrorNumber);
+            return result;
+        }
+        var linkedMainBasis=LinkedBasis(true);
+        var linkedAnnexBasis=LinkedBasis(false);
+        Check(linkedAnnexBasis.ClosedElsewhere(linked[5])==3m && linkedMainBasis.OtherLines.Length==0,
+            "Linked document remainder included another document.");
+        var mainQty=Quantity(linkedMainBasis,4m,session);
+        var annexQty=Quantity(linkedAnnexBasis,2m,peer);
+        Check(!mainQty.PrepareScope(mainQty.Intent).ConflictsWith(annexQty.PrepareScope(annexQty.Intent)),
+            "Independent linked quantity scopes overlap.");
+        var linkedQtyAcks=Await(Task.WhenAll(Task.Run(()=>LinkedApply(mainQty)),Task.Run(()=>LinkedApply(annexQty))));
+        LinkedApply(mainQty.CreateInverse(session,linkedQtyAcks[0],Guid.NewGuid()));
+        Check(LinkedBasis(true).Rows.SequenceEqual(linkedMainBasis.Rows) &&
+            Equals(LinkedBasis(false).Rows.Single().Quantity.Value,2d),"Main quantity undo changed annex.");
+        LinkedApply(annexQty.CreateInverse(peer,linkedQtyAcks[1],Guid.NewGuid()));
+        Check(LinkedBasis(false).Rows.SequenceEqual(linkedAnnexBasis.Rows),"Annex quantity undo failed.");
+        var linkedGraph=LinkedBasis(false,true);
+        var linkedFormula=SqlActQuantityCommand.CreateFormulaOwnedSchema32(nonce,linkedGraph,Guid.NewGuid(),session,
+            [new SqlServerActs.ActQuantityEdit(annexMissing,2m,"=@"+linked[5]+"*2",false)],Guid.NewGuid());
+        var linkedFormulaAck=LinkedApply(linkedFormula);
+        Check(Equals(LinkedBasis(false,true).Rows.Single(row=>row.PositionId==annexMissing).Quantity.Value,2d),
+            "Annex formula insertion failed.");
+        LinkedApply(linkedFormula.CreateInverse(session,linkedFormulaAck,Guid.NewGuid()));
+        Check(LinkedBasis(false,true).Rows.SequenceEqual(linkedGraph.Rows),"Annex formula undo failed.");
+        var annexRest=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var graph=SqlActQuantityCommand.Read(conn,tx,linked[1],linked[3],annexRoots,ct,fullFormulaScope:true);
+            var (totals,_)=GmcSmeta.Core.Domain.Totals.ReadOneWithRules(conn,checked((int)linked[1]),ct,tx,32);
+            var acts=SqlServerActs.ActsOfVersion(conn,linked[1],tx,32,ct);
+            var charges=SqlActChargeOriginal.ReadGroup(conn,tx,linked[1],linked[3],Enum.GetValues<SqlActChargeField>(),ct);
+            var balance=SqlActQuantityCommand.CaptureFullRest(graph,totals!,acts,charges);
+            return SqlActQuantityCommand.CreateFullRestOwnedSchema32(nonce,graph,balance,Guid.NewGuid(),session,Guid.NewGuid());
+        },default));
+        var annexRestAck=LinkedApply(annexRest);
+        var closedAnnex=LinkedBasis(false,true);
+        var closedCharges=Await(SqlActChargeOriginal.CaptureGroupOwnedSchema32Async(cs,nonce,linked[1],linked[3],
+            Enum.GetValues<SqlActChargeField>())).ToDictionary(c=>c.Field,c=>c.Value.Value);
+        Check(Equals(closedCharges[SqlActChargeField.Smr],40d) &&
+            Equals(closedCharges[SqlActChargeField.Transport],20d) &&
+            Equals(closedCharges[SqlActChargeField.Pnr],45d) &&
+            Equals(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[0],linked[2],
+                SqlActChargeField.Pnr)).Value.Value,10d),"Annex full-rest charge scope mismatch.");
+        Check(Equals(closedAnnex.Rows.Single(row=>row.PositionId==linked[5]).Quantity.Value,7d) &&
+            Equals(closedAnnex.Rows.Single(row=>row.PositionId==annexMissing).Quantity.Value,4d) &&
+            Equals(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3],
+                SqlActChargeField.Pnr)).Value.Value,45d) &&
+            LinkedBasis(true).Rows.SequenceEqual(linkedMainBasis.Rows),"Annex full-rest included main balance.");
+        LinkedApply(annexRest.CreateInverse(session,annexRestAck,Guid.NewGuid()));
+        Check(LinkedBasis(false,true).Rows.SequenceEqual(linkedGraph.Rows) &&
+            Equals(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3],
+                SqlActChargeField.Pnr)).Value.Value,20d),"Annex full-rest undo failed.");
+        Pass("s1_schema32_act_linked_main_annex_quantity_formula_full_rest_and_own_inverse");
         var qtyBaseline=Canonical();
         var order=new OrderedWriteGate();
         var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(session,quantity.Header.Identity.Epoch,

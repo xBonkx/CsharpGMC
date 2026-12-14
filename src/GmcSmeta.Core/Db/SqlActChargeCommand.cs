@@ -7,8 +7,8 @@ namespace GmcSmeta.Core.Db;
 internal enum SqlActChargeField { Pnr, Transport, Smr }
 
 /// <summary>Direct KS-2 charge original for an ordinary legal main or explicitly
-/// linked annex. Quantity and full-rest callers still require the isolated main
-/// shape. Exact draft act; no special KS-3 metadata, allocations or overrides.</summary>
+/// linked annex. Quantity and full-rest callers additionally exclude staged
+/// documents. Exact draft act; no special KS-3 metadata, allocations or overrides.</summary>
 internal sealed class SqlActChargeOriginal
 {
     internal sealed record Scope(Guid Epoch,long ObjectId,long ContractId,long AgreementId,string AgreementVersion,
@@ -66,11 +66,11 @@ internal sealed class SqlActChargeOriginal
     }
 
     internal static SqlActChargeOriginal Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
-        SqlActChargeField field,CancellationToken token=default,bool requireIsolated=false) =>
-        ReadGroup(conn,tx,contractId,actId,[field],token,requireIsolated).Single();
+        SqlActChargeField field,CancellationToken token=default,bool requireUnstaged=false) =>
+        ReadGroup(conn,tx,contractId,actId,[field],token,requireUnstaged).Single();
 
     internal static SqlActChargeOriginal[] ReadGroup(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
-        IEnumerable<SqlActChargeField> fields,CancellationToken token=default,bool requireIsolated=false)
+        IEnumerable<SqlActChargeField> fields,CancellationToken token=default,bool requireUnstaged=false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         if(actId<=0) throw new ArgumentOutOfRangeException(nameof(actId));
@@ -91,7 +91,7 @@ internal sealed class SqlActChargeOriginal
               AND (c.company_id=g.company_id OR (c.company_id IS NULL AND g.company_id IS NULL))
               AND c.stage_of IS NULL AND c.stage_rest=0
               AND ((c.kind=N'main' AND c.base_contract_id IS NULL AND DATALENGTH(c.annex_number)=0)
-                OR (@isolated=0 AND c.kind=N'dop' AND b.kind=N'main' AND b.object_id=c.object_id
+                OR (c.kind=N'dop' AND b.kind=N'main' AND b.object_id=c.object_id
                     AND b.agreement_id=g.id AND b.base_contract_id IS NULL AND b.stage_of IS NULL
                     AND b.stage_rest=0 AND DATALENGTH(b.number)>0 AND DATALENGTH(b.annex_number)=0
                     AND (b.company_id=g.company_id OR (b.company_id IS NULL AND g.company_id IS NULL))
@@ -99,9 +99,8 @@ internal sealed class SqlActChargeOriginal
                         WHERE ml.document_id=b.id AND ml.agreement_id<>g.id)))
               AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.agreement_id=g.id
                   AND d.kind=N'main' AND d.id<>COALESCE(b.id,c.id))
-              AND (@isolated=0 OR NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.id<>c.id AND
-                  (d.agreement_id=c.agreement_id OR d.stage_of=c.id OR d.base_contract_id=c.id
-                   OR (d.object_id=c.object_id AND d.kind IN (N'main',N'dop')))))
+              AND (@unstaged=0 OR NOT EXISTS(SELECT 1 FROM dbo.contracts d
+                  WHERE d.stage_of=c.id OR d.stage_of=b.id))
               AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
                   WHERE ml.document_id=c.id AND ml.agreement_id<>c.agreement_id)
               AND a.[date] IS NOT NULL AND a.period_from IS NOT NULL AND a.period_to IS NOT NULL
@@ -124,7 +123,7 @@ internal sealed class SqlActChargeOriginal
             SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ");",conn,tx);
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
         cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
-        cmd.Parameters.Add("@isolated",SqlDbType.Bit).Value=requireIsolated;
+        cmd.Parameters.Add("@unstaged",SqlDbType.Bit).Value=requireUnstaged;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         var result=new SqlActChargeOriginal[selection.Length];
         using(var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token))

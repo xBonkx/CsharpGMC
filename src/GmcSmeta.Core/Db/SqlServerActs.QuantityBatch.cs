@@ -40,7 +40,9 @@ public static partial class SqlServerActs
             changes.Any(change=>!plannedFormulas.TryGetValue(change.PositionId,out var expression) ||
                 expression is null || expression.Length>1024 || (change.Qty<=Eps && expression.Length!=0))))
             throw new ArgumentException("Exact final formula plan required.",nameof(plannedFormulas));
-        if(plannedFormulas is null)
+        // The scoped reader already proved the exact formula-free act under
+        // the shared graph gate; formula writers take the exclusive gate.
+        if(plannedFormulas is null && scopedOriginal is null)
         using (var guard = new SqlCommand("""
             SELECT TOP(1) 1 FROM dbo.act_lines
             WHERE act_id=@act AND DATALENGTH(ISNULL(qty_formula,N''))<>0;

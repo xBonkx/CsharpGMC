@@ -209,18 +209,30 @@ internal static class SqlSchema32NoteWriterChecks
                     VALUES(@obj,N'dop',N'S1 linked KS annex',N'',N'1',N'14.12.2026',22,0,0,N'',N'',1,
                     SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@agreement,N'1',@main);
                 DECLARE @annex bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                UPDATE dbo.contracts SET smr_amount=40,transport_amount=20,pnr_amount=50 WHERE id=@annex;
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                    VALUES(@main,N'Linked KS main system',0,N'',N'');
+                DECLARE @mainSystem bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
+                    VALUES(@mainSystem,N'Linked KS main root',8,30,0,0);
+                DECLARE @mainPos bigint=CONVERT(bigint,SCOPE_IDENTITY());
                 INSERT dbo.systems(contract_id,name,[order],heading,source_num)
                     VALUES(@annex,N'Linked KS system',0,N'',N'');
                 DECLARE @system bigint=CONVERT(bigint,SCOPE_IDENTITY());
                 INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
                     VALUES(@system,N'Linked KS root',10,20,0,0);
                 DECLARE @pos bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
+                    VALUES(@system,N'Linked KS missing root',4,10,0,1);
                 INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed,pnr_amount)
                     VALUES(@main,N'1.1','20261214','20261201','20261214',0,10),
                           (@annex,N'1.2','20261214','20261201','20261214',0,20),
                           (@annex,N'0','20261130','20261101','20261130',1,5);
                 INSERT dbo.act_lines(act_id,position_id,qty,price,work_price)
-                    SELECT id,@pos,1,20,0 FROM dbo.acts WHERE contract_id=@annex AND number=N'1.2';
+                    SELECT id,@pos,CASE WHEN number=N'0' THEN 3 ELSE 1 END,20,0
+                    FROM dbo.acts WHERE contract_id=@annex AND number IN (N'0',N'1.2');
+                INSERT dbo.act_lines(act_id,position_id,qty,price,work_price)
+                    SELECT id,@mainPos,2,30,0 FROM dbo.acts WHERE contract_id=@main AND number=N'1.1';
                 """,conn,tx))
                 linkedKs.ExecuteNonQuery();
             // Exact text originals for the owned history rehearsal, before guards.
