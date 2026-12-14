@@ -333,7 +333,8 @@ public static partial class SqlServerTrash
             var stageIndex = stages.FindIndex(stage => stage.Id == restoredStageId);
             if (stageIndex < 0 || rows.Any(row => row.PerStage[stageIndex] > 0m && row.Rest < -0.000001m))
                 throw new InvalidOperationException("Объёмы этапа превышают текущий остаток полного КП.");
-            SqlServerStages.RefreshStageGroup(conn, tx, restoredParent, verifyMoney: scoped);
+            SqlServerStages.RefreshStageGroup(conn, tx, restoredParent, verifyMoney: scoped,
+                distribution: scoped ? rows : null);
         }
 
         using (var del = new SqlCommand("DELETE dbo.trash WHERE id=@id", conn, tx))

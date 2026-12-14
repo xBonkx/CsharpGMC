@@ -138,15 +138,26 @@ public static partial class SqlServerStages
     // A structural scoped allocation may not delete another person's
     // uncommitted procurement/issue data. The legacy cascade remains behind
     // its original document guard until its exact structural receipt exists.
-    private static void RequireNoAllocationCascade(SqlConnection conn, SqlTransaction tx, long rowId)
+    private sealed record ScopedRemoval(long SystemId, int Children);
+
+    private static ScopedRemoval RequireNoAllocationCascade(SqlConnection conn, SqlTransaction tx, long rowId)
     {
-        using var cmd = new SqlCommand("SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.procurement WHERE position_id IN " +
+        using var cmd = new SqlCommand("SELECT root.system_id,(SELECT COUNT(*) FROM dbo.positions WHERE parent_id=@id), " +
+            "CASE WHEN EXISTS(SELECT 1 FROM dbo.procurement WHERE position_id IN " +
             StageRowPositionSet + ") OR EXISTS(SELECT 1 FROM dbo.movements WHERE position_id IN " +
             StageRowPositionSet + ") OR EXISTS(SELECT 1 FROM dbo.shipment_lines WHERE position_id IN " +
-            StageRowPositionSet + ") THEN 1 ELSE 0 END", conn, tx);
+            StageRowPositionSet + ") OR EXISTS(SELECT 1 FROM dbo.positions WHERE stage_src IN " +
+            StageRowPositionSet + ") OR EXISTS(SELECT 1 FROM dbo.positions child WHERE child.parent_id=@id " +
+            "AND child.system_id<>root.system_id) OR EXISTS(SELECT 1 FROM dbo.positions child " +
+            "WHERE child.parent_id IN (SELECT id FROM dbo.positions WHERE parent_id=@id)) " +
+            "THEN 1 ELSE 0 END FROM dbo.positions root WHERE root.id=@id AND root.parent_id IS NULL", conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = rowId;
-        if (SqlInteger.RequireInt32(cmd.ExecuteScalar()) != 0)
-            throw new SqlWriteDependencyException("У позиции этапа есть связанные закупки или выдачи; удаление требует отдельного подтверждения.");
+        using var reader = cmd.ExecuteReader();
+        if (!reader.Read() || reader.GetInt32(2) != 0)
+            throw new SqlWriteDependencyException("У позиции этапа есть связанные закупки, выдачи или внешние ссылки; удаление требует отдельного подтверждения.");
+        var proof = new ScopedRemoval(SqlInteger.ReadInt64(reader, 0), reader.GetInt32(1));
+        if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Неоднозначный состав удаляемой позиции.");
+        return proof;
     }
 
     // The first blocking dependency wins, as before. Deletion has already

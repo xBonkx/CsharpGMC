@@ -513,8 +513,34 @@ internal static class SqlSchema32StructuralChecks
             "Own stage allocation inverse did not restore the value.");
         var redoAllocation=inverseAllocation.CreateInverse(session,inverseAck,Guid.NewGuid());
         Applied(redoAllocation.Intent,redoAllocation);
+        long unrelatedSystem;
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var seed=new SqlCommand("""
+                DECLARE @ids TABLE(id bigint NOT NULL);
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                OUTPUT INSERTED.id INTO @ids VALUES(@full,N'S1 unrelated section',99,N'',N'');
+                DECLARE @source bigint=(SELECT id FROM @ids); DELETE FROM @ids;
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num,stage_sys_src,smr_amount)
+                OUTPUT INSERTED.id INTO @ids VALUES(@stage,N'S1 peer section',99,N'',N'',@source,42);
+                SELECT id FROM @ids;
+                """,conn,tx);
+            seed.Parameters.Add("@full",SqlDbType.BigInt).Value=creationParent;
+            seed.Parameters.Add("@stage",SqlDbType.BigInt).Value=createdId;
+            unrelatedSystem=SqlInteger.RequireInt64(seed.ExecuteScalar());
+            tx.Commit();
+        }
         var clearAllocation=Allocation(0m,null,session);
         var clearAck=Applied(clearAllocation.Intent,clearAllocation);
+        var preservedSection=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("SELECT smr_amount FROM dbo.systems WHERE id=@id",conn,tx);
+            cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=unrelatedSystem;
+            return SqlReadCancellation.Scalar(cmd,ct);
+        },default));
+        Check(Equals(preservedSection,42d),"Inline allocation clear removed an unrelated empty peer section.");
         var cleared=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
         Check(clearAck.Receipt?.Changes.Count==4 && cleared.Rows.Single().PerStage.Single()==0m &&
             cleared.Rows.Single().Rest==10m && cleared.Totals.Single(t=>t.Id==restId).Smr==100m,
@@ -534,6 +560,8 @@ internal static class SqlSchema32StructuralChecks
         var fullAllocation=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
         Check(fullAllocation.Rows.Single().PerStage.SequenceEqual(new[]{3m,7m}) &&
             fullAllocation.Rows.Single().Rest==0m,"Batch transfer did not use remaining quantity.");
+        // A bulk return retains existing sections. Its exact own inverse may
+        // recreate ordinary copies with new IDs, without restoring a snapshot.
         var returning=SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce,Selection([]),
             StageBatchPlanner.Action.ReturnSelected,null,Guid.NewGuid(),session)
             ?? throw new InvalidOperationException("Missing multi-stage return batch.");
@@ -547,6 +575,16 @@ internal static class SqlSchema32StructuralChecks
             "Multi-stage return did not confirm the entire group and derived money.");
         Check(Execute(staleReturn.Intent,staleReturn).State==SqlWriteExecutionState.Rejected,
             "Stale multi-stage return applied.");
+        var undoReturn=returning.CreateInverse(session,returnAck,Guid.NewGuid());
+        var undoReturnAck=Applied(undoReturn.Intent,undoReturn);
+        Check(Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent))
+            .Rows.Single().PerStage.SequenceEqual(new[]{3m,7m}),
+            "Structural return undo did not recreate both original allocations.");
+        var redoReturn=undoReturn.CreateInverse(session,undoReturnAck,Guid.NewGuid());
+        Applied(redoReturn.Intent,redoReturn);
+        Check(Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent))
+            .Rows.Single().PerStage.SequenceEqual(new[]{0m,0m}),
+            "Structural return redo did not clear both allocations.");
         Pass("s1_schema32_stage_batch_transfer_multi_stage_return_and_atomic_receipt");
         var forClear=Allocation(2m,null,session);
         Applied(forClear.Intent,forClear);

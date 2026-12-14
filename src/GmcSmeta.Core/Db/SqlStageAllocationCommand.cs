@@ -16,8 +16,9 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     internal SqlWriteIntent Intent { get; }
     public string Kind => FixtureKind;
     internal sealed record Node(long Id, long? ParentId, long? SourceId, long SystemId, long? SourceSystem,
-        SqlWriteValue Quantity, SqlWriteValue Formulas, string CopyDigest, bool HasSourceRow)
+        SqlWriteValue Quantity, SqlWriteValue Formulas, string CopyDigest, long? SourceRow)
     {
+        internal bool HasSourceRow => SourceRow is not null;
         internal decimal DisplayQuantity => Quantity.Value is double q ? Money.FromDouble(q) : 0m;
         internal string? RawFormulas => Formulas.Value as string;
     }
@@ -28,8 +29,14 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         internal IReadOnlyList<Node> Destination(long stage) =>
             Destinations.TryGetValue(stage, out var nodes) ? nodes : Array.Empty<Node>();
     }
+    internal sealed record Section(long Id, long? ParentId, string Digest);
     internal sealed record Original(SqlStageCreationCommand.Original Group,
-        IReadOnlyList<long> TargetStages, IReadOnlyList<Row> Rows, bool WholeDocument);
+        IReadOnlyList<long> TargetStages, IReadOnlyList<Row> Rows, bool WholeDocument,
+        IReadOnlyDictionary<(long Contract, long Source), Section> Sections)
+    {
+        internal Section? SectionFor(long stage, long sourceSystem) =>
+            Sections.GetValueOrDefault((stage, sourceSystem));
+    }
     internal sealed record Input(long StageId, long SourceId, decimal Quantity, string? Formula = null, bool Inline = true);
     internal sealed record Edit(Row Current, Input Input);
     private readonly Original original;
@@ -85,7 +92,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         var perSource = inputs.ToLookup(x => x.SourceId);
         foreach (var row in original.Rows)
             dependencies.Add(new(new(SqlWriteEntity.Position, row.Id, "stage_allocation_original"),
-                SqlWriteValue.From(Evidence(row, perSource[row.Id]))));
+                SqlWriteValue.From(Evidence(original, row, perSource[row.Id]))));
         dependencies.Add(new(new(SqlWriteEntity.Contract, g.FullId, "stage_group"),
             SqlWriteValue.From(GroupEvidence(original))));
         Intent = new(operation, session, FixtureKind, changes, dependencies, protocolEpoch: g.Epoch);
@@ -113,9 +120,11 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     private static SqlWriteTarget Target(long stage, long source, string field) =>
         new(SqlWriteEntity.Position, source, "stage_" + stage.ToString(CultureInfo.InvariantCulture) + "_" + field);
 
-    private static string Evidence(Row row, IEnumerable<Input> requested)
+    private static string Evidence(Original snapshot, Row row, IEnumerable<Input> requested)
     {
-        var removal = requested.Where(Removes).Select(x => x.StageId).ToHashSet();
+        var inputs = requested.ToArray();
+        var removal = inputs.Where(Removes).Select(x => x.StageId).ToHashSet();
+        var sourceSystem = row.Source[0].SystemId;
         return SqlActSignatureCommand.Digest(new
         {
             row.Source,
@@ -124,7 +133,14 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 Stage = p.Key,
                 Nodes = removal.Contains(p.Key) ? p.Value : p.Value.Select(n => n with { CopyDigest = "" }).ToArray()
             }),
-            row.Allocations
+            row.Allocations,
+            Sections = inputs.Where(x => Removes(x) || row.Destination(x.StageId).Count == 0)
+                .Select(x => new
+                {
+                    x.StageId,
+                    Source = snapshot.SectionFor(snapshot.Group.FullId, sourceSystem),
+                    Target = snapshot.SectionFor(x.StageId, sourceSystem)
+                })
         });
     }
 
@@ -212,6 +228,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         var whole = selected is null;
         IReadOnlyList<long> ids = selected ?? ReadSourceIds(conn, tx, fullId, token);
         var result = new List<Row>(ids.Count);
+        var sections = new Dictionary<(long Contract, long Source), Section>();
         var totalNodes = 0;
         foreach (var batch in ids.Chunk(200))
         {
@@ -262,6 +279,17 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 JOIN @selected q ON q.id=p.stage_src
                 WHERE c.stage_of=@full AND c.stage_rest=0 AND p.parent_id IS NULL AND p.out_of_kp=0
                 ORDER BY p.stage_src,sy.contract_id,p.id;
+                WITH selectedSystems AS (
+                    SELECT DISTINCT p.system_id FROM dbo.positions p JOIN @selected q ON q.id=p.id
+                    JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=@full
+                )
+                SELECT sy.contract_id,CASE WHEN sy.contract_id=@full THEN sy.id ELSE sy.stage_sys_src END,
+                    sy.id,sy.parent_id,sy.name,sy.[order],sy.heading,sy.source_num,sy.smr_amount
+                FROM dbo.systems sy
+                WHERE (sy.contract_id=@full AND sy.id IN(SELECT system_id FROM selectedSystems))
+                    OR (sy.contract_id IN(SELECT id FROM @targets)
+                        AND sy.stage_sys_src IN(SELECT system_id FROM selectedSystems))
+                ORDER BY sy.contract_id,sy.id;
                 """;
             using var cancellation = SqlReadCancellation.Register(cmd, token);
             using var r = SqlReadCancellation.ExecuteReader(cmd, token);
@@ -286,7 +314,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 nodes.Add(new(
                     SqlInteger.ReadInt64(r, 2), Id(3), Id(4), SqlInteger.ReadInt64(r, 5), Id(6),
                     Number(7), SqlWriteValue.From(r.IsDBNull(8) ? null : r.GetString(8)),
-                    SqlActSignatureCommand.Digest(copy), !r.IsDBNull(10)));
+                    SqlActSignatureCommand.Digest(copy), Id(10)));
             }
             if (!r.NextResult()) throw new InvalidDataException("Нет состава распределения.");
             while (r.Read())
@@ -296,6 +324,21 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                     throw new SqlWriteDependencyException("Позиция вне проверенного состава этапов.");
                 allocations[SqlInteger.ReadInt64(r, 0)].Add(new(SqlInteger.ReadInt64(r, 1),
                     SqlInteger.ReadInt64(r, 2), Number(3)));
+            }
+            if (!r.NextResult()) throw new InvalidDataException("Нет состава разделов распределения.");
+            var seenSections = new HashSet<(long Contract, long Source)>();
+            while (r.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                var key = (SqlInteger.ReadInt64(r, 0), SqlInteger.ReadInt64(r, 1));
+                var fields = new object?[r.FieldCount - 4];
+                for (var i = 4; i < r.FieldCount; i++) fields[i - 4] = r.IsDBNull(i) ? null : r.GetValue(i);
+                var section = new Section(SqlInteger.ReadInt64(r, 2), Id(3), SqlActSignatureCommand.Digest(fields));
+                if (!seenSections.Add(key) || sections.TryGetValue(key, out var previous) && previous != section)
+                    throw new SqlWriteDependencyException("Неоднозначная связь раздела этапа.");
+                sections.TryAdd(key, section);
+                if (sections.Count > 40000)
+                    throw new SqlWriteDependencyException("Состав разделов превышает допустимый пакет.");
             }
             if (r.NextResult()) throw new InvalidDataException("Unexpected allocation result.");
             foreach (var id in batch)
@@ -324,7 +367,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                     p => (IReadOnlyList<Node>)p.Value.AsReadOnly()), quantities.AsReadOnly()));
             }
         }
-        return new(group, Array.AsReadOnly(targets), result.AsReadOnly(), whole);
+        return new(group, Array.AsReadOnly(targets), result.AsReadOnly(), whole, sections);
     }
 
     private static long[] ReadSourceIds(SqlConnection conn, SqlTransaction tx, long fullId, CancellationToken token)
@@ -366,7 +409,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         var perSource = inputs.ToLookup(x => x.SourceId);
         var currentRows = current.Rows.ToDictionary(r => r.Id);
         for (var i = 0; i < original.Rows.Count; i++)
-            if (Evidence(current.Rows[i], perSource[ids[i]]) != Evidence(original.Rows[i], perSource[ids[i]]))
+            if (Evidence(current, current.Rows[i], perSource[ids[i]]) != Evidence(original, original.Rows[i], perSource[ids[i]]))
                 throw new SqlWriteDependencyException("Распределение выбранной позиции или комплектующие изменились.");
         SqlServerStages.ApplyScopedAllocations(conn, tx, g.FullId,
             inputs.Select(x => new Edit(currentRows[x.SourceId], x)).ToArray());
@@ -398,7 +441,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                     if (next is not null && (previous is null
                         ? next.CopyDigest != node.CopyDigest || next.HasSourceRow
                         : next.Id != previous.Id || next.CopyDigest != previous.CopyDigest ||
-                          next.HasSourceRow != previous.HasSourceRow))
+                          next.SourceRow != previous.SourceRow))
                         throw new InvalidDataException("Не подтверждена точная копия позиции или сохранение её полей.");
                     applied.Add(new(Target(input.StageId, node.Id, "qty"), previous?.Quantity ?? SqlWriteValue.From(null),
                         next?.Quantity ?? SqlWriteValue.From(null)));
@@ -425,10 +468,34 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         {
             var before = beforeRows[input.SourceId].Destination(input.StageId);
             var saved = afterRows[input.SourceId].Destination(input.StageId);
-            if (before.Count == 0 || !before.Select(n => n.Id).SequenceEqual(saved.Select(n => n.Id)))
-                throw new InvalidOperationException("Структурное распределение нельзя отменять как ячейку.");
+            if (before.Count == 0 && saved.Count == 0) continue;
+            if (before.Count == 0 || saved.Count == 0)
+            {
+                // A structural inverse is allowed only if the existing
+                // section survived unchanged and the rows can be reproduced
+                // from their exact source. Physical IDs are never resurrected.
+                var row = beforeRows[input.SourceId];
+                var sourceSystem = row.Source[0].SystemId;
+                var section = original.SectionFor(input.StageId, sourceSystem);
+                if (section is null || section != after.SectionFor(input.StageId, sourceSystem))
+                    throw new InvalidOperationException("Структурная отмена с изменением раздела пока не подтверждена.");
+                var graph = before.Count == 0 ? saved : before;
+                var source = row.Source.ToDictionary(n => n.Id);
+                if (graph.Count != source.Count || graph.Any(n => n.HasSourceRow || n.SourceId is not long id ||
+                    !source.TryGetValue(id, out var origin) || n.CopyDigest != origin.CopyDigest))
+                    throw new InvalidOperationException("Структурная отмена не может восстановить изменённые реквизиты.");
+                if (before.Count == 0)
+                {
+                    // Undo creation but retain the section that already existed.
+                    request.Add(new(input.StageId, input.SourceId, 0m, Inline: false));
+                    continue;
+                }
+            }
+            else if (!before.Select(n => n.Id).SequenceEqual(saved.Select(n => n.Id)))
+                throw new InvalidOperationException("Изменение состава комплектующих нельзя отменять как ячейку.");
+            var formula = EstimateCellFormula.Read(before[0].RawFormulas ?? "", "qty");
             request.Add(new(input.StageId, input.SourceId, before[0].DisplayQuantity,
-                EstimateCellFormula.Read(before[0].RawFormulas ?? "", "qty")));
+                formula, Inline: before[0].DisplayQuantity > 0.000001m || formula.Length != 0));
         }
         var touchedRows = request.Select(x => x.SourceId).ToHashSet();
         var command = new SqlStageAllocationCommand(FixtureNonce,

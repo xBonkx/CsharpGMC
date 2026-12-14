@@ -502,7 +502,7 @@ public static partial class SqlServerStages
             throw new DBConcurrencyException("Состав комплектующих этапа изменился.");
     }
 
-    private static void DropStageRow(SqlConnection conn, SqlTransaction tx, long rowId)
+    private static void DropStageRow(SqlConnection conn, SqlTransaction tx, long rowId, ScopedRemoval? proof = null)
     {
         // Защита как у удаления позиции: любая ссылка в КС-2, проведённая или закреплённая выдача.
         using (var check = new SqlCommand(
@@ -528,12 +528,15 @@ public static partial class SqlServerStages
         // Keep the five original statements and their dependency order in one
         // provider command, under the same caller-owned transaction.
         using var delete = new SqlCommand(
-            "DELETE FROM dbo.procurement WHERE position_id IN " + StageRowPositionSet + "; " +
-            "DELETE FROM dbo.movements WHERE position_id IN " + StageRowPositionSet + "; " +
-            "DELETE FROM dbo.shipment_lines WHERE position_id IN " + StageRowPositionSet + "; " +
+            "DELETE FROM dbo.procurement WHERE position_id IN " + StageRowPositionSet + "; " + CheckEmpty() +
+            "DELETE FROM dbo.movements WHERE position_id IN " + StageRowPositionSet + "; " + CheckEmpty() +
+            "DELETE FROM dbo.shipment_lines WHERE position_id IN " + StageRowPositionSet + "; " + CheckEmpty() +
             "DELETE FROM dbo.positions WHERE parent_id=@id; " +
+            (proof is null ? "" : "IF @@ROWCOUNT<>@children THROW 51007,'Stage component membership changed',1; ") +
             "DELETE FROM dbo.positions WHERE id=@id", conn, tx);
         delete.Parameters.Add("@id", SqlDbType.BigInt).Value = rowId;
+        if (proof is not null) delete.Parameters.Add("@children", SqlDbType.Int).Value = proof.Children;
+        string CheckEmpty() => proof is null ? "" : "IF @@ROWCOUNT<>0 THROW 51007,'Unexpected stage auxiliary deletion',1; ";
         if (SqlDmlCount.Execute(delete) != 1)
             throw new DBConcurrencyException("Позиция этапа больше не существует.");
     }
@@ -550,6 +553,28 @@ public static partial class SqlServerStages
                 delete.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
                 delete.ExecuteNonQuery();
             }
+    }
+
+    // Scoped deletion must not sweep unrelated empty sections. Only the
+    // affected, still-empty, uncustomized derived section may be pruned.
+    private static void DropScopedEmptySystem(SqlConnection conn, SqlTransaction tx, long fullId,
+        long stageId, long systemId)
+    {
+        using var cmd = new SqlCommand("""
+            DELETE sy FROM dbo.systems sy JOIN dbo.systems src ON src.id=sy.stage_sys_src
+            WHERE sy.id=@system AND sy.contract_id=@stage AND src.contract_id=@full
+                AND sy.smr_amount IS NULL AND sy.source_num=N''
+                AND sy.[order]=src.[order]
+                AND CONVERT(varbinary(max),sy.name)=CONVERT(varbinary(max),src.name)
+                AND CONVERT(varbinary(max),sy.heading)=CONVERT(varbinary(max),src.heading)
+                AND NOT EXISTS(SELECT 1 FROM dbo.positions p WHERE p.system_id=sy.id)
+                AND NOT EXISTS(SELECT 1 FROM dbo.systems s WHERE s.parent_id=sy.id OR s.stage_sys_src=sy.id)
+            """, conn, tx);
+        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+        cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
+        cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = systemId;
+        if (SqlDmlCount.Execute(cmd) is < 0 or > 1)
+            throw new DBConcurrencyException("Не подтверждён состав удаляемых разделов.");
     }
 
     // ---------------------------------------------------------------- таблица и остаток
@@ -968,10 +993,11 @@ public static partial class SqlServerStages
         return trashId;
     }
 
-    internal static void RefreshStageGroup(SqlConnection conn, SqlTransaction tx, long fullId, bool verifyMoney = false)
+    internal static void RefreshStageGroup(SqlConnection conn, SqlTransaction tx, long fullId, bool verifyMoney = false,
+        IReadOnlyList<StageTableRow>? distribution = null)
     {
         if (RestDoc(conn, tx, fullId) is long restId)
-            SyncRestCore(conn, tx, fullId, restId, verifyMoney: verifyMoney);
+            SyncRestCore(conn, tx, fullId, restId, verifyMoney: verifyMoney, distribution: distribution);
         SyncParentMoney(conn, tx, fullId);
     }
 
@@ -995,6 +1021,7 @@ public static partial class SqlServerStages
         var sourceIds = rows.Select(row => row.SrcId).ToHashSet();
         var restBySource = StageExistingRowReader.ReadStage(conn, tx, restId);
         var fieldSync = new List<(long Destination, long Source)>(250);
+        var emptied = verifyMoney ? new HashSet<long>() : null;
         foreach (var row in rows)
         {
             var want = StageAllocationCommandPolicy.ComputedRest(row.Rest);
@@ -1015,8 +1042,7 @@ public static partial class SqlServerStages
             {
                 // Python set_qty(..., 0) removes the old rest row, unless
                 // it is protected by a KS/issue reference (then rollback).
-                if (verifyMoney) RequireNoAllocationCascade(conn, tx, mine.Value);
-                DropStageRow(conn, tx, mine.Value);
+                DropRestRow(mine.Value);
                 changed++;
             }
             else if (!StageAllocationCommandPolicy.MatchesQuantity(existing!.Quantity, want))
@@ -1041,13 +1067,16 @@ public static partial class SqlServerStages
         {
             if (!sourceIds.Contains(srcId))
             {
-                if (verifyMoney) RequireNoAllocationCascade(conn, tx, existing.Id);
-                DropStageRow(conn, tx, existing.Id);
+                DropRestRow(existing.Id);
                 changed++;
             }
         }
-        if (changed > 0) DropEmptySystems(conn, tx, restId);
-        RefreshMoney(conn, tx, fullId, restId, verifyMoney);
+        if (emptied is not null)
+        {
+            foreach (var systemId in emptied.OrderBy(id => id))
+                DropScopedEmptySystem(conn, tx, fullId, restId, systemId);
+        }
+        else if (changed > 0) DropEmptySystems(conn, tx, restId);
         if (verifyMoney)
         {
             var actual = StageExistingRowReader.ReadStage(conn, tx, restId);
@@ -1067,7 +1096,15 @@ public static partial class SqlServerStages
                 throw new InvalidDataException("Не подтверждён состав остатка.");
             changed += VerifyAndRepairRestComponents(conn, tx, fullId, restId, rows, actual);
         }
+        RefreshMoney(conn, tx, fullId, restId, verifyMoney);
         return changed;
+
+        void DropRestRow(long rowId)
+        {
+            var proof = verifyMoney ? RequireNoAllocationCascade(conn, tx, rowId) : null;
+            DropStageRow(conn, tx, rowId, proof);
+            if (proof is not null) emptied!.Add(proof.SystemId);
+        }
     }
 
     private static int SyncSameFields(SqlConnection conn, SqlTransaction tx, long fullId,
@@ -1135,7 +1172,7 @@ public static partial class SqlServerStages
     // The caller must prove admission, ownership and dependent effects.
     private static void SetQtyCore(SqlConnection conn, SqlTransaction tx, long stageId,
         long fullId, long sourceId, long sourceSystemId, decimal sourceQty,
-        decimal qty, long? currentId, string? qtyFormula, bool inlineEdit)
+        decimal qty, long? currentId, string? qtyFormula, bool inlineEdit, ScopedRemoval? removal = null)
     {
         var commitmentChecked = false;
         if (currentId is long protectedRow)
@@ -1145,8 +1182,12 @@ public static partial class SqlServerStages
         {
             if (currentId is long rowId)
             {
-                DropStageRow(conn, tx, rowId);
-                if (inlineEdit) DropEmptySystems(conn, tx, stageId);
+                DropStageRow(conn, tx, rowId, removal);
+                if (inlineEdit)
+                {
+                    if (removal is not null) DropScopedEmptySystem(conn, tx, fullId, stageId, removal.SystemId);
+                    else DropEmptySystems(conn, tx, stageId);
+                }
             }
         }
         else if (currentId is null)

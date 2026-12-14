@@ -24,11 +24,17 @@ public static partial class SqlServerStages
             var root = edit.Current.Source[0];
             var prior = edit.Current.Destination(stageId).FirstOrDefault();
             var removes = input.Quantity <= (input.Inline ? (decimal)Eps : 0m);
-            if (removes && prior is not null)
-                RequireNoAllocationCascade(conn, tx, prior.Id);
-            if (removes && prior is null) continue;
+            ScopedRemoval? removal = null;
+            if (removes)
+            {
+                if (prior is null) continue;
+                removal = RequireNoAllocationCascade(conn, tx, prior.Id);
+                if (removal.SystemId != prior.SystemId ||
+                    removal.Children != edit.Current.Destination(stageId).Count - 1)
+                    throw new SqlWriteDependencyException("Состав удаляемой позиции этапа изменился.");
+            }
             SetQtyCore(conn, tx, stageId, fullId, root.Id, root.SystemId, root.DisplayQuantity,
-                input.Quantity, prior?.Id, input.Formula, input.Inline);
+                input.Quantity, prior?.Id, input.Formula, input.Inline, removal);
             audit.Add((root.Id, $"Распределение: {names[stageId]} / {prior?.DisplayQuantity ?? 0m:0.######} → {input.Quantity:0.######}"));
             if (audit.Count == 250)
             {

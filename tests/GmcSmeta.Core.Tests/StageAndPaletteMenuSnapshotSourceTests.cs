@@ -84,7 +84,10 @@ public sealed class StageAndPaletteMenuSnapshotSourceTests
         Assert.Contains("RequireStageUncommitted(conn, tx, stageParentId);", code);
         Assert.Contains("dp.contract_id=@stage AND dp.stage_sys_src=src.parent_id", code);
         Assert.Contains("qty <= (inlineEdit ? (decimal)Eps : 0m)", mutation);
-        Assert.Contains("if (inlineEdit) DropEmptySystems", mutation);
+        Assert.Contains("else DropEmptySystems(conn, tx, stageId);", mutation);
+        Assert.Contains("DropScopedEmptySystem(conn, tx, fullId, stageId, removal.SystemId)", mutation);
+        Assert.Contains("sy.id=@system AND sy.contract_id=@stage", code);
+        Assert.Contains("IF @@ROWCOUNT<>@children THROW", code);
         Assert.Contains("StageQtyFormulas(conn, tx, currentId.Value, qtyFormula)", mutation);
         var inlineStart = code.IndexOf("    private static string? SetStageQtyCore", StringComparison.Ordinal);
         var inlineEnd = code.IndexOf("    // ---------------------------------------------------------------- внутреннее", inlineStart, StringComparison.Ordinal);
