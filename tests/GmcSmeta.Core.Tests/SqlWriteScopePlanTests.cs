@@ -117,9 +117,32 @@ public sealed class SqlWriteScopePlanTests
         SqlWriteScopeLocks.BindAcquisition(command, plan, 0);
         Assert.Equal(1001, command.Parameters.Count);
         Assert.Equal(plan.Requests[999].Key.Resource, command.Parameters["@resource999"].Value);
-        Assert.Throws<ArgumentException>(() => SqlWriteScopeLocks.BindAcquisition(
+        Assert.Throws<SqlWriteDependencyException>(() => SqlWriteScopeLocks.BindAcquisition(
             command, new SqlWriteScopePlan(Enumerable.Range(1, 1001).Select(i => Field(i))), 0));
         Assert.Throws<ArgumentOutOfRangeException>(() => SqlWriteScopeLocks.BindAcquisition(command, plan, 15001));
+    }
+
+    [Fact]
+    public void ScopeNormalizationStopsAtFirstExcessUniqueKeyButStillMergesDuplicates()
+    {
+        var limit = SqlWriteScopeLocks.MaxRequests;
+        var visited = 0;
+        IEnumerable<SqlWriteScopeRequest> Excess()
+        {
+            for (var index = 1; index <= limit + 1; index++)
+            {
+                visited++;
+                yield return Field(index);
+            }
+            throw new InvalidOperationException("Oversized source was drained.");
+        }
+        Assert.Throws<SqlWriteDependencyException>(() => new SqlWriteScopePlan(Excess()));
+        Assert.Equal(limit + 1, visited);
+        var full = Enumerable.Range(1, limit).Select(i => Field(i) with { Mode = SqlWriteLockMode.Shared });
+        var plan = new SqlWriteScopePlan(full.Concat(Enumerable.Repeat(Field(limit), limit + 1)));
+        Assert.Equal(limit, plan.Requests.Count);
+        Assert.True(plan.TryGetMode(Field(limit).Key, out var mode));
+        Assert.Equal(SqlWriteLockMode.Exclusive, mode);
     }
 
     [Fact]

@@ -53,7 +53,9 @@ public sealed class SqlWriteBurstPolicyTests
             maximum.ExecutionScope.Requests.Count - maximum.DomainScope.Requests.Count);
         Assert.Throws<SqlWriteDependencyException>(() =>
             SqlWriteExecutor.Prepare(Intent(SqlWriteScopeLocks.MaxDomainRequests + 1), adapter));
-        Assert.Equal(2, adapter.Preparations);
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            SqlWriteExecutor.Prepare(Intent(SqlWriteScopeLocks.MaxRequests + 1), adapter));
+        Assert.Equal(3, adapter.Preparations);
     }
 
     [Theory]
