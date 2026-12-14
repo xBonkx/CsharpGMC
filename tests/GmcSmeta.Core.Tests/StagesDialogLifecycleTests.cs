@@ -202,7 +202,16 @@ public sealed class StagesDialogLifecycleTests
         Assert.Contains("revisionBefore != await SqlServerDatabase.RevisionAsync(conn, token)", code);
         var sql = Source("GmcSmeta.Core/Domain/Totals.cs");
         Assert.Contains("ids.Chunk(ContractReadScope.BatchSize)", sql);
-        Assert.Contains("ReadSqlBatch(conn, new ContractReadScope(batch), out _, token: token)", sql);
+        Assert.Contains("ReadSqlBatch(conn, new ContractReadScope(batch), out var rules, token: token,", sql);
+        Assert.Contains("transaction?.IsolationLevel == System.Data.IsolationLevel.Snapshot", sql);
+        Assert.Contains("if (reuseRules) snapshotRules = rules;", sql);
+        Assert.Contains("knownSnapshotRules: snapshotRules", sql);
+        Assert.Contains("knownSnapshotRules is null ? \"SELECT [key], rules FROM tags;\" : \"\"", sql);
+        Assert.Contains("if (knownSnapshotRules is null) Next();", sql);
+        var finance = Source("GmcSmeta.Core/Domain/Finance.cs");
+        Assert.Contains("transaction?.IsolationLevel == System.Data.IsolationLevel.Snapshot", finance);
+        Assert.Contains("knownSnapshotRules: snapshotRules", finance);
+        Assert.Contains("if (reuseRules) snapshotRules = rules;", finance);
     }
 
     [Fact]
