@@ -168,6 +168,7 @@ public static class SqlNoteFeedReadback
                 return new(SqlNoteFeedRefreshState.RequiresResync, [], "NotificationEpochChanged");
             foreach (var target in notification.Targets)
             {
+                if (SqlTrashForgetCommand.IsTrashOnlyTarget(target)) continue;
                 // Only known independent field groups can be ignored outside a
                 // narrow projection. Unknown structural/aggregate targets fail closed.
                 SqlPositionFeedFields fields;
