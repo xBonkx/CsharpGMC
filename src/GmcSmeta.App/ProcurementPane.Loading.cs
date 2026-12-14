@@ -223,7 +223,9 @@ public partial class ProcurementPane
                     _contractId, cachedScoped, observed, token)
                 : null);
             var scoped = refresh?.Snapshot ?? (_scopedBuyNonce is { } nonce
-                ? await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(_connectionString, nonce, _contractId, token)
+                ? pending is { Command.Adapter: SqlServerProcurement.OwnedExtraCreate creation, Result: { } confirmed }
+                    ? await SqlServerProcurement.ReadOwnedExtraCreationAsync(_connectionString, nonce, _contractId, creation, confirmed, token)
+                    : await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(_connectionString, nonce, _contractId, token)
                 : null);
             if (refresh?.Delta is { } delta)
             {
@@ -333,6 +335,16 @@ public partial class ProcurementPane
             bindTiming?.Dispose();
             if (pending?.Result is not null)
             {
+                // Select only the ID proved by this operation in the same
+                // authoritative snapshot, not by name or last inserted row.
+                if (matches && pending.Command.Adapter is SqlServerProcurement.OwnedExtraCreate &&
+                    scoped?.ConfirmedExtraCreation is { PositionId: long id } &&
+                    _allRows.FirstOrDefault(r => r.PositionId == id) is { } created &&
+                    BuyGrid.Items.Contains(created))
+                {
+                    GridSelectionScope.SelectRows(BuyGrid, new[] { created });
+                    BuyGrid.ScrollIntoView(created);
+                }
                 CompleteScopedBuyReadback(pending, pendingContinuation, matches);
             }
             else if (!preserveStatus)
