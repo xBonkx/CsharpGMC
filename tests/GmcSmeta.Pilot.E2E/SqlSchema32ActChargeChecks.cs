@@ -4,7 +4,8 @@ using Microsoft.Data.SqlClient;
 
 internal static class SqlSchema32ActChargeChecks
 {
-    internal sealed record Result(string[] Outcomes,SqlActChargeCommand Confirmed,SqlActChargeCommand Delayed);
+    internal sealed record Result(string[] Outcomes,SqlActChargeCommand Confirmed,SqlActChargeCommand Delayed,
+        SqlActQuantityCommand QuantityConfirmed,SqlActQuantityCommand QuantityDelayed);
     internal static Result Run(string cs,string nonce,Guid session,Guid peer,int contract,int signedContract)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
@@ -139,6 +140,67 @@ internal static class SqlSchema32ActChargeChecks
         Check(Execute(guardedUndo).State==SqlWriteExecutionState.Rejected && Canonical()==beforeReject,
             "Group undo lost unchanged peer guard.");
         Pass("s1_schema32_act_atomic_charge_stale_and_unchanged_member_guards");
-        return new(outcomes.ToArray(),redo,Make(Capture(SqlActChargeField.Pnr),55m));
+        var positions=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("SELECT position_id FROM dbo.act_lines WHERE act_id=@act ORDER BY position_id",conn,tx);
+            cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=act;
+            using var reader=cmd.ExecuteReader();
+            var ids=new List<long>();
+            while(reader.Read()) ids.Add(SqlInteger.ReadInt64(reader,0));
+            return ids.ToArray();
+        },default));
+        var quantity=Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,contract,act,positions));
+        SqlActQuantityCommand Quantity(SqlActQuantityCommand.Original basis,decimal value,Guid owner)=>
+            SqlActQuantityCommand.CreateOwnedSchema32(nonce,basis,Guid.NewGuid(),owner,
+                basis.Rows.ToDictionary(row=>row.PositionId,_=>value),Guid.NewGuid());
+        var qty=Quantity(quantity,0.5m,session);
+        Check(SqlWriteExecutor.Execute(cs,qty.Intent,qty).State==SqlWriteExecutionState.Rejected,
+            "Disabled quantity writer executed.");
+        Refuse(()=>Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,signedContract,signed,positions)));
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var enable=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=N'fixture32_act_quantity' AND protocol_version=2 AND enabled=0",conn,tx);
+            Check(enable.ExecuteNonQuery()==1,"Exact KS quantity registration missing.");
+            tx.Commit();
+        }
+        var qtyBaseline=Canonical();
+        var order=new OrderedWriteGate();
+        var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(session,quantity.Header.Identity.Epoch,
+            command=>Task.Run(()=>SqlWriteExecutor.ExecutePrepared(cs,command))));
+        SqlWriteExecutionResult Queue(SqlActQuantityCommand command)
+        {
+            var receipt=Await(queue.EnqueueScoped(SqlWriteExecutor.Prepare(command.Intent,command),order.Reserve()));
+            Check(receipt.Saved && receipt.ScopedResult is not null &&
+                SqlWriteReceipt.IsConfirmed(session,command.Intent,receipt.ScopedResult),"Quantity FIFO receipt missing.");
+            return receipt.ScopedResult!;
+        }
+        var qtyAck=Queue(qty);
+        var qtyChanged=Canonical();
+        Check(qtyChanged.Materials<qtyBaseline.Materials && qtyChanged.Smr==qtyBaseline.Smr &&
+            qtyChanged.Pnr==qtyBaseline.Pnr && qtyChanged.Transport==qtyBaseline.Transport &&
+            qtyChanged.Lines==qtyBaseline.Lines && qtyAck.Receipt?.Changes.Count==positions.Length,
+            "Quantity FIFO changed unrelated act fields or lost receipt.");
+        var qtyUndo=qty.CreateInverse(session,qtyAck,Guid.NewGuid());
+        var qtyUndone=Queue(qtyUndo);
+        Check(Canonical()==qtyBaseline,"Quantity inverse did not restore canonical amounts.");
+        var qtyRedo=qtyUndo.CreateInverse(session,qtyUndone,Guid.NewGuid());
+        var qtyRedone=Queue(qtyRedo);
+        Check(Canonical()==qtyChanged,"Quantity redo failed.");
+        Queue(qtyRedo.CreateInverse(session,qtyRedone,Guid.NewGuid()));
+        queue.SealScopedAndDrainAsync().WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+        var fresh=Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,contract,act,positions));
+        var staleQty=Quantity(fresh,0.75m,session);
+        var peerQty=Quantity(fresh,0.25m,peer);
+        Check(SqlWriteReceipt.IsConfirmed(peer,peerQty.Intent,SqlWriteExecutor.Execute(cs,peerQty.Intent,peerQty)),
+            "Peer quantity failed.");
+        var peerQtyTotals=Canonical();
+        Check(SqlWriteExecutor.Execute(cs,staleQty.Intent,staleQty).State==SqlWriteExecutionState.Rejected &&
+            Canonical()==peerQtyTotals,"Stale quantity overwrote peer.");
+        Pass("s1_schema32_act_quantity_existing_lines_shared_batch_fifo_undo_redo_and_peer_cas");
+        var delayedQty=Quantity(Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,contract,act,positions)),0.5m,session);
+        return new(outcomes.ToArray(),redo,Make(Capture(SqlActChargeField.Pnr),55m),qtyRedo,delayedQty);
     }
 }

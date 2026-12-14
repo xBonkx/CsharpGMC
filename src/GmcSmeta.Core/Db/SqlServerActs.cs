@@ -654,14 +654,14 @@ public static partial class SqlServerActs
 
         if (!PositionBelongsToContract(conn, tx, positionId, contractId))
             return SqlServerDatabase.SaveResult.Fail("Позиция не принадлежит этому договору.", rev);
-        ApplyWithFormula(conn, tx, actId, contractId, positionId, qty, formula, rev, expectedRevision, allowOver,
+        ApplyWithFormula(conn, tx, actId, contractId, positionId, qty, formula, allowOver,
             syncWork: following.Length == 0);
         foreach (var edit in following)
         {
             if (!PositionBelongsToContract(conn, tx, edit.PositionId, contractId))
                 throw new InvalidOperationException("Позиция пакета не принадлежит этому договору.");
             ApplyWithFormula(conn, tx, actId, contractId, edit.PositionId, edit.Qty, edit.Formula,
-                rev, expectedRevision, edit.AllowOver, syncWork: false);
+                edit.AllowOver, syncWork: false);
         }
         if (following.Length != 0)
             SqlServerDatabase.SyncActWork(conn, tx, new[] { actId });
@@ -757,7 +757,7 @@ public static partial class SqlServerActs
                     if (!PositionBelongsToContract(conn, tx, positionId, contractId))
                         throw new InvalidOperationException($"Позиция {positionId} не относится к договору акта.");
                     ApplyWithFormula(conn, tx, actId, contractId, positionId, qty,
-                        "", rev, expectedRevision);
+                        "");
                 }
             }
         }
@@ -784,6 +784,16 @@ public static partial class SqlServerActs
                 throw new DBConcurrencyException("Не удалось сохранить суммы акта.");
         }
 
+        LogQuantityBatch(conn, tx, actId, contractId, changes.Count, charges);
+        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        var receipt = QuantityDocumentReceipt(conn, tx, contractId, updated, documentBaseline);
+        tx.Commit();
+        return receipt;
+    }
+
+    internal static void LogQuantityBatch(SqlConnection conn, SqlTransaction tx,
+        long actId, long contractId, int count, ActBatchCharges? charges = null)
+    {
         using (var log = new SqlCommand(
             "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
             "VALUES (SYSDATETIME(),@user,N'act',@id,N'edit',@details,@cid)", conn, tx))
@@ -792,14 +802,11 @@ public static partial class SqlServerActs
             log.Parameters.Add("@id", SqlDbType.BigInt).Value = actId;
             log.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
             log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = charges is null
-                ? $"Пакет объёмов: {changes.Count} строк"
-                : $"Пакет объёмов и сумм: {changes.Count} строк; СМР={charges.Smr?.ToString("0.00", CultureInfo.InvariantCulture) ?? "по позициям"}; транспорт={charges.Transport:0.00}; ПНР={charges.Pnr:0.00}";
-            log.ExecuteNonQuery();
+                ? $"Пакет объёмов: {count} строк"
+                : $"Пакет объёмов и сумм: {count} строк; СМР={charges.Smr?.ToString("0.00", CultureInfo.InvariantCulture) ?? "по позициям"}; транспорт={charges.Transport:0.00}; ПНР={charges.Pnr:0.00}";
+            if (SqlDmlCount.Execute(log) != 1)
+                throw new DBConcurrencyException("Не удалось записать журнал объёмов акта.");
         }
-        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
-        var receipt = QuantityDocumentReceipt(conn, tx, contractId, updated, documentBaseline);
-        tx.Commit();
-        return receipt;
     }
 
     /// <summary>
@@ -849,8 +856,8 @@ public static partial class SqlServerActs
     }
 
     private static void ApplyWithFormula(SqlConnection conn, SqlTransaction tx, long actId,
-        long contractId, long positionId, decimal qty, string formula, string rev,
-        string expectedRevision, bool allowOver = false, bool syncWork = true)
+        long contractId, long positionId, decimal qty, string formula,
+        bool allowOver = false, bool syncWork = true)
     {
         var lines = new Dictionary<long, (string QtyFormula, decimal Qty)>();
         var sources = new HashSet<long>();

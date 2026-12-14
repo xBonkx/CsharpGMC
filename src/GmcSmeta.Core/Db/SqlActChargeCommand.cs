@@ -176,11 +176,16 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
     private SqlActChargeCommand(string nonce,SqlActChargeOriginal[] originals,SqlWriteIntent intent)
     {
         FixtureNonce=nonce; this.originals=originals; Intent=intent;
-        var original=originals[0];
+        scope=new(SharedScopeRequests(originals[0])
+            .Concat(intent.Expectations.Select(e=>SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared)))
+            .Concat(intent.Changes.Select(c=>SqlPlainPositionRead.FieldScope(c.Target,SqlWriteLockMode.Exclusive))));
+    }
+
+    // Shared legal/lifecycle fence for quantities and direct charges.
+    internal static IEnumerable<SqlWriteScopeRequest> SharedScopeRequests(SqlActChargeOriginal original)
+    {
         var s=original.Identity;
-        // Future agreement/KS lifecycle and membership writers must take
-        // these same scopes exclusively; direct charge fields are independent.
-        scope=new(new SqlWriteScopeRequest[]
+        return new SqlWriteScopeRequest[]
         {
             new(new(SqlWriteEntity.Object,s.ObjectId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Object,s.ObjectId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared),
@@ -195,8 +200,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             new(new(SqlWriteEntity.Act,original.ActId,SqlWriteScopeRole.Structure),SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Act,original.ActId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Act,original.ActId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared)
-        }.Concat(intent.Expectations.Select(e=>SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared)))
-            .Concat(intent.Changes.Select(c=>SqlPlainPositionRead.FieldScope(c.Target,SqlWriteLockMode.Exclusive))));
+        };
     }
 
     internal static SqlActChargeCommand CreateOwnedSchema32(string nonce,SqlActChargeOriginal original,

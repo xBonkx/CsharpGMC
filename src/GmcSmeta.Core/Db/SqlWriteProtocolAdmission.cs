@@ -102,6 +102,7 @@ internal static class SqlWriteProtocolAdmission
         [SqlSectionOrderCommand.FixtureKind] = adapter => (adapter as SqlSectionOrderCommand)?.FixtureNonce,
         [SqlPositionOrderCommand.FixtureKind] = adapter => (adapter as SqlPositionOrderCommand)?.FixtureNonce,
         [SqlActChargeCommand.FixtureKind] = adapter => (adapter as SqlActChargeCommand)?.FixtureNonce,
+        [SqlActQuantityCommand.FixtureKind] = adapter => (adapter as SqlActQuantityCommand)?.FixtureNonce,
     };
 
     internal static IEnumerable<string> Fixture32Kinds => Fixture32.Keys;

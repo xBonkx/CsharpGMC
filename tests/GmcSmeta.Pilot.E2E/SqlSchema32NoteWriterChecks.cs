@@ -134,6 +134,8 @@ internal static class SqlSchema32NoteWriterChecks
                         CONVERT(bit,CASE WHEN id=@signed THEN 1 ELSE 0 END)
                     FROM dbo.contracts WHERE id IN (@draft,@signed);
                 IF @@ROWCOUNT<>2 THROW 51007,'Incomplete KS act fixture',1;
+                UPDATE dbo.positions SET qty=10 WHERE id IN (@draftRow,@signedRow);
+                IF @@ROWCOUNT<>2 THROW 51007,'Missing KS quantity limit seed',1;
                 INSERT dbo.act_lines(act_id,position_id,qty,price,work_price)
                     SELECT id,CASE WHEN contract_id=@signed THEN @signedRow ELSE @draftRow END,1,17.5,0
                     FROM dbo.acts WHERE contract_id IN (@draft,@signed);
@@ -505,8 +507,8 @@ internal static class SqlSchema32NoteWriterChecks
             .WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
         var afterStop = Make(Capture(row),session,"must not save after stop");
         var stopped = SqlWriteProtocolFreeze.FreezeOwnedSchema32Fixture(cs,nonce,epoch);
-        Check(stopped.DisabledKinds == 11 && Equals(Scalar("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE enabled=1"),0),
-            "Schema32 freeze did not close all eleven reviewed writers.");
+        Check(stopped.DisabledKinds == 12 && Equals(Scalar("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE enabled=1"),0),
+            "Schema32 freeze did not close all twelve reviewed writers.");
         foreach (var pair in finance.Recovery)
         {
             var blocked = SqlWriteExecutor.Execute(cs,pair.DelayedIntent,pair.DelayedAdapter);
@@ -550,6 +552,13 @@ internal static class SqlSchema32NoteWriterChecks
             SqlWriteExecutor.Execute(cs,ksCharge.Delayed.Intent,ksCharge.Delayed).State==SqlWriteExecutionState.ConfirmedFenced,
             "Frozen KS charge lost receipt or admitted replay.");
         Pass("s1_schema32_act_charge_freeze_and_terminal_evidence");
+        Check(SqlWriteExecutor.Execute(cs,ksCharge.QuantityDelayed.Intent,ksCharge.QuantityDelayed).State==SqlWriteExecutionState.Rejected &&
+            SqlWriteReceipt.IsConfirmed(session,ksCharge.QuantityConfirmed.Intent,
+                SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,ksCharge.QuantityConfirmed.Intent)) &&
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,ksCharge.QuantityDelayed.Intent).State==SqlWriteExecutionState.ConfirmedFenced &&
+            SqlWriteExecutor.Execute(cs,ksCharge.QuantityDelayed.Intent,ksCharge.QuantityDelayed).State==SqlWriteExecutionState.ConfirmedFenced,
+            "Frozen KS quantity lost receipt or admitted replay.");
+        Pass("s1_schema32_act_quantity_freeze_and_terminal_evidence");
         Check(SqlWriteExecutor.Execute(cs,mixed.Delayed.Intent,mixed.Delayed).State==SqlWriteExecutionState.Rejected &&
             SqlWriteReceipt.IsConfirmed(session,mixed.Confirmed.Intent,
                 SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,mixed.Confirmed.Intent)) &&

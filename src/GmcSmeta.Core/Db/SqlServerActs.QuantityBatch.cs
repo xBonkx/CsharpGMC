@@ -11,13 +11,16 @@ public static partial class SqlServerActs
         decimal Limit, string Name, decimal Price, decimal WorkPrice);
 
     // Called ONLY after act/document/signature/line-scope checks and inside
-    // the existing SERIALIZABLE revision transaction. False is returned only
+    // the existing SERIALIZABLE revision transaction or the reviewed scoped
+    // sum-mode existing-line command with original checks and application locks.
+    // False is returned only
     // before ANY business DML. Never use this for dependent formulas, extra
     // rows, repeated IDs, or the user's individually confirmed overrun route.
-    private static bool TryApplyPlainQuantityBatch(SqlConnection conn, SqlTransaction tx,
-        long actId, long contractId, IReadOnlyList<(long PositionId, decimal Qty)> changes)
+    internal static bool TryApplyPlainQuantityBatch(SqlConnection conn, SqlTransaction tx,
+        long actId, long contractId, IReadOnlyList<(long PositionId, decimal Qty)> changes,
+        bool allowSingle = false)
     {
-        if (changes.Count < 2) return false;
+        if (changes.Count < (allowSingle ? 1 : 2)) return false;
         using (var guard = new SqlCommand("""
             SELECT TOP(1) 1 FROM dbo.act_lines
             WHERE act_id=@act AND DATALENGTH(ISNULL(qty_formula,N''))<>0;
