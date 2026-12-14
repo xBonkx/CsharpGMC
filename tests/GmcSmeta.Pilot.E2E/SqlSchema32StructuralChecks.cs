@@ -1075,6 +1075,10 @@ internal static class SqlSchema32StructuralChecks
         },default));
         var standaloneNav=Navigation(standaloneRestore,standaloneAck);
         var objectNav=Navigation(objectRestore,objectAck);
+        Check(objectNav.Cards is { } restoredCards && restoredCards.Cards.Count==1 &&
+            restoredCards.Cards.Single().Document.ObjectId==restoredObject &&
+            restoredCards.Cards.Single().Estimate.Totals.Materials==objectNav.Documents.Single().Materials,
+            "Restored object card was not captured with its authoritative navigation.");
         var replacementNav=Navigation(replacementRestore,replacementAck);
         Check(standaloneNav.Object.Id==standaloneFixture.Object && standaloneNav.RestoredDocumentId==restoredStandalone &&
             standaloneNav.Documents.Count==3 && standaloneNav.Documents.All(d=>d.ObjectId==standaloneNav.Object.Id) &&
