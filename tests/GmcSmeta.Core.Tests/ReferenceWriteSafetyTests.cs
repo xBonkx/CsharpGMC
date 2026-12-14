@@ -87,6 +87,42 @@ public sealed class ReferenceWriteSafetyTests
     }
 
     [Fact]
+    public void ScopedTagUpdateUsesExactDisplayedValuesAndSharedDml()
+    {
+        var source = Source("GmcSmeta.Core/Db/SqlServerWorkspaceReferenceWrites.cs");
+        Assert.Contains("internal static TagValues ReadTagForWrite",source);
+        Assert.Contains("internal static TagValues ApplyTagUpdate",source);
+        Assert.Contains("OUTPUT INSERTED.id INTO @changed",source);
+        Assert.Contains("actual != desired",source);
+        Assert.Contains("ApplyTagUpdate(conn, tx, before, desired)",source);
+        var scoped = Source("GmcSmeta.Core/Db/SqlTagUpdateCommand.cs");
+        Assert.Contains("SqlServerWorkspaceReferenceWrites.ApplyTagUpdate",scoped);
+        Assert.Contains("current != original",scoped);
+        Assert.Contains("SqlWriteReceipt Apply",scoped);
+        Assert.DoesNotContain("CheckRevision",scoped);
+        Assert.DoesNotContain("BumpRevision",scoped);
+    }
+
+    [Fact]
+    public void ScopedTagUpdateKeepsExactOriginalAndSeparateTagScopes()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 5, 2, 1);
+        var original = new SqlServerWorkspaceNavigation.TagEntry(1,"tag_a","A","{}","old",2,3);
+        var desired = original with { Name="new", Note="after" };
+        var first = SqlTagUpdateCommand.Create(nonce,cursor,original,desired,Guid.NewGuid(),Guid.NewGuid());
+        var same = SqlTagUpdateCommand.Create(nonce,cursor,original,desired with { Note="different" },Guid.NewGuid(),Guid.NewGuid());
+        var other = SqlTagUpdateCommand.Create(nonce,cursor,original with { Id=2,Key="tag_b" },
+            desired with { Id=2,Key="tag_b" },Guid.NewGuid(),Guid.NewGuid());
+        Assert.True(first.PrepareScope(first.Intent).ConflictsWith(same.PrepareScope(same.Intent)));
+        Assert.False(first.PrepareScope(first.Intent).ConflictsWith(other.PrepareScope(other.Intent)));
+        Assert.Equal("old",first.Intent.Changes.Single(c=>c.Target.Field=="note").Expected.Value);
+        Assert.Equal("after",first.Intent.Changes.Single(c=>c.Target.Field=="note").Desired.Value);
+        Assert.Throws<ArgumentException>(()=>SqlTagUpdateCommand.Create(nonce,cursor,original,
+            desired with { Key="another" },Guid.NewGuid(),Guid.NewGuid()));
+    }
+
+    [Fact]
     public void CompanyMapperKeepsLegalAndDocumentCountsSeparate()
     {
         using var table = new DataTable();

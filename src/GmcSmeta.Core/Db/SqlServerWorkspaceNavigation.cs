@@ -358,13 +358,16 @@ public static class SqlServerWorkspaceNavigation
     public static IReadOnlyList<TagEntry> ReadTags(SqlConnection conn) =>
         ReadTags(conn, CancellationToken.None);
 
-    public static IReadOnlyList<TagEntry> ReadTags(SqlConnection conn, CancellationToken token)
+    public static IReadOnlyList<TagEntry> ReadTags(SqlConnection conn, CancellationToken token) =>
+        ReadTags(conn,null,token);
+
+    internal static IReadOnlyList<TagEntry> ReadTags(SqlConnection conn,SqlTransaction? tx,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         using var cmd = new SqlCommand(
             "SELECT t.id,t.[key],t.name,t.rules,t.note," +
             "(SELECT COUNT_BIG(*) FROM dbo.contracts WHERE form=t.[key])," +
-            "(SELECT COUNT_BIG(*) FROM dbo.objects WHERE form=t.[key]) FROM dbo.tags t ORDER BY t.name,t.id", conn);
+            "(SELECT COUNT_BIG(*) FROM dbo.objects WHERE form=t.[key]) FROM dbo.tags t ORDER BY t.name,t.id", conn,tx);
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
         var rows = new List<TagEntry>();
@@ -372,6 +375,8 @@ public static class SqlServerWorkspaceNavigation
         {
             token.ThrowIfCancellationRequested();
             string S(int i) => r.IsDBNull(i) ? "" : r.GetString(i);
+            if (tx is not null && (r.IsDBNull(1) || r.IsDBNull(2) || r.IsDBNull(3) || r.IsDBNull(4)))
+                throw new InvalidDataException("Нативные значения тега недоступны.");
             rows.Add(new TagEntry(Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture), S(1), S(2), S(3), S(4), Convert.ToInt64(r.GetValue(5), CultureInfo.InvariantCulture), Convert.ToInt64(r.GetValue(6), CultureInfo.InvariantCulture)));
         }
         token.ThrowIfCancellationRequested();
