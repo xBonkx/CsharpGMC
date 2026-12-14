@@ -141,13 +141,21 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             operation, session, inputs, atomicGroupId);
     }
 
+    // A single logical cell may be part of an explicitly atomic mixed group.
+    // No raw formula-map snapshot is needed by the displayed owner.
+    internal static SqlPurchasePriceKeyCommand CreateOwnedLogicalMixedPart(string nonce,
+        IEnumerable<SqlScopedNumericCell> originals, Guid operation, Guid session,
+        IReadOnlyDictionary<long, string> inputs, Guid atomicGroupId) =>
+        BuildOwnedLogical(nonce, originals.Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).ToArray(),
+            operation, session, inputs, atomicGroupId, mixedPart: true);
+
     private static SqlPurchasePriceKeyCommand BuildOwnedLogical(string nonce, SqlScopedNumericCell[] rows,
-        Guid operation, Guid session, IReadOnlyDictionary<long, string> inputs, Guid? group)
+        Guid operation, Guid session, IReadOnlyDictionary<long, string> inputs, Guid? group, bool mixedPart = false)
     {
         if (!Guid.TryParseExact(nonce, "N", out _) || group == Guid.Empty)
             throw new InvalidOperationException("Exact owned logical original and group identity required.");
         ArgumentNullException.ThrowIfNull(inputs);
-        if (rows.Length < (group is null ? 1 : 2) ||
+        if (rows.Length < (group is null || mixedPart ? 1 : 2) ||
             rows.Length > (group is null ? 1 : SqlPurchasePriceWriteCommand.MaxPositions) ||
             rows.Any(o => o is null || !o.Identity.Schema32Fixture) ||
             rows.Select(o => o.PositionId).Distinct().Count() != rows.Length ||

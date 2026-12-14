@@ -134,6 +134,74 @@ public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
         return new(parts.ToArray(), operationId, session, identities[0].ProtocolEpoch, atomicGroupId, history: false, fixtureNonce: fixtureNonce);
     }
 
+    // Existing displayed note/logical-numeric projections; unlike the raw
+    // import route, the owner never recaptures formula maps from SQL.
+    internal static SqlMixedCellWriteCommand CreateOwnedLogical(string nonce, Guid operation, Guid session,
+        Guid groupId, IReadOnlyList<SqlNoteWriteBaseline> notes, IReadOnlyList<SqlScopedNumericCell> numbers,
+        IReadOnlyDictionary<long, string> inputs)
+    {
+        if (!Guid.TryParseExact(nonce, "N", out _) || operation == Guid.Empty || session == Guid.Empty || groupId == Guid.Empty)
+            throw new ArgumentException("Exact owned mixed group required.");
+        var rows = notes.Concat(numbers.Select(n => n.Identity)).ToArray();
+        if (rows.Length is < 2 or > MaxCells || rows.Any(row => !row.Schema32Fixture) ||
+            rows.Select(row => row.PositionId).Distinct().Count() != rows.Length ||
+            rows.Select(row => (row.ContractId,row.ProtocolEpoch)).Distinct().Count() != 1 ||
+            inputs.Count != rows.Length || rows.Any(row => !inputs.ContainsKey(row.PositionId) || inputs[row.PositionId] is null))
+            throw new ArgumentException("Exact bounded displayed mixed originals required.");
+        var parts = new List<Part>();
+        if (notes.Count != 0)
+        {
+            var command = SqlSchema32NoteCommand.CreateMixedPart(nonce, notes, operation, session,
+                notes.ToDictionary(row => row.PositionId, row => inputs[row.PositionId]), groupId);
+            parts.Add(new(command.Intent, command));
+        }
+        foreach (var group in numbers.GroupBy(row => row.Field).OrderBy(g => g.Key))
+        {
+            var command = SqlPurchasePriceKeyCommand.CreateOwnedLogicalMixedPart(nonce, group, operation, session,
+                group.ToDictionary(row => row.PositionId, row => inputs[row.PositionId]), groupId);
+            parts.Add(new(command.Intent, command));
+        }
+        return new(parts.ToArray(), operation, session, rows[0].ProtocolEpoch, groupId, history: false, fixtureNonce: nonce);
+    }
+
+    internal IEnumerable<(long Id, SqlPositionNumericField? Field)> OwnedLogicalKeys()
+    {
+        foreach (var part in parts)
+            if (part.Adapter is SqlPurchasePriceKeyCommand number)
+            {
+                foreach (var id in number.PositionIds) yield return (id, number.Field);
+            }
+            else if (part.Adapter is SqlSchema32NoteCommand)
+            {
+                foreach (var change in part.Intent.Changes) yield return (change.Target.Id, null);
+            }
+            else throw new InvalidOperationException("Not a displayed note/numeric mixed group.");
+    }
+
+    internal (SqlNoteWriteBaseline[] Notes, SqlScopedNumericCell[] Numbers) AdvanceOwnedLogical(
+        Guid session, SqlWriteExecutionResult result)
+    {
+        if (FixtureNonce is null) throw new InvalidOperationException("Owned mixed group required.");
+        var byTarget = SqlWriteReceipt.RequireConfirmed(session, Intent, result).Changes.ToDictionary(c => c.Target);
+        var notes = new List<SqlNoteWriteBaseline>();
+        var numbers = new List<SqlScopedNumericCell>();
+        foreach (var part in parts)
+        {
+            var confirmed = ConfirmPart(part, byTarget);
+            if (part.Adapter is SqlSchema32NoteCommand note)
+                notes.AddRange(note.AdvanceConfirmed(confirmed));
+            else if (part.Adapter is SqlPurchasePriceKeyCommand number)
+                numbers.AddRange(number.AdvanceOwnedLogicalCells(session, confirmed));
+            else throw new InvalidOperationException("Not a displayed note/numeric mixed group.");
+        }
+        return (notes.ToArray(), numbers.ToArray());
+    }
+
+    private static SqlWriteExecutionResult ConfirmPart(Part part,
+        IReadOnlyDictionary<SqlWriteTarget, SqlWriteAppliedChange> byTarget) =>
+        new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(part.Intent, part.Intent.Changes.Select(c => byTarget[c.Target])));
+
     private static T[] Take<T>(IEnumerable<T>? source, ref int remaining)
     {
         var items = source?.Take(remaining + 1).ToArray() ?? [];
@@ -207,8 +275,7 @@ public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
             var part = parts[i];
             // Exact sub-evidence is derived ONLY from the confirmed outer receipt.
             // No child was independently submitted or acknowledged by SQL.
-            var sub = new SqlWriteReceipt(part.Intent, part.Intent.Changes.Select(c => byTarget[c.Target]));
-            var confirmation = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, sub);
+            var confirmation = ConfirmPart(part, byTarget);
             if (part.Adapter is SqlPurchasePriceKeyCommand numeric)
             {
                 var command = numeric.CreateInverse(ownerSession, confirmation, operationId, allowUnchanged: true);

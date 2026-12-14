@@ -496,6 +496,7 @@ internal static class SqlSchema32NoteWriterChecks
             Pass("s1_schema32_wpf_procurement_atomic_group_history_and_conflict_recovery");
             Pass("s1_schema32_wpf_numeric_atomic_group_history_preserves_foreign_formula");
             Pass("s1_schema32_wpf_note_atomic_group_conflict_preserves_raw_input");
+            Pass("s1_schema32_wpf_mixed_group_publication_history_and_recovery");
         }
 
         // Seal both existing FIFO owners before the server-side freeze. Do

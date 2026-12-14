@@ -279,6 +279,35 @@ internal static class S1ScopedNoteOwnerChecks
                     shownNumbers[(ids[1],field)].Input.Text=="2*13", "A member edit left an invalid group inverse or touched the other member.");
                 Console.WriteLine("PASS s1_schema32_wpf_numeric_atomic_group_history_preserves_foreign_formula");
 
+                var selection = new (long PositionId, SqlPositionNumericField? Field)[] { (ids[0],null),(ids[1],field) };
+                var mixedBeforeNote=shownNotes[ids[0]].Input.Text;
+                var mixedBeforeNumber=shownNumbers[(ids[1],field)].Input.Text;
+                var mixedInputs=new Dictionary<long,string> { [ids[0]]="  mixed note  ",[ids[1]]="3*19" };
+                var mixedEdits=groupOwner.BeginMixedGroupEdit(selection);
+                var mixedCalls=0;
+                void Mixed(IReadOnlyList<SqlNoteWriteBaseline> notes,IReadOnlyList<SqlScopedNumericCell> numbers)
+                {
+                    Check(notes.Count==1 && numbers.Count==1 && notes[0].PositionId==ids[0] &&
+                        numbers[0].PositionId==ids[1],"Mixed group partial or incorrect publication.");
+                    mixedCalls++;
+                    Notes(notes); Numbers(numbers);
+                }
+                var mixed=Await(groupOwner.SaveMixedGroupAsync(mixedEdits,mixedInputs,Mixed),"mixed group save");
+                Check(mixed.Published && mixed.HasExactInverse && mixedCalls==1 && groupOwner.CanApplyInverse(mixed) &&
+                    mixed.Result?.Receipt?.Changes.Count==3 &&
+                    shownNotes[ids[0]].Input.Text=="mixed note" && shownNumbers[(ids[1],field)].Input.Text=="3*19",
+                    "Mixed group did not publish one exact receipt.");
+                var mixedUndo=Await(groupOwner.ApplyMixedGroupInverseAsync(mixed,Mixed),"mixed group undo");
+                Check(mixedUndo.Published && mixedCalls==2 && shownNotes[ids[0]].Input.Text==mixedBeforeNote &&
+                    shownNumbers[(ids[1],field)].Input.Text==mixedBeforeNumber &&
+                    shownNumbers[(ids[0],SqlPositionNumericField.SalePrice)].Input.Text=="8*9",
+                    "Mixed inverse changed peer evidence or failed to restore both members.");
+                var mixedRedo=Await(groupOwner.ApplyMixedGroupInverseAsync(mixedUndo,Mixed),"mixed group redo");
+                Check(mixedRedo.Published && mixedCalls==3 && groupOwner.CanApplyInverse(mixedRedo),
+                    "Mixed redo did not retain exact whole-group history.");
+                var mixedCancel=groupOwner.BeginMixedGroupEdit(selection);
+                groupOwner.CancelGroupEdit(mixedCancel);
+                Check(groupOwner.CanApplyInverse(mixedRedo),"Cancelling mixed editor consumed history.");
                 var firstBefore=shownNotes[ids[0]].Input.Text;
                 edits=groupOwner.BeginNoteGroupEdit(ids);
                 var peerNote=other.BeginEdit(ids[1]);
@@ -298,6 +327,30 @@ internal static class S1ScopedNoteOwnerChecks
                 Wait(groupOwner.StopAsync(),"plain group drain");
                 Wait(other.StopAsync(),"plain group peer drain");
                 Console.WriteLine("PASS s1_schema32_wpf_note_atomic_group_conflict_preserves_raw_input");
+
+                var mixedOwner=Await(Open(),"mixed conflict owner");
+                var mixedPeer=Await(Open(),"mixed conflict peer");
+                var exactNote=mixedOwner.DisplayedOriginals().Single(o=>o.PositionId==ids[0]).OriginalNote;
+                var held=mixedOwner.BeginMixedGroupEdit(selection);
+                var peerNumber=mixedPeer.BeginNumericEdit(ids[1],field);
+                Check(Await(mixedPeer.SaveNumericAsync(peerNumber,"7*11",_=>{}),"mixed peer number").Published,
+                    "Mixed peer number failed.");
+                var failed=Await(mixedOwner.SaveMixedGroupAsync(held,mixedInputs,(_,_)=>throw new InvalidOperationException("Partial publication.")),
+                    "mixed conflict");
+                var retained=mixedOwner.Recovery().Single();
+                var raw=System.Text.Json.JsonSerializer.Deserialize<Dictionary<long,string>>(retained.Input.Input)!;
+                Check(!failed.Published && !failed.UnknownCommit && retained.Input.Field=="mixed_existing_cells" &&
+                    raw.Count==mixedInputs.Count && mixedInputs.All(kv=>raw[kv.Key]==kv.Value),
+                    "Mixed conflict lost exact per-cell input.");
+                var mixedVerifier=Await(Open(),"mixed conflict authoritative verification");
+                Check(mixedVerifier.DisplayedOriginals().Single(o=>o.PositionId==ids[0]).OriginalNote.Equals(exactNote) &&
+                    Equals(mixedVerifier.DisplayedNumericCells().Single(o=>o.PositionId==ids[1] && o.Field==field).Value.Value,77d),
+                    "Mixed rejection partially applied or overwrote peer.");
+                Wait(mixedVerifier.StopAsync(),"mixed verifier drain");
+                Wait(mixedOwner.StopAsync(),"mixed conflict drain");
+                mixedOwner.AcknowledgeRecovery([retained]);
+                Wait(mixedPeer.StopAsync(),"mixed peer drain");
+                Console.WriteLine("PASS s1_schema32_wpf_mixed_group_publication_history_and_recovery");
             }
 
             void CheckProcurement()
