@@ -33,8 +33,10 @@ public partial class MainWindow
             ScopedShellNonce != nonce) return;
         _shellTrashBusy = true;
         var enabled = RootLayout.IsEnabled;
+        var blocked = false;
         var source = PageHost.Content;
         var generation = _estimateOpenGeneration;
+        var dataGeneration = _navigationDataGeneration;
         try
         {
             if (_shellTrashPending is null)
@@ -74,7 +76,9 @@ public partial class MainWindow
                     !pair.Value.CanTransferDocument))
                     throw new InvalidOperationException("Затронутый документ содержит незавершённые локальные операции.");
 
+                CancelNavigationRefresh();
                 RootLayout.IsEnabled = false;
+                blocked = true;
                 StatusText.Text = "Корзина: сохранение…";
                 var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_shellTrashSession, cursor.ProtocolEpoch,
                     command => Task.FromResult(SqlWriteExecutor.ExecutePrepared(connection, command))));
@@ -93,7 +97,9 @@ public partial class MainWindow
                     _shellTrashPending = new(prepared, result);
             }
 
+            CancelNavigationRefresh();
             RootLayout.IsEnabled = false;
+            blocked = true;
             StatusText.Text = "Корзина: сверка записи…";
             var pending = _shellTrashPending!;
             var confirmed = pending.Confirmed ?? await Task.Run(() =>
@@ -133,11 +139,12 @@ public partial class MainWindow
             NotifyScopedTrashCaches(pending.Command.Adapter);
             RootLayout.IsEnabled = enabled;
             if (!_startupClosed && ScopedShellNonce == nonce && generation == _estimateOpenGeneration &&
-                ReferenceEquals(source, PageHost.Content))
+                dataGeneration == _navigationDataGeneration && ReferenceEquals(source, PageHost.Content))
             {
                 if (restored is not null) PublishScopedTrashNavigation(nonce, restored);
                 else StatusText.Text = "Запись корзины удалена и сверена с SQL Server.";
             }
+            else if (!_startupClosed) StatusText.Text = "Операция корзины подтверждена. Обновите список F5.";
         }
         catch (Exception ex)
         {
@@ -149,7 +156,7 @@ public partial class MainWindow
         finally
         {
             _shellTrashBusy = false;
-            if (!_startupClosed) RootLayout.IsEnabled = enabled;
+            if (!_startupClosed && blocked) RootLayout.IsEnabled = enabled;
         }
     }
 
@@ -157,10 +164,15 @@ public partial class MainWindow
         adapter is SqlStageRestoreCommand stage && stage.AffectsLiveContract(id) ||
         adapter is SqlStandaloneTrashRestoreCommand standalone && standalone.AffectsLiveContract(id);
 
-    private void NotifyScopedTrashCaches(ISqlWriteAdapter adapter)
+    internal bool CanStartScopedTrashLifecycle(ISqlWriteAdapter adapter, EstimateView source) =>
+        !_shellTrashBusy && _shellTrashPending is null &&
+        !_estimateCache.Any(pair => !ReferenceEquals(pair.Value, source) &&
+            TrashAffectsContract(adapter, pair.Key) && !pair.Value.CanTransferDocument);
+
+    internal void NotifyScopedTrashCaches(ISqlWriteAdapter adapter, EstimateView? source = null)
     {
         foreach (var pair in _estimateCache)
-            if (TrashAffectsContract(adapter, pair.Key))
+            if (!ReferenceEquals(pair.Value, source) && TrashAffectsContract(adapter, pair.Key))
                 pair.Value.OnScopedTrashLifecycleConfirmed();
     }
 }
