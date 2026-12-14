@@ -47,7 +47,26 @@ public sealed class DocumentFilePermissionSourceTests
         Assert.Contains("DocumentMatchesServer(doc, revision)", code);
         Assert.Equal(2, code.Split("if (!CurrentTarget())").Length - 1);
         Assert.Contains("GmcsDocumentLink.Serialize(doc, obj.Name", code);
-        Assert.DoesNotContain("_sqlConnectionString", code);
+        var scoped = code[code.IndexOf("private async void CreateOwnedGmcsLink", StringComparison.Ordinal)..
+            code.IndexOf("private string? ChooseDocumentLinkPath", StringComparison.Ordinal)];
+        Assert.Contains("if (ScopedShellNonce is not null)", code);
+        Assert.Contains("CaptureDocumentFileRoute(connection)", code);
+        Assert.True(code.IndexOf("CreateOwnedGmcsLink(doc, scopedObject, route)", StringComparison.Ordinal) <
+            code.IndexOf("SqlServerDatabase.Revision(conn)", StringComparison.Ordinal));
+        Assert.Contains("DocumentFileRouteCurrent(route)", scoped);
+        Assert.Contains("Workspace.ReadOwnedDocumentLinkMetadataAsync", scoped);
+        Assert.Contains("DocumentMetadata(actual)", scoped);
+        Assert.Contains("cursor = snapshot.Cursor", scoped);
+        Assert.Equal(2, scoped.Split("if (!await ReadMatchesAsync())").Length - 1);
+        Assert.DoesNotContain("SqlServerDatabase.Revision", scoped);
+        var workspace = Read("GmcSmeta.Core", "Domain/Workspace.cs");
+        var projection = workspace[workspace.IndexOf("ReadOwnedDocumentLinkMetadataAsync", StringComparison.Ordinal)..
+            workspace.IndexOf("private static void AddObjectParameter", StringComparison.Ordinal)];
+        Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async", projection);
+        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", projection);
+        Assert.Contains("ReadNavigationMetadata(conn, objectId, null, ct, tx, contractId)", projection);
+        Assert.Contains("DocumentQuery(objectId, contractId", projection);
+        Assert.Contains("cmd.Parameters.Add(\"@contract\"", projection);
     }
 
     [Fact]

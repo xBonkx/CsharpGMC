@@ -349,19 +349,33 @@ public static class Workspace
         return new(obj, documents, restoredDocumentId, cursor, cards, cardMode);
     }
 
+    // A .gmcs file needs only the selected object and document metadata,
+    // never the other documents or monetary totals of the object.
+    internal static Task<(ObjectRow? Object, DocRow? Document, SqlWriteFeedCursor Cursor)>
+        ReadOwnedDocumentLinkMetadataAsync(string connection, string nonce, int objectId, int contractId,
+            SqlWriteFeedCursor? displayed) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            var metadata = ReadNavigationMetadata(conn, objectId, null, ct, tx, contractId);
+            return (metadata.Objects.SingleOrDefault(), metadata.Documents.SingleOrDefault(), cursor);
+        }, default);
+
     private static (List<ObjectRow> Objects, List<DocRow> Documents) ReadNavigationMetadata(
         Microsoft.Data.SqlClient.SqlConnection conn, int? objectId,
         IReadOnlyDictionary<int, ContractTotals>? totals, CancellationToken token = default,
-        Microsoft.Data.SqlClient.SqlTransaction? tx = null)
+        Microsoft.Data.SqlClient.SqlTransaction? tx = null, int? contractId = null)
     {
         token.ThrowIfCancellationRequested();
         using var timing = StartupTrace.Measure("navigation_sql_metadata");
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = ObjectQuery(objectId, sqlServer: true) + ";" +
-            DocumentQuery(objectId, legal: tx is null ? LegalMetadataEnabled(conn, token) :
+            DocumentQuery(objectId, contractId, legal: tx is null ? LegalMetadataEnabled(conn, token) :
                 SqlServerAgreements.Enabled(conn, tx, token), sqlServer: true);
         if (objectId is int id) AddObjectParameter(cmd, id);
+        if (contractId is int selected)
+            cmd.Parameters.Add("@contract", System.Data.SqlDbType.Int).Value = selected;
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         var objects = ReadObjectRows(reader, token);
