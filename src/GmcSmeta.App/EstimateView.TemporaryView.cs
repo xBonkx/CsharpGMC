@@ -222,15 +222,16 @@ public partial class EstimateView
             Add(nSel > 1 ? $"Дублировать выделенные ({nSel})" : "Копия строки",
                 () => Duplicate_Click(this, new RoutedEventArgs()),
                 canWrite && positionsOnly, "Ctrl+D", needsAnchor: false, glyph: "Duplicate");
-            var canIndent = canWrite && CanPlaceEstimateRows && selection.Length == 1 &&
-                !selected.IsAreaSummary && !selected.Source.OutOfKp;
+            bool IndentReady(bool makeSub) => _scopedReadNonce is not null
+                ? CanStartScopedIndent(selected, makeSub)
+                : CanWrite() && CanPlaceEstimateRows && selection.Length == 1 && CanIndentRow(selected, makeSub);
             if (selected.Source.ParentPositionId is null)
                 Add("Сделать комплектующим строки выше", () => _ = IndentSelectedAsync(true),
-                    canIndent && CanIndentRow(selected, true),
-                    "Ctrl+]", glyph: "Indent");
+                    IndentReady(true),
+                    "Ctrl+]", glyph: "Indent", writeGuard: () => IndentReady(true));
             else
                 Add("Сделать обычной строкой", () => _ = IndentSelectedAsync(false),
-                    canIndent && CanIndentRow(selected, false), "Ctrl+[", glyph: "Outdent");
+                    IndentReady(false), "Ctrl+[", glyph: "Outdent", writeGuard: () => IndentReady(false));
             Add("Превратить в раздел", () => ToSections_Click(this, new RoutedEventArgs()),
                 canWrite && rootsOnly && selection.All(row => row.Source.SystemId == selected.Source.SystemId),
                 needsAnchor: false, glyph: "Layers");

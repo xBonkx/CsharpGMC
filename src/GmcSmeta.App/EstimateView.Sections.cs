@@ -615,6 +615,11 @@ public partial class EstimateView
 
     private async Task IndentSelectedAsync(bool makeSub)
     {
+        if (_scopedReadNonce is not null)
+        {
+            await IndentScopedSelectionAsync(makeSub);
+            return;
+        }
         if (!ActiveEstimateWriter() || !CanPlaceEstimateRows ||
             !GridEditInteraction.TryCommitEditor(EstimateGrid) ||
             !CanPlaceEstimateRows)

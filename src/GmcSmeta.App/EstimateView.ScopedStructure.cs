@@ -179,11 +179,17 @@ public partial class EstimateView
                 return Orders(SqlSectionOrderOriginal.Read(conn, tx, contractId, ct).Entries, SqlWriteEntity.System);
             if (pending.Adapter is SqlRootPositionInsertCommand root)
                 return root.ReadReceiptValues(conn, tx, ct);
-            if (pending.Adapter is SqlPositionOrderCommand)
+            if (pending.Adapter is SqlPositionOrderCommand or SqlPositionIndentCommand)
             {
                 var system = pending.Intent.Expectations.Where(e => e.Target.Entity == SqlWriteEntity.Position &&
                     e.Target.Field == "system_id").Select(e => Convert.ToInt64(e.Expected.Value)).Distinct().Single();
-                return Orders(SqlPositionOrderOriginal.Read(conn, tx, contractId, system, ct).Entries, SqlWriteEntity.Position);
+                var entries = SqlPositionOrderOriginal.Read(conn, tx, contractId, system, ct).Entries;
+                var actual = entries.ToDictionary(e => new SqlWriteTarget(SqlWriteEntity.Position, e.Id, "order"),
+                    e => SqlWriteValue.From(e.Order));
+                if (pending.Adapter is SqlPositionIndentCommand)
+                    foreach (var entry in entries)
+                        actual.Add(new(SqlWriteEntity.Position, entry.Id, "parent_id"), SqlWriteValue.From(entry.ParentId));
+                return actual;
             }
         }
         catch (SqlWriteDependencyException) { /* changed membership cannot confirm readback */ }

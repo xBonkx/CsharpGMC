@@ -305,7 +305,9 @@ public partial class EstimateView
         if (inTable && ctrl && (e.Key == Key.Oem6 || e.Key == Key.Oem4))
         {
             e.Handled = true;
-            if (CanRunStructuralKeyboardCommand(positionInsert: false, allowEmptyRoot: false))
+            if (_scopedReadNonce is not null
+                ? EstimateGrid.IsKeyboardFocusWithin && CanStartScopedIndent(EstimateGrid.SelectedItem as EditableEstimateRow, key == Key.Oem6)
+                : CanRunStructuralKeyboardCommand(positionInsert: false, allowEmptyRoot: false))
                 _ = IndentSelectedAsync(key == Key.Oem6);
             return;
         }

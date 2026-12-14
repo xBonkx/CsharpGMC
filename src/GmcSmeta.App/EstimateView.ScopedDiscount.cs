@@ -275,6 +275,7 @@ public partial class EstimateView
                 SqlSectionRenameCommand rename => PrepareInverse(rename.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlSectionOrderCommand sections => PrepareInverse(sections.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlPositionOrderCommand positions => PrepareInverse(positions.CreateInverse(_scopedSession, previous.Result, operation)),
+                SqlPositionIndentCommand indent => PrepareInverse(indent.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlStageRenameCommand stageName => PrepareInverse(stageName.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlStageAllocationCommand allocation => PrepareInverse(allocation.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlStageTargetCommand money => PrepareInverse(money.CreateInverse(_scopedSession, previous.Result, operation)),
@@ -296,6 +297,7 @@ public partial class EstimateView
             SqlSectionRenameCommand rename => SqlWriteExecutor.Prepare(rename.Intent, rename),
             SqlSectionOrderCommand sections => SqlWriteExecutor.Prepare(sections.Intent, sections),
             SqlPositionOrderCommand positions => SqlWriteExecutor.Prepare(positions.Intent, positions),
+            SqlPositionIndentCommand indent => SqlWriteExecutor.Prepare(indent.Intent, indent),
             SqlStageRenameCommand stageName => SqlWriteExecutor.Prepare(stageName.Intent, stageName),
             SqlStageAllocationCommand allocation => SqlWriteExecutor.Prepare(allocation.Intent, allocation),
             SqlStageTargetCommand money => SqlWriteExecutor.Prepare(money.Intent, money),
@@ -334,7 +336,7 @@ public partial class EstimateView
         {
             _scopedRedo.Clear();
             if (prepared.Adapter is SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or SqlTotalsArticleCommand or SqlSmrModeCommand or SqlSystemSmrTransferCommand or
-                SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlRootPositionInsertCommand or SqlStageRenameCommand ||
+                SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlRootPositionInsertCommand or SqlStageRenameCommand ||
                 CanReverseScopedStage(prepared, confirmed))
                 Append(_scopedUndo);
             else _scopedUndo.Clear(); // explicit irreversible financial barrier
@@ -579,7 +581,7 @@ public partial class EstimateView
                 return discount.Acts.Any(act => act.Id == change.Target.Id &&
                     change.After.Equals(SqlWriteValue.From(act.Rate)));
             }
-            if (pending.Command.Adapter is SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlRootPositionInsertCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlSystemSmrTransferCommand ||
+            if (pending.Command.Adapter is SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlRootPositionInsertCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlSystemSmrTransferCommand ||
                 IsScopedStageCommand(pending.Command.Adapter))
                 return loaded.StructuralReadback is { } native &&
                     native.TryGetValue(change.Target, out var value) && change.After.Equals(value);
