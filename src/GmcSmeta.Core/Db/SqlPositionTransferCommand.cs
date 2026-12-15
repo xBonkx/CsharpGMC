@@ -55,12 +55,21 @@ internal sealed class SqlPositionTransferCommand : ISqlWriteAdapter
     public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
 
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(SqlConnection conn,
-        SqlTransaction tx, CancellationToken token)
+        SqlTransaction tx, CancellationToken token) =>
+        CaptureReadbackValues(SqlPositionTransferOriginal.Read(conn, tx, original.Identity.ContractId, token));
+
+    internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> CaptureReadbackValues(SqlPositionTransferOriginal current)
     {
-        var current = SqlPositionTransferOriginal.Read(conn, tx, original.Identity.ContractId, token);
-        return current.Rows.SelectMany(e => new KeyValuePair<SqlWriteTarget, SqlWriteValue>[] {
-            new(new(SqlWriteEntity.Position,e.Id,"system_id"),SqlWriteValue.From(e.SystemId)),
-            new(new(SqlWriteEntity.Position,e.Id,"order"),SqlWriteValue.From(e.Order)) }).ToDictionary(e => e.Key, e => e.Value);
+        // This is publication evidence, not the classification of an earlier COMMIT.
+        if (!original.MatchesReadbackScope(current))
+            throw new SqlWriteDependencyException("Position transfer readback membership or parent changed.");
+        var values = new Dictionary<SqlWriteTarget, SqlWriteValue>(current.Rows.Count * 2);
+        foreach (var row in current.Rows)
+        {
+            values.Add(new(SqlWriteEntity.Position,row.Id,"system_id"),SqlWriteValue.From(row.SystemId));
+            values.Add(new(SqlWriteEntity.Position,row.Id,"order"),SqlWriteValue.From(row.Order));
+        }
+        return values;
     }
 
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
