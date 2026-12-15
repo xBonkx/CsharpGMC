@@ -79,6 +79,9 @@ public sealed class KsMutationRouteInventoryTests
         var queue=method.IndexOf("await _writeLock.WaitAsync();",StringComparison.Ordinal);
         Assert.True(modal>=0 && modal<target && target<legacy && legacy<queue);
         Assert.Contains("!SameTarget() || _serverConflict", method);
+        var liveGuard = method.IndexOf("!ReferenceEquals(estimate, _estimate) || !ActiveEstimateWriter()", queue, StringComparison.Ordinal);
+        var dispatch = method.IndexOf("SaveContractDiscount(targetConnection,targetContract", queue, StringComparison.Ordinal);
+        Assert.True(liveGuard > queue && dispatch > liveGuard);
         Assert.Contains("SaveContractDiscount(targetConnection,targetContract", method);
         Assert.Contains("if (!SameTarget()) return;", method);
     }
