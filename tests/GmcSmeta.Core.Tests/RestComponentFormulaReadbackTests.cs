@@ -139,7 +139,13 @@ public sealed class RestComponentFormulaReadbackTests
         while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
-        Assert.Contains("CASE WHEN d.id IS NULL THEN src.formulas ELSE d.formulas END", source);
+        Assert.Contains("CASE WHEN dst.id IS NULL THEN src.formulas ELSE dst.formulas END", source);
+        Assert.Contains("CASE WHEN dst.id IS NULL OR {{RestFieldsDifferSql}}", source);
+        foreach (var column in new[] { "price", "purchase_price", "work_price" })
+            Assert.Contains($"CASE WHEN copy.copy_rates=1 THEN src.{column} ELSE dst.{column} END", source);
+        Assert.Contains("ReadRestComponentRates(reader, 3)", source);
+        Assert.Contains("WHERE {{RestFieldsDifferSql}};", File.ReadAllText(Path.Combine(root!.FullName,
+            "src/GmcSmeta.Core/Db/SqlServerStages.cs")));
         Assert.Contains("if (destination != existing?.Id)", source);
         Assert.Contains("if (existing is null || !MatchesNativeStageChildQuantity(existing.NativeQuantity, (double)wanted))", source);
         Assert.Contains("original = original.WithQuantityWrite();", source);
@@ -149,21 +155,26 @@ public sealed class RestComponentFormulaReadbackTests
         Assert.Contains("reader.IsDBNull(21) ? null : reader.GetDouble(21)", source);
         Assert.Contains("plan = new RestComponentRefreshPlan(components, rootInputs)", source);
 
-        var captured = new SqlServerStages.RestRootOriginal("{\"price\":\"=2*3\",\"qty\":\"=1+2\"}", 10d, null);
+        var captured = new SqlServerStages.RestRootOriginal("{\"price\":\"=2*3\",\"qty\":\"=1+2\"}",
+            new SqlServerStages.RestComponentRates(120d, null, 2d, 10d, null));
         var normalized = captured.WithQuantityWrite();
         Assert.Equal("{\"price\":\"=2*3\"}", normalized.Formula);
         Assert.True(normalized.MatchesNative(normalized));
         Assert.False(normalized.MatchesNative(captured));
         Assert.False(normalized.MatchesNative(normalized with { Formula = "{\"price\":\"=6\"}" }));
-        Assert.False(normalized.MatchesNative(normalized with { WorkSell = Math.BitIncrement(10d) }));
-        Assert.False(normalized.MatchesNative(normalized with { WorkCost = 0d }));
-        var noFormula = new SqlServerStages.RestRootOriginal(null, null, null);
+        Assert.False(normalized.MatchesNative(normalized with { Rates = normalized.Rates with { WorkSell = Math.BitIncrement(10d) } }));
+        Assert.False(normalized.MatchesNative(normalized with { Rates = normalized.Rates with { WorkCost = 0d } }));
+        Assert.False(normalized.MatchesNative(normalized with { Rates = normalized.Rates with { PurchasePrice = 0d } }));
+        Assert.False(normalized.MatchesNative(normalized with { Rates = normalized.Rates with { Price = Math.BitIncrement(120d) } }));
+        var noFormula = new SqlServerStages.RestRootOriginal(null, default);
         Assert.False(noFormula.MatchesNative(noFormula with { Formula = "" }));
         Assert.Equal("{}", noFormula.WithQuantityWrite().Formula);
         var negativeZero = BitConverter.Int64BitsToDouble(long.MinValue);
-        Assert.False((noFormula with { WorkCost = negativeZero }).MatchesNative(noFormula with { WorkCost = 0d }));
+        Assert.False((noFormula with { Rates = noFormula.Rates with { WorkCost = negativeZero } }).MatchesNative(
+            noFormula with { Rates = noFormula.Rates with { WorkCost = 0d } }));
         // No quantity write: exact original spelling and NULLs are preserved.
-        var untouched = new SqlServerStages.RestRootOriginal(" { \"price\" : \"=2*3\" } ", null, 0d);
+        var untouched = new SqlServerStages.RestRootOriginal(" { \"price\" : \"=2*3\" } ",
+            new SqlServerStages.RestComponentRates(null, null, null, null, 0d));
         Assert.False(untouched.MatchesNative(untouched.WithQuantityWrite()));
     }
 
