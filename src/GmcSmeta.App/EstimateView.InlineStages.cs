@@ -58,14 +58,15 @@ public partial class EstimateView
 
     private void ToggleInlineStages_Click(object sender, RoutedEventArgs e)
     {
-        if (_stageReadbackRequired || _inlineStageCommandBusy || (_deletePreview is not null || _moveReadbackPending || _bulkInsertPreview is not null)) return;
+        if (_scopedCellBurst is not null || _stageReadbackRequired || _inlineStageCommandBusy ||
+            (_deletePreview is not null || _moveReadbackPending || _bulkInsertPreview is not null)) return;
         if (_inlineStagesOn) { DisableInlineStages(); return; }
         RequestInlineStages();
     }
 
     internal void RequestInlineStages()
     {
-        if (!_isKp || _detached) return;
+        if (!_isKp || _detached || _scopedCellBurst is not null) return;
         _requestInlineStages = true;
         _revealInlineStageColumns = true;
         if (_estimate is not null) ApplyRequestedInlineStages();
@@ -86,7 +87,7 @@ public partial class EstimateView
 
     private async Task EnableInlineStagesAsync()
     {
-        if (!_isKp || _inlineStagesOn || _estimate is null || _detached) return;
+        if (!_isKp || _inlineStagesOn || _estimate is null || _detached || _scopedCellBurst is not null) return;
         if (ReferenceEquals(_scopedEstimatePollOwner, EstimateTablePanel))
             _scopedEstimatePollCancellation?.Cancel();
         _inlineStagesOn = true;
@@ -102,7 +103,8 @@ public partial class EstimateView
 
     private void CloseInlineStages_Click(object sender, RoutedEventArgs e)
     {
-        if (!_stageReadbackRequired && !_inlineStageCommandBusy && (_deletePreview is null && !_moveReadbackPending && _bulkInsertPreview is null)) DisableInlineStages();
+        if (_scopedCellBurst is null && !_stageReadbackRequired && !_inlineStageCommandBusy &&
+            (_deletePreview is null && !_moveReadbackPending && _bulkInsertPreview is null)) DisableInlineStages();
     }
 
     private void DisableInlineStages()
@@ -147,7 +149,11 @@ public partial class EstimateView
 
     private async Task<bool> RefreshInlineStagesAsync()
     {
-        if (_stageEditSession is not null || !_inlineStagesOn || _estimate is null || _detached || (_deletePreview is not null || _moveReadbackPending || _bulkInsertPreview is not null)) return false;
+        // A cell burst may own the displayed stage context. Only the common
+        // authoritative reload, after the FIFO has drained, may replace it.
+        if (_scopedCellBurst is { Running: true } || (_scopedCellBurst is not null && !_refreshing) ||
+            _stageEditSession is not null || !_inlineStagesOn || _estimate is null || _detached ||
+            (_deletePreview is not null || _moveReadbackPending || _bulkInsertPreview is not null)) return false;
         var version = ++_inlineStagesVersion;
         _inlineStagesReadCancellation?.Cancel();
         using var cancellation = new CancellationTokenSource();

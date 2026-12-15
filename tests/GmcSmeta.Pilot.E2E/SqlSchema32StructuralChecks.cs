@@ -927,6 +927,37 @@ internal static class SqlSchema32StructuralChecks
                 [(creationParent,allocationSource)],estimateNoteOnly:true).Single().OriginalNote.Equals(linkedOriginal.OriginalNote),
             "Source note inverse changed stage/rest or lost native evidence.");
         Pass("s1_schema32_estimate_note_stage_source_fence_and_history");
+
+        // A direct stage edit owns that physical row, not its source or
+        // computed remainder; allocation's state fence must still conflict.
+        var directStageRow=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE sy.contract_id=@stage AND p.stage_src=@source AND p.parent_id IS NULL;
+                """,conn,tx);
+            cmd.Parameters.Add("@stage",SqlDbType.BigInt).Value=createdId;
+            cmd.Parameters.Add("@source",SqlDbType.BigInt).Value=allocationSource;
+            return SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct));
+        },default));
+        SqlNoteWriteBaseline DirectStageNote() =>
+            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(createdId,directStageRow)],estimateNoteOnly:true).Single();
+        var directStageOriginal=DirectStageNote();
+        Check(directStageOriginal.NoteOwner?.StageOf==creationParent &&
+            directStageOriginal.StageSourceId==allocationSource,"Missing exact stage/source note identity.");
+        var directStageWrite=SqlSchema32NoteCommand.Create(nonce,directStageOriginal,Guid.NewGuid(),session,"S1 direct stage note");
+        Check(allocate.PrepareScope(allocate.Intent).ConflictsWith(directStageWrite.PrepareScope(directStageWrite.Intent)),
+            "Direct stage note does not share the allocation fence.");
+        var directStageAck=Applied(directStageWrite.Intent,directStageWrite);
+        Check(Equals(DirectStageNote().OriginalNote.Value,"S1 direct stage note") &&
+            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(creationParent,allocationSource)],
+                estimateNoteOnly:true).Single().OriginalNote.Equals(linkedOriginal.OriginalNote),
+            "Direct stage note overwrote its source.");
+        var directStageUndo=directStageWrite.CreateInverse(session,directStageAck,Guid.NewGuid());
+        Applied(directStageUndo.Intent,directStageUndo);
+        Check(LinkedStageNotes()==linkedBefore && DirectStageNote().OriginalNote.Equals(directStageOriginal.OriginalNote),
+            "Direct stage note inverse failed to restore exact values.");
+        Pass("s1_schema32_estimate_note_direct_stage_owner_and_inverse");
         SqlStageTargetCommand Proportional(Guid owner)=>SqlStageTargetCommand.CreateMoneyOwnedSchema32(
             nonce,Await(SqlStageTargetCommand.CaptureOwnedMoneyAsync(cs,nonce,creationParent,createdId)),
             999m,999m,null,Guid.NewGuid(),owner);
