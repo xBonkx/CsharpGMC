@@ -299,6 +299,10 @@ internal static class SqlPlainPositionRead
             WHERE linked.stage_src=p.id AND NOT EXISTS(
                 SELECT 1 FROM dbo.systems dest JOIN dbo.contracts d ON d.id=dest.contract_id
                 WHERE dest.id=linked.system_id AND dest.stage_sys_src=p.system_id
+                  AND ((sy.parent_id IS NULL AND dest.parent_id IS NULL) OR EXISTS(
+                      SELECT 1 FROM dbo.systems root
+                      WHERE root.id=dest.parent_id AND root.contract_id=d.id
+                        AND root.stage_sys_src=sy.parent_id))
                   AND d.stage_of=c.id AND d.object_id=c.object_id AND d.kind=N'kp'
                   AND d.base_contract_id IS NULL AND DATALENGTH(d.annex_number)=0
                   AND (d.company_id=c.company_id OR (d.company_id IS NULL AND c.company_id IS NULL))

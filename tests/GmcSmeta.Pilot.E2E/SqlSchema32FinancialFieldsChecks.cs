@@ -515,7 +515,9 @@ internal static class SqlSchema32FinancialFieldsChecks
             .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
         Check(P(linkedRoot.PositionId,SqlProcurementField.Note,linkedLegalDocs[0]).SameEvidence(linkedRootNote) &&
             Equals(P(linkedComponent.PositionId,SqlProcurementField.FactCost,linkedLegalDocs[0]).Value.Value,21.125d) &&
-            stageAfter.Snapshot.Rows.SequenceEqual(linkedStage.Snapshot.Rows),
+            stageAfter.Snapshot.Rows.Count==linkedStage.Snapshot.Rows.Count &&
+            linkedStage.Snapshot.Rows.Zip(stageAfter.Snapshot.Rows,(before,after)=>
+                before.Flags.SequenceEqual(after.Flags) && (before with { Flags=after.Flags })==after).All(same=>same),
             "Source receipt/inverse changed a peer component or a stage copy.");
         Pass("s1_schema32_procurement_legal_stage_source_exact_independent");
         var cost=Proc(screen.Originals[(id,SqlProcurementField.FactCost)],"123.5");

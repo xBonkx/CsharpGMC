@@ -277,6 +277,16 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("c.kind IN (N'main',N'dop')", read);
         Assert.Contains("b.agreement_id=g.id", read);
         Assert.Contains("g.object_id=c.object_id", read);
+        var legalStart = read.IndexOf("private const string LegalProcurementEligibility", StringComparison.Ordinal);
+        var legalEnd = read.IndexOf("private const string ProcurementOwnerColumns", legalStart, StringComparison.Ordinal);
+        var legal = read[legalStart..legalEnd];
+        Assert.Contains("linked.stage_src=p.id AND NOT EXISTS(", legal);
+        Assert.Contains("dest.stage_sys_src=p.system_id", legal);
+        Assert.Contains("root.stage_sys_src=sy.parent_id", legal);
+        Assert.Contains("d.stage_of=c.id AND d.object_id=c.object_id AND d.kind=N'kp'", legal);
+        Assert.Contains("parent.stage_src=p.parent_id AND parent.parent_id IS NULL", legal);
+        Assert.Contains("GROUP BY dest.contract_id HAVING COUNT(*)>1", legal);
+        Assert.Contains("AND c.locked=0 AND p.stage_src IS NULL", legal);
         Assert.Contains("AND c.kind=N'kp' AND c.stage_of IS NULL", read);
         var original = Read("SqlProcurementFieldOriginal.cs");
         Assert.Contains("SqlSectionIdentity? LegalOwner", original);
