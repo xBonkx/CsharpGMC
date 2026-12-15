@@ -3,6 +3,26 @@ namespace GmcSmeta.Core.Tests;
 public sealed class MaterialsNoteClearSourceTests
 {
     [Fact]
+    public void InlineNoteEditRequiresSameVisitAndSnapshotBeforeEvenTreatingTheEditAsNoOp()
+    {
+        const string relative = "src/GmcSmeta.App/EstimateView.Materials.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var begin = source.Split("private void MaterialsGrid_BeginningEdit", StringSplitOptions.None)[1]
+            .Split("if (!MaterialsCellReady", StringSplitOptions.None)[0];
+        var commit = source.Split("private bool TrySubmitScopedMaterialsCell", StringSplitOptions.None)[1]
+            .Split("if (input == editor.Input", StringSplitOptions.None)[0];
+
+        Assert.Contains("field == \"cost_note\" ? new ScopedMaterialsNoteOwner(_materialsFeedVisit, _materialsData!) : null", begin);
+        Assert.Contains("editor.Field == \"cost_note\" &&", commit);
+        Assert.Contains("noteOwner.Visit != _materialsFeedVisit", commit);
+        Assert.Contains("!ReferenceEquals(noteOwner.Snapshot, _materialsData)", commit);
+        Assert.Contains("editor.Cursor != _scopedMaterialsCursor", commit);
+    }
+
+    [Fact]
     public void NoteClearRequiresSameVisitCursorAndDisplayedRowsAfterConfirmation()
     {
         const string relative = "src/GmcSmeta.App/EstimateView.Materials.cs";

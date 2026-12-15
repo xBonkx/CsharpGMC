@@ -66,6 +66,20 @@ public sealed class SparseAndNavigationSourceTests
     }
 
     [Fact]
+    public void F5ChecksRetainedEditorAgainstUnpublishedRowsBeforeAdvancingNavigation()
+    {
+        var source = File.ReadAllText(Path.Combine(RepoRoot(), "src", "GmcSmeta.App", "MainWindow.Navigation.cs"));
+        var refresh = source[source.IndexOf("private async void RefreshWorkspaceNavigation()", StringComparison.Ordinal)
+            ..source.IndexOf("private async Task ReloadNavigationDataAsync(", StringComparison.Ordinal)];
+        var guarded = refresh[..refresh.IndexOf("RetainScopedNavigationCursor(loaded.Cursor)", StringComparison.Ordinal)];
+        Assert.Contains("loaded.Documents.FirstOrDefault(d => d.Id == _openDocumentId)", guarded);
+        Assert.Contains("loaded.Objects.Any(o => o.Id == candidate.ObjectId)", guarded);
+        Assert.Matches(@"!editing.CanTransferDocument\s*&&\s*\(doc is null \|\| !editing.MatchesDocumentIdentity\(doc\)\)", guarded);
+        Assert.DoesNotContain("ApplyNavigationData(loaded.Objects, loaded.Documents)", guarded);
+        Assert.Contains("return;", guarded[guarded.IndexOf("!editing.CanTransferDocument", StringComparison.Ordinal)..]);
+    }
+
+    [Fact]
     public void EstimateReloadWorkerKeepsSparsePathAndFullFallback()
     {
         var text = File.ReadAllText(Path.Combine(RepoRoot(), "src", "GmcSmeta.App", "EstimateView.xaml.cs"))

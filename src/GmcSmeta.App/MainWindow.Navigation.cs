@@ -382,29 +382,29 @@ public partial class MainWindow
                 return;
             }
 
-            // Do not detach a dirty editor if its document disappeared while
-            // this independent read was running. Existing save/readback owns it.
-            if (_openDocumentId is not null && PageHost.Content is EstimateView editing && !editing.CanTransferDocument &&
-                !loaded.Documents.Any(d => d.Id == _openDocumentId &&
-                    loaded.Objects.Any(o => o.Id == d.ObjectId)))
+            // Validate the active editor against the unpublished snapshot. If it
+            // cannot be detached, keep both the visible rows and the feed cursor.
+            var editing = PageHost.Content as EstimateView;
+            var candidate = editing is not null && _openDocumentId is not null
+                ? loaded.Documents.FirstOrDefault(d => d.Id == _openDocumentId)
+                : null;
+            var doc = candidate is not null && loaded.Objects.Any(o => o.Id == candidate.ObjectId)
+                ? candidate : null;
+            if (editing is not null && _openDocumentId is not null && !editing.CanTransferDocument &&
+                (doc is null || !editing.MatchesDocumentIdentity(doc)))
             {
-                StatusText.Text = "Документ изменён или удалён. Завершите редактирование и повторите F5.";
+                StatusText.Text = doc is null
+                    ? "Документ изменён или удалён. Завершите редактирование и повторите F5."
+                    : "Документ изменился. Дождитесь сверки и повторите F5.";
                 return;
             }
 
             if (nonce is not null) RetainScopedNavigationCursor(loaded.Cursor);
             var changed = ApplyNavigationData(loaded.Objects, loaded.Documents);
-            if (PageHost.Content is EstimateView estimate &&
-                _docs.FirstOrDefault(d => d.Id == _openDocumentId) is { } doc &&
-                _objects.Any(o => o.Id == doc.ObjectId))
+            if (editing is { } estimate && doc is not null)
             {
                 if (!estimate.MatchesDocumentIdentity(doc))
                 {
-                    if (!estimate.CanTransferDocument)
-                    {
-                        StatusText.Text = "Документ изменился. Дождитесь сверки и повторите F5.";
-                        return;
-                    }
                     _estimateCache.Remove(doc.Id);
                     _estimateCacheOrder.Remove(doc.Id);
                     _openDocumentId = null;

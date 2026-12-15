@@ -145,9 +145,12 @@ public partial class EstimateView
         _ => null
     };
 
+    private readonly record struct ScopedMaterialsNoteOwner(int Visit, CostMaterialsData Snapshot);
+
     private sealed record ScopedMaterialsEditor(MaterialsRow Row, DataGridColumn Column, string Field,
         ScopedCells? Originals, SqlWriteFeedCursor Cursor, string Nonce, int Contract, long[] Ids, string Input,
-        ScopedMaterialsSupplierBasis? SupplierBasis, ScopedMaterialsInvoiceFactBasis? InvoiceFactBasis);
+        ScopedMaterialsSupplierBasis? SupplierBasis, ScopedMaterialsInvoiceFactBasis? InvoiceFactBasis,
+        ScopedMaterialsNoteOwner? NoteOwner);
     private ScopedMaterialsEditor? _scopedMaterialsEditor;
 
     private static string ScopedMaterialsInput(MaterialsRow row, string field) => field switch
@@ -297,6 +300,10 @@ public partial class EstimateView
     {
         if (!ReferenceEquals(editor.Row, row) || !ReferenceEquals(editor.Column, column) ||
             !ReferenceEquals(editor.Originals, _scopedMaterialsCells) ||
+            // Materials rows may be reused across visits. A retained note editor
+            // owns only the visit and displayed snapshot where it opened.
+            (editor.Field == "cost_note" && (editor.NoteOwner is not { } noteOwner ||
+                noteOwner.Visit != _materialsFeedVisit || !ReferenceEquals(noteOwner.Snapshot, _materialsData))) ||
             (editor.Field == "supplier" && !ReferenceEquals(editor.SupplierBasis, _scopedMaterialsSupplier)) ||
             ((editor.Field is "cost_price" or "material_fact_markup") &&
                 !ReferenceEquals(editor.InvoiceFactBasis, _scopedMaterialsInvoiceFact)) ||
@@ -1188,7 +1195,8 @@ public partial class EstimateView
                 return;
             }
             _scopedMaterialsEditor = new(scopedRow, e.Column, field, _scopedMaterialsCells, cursor, nonce, _contractId,
-                ids, ScopedMaterialsInput(scopedRow, field), _scopedMaterialsSupplier, _scopedMaterialsInvoiceFact);
+                ids, ScopedMaterialsInput(scopedRow, field), _scopedMaterialsSupplier, _scopedMaterialsInvoiceFact,
+                field == "cost_note" ? new ScopedMaterialsNoteOwner(_materialsFeedVisit, _materialsData!) : null);
             if (scopedRow.IsGroup)
                 SetStatus($"Изменение группы: все {scopedRow.MemberIds.Length} позиций, включая скрытые фильтром.", false);
             return;
