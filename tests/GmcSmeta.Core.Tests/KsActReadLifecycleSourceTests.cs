@@ -56,6 +56,9 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("a.contract_id=@cid AND NOT (", details);
         Assert.Contains("InvalidActLinesPredicate", details);
         Assert.Contains("parent.object_id=c.object_id", details);
+        Assert.Contains("parent.stage_of IS NULL AND ISNULL(parent.stage_rest,0)=0", details);
+        Assert.Contains("p.stage_src IS NULL AND sy.stage_sys_src IS NOT NULL AND NOT EXISTS", details);
+        Assert.Contains("ss.id=sy.stage_sys_src AND ss.contract_id=c.stage_of", details);
         Assert.Contains("parent.agreement_id=c.agreement_id", details);
         Assert.Contains("ss.contract_id=c.stage_of AND sy.stage_sys_src=ss.id", details);
         Assert.Contains("expectedContractId.HasValue && r.Read()", details);
