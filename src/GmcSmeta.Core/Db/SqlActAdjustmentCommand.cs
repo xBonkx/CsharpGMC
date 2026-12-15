@@ -41,7 +41,6 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
             {
                 new(new(SqlWriteEntity.Act,original.ActId,"adjustment_snapshot"),SqlWriteValue.From(
                     SqlActSignatureCommand.Digest(original))),
-                new(new(SqlWriteEntity.Act,original.ActId,"adjustment_native_lines"),SqlWriteValue.From(original.NativeLinesDigest)),
                 new(new(SqlWriteEntity.Contract,h.ContractId,"discount_percent"),SqlWriteValue.From(n.ContractRate))
             }.Concat(sections is null?Array.Empty<SqlWriteExpectation>():new[]{new SqlWriteExpectation(
                 new(SqlWriteEntity.Act,original.ActId,"section_limits"),SqlWriteValue.From(sections.Digest))}),
