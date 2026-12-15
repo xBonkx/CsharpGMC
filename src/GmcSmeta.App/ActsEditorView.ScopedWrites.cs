@@ -281,6 +281,9 @@ public partial class ActsEditorView
         }
         catch(Exception ex)
         {
+            // The common admission can refuse synchronously after the box
+            // was restored to its confirmed display. Keep the entered text.
+            box.Text=raw;
             e.Cancel=true;
             SetStatus("Объём не сохранён: "+ex.Message,true);
         }
