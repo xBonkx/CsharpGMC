@@ -1929,6 +1929,50 @@ internal static class SqlSchema32NoteWriterChecks
         {
             var signatureOriginal=CaptureSignature();
             Check(!signatureOriginal.Locked && signatureOriginal.Identity.Kind=="main","Unexpected linked estimate signature state.");
+            // A receipt INSERT can itself trigger business DML. Test both a
+            // signature field and a customer-price graph mutation in rollback-only transactions.
+            foreach (var signatureFieldFault in new[] { true, false })
+            {
+                var disturbedSignature=SqlServerWorkspace.SqlContractLockCommand.Create(nonce,signatureOriginal,true,
+                    Guid.NewGuid(),session,"S1 rollback signer",DateTime.Now);
+                var preparedSignature=SqlWriteExecutor.Prepare(disturbedSignature.Intent,disturbedSignature);
+                using (var faultSignature=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+                {
+                    SqlWriteClientAdmission.RequireOwnedFixture(conn,faultSignature,nonce);
+                    var priorSignature=SqlWritePreparation.Read(conn,faultSignature,preparedSignature.ExecutionScope,
+                        preparedSignature.Intent,admitMissing:true,schema32FixtureNonce:nonce);
+                    Check(priorSignature.State==SqlWriteJournalState.NotRecorded,"Signature fault requires a fresh intent.");
+                    disturbedSignature.Validate(conn,faultSignature,disturbedSignature.Intent);
+                    var idLiteral=signDoc.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    var faultDml=signatureFieldFault
+                        ? $"UPDATE dbo.contracts SET locked_by=N'wrong late signer' WHERE id={idLiteral};"
+                        : $"UPDATE p SET price=price+1 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id={idLiteral};";
+                    using var triggerSignature=new SqlCommand($"""
+                        CREATE TRIGGER dbo.s1_fixture_estimate_signature_journal ON dbo.gmc_write_operations AFTER INSERT AS
+                        BEGIN
+                            SET NOCOUNT ON;
+                            IF EXISTS(SELECT 1 FROM inserted WHERE operation_id='{disturbedSignature.Intent.OperationId:D}')
+                            BEGIN
+                                {faultDml}
+                            END;
+                        END;
+                        """,conn,faultSignature);
+                    triggerSignature.ExecuteNonQuery();
+                    var refusedSignature=false;
+                    try { _=disturbedSignature.ApplyAndRecord(conn,faultSignature,disturbedSignature.Intent); }
+                    catch(DBConcurrencyException ex) when(ex.Message=="Подпись или содержание сметы не подтверждены.")
+                    {
+                        refusedSignature=SqlWriteReceiptStore.Lookup(conn,faultSignature,disturbedSignature.Intent).State==
+                            SqlWriteJournalState.Recorded;
+                    }
+                    finally { faultSignature.Rollback(); }
+                    Check(refusedSignature,"Signature accepted a changed native postimage after journal INSERT.");
+                }
+                using var signatureJournal=new SqlCommand("SELECT COUNT(*) FROM dbo.gmc_write_operations WHERE operation_id=@operation",conn);
+                signatureJournal.Parameters.Add("@operation",SqlDbType.UniqueIdentifier).Value=disturbedSignature.Intent.OperationId;
+                Check(CaptureSignature()==signatureOriginal && (int)signatureJournal.ExecuteScalar()! == 0,
+                    "Signature rollback leaked changed content or a durable receipt.");
+            }
             var sign=SqlServerWorkspace.SqlContractLockCommand.Create(nonce,signatureOriginal,true,Guid.NewGuid(),session,
                 "S1 signature owner",new DateTime(2026,12,15,12,0,0).AddTicks(1234567));
             var staleSignature=SqlServerWorkspace.SqlContractLockCommand.Create(nonce,signatureOriginal,true,Guid.NewGuid(),peer,
