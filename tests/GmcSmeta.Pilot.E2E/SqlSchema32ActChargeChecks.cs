@@ -1111,8 +1111,40 @@ internal static class SqlSchema32ActChargeChecks
         Check(SqlWriteReceipt.IsConfirmed(peer,signaturePeerQtyUndo.Intent,
             SqlWriteExecutor.Execute(cs,signaturePeerQtyUndo.Intent,signaturePeerQtyUndo)),
             "Signature peer quantity restoration failed.");
+        // The same reviewed act must remain financially unchanged after
+        // both signature transitions, including native neighboring charges.
+        void RefuseSignatureCollateral(SqlActSignatureCommand command)
+        {
+            var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prior=SqlWritePreparation.Read(conn,fault,prepared.ExecutionScope,prepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Signature fault requires exact admission.");
+            var id=act.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_signature_collateral ON dbo.acts AFTER UPDATE AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    IF TRIGGER_NESTLEVEL()>1 RETURN;
+                    IF NOT UPDATE(signed) RETURN;
+                    UPDATE a SET transport_amount=ISNULL(a.transport_amount,0)+1
+                    FROM dbo.acts a JOIN inserted i ON i.id=a.id WHERE i.id={id};
+                END;
+                """,conn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=command.Apply(conn,fault,prepared.Intent); }
+            catch(InvalidDataException ex) when(ex.Message=="Signature changed an unjournaled dependency.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Signature accepted a trigger-modified neighboring amount.");
+        }
         var signatureBefore=Canonical();
         var sign=Signature(SignatureBasis(),true);
+        RefuseSignatureCollateral(sign);
+        Check(Canonical()==signatureBefore,"Rejected sign changed the act.");
         var pendingCharge=Make(Capture(SqlActChargeField.Transport),77m,peer);
         var pendingQuantity=Quantity(Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,contract,act,positions)),0.5m,peer);
         Check(sign.PrepareScope(sign.Intent).ConflictsWith(pendingCharge.PrepareScope(pendingCharge.Intent)) &&
@@ -1135,6 +1167,8 @@ internal static class SqlSchema32ActChargeChecks
         Refuse(()=>Capture(SqlActChargeField.Pnr));
         Refuse(()=>Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,contract,act,positions)));
         var unsign=Signature(SignatureBasis(),false);
+        RefuseSignatureCollateral(unsign);
+        Check(Canonical()==(signatureBefore with { Signed=true }),"Rejected unsign changed the act.");
         var unsignAck=ExecuteSignature(unsign);
         Check(SqlWriteReceipt.IsConfirmed(session,unsign.Intent,unsignAck) && Canonical()==signatureBefore,
             "Explicit signature reversal did not restore original status and amounts.");
