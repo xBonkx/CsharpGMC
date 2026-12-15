@@ -28,8 +28,9 @@ public sealed class ExcelImportPositionBatchTests(ITestOutputHelper output)
         section.Positions.Add(root);
         using var rows = SqlServerExcelPositionBatch.NewTable();
         var index = 0;
+        long bufferedTextChars = 0;
         var before = root.Extra.ToArray();
-        SqlServerExcelPositionBatch.AddSectionRows(rows, 42, section, ref index, _ => { }, default);
+        SqlServerExcelPositionBatch.AddSectionRows(rows, 42, section, ref index, ref bufferedTextChars, _ => { }, default);
 
         Assert.Equal(LegacyExtra(root), rows.Rows[0]["extra_json"]);
         Assert.Equal(LegacyExtra(child), rows.Rows[1]["extra_json"]);
@@ -47,10 +48,11 @@ public sealed class ExcelImportPositionBatchTests(ITestOutputHelper output)
         section.Positions.Add(root);
         using var rows = SqlServerExcelPositionBatch.NewTable();
         var index = 0;
+        long bufferedTextChars = 0;
         var legacyError = Record.Exception(() => LegacyExtra(root));
         Assert.NotNull(legacyError);
         var stageError = Record.Exception(() =>
-            SqlServerExcelPositionBatch.AddSectionRows(rows, 42, section, ref index, _ => { }, default));
+            SqlServerExcelPositionBatch.AddSectionRows(rows, 42, section, ref index, ref bufferedTextChars, _ => { }, default));
         Assert.NotNull(stageError);
         Assert.Equal(legacyError.GetType(), stageError.GetType());
         Assert.Empty(rows.Rows);
@@ -95,10 +97,12 @@ public sealed class ExcelImportPositionBatchTests(ITestOutputHelper output)
         warmup.Positions.Add(root);
         using var warmupRows = SqlServerExcelPositionBatch.NewTable();
         var warmupIndex = 0;
-        SqlServerExcelPositionBatch.AddSectionRows(warmupRows, 42, warmup, ref warmupIndex, _ => { }, default);
+        long warmupTextChars = 0;
+        SqlServerExcelPositionBatch.AddSectionRows(warmupRows, 42, warmup, ref warmupIndex, ref warmupTextChars, _ => { }, default);
         var index = 0;
+        long bufferedTextChars = 0;
         var start = GC.GetAllocatedBytesForCurrentThread();
-        SqlServerExcelPositionBatch.AddSectionRows(rows, 42, section, ref index, Stage, default);
+        SqlServerExcelPositionBatch.AddSectionRows(rows, 42, section, ref index, ref bufferedTextChars, Stage, default);
         SqlServerExcelPositionBatch.FlushRows(rows, Stage, default);
         var stagingBytes = GC.GetAllocatedBytesForCurrentThread() - start;
 
@@ -116,5 +120,44 @@ public sealed class ExcelImportPositionBatchTests(ITestOutputHelper output)
         var metrics = $"Full staging: {stagingBytes:N0} B, legacy JSON alone: {legacyJsonBytes:N0} B.";
         output.WriteLine(metrics);
         Assert.True(stagingBytes < legacyJsonBytes, metrics);
+    }
+
+    [Fact]
+    public void WideTextFlushPreservesGlobalParentAndSectionAcrossBuffers()
+    {
+        const int cap = SqlServerExcelPositionBatch.StagingBufferTextChars;
+        var first = new ExcelImportSection { Name = "A" };
+        var root = new ExcelImportPosition { Name = "Root" };
+        root.Extra["wide"] = new string('x', cap / 2 + 1);
+        var child = new ExcelImportPosition { Name = "Child" };
+        child.Extra["wide"] = root.Extra["wide"];
+        root.Children.Add(child);
+        first.Positions.Add(root);
+        var second = new ExcelImportSection { Name = "B" };
+        var oversized = new ExcelImportPosition { Name = "Oversized" };
+        oversized.Extra["wide"] = new string('y', cap + 1);
+        second.Positions.Add(oversized);
+        second.Positions.Add(new ExcelImportPosition { Name = "Tail" });
+        using var rows = SqlServerExcelPositionBatch.NewTable();
+        var staged = new List<(int Index, object Parent, long System)>();
+        void Stage(DataTable buffer)
+        {
+            Assert.Single(buffer.Rows.Cast<DataRow>());
+            var row = buffer.Rows[0];
+            staged.Add(((int)row["idx"], row["parent_idx"], (long)row["system_id"]));
+        }
+
+        var index = 0;
+        long bufferedTextChars = 0;
+        SqlServerExcelPositionBatch.AddSectionRows(rows, 42, first, ref index, ref bufferedTextChars, Stage, default);
+        Assert.Single(staged);
+        Assert.Single(rows.Rows.Cast<DataRow>());
+        SqlServerExcelPositionBatch.AddSectionRows(rows, 43, second, ref index, ref bufferedTextChars, Stage, default);
+        Assert.Equal(3, staged.Count);
+        Assert.Single(rows.Rows.Cast<DataRow>());
+        SqlServerExcelPositionBatch.FlushRows(rows, Stage, default);
+        Assert.Equal(4, index);
+        Assert.Equal(new[] { (0, (object)DBNull.Value, 42L), (1, (object)0, 42L),
+            (2, (object)DBNull.Value, 43L), (3, (object)DBNull.Value, 43L) }, staged);
     }
 }

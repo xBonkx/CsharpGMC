@@ -120,6 +120,7 @@ public sealed class ExcelLargeImportTerminalSourceTests
         SqlServerExcelImport.ValidateInput(null, "Новый объект", "estimate.xlsx", [choice], default);
         using var rows=SqlServerExcelPositionBatch.NewTable();
         var nextIndex=0;
+        long bufferedTextChars=0;
         var staged=0;
         void Stage(DataTable buffer)
         {
@@ -129,7 +130,7 @@ public sealed class ExcelLargeImportTerminalSourceTests
             Assert.Equal(DBNull.Value,buffer.Rows[^1]["parent_idx"]);
             staged+=buffer.Rows.Count;
         }
-        Assert.Equal(6000,SqlServerExcelPositionBatch.AddSectionRows(rows,42,section,ref nextIndex,Stage,default));
+        Assert.Equal(6000,SqlServerExcelPositionBatch.AddSectionRows(rows,42,section,ref nextIndex,ref bufferedTextChars,Stage,default));
         Assert.Equal(5000,staged);
         Assert.Equal(6002,nextIndex);
         Assert.Equal(nextIndex-staged,rows.Rows.Count);
@@ -142,7 +143,7 @@ public sealed class ExcelLargeImportTerminalSourceTests
         Assert.Equal(0d,rows.Rows[^1]["purchase_price"]);
         var second=new ExcelImportSection { Name="Другой раздел" };
         second.Positions.Add(new ExcelImportPosition { Name="Другая позиция",Unit="шт",Quantity=1 });
-        Assert.Equal(1,SqlServerExcelPositionBatch.AddSectionRows(rows,43,second,ref nextIndex,Stage,default));
+        Assert.Equal(1,SqlServerExcelPositionBatch.AddSectionRows(rows,43,second,ref nextIndex,ref bufferedTextChars,Stage,default));
         Assert.Equal(6003,nextIndex);
         Assert.Equal(6002,rows.Rows[^1]["idx"]);
         Assert.Equal(0,rows.Rows[^1]["row_order"]);
