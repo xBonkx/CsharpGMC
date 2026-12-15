@@ -251,6 +251,8 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
               AND entity_id=@id AND contract_id=@id AND object_id=@object
               AND LEFT(details,LEN(@prefix)) COLLATE Latin1_General_100_BIN2=@prefix
             ORDER BY id;
+            SELECT details,entity_id,object_id,entity,action FROM dbo.change_log
+            WHERE contract_id=@id AND entity=N'contract' AND action=N'excel_append';
             """, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = original.Identity.ContractId;
         cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = original.Identity.ObjectId;
@@ -259,9 +261,10 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         if (!reader.Read() || reader.IsDBNull(0))
             throw new SqlWriteDependencyException("Нет квитанции добавления Excel.");
+        if (reader.GetChars(0, 0, null, 0, 0) > MaxSections * 22 + 256)
+            throw new SqlWriteDependencyException("Слишком большая квитанция добавления Excel.");
         var details = reader.GetString(0);
-        if (reader.Read() || reader.NextResult() || !details.StartsWith(MarkerPrefix, StringComparison.Ordinal) ||
-            details.Length > MaxSections * 22 + 256)
+        if (reader.Read() || !reader.NextResult() || !details.StartsWith(MarkerPrefix, StringComparison.Ordinal))
             throw new SqlWriteDependencyException("Неоднозначная квитанция добавления Excel.");
         var tail = details[MarkerPrefix.Length..];
         var separator = tail.IndexOf('|');
@@ -274,6 +277,27 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
         if (ids is null || ids.Length != blocks.Sum(b => b.Sections.Count) || ids.Length > MaxSections ||
             ids.Any(id => id <= 0) || !ids.SequenceEqual(ids.Distinct().OrderBy(id => id)))
             throw new SqlWriteDependencyException("Неполная карта новых разделов Excel.");
+        // The operation marker and the ordinary duplicate-import audit keys
+        // must agree after triggers and on later authoritative readback. Keep
+        // only submitted keys, not the document's entire import history.
+        var expected = keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var maxLength = expected.Max(key => key.Length);
+        while (reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if (reader.IsDBNull(0) || reader.GetChars(0, 0, null, 0, 0) > maxLength) continue;
+            var detail = reader.GetString(0);
+            if (!expected.TryGetValue(detail, out var key)) continue;
+            if (!string.Equals(detail, key, StringComparison.Ordinal) || !seen.Add(key) ||
+                reader.IsDBNull(1) || SqlInteger.ReadInt64(reader, 1) != original.Identity.ContractId ||
+                reader.IsDBNull(2) || SqlInteger.ReadInt64(reader, 2) != original.Identity.ObjectId ||
+                reader.IsDBNull(3) || reader.GetString(3) != "contract" ||
+                reader.IsDBNull(4) || reader.GetString(4) != "excel_append")
+                throw new SqlWriteDependencyException("Изменена или задвоена история добавления Excel.");
+        }
+        if (seen.Count != expected.Count || reader.NextResult())
+            throw new SqlWriteDependencyException("Неполная история добавления Excel.");
         return (sections, tail[..separator]);
     }
 
