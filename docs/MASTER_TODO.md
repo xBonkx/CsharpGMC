@@ -1,3 +1,5 @@
+15.12.2026 — R40.02 PARTIAL: общий AddSection для системы/раздела после аудита и revision bump сверяет полный native ID/parent/order, неизменяемые поля, пустоту нового раздела и исходный owner одним дополнительным streaming readback. [Доказательства](S1_STRUCTURAL_ORDER_20261213.md), [R-ID и снятие claim](S1_REMAINING_STEPS_20261214.md). 27/27 статических сверок, три fault cases подготовлены; SDK/xUnit/live SQL/WPF не выполнялись. Scoped UI/adapter/FIFO/receipt/Undo остаются. Рабочая БД/версия/релиз без изменений.
+
 15.12.2026 — R33.02/.03 PARTIAL: exact native created_at/FLOAT при Edit, global ID absence и исходный position/system/object/name при Delete после DML/audit, без дополнительных SQL round trips. [Доказательства](S1_MOVEMENT_BATCH_20261213.md), [R-ID и снятие claim](S1_REMAINING_STEPS_20261214.md). 23/23 статических сверок, SDK/xUnit/live SQL/WPF не выполнялись; scoped adapter/receipt/FIFO/Undo остаются. Рабочая БД/версия/релиз без изменений.
 
 15.12.2026 — Проверены шесть частичных улучшений S-01; открыты 48 R-ID, 157 микро-ID и 20 пунктов R64 (отдельно). [Актуальные доказательства и остаток](S1_REMAINING_STEPS_20261214.md).
