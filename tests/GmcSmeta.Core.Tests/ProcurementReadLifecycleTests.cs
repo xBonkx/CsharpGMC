@@ -230,7 +230,7 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("CaptureOwnedBuySnapshot(conn, tx, contractId, ct, observed, basis.Cursor)", scoped);
         Assert.Contains("return Full(page.RequiresResync && page.Reason != \"CompleteWindowBudgetExceeded\");", scoped);
         Assert.Contains("if (!observed.IsCompletedContinuationOf(basis.Cursor))", scoped);
-        Assert.Contains("(scopeValue == 1) != basis.WriteScope", scoped);
+        Assert.Contains("!reader.Read() || SqlFlag.Read(reader, 0) != basis.WriteScope", scoped);
         Assert.Contains("admitted != basis.ProjectionAdmitted", scoped);
         Assert.DoesNotContain("if (!basis.Snapshot.CanWrite", scoped);
         Assert.Contains("SqlProcurementFeedProjection.CaptureEligibleOwned", scoped);
@@ -258,6 +258,26 @@ public sealed class ProcurementReadLifecycleTests
         var projection = File.ReadAllText(Path.Combine(db, "SqlProcurementFeedProjection.cs"));
         Assert.Contains("allowIneligible: true", projection);
         Assert.Contains("schema32Fixture: true", projection);
+    }
+
+    [Fact]
+    public void OwnedProcurementSettlesDispatchedQueueEvenIfEditorPresentationFails()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "ProcurementPane.ScopedCells.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var owner = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "ProcurementPane.ScopedCells.cs"));
+        var completion = owner[owner.IndexOf("private async Task CompleteScopedBuyAsync", StringComparison.Ordinal)..];
+        var presentation = completion.IndexOf("try", completion.IndexOf("await Task.Yield();", StringComparison.Ordinal), StringComparison.Ordinal);
+        var boundary = completion.IndexOf("catch (Exception) when (dispatch is not null)", StringComparison.Ordinal);
+        var acknowledgement = completion.IndexOf("var ack = await dispatch;", StringComparison.Ordinal);
+        Assert.True(presentation >= 0 && presentation < boundary && boundary < acknowledgement);
+        Assert.Contains("UpdateScopedBuyGrid();", completion[presentation..boundary]);
+        var receipt = completion.IndexOf("_pendingScopedBuy = confirmed;", acknowledgement, StringComparison.Ordinal);
+        var readback = completion.IndexOf("await TryPatchScopedBuyRowsAsync(confirmed)", acknowledgement, StringComparison.Ordinal);
+        Assert.True(acknowledgement < receipt && receipt < readback);
+        Assert.DoesNotContain("EnqueueScoped", completion);
     }
 
     [Fact]

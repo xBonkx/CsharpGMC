@@ -725,6 +725,9 @@ public partial class EstimateView
             if (!HasUnsettledCacheWrites) DetachSaveCloseGuard();
         }
         if (!current()) throw new SqlWriteDependencyException("Исходный снимок цвета изменился. Запись не отправлена.");
+        // Undo/Redo can outlive the editor state checked before the worker started.
+        if (GridEditInteraction.EditingCellContent(EstimateGrid) is not null)
+            throw new SqlWriteDependencyException("Сначала завершите ввод в смете. Запись цвета не отправлена.");
         await submit(prepared);
     }
 

@@ -27,6 +27,12 @@ public sealed class SparseAndNavigationSourceTests
             var text = File.ReadAllText(file).Replace("\r\n", "\n");
             var lines = text.Split('\n');
             var isQueue = file.EndsWith("EstimateView.QueueSave.cs");
+            var palettePreparation = file.EndsWith("EstimateView.ScopedCells.cs", StringComparison.Ordinal)
+                ? PalettePreparation(text) : null;
+            var palettePendingGuard = palettePreparation is null ? -1 : Array.FindIndex(lines,
+                line => line.Contains("private async Task RunScopedPalettePreparationAsync(", StringComparison.Ordinal)) +
+                Array.FindIndex(palettePreparation.Split('\n'),
+                    line => line.Trim() == "Interlocked.Increment(ref _pendingWrites);");
             for (var i = 0; i < lines.Length; i++)
             {
                 var line = lines[i].TrimEnd();
@@ -38,11 +44,39 @@ public sealed class SparseAndNavigationSourceTests
                     Assert.Contains("NoteSparseCellWrite", text);
                     continue;
                 }
+                // Pure command preparation temporarily owns the UI, not SQL. The
+                // actual palette dispatch is still checked below in ScopedDiscount.
+                if (i == palettePendingGuard) continue;
                 // Структурный маршрут обязан инвалидировать в пределах двух строк.
                 var around = string.Join("\n", lines.Skip(Math.Max(0, i - 1)).Take(4));
                 Assert.Matches(@"InvalidateSparseReadback\(\)", around);
             }
         }
+    }
+
+    private static string PalettePreparation(string scopedCells) =>
+        scopedCells[scopedCells.IndexOf("private async Task RunScopedPalettePreparationAsync(", StringComparison.Ordinal)
+            ..scopedCells.IndexOf("private async Task SubmitScopedCellAsync(", StringComparison.Ordinal)];
+
+    [Fact]
+    public void PalettePreparationAndReadbackKeepExactColorAndActiveEditorOwnership()
+    {
+        string ReadApp(string name) => File.ReadAllText(Path.Combine(RepoRoot(), "src", "GmcSmeta.App", name));
+        var cells = ReadApp("EstimateView.ScopedCells.cs");
+        var preparation = PalettePreparation(cells);
+        Assert.Matches(@"(?s)Interlocked.Increment\(ref _pendingWrites\);.*prepared = await Task.Run\(prepare\);.*finally.*Interlocked.Decrement\(ref _pendingWrites\);", preparation);
+        Assert.Matches(@"(?s)if \(!current\(\)\) throw [^;]+;\s*(?://[^\n]*\n\s*)?if \(GridEditInteraction.EditingCellContent\(EstimateGrid\) is not null\)\s*throw [^;]+;\s*await submit\(prepared\);", preparation);
+        Assert.Contains("SubmitScopedCellAsync(prepared, ids, \"Цвет строк\", \"cost_color\", color)", cells);
+        Assert.Contains("AdditionalText.TryGetValue((target.Id, target.Field), out var text)", cells);
+        Assert.Contains("change.After.Equals(text.OriginalNote)", cells);
+        var submit = ReadApp("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("SubmitScopedEstimateAsync(prepared", cells);
+        Assert.Contains("palette.CreateInverse(session, previous.Result, paletteOperation)", submit);
+        Assert.Contains("includeEstimateColor: !metadata.IsStage && !cursor.IsPartial", submit);
+        Assert.Contains("return loaded.Cells?.Matches(change) == true;", submit);
+        Assert.Contains("pending.Receipt.Changes.All(Matches)", submit);
+        var reload = ReadApp("EstimateView.xaml.cs");
+        Assert.Matches(@"(?s)await pause\(this\);.*?if \(HasActiveEstimateEdit\(\) \|\| HasActiveCostGridEdit\(\)\)\s*\{[^}]*return;[^}]*\}\s*var canApply", reload);
     }
 
     [Fact]

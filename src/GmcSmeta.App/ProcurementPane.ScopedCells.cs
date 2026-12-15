@@ -558,11 +558,21 @@ public partial class ProcurementPane
         try
         {
             await Task.Yield();
-            CancelBuyFilter();
-            CancelMovementHistory();
-            UpdateScopedBuyGrid();
-            UpdateHistoryButtons();
-            SetStatus(dispatch is not null ? "Фоновая запись закупок…" : "Сверка записи закупок…");
+            try
+            {
+                CancelBuyFilter();
+                CancelMovementHistory();
+                UpdateScopedBuyGrid();
+                UpdateHistoryButtons();
+                SetStatus(dispatch is not null ? "Фоновая запись закупок…" : "Сверка записи закупок…");
+            }
+            catch (Exception) when (dispatch is not null)
+            {
+                // A detached editor's presentation cannot release the owner
+                // while the transferred queue is still running. Consume its
+                // receipt and drain before exposing journal-only recovery.
+                GmcSmeta.Core.StartupTrace.Mark("procurement_scoped_before_dispatch_presentation_failed");
+            }
             var result = pending.Result;
             if (dispatch is not null)
             {
