@@ -16,7 +16,16 @@ public sealed class EstimateDragMarkerSourceTests
         Assert.Contains("EstimateGrid.InputHitTest(point)", drag);
         Assert.Contains("new Rect(EstimateGrid.RenderSize).Contains(point)", drag);
         Assert.Contains("TryDragTarget(e, out var source", drag);
-        Assert.Contains("data.ScopedEpoch == _scopedCursor?.ProtocolEpoch", drag);
+        Assert.Contains("_scopedCursor?.IsCompletedContinuationOf(basis.Cursor) == true", drag);
+        Assert.Contains("basis.Nonce == _scopedReadNonce && basis.Owner == _scopedSession", drag);
+        Assert.Contains("basis.Connection == _sqlConnectionString && basis.Identity == _scopedStructureIdentity", drag);
+        Assert.Contains("_scopedCursor is { IsPartial: false }", drag);
+        Assert.Contains("!DragSelectionCurrent(basis.Selection)", drag);
+        Assert.Contains("var selected = basis.Selection;", drag);
+        Assert.True(drag.IndexOf("payload = payload with { Scoped = new", StringComparison.Ordinal) <
+            drag.IndexOf("DragDrop.DoDragDrop(", StringComparison.Ordinal));
+        var structure = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedStructure.cs"));
+        Assert.Contains("SqlSectionOrderCommand.SupportsReparentOwner(identity)", structure);
         Assert.Contains("await DropScopedOrderAsync(snapshot, source, destination)", drag);
         Assert.Contains("allowCrossSystem: false", drag);
         Assert.Contains("allowReparent: false", drag);

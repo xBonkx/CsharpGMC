@@ -47,7 +47,7 @@ public partial class EstimateView
         string.IsNullOrWhiteSpace(EstimateSearch.Text);
 
     private bool ScopedSubsectionReparentReady => !_inlineStagesOn && _estimate?.MoneyFromStages == false &&
-        _scopedStructureIdentity is { Schema32Fixture: true, Kind: "kp", StageOf: null, AgreementId: null };
+        _scopedStructureIdentity is { } identity && SqlSectionOrderCommand.SupportsReparentOwner(identity);
 
     private async Task RenameScopedSectionAsync()
     {
