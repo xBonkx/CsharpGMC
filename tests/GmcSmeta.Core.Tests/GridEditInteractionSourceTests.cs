@@ -96,6 +96,17 @@ public sealed class GridEditInteractionSourceTests
     {
         var cells = Source("EstimateView.Cells.cs");
         Assert.Contains("GridEditInteraction.FocusTextEditor(EstimateGrid, e);", cells);
+        // Scoped manual area must use the exact original presented on entry,
+        // never the latest projection or the legacy writer after a mode change.
+        Assert.Contains("_scopedAreaEdit = (areaRow, areaNonce, areaOriginal);", cells);
+        var areaGuard = cells.IndexOf("pinned.Nonce != _scopedReadNonce", StringComparison.Ordinal);
+        var submit = cells.IndexOf("e.Cancel = !TrySubmitScopedCell(row, field, input);", StringComparison.Ordinal);
+        var legacy = cells.IndexOf("else QueueSave(row.Id, field, input);", StringComparison.Ordinal);
+        Assert.True(areaGuard >= 0 && submit > areaGuard && legacy > submit);
+        Assert.Contains("!ReferenceEquals(pinned.Row, row)", cells);
+        Assert.Contains("!ReferenceEquals(pinned.Original, currentOriginal)", cells);
+        Assert.Contains("string.Equals(input, areaOriginal.InputText, StringComparison.Ordinal)", cells);
+        Assert.Contains("if (!e.Cancel && field == \"area_manual\") _scopedAreaEdit = null;", cells);
         var shared = Source("GridEditInteraction.cs");
         Assert.Contains("presenter.ApplyTemplate();", shared);
         Assert.Contains("if (FocusCurrentEditor()) return;", shared);
