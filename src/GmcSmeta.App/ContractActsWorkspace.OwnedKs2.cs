@@ -283,7 +283,7 @@ public partial class ContractActsWorkspace
             try
             {
                 await editor.BindOwnedLinkedSchema32ReadOnlyAsync(target.Connection, target.Nonce,
-                    target.OverviewDocumentId, target.AgreementId, target.Act, readFloor);
+                    target.OverviewDocumentId, target.AgreementId, target.Act, readFloor, target.ReportLines);
             }
             catch (Exception ex)
             {

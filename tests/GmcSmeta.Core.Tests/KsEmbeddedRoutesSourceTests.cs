@@ -97,7 +97,7 @@ public sealed class KsEmbeddedRoutesSourceTests
         var legacy = tree.IndexOf("ActRequested is not", StringComparison.Ordinal);
         Assert.True(owned >= 0 && legacy > owned);
         Assert.Contains("return;", tree[owned..legacy]);
-        Assert.Contains("requested => TryOpenOwnedAct(requested, cursor, key)", overview);
+        Assert.Contains("(requested, lines) => TryOpenOwnedAct(requested, cursor, key, lines)", overview);
 
         var navigation = Source("AllContractActsWindow.Selection.cs");
         Assert.Contains("_scopedCursor is not { IsPartial: false } cursor", navigation);
@@ -105,7 +105,7 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("!ReferenceEquals(scope, _scopedBasis?.Scope)", navigation);
         Assert.Contains("a.Id == requested.Id && a.ContractId == requested.ContractId", navigation);
         Assert.Contains("g.Key == shownGroup", navigation);
-        var sameDisplayedAct = navigation.IndexOf("shownReportCursor is not null && act != requested", StringComparison.Ordinal);
+        var sameDisplayedAct = navigation.IndexOf("shownReportCursor is not null && (act != requested || shownReportLines is null)", StringComparison.Ordinal);
         var dispatch = navigation.IndexOf("if (!open(new(", StringComparison.Ordinal);
         Assert.True(sameDisplayedAct >= 0 && sameDisplayedAct < dispatch);
 
@@ -113,7 +113,7 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("if (_scopedNonce is not null || report.IsScopedReadOnly", navigation);
 
         var report = Source("KsGroupReportWindow.xaml.cs");
-        Assert.Contains("if (OpenOwnedReadOnlyAct?.Invoke(act) != true && !_closed)", report);
+        Assert.Contains("if (OpenOwnedReadOnlyAct?.Invoke(act, package.LinesFor(act.Id)) != true && !_closed)", report);
         Assert.Contains("Откройте КС-3 заново из актуального списка", report);
         Assert.Contains("GroupActionsButton.IsEnabled = !IsScopedReadOnly", report);
         Assert.Contains("cursor.IsPartial || contractId<=0", report);
@@ -167,8 +167,41 @@ public sealed class KsEmbeddedRoutesSourceTests
         var groupProof = source.IndexOf("loaded.LinkedGroup != linked.ExpectedGroup", exactOriginal,
             StringComparison.Ordinal);
         Assert.True(groupProof > exactOriginal && groupProof < publish);
+        Assert.Contains("linked.ExpectedReportLines is not null && !loaded.LinkedReportLinesConfirmed", source[groupProof..publish]);
+        Assert.Contains("SqlServerKsPrintData.RequireLinkedReportLines(conn,tx,contractId,target.ActId,reportLines,ct)", gate);
+        Assert.Contains("requireLinkedReportProof:linked?.ExpectedReportLines is not null && _publishedActId == 0", source);
+        Assert.Contains("requireLinkedReportProof: linked?.ExpectedReportLines is not null && _publishedActId == 0",
+            Source("ActsEditorView.ScopedFeed.cs"));
 
 
+    }
+
+
+    [Fact]
+    public void LinkedReportLinesRejectEqualAggregateChangesAndMissingNativeEvidence()
+    {
+        static GmcSmeta.Core.Db.SqlServerKsPrintData.Line Row(long position, long line, decimal qty) =>
+            new GmcSmeta.Core.Db.SqlServerKsPrintData.Line(7, "Система", "Материал", "шт", "",
+                qty, 10m, 0m, false, SystemId: 2)
+            {
+                Witness = new GmcSmeta.Core.Db.SqlServerKsPrintData.LineWitness(position, line,
+                    BitConverter.DoubleToInt64Bits((double)qty), BitConverter.DoubleToInt64Bits(10),
+                    BitConverter.DoubleToInt64Bits(0), null)
+            };
+        var first = Row(1, 21, 2m);
+        var second = Row(2, 22, 3m);
+        var expected = new[] { first, second };
+        Assert.True(GmcSmeta.Core.Db.SqlServerKsPrintData.SameLinkedReportLines(7, expected, expected.ToArray()));
+        Assert.False(GmcSmeta.Core.Db.SqlServerKsPrintData.SameLinkedReportLines(7, expected, new[] { Row(1, 21, 1m), Row(2, 22, 4m) }));
+        Assert.False(GmcSmeta.Core.Db.SqlServerKsPrintData.SameLinkedReportLines(7, expected, new[] { Row(1, 99, 2m), second }));
+        Assert.False(GmcSmeta.Core.Db.SqlServerKsPrintData.SameLinkedReportLines(7, expected, new[] { first with { Witness = first.Witness!.Value with { Formula = "" } }, second }));
+        Assert.False(GmcSmeta.Core.Db.SqlServerKsPrintData.SameLinkedReportLines(7, expected, new[] { first with { Witness = first.Witness!.Value with { QuantityBits = first.Witness.Value.QuantityBits + 1 } }, second }));
+        Assert.False(GmcSmeta.Core.Db.SqlServerKsPrintData.SameLinkedReportLines(7, new[] { first with { Witness = null } }, new[] { first with { Witness = null } }));
+        Assert.False(GmcSmeta.Core.Db.SqlServerKsPrintData.SameLinkedReportLines(8, expected, expected));
+        Assert.False(GmcSmeta.Core.Db.SqlServerKsPrintData.SameLinkedReportLines(7, expected, new[] { first }));
+        Assert.False(GmcSmeta.Core.Db.SqlServerKsPrintData.SameLinkedReportLines(7, expected, new[] { second, first }));
+        Assert.True(GmcSmeta.Core.Db.SqlServerKsPrintData.SameLinkedReportLines(7,
+            Array.Empty<GmcSmeta.Core.Db.SqlServerKsPrintData.Line>(), Array.Empty<GmcSmeta.Core.Db.SqlServerKsPrintData.Line>()));
     }
 
     [Fact]
@@ -182,7 +215,7 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("!ReferenceEquals(target.Cursor, overview.ScopedOverviewCursor)", host);
         Assert.Contains("StaleTarget() || !EmbeddedEditor.TryCommitWorkspaceNavigation() || StaleTarget()", host);
         Assert.Contains("editor.BindOwnedLinkedSchema32ReadOnlyAsync", host);
-        Assert.Contains("target.OverviewDocumentId, target.AgreementId, target.Act, readFloor", host);
+        Assert.Contains("target.OverviewDocumentId, target.AgreementId, target.Act, readFloor, target.ReportLines", host);
         var linkedPopup = host[host.IndexOf("private bool OpenOwnedLinkedKs2(", StringComparison.Ordinal)
             ..host.IndexOf("private Window CreateOwnedKsWindow(", StringComparison.Ordinal)];
         Assert.Contains("_ownedKs2LaunchCursor is not { IsPartial: false } launchFloor", linkedPopup);

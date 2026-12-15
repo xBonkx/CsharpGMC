@@ -16,7 +16,7 @@ public partial class ActsEditorView
         CellWriteBaseline? WriteBaseline = null, SqlWriteFeedCursor? ScopedCursor = null,
         ScopedActInputs? ScopedInputs = null,bool ScopedCreationEnabled=false,
         IReadOnlySet<string>? EnabledKinds=null,bool ReusePublished=false,bool FeedHistoryLost=false,
-        (string? Key, DateTime? Date)? LinkedGroup = null);
+        (string? Key, DateTime? Date)? LinkedGroup = null, bool LinkedReportLinesConfirmed = false);
 
     // Explicit isolated binding. Never fabricate a legacy revision
     // from a feed watermark: legacy commands remain unavailable.
@@ -44,14 +44,16 @@ public partial class ActsEditorView
 
     private sealed record OwnedLinkedAct(string Connection, string Nonce, int OverviewDocumentId,
         long AgreementId, int SourceDocumentId, SqlServerActs.ActInfo ExpectedAct,
-        (string? Key, DateTime? Date) ExpectedGroup, SqlWriteFeedCursor Cursor)
+        (string? Key, DateTime? Date) ExpectedGroup, SqlWriteFeedCursor Cursor,
+        IReadOnlyList<SqlServerKsPrintData.Line>? ExpectedReportLines)
     {
         public long ActId => ExpectedAct.Id;
     }
     private OwnedLinkedAct? _ownedLinkedAct;
 
     internal Task BindOwnedLinkedSchema32ReadOnlyAsync(string connection, string nonce,
-        int overviewDocumentId, long agreementId, SqlServerActs.ActInfo expectedAct, SqlWriteFeedCursor expectedCursor)
+        int overviewDocumentId, long agreementId, SqlServerActs.ActInfo expectedAct, SqlWriteFeedCursor expectedCursor,
+        IReadOnlyList<SqlServerKsPrintData.Line>? expectedReportLines = null)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(connection, nonce);
         ArgumentNullException.ThrowIfNull(expectedAct);
@@ -68,7 +70,7 @@ public partial class ActsEditorView
             ExplicitKs3Date = null, Ks3OrderGroup = null, Ks3OrderIndex = null
         };
         _ownedLinkedAct = new(connection, nonce, overviewDocumentId, agreementId, sourceDocumentId, nativeAct,
-            (expectedAct.ExplicitKs3Group, expectedAct.ExplicitKs3Date), expectedCursor);
+            (expectedAct.ExplicitKs3Group, expectedAct.ExplicitKs3Date), expectedCursor, expectedReportLines);
         return BindDocument(connection, sourceDocumentId, expectedAct.SourceName, expectedAct.Id,
             exactAct: true, scopedReadNonce: nonce);
     }
@@ -191,7 +193,7 @@ public partial class ActsEditorView
         long requestedId,bool exactRequested,bool editable,CancellationToken token,SqlWriteFeedCursor? displayed=null,
         SqlWriteFeedCursor? probeCursor=null,IReadOnlySet<string>? probeKinds=null,OwnedLinkedAct? linked=null,
         SqlWriteFeedCursor? ownerCursor=null,SqlWriteFeedCursor? requiredDisplayed=null,
-        SqlWriteFeedCursor? launchCursor=null)
+        SqlWriteFeedCursor? launchCursor=null, bool requireLinkedReportProof=false)
     {
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
@@ -204,6 +206,7 @@ public partial class ActsEditorView
                 launchCursor is not null && !cursor.IsCompletedContinuationOf(launchCursor))
                 throw new SqlWriteDependencyException("Изменилось поколение журнала КС-2. Откройте рабочее пространство заново.");
             (string? Key, DateTime? Date)? linkedGroup = null;
+            var linkedReportLinesConfirmed = false;
             if (linked is { } target)
             {
                 if (editable || !exactRequested || contractId != target.SourceDocumentId || requestedId != target.ActId ||
@@ -221,6 +224,11 @@ public partial class ActsEditorView
                     // A present (null, null) means the selected member has no
                     // persisted assignment; absence of evidence is different.
                     linkedGroup = (member.ExplicitKs3Group, member.ExplicitKs3Date);
+                    if (requireLinkedReportProof && target.ExpectedReportLines is { } reportLines)
+                    {
+                        SqlServerKsPrintData.RequireLinkedReportLines(conn,tx,contractId,target.ActId,reportLines,ct);
+                        linkedReportLinesConfirmed = true;
+                    }
                 }
             }
             if(checkpoint.Unchanged)
@@ -236,7 +244,8 @@ public partial class ActsEditorView
             var create=editable && SqlActLifecycleCommand.IsCreationAdmitted(conn,tx,contractId,ct);
             return new ActLoadSnapshot(acts,id,"",sheet,details,totals,rules,shared,false,
                 ScopedCursor:cursor,ScopedInputs:inputs,ScopedCreationEnabled:create,
-                EnabledKinds:checkpoint.EnabledKinds,FeedHistoryLost:checkpoint.HistoryLost,LinkedGroup:linkedGroup);
+                EnabledKinds:checkpoint.EnabledKinds,FeedHistoryLost:checkpoint.HistoryLost,LinkedGroup:linkedGroup,
+                LinkedReportLinesConfirmed:linkedReportLinesConfirmed);
         },token);
     }
 
@@ -374,7 +383,8 @@ public partial class ActsEditorView
                 ? await Task.Run(() => ReadActSnapshot(connectionString, contractId,
                     requested, cachedActs, cachedRevision, token, cachedContext, exactRequested), token)
                 : await ReadOwnedActSnapshotAsync(connectionString,scopedNonce,contractId,requested,exactRequested,scopedEditable,token,displayed:ownerCursor,linked:linked,
-                    requiredDisplayed:publishedCursor,launchCursor:launchCursor));
+                    requiredDisplayed:publishedCursor,launchCursor:launchCursor,
+                    requireLinkedReportProof:linked?.ExpectedReportLines is not null && _publishedActId == 0));
             if (token.IsCancellationRequested || generation != _actLoadGeneration || contractId != _contractId ||
                 connectionString != _connectionString || scopedNonce != _scopedReadNonce ||
                 scopedEditable != _scopedEditable || !ReferenceEquals(linked, _ownedLinkedAct)) return;
@@ -392,7 +402,8 @@ public partial class ActsEditorView
             {
                 if (loaded.ActId != linked.ExpectedAct.Id ||
                     loaded.Acts.SingleOrDefault(a => a.Id == linked.ExpectedAct.Id) != linked.ExpectedAct ||
-                    loaded.LinkedGroup != linked.ExpectedGroup)
+                    loaded.LinkedGroup != linked.ExpectedGroup ||
+                    linked.ExpectedReportLines is not null && !loaded.LinkedReportLinesConfirmed)
                     throw new SqlWriteDependencyException("КС-2 изменилась после выбора. Откройте её заново из актуального списка.");
             }
             // Keep the accepted SQL observation even if clearing history or binding the UI fails.
