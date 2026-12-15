@@ -27,11 +27,39 @@ public sealed class ActSheetMovementProjectionTests
             root = root.Parent;
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
-        Assert.Contains("new SqlCommand(ActSheetPositionsQuery(), conn)", source);
+        Assert.Contains("new SqlCommand(ActSheetPositionsQuery(), conn, transaction)", source);
+        Assert.Contains("transaction?.IsolationLevel == IsolationLevel.Snapshot", source);
+        Assert.Contains("systemsQuery + \"; \" + ClosedByActsQuery + \"; \"", source);
+        Assert.Contains("ActSheetPositionsQuery(), conn, transaction", source);
+        var batchStart = source.IndexOf("if (transaction?.IsolationLevel == IsolationLevel.Snapshot)", StringComparison.Ordinal);
+        var batchEnd = source.IndexOf("// Preserve separate executions for callers without Snapshot.", batchStart, StringComparison.Ordinal);
+        Assert.True(batchStart >= 0 && batchEnd > batchStart);
+        var batch = source[batchStart..batchEnd];
+        Assert.Contains("ReadSystems(r);", batch);
+        Assert.Contains("ReadClosedQuantities(r, token)", batch);
+        Assert.Contains("ReadPositions(r, closedByOthers);", batch);
+        Assert.Equal(2, batch.Split("Next();", StringSplitOptions.None).Length - 1);
+        Assert.Contains("if (!hasNext) throw", batch);
+        Assert.Contains("if (hasMore) throw", batch);
+        Assert.Contains("ClosedByActs(conn, contractId, actId, transaction, token)", source[batchEnd..]);
+        Assert.Contains("a.id != @exclude", SqlServerActs.ClosedByActsQuery);
+        Assert.DoesNotContain("SUM(", SqlServerActs.ClosedByActsQuery);
         Assert.Contains("D(15), SqlFlag.Read(r, 16)", source);
         Assert.Contains("closedByOthers.GetValueOrDefault(positionId)", source);
         Assert.DoesNotContain("ReadTracked(", source);
         Assert.Contains("public static Dictionary<long, decimal> ReadIssued", source);
         Assert.Contains("SqlReadCancellation.Register(read, token)", source);
+
+        var progress = File.ReadAllText(Path.Combine(root!.FullName,
+            "src/GmcSmeta.Core/Db/SqlServerActs.ProgressSummary.cs"));
+        Assert.Contains("ReadPair(systemsQuery, positionsQuery, ReadSystems, ReadPositions);", progress);
+        Assert.Contains("ReadPair(aggregatesQuery, IssuedQuery, ReadAggregates,", progress);
+        Assert.Contains("ReadIssuedQuantities(r, token, visibleIds)", progress);
+        Assert.Contains("if (batched && positions.Count == 0)", progress);
+        Assert.Contains("SUM(al.qty), SUM(al.qty*al.price)", progress);
+        Assert.Contains("issued = ReadIssued(conn, contractId, transaction, token);", progress);
+        Assert.Contains("if (!hasNext) throw", progress);
+        Assert.Contains("if (hasMore) throw", progress);
+        Assert.Contains("visibleIds is not null && !visibleIds.Contains(pid)", source);
     }
 }

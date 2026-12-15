@@ -12,12 +12,22 @@ public sealed class SqlWriteFingerprintTests
         new(Operation, session ?? Session, "cell", [new(Target(), SqlWriteValue.From(expected), SqlWriteValue.From(desired))], atomicGroupId: group);
 
     [Fact]
-    public void VersionOneFingerprintMatchesIndependentBinaryProtocolVector()
+    public void VersionedFingerprintsMatchIndependentBinaryProtocolVectors()
     {
         var intent = new SqlWriteIntent(Guid.Parse("00000000-0000-0000-0000-000000000001"),
             Guid.Parse("00000000-0000-0000-0000-000000000002"), "cell",
             [new(Target(), SqlWriteValue.From("old"), SqlWriteValue.From("new"))]);
         Assert.Equal("E9DBB0F30DBC2E6D68096A0A1A1B00BE812DE24653565D31CB4EAFAA08AF1518", intent.RequestFingerprint);
+        Assert.Equal(135, intent.EncodedPayloadBytes);
+
+        // Independent little-endian v2 vector: epoch, atomic group and a
+        // second dependency are included; do not derive expected bytes from the codec under test.
+        var admitted = new SqlWriteIntent(intent.OperationId, intent.ClientSessionId, "cell",
+            intent.Changes, [new(Target(2), SqlWriteValue.From("dependency"))],
+            atomicGroupId: Guid.Parse("00000000-0000-0000-0000-000000000004"),
+            protocolEpoch: Guid.Parse("00000000-0000-0000-0000-000000000003"));
+        Assert.Equal("0484A5BD1D4D95407857018A96D0AA388A99D225F104DE8DBFFF02FEEBC19B28", admitted.RequestFingerprint);
+        Assert.Equal(216, admitted.EncodedPayloadBytes);
     }
 
     [Fact]
@@ -56,6 +66,37 @@ public sealed class SqlWriteFingerprintTests
         Assert.NotEqual(Intent(null, "").RequestFingerprint, Intent("", "").RequestFingerprint);
         Assert.NotEqual(Intent(0d, 1d).RequestFingerprint, Intent(-0d, 1d).RequestFingerprint);
         Assert.NotEqual(Intent("\uD800", "x").RequestFingerprint, Intent("\uD801", "x").RequestFingerprint);
+    }
+
+    [Fact]
+    public void SharedJsonEvidencePreservesExistingDomainAndSupplierFingerprints()
+    {
+        static string Previous<T>(T value) => Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData(
+                System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(value)));
+
+        // Keep the declared collection type and default serializer options.
+        IReadOnlyList<SqlServerCostOperations.SupplierCost>[] cases =
+        [
+            Array.Empty<SqlServerCostOperations.SupplierCost>(),
+            new SqlServerCostOperations.SupplierCost[]
+            {
+                new("Поставщик \"А\"\r\n ", 12.3400m, 4, 1, false),
+                new("", 0m, 1, 0, true)
+            },
+            Enumerable.Range(0, 2500).Select(i =>
+                new SqlServerCostOperations.SupplierCost("Поставщик " + i, i / 100m, i, 0, false)).ToList()
+        ];
+        foreach (var costs in cases)
+        {
+            var expected = Previous(costs);
+            Assert.Equal(expected, SqlWriteFingerprint.ComputeJsonEvidence(costs));
+            Assert.Equal(expected, SqlActSignatureCommand.Digest(costs));
+            Assert.Equal(expected, SqlServerCostOperations.SupplierCostsFingerprint(costs));
+        }
+        var evidence = new { Native = (string?)null, Empty = "", Text = "а\r\n\uD800", Amount = 0.000100m };
+        Assert.Equal(Previous(evidence), SqlActSignatureCommand.Digest(evidence));
+        Assert.NotEqual(Previous(new[] { "a", "b" }), SqlWriteFingerprint.ComputeJsonEvidence(new[] { "b", "a" }));
     }
 
     [Fact]

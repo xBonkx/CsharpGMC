@@ -2,29 +2,37 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-/// <summary>Exact transfer preview for an ordinary unsigned schema28 KP.
-/// Only systems with eligible work_sell rows are selected. This is not a
-/// general system amount editor or permission to change financial mode.</summary>
+/// <summary>Exact SMR system original for the existing transfer and owned
+/// direct scalar route. Transfer captures only systems with eligible work_sell;
+/// direct capture is one unsigned schema32 system in the systems mode.</summary>
 public sealed class SqlSystemSmrTransferOriginal
 {
     internal SqlTotalsArticleOriginal Identity { get; }
     internal IReadOnlyList<SqlSystemSmrTransfer.Entry> Entries { get; }
+    internal long? DirectSystemId { get; }
     public long ContractId => Identity.ContractId;
     public Guid ProtocolEpoch => Identity.ProtocolEpoch;
     public int Systems => Entries.Count;
     public decimal Total => decimal.Round(Entries.Sum(e => e.Amount), 2);
 
-    private SqlSystemSmrTransferOriginal(SqlTotalsArticleOriginal identity, IReadOnlyList<SqlSystemSmrTransfer.Entry> entries)
+    private SqlSystemSmrTransferOriginal(SqlTotalsArticleOriginal identity, IReadOnlyList<SqlSystemSmrTransfer.Entry> entries,
+        long? directSystemId)
     {
         Identity = identity;
         Entries = Array.AsReadOnly(entries.OrderBy(e => e.Id).ToArray());
+        DirectSystemId = directSystemId;
+        if (directSystemId is not null && (Entries.Count != 1 || Entries[0].Id != directSystemId ||
+            Entries[0].DirectName is null))
+            throw new ArgumentException("Exact direct system original required.");
     }
 
     internal static SqlSystemSmrTransferOriginal Read(SqlConnection conn, SqlTransaction tx,
-        long contractId, CancellationToken token = default, bool schema32Fixture = false, bool includeTransportNote = false)
+        long contractId, CancellationToken token = default, bool schema32Fixture = false, bool includeTransportNote = false,
+        long? directSystemId = null)
     {
-        var (identity, entries) = SqlSystemSmrTransfer.ReadScoped(conn, tx, contractId, token, schema32Fixture, includeTransportNote);
-        return new(identity, entries);
+        var (identity, entries) = SqlSystemSmrTransfer.ReadScoped(conn, tx, contractId, token, schema32Fixture,
+            includeTransportNote, directSystemId);
+        return new(identity, entries, directSystemId);
     }
 
     public static SqlSystemSmrTransferOriginal Capture(SqlConnection conn, SqlTransaction tx, long contractId,
@@ -47,24 +55,37 @@ public sealed class SqlSystemSmrTransferOriginal
     {
         foreach (var dependency in Identity.Dependencies([])) yield return dependency;
         yield return new(new(SqlWriteEntity.Contract, ContractId, "locked"), Identity.Locked);
+        if (DirectSystemId is long system)
+        {
+            var entry = Entries.Single();
+            yield return new(new(SqlWriteEntity.Contract, ContractId, "smr_mode"), Identity.SmrMode);
+            yield return new(new(SqlWriteEntity.System, system, "contract_id"), SqlWriteValue.From(ContractId));
+            yield return new(new(SqlWriteEntity.System, system, "parent_id"), SqlWriteValue.From(entry.DirectParent));
+            yield return new(new(SqlWriteEntity.System, system, "name"), entry.DirectName!);
+            yield return new(new(SqlWriteEntity.System, system, "stage_sys_src"), SqlWriteValue.From(null));
+            yield break;
+        }
         foreach (var entry in Entries)
             yield return new(new(SqlWriteEntity.System, entry.Id, "smr_transfer_amount"), SqlWriteValue.From(entry.Amount));
     }
 
     internal bool SameSource(SqlSystemSmrTransferOriginal other)
     {
-        if (!Identity.SameIdentity(other.Identity) || Entries.Count != other.Entries.Count) return false;
+        if (!Identity.SameIdentity(other.Identity) || DirectSystemId != other.DirectSystemId ||
+            Entries.Count != other.Entries.Count) return false;
         for (var i = 0; i < Entries.Count; i++)
-            if (Entries[i].Id != other.Entries[i].Id || Entries[i].Amount != other.Entries[i].Amount)
+            if (Entries[i].Id != other.Entries[i].Id || Entries[i].Amount != other.Entries[i].Amount ||
+                Entries[i].DirectParent != other.Entries[i].DirectParent ||
+                !Equals(Entries[i].DirectName, other.Entries[i].DirectName))
                 return false;
+        if (DirectSystemId is not null && !Identity.SmrMode.Equals(other.Identity.SmrMode)) return false;
         return true;
     }
 }
 
-/// <summary>Atomic transfer of calculated work_sell sums to systems and mode.
-/// Reuses the existing transfer arithmetic, common executor, FIFO and receipt
-/// inverse. Same-document input is excluded while the aggregate is rechecked;
-/// independent documents do not share an exclusive logical lock.</summary>
+/// <summary>Shared native system SMR writer. Aggregate transfer owns mode
+/// and calculated values with exclusive contract fences; owned direct edits
+/// own only one system field. Both use the same executor, receipt and inverse.</summary>
 public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
 {
     public const string CommandKind = "smr_system_transfer";
@@ -75,17 +96,26 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
     private readonly SqlWriteScopePlan scope;
     public SqlWriteIntent Intent { get; }
     public string Kind => Intent.Kind;
+    internal long? DirectSystemId => original.DirectSystemId;
 
     private SqlSystemSmrTransferCommand(SqlSystemSmrTransferOriginal original, SqlWriteIntent intent, string? fixtureNonce = null)
     {
         FixtureNonce = fixtureNonce;
         this.original = original;
         Intent = intent;
-        scope = new(original.Identity.IdentityScopes().Select(s =>
-            s.Key == new SqlWriteScopeKey(SqlWriteEntity.Object, original.Identity.ObjectId, SqlWriteScopeRole.State)
-                ? s : s with { Mode = SqlWriteLockMode.Exclusive })
+        // A transfer owns the dependent aggregate; a direct scalar edit
+        // retains the shared owner fences and only its exact system field.
+        var identityScopes = original.Identity.IdentityScopes();
+        if (DirectSystemId is null)
+            identityScopes = identityScopes.Select(s =>
+                s.Key == new SqlWriteScopeKey(SqlWriteEntity.Object, original.Identity.ObjectId, SqlWriteScopeRole.State)
+                    ? s : s with { Mode = SqlWriteLockMode.Exclusive });
+        scope = new(identityScopes
             .Concat(original.Entries.Select(e =>
                 new SqlWriteScopeRequest(new(SqlWriteEntity.System, e.Id, SqlWriteScopeRole.Structure), SqlWriteLockMode.Shared)))
+            .Concat(DirectSystemId is long system
+                ? new[] { new SqlWriteScopeRequest(new(SqlWriteEntity.System, system, SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared) }
+                : Array.Empty<SqlWriteScopeRequest>())
             .Concat(intent.Expectations.Select(e => SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
             .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
     }
@@ -109,6 +139,8 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
         if (original.Identity.Schema32Fixture != (fixtureNonce is not null))
             throw new ArgumentException("SMR transfer original belongs to a different schema route.", nameof(original));
         if (atomicGroupId == Guid.Empty) throw new ArgumentException("Explicit group identity required.", nameof(atomicGroupId));
+        if (original.DirectSystemId is not null)
+            throw new ArgumentException("Direct system originals cannot authorize an aggregate transfer.", nameof(original));
         if (original.Entries.Count == 0) throw new SqlWriteDependencyException("В «Сводной» нет рассчитанных цен СМР для переноса.");
         var noOp = original.Identity.SmrMode.Equals(SqlWriteValue.From("systems")) &&
             original.Entries.All(SqlSystemSmrTransfer.LegacyUnchanged);
@@ -119,6 +151,22 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
                 original.Identity.SmrMode, SqlWriteValue.From("systems")));
         return new(original, new(operationId, session, fixtureNonce is null ? CommandKind : FixtureKind,
             changes, original.Dependencies(), atomicGroupId, original.ProtocolEpoch), fixtureNonce);
+    }
+
+    // Use the existing admitted system-amount adapter, not a second writer,
+    // queue or protocol kind. The one-target intent has no mode change.
+    internal static SqlSystemSmrTransferCommand CreateOwnedDirect(string nonce, SqlSystemSmrTransferOriginal original,
+        Guid operationId, Guid session, decimal? amount)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        if (!Guid.TryParseExact(nonce, "N", out _) || !original.Identity.Schema32Fixture ||
+            original.DirectSystemId is not long id || !original.Identity.Locked.Equals(SqlWriteValue.From(false)) ||
+            !original.Identity.SmrMode.Equals(SqlWriteValue.From("systems")))
+            throw new SqlWriteDependencyException("Exact owned unsigned system-mode original required.");
+        var change = new SqlWriteChange(new(SqlWriteEntity.System, id, "smr_amount"),
+            original.Entries.Single().Original, SqlTotalsArticlePolicy.Prepare(amount));
+        return new(original, new(operationId, session, FixtureKind, [change],
+            original.Dependencies(), protocolEpoch: original.ProtocolEpoch), nonce);
     }
 
     public SqlSystemSmrTransferCommand CreateInverse(Guid ownerSession, SqlWriteExecutionResult result, Guid operationId)
@@ -138,7 +186,9 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireIntent(intent);
-        var current = SqlSystemSmrTransferOriginal.Read(conn, tx, original.ContractId, schema32Fixture: FixtureNonce is not null);
+        var current = SqlSystemSmrTransferOriginal.Read(conn, tx, original.ContractId,
+            schema32Fixture: FixtureNonce is not null, directSystemId: DirectSystemId);
+        if (DirectSystemId is not null) return ApplyDirect(conn, tx, intent, current);
         if (!original.SameSource(current))
             throw new SqlWriteDependencyException("Calculated system SMR or membership changed; refresh preview.");
         var amounts = current.Entries.ToDictionary(e => e.Id, e => e.Original);
@@ -179,4 +229,44 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
             actual.Add(new(mode.Target, mode.Expected, mode.Expected));
         return new(intent, actual);
     }
+
+    private SqlWriteReceipt ApplyDirect(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent,
+        SqlSystemSmrTransferOriginal current)
+    {
+        if (!original.SameSource(current))
+            throw new SqlWriteDependencyException("System identity, mode or membership changed.");
+        var change = intent.Changes.Single();
+        var entry = current.Entries.Single();
+        if (change.Target != new SqlWriteTarget(SqlWriteEntity.System, entry.Id, "smr_amount"))
+            throw new ArgumentException("Exact direct system target required.");
+        if (!entry.Original.Equals(change.Expected))
+            throw new SqlWriteConflictException(new(change.Target, change.Expected, entry.Original, change.Desired, true));
+        if (change.Expected.Equals(change.Desired))
+            return new(intent, [new(change.Target, entry.Original, entry.Original)]);
+        var actual = SqlSystemSmrTransfer.Apply(conn, tx, original.ContractId,
+            [new(entry.Id, entry.Original, change.Desired)]);
+        // The shared no-op mode audit writes only the audit record, never the
+        // contract mode. It is not a second change in the system-only receipt.
+        var mode = new SqlWriteChange(new(SqlWriteEntity.Contract, original.ContractId, "smr_mode"),
+            current.Identity.SmrMode, current.Identity.SmrMode);
+        _ = SqlSmrModeCommand.ApplyModeAndAudit(conn, tx, current.Identity, mode,
+            "System SMR amount #" + entry.Id + "; op=" + intent.OperationId.ToString("N"));
+        var final = SqlSystemSmrTransferOriginal.Read(conn, tx, original.ContractId,
+            schema32Fixture: true, directSystemId: DirectSystemId);
+        if (!current.SameSource(final) ||
+            !final.Entries.Single().Original.Equals(change.Desired) ||
+            current.Identity.TransportNote is not { } noteBefore ||
+            !noteBefore.Equals(final.Identity.TransportNote) ||
+            // Compare the actual transaction preimage, never the displayed
+            // discount. A prior independent discount edit must remain valid.
+            entry.DirectDiscount is not { } discountBefore ||
+            !discountBefore.Equals(final.Entries.Single().DirectDiscount) ||
+            SqlTotalsArticlePolicy.Articles.Any(article =>
+                !current.Identity.Value(article).Equals(final.Identity.Value(article))))
+            throw new SqlWriteDependencyException("Direct system amount verification changed identity, amount or unrelated articles.");
+        return new(intent, actual);
+    }
+
+    internal bool MatchesReadbackScope(SqlSystemSmrTransferOriginal current) =>
+        original.SameSource(current);
 }

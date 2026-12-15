@@ -101,9 +101,18 @@ public partial class EstimateView
             CanPasteScopedNumber(selected!, Field(targetCell.Column));
         bool PasteReady() => _scopedReadNonce is null
             ? CanWrite() && ordinaryAnchor && targetCell.IsValid : ScopedPasteReady();
-        bool ScopedOrderReady() => document is not null && ScopedStructureReady(document, selection, reorder: true);
-        bool ScopedRenameReady() => document is not null && singleReal && selected!.IsSystem &&
-            ScopedStructureReady(document, selection, reorder: false);
+        var sectionContext = document is not null && singleReal && selected is { IsSystem: true }
+            ? CaptureScopedSectionContext(document, selected) : null;
+        var positionOrderBasis = document is not null && selected is { IsSystem: false }
+            ? CaptureScopedPositionOrderBasis(document, selection) : null;
+        bool ScopedOrderReady() => document is not null &&
+            (selected is { IsSystem: true }
+                ? sectionContext is not null && ScopedSectionContextCurrent(sectionContext, reorder: true)
+                : positionOrderBasis is not null && ScopedPositionOrderBasisCurrent(positionOrderBasis));
+        bool ScopedRenameReady() => sectionContext is not null &&
+            ScopedSectionContextCurrent(sectionContext, reorder: false);
+        bool ScopedSystemSmrReady() => sectionContext is not null && !_scopedSystemAmountPromptBusy &&
+            ScopedSystemAmountReady(sectionContext);
         var emptyDocument = hit is null && _rows.Count == 0 && selection.Length == 0;
         var menu = new ContextMenu();
         if (HasCellRecovery)
@@ -246,20 +255,29 @@ public partial class EstimateView
             {
                 var preview = PriceLikeBatchPlan.Preview(snapshot.PositionsInOrder, selected.Id);
                 var culture = CultureInfo.GetCultureInfo("ru-RU");
+                // The menu preview is an intent, not permission to rebase native
+                // originals after a refresh (even if displayed prices round equally).
+                var priceNonce = _scopedReadNonce;
+                var priceCursor = _scopedCursor;
+                var priceOriginals = _scopedCells;
                 bool PriceReady(string field) => CanStartPriceLike() &&
-                    (_scopedReadNonce is null ? CanWrite() : ScopedPriceLikeReady(preview, field));
+                    priceNonce == _scopedReadNonce &&
+                    (priceNonce is null ? CanWrite() && revision == _serverRevision :
+                        ReferenceEquals(priceCursor, _scopedCursor) &&
+                        ReferenceEquals(priceOriginals, _scopedCells) &&
+                        ScopedPriceLikeReady(preview, field));
                 if (preview.ClientCount > 0)
                     Add($"Цену {preview.ClientPrice.ToString("N2", culture)} ₽ — всем таким же строкам ({preview.ClientCount})",
                         () => _ = SavePriceLikeAsync(selected.Id, "price", preview.ExpectedPlan("price"), SelectionCurrent),
                         preview.ClientCount <= PriceLikeBatchPlan.MaxChanges && PriceReady("price"), glyph: "Check",
-                        writeGuard: _scopedReadNonce is null ? null : () => PriceReady("price"));
+                        writeGuard: () => PriceReady("price"));
                 // C# extension: only a positive purchase price, never silently
                 // clear other rows with an empty/zero source.
                 if (preview.PurchaseCount > 0 && preview.PurchasePrice is decimal purchase)
                     Add($"Закупочную цену {purchase.ToString("N2", culture)} ₽ — всем таким же строкам ({preview.PurchaseCount})",
                         () => _ = SavePriceLikeAsync(selected.Id, "purchase_price", preview.ExpectedPlan("purchase_price"), SelectionCurrent),
                         preview.PurchaseCount <= PriceLikeBatchPlan.MaxChanges && PriceReady("purchase_price"),
-                        writeGuard: _scopedReadNonce is null ? null : () => PriceReady("purchase_price"));
+                        writeGuard: () => PriceReady("purchase_price"));
             }
         }
         if (realSelected)
@@ -267,9 +285,14 @@ public partial class EstimateView
             Add("Копировать систему…", () => CopySection_Click(this, new RoutedEventArgs()),
                 canWrite && ordinaryAnchor && CopySourceSystem(selected) is not null, glyph: "Copy");
             if (selected is { IsSystem: true, IsVirtual: false })
+            {
                 Add("Переименовать систему", () => RenameSection_Click(this, new RoutedEventArgs()),
                     canWrite && ordinaryAnchor || ScopedRenameReady(), "F2", glyph: "Edit",
                     writeGuard: _scopedReadNonce is null ? null : ScopedRenameReady);
+                if (sectionContext is not null && document?.SmrMode == "systems")
+                    Add("Изменить сумму СМР системы…", () => _ = EditScopedSystemAmountAsync(sectionContext),
+                        ScopedSystemSmrReady(), glyph: "Edit", writeGuard: ScopedSystemSmrReady);
+            }
         }
         if (selected is { IsAreaSummary: true, IsVirtual: false })
             Add("Развернуть эту строку м² обратно", () => ExpandArea(selected.Id), canWrite && singleReal, glyph: "Undo");
@@ -461,20 +484,36 @@ public partial class EstimateView
         var ids = EstimateColorIds(snapshot, selection);
         var connection = _sqlConnectionString;
         var contract = _contractId;
+        var nonce = _scopedReadNonce;
+        var cursor = _scopedCursor;
+        var originals = _scopedCells;
+        string[] GroupKeys() => selection.Where(row => row.IsGroup).Select(row => row.GroupKey)
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        long[] SystemIds() => selection.Where(row => row.IsSystem && !row.IsGroup)
+            .Select(row => (long)row.Source.SystemId).Distinct().Order().ToArray();
+        var groupKeys = GroupKeys();
+        var systemIds = SystemIds();
         bool Current() => !_detached && !_doc.IsStage && ReferenceEquals(snapshot, _estimate) &&
             contract == _contractId && connection == _sqlConnectionString && revision == _serverRevision &&
-            selectionCurrent() && EstimateColorIds(snapshot, selection).SequenceEqual(ids);
+            nonce == _scopedReadNonce &&
+            selectionCurrent() && EstimateColorIds(snapshot, selection).SequenceEqual(ids) &&
+            GroupKeys().SequenceEqual(groupKeys) && SystemIds().SequenceEqual(systemIds);
         bool CanApply() => ids.Length > 0 && Current() &&
-            (_scopedReadNonce is not null
-                ? EstimateWriteStateCurrent() && !GridEditInteraction.HasActiveCellEditor(EstimateGrid) &&
+            (nonce is not null
+                ? ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(originals, _scopedCells) &&
+                    EstimateWriteStateCurrent() && !GridEditInteraction.HasActiveCellEditor(EstimateGrid) &&
                     ScopedColorReady(snapshot, ids)
                 : CanAppendImport(revision) && !HasUnsettledCacheWrites);
         FillRowColorItems(items, async color =>
         {
-            if (!CanApply()) return;
-            if (_scopedReadNonce is not null)
+            if (!CanApply())
             {
-                await SaveScopedColorAsync(snapshot, ids, color);
+                SetStatus("Выбор или исходный цвет изменились. Откройте меню снова.", true);
+                return;
+            }
+            if (nonce is not null)
+            {
+                await SaveScopedColorAsync(snapshot, ids, color, groupKeys, systemIds);
                 return;
             }
             var baseline = _cellWriteBaselineRevision == revision &&

@@ -13,21 +13,27 @@ public partial class AgreementCardView : UserControl
     private readonly long? _initialLegalId;
     private readonly string? _scopedNonce;
     private readonly SqlWriteFeedCursor? _scopedLaunchCursor;
+    private readonly Func<bool>? _legacyAdmission;
+    private bool LegacyCardCurrent() => _scopedNonce is null && IsLoaded && _legacyAdmission?.Invoke() == true;
     private SqlServerWorkspace.AgreementCardSnapshot? _snapshot;
     private bool _saving;
     private bool _loadingCard;
+    private bool HasPendingOwnedCardOutcome =>
+        _saving || _pendingPdf is not null || _ownedLegalCreatePending is not null;
     public event Action? BackRequested;
     public event Action? Saved;
     public event Action<DocRow>? EditDocumentRequested;
 
-    public AgreementCardView(string connection, int objectId, long? legalId = null)
-        : this(connection, objectId, legalId, null) { }
+    public AgreementCardView(string connection, int objectId, long? legalId = null, Func<bool>? legacyAdmission = null)
+        : this(connection, objectId, legalId, scopedNonce: null, legacyAdmission: legacyAdmission) { }
 
-    private AgreementCardView(string connection, int objectId, long? legalId, string? scopedNonce, SqlWriteFeedCursor? displayed = null)
+    private AgreementCardView(string connection, int objectId, long? legalId, string? scopedNonce,
+        SqlWriteFeedCursor? displayed = null, Func<bool>? legacyAdmission = null)
     {
         if (scopedNonce is not null) SqlWriteClientAdmission.RequireOwnedFixtureTarget(connection, scopedNonce);
         _scopedNonce = scopedNonce;
         _scopedLaunchCursor = displayed;
+        _legacyAdmission = legacyAdmission;
         _connection = connection;
         _objectId = objectId;
         _initialLegalId = legalId;
@@ -47,12 +53,15 @@ public partial class AgreementCardView : UserControl
         };
         host.Closing += (_, e) =>
         {
-            if (page._saving || page._pendingPdf is not null || page.OwnedLegalCreateUnresolved)
+            if (page.HasPendingOwnedCardOutcome)
             {
                 e.Cancel = true;
-                page.StatusText.Text = page.OwnedLegalCreateUnresolved ? "Сначала сверьте создание договора." : "Сначала дождитесь или сверьте запись PDF.";
+                page.StatusText.Text = page.OwnedLegalCreateUnresolved ? "Сначала сверьте создание договора." :
+                    page._ownedLegalCreatePending is not null ? "Создание подтверждено. Завершите сверку карточки." :
+                    "Сначала дождитесь или сверьте запись PDF.";
             }
         };
+        ReferenceWindowOperation.ProtectOwnerCloseWhile(host, () => page.HasPendingOwnedCardOutcome);
         page.BackRequested += host.Close;
         host.ShowDialog();
     }
@@ -64,9 +73,10 @@ public partial class AgreementCardView : UserControl
     }
 
     private async Task<bool> LoadCard(long? legalId,
-        Action<SqlServerWorkspace.AgreementCardSnapshot>? validateReadback = null)
+        Action<SqlServerWorkspace.AgreementCardSnapshot>? validateReadback = null,
+        Func<Task<SqlServerWorkspace.AgreementCardSnapshot>>? readScopedCard = null)
     {
-        if (_loadingCard || (_pendingPdf is not null &&
+        if ((_scopedNonce is null && !LegacyCardCurrent()) || _loadingCard || (_pendingPdf is not null &&
             (_pendingPdfResult is null || validateReadback is null))) return false;
         _loadingCard = true;
         _snapshot = null; // never retain writable stale identity after failed load
@@ -75,9 +85,11 @@ public partial class AgreementCardView : UserControl
         try
         {
             var snapshot = _scopedNonce is { } nonce
-                ? await SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async(_connection, nonce, _objectId, legalId, displayed: _scopedLaunchCursor)
+                ? (readScopedCard is null
+                    ? await SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async(_connection, nonce, _objectId, legalId, displayed: _scopedLaunchCursor)
+                    : await readScopedCard())
                 : await Task.Run(() => SqlServerWorkspace.ReadAgreementCard(_connection, _objectId, legalId));
-            if (!IsLoaded) return false;
+            if (!IsLoaded || (_scopedNonce is null && !LegacyCardCurrent())) return false;
             validateReadback?.Invoke(snapshot);
             _ownedLegalCreateBasis = snapshot.OwnedLegalCreateBasis;
             _ownedLegalCreateDraft = false;
@@ -117,7 +129,7 @@ public partial class AgreementCardView : UserControl
             WorksStartBox.Text = v.WorksStart;
             InitializeLegal(snapshot);
             Fields.IsEnabled = true;
-            SaveButton.IsEnabled = _scopedNonce is null && !snapshot.RequiresLegalSelection;
+            SaveButton.IsEnabled = LegacyCardCurrent() && !snapshot.RequiresLegalSelection;
             SetSelectionOnly(snapshot.RequiresLegalSelection);
             StatusText.Text = snapshot.RequiresLegalSelection
                 ? "Выберите юридический договор или явно создайте новый. Сохранение пока недоступно."
@@ -186,7 +198,7 @@ public partial class AgreementCardView : UserControl
             if (_ownedLegalCreateDraft && _ownedLegalCreatePending is null) await RunOwnedLegalCreateAsync();
             return;
         }
-        if (_saving || _loadingCard || _snapshot is not { } snapshot || snapshot.RequiresLegalSelection || !SaveButton.IsEnabled) return;
+        if (!LegacyCardCurrent() || _saving || _loadingCard || _snapshot is not { } snapshot || snapshot.RequiresLegalSelection || !SaveButton.IsEnabled) return;
         var properties = ReadProperties();
         var print = ReadPrint(snapshot.Print);
         var legal = ReadLegal(print);
@@ -203,6 +215,7 @@ public partial class AgreementCardView : UserControl
         long? savedLegalId;
         try
         {
+            if (!LegacyCardCurrent() || !ReferenceEquals(snapshot, _snapshot)) return;
             savedLegalId = await Task.Run(() => SqlServerWorkspace.SaveAgreementCard(_connection, _objectId, properties, print, snapshot.Revision, legal, snapshot));
         }
         catch (System.Data.DBConcurrencyException ex)
@@ -219,10 +232,10 @@ public partial class AgreementCardView : UserControl
         }
         finally { _saving = false; }
         // Read the exact saved identity, including a newly inserted legal card.
-        if (!IsLoaded) return;
+        if (!LegacyCardCurrent()) return;
         if (await LoadCard(savedLegalId))
         {
-            if (IsLoaded) Saved?.Invoke();
+            if (LegacyCardCurrent()) Saved?.Invoke();
         }
         else if (IsLoaded)
             StatusText.Text = "Реквизиты сохранены, но перечитывание не удалось. Откройте карточку заново.";

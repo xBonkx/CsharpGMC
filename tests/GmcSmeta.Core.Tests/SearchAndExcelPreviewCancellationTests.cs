@@ -47,6 +47,21 @@ public sealed class SearchAndExcelPreviewCancellationTests
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", sql);
         Assert.Contains("SearchOnConnectionAsync(conn, tx, query, ct)", sql);
         Assert.Contains("ReadAgreementHitsAsync(conn, tx, words, hits, cancellationToken)", sql);
+        Assert.Contains("if (tx is null || words.Length == 0)", sql);
+        Assert.Contains("if (words.Length == 0) return hits;", sql);
+        Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn, tx)", sql);
+        Assert.Contains("new SqlCommand(objectSql + \";\" +", sql);
+        Assert.Contains("(legalEnabled ? AgreementSearchSql(words) + \";\" : \"\")", sql);
+        Assert.Contains("contractSql + \";\" + positionSql + \";\"", sql);
+        var batch = sql[sql.IndexOf("new SqlCommand(objectSql", StringComparison.Ordinal)..
+            sql.IndexOf("else\n        {\n            if (legalEnabled)\n                await ReadAgreementHitsAsync", StringComparison.Ordinal)];
+        var objects = batch.IndexOf("await ReadObjects(reader)", StringComparison.Ordinal);
+        var agreement = batch.IndexOf("await AppendAgreementHitsAsync(reader", StringComparison.Ordinal);
+        var contracts = batch.IndexOf("await ReadContracts(reader)", StringComparison.Ordinal);
+        var positions = batch.IndexOf("await ReadPositions(reader)", StringComparison.Ordinal);
+        Assert.True(objects >= 0 && agreement > objects && contracts > agreement && positions > contracts);
+        Assert.Contains("if (!await reader.NextResultAsync(cancellationToken)", batch);
+        Assert.Contains("if (await reader.NextResultAsync(cancellationToken)", batch);
         var ui = Source("GmcSmeta.App/WorkspaceQueryWindows.cs");
         Assert.Contains("if (_closed || !request.IsCurrent) return;\n            if (!CheckContext()) return;", ui);
         Assert.Contains("if (!CheckContext() || _searchRequest.IsPending", ui);

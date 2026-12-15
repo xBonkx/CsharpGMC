@@ -46,61 +46,81 @@ public static partial class SqlServerWorkspace
             RequireOriginalDocumentMetadata(conn, tx, original.Document);
         }
 
-        long objectId;
-        string name;
-        using (var doc = new SqlCommand(
-            @"SELECT c.object_id,c.name,c.kind,c.stage_of,c.stage_rest,c.base_contract_id,o.archived
-              FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK)
-              JOIN dbo.objects o WITH (UPDLOCK,HOLDLOCK) ON o.id=c.object_id
-              WHERE c.id=@id", conn, tx))
-        {
-            doc.Parameters.Add("@id", SqlDbType.BigInt).Value = documentId;
-            using var r = doc.ExecuteReader();
-            if (!r.Read() || r.GetString(2) != "kp" || !r.IsDBNull(3) ||
-                (!r.IsDBNull(4) && Convert.ToBoolean(r.GetValue(4))))
-                throw new InvalidOperationException("Архивировать отдельно можно только самостоятельное КП.");
-            if (!r.IsDBNull(6) && Convert.ToBoolean(r.GetValue(6)))
-                throw new InvalidOperationException("Папка в архиве. Сначала верните папку в работу.");
-            if (archived && !r.IsDBNull(5))
-                throw new InvalidOperationException("КП связано с другим документом. Отдельное архивирование недоступно.");
-            objectId = SqlInteger.RequireInt64(r.GetValue(0));
-            name = r.IsDBNull(1) ? "" : r.GetString(1);
-        }
-
-        // Do not hide a parent while leaving its live stage or dependent
-        // contract orphaned. The restore action is always allowed for a marker
-        // in an active folder, even if a legacy client later added dependencies.
-        if (archived)
-        {
-            using var deps = new SqlCommand(
-                @"SELECT COUNT_BIG(*) FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK)
-                  WHERE stage_of=@id OR base_contract_id=@id", conn, tx);
-            deps.Parameters.Add("@id", SqlDbType.BigInt).Value = documentId;
-            if (SqlInteger.RequireInt64(deps.ExecuteScalar()) != 0)
-                throw new InvalidOperationException("У КП есть связанные этапы или документы. Отдельное архивирование пока недоступно.");
-        }
-
         var key = KpArchiveKey(documentId);
-        using (var read = new SqlCommand("SELECT [value] FROM dbo.meta WITH (UPDLOCK,HOLDLOCK) WHERE [key]=@key", conn, tx))
-        {
-            read.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = key;
-            var current = read.ExecuteScalar();
-            if ((current is not null && current is not DBNull) == archived) return false;
-        }
+        var before = ReadKpArchiveState(conn, tx, documentId, key, archived);
+        if ((before.Marker is not null) == archived) return false;
+
+        // A historical NULL marker means active, just like IsKpArchived.
+        // Reuse its key instead of attempting a conflicting INSERT.
+        var marker = archived ? DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null;
         using (var write = new SqlCommand(archived
-            ? "INSERT dbo.meta ([key],[value]) VALUES (@key,@date)"
+            ? before.MarkerExists
+                ? "UPDATE dbo.meta SET [value]=@date WHERE [key]=@key AND [value] IS NULL"
+                : "INSERT dbo.meta ([key],[value]) VALUES (@key,@date)"
             : "DELETE dbo.meta WHERE [key]=@key", conn, tx))
         {
             write.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = key;
-            if (archived)
-                write.Parameters.Add("@date", SqlDbType.NVarChar, 32).Value = DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            if (marker is not null)
+                write.Parameters.Add("@date", SqlDbType.NVarChar, 32).Value = marker;
             if (write.ExecuteNonQuery() != 1)
                 throw new DBConcurrencyException("Состояние архива изменилось.");
         }
         Log(conn, tx, "contract", documentId, archived ? "archive_kp" : "unarchive_kp",
-            name, documentId, objectId);
+            before.Name ?? "", documentId, before.ObjectId);
         BumpRevision(conn, tx);
+
+        // Audit/metadata triggers can alter the marker after DML. Prove the
+        // persisted owner, eligibility and exact value before acknowledging it.
+        var after = ReadKpArchiveState(conn, tx, documentId, key, archived);
+        if (after != (before with { MarkerExists = archived, Marker = marker }))
+            throw new DBConcurrencyException("Состояние КП изменилось при архивировании.");
         tx.Commit();
         return true;
     }
+
+    private sealed record KpArchiveState(long ObjectId, string? Name, string Kind,
+        long? StageOf, bool? StageRest, long? BaseContractId, bool? ObjectArchived,
+        bool? Locked, bool MarkerExists, string? Marker);
+
+    private static KpArchiveState ReadKpArchiveState(SqlConnection conn, SqlTransaction tx,
+        long documentId, string key, bool archive)
+    {
+        // Read the marker and owner together, preserving an absent key vs a
+        // physical row with NULL. Only archive needs the dependent range fence;
+        // restoration deliberately permits existing dependencies.
+        using var cmd = new SqlCommand(
+            @"SELECT c.object_id,c.name,c.kind,c.stage_of,c.stage_rest,c.base_contract_id,o.archived,
+                     km.[key],km.[value],c.locked"
+            + (archive
+                ? @",CASE WHEN EXISTS (SELECT 1 FROM dbo.contracts d WITH (UPDLOCK,HOLDLOCK)
+                    WHERE d.stage_of=@id OR d.base_contract_id=@id) THEN 1 ELSE 0 END"
+                : ",0")
+            + @" FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK)
+                 JOIN dbo.objects o WITH (UPDLOCK,HOLDLOCK) ON o.id=c.object_id
+                 LEFT JOIN dbo.meta km WITH (UPDLOCK,HOLDLOCK) ON km.[key]=@key
+                 WHERE c.id=@id", conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = documentId;
+        cmd.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = key;
+        using var r = cmd.ExecuteReader();
+        if (!r.Read() || r.IsDBNull(2) || r.GetString(2) != "kp" || !r.IsDBNull(3) ||
+            (!r.IsDBNull(4) && Convert.ToBoolean(r.GetValue(4))))
+            throw new InvalidOperationException("Архивировать отдельно можно только самостоятельное КП.");
+        if (!r.IsDBNull(6) && Convert.ToBoolean(r.GetValue(6)))
+            throw new InvalidOperationException("Папка в архиве. Сначала верните папку в работу.");
+        if (archive && !r.IsDBNull(5))
+            throw new InvalidOperationException("КП связано с другим документом. Отдельное архивирование недоступно.");
+        if (r.GetInt32(10) != 0)
+            throw new InvalidOperationException("У КП есть связанные этапы или документы. Отдельное архивирование пока недоступно.");
+        var state = new KpArchiveState(SqlInteger.RequireInt64(r.GetValue(0)),
+            r.IsDBNull(1) ? null : r.GetString(1), r.GetString(2),
+            r.IsDBNull(3) ? null : SqlInteger.RequireInt64(r.GetValue(3)),
+            r.IsDBNull(4) ? null : Convert.ToBoolean(r.GetValue(4)),
+            r.IsDBNull(5) ? null : SqlInteger.RequireInt64(r.GetValue(5)),
+            r.IsDBNull(6) ? null : Convert.ToBoolean(r.GetValue(6)),
+            r.IsDBNull(9) ? null : Convert.ToBoolean(r.GetValue(9)),
+            !r.IsDBNull(7), r.IsDBNull(8) ? null : r.GetString(8));
+        if (r.Read()) throw new DBConcurrencyException("Неоднозначное состояние архива КП.");
+        return state;
+    }
+
 }

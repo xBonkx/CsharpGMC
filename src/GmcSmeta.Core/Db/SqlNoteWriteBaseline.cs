@@ -14,6 +14,10 @@ public sealed class SqlNoteWriteBaseline
     public Guid ProtocolEpoch { get; }
     internal bool Schema32Fixture { get; }
     internal bool EstimateNoteOnly { get; }
+    // A native component numeric read is not a customer or cost-text capability.
+    internal bool ComponentNumeric { get; }
+    internal SqlSectionIdentity? NoteOwner { get; }
+    internal long? StageSourceId { get; }
     public long ContractId { get; }
     public long PositionId { get; }
     public long SystemId { get; }
@@ -33,37 +37,53 @@ public sealed class SqlNoteWriteBaseline
             ? field : throw new ArgumentException("Unsupported scoped text field.", nameof(field));
 
     internal SqlNoteWriteBaseline(SqlDataReader reader, long contractId, long positionId, bool schema32Fixture = false,
-        string field = "note", int valueOrdinal = 6, int? parentOrdinal = null, bool estimateNoteOnly = false)
+        string field = "note", int valueOrdinal = 6, int? parentOrdinal = null, bool estimateNoteOnly = false,
+        SqlSectionIdentity? noteOwner = null, long? stageSourceId = null, bool componentNumeric = false)
     {
         Field = RequireTextField(field, schema32Fixture);
         Schema32Fixture = schema32Fixture;
-        if (estimateNoteOnly && (!schema32Fixture || Field != "note" || parentOrdinal is null))
-            throw new ArgumentException("Expanded estimate admission is only for the native customer note.");
+        if (estimateNoteOnly != (noteOwner is not null) ||
+            estimateNoteOnly && (!schema32Fixture || Field != "note" || parentOrdinal is null) ||
+            stageSourceId is not null && noteOwner?.StageOf is null)
+            throw new ArgumentException("Expanded estimate admission is only for the exact owned customer note.");
         EstimateNoteOnly = estimateNoteOnly;
+        ComponentNumeric = componentNumeric;
+        NoteOwner = noteOwner; StageSourceId = stageSourceId;
         ProtocolEpoch = reader.GetGuid(0);
         ContractId = contractId;
         PositionId = positionId;
         SystemId = SqlInteger.ReadInt64(reader, 1);
         ObjectId = SqlInteger.ReadInt64(reader, 2);
         ParentId = parentOrdinal is int ordinal && !reader.IsDBNull(ordinal) ? SqlInteger.ReadInt64(reader, ordinal) : null;
-        if (ParentId is not null && !estimateNoteOnly && (!schema32Fixture || Field is not ("cost_note" or "cost_color")))
+        if (componentNumeric && (!schema32Fixture || estimateNoteOnly || Field != "note" || ParentId is not > 0) ||
+            ParentId is not null && !estimateNoteOnly && !componentNumeric &&
+                (!schema32Fixture || Field is not ("cost_note" or "cost_color")))
             throw new ArgumentException("Only reviewed owned text routes can target a component.");
         Name = Value(reader, 3);
         Unit = Value(reader, 4);
         CatalogId = SqlWriteValue.From(reader.IsDBNull(5) ? null : SqlInteger.ReadInt64(reader, 5));
-        OriginalNote = Value(reader, valueOrdinal);
+        OriginalNote = componentNumeric ? SqlWriteValue.From(null) : Value(reader, valueOrdinal);
         ContractName = reader.IsDBNull(7) ? "" : reader.GetString(7);
         SystemName = reader.IsDBNull(8) ? "" : reader.GetString(8);
         Form = Value(reader, 9);
+        if (NoteOwner is { } owner &&
+            (!owner.Schema32Fixture || owner.Locked || owner.ContractId != ContractId ||
+             owner.ObjectId != ObjectId || owner.ProtocolEpoch != ProtocolEpoch ||
+             !Form.Equals(SqlWriteValue.From(owner.Form)) || StageSourceId == PositionId))
+            throw new SqlWriteDependencyException("Customer note document identity is inconsistent.");
     }
 
     private SqlNoteWriteBaseline(SqlNoteWriteBaseline original, SqlWriteValue after, string? projectedField = null)
     {
         Schema32Fixture = original.Schema32Fixture;
         EstimateNoteOnly = original.EstimateNoteOnly;
+        ComponentNumeric = original.ComponentNumeric;
+        NoteOwner = original.NoteOwner; StageSourceId = original.StageSourceId;
         Field = projectedField is null ? original.Field : RequireTextField(projectedField, Schema32Fixture);
-        if (EstimateNoteOnly && Field != "note")
-            throw new ArgumentException("An estimate note-only original cannot authorize another field.");
+        if (ComponentNumeric && (projectedField is not null || after.Value is not null) ||
+            EstimateNoteOnly && Field != "note" ||
+            original.ParentId is not null && !EstimateNoteOnly && !ComponentNumeric && Field is not ("cost_note" or "cost_color"))
+            throw new ArgumentException("A restricted text original cannot authorize another field.");
         ProtocolEpoch = original.ProtocolEpoch; ContractId = original.ContractId; PositionId = original.PositionId;
         SystemId = original.SystemId; ObjectId = original.ObjectId; ParentId = original.ParentId;
         Name = projectedField is null && original.Field == "name" ? after : original.Name;
@@ -187,9 +207,15 @@ public sealed class SqlNoteWriteBaseline
         yield return new(new(SqlWriteEntity.Position, PositionId, "unit"), Unit);
         yield return new(new(SqlWriteEntity.Position, PositionId, "catalog_item_id"), CatalogId);
         yield return Expected(SqlWriteEntity.Position, PositionId, "parent_id", ParentId);
-        yield return Expected(SqlWriteEntity.Position, PositionId, "stage_src", null);
+        yield return Expected(SqlWriteEntity.Position, PositionId, "stage_src", StageSourceId);
         if (requireInEstimate || Field is ("cost_note" or "cost_color")) yield return Expected(SqlWriteEntity.Position, PositionId, "out_of_kp", false);
         yield return Expected(SqlWriteEntity.System, SystemId, "contract_id", ContractId);
+        if (NoteOwner is { } owner)
+        {
+            foreach (var dependency in owner.Dependencies()) yield return dependency;
+            yield return Expected(SqlWriteEntity.Contract, ContractId, "locked", false);
+            yield break;
+        }
         yield return Expected(SqlWriteEntity.Contract, ContractId, "object_id", ObjectId);
         yield return Expected(SqlWriteEntity.Contract, ContractId, "kind", "kp");
         yield return new(new(SqlWriteEntity.Contract, ContractId, "form"), Form);

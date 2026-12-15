@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Windows;
 using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App;
 
@@ -14,11 +15,13 @@ public partial class ProcurementPane
     private readonly Guid _scopedBuySession = Guid.NewGuid();
     private readonly OrderedWriteGate _scopedBuyOrder = new();
     private sealed record ScopedBuyPending(SqlWritePreparedCommand Command, SqlWriteFeedCursor Cursor,
-        Window Owner, int Direction = 0, SqlWriteExecutionResult? Result = null);
-    private sealed record ScopedBuyHistory(SqlWritePreparedCommand Command, SqlWriteExecutionResult Result);
+        Window Owner, int Direction = 0, SqlWriteExecutionResult? Result = null, ScopedBuyHistory? HistorySource = null);
+    private sealed record ScopedBuyHistory(SqlWritePreparedCommand Command, SqlWriteExecutionResult Result,
+        SqlWriteFeedCursor Cursor);
     private readonly List<ScopedBuyHistory> _scopedBuyUndo = new();
     private readonly List<ScopedBuyHistory> _scopedBuyRedo = new();
     private ScopedBuyPending? _pendingScopedBuy;
+    internal bool HasPendingScopedBuyOutcome => _pendingScopedBuy is not null;
 
     private bool HasPublishedBuySnapshot => _scopedBuyNonce is null ? !string.IsNullOrEmpty(_revision) : _scopedBuySnapshot is not null;
     private bool CanStartScopedBuyAction => _scopedBuyNonce is not null && IsLoaded && IsVisible && IsEnabled &&
@@ -86,19 +89,72 @@ public partial class ProcurementPane
         int direction = 0) => SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command), basis, direction);
 
     private bool SubmitScopedBuyPrepared(SqlWritePreparedCommand command, SqlServerProcurement.ScopedBuySnapshot basis,
-        int direction = 0)
+        int direction = 0, ScopedBuyHistory? historySource = null)
     {
-        var structural = command.Adapter is SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate;
+        var structural = command.Adapter is SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate or SqlServerProcurement.OwnedExtraEdit;
         if (!(structural ? CanStartScopedExtraDeletion : CanStartScopedBuyCell) || !ReferenceEquals(basis, _scopedBuySnapshot) ||
-            command.Adapter is not (SqlProcurementFieldCommand or SqlMixedCellWriteCommand or SqlServerProcurement.OwnedSheetInvoiceWrite or SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate) ||
+            command.Adapter is not (SqlProcurementFieldCommand or SqlMixedCellWriteCommand or SqlServerProcurement.OwnedSheetInvoiceWrite or SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate or SqlServerProcurement.OwnedExtraEdit) ||
             command.Intent.ClientSessionId != _scopedBuySession || command.Intent.ProtocolEpoch != basis.Cursor.ProtocolEpoch ||
-            Window.GetWindow(this) is not { } owner) return false;
-        if (command.Intent.Changes.All(c => c.Expected.Equals(c.Desired))) return true;
-        var pending = new ScopedBuyPending(command, basis.Cursor, owner, direction);
+            basis.Cursor.IsPartial || _scopedBuyHistoryCursor is not { IsPartial: false } observed ||
+            !observed.IsCompletedContinuationOf(basis.Cursor) ||
+            Window.GetWindow(this) is not { IsLoaded: true } owner) return false;
+        // A history command belongs to exactly the selected local step, not
+        // whatever happens to be on the top of the stack when SQL returns.
+        if (direction is not (0 or -1 or 1) ||
+            (direction == 0 ? historySource is not null :
+                historySource is null || !HasScopedBuyInverse(command.Adapter) ||
+                !CanScopedBuyHistory(direction < 0) ||
+                !ReferenceEquals(ScopedBuyHistoryTop(direction < 0), historySource))) return false;
+        if (command.Intent.Changes.All(c => c.Expected.Equals(c.Desired))) return direction == 0;
+        // Reserve and transfer on the UI action, before yielding to a tab
+        // change or another edit. The queue performs SQL on its own worker.
+        ContractCellSaveQueue queue;
+        try
+        {
+            queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_scopedBuySession, basis.Cursor.ProtocolEpoch,
+                c => Task.FromResult(SqlWriteExecutor.ExecutePrepared(_connectionString, c))));
+        }
+        catch (Exception ex) { SetStatus("Запись не отправлена: " + ex.Message); return false; }
+
+        var pending = new ScopedBuyPending(command, basis.Cursor, owner, direction, HistorySource: historySource);
         _pendingScopedBuy = pending;
         owner.Closing += ScopedBuyOwnerClosing;
-        _ = CompleteScopedBuyAsync(pending, dispatch: true);
+        OrderedWriteGate.Ticket? reservation = null;
+        Task<ContractCellSaveQueue.Receipt> completion;
+        try
+        {
+            reservation = _scopedBuyOrder.Reserve();
+            completion = queue.EnqueueScoped(pending.Command, reservation);
+        }
+        catch (Exception ex)
+        {
+            reservation?.DiscardIfUnused();
+            if (reservation is null || !reservation.HasQueueAdmission)
+            {
+                ClearScopedBuyPending();
+                SetStatus("Запись не отправлена: " + ex.Message);
+                return false;
+            }
+            // After transfer, only the FIFO owns the ticket. An exceptional
+            // outcome is resolved by journal reconciliation, never resubmission.
+            completion = Task.FromException<ContractCellSaveQueue.Receipt>(ex);
+        }
+        if (completion.IsCompletedSuccessfully && completion.Result is { Saved: false, UnknownCommit: false, ScopedResult: null } refusal)
+        {
+            _ = queue.SealScopedAndDrainAsync();
+            ClearScopedBuyPending();
+            SetStatus(refusal.Error ?? "Запись не отправлена.");
+            return false;
+        }
+        _ = CompleteScopedBuyAsync(pending, FinishScopedBuyQueueAsync(queue, completion));
         return true;
+    }
+
+    private static async Task<ContractCellSaveQueue.Receipt> FinishScopedBuyQueueAsync(
+        ContractCellSaveQueue queue, Task<ContractCellSaveQueue.Receipt> completion)
+    {
+        try { return await completion.ConfigureAwait(false); }
+        finally { await queue.SealScopedAndDrainAsync().ConfigureAwait(false); }
     }
 
     private static IEnumerable<string> ScopedSupplierNames(SqlServerProcurement.ScopedBuySnapshot basis) =>
@@ -170,7 +226,7 @@ public partial class ProcurementPane
     {
         originals = [];
         if (!CanStartScopedBuyCell || _scopedBuySnapshot is not { } basis ||
-            SelectedHistoryRow() is not { } row || !CurrentDetailTarget(row)) return false;
+            _publishedBuyDetailInput is null || SelectedHistoryRow() is not { } row || !CurrentDetailTarget(row)) return false;
         var found = new List<SqlProcurementFieldOriginal>(ScopedDetailFields.Length);
         foreach (var field in ScopedDetailFields)
         {
@@ -191,16 +247,27 @@ public partial class ProcurementPane
 
     private void SaveScopedBuyDetails()
     {
-        if (_scopedBuySnapshot is not { } basis || !TryGetScopedBuyDetails(out var originals))
+        if (_scopedBuySnapshot is not { } basis || _publishedBuyDetailInput is not { } published ||
+            GridEditInteraction.HasPendingEdit(BuyGrid) || !TryGetScopedBuyDetails(out var originals))
         { SetStatus("Поля относятся к другой позиции или пока недоступны."); return; }
         try
         {
-            var inputs = new[] { ReplacementDetail.Text.Trim(), ResponsibleDetail.Text.Trim(),
-                DirectDetail.IsChecked == true ? "1" : "0" };
-            var edits = originals.Select((o,i) => new SqlMixedCellWriteCommand.ProcurementEdit(o, inputs[i]))
-                .Where(e => !e.Original.Value.Equals(SqlProcurementFieldPolicy.Prepare(e.Original.Field, e.Input, _snapshotDay)))
+            var input = ReadBuyDetailInput();
+            var inputs = new[] { input.Replacement, input.Responsible, input.Direct ? "1" : "0" };
+            var displayedInputs = new[] { published.Replacement, published.Responsible, published.Direct ? "1" : "0" };
+            var edits = originals.Select((o,i) => (Original: o, Index: i))
+                .Where(e => SqlProcurementFieldPolicy.HasChangedScreenInput(e.Original.Field, e.Original.Value,
+                    displayedInputs[e.Index], inputs[e.Index], _snapshotDay))
+                .Select(e => new SqlMixedCellWriteCommand.ProcurementEdit(e.Original, inputs[e.Index]))
                 .ToArray();
-            if (edits.Length == 0) { SetStatus("Нет изменений."); return; }
+            if (edits.Length == 0)
+            {
+                ReplacementDetail.Text = published.Replacement;
+                ResponsibleDetail.Text = published.Responsible;
+                DirectDetail.IsChecked = published.Direct;
+                SetStatus("Нет изменений.");
+                return;
+            }
             if (edits.Length == 1)
             {
                 if (!TrySubmitScopedBuyCell(edits[0].Original, edits[0].Input)) SetStatus("Контекст закупок изменился.");
@@ -214,37 +281,84 @@ public partial class ProcurementPane
         catch (Exception ex) { SetStatus(ex.Message); }
     }
 
-    private bool CanEditScopedBuyInvoice() => SelectedHistoryRow() is { } row &&
-        TryGetScopedBuyOriginal(row, "invoice_ref", out _);
+    private bool CanEditScopedBuyInvoice() => !GridEditInteraction.HasPendingEdit(BuyGrid) &&
+        SelectedHistoryRow() is { } row && TryGetScopedBuyOriginal(row, "invoice_ref", out _);
 
     private void EditScopedBuyInvoice()
     {
-        if (_scopedBuySnapshot is not { } basis || SelectedHistoryRow() is not { } row ||
+        if (!CanEditScopedBuyInvoice() || _scopedBuySnapshot is not { } basis ||
+            SelectedHistoryRow() is not { } row ||
             !TryGetScopedBuyOriginal(row, "invoice_ref", out var exact) || exact is null) return;
+        var attachment = _attachmentGeneration;
+        var generation = _reloadGeneration;
+        var selectionVersion = _scopedBuySelectionVersion;
         var dialog = new PromptDialog("Номер счёта", "Номер счёта (пусто — очистить):", exact.InputText)
         { Owner = Window.GetWindow(this) };
         if (dialog.ShowDialog() != true) return;
         if (!ReferenceEquals(basis, _scopedBuySnapshot) || !ReferenceEquals(row, SelectedHistoryRow()) ||
-            !TryGetScopedBuyOriginal(row, "invoice_ref", out var current) || !ReferenceEquals(exact, current) ||
-            !TrySubmitScopedBuyCell(exact, dialog.Value))
+            attachment != _attachmentGeneration || generation != _reloadGeneration ||
+            selectionVersion != _scopedBuySelectionVersion || !CanEditScopedBuyInvoice() ||
+            !TryGetScopedBuyOriginal(row, "invoice_ref", out var current) || !ReferenceEquals(exact, current))
+        {
             SetStatus("Выбор или данные изменились. Повторите ввод счёта.");
+            return;
+        }
+        // PromptDialog.Value is trimmed, including when the user simply accepts.
+        if (dialog.Value == exact.InputText.Trim()) { SetStatus("Нет изменений."); return; }
+        if (!TrySubmitScopedBuyCell(exact, dialog.Value))
+            SetStatus("Выбор или данные изменились. Повторите ввод счёта.");
+    }
+
+    // Only adapters with the existing explicit inverse route may enter local
+    // history. A newly admitted writer defaults to a barrier, not a fake Undo.
+    private static bool HasScopedBuyInverse(ISqlWriteAdapter adapter) =>
+        adapter is SqlProcurementFieldCommand or SqlMixedCellWriteCommand or
+            SqlServerProcurement.OwnedSheetInvoiceWrite or SqlServerProcurement.OwnedExtraEdit;
+
+    private ScopedBuyHistory? ScopedBuyHistoryTop(bool undo)
+    {
+        var stack = undo ? _scopedBuyUndo : _scopedBuyRedo;
+        return stack.Count == 0 ? null : stack[^1];
     }
 
     private bool CanScopedBuyHistory(bool undo)
     {
-        var stack = undo ? _scopedBuyUndo : _scopedBuyRedo;
-        return CanStartScopedBuyCell && !GridEditInteraction.HasPendingEdit(BuyGrid) && stack.Count > 0 &&
-            stack[^1].Command.Intent.ProtocolEpoch == _scopedBuySnapshot?.Cursor.ProtocolEpoch;
+        // Reuse the complete displayed/observed cursor and unsettled input
+        // guard. In particular, Undo must not discard an unsubmitted detail.
+        if (!ScopedBuyReportReady ||
+            _scopedBuySnapshot is not { } basis || basis.ContractId != _contractId ||
+            _scopedBuyHistoryCursor is not { } observed || ScopedBuyHistoryTop(undo) is not { } step ||
+            !(step.Command.Adapter is SqlServerProcurement.OwnedExtraEdit ? CanStartScopedExtraDeletion : CanStartScopedBuyCell))
+            return false;
+        return HasScopedBuyInverse(step.Command.Adapter) &&
+            observed.IsCompletedContinuationOf(step.Cursor) &&
+            step.Command.Intent.ProtocolEpoch == basis.Cursor.ProtocolEpoch &&
+            SqlWriteReceipt.IsConfirmed(_scopedBuySession, step.Command.Intent, step.Result);
     }
 
-    private void RunScopedBuyHistory(bool undo)
+    private void RunScopedBuyHistory(bool undo, ScopedBuyHistory? previous)
     {
-        if (!CanScopedBuyHistory(undo) || _scopedBuySnapshot is not { } basis) return;
-        var previous = (undo ? _scopedBuyUndo : _scopedBuyRedo)[^1];
+        if (previous is null || !CanScopedBuyHistory(undo) ||
+            !ReferenceEquals(ScopedBuyHistoryTop(undo), previous) || _scopedBuySnapshot is not { } basis)
+        {
+            SetStatus("История закупок изменилась или есть несохранённый ввод. Откройте меню заново.");
+            return;
+        }
+        // Never replace the inverse's original with newly read peer data.
+        SqlWritePreparedCommand inverse;
         try
         {
-            // Never replace the inverse's original with newly read peer data.
-            SqlWritePreparedCommand inverse;
+            // A sparse ACK can advance the observed cursor without making
+            // untouched rows current. Only use the full published watermark
+            // for a local rejection; absent evidence still goes through CAS.
+            if (ReferenceEquals(basis.Cursor, _scopedBuyHistoryCursor) &&
+                !ScopedBuyFieldsMatch(previous.Command, previous.Result, basis, requireAll: false))
+            {
+                ClearScopedBuyHistory();
+                UpdateHistoryButtons();
+                SetStatus("Данные закупок изменились. Отмена или повтор не отправлены, история сброшена.");
+                return;
+            }
             if (previous.Command.Adapter is SqlProcurementFieldCommand command)
             {
                 var scalar = command.CreateInverse(_scopedBuySession, previous.Result, Guid.NewGuid());
@@ -260,19 +374,52 @@ public partial class ProcurementPane
                 var scalar = invoice.CreateInverse(_scopedBuySession, previous.Result, Guid.NewGuid());
                 inverse = SqlWriteExecutor.Prepare(scalar.Intent, scalar);
             }
+            else if (previous.Command.Adapter is SqlServerProcurement.OwnedExtraEdit edit)
+            {
+                var scalar = edit.CreateInverse(_scopedBuySession, previous.Result, Guid.NewGuid());
+                inverse = SqlWriteExecutor.Prepare(scalar.Intent, scalar);
+            }
             else throw new InvalidOperationException("Операция закупок необратима.");
-            if (!SubmitScopedBuyPrepared(inverse, basis, undo ? -1 : 1))
+            if (inverse.Intent.Changes.All(c => c.Expected.Equals(c.Desired)))
+                throw new InvalidOperationException("Обратная операция не содержит изменений.");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or OverflowException)
+        {
+            // No SQL was submitted. An unusable inverse is a local barrier,
+            // not a reason to keep offering the same unsupported history step.
+            ClearScopedBuyHistory();
+            UpdateHistoryButtons();
+            SetStatus("Точная отмена недоступна; история сброшена. " + ex.Message);
+            return;
+        }
+        catch (Exception ex) { SetStatus(ex.Message); return; }
+        try
+        {
+            if (!SubmitScopedBuyPrepared(inverse, basis, undo ? -1 : 1, previous))
                 SetStatus("Контекст закупок изменился.");
         }
         catch (Exception ex) { SetStatus(ex.Message); }
+    }
+
+    private void ClearScopedBuyHistory()
+    {
+        _scopedBuyUndo.Clear();
+        _scopedBuyRedo.Clear();
     }
 
     private void RecordScopedBuyHistory(ScopedBuyPending pending)
     {
         var result = pending.Result ?? throw new InvalidOperationException("Нет квитанции закупок.");
         var receipt = SqlWriteReceipt.RequireConfirmed(_scopedBuySession, pending.Command.Intent, result);
-        if (!receipt.Changes.Any(c => !c.Before.Equals(c.After))) return;
-        var entry = new ScopedBuyHistory(pending.Command, result);
+        if (!receipt.Changes.Any(c => !c.Before.Equals(c.After)))
+        {
+            if (pending.Direction != 0)
+                throw new InvalidOperationException("Обратная операция не изменила данные.");
+            return;
+        }
+        if (_scopedBuyHistoryCursor is not { } observed || !observed.IsCompletedContinuationOf(pending.Cursor))
+            throw new InvalidOperationException("Поколение истории закупок изменилось.");
+        var entry = new ScopedBuyHistory(pending.Command, result, observed);
         if (pending.Direction == 0)
         {
             _scopedBuyRedo.Clear();
@@ -281,7 +428,8 @@ public partial class ProcurementPane
         else
         {
             var source = pending.Direction < 0 ? _scopedBuyUndo : _scopedBuyRedo;
-            if (source.Count == 0) throw new InvalidOperationException("История закупок изменилась.");
+            if (source.Count == 0 || !ReferenceEquals(source[^1], pending.HistorySource))
+                throw new InvalidOperationException("История закупок изменилась.");
             source.RemoveAt(source.Count - 1);
             Append(pending.Direction < 0 ? _scopedBuyRedo : _scopedBuyUndo);
         }
@@ -301,17 +449,14 @@ public partial class ProcurementPane
         SqlWriteReceipt.RequireConfirmed(_scopedBuySession, pending.Command.Intent,
             pending.Result ?? throw new InvalidOperationException("Нет квитанции закупок."));
         var historyRetained = continuation && matches;
-        var irreversible = pending.Command.Adapter is SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate;
+        var irreversible = !HasScopedBuyInverse(pending.Command.Adapter);
         if (historyRetained && !irreversible)
         {
             try { RecordScopedBuyHistory(pending); }
             catch (InvalidOperationException) { historyRetained = false; }
         }
         if (!historyRetained || irreversible)
-        {
-            _scopedBuyUndo.Clear();
-            _scopedBuyRedo.Clear();
-        }
+            ClearScopedBuyHistory();
         ClearScopedBuyPending();
         SetStatus(!continuation
             ? "SQL подтвердил запись в прежней истории. Загружены текущие закупки; не повторяйте запись автоматически."
@@ -320,7 +465,7 @@ public partial class ProcurementPane
                 : pending.Command.Adapter is SqlServerProcurement.OwnedExtraCreate
                     ? "Докупленная позиция создана; она не входит в КП и КС."
                 : irreversible
-                    ? "Удаление подтверждено SQL и сверкой данных. Отмена удаления не предусмотрена."
+                    ? "Операция подтверждена SQL и сверкой данных. Точная отмена не предусмотрена; история сброшена."
                     : !historyRetained
                     ? "Запись подтверждена SQL. История отмены сброшена; не повторяйте ввод."
                     : "Запись закупок подтверждена SQL и сверкой данных.");
@@ -344,22 +489,40 @@ public partial class ProcurementPane
             return deletion.MatchesReadback(current, _scopedBuySession, result);
         if (pending.Command.Adapter is SqlServerProcurement.OwnedExtraCreate creation)
             return creation.MatchesReadback(current, _scopedBuySession, result);
-        var expected = pending.Command.Adapter switch
+        return ScopedBuyFieldsMatch(pending.Command, result, current, requireAll: true);
+    }
+
+    private bool ScopedBuyFieldsMatch(SqlWritePreparedCommand prepared, SqlWriteExecutionResult result,
+        SqlServerProcurement.ScopedBuySnapshot current, bool requireAll)
+    {
+        if (prepared.Adapter is SqlServerProcurement.OwnedExtraEdit edit)
+            return edit.MatchesReadback(current, _scopedBuySession, result);
+        var expected = prepared.Adapter switch
         {
             SqlProcurementFieldCommand command => command.AdvanceConfirmed(_scopedBuySession, result),
             SqlMixedCellWriteCommand mixed => mixed.AdvanceOwnedLogical(_scopedBuySession, result).Procurements,
             SqlServerProcurement.OwnedSheetInvoiceWrite invoice => invoice.AdvanceConfirmed(_scopedBuySession, result),
             _ => throw new InvalidOperationException("Неизвестная операция закупок.")
         };
-        return expected.All(o => current.Originals.TryGetValue((o.PositionId, o.Field), out var actual) &&
-            o.SameEvidence(actual));
+        return expected.All(o => current.Originals.TryGetValue((o.PositionId, o.Field), out var actual) ?
+            o.SameEvidence(actual) : !requireAll);
+    }
+
+    // Returning to either host may resume only a confirmed readback. An
+    // unknown COMMIT requires the user's explicit refresh/recovery command.
+    private bool ResumeScopedBuyPending()
+    {
+        if (_pendingScopedBuy is not { } pending) return false;
+        if (pending.Result is not null) _ = RecoverScopedBuyAsync();
+        else SetStatus("Исход записи неизвестен. Используйте «Сверить запись закупок»; повторная отправка запрещена.");
+        return true;
     }
 
     private Task RecoverScopedBuyAsync() =>
         _pendingScopedBuy is { } pending && !_batchBusy
-            ? CompleteScopedBuyAsync(pending, dispatch: false) : Task.CompletedTask;
+            ? CompleteScopedBuyAsync(pending) : Task.CompletedTask;
 
-    private async Task CompleteScopedBuyAsync(ScopedBuyPending pending, bool dispatch)
+    private async Task CompleteScopedBuyAsync(ScopedBuyPending pending, Task<ContractCellSaveQueue.Receipt>? dispatch = null)
     {
         var nonce = _scopedBuyNonce ?? throw new InvalidOperationException("Нет допуска S-01.");
         _batchBusy = true;
@@ -370,15 +533,11 @@ public partial class ProcurementPane
             CancelMovementHistory();
             UpdateScopedBuyGrid();
             UpdateHistoryButtons();
-            SetStatus(dispatch ? "Фоновая запись закупок…" : "Сверка записи закупок…");
+            SetStatus(dispatch is not null ? "Фоновая запись закупок…" : "Сверка записи закупок…");
             var result = pending.Result;
-            if (dispatch)
+            if (dispatch is not null)
             {
-                var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_scopedBuySession, pending.Cursor.ProtocolEpoch,
-                    c => Task.FromResult(SqlWriteExecutor.ExecutePrepared(_connectionString, c))));
-                ContractCellSaveQueue.Receipt ack;
-                try { ack = await queue.EnqueueScoped(pending.Command, _scopedBuyOrder.Reserve()); }
-                finally { await queue.SealScopedAndDrainAsync(); }
+                var ack = await dispatch;
                 result = ack.ScopedResult;
                 if (!ack.Saved && !ack.UnknownCommit && result is null)
                 {
@@ -395,14 +554,33 @@ public partial class ProcurementPane
             {
                 var confirmed = pending with { Result = result };
                 _pendingScopedBuy = confirmed;
-                if (!await TryPatchScopedBuyRowsAsync(confirmed) && !await ReloadAsync(preserveStatus: true))
+                var beforePatch = _scopedBuySnapshot;
+                var published = false;
+                try { published = await TryPatchScopedBuyRowsAsync(confirmed); }
+                catch (SqlException) when (confirmed.Direction != 0 &&
+                    ReferenceEquals(confirmed, _pendingScopedBuy) && ReferenceEquals(beforePatch, _scopedBuySnapshot))
+                {
+                    // A provider error in the optional sparse read does not
+                    // undo SQL's confirmed inverse. Try the normal full read,
+                    // which still demands continuation of the admitted journal.
+                }
+                if (!published && ReferenceEquals(confirmed, _pendingScopedBuy) &&
+                    !await ReloadAsync(preserveStatus: true))
                     SetStatus("SQL подтвердил запись. Используйте «Сверить запись закупок».");
             }
             else if (result.State is SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced)
             {
+                // A proven CAS conflict invalidates this exact inverse chain.
+                // Keep history on unrelated refusals; never rebase an inverse on peer data.
+                var inverseConflict = pending.Direction != 0 &&
+                    result.State == SqlWriteExecutionState.Rejected && result.HasConsistentEvidence &&
+                    result.Conflict?.MatchesIntent(pending.Command.Intent) == true;
+                if (inverseConflict) ClearScopedBuyHistory();
                 ClearScopedBuyPending();
                 await TryReloadAsync(preserveStatus: true);
-                SetStatus("Запись не выполнена: " + result.ErrorType + ". Повторите ввод после обновления.");
+                SetStatus(inverseConflict
+                    ? "Закупки изменены другим сотрудником. Отмена или повтор не выполнены, история сброшена."
+                    : "Запись не выполнена: " + result.ErrorType + ". Повторите ввод после обновления.");
             }
             else SetStatus("Исход записи неизвестен. Используйте «Сверить запись закупок»; повторная отправка запрещена.");
         }

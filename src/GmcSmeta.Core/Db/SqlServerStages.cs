@@ -25,17 +25,31 @@ public static partial class SqlServerStages
         SqlTransaction? tx = null) =>
         ReadStagesOf(conn, fullId, rest, tx, CancellationToken.None);
 
+    private const string StageHeadersSql =
+        "SELECT id,stage_no,stage_rest,name,stage_sum,locked FROM dbo.contracts " +
+        "WHERE stage_of=@full ORDER BY stage_no,id";
+
     private static List<StageInfo> ReadStagesOf(SqlConnection conn, long fullId, bool rest,
         SqlTransaction? tx, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var list = new List<StageInfo>();
-        using var cmd = new SqlCommand(
-            "SELECT id,stage_no,stage_rest,name,stage_sum,locked FROM dbo.contracts " +
-            "WHERE stage_of=@id ORDER BY stage_no,id", conn, tx);
-        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = fullId;
+        using var cmd = new SqlCommand(StageHeadersSql, conn, tx);
+        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
+        var list = new List<StageInfo>();
+        ReadStageHeaders(r, list, token);
+        if (r.NextResult()) throw new InvalidDataException("Неоднозначный список этапов.");
+        token.ThrowIfCancellationRequested();
+        return rest ? list.OrderBy(x => x.Rest).ToList() : list.Where(x => !x.Rest).ToList();
+    }
+
+    private static void ReadStageHeaders(IDataReader r, List<StageInfo> list, CancellationToken token)
+    {
+        if (r.FieldCount != 6 || r.GetName(0) != "id" || r.GetName(1) != "stage_no" ||
+            r.GetName(2) != "stage_rest" || r.GetName(3) != "name" ||
+            r.GetName(4) != "stage_sum" || r.GetName(5) != "locked")
+            throw new InvalidDataException("Неверный список этапов.");
         while (r.Read())
         {
             token.ThrowIfCancellationRequested();
@@ -52,8 +66,6 @@ public static partial class SqlServerStages
                 });
         }
         token.ThrowIfCancellationRequested();
-        var ordered = list.OrderBy(x => x.Rest).ToList();
-        return rest ? ordered : ordered.Where(x => !x.Rest).ToList();
     }
 
     /// <summary>Полное КП этапа (stages.full_of): сам документ или его stage_of.</summary>
@@ -402,7 +414,16 @@ public static partial class SqlServerStages
             parentId is null ? DBNull.Value : parentId.Value;
         insert.Parameters.Add("@qty", SqlDbType.Float).Value = qty;
         insert.Parameters.Add("@src", SqlDbType.BigInt).Value = srcPositionId;
-        var id = SqlInteger.RequireInt64(insert.ExecuteScalar());
+        long id;
+        using (var reader = insert.ExecuteReader())
+        {
+            if (reader.FieldCount != 1 || reader.GetName(0) != "id" ||
+                reader.GetFieldType(0) != typeof(long) || !reader.Read() || reader.IsDBNull(0))
+                throw new DBConcurrencyException("Не подтверждён ID скопированной позиции этапа.");
+            id = SqlInteger.ReadInt64(reader, 0);
+            if (id <= 0 || reader.Read() || reader.NextResult())
+                throw new DBConcurrencyException("Неоднозначный ID скопированной позиции этапа.");
+        }
         // The source KP may use qty="=2*3". A stage's assigned quantity is
         // independent and must never retain the source qty formula.
         using (var clear = new SqlCommand(
@@ -426,7 +447,7 @@ public static partial class SqlServerStages
     private static void SyncStageChildren(SqlConnection conn, SqlTransaction tx,
         long stageId, long sourceParentId, long stageParentId, long stageSystemId,
         decimal sourceQty, decimal assignedQty, bool commitmentChecked = false,
-        bool exactNativeQuantity = false)
+        bool exactNativeQuantity = false, Action<long, long>? onCreated = null)
     {
         var sourceChildren = new List<(long Id, double Qty)>();
         var existing = new Dictionary<long, (long Id, string? Formulas, double? Quantity)>();
@@ -438,15 +459,21 @@ public static partial class SqlServerStages
             read.Parameters.Add("@source", SqlDbType.BigInt).Value = sourceParentId;
             read.Parameters.Add("@parent", SqlDbType.BigInt).Value = stageParentId;
             using var reader = read.ExecuteReader();
+            if (reader.FieldCount != 2 || reader.GetName(0) != "id" || reader.GetName(1) != "qty")
+                throw new InvalidDataException("Нет исходных комплектующих этапа.");
             while (reader.Read())
                 sourceChildren.Add((SqlInteger.ReadInt64(reader, 0), reader.IsDBNull(1) ? 0d :
                     Convert.ToDouble(reader.GetValue(1), CultureInfo.InvariantCulture)));
-            if (!reader.NextResult()) throw new InvalidDataException("Нет состава комплектующих этапа.");
+            if (!reader.NextResult() || reader.FieldCount != 4 ||
+                reader.GetName(0) != "id" || reader.GetName(1) != "stage_src" ||
+                reader.GetName(2) != "formulas" || reader.GetName(3) != "qty")
+                throw new InvalidDataException("Нет состава комплектующих этапа.");
             while (reader.Read())
                 if (!existing.TryAdd(SqlInteger.ReadInt64(reader, 1),
                     (SqlInteger.ReadInt64(reader, 0), reader.IsDBNull(2) ? null : reader.GetString(2),
                         reader.IsDBNull(3) ? null : reader.GetDouble(3))))
                     throw new InvalidOperationException("Повторяющееся комплектующее этапа.");
+            if (reader.NextResult()) throw new InvalidDataException("Неоднозначный состав комплектующих этапа.");
         }
         var changes = new List<(long Id, long Source, double Qty, string Formulas)>(128);
         foreach (var child in sourceChildren)
@@ -455,7 +482,7 @@ public static partial class SqlServerStages
             if (existing.TryGetValue(child.Id, out var current))
             {
                 var formulas = StageQtyFormulas(current.Formulas, null);
-                if (current.Quantity == value && current.Formulas == formulas) continue;
+                if (MatchesNativeStageChildQuantity(current.Quantity, value) && current.Formulas == formulas) continue;
                 RequireCommitmentCheck();
                 changes.Add((current.Id, child.Id, value, formulas));
                 if (changes.Count == 128)
@@ -467,9 +494,10 @@ public static partial class SqlServerStages
             else
             {
                 RequireCommitmentCheck();
-                CopyStageRow(conn, tx, stageId, stageSystemId, child.Id,
+                var created = CopyStageRow(conn, tx, stageId, stageSystemId, child.Id,
                     exactNativeQuantity ? value : (double)Convert.ToDecimal(value, CultureInfo.InvariantCulture),
                     stageParentId);
+                onCreated?.Invoke(child.Id, created);
             }
         }
         if (changes.Count != 0) WriteStageChildQuantities(conn, tx, stageParentId, changes);
@@ -481,6 +509,12 @@ public static partial class SqlServerStages
             commitmentChecked = true;
         }
     }
+
+    // The native receipt compares FLOAT bits, not a rounded display value.
+    // Avoid allocating scalar wrappers for every child of a large group.
+    internal static bool MatchesNativeStageChildQuantity(double? stored, double desired) =>
+        stored is double value && double.IsFinite(value) && double.IsFinite(desired) &&
+        BitConverter.DoubleToInt64Bits(value) == BitConverter.DoubleToInt64Bits(desired);
 
     private static void WriteStageChildQuantities(SqlConnection conn, SqlTransaction tx, long parent,
         IReadOnlyList<(long Id, long Source, double Qty, string Formulas)> changes)
@@ -499,8 +533,8 @@ public static partial class SqlServerStages
         }
         update.CommandText = "SET NOCOUNT ON; UPDATE p SET qty=v.qty,formulas=v.formulas FROM dbo.positions p " +
             "JOIN (VALUES " + string.Join(",", values) + ") v(id,src,qty,formulas) ON v.id=p.id " +
-            "WHERE p.parent_id=@parent AND p.stage_src=v.src; SELECT @@ROWCOUNT;";
-        if (SqlInteger.RequireInt32(update.ExecuteScalar()) != changes.Count)
+            "WHERE p.parent_id=@parent AND p.stage_src=v.src";
+        if (SqlDmlCount.Execute(update) != changes.Count)
             throw new DBConcurrencyException("Состав комплектующих этапа изменился.");
     }
 
@@ -559,7 +593,7 @@ public static partial class SqlServerStages
 
     // Scoped deletion must not sweep unrelated empty sections. Only the
     // affected, still-empty, uncustomized derived section may be pruned.
-    private static void DropScopedEmptySystem(SqlConnection conn, SqlTransaction tx, long fullId,
+    private static bool DropScopedEmptySystem(SqlConnection conn, SqlTransaction tx, long fullId,
         long stageId, long systemId)
     {
         using var cmd = new SqlCommand("""
@@ -575,8 +609,10 @@ public static partial class SqlServerStages
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
         cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
         cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = systemId;
-        if (SqlDmlCount.Execute(cmd) is < 0 or > 1)
+        var affected = SqlDmlCount.Execute(cmd);
+        if (affected is < 0 or > 1)
             throw new DBConcurrencyException("Не подтверждён состав удаляемых разделов.");
+        return affected == 1;
     }
 
     // ---------------------------------------------------------------- таблица и остаток
@@ -611,6 +647,16 @@ public static partial class SqlServerStages
         SqlConnection conn, long fullId, SqlTransaction? transaction, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (transaction?.IsolationLevel == IsolationLevel.Snapshot)
+        {
+            // Header, quantities and full KP roots share one read-only batch.
+            // Legacy and writer transactions retain their established reads.
+            var headers = new List<StageInfo>();
+            var selected = new List<StageInfo>();
+            var rows = ReadStageTableRows(conn, fullId, selected, transaction, token,
+                requireCompleteMembership: true, snapshotHeaders: headers);
+            return (selected, rows, headers.FirstOrDefault(stage => stage.Rest));
+        }
         var all = ReadStagesOf(conn, fullId, true, transaction, token);
         if (transaction is not null && all.Count(stage => stage.Rest) > 1)
             throw new SqlWriteDependencyException("Неоднозначный документ остатка.");
@@ -621,11 +667,20 @@ public static partial class SqlServerStages
 
     private static List<StageTableRow> ReadStageTableRows(SqlConnection conn, long fullId,
         List<StageInfo> stages, SqlTransaction? tx, CancellationToken token = default,
-        bool requireCompleteMembership = false)
+        bool requireCompleteMembership = false, List<StageInfo>? snapshotHeaders = null)
     {
         token.ThrowIfCancellationRequested();
-        var maps = stages.Select(_ => new Dictionary<long, decimal>()).ToList();
-        var formulas = stages.ToDictionary(s => s.Id, _ => new Dictionary<long, string>());
+        var maps = new List<Dictionary<long, decimal>>();
+        var formulas = new Dictionary<long, Dictionary<long, string>>();
+        void InitMaps()
+        {
+            foreach (var stage in stages)
+            {
+                maps.Add(new Dictionary<long, decimal>());
+                formulas.Add(stage.Id, new Dictionary<long, string>());
+            }
+        }
+        if (snapshotHeaders is null) InitMaps();
         const string allocationsSql =
             "SELECT sy.contract_id, p.stage_src, p.qty, p.formulas FROM dbo.positions p " +
             "JOIN dbo.systems sy ON sy.id=p.system_id JOIN dbo.contracts c ON c.id=sy.contract_id " +
@@ -697,9 +752,28 @@ public static partial class SqlServerStages
             token.ThrowIfCancellationRequested();
         }
 
-        // Snapshot sees the same version across both SELECTs. Preserve
-        // separate executions for legacy and mutation transactions.
-        if (stages.Count > 0 && tx?.IsolationLevel == IsolationLevel.Snapshot)
+        // A complete read-only distribution uses one batch, including
+        // stage headers. Never merge these reads in mutation transactions.
+        if (snapshotHeaders is not null)
+        {
+            Read(StageHeadersSql + ";\n" + allocationsSql + ";\n" + rootsSql, r =>
+            {
+                ReadStageHeaders(r, snapshotHeaders, token);
+                if (snapshotHeaders.Count(stage => stage.Rest) > 1)
+                    throw new SqlWriteDependencyException("Неоднозначный документ остатка.");
+                stages.AddRange(snapshotHeaders.Where(stage => !stage.Rest));
+                InitMaps();
+                if (!r.NextResult())
+                    throw new InvalidOperationException("Неполный пакет распределения этапов.");
+                token.ThrowIfCancellationRequested();
+                ReadAllocations(r);
+                if (!r.NextResult())
+                    throw new InvalidOperationException("Неполный пакет распределения этапов.");
+                token.ThrowIfCancellationRequested();
+                ReadRoots(r);
+            });
+        }
+        else if (stages.Count > 0 && tx?.IsolationLevel == IsolationLevel.Snapshot)
         {
             Read(allocationsSql + ";\n" + rootsSql, r =>
             {
@@ -1045,7 +1119,15 @@ public static partial class SqlServerStages
         IReadOnlyList<StageTableRow>? distribution = null)
     {
         if (RestDoc(conn, tx, fullId) is long restId)
-            SyncRestCore(conn, tx, fullId, restId, verifyMoney: verifyMoney, distribution: distribution);
+        {
+            if (verifyMoney)
+            {
+                SyncRestCore(conn, tx, fullId, restId, verifyMoney: true, distribution: distribution,
+                    afterRestMoney: () => SyncParentMoney(conn, tx, fullId) is not null);
+                return;
+            }
+            SyncRestCore(conn, tx, fullId, restId, distribution: distribution);
+        }
         SyncParentMoney(conn, tx, fullId);
     }
 
@@ -1053,23 +1135,38 @@ public static partial class SqlServerStages
     private static void RefreshAllocationMoneyAndRest(SqlConnection conn, SqlTransaction tx,
         long fullId, IEnumerable<long> stageIds, long? excludedRestId = null, bool verify = false)
     {
-        RefreshMoneyForStages(conn, tx, fullId, stageIds, verify);
+        // Verify the exact plans only after every stage and remainder write.
+        // Later DML (including trigger side effects) must not invalidate an
+        // earlier stage whose money has already been checked.
+        List<StageMoneyRefresh>? deferred = verify ? new() : null;
+        RefreshMoneyForStages(conn, tx, fullId, stageIds, verify, deferred);
         var rest = RestDoc(conn, tx, fullId);
         if (rest is long restId && restId != excludedRestId)
             SyncRestCore(conn, tx, fullId, restId, verifyMoney: verify);
+        if (deferred is not null)
+            foreach (var chunk in deferred.Chunk(250))
+                VerifyRefreshedStageMoney(conn, tx, fullId, chunk);
     }
 
     private static int SyncRestCore(SqlConnection conn, SqlTransaction tx, long fullId, long restId,
-        bool verifyMoney = false, IReadOnlyList<StageTableRow>? distribution = null)
+        bool verifyMoney = false, IReadOnlyList<StageTableRow>? distribution = null,
+        Func<bool>? afterRestMoney = null)
     {
         RequireRestNotUsedInActs(conn, tx, restId);
         var changed = 0;
         var rows = distribution ?? (verifyMoney
             ? ReadStageDistributionCore(conn, fullId, tx, default).Rows : StageTable(conn, fullId, tx).Rows);
         var sourceIds = rows.Select(row => row.SrcId).ToHashSet();
-        var restBySource = StageExistingRowReader.ReadStage(conn, tx, restId);
+        RestComponentRefreshPlan? componentPlan = null;
+        var restBySource = verifyMoney
+            ? ReadRestRootsAndComponents(conn, tx, fullId, restId, rows, out componentPlan)
+            : StageExistingRowReader.ReadStage(conn, tx, restId);
+        Action<long, long>? recordCreated = componentPlan is null ? null : componentPlan.RecordCreated;
         var fieldSync = new List<(long Destination, long Source)>(250);
         var emptied = verifyMoney ? new HashSet<long>() : null;
+        var createdRoots = verifyMoney ? new Dictionary<long, long>() : null;
+        var removedRows = verifyMoney ? new HashSet<long>() : null;
+        var removedSections = verifyMoney ? new List<long>() : null;
         foreach (var row in rows)
         {
             var want = StageAllocationCommandPolicy.ComputedRest(row.Rest);
@@ -1079,10 +1176,12 @@ public static partial class SqlServerStages
             {
                 if (want > 0m)
                 {
+                    componentPlan?.Prepare(row.SrcId);
                     var stageSystemId = StageSystemFor(conn, tx, restId, fullId, row.SystemId);
                     var restParent = CopyStageRow(conn, tx, restId, stageSystemId, row.SrcId, (double)want, null);
+                    createdRoots?.Add(row.SrcId, restParent);
                     SyncStageChildren(conn, tx, restId, row.SrcId, restParent, stageSystemId, row.Qty, want,
-                        commitmentChecked: true, exactNativeQuantity: verifyMoney);
+                        commitmentChecked: true, exactNativeQuantity: verifyMoney, onCreated: recordCreated);
                     changed++;
                 }
             }
@@ -1093,9 +1192,21 @@ public static partial class SqlServerStages
                 DropRestRow(mine.Value);
                 changed++;
             }
-            else if (!StageAllocationCommandPolicy.MatchesQuantity(existing!.Quantity, want))
+            else if (verifyMoney
+                ? !MatchesNativeStageChildQuantity(existing!.NativeQuantity, (double)want)
+                : !StageAllocationCommandPolicy.MatchesQuantity(existing!.Quantity, want))
             {
-                SetQtyCore(conn, tx, restId, fullId, row, want, mine.Value);
+                // In the scoped path even a hidden native quantity change
+                // must pass the existing commitment guard before DML.
+                if (verifyMoney)
+                {
+                    RequireStageUncommitted(conn, tx, mine.Value);
+                    componentPlan!.Prepare(row.SrcId);
+                    SetQtyCore(conn, tx, restId, fullId, row.SrcId, row.SystemId, row.Qty,
+                        want, mine.Value, qtyFormula: null, inlineEdit: false,
+                        scopedCommitmentChecked: true, exactNativeQuantity: true, onCreatedComponent: recordCreated);
+                }
+                else SetQtyCore(conn, tx, restId, fullId, row, want, mine.Value);
                 changed++;
             }
             if (mine is long id && want > (decimal)Eps)
@@ -1122,7 +1233,8 @@ public static partial class SqlServerStages
         if (emptied is not null)
         {
             foreach (var systemId in emptied.OrderBy(id => id))
-                DropScopedEmptySystem(conn, tx, fullId, restId, systemId);
+                if (DropScopedEmptySystem(conn, tx, fullId, restId, systemId))
+                    removedSections!.Add(systemId);
         }
         else if (changed > 0) DropEmptySystems(conn, tx, restId);
         if (verifyMoney)
@@ -1136,22 +1248,33 @@ public static partial class SqlServerStages
                 var exists = restBySource.ContainsKey(row.SrcId) ? wanted > (decimal)Eps : wanted > 0m;
                 if (!exists) continue;
                 expectedCount++;
-                if (!actual.TryGetValue(row.SrcId, out var saved) ||
-                    !StageAllocationCommandPolicy.MatchesQuantity(saved.Quantity, wanted))
+                var expectedId = restBySource.TryGetValue(row.SrcId, out var previous)
+                    ? previous.Id : createdRoots!.GetValueOrDefault(row.SrcId);
+                if (expectedId <= 0 || !actual.TryGetValue(row.SrcId, out var saved) ||
+                    saved.Id != expectedId ||
+                    !MatchesNativeStageChildQuantity(saved.NativeQuantity, (double)wanted))
                     throw new InvalidDataException("Не подтверждено количество остатка.");
             }
             if (actual.Count != expectedCount)
                 throw new InvalidDataException("Не подтверждён состав остатка.");
-            changed += VerifyAndRepairRestComponents(conn, tx, fullId, restId, rows, actual);
+            changed += RepairAndConfirmRestRefresh(conn, tx, fullId, restId, rows, actual, afterRestMoney, componentPlan!);
+            VerifyScopedRemovedAllocationRows(conn, tx, removedRows!);
+            VerifyScopedRemovedAllocationSections(conn, tx, removedSections!);
         }
-        RefreshMoney(conn, tx, fullId, restId, verifyMoney);
+        else RefreshMoney(conn, tx, fullId, restId);
         return changed;
 
         void DropRestRow(long rowId)
         {
-            var proof = verifyMoney ? RequireNoAllocationCascade(conn, tx, rowId) : null;
+            var proof = verifyMoney ? RequireNoAllocationCascade(conn, tx, rowId, capturePhysicalIds: true) : null;
+            if (proof is not null)
+            {
+                foreach (var id in proof.PhysicalIds!)
+                    if (removedRows!.Count >= SqlWriteBinaryCodec.MaxItems || !removedRows.Add(id))
+                        throw new SqlWriteDependencyException("Состав удаления остатка превышает допустимый пакет или неоднозначен.");
+                emptied!.Add(proof.SystemId);
+            }
             DropStageRow(conn, tx, rowId, proof);
-            if (proof is not null) emptied!.Add(proof.SystemId);
         }
     }
 
@@ -1189,9 +1312,10 @@ public static partial class SqlServerStages
                 OR ISNULL(dst.purchase_price,0)<>ISNULL(src.purchase_price,0) OR dst.note<>src.note
                 OR ISNULL(dst.work_price,0)<>ISNULL(src.work_price,0)
                 OR ISNULL(dst.area_manual,0)<>ISNULL(src.area_manual,0) OR dst.num<>src.num);
-            SELECT @@ROWCOUNT;
             """;
-        return SqlInteger.RequireInt32(update.ExecuteScalar());
+        var affected = SqlDmlCount.Execute(update);
+        if (affected > pairs.Count) throw new DBConcurrencyException("Не подтверждён состав обновления остатка.");
+        return affected;
     }
 
     private static int PutRestCore(SqlConnection conn, SqlTransaction tx, long fullId, long stageId)
@@ -1220,10 +1344,16 @@ public static partial class SqlServerStages
     // The caller must prove admission, ownership and dependent effects.
     private static void SetQtyCore(SqlConnection conn, SqlTransaction tx, long stageId,
         long fullId, long sourceId, long sourceSystemId, decimal sourceQty,
-        decimal qty, long? currentId, string? qtyFormula, bool inlineEdit, ScopedRemoval? removal = null)
+        decimal qty, long? currentId, string? qtyFormula, bool inlineEdit, ScopedRemoval? removal = null,
+        bool? scopedCommitmentChecked = null, bool exactNativeQuantity = false,
+        Action<long, long>? onCreatedComponent = null)
     {
-        var commitmentChecked = false;
-        if (currentId is long protectedRow)
+        // The scoped caller has already compared the native original and
+        // performed the commitment check if the root changes. A false proof
+        // still lets SyncStageChildren check before a real component change.
+        // Legacy callers retain the original quantity-tolerance rule.
+        var commitmentChecked = scopedCommitmentChecked ?? false;
+        if (scopedCommitmentChecked is null && currentId is long protectedRow)
             commitmentChecked = RequireUncommittedQuantity(conn, tx, protectedRow, qty);
 
         if (qty <= (inlineEdit ? (decimal)Eps : 0m))
@@ -1251,7 +1381,8 @@ public static partial class SqlServerStages
                     throw new DBConcurrencyException("Не подтверждена формула этапа.");
             }
             SyncStageChildren(conn, tx, stageId, sourceId, currentId.Value,
-                stageSystemId, sourceQty, qty, commitmentChecked: true);
+                stageSystemId, sourceQty, qty, commitmentChecked: true, exactNativeQuantity: exactNativeQuantity,
+                onCreated: onCreatedComponent);
         }
         else
         {
@@ -1264,7 +1395,7 @@ public static partial class SqlServerStages
                 throw new DBConcurrencyException("Позиция этапа изменилась.");
             var parentSystem = StageSystemFor(conn, tx, stageId, fullId, sourceSystemId);
             SyncStageChildren(conn, tx, stageId, sourceId, currentId.Value,
-                parentSystem, sourceQty, qty, commitmentChecked);
+                parentSystem, sourceQty, qty, commitmentChecked, exactNativeQuantity, onCreatedComponent);
         }
     }
 

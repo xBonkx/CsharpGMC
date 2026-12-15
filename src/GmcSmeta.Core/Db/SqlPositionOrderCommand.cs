@@ -117,6 +117,25 @@ internal sealed class SqlPositionOrderOriginal
         SystemId==other.SystemId && SystemParent==other.SystemParent && SystemStageSource==other.SystemStageSource &&
         Entries.SequenceEqual(other.Entries);
 
+    // Receipt comparison owns the changed order values. Compare the complete
+    // remaining native structure, including the one intended parent change.
+    internal bool MatchesReadbackScope(SqlPositionOrderOriginal current, SqlWriteChange? parentChange = null)
+    {
+        if(current.Identity!=Identity || current.SystemId!=SystemId ||
+            current.SystemParent!=SystemParent || current.SystemStageSource!=SystemStageSource ||
+            current.Entries.Count!=Entries.Count) return false;
+        for(var i=0;i<Entries.Count;i++)
+        {
+            var before=Entries[i];
+            var after=current.Entries[i];
+            var parent=parentChange is not null && parentChange.Target.Id==before.Id
+                ? (long?)parentChange.Desired.Value : before.ParentId;
+            if(after.Id!=before.Id || after.ParentId!=parent ||
+                after.StageSource!=before.StageSource || after.Outside!=before.Outside) return false;
+        }
+        return true;
+    }
+
     internal SqlPositionOrderOriginal Advance(SqlWriteReceipt receipt)
     {
         var orders=receipt.Changes.ToDictionary(c=>c.Target.Id,c=>Convert.ToInt32(c.After.Value));
@@ -206,6 +225,12 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
             SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind));
     }
 
+    // Readback reuses the already loaded complete native tree. The receipt
+    // comparison proves every order; this proves all non-order dependencies,
+    // including membership added or removed after our confirmed COMMIT.
+    internal bool MatchesReadbackScope(SqlPositionOrderOriginal current) =>
+        original.MatchesReadbackScope(current);
+
     private void RequireIntent(SqlWriteIntent intent)
     {
         if(intent.RequestFingerprint!=Intent.RequestFingerprint) throw new ArgumentException("Exact position order intent required.");
@@ -218,7 +243,11 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
         RequireIntent(intent);
         if(!original.SameScope(SqlPositionOrderOriginal.Read(conn,tx,original.ContractId,original.SystemId)))
             throw new SqlWriteDependencyException("Position membership, parent or order changed.");
-        return SqlScopedOrderWrite.Apply(conn,tx,intent,SqlWriteEntity.Position,original.SystemId,
+        var receipt=SqlScopedOrderWrite.Apply(conn,tx,intent,SqlWriteEntity.Position,original.SystemId,
             original.ContractId,original.Identity.ObjectId);
+        if(receipt.Changes.Any(c=>!c.Before.Equals(c.After)) &&
+            !original.Advance(receipt).SameScope(SqlPositionOrderOriginal.Read(conn,tx,original.ContractId,original.SystemId)))
+            throw new SqlWriteDependencyException("Exact position order readback failed.");
+        return receipt;
     }
 }

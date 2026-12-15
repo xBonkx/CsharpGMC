@@ -16,16 +16,39 @@ public sealed record CostTotalsData(
 {
     public decimal DiscountPercent { get; init; }
 
+    // Match CostSummaryAmounts: combine material and work with the already
+    // accumulated non-position articles, whose order is CostArticleProjection
+    // (PNR, consumables, other, reserve, transport). Never round a line before
+    // the subtotal. Both UI owners and the pending preview use this one path.
+    public (decimal Cost, decimal Sell) ArticleSubtotals()
+    {
+        decimal mc = 0m, ms = 0m, wc = 0m, ws = 0m, oc = 0m, os = 0m, tc = 0m, ts = 0m;
+        foreach (var line in Lines)
+        {
+            var cost = line.Cost ?? 0m;
+            var sell = line.Sell ?? 0m;
+            switch (line.Key)
+            {
+                case "mat": mc += cost; ms += sell; break;
+                case "smr": wc += cost; ws += sell; break;
+                case "trans": tc += cost; ts += sell; break;
+                default: oc += cost; os += sell; break;
+            }
+        }
+        return (mc + wc + (oc + tc), ms + ws + (os + ts));
+    }
+
     public CostTotalsData PreviewLine(string key, string column, decimal? value)
     {
         var lines = Lines.Select(line => line.Key != key ? line : column == "cost"
             ? line with { Cost = value is 0m ? null : value }
             : line with { Sell = value ?? 0m }).ToArray();
-        if (column == "cost") return this with { Lines = lines };
-        var net = lines.Sum(line => line.Sell ?? 0m);
+        var next = this with { Lines = lines };
+        if (column == "cost") return next;
+        var net = next.ArticleSubtotals().Sell;
         var vat = VatTop ? Money.Round2(net * VatRate / 100m) : 0m;
         var gross = VatTop ? Money.Round2(net + vat) : net;
-        return this with { Lines = lines, Vat = vat, Total = DiscountPolicy.Payable(gross, DiscountPercent) };
+        return next with { Vat = vat, Total = DiscountPolicy.Payable(gross, DiscountPercent) };
     }
 }
 
@@ -60,10 +83,13 @@ public static class SqlServerCostTotals
         SqlWriteFeedCursor Cursor, IReadOnlySet<string> EnabledKinds);
 
     internal static Task<OwnedTotals> CaptureOwnedTotalsAsync(string connection, string nonce,
-        int contractId, SqlWriteFeedCursor displayed, CancellationToken token = default) =>
+        int contractId, SqlWriteFeedCursor displayed, CancellationToken token = default,
+        SqlWriteFeedCursor? observed = null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            if (observed is not null && !cursor.IsCompletedContinuationOf(observed))
+                throw new SqlWriteDependencyException("Изменилось поколение истории итогов S-01.");
             var kinds = SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct);
             return ReadOwnedTotals(conn, tx, contractId, cursor, kinds, ct);
         }, token);
@@ -75,7 +101,8 @@ public static class SqlServerCostTotals
         {
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
                 probeCursor: observed, probeKinds: kinds);
-            var data = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner)
+            var data = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner) &&
+                (observed is null || checkpoint.Cursor.IsCompletedContinuationOf(observed))
                 ? ReadOwnedTotals(conn, tx, contractId, checkpoint.Cursor, checkpoint.EnabledKinds, ct) : null;
             return (Checkpoint: checkpoint, Data: data);
         }, token);
@@ -121,12 +148,24 @@ public static class SqlServerCostTotals
     {
         if (before.Lines.Count != 7 || before.Lines[0].Key != "mat" || before.Lines[1].Key != "smr")
             throw new InvalidOperationException("Canonical financial lines required.");
-        var lines = before.Lines.ToArray();
-        lines[0] = lines[0] with { Cost = decimal.Round(amounts.MaterialCost, 2), Sell = document.Materials };
-        lines[1] = lines[1] with { Cost = decimal.Round(amounts.WorkCost, 2), Sell = document.Smr };
+        // Carry the same amounts as Summary through the subtotal. Rounding
+        // each derived article here loses fractions before the UI adds them.
+        // Article-only or metadata changes need no replacement line buffer.
+        var mat = before.Lines[0];
+        var smr = before.Lines[1];
+        var matChanged = mat.Cost != amounts.MaterialCost || mat.Sell != document.Materials;
+        var smrChanged = smr.Cost != amounts.WorkCost || smr.Sell != document.Smr;
+        var lines = before.Lines;
+        if (matChanged || smrChanged)
+        {
+            var changed = before.Lines.ToArray();
+            if (matChanged) changed[0] = mat with { Cost = amounts.MaterialCost, Sell = document.Materials };
+            if (smrChanged) changed[1] = smr with { Cost = amounts.WorkCost, Sell = document.Smr };
+            lines = Array.AsReadOnly(changed);
+        }
         var next = before with
         {
-            Lines = lines.SequenceEqual(before.Lines) ? before.Lines : Array.AsReadOnly(lines),
+            Lines = lines,
             NoCost = noCost, VatRate = document.VatRate, Vat = DisplayVat(document, before.VatTop),
             Total = document.Total, DiscountPercent = document.DiscountPercent
         };
@@ -150,17 +189,8 @@ public static class SqlServerCostTotals
         if (prepared is not null && !ReferenceEquals(prepared.Data, summary))
             throw new ArgumentException("Prepared amounts belong to another summary.", nameof(prepared));
         using var timing = StartupTrace.Measure("cost_totals_projection_and_metadata");
-        var amounts = prepared?.Amounts ?? summary.Amounts;
-        var matCost = amounts.MaterialCost;
-        var smrCost = amounts.WorkCost;
-        var noCost = 0;
-        foreach (var row in summary.Rows)
-        {
-            token.ThrowIfCancellationRequested();
-            if (row.NoCost) noCost++;
-
-        }
-
+        var noCost = prepared?.NoCost ?? 0;
+        var amounts = prepared?.Amounts ?? CostSummaryAmounts.CalculateForTotals(summary, token, out noCost);
         bool locked;
         string smrMode = "sum", form = "";
         int? stageOf;
@@ -194,27 +224,34 @@ public static class SqlServerCostTotals
             var smrEditable = !locked && smrMode == "sum" && (stageOf is not null || !fromStages);
 
             var vatTop = rules.Has(form, "vat_top");
-            var vatRate = totals?.VatRate ?? 0m;
-            var vat = DisplayVat(totals, vatTop);
-            var total = totals?.Total ?? 0m;
-
-            decimal Round2(decimal v) => decimal.Round(v, 2);
-            var lines = new List<CostTotalsLine>
-            {
-                new("mat", "Материалы", Round2(matCost), totals?.Materials ?? 0m, false, false),
-                new("smr", "СМР (монтаж)", Round2(smrCost), totals?.Smr ?? 0m, false, smrEditable),
-                new("pnr", "ПНР (пусконаладка)", CostArticleProjection.DisplayCost(pnrCost), pnrAmount, true, !locked),
-                new("trans", "Транспортные", CostArticleProjection.DisplayCost(transportCost), transportAmount, true, !locked),
-                new("consumables", "Расходные материалы", CostArticleProjection.DisplayCost(consumables), null, true, false),
-                new("other", "Прочие расходы", CostArticleProjection.DisplayCost(other), null, true, false),
-                new("reserve", "Непредвиденные", CostArticleProjection.DisplayCost(reserve), null, true, false),
-            };
             token.ThrowIfCancellationRequested();
-            return new CostTotalsData(lines, noCost, vatTop, vatRate, vat, total, locked, smrEditable)
-            {
-                DiscountPercent = totals?.DiscountPercent ?? 0m,
-            };
+            return ProjectTotals(amounts, totals, noCost, vatTop, locked, smrEditable,
+                pnrCost, pnrAmount, transportCost, transportAmount, consumables, other, reserve);
         }
+    }
+
+    // The full SQL reader and offline parity checks use this exact projection.
+    // Keep the native-derived decimal amounts until the UI formats the subtotal.
+    internal static CostTotalsData ProjectTotals(CostSummaryAmounts amounts, ContractTotals? totals,
+        int noCost, bool vatTop, bool locked, bool smrEditable,
+        decimal pnrCost, decimal pnrAmount, decimal transportCost, decimal transportAmount,
+        decimal consumables, decimal other, decimal reserve)
+    {
+        var lines = new List<CostTotalsLine>
+        {
+            new("mat", "Материалы", amounts.MaterialCost, totals?.Materials ?? 0m, false, false),
+            new("smr", "СМР (монтаж)", amounts.WorkCost, totals?.Smr ?? 0m, false, smrEditable),
+            new("pnr", "ПНР (пусконаладка)", CostArticleProjection.DisplayCost(pnrCost), pnrAmount, true, !locked),
+            new("trans", "Транспортные", CostArticleProjection.DisplayCost(transportCost), transportAmount, true, !locked),
+            new("consumables", "Расходные материалы", CostArticleProjection.DisplayCost(consumables), null, true, false),
+            new("other", "Прочие расходы", CostArticleProjection.DisplayCost(other), null, true, false),
+            new("reserve", "Непредвиденные", CostArticleProjection.DisplayCost(reserve), null, true, false),
+        };
+        return new CostTotalsData(lines, noCost, vatTop, totals?.VatRate ?? 0m,
+            DisplayVat(totals, vatTop), totals?.Total ?? 0m, locked, smrEditable)
+        {
+            DiscountPercent = totals?.DiscountPercent ?? 0m,
+        };
     }
 
     /// <summary>

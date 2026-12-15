@@ -54,6 +54,10 @@ public partial class EstimateView
     // buffered edits can use this without recursively enqueueing behind themselves.
     private ContractCellSaveQueue.Receipt WriteCellUnderLock(ContractCellSaveQueue.Edit edit)
     {
+        // Construction pins the protocol; never let a retained owned editor
+        // reach this legacy worker (including direct buffered draft calls).
+        if (_scopedReadNonce is not null)
+            return ContractCellSaveQueue.Receipt.Reject("Правка не отправлена: требуется запись S-01.");
         // Only the queue may authorize a contiguous, already submitted
         // direct edit after a proven conflict. Never bypass via a legacy writer
         // or fall back to a revision-only write.
@@ -139,6 +143,11 @@ public partial class EstimateView
         var saved = false;
         var recovery = _cellRecovery.Begin(new long[] { rowId }, field, input,
             RowViewIndex.ByPositionId.GetValueOrDefault(rowId)?.Source.Name ?? "");
+        if (!ActiveEstimateDeleteWriter() || _visibleEstimateMode != "estimate")
+        {
+            RejectUnsentLegacyInput(recovery);
+            return false;
+        }
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
         var count = Interlocked.Increment(ref _pendingWrites);
@@ -199,6 +208,15 @@ public partial class EstimateView
         return saved;
     }
 
+    private void RejectUnsentLegacyInput(CellEditRecoveryLedger.Attempt recovery)
+    {
+        const string message = "Правка не отправлена: изменился документ или режим записи.";
+        _cellRecovery.RecordFailure(recovery, false, message);
+        AttachSaveCloseGuard();
+        SetStatus(message, true);
+        ScheduleCellRecoveryReport();
+    }
+
     // The editor can be removed from the navigation tree while a write is in
     // flight. Keep the window guard attached until SQL work/readback is done.
     private void AttachSaveCloseGuard()
@@ -208,6 +226,7 @@ public partial class EstimateView
         DetachSaveCloseGuard(force: true);
         _saveClosingHost = host;
         host.Closing += SaveHost_Closing;
+        host.Closed += SaveHost_Closed;
     }
 
     private void DetachSaveCloseGuard(bool force = false)
@@ -215,7 +234,13 @@ public partial class EstimateView
         if (!force && HasCellRecovery) return;
         if (_saveClosingHost is null) return;
         _saveClosingHost.Closing -= SaveHost_Closing;
+        _saveClosingHost.Closed -= SaveHost_Closed;
         _saveClosingHost = null;
+    }
+
+    private void SaveHost_Closed(object? sender, EventArgs e)
+    {
+        if (ReferenceEquals(sender, _saveClosingHost)) DetachSaveCloseGuard(force: true);
     }
 
     private void SaveHost_Closing(object? sender, CancelEventArgs e)
@@ -255,7 +280,7 @@ public partial class EstimateView
             e.Cancel = true;
             return;
         }
-        // Keep the guard if another editor later cancels this close.
-        if (!HasCellRecovery) DetachSaveCloseGuard(force: true);
+        // Other owners may still cancel this same Closing event. Retire the
+        // subscription only on actual Closed or a settled readback, not here.
     }
 }

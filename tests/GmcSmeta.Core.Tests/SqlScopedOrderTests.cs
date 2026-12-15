@@ -85,7 +85,20 @@ public sealed class SqlScopedOrderTests
                 SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr, mode));
             Assert.True(SqlActChargeOriginal.SupportsMode(SqlActChargeField.Transport, mode));
             Assert.True(SqlActChargeOriginal.SupportsMode(SqlActChargeField.Pnr, mode));
+            Assert.False(SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr, mode, true));
+            Assert.False(SqlActChargeOriginal.SupportsMode(SqlActChargeField.Transport, mode, true));
+            Assert.True(SqlActChargeOriginal.SupportsMode(SqlActChargeField.Pnr, mode, true));
         }
+        var date=new DateTime(2026,12,15);
+        var scope=new SqlActChargeOriginal.Scope(Guid.NewGuid(),1,2,3,"01","D","","A",
+            date,date,date,"systems","main",null,"",null,false);
+        var negativeZero=BitConverter.Int64BitsToDouble(long.MinValue);
+        Assert.True(scope.SameNative(scope with { }));
+        Assert.False(scope.SameNative(scope with { ContractDiscount=negativeZero }));
+        Assert.False(scope.SameNative(scope with { Discount=negativeZero }));
+        Assert.False(scope.SameNative(scope with { SmrBySystem=true }));
+        Assert.False(scope.SameNative(scope with { SectionJson="{}" }));
+        Assert.False(scope.SameNative(scope with { SmrMode="sum" }));
         Assert.Throws<ArgumentOutOfRangeException>(()=>SqlActChargeOriginal.Prepare(-1m));
         Assert.Throws<ArgumentOutOfRangeException>(()=>SqlActChargeOriginal.Prepare(1_000_000_000_001m));
         Assert.Throws<ArgumentOutOfRangeException>(()=>SqlActChargeOriginal.Column((SqlActChargeField)99));

@@ -159,12 +159,17 @@ internal static class SqlWriteAdmissionChecks
         // A matching terminal row with an unreadable receipt is not a failed
         // new write. The original outcome remains unknown even after rollback
         // of the current lookup. Synthetic evidence only on this owned fixture.
-        foreach (var corruptVersion in new[] { false, true })
+        foreach (var corruption in new[] { "receipt", "version", "notification" })
         {
             var corrupt = Intent("executor note", "malformed durable evidence");
-            var payload = SqlWriteReceiptCodec.Encode(new SqlWriteReceipt(corrupt,
-                corrupt.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
-            if (!corruptVersion) payload = payload[..^1];
+            var actual = new SqlWriteReceipt(corrupt,
+                corrupt.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+            var payload = SqlWriteReceiptCodec.Encode(actual);
+            var notification = SqlWriteNotificationCodec.Encode(actual, corrupt.ProtocolEpoch);
+            if (corruption == "receipt") payload = payload[..^1];
+            // Same-length damage to the terminal notification must also block
+            // replay/confirmation even though its receipt is perfectly valid.
+            if (corruption == "notification") notification[^1] ^= 1;
             using (var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
             {
                 SqlWriteScopeLocks.Acquire(conn, tx, new([
@@ -172,13 +177,14 @@ internal static class SqlWriteAdmissionChecks
                 using var insert = new SqlCommand("""
                     INSERT dbo.gmc_write_operations
                       (operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,notification)
-                    VALUES(@id,@session,@hash,@version,1,@payload,0x01);
+                    VALUES(@id,@session,@hash,@version,1,@payload,@notification);
                     """, conn, tx);
                 insert.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = corrupt.OperationId;
                 insert.Parameters.Add("@session", SqlDbType.UniqueIdentifier).Value = corrupt.ClientSessionId;
                 insert.Parameters.Add("@hash", SqlDbType.Binary, 32).Value = Convert.FromHexString(corrupt.RequestFingerprint);
-                insert.Parameters.Add("@version", SqlDbType.Int).Value = SqlWriteReceiptCodec.Version + (corruptVersion ? 1 : 0);
+                insert.Parameters.Add("@version", SqlDbType.Int).Value = SqlWriteReceiptCodec.Version + (corruption == "version" ? 1 : 0);
                 insert.Parameters.Add("@payload", SqlDbType.VarBinary, -1).Value = payload;
+                insert.Parameters.Add("@notification", SqlDbType.VarBinary, -1).Value = notification;
                 insert.ExecuteNonQuery();
                 tx.Commit();
             }

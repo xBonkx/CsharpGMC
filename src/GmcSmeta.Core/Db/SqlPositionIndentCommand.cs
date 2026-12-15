@@ -25,16 +25,20 @@ internal sealed class SqlPositionIndentCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Complete indent exceeds transaction scope budget.");
     }
 
+    // Legal ownership and signed-document restrictions are proved by the
+    // existing structural reader. Direct stages still cannot change hierarchy.
+    internal static bool SupportsOwner(SqlSectionIdentity identity) =>
+        identity.Schema32Fixture && !identity.Locked && identity.StageOf is null &&
+        (identity.Kind == "kp" ||
+         (identity.Kind is "main" or "dop") && identity.AgreementId is not null);
+
     internal static SqlPositionIndentCommand CreateOwnedSchema32(string nonce,SqlPositionOrderOriginal original,
         Guid operation,Guid session,Guid group,long id,bool makeSub)
     {
         ArgumentNullException.ThrowIfNull(original);
-        // Initial admission deliberately excludes linked stage/legal ownership.
-        if(!Guid.TryParseExact(nonce,"N",out _) || group==Guid.Empty || !original.Identity.Schema32Fixture ||
-            original.Identity.Kind!="kp" || original.Identity.StageOf is not null ||
-            original.Identity.AgreementId is not null || original.SystemStageSource is not null ||
-            original.Entries.Any(e=>e.StageSource is not null))
-            throw new SqlWriteDependencyException("Only a reviewed independent plain estimate may change hierarchy.");
+        if(!Guid.TryParseExact(nonce,"N",out _) || group==Guid.Empty || !SupportsOwner(original.Identity) ||
+            original.SystemStageSource is not null || original.Entries.Any(e=>e.StageSource is not null))
+            throw new SqlWriteDependencyException("Only an eligible non-stage document may change hierarchy.");
         return new(nonce,original,new(operation,session,FixtureKind,
             SqlScopedPositionIndentWrite.Plan(original,id,makeSub),original.Dependencies(),group,original.ProtocolEpoch),makeSub);
     }
@@ -45,6 +49,9 @@ internal sealed class SqlPositionIndentCommand : ISqlWriteAdapter
         return new(FixtureNonce,original.AdvanceHierarchy(receipt),
             SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind),null);
     }
+
+    internal bool MatchesReadbackScope(SqlPositionOrderOriginal current) =>
+        original.MatchesReadbackScope(current, Intent.Changes.Single(c=>c.Target.Field=="parent_id"));
 
     private void RequireIntent(SqlWriteIntent intent)
     {

@@ -143,6 +143,8 @@ public static partial class SqlServerCostSummary
         }
 
         var rows = new List<CostSummaryRow>();
+        // Build the exact unique root index during the existing reader pass.
+        var rowIndex = new Dictionary<long, int>();
         Next();
         {
             while (r.Read())
@@ -155,14 +157,14 @@ public static partial class SqlServerCostSummary
                     if (id <= 0 || !financialProcurements.TryAdd(id, row.Id))
                         throw new SqlWriteDependencyException("Ambiguous financial procurement identity.");
                 }
+                // Add (not assignment) preserves rejection of ambiguous root IDs.
+                rowIndex.Add(row.Id, rows.Count);
                 rows.Add(row);
             }
         }
 
         // Комплектующие: их закуп прибавляется к своей строке; вне КП — в «Куплено вне КП».
-        // Lookup by position ID avoids O(positions × components) scans for large estimates.
-        var rowIndex = rows.Select((row, index) => (row.Id, index))
-            .ToDictionary(entry => entry.Id, entry => entry.index);
+        // The root lookup avoids a second full pass and O(positions × components) scans.
         decimal outCost = 0m;
         Next();
         {

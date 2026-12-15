@@ -37,9 +37,15 @@ public static partial class SqlServerActs
     }
 
     public static ActDetails ReadDetails(SqlConnection conn, long actId, CancellationToken token = default,
-        SqlTransaction? transaction = null, int? rehearsalSchema = null)
+        SqlTransaction? transaction = null, int? rehearsalSchema = null, long? expectedContractId = null)
     {
         token.ThrowIfCancellationRequested();
+        if (expectedContractId is long expected)
+        {
+            if (expected <= 0 || transaction is null || rehearsalSchema != 32)
+                throw new SqlWriteDependencyException("Exact act read requires an owned schema32 snapshot.");
+            SqlFeedSnapshot.RequireSnapshot(conn,transaction);
+        }
         var schema31 = rehearsalSchema is int version ? version >= 31 : SqlSchemaCompatibility.HasPreviewColumns(conn);
         using var cmd = new SqlCommand(
             "SELECT a.id,a.contract_id,a.number,a.[date],a.period_from,a.period_to," +
@@ -49,18 +55,30 @@ public static partial class SqlServerActs
             (schema31 ? ",a.section_amounts_json,a.discount_percent,a.discount_override,a.manual_total_cents,c.form,o.name,t.rules " : " ") +
             "FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id JOIN dbo.objects o ON o.id=c.object_id "+
             (schema31 ? "LEFT JOIN dbo.tags t ON t.[key]=c.form " : "")+
-            "WHERE a.id=@id",conn,transaction);
+            "WHERE a.id=@id" + (expectedContractId.HasValue ?
+                " AND a.contract_id=@cid AND NOT (" + InvalidActLinesPredicate + ") " +
+                ExactStageActReadPredicate : ""),conn,transaction);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=actId;
+        if (expectedContractId is long owner)
+        {
+            cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
+            cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=owner;
+        }
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
         var found = r.Read();
         token.ThrowIfCancellationRequested();
-        if (!found) throw new InvalidOperationException("Акт не найден.");
+        if (!found)
+        {
+            if (expectedContractId.HasValue)
+                throw new SqlWriteDependencyException("Акт или его строки не принадлежат выбранному документу либо нарушена связь этапа.");
+            throw new InvalidOperationException("Акт не найден.");
+        }
         decimal D(int i) => r.IsDBNull(i) ? 0m :
             Money.FromDouble(Convert.ToDouble(r.GetValue(i),CultureInfo.InvariantCulture));
         var date = r.IsDBNull(3) ? DateTime.Today : r.GetDateTime(3);
         string S(int i)=>r.IsDBNull(i)?"":Convert.ToString(r.GetValue(i),CultureInfo.InvariantCulture)??"";
-        return new ActDetails(
+        var details = new ActDetails(
             Convert.ToInt64(r.GetValue(0),CultureInfo.InvariantCulture),Convert.ToInt64(r.GetValue(1),CultureInfo.InvariantCulture),r.IsDBNull(2) ? "" : r.GetString(2),
             date,r.IsDBNull(4) ? date : r.GetDateTime(4),
             r.IsDBNull(5) ? date : r.GetDateTime(5),
@@ -77,7 +95,41 @@ public static partial class SqlServerActs
             schema31 && !r.IsDBNull(19) ? Convert.ToInt64(r.GetValue(19)) : -1L,
             schema31 && DiscountPolicy.SupportsDiscount(KsFinancialPolicy.HasRule(S(22),"vat_top"),
                 KsFinancialPolicy.HasRule(S(22),"ks_dns"),S(20),S(21)));
+        if (expectedContractId.HasValue && r.Read())
+            throw new SqlWriteDependencyException("Неоднозначные реквизиты акта.");
+        token.ThrowIfCancellationRequested();
+        return details;
     }
+
+    // Stage copies are read under the same snapshot as the act and its totals.
+    // Unlinked manual/extra rows remain readable; a declared source must be exact.
+    private const string ExactStageActReadPredicate = """
+        AND (c.stage_of IS NULL OR (
+            EXISTS (SELECT 1 FROM dbo.contracts parent
+                WHERE parent.id=c.stage_of AND parent.id<>c.id AND parent.object_id=c.object_id
+                    AND parent.stage_of IS NULL AND ISNULL(parent.stage_rest,0)=0
+                    AND (parent.agreement_id=c.agreement_id OR
+                        (parent.agreement_id IS NULL AND c.agreement_id IS NULL)))
+            AND NOT EXISTS (
+                SELECT 1 FROM dbo.act_lines al
+                JOIN dbo.positions p ON p.id=al.position_id
+                JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE al.act_id=@act AND (
+                    (p.stage_src IS NOT NULL AND NOT EXISTS (
+                        SELECT 1 FROM dbo.positions src
+                        JOIN dbo.systems ss ON ss.id=src.system_id
+                        WHERE src.id=p.stage_src AND src.parent_id IS NULL
+                            AND ss.contract_id=c.stage_of AND sy.stage_sys_src=ss.id
+                            AND ISNULL(src.out_of_kp,0)=0
+                    ))
+                    OR (p.stage_src IS NULL AND sy.stage_sys_src IS NOT NULL AND NOT EXISTS (
+                        SELECT 1 FROM dbo.systems ss
+                        WHERE ss.id=sy.stage_sys_src AND ss.contract_id=c.stage_of
+                    ))
+                )
+            )
+        ))
+        """;
 
     /// <summary>Validate before opening a SQL transaction; includes Python's date normalization.</summary>
     public static ActDraftEdit NormalizeDraft(ActDraftEdit edit)

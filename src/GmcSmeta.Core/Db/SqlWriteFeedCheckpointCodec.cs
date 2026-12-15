@@ -17,20 +17,22 @@ public static class SqlWriteFeedCheckpointCodec
     public static byte[] Encode(SqlWriteFeedCursor cursor)
     {
         ArgumentNullException.ThrowIfNull(cursor);
-        using var buffer = new MemoryStream(BodySize + ChecksumSize);
+        var payload = new byte[BodySize + ChecksumSize];
+        using var buffer = new MemoryStream(payload, writable: true);
         using var writer = new BinaryWriter(buffer);
         writer.Write(Version);
-        writer.Write(cursor.ProtocolEpoch.ToByteArray());
+        SqlWriteBinaryCodec.WriteGuid(writer, cursor.ProtocolEpoch);
         writer.Write(cursor.Version);
         writer.Write(cursor.TrackingStartVersion);
         writer.Write(cursor.JournalTableObjectId);
         writer.Write(cursor.IsPartial);
         writer.Write(cursor.WindowUpper ?? -1);
         writer.Write(cursor.AfterVersion);
-        writer.Write((cursor.AfterOperation ?? Guid.Empty).ToByteArray());
+        SqlWriteBinaryCodec.WriteGuid(writer, cursor.AfterOperation ?? Guid.Empty);
         writer.Flush();
-        writer.Write(SHA256.HashData(buffer.GetBuffer().AsSpan(0, BodySize)));
-        return buffer.ToArray();
+        if (buffer.Position != BodySize) throw new InvalidOperationException("Feed checkpoint encoding size mismatch.");
+        SHA256.HashData(payload.AsSpan(0, BodySize), payload.AsSpan(BodySize, ChecksumSize));
+        return payload;
     }
 
     public static SqlWriteFeedCursor Decode(byte[] checkpoint)
@@ -38,20 +40,21 @@ public static class SqlWriteFeedCheckpointCodec
         ArgumentNullException.ThrowIfNull(checkpoint);
         if (checkpoint.Length != BodySize + ChecksumSize)
             throw new InvalidDataException("Invalid feed checkpoint size.");
-        var checksum = SHA256.HashData(checkpoint.AsSpan(0, BodySize));
+        Span<byte> checksum = stackalloc byte[ChecksumSize];
+        SHA256.HashData(checkpoint.AsSpan(0, BodySize), checksum);
         if (!CryptographicOperations.FixedTimeEquals(checksum, checkpoint.AsSpan(BodySize)))
             throw new InvalidDataException("Invalid feed checkpoint checksum.");
         using var buffer = new MemoryStream(checkpoint, writable: false);
         using var reader = new BinaryReader(buffer);
         if (reader.ReadInt32() != Version) throw new InvalidDataException("Unknown feed checkpoint version.");
-        var epoch = new Guid(SqlWriteBinaryCodec.Bytes(reader, 16));
+        var epoch = SqlWriteBinaryCodec.ReadGuid(reader);
         var version = reader.ReadInt64();
         var tracking = reader.ReadInt64();
         var table = reader.ReadInt32();
         var partial = reader.ReadByte();
         var upper = reader.ReadInt64();
         var after = reader.ReadInt64();
-        var operation = new Guid(SqlWriteBinaryCodec.Bytes(reader, 16));
+        var operation = SqlWriteBinaryCodec.ReadGuid(reader);
         if (partial > 1 || partial == 0 && (upper != -1 || operation != Guid.Empty))
             throw new InvalidDataException("Invalid feed checkpoint continuation.");
         try

@@ -95,14 +95,10 @@ public static class CostSummaryPresentation
         foreach (var group in bySystem)
             AppendSection(group.Key, $"Раздел {group.Key}");
 
-        decimal extraMatCost = 0m, extraMatSell = 0m, extraWorkCost = 0m, extraWorkSell = 0m, otherCost = 0m, otherSell = 0m;
         foreach (var extra in data.Extra)
         {
-            bool work = string.Equals(extra.Kind, "works", StringComparison.OrdinalIgnoreCase);
+            var work = extra.Kind == "works";
             var material = extra.Kind == "mat";
-            if (work) { extraWorkCost += extra.Cost; extraWorkSell += extra.Sell; }
-            else if (material) { extraMatCost += extra.Cost; extraMatSell += extra.Sell; }
-            else { otherCost += extra.Cost; otherSell += extra.Sell; }
             result.Add(new CostSummaryGridRow
             {
                 Kind = CostSummaryLineKind.Extra, Name = extra.Name,
@@ -112,15 +108,16 @@ public static class CostSummaryPresentation
             });
         }
 
+        // Keep the grid's position-based sell semantics, but reuse the same
+        // ordered article classification and sums as the financial breakdown.
+        var amounts = data.Amounts;
         result.Add(new CostSummaryGridRow
         {
             Kind = CostSummaryLineKind.Total, Name = "ИТОГО",
             PositionCount = data.Rows.Count,
-            MatCost = data.Rows.Sum(r => r.MCost) + extraMatCost,
-            MatSell = data.Rows.Sum(r => r.MSell) + extraMatSell,
-            WorkCost = data.Rows.Sum(r => r.WCost) + extraWorkCost,
-            WorkSell = data.Rows.Sum(r => r.WSell) + extraWorkSell,
-            OtherCost = otherCost, OtherSell = otherSell
+            MatCost = amounts.MaterialCost, MatSell = amounts.MaterialSell,
+            WorkCost = amounts.WorkCost, WorkSell = amounts.WorkSell,
+            OtherCost = amounts.OtherCost, OtherSell = amounts.OtherSell
         });
         return result;
     }

@@ -220,6 +220,11 @@ public sealed class SqlWriteClientAdmissionTests
     [InlineData("--s01-owned-startup-check=value", false)]
     [InlineData("--s01-owned-startup-chek", false)]
     [InlineData("--s01-owned", false)]
+    [InlineData("--s01", false)]
+    [InlineData("--s01-ownd", false)]
+    [InlineData("--S01-future-mode", false)]
+    [InlineData(" --s01-owned-startup-check", false)]
+    [InlineData("\t--S01-future-mode", false)]
     public void OwnedStartupIntentNeverFallsThroughOnMalformedSelector(string selector, bool valid)
     {
         const string nonce = "90abcdef1234567890abcdef12345678";
@@ -238,6 +243,15 @@ public sealed class SqlWriteClientAdmissionTests
             [selector, nonce, Guid.Empty.ToString("N")], out _, out _));
         Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedProbe(
             [selector, "not-a-nonce", epochText], out _, out _));
+        Assert.True(SqlWorkspaceStartupAdmission.IsOwnedLaunchRequested(["--demo", selector]));
+        Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedProbe(
+            [selector, Guid.Empty.ToString("N"), epochText], out _, out _));
+        Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedProbe(
+            [selector, nonce.ToUpperInvariant(), epochText], out _, out _));
+        Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedProbe(
+            [selector, " " + nonce, epochText], out _, out _));
+        Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedProbe(
+            [selector, nonce, epochText + " "], out _, out _));
     }
 
     [Fact]
@@ -260,9 +274,43 @@ public sealed class SqlWriteClientAdmissionTests
         Assert.Throws<InvalidOperationException>(() =>
             SqlWorkspaceStartupAdmission.RequireTarget(cs.Replace("Integrated Security=True", "Integrated Security=False"),
                 SqlWorkspaceStartupProtocol.OwnedSchema32, nonce, epoch));
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWorkspaceStartupAdmission.RequireTarget(cs + "Failover Partner=other;", SqlWorkspaceStartupProtocol.OwnedSchema32, nonce, epoch));
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWorkspaceStartupAdmission.RequireTarget(cs.Replace(nonce[..12], "000000000000"),
+                SqlWorkspaceStartupProtocol.OwnedSchema32, Guid.Empty.ToString("N"), epoch));
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWorkspaceStartupAdmission.RequireTarget(cs.Replace(nonce[..12], nonce[..12].ToUpperInvariant()),
+                SqlWorkspaceStartupProtocol.OwnedSchema32, nonce.ToUpperInvariant(), epoch));
         SqlWorkspaceStartupAdmission.RequireEpoch(epoch, epoch);
         Assert.Throws<InvalidOperationException>(() => SqlWorkspaceStartupAdmission.RequireEpoch(epoch, Guid.NewGuid()));
         Assert.Throws<InvalidOperationException>(() => SqlWorkspaceStartupAdmission.RequireEpoch(Guid.Empty, Guid.Empty));
+    }
+
+    [Theory]
+    [InlineData("Failover Partner=other;")]
+    [InlineData("fAiLoVeR pArTnEr=other;")]
+    public void OwnedSnapshotReconnectRejectsAlternateServerBeforeTransport(string option)
+    {
+        const string nonce = "90abcdef1234567890abcdef12345678";
+        const string cs = @"Server=(localdb)\GmcSqlConcur_12345678;Database=GmcSmetaPilot_SqlConcur_90abcdef1234;Integrated Security=True;";
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce);
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs + option, nonce));
+    }
+
+    [Theory]
+    [InlineData("90abcdef1234567890ABCDEF12345678", "90abcdef1234")]
+    [InlineData("90abcdef1234567890abcdef12345678 ", "90abcdef1234")]
+    [InlineData("00000000000000000000000000000000", "000000000000")]
+    public void OwnedReconnectRequiresTheSameCanonicalNonceAsStartupBeforeTransport(string nonce, string catalogSuffix)
+    {
+        // Keep the catalog prefix exact: this rejection must come from the full
+        // nonce identity, not from an incidental mismatch of the catalog name.
+        var cs = $@"Server=(localdb)\GmcSqlConcur_12345678;Database=GmcSmetaPilot_SqlConcur_{catalogSuffix};Integrated Security=True;";
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWorkspaceStartupAdmission.RequireTarget(cs, SqlWorkspaceStartupProtocol.OwnedSchema32, nonce, Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(() => SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce));
     }
 
     [Fact]

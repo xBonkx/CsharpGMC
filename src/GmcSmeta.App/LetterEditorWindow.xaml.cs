@@ -23,10 +23,11 @@ public partial class LetterEditorWindow : Window
     private bool _commitUncertain, _busy, _closed, _closeApproved, _revisionConflict;
     private long _numberRequest;
 
-    private void MarkCommitUncertain(LetterCommitUncertainException ex)
+    private void MarkCommitUncertain(LetterCommitUncertainException ex, string? recovery = null)
     {
         _commitUncertain = true;
-        MessageBox.Show(this, ex.Message + "\nЗакройте письмо и проверьте историю перед повторным открытием.",
+        MessageBox.Show(this, ex.Message + "\n" +
+            (recovery ?? "Закройте письмо и проверьте историю перед повторным открытием."),
             "Запись не подтверждена", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
@@ -438,7 +439,12 @@ public partial class LetterEditorWindow : Window
             await Task.Run(() => _archive.Sql.MarkSent(_letter, sentDate, sentChannel, sentDestination, release));
             LoadLetter();
         }
-        catch (LetterCommitUncertainException ex) { MarkCommitUncertain(ex); }
+        catch (LetterCommitUncertainException ex)
+        {
+            MarkCommitUncertain(ex,
+                "Закройте письмо, заново откройте его и проверьте статус, дату, способ и получателя. " +
+                "Не отмечайте отправку повторно, пока не сверите историю и выпуск.");
+        }
         catch (Exception ex) { if (ex is DBConcurrencyException) _revisionConflict = true; MessageBox.Show(this, ex.Message, "Учёт отправки"); }
     });
 

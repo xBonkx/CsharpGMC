@@ -43,6 +43,10 @@ public sealed class MaterialsViewMenuSourceTests
         Assert.Contains("_materialsOrder.Order(_contractId, _materialsMode, _materialsSort, _materialsTop, MatRowColors)", code);
         Assert.Contains("MaterialsTileTotals.CountBySystem(data.Positions)", code);
         Assert.Contains("top.ToLookup(p => p.SystemId)", code);
+        Assert.Contains(".ToLookup(p => p.ParentId!.Value)", code);
+        Assert.Contains("foreach (var kid in children[p.Id])", code);
+        Assert.Contains("private static IEnumerable<MaterialsRow> MaterialsMergedRows", code);
+        Assert.Contains("yield return group;", code);
         Assert.Contains("MaterialsVisibleRows.SameReferences(existing, result)", code);
         var grouped = File.ReadAllText(Path.Combine(app, "EstimateView.Groups.cs"));
         Assert.DoesNotContain("materialsGrid.ItemsSource", grouped);
@@ -87,6 +91,29 @@ public sealed class MaterialsViewMenuSourceTests
     }
 
     [Fact]
+    public void MaterialsRefreshDoesNotReviveAnAnchorMissingFromTheOldView()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.Materials.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        var source = File.ReadAllText(Path.Combine(app, "EstimateView.Materials.cs"));
+        var start = source.IndexOf("private void PublishMaterialsFilter(", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var swap = source.IndexOf("grid.ItemsSource = source;", start, StringComparison.Ordinal);
+        var next = source.IndexOf("private void MaterialsSyncFilters(", start, StringComparison.Ordinal);
+        Assert.True(swap > start && next > swap);
+        Assert.Contains("if (deferWhileEditing && HasGridEdit(grid))", source[start..swap]);
+        // The reused row may be absent from Items before the filter and valid
+        // after the swap: post-swap validation alone cannot prove its anchor.
+        Assert.Contains("GridSelectionScope.IsCurrentVisibleCell(grid, current) ? current.Item as MaterialsRow : null", source[start..swap]);
+        Assert.Contains("if (currentItem is not null)", source[swap..next]);
+        Assert.Contains("GridSelectionScope.RestoreCurrentCell(grid, currentItem, current.Column)", source[swap..next]);
+        Assert.DoesNotContain("if (current.Item is MaterialsRow", source[swap..next]);
+    }
+
+    [Fact]
     public void MaterialsHierarchyIsViewOnlyAndReportDoesNotDuplicateMembers()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
@@ -104,7 +131,14 @@ public sealed class MaterialsViewMenuSourceTests
         Assert.Contains("export: true", view);
         Assert.Contains("if (row.IsSystemHeader) { e.Cancel = true; return; }", view);
         var projection = File.ReadAllText(Path.Combine(app, "MaterialsVisibleRows.cs"));
+        Assert.Contains("_entries = new Entry[rows.Count];", projection);
+        Assert.Contains("_entries[i] = new Entry(row", projection);
+        Assert.DoesNotContain("var entries = new List<Entry>()", projection);
+        Assert.DoesNotContain("_entries = entries.ToArray()", projection);
         Assert.Contains("eligible[e.Parent] = true", projection);
-        Assert.Contains("export ? parent.IsGroup && !parent.IsSystemHeader : !(expanded is null ? parent.Row.IsExpanded : expanded[e.Parent])", projection);
+        Assert.Contains("if (export ? parent.IsGroup && !parent.IsSystemHeader :", projection);
+        Assert.Contains("!(expanded is null ? EffectiveExpanded(parent, words.Length != 0, null) : expanded[e.Parent]))", projection);
+        Assert.Contains("? !GridSearchDisclosure.SectionCollapsed(searching, !entry.Row.IsExpanded,", projection);
+        Assert.Contains(": entry.Row.IsExpanded;", projection);
     }
 }

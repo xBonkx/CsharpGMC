@@ -315,7 +315,21 @@ public partial class ProcurementPane
                 else SetStatus("Данные или выбор изменились. Откройте меню заново.");
             }, "Plus", enabled: CanAddScopedExtra(selected));
         }
-        MenuAction(menu, "Изменить докупленное…", Guard(ProcurementEditExtra_Click), "Edit", enabled: canWrite && singleExtra);
+        if (_scopedBuyNonce is null)
+            MenuAction(menu, "Изменить докупленное…", Guard(ProcurementEditExtra_Click), "Edit", enabled: canWrite && singleExtra);
+        else
+        {
+            var editBasis = _scopedBuySnapshot;
+            var editSelection = _scopedBuySelectionVersion;
+            MenuAction(menu, "Изменить докупленное…", async (_, _) =>
+            {
+                if (ReferenceEquals(editBasis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
+                    generation == _reloadGeneration && editSelection == _scopedBuySelectionVersion &&
+                    CanEditScopedExtra(selected))
+                    await EditScopedExtraAsync(selected);
+                else SetStatus("Данные или выбор изменились. Откройте меню заново.");
+            }, "Edit", enabled: CanEditScopedExtra(selected));
+        }
         if (_scopedBuyNonce is null)
             MenuAction(menu, "Удалить докупленное…", Guard(ProcurementDeleteExtra_Click), "Trash", danger: true,
                 enabled: canWrite && extraSelected);
@@ -373,9 +387,30 @@ public partial class ProcurementPane
         MenuAction(menu, _pendingScopedBuy is null ? "Обновить" : "Сверить запись закупок", ProcurementRefresh_Click, "Refresh");
         if (_scopedBuyNonce is not null)
         {
-            MenuAction(menu, "Номер счёта…", (_, _) => EditScopedBuyInvoice(), enabled: CanEditScopedBuyInvoice());
-            MenuAction(menu, "Отменить мою правку закупок", (_, _) => RunScopedBuyHistory(true), enabled: CanScopedBuyHistory(true));
-            MenuAction(menu, "Повторить мою правку закупок", (_, _) => RunScopedBuyHistory(false), enabled: CanScopedBuyHistory(false));
+            var invoiceBasis = _scopedBuySnapshot;
+            var invoiceSelection = _scopedBuySelectionVersion;
+            MenuAction(menu, "Номер счёта…", (_, _) =>
+            {
+                if (ReferenceEquals(invoiceBasis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
+                    generation == _reloadGeneration && invoiceSelection == _scopedBuySelectionVersion &&
+                    CurrentBuyingSelection(selected) && CanEditScopedBuyInvoice())
+                    EditScopedBuyInvoice();
+                else SetStatus("Данные или выбор изменились. Откройте меню заново.");
+            }, enabled: CanEditScopedBuyInvoice());
+            var undoStep = ScopedBuyHistoryTop(true);
+            var redoStep = ScopedBuyHistoryTop(false);
+            MenuAction(menu, "Отменить мою правку закупок", (_, _) =>
+            {
+                if (attachment == _attachmentGeneration && generation == _reloadGeneration)
+                    RunScopedBuyHistory(true, undoStep);
+                else SetStatus("История закупок изменилась. Откройте меню заново.");
+            }, enabled: CanScopedBuyHistory(true));
+            MenuAction(menu, "Повторить мою правку закупок", (_, _) =>
+            {
+                if (attachment == _attachmentGeneration && generation == _reloadGeneration)
+                    RunScopedBuyHistory(false, redoStep);
+                else SetStatus("История закупок изменилась. Откройте меню заново.");
+            }, enabled: CanScopedBuyHistory(false));
         }
         menu.Items.Add(new Separator());
         MenuChoice(menu, "Только незакрытые", _openOnly, () => { _openOnly = !_openOnly; RequestBuyFilter(); });

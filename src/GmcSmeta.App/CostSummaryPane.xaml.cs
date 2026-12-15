@@ -307,7 +307,8 @@ public partial class CostSummaryPane : UserControl
     private sealed record CostLoadSnapshot(CostSummaryData Summary, CostTotalsData? Totals,
         List<CostSummaryPreviewRow> Rows, List<SmrExpensePreviewRow>? Expenses, string SmrMode, string Revision,
         CostMissingPriceIndex MissingPrices, List<CostSummaryPreviewRow>? Materials,
-        List<CostSummaryPreviewRow>? WorkRows, MaterialOptions MaterialOptions, string Culture);
+        List<CostSummaryPreviewRow>? WorkRows, MaterialOptions MaterialOptions, string Culture,
+        CostSummaryAmounts Amounts);
 
     private sealed record CostDeltaRequest(CostLoadSnapshot Baseline, long PositionId, string Field, string Revision);
 
@@ -385,9 +386,13 @@ public partial class CostSummaryPane : UserControl
                 if (activeTab == 0 && materials is null)
                     using (StartupTrace.Measure("cost_material_group_projection"))
                         materials = BuildMaterialRows(summary, rows, materialOptions, token);
+                // The footer needs the same canonical breakdown, not four
+                // full Summary calculations on the Dispatcher at publication.
+                var amounts = same is not null && ReferenceEquals(same.Summary, summary)
+                    ? same.Amounts : CostSummaryAmounts.CalculateForTotals(summary, token, out _);
                 token.ThrowIfCancellationRequested();
                 return new CostLoadSnapshot(summary, totals, rows, expenses, mode, after,
-                    missing, materials, workRows, materialOptions, CultureInfo.CurrentCulture.Name);
+                    missing, materials, workRows, materialOptions, CultureInfo.CurrentCulture.Name, amounts);
             }
         }
         throw new InvalidOperationException("Себестоимость изменилась во время чтения. Повторите загрузку.");
@@ -473,10 +478,11 @@ public partial class CostSummaryPane : UserControl
             _revision = data.Revision;
             _needsReloadAfterAttach = false;
             var summary = data.Summary;
+            var amounts = data.Amounts;
             SetStatus("СМР документа: " + Money.Format(summary.SmrContract) +
-                "   ·   Итого закуп: " + Money.Format(summary.TotalCost) +
-                "   ·   Итого розница: " + Money.Format(summary.TotalSell) +
-                "   ·   Маржа: " + Money.Format(summary.TotalSell - summary.TotalCost) +
+                "   ·   Итого закуп: " + Money.Format(amounts.TotalCost) +
+                "   ·   Итого розница: " + Money.Format(amounts.DocumentSell) +
+                "   ·   Маржа: " + Money.Format(amounts.Margin) +
                 (summary.Notes.Count > 0 ? "   ·   " + string.Join("; ", summary.Notes) : ""));
             CostTabs.IsEnabled = true;
             StartupTrace.Mark("cost_snapshot_bind_end");

@@ -1,3 +1,5 @@
+using GmcSmeta.Core.Db;
+
 namespace GmcSmeta.Core.Tests;
 
 public sealed class ActMutationLineScopeTests
@@ -52,6 +54,8 @@ public sealed class ActMutationLineScopeTests
         Assert.NotNull(root);
         var scoped = File.ReadAllText(Path.Combine(root!.FullName, scopedPath));
         Assert.Contains("SqlServerActs.InvalidActLinesPredicate", scoped);
+        Assert.Contains("AND DATALENGTH(c.form)=0", scoped);
+        Assert.DoesNotContain("AND c.form=N''", scoped);
         Assert.DoesNotContain("SqlServerActs.ActLinesMatchContract(", scoped);
         Assert.Contains("c.id=@cid", scoped);
         Assert.Contains("cmd.Parameters.Add(\"@cid\",SqlDbType.BigInt).Value=contractId", scoped);
@@ -81,4 +85,36 @@ public sealed class ActMutationLineScopeTests
         Assert.Contains("deleted.[{SqlActChargeOriginal.Column(field)}]", evidence[output..reread]);
         Assert.Contains("persisted[0].UnselectedAmounts.SequenceEqual(untouched)", evidence[reread..result]);
     }
+
+    [Fact]
+    public void DirectSpecialChargePinsExactTagRulesAndFinancialInputs()
+    {
+        var tag=SqlActChargeOriginal.RequireSpecialForm("dns",7,"dns","{\"vat_top\":true}",20d,true);
+        var date=new DateTime(2026,12,15);
+        var basis=new SqlActChargeOriginal.Scope(Guid.NewGuid(),1,2,3,"version","MAIN","dns",
+            "A-1",date,date,date,"sum","main",null,"",null,false,SpecialForm:tag);
+        Assert.True(basis.SameNative(basis with {}));
+        Assert.False(basis.SameNative(basis with {SpecialForm=tag with {Id=8}}));
+        Assert.False(basis.SameNative(basis with {SpecialForm=tag with {Rules="{}"}}));
+        Assert.False(basis.SameNative(basis with {SpecialForm=tag with {VatRateBits=BitConverter.DoubleToInt64Bits(21d)}}));
+        Assert.False(basis.SameNative(basis with {SpecialForm=tag with {RowsExact=false}}));
+        var fence=new SqlWriteScopeRequest(new(SqlWriteEntity.Tag,7,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared);
+        Assert.Contains(fence,SqlActChargeCommand.SharedScopeRequests(basis,10));
+        Assert.DoesNotContain(fence,SqlActChargeCommand.SharedScopeRequests(basis with {Form="",SpecialForm=null},10));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireSpecialForm("dns",7,"DNS","{}",20d,true));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireSpecialForm("dns ",7,"dns ","{}",20d,true));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireSpecialForm("dns",7,"dns","[]",20d,true));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireSpecialForm("dns",7,"dns","{",20d,true));
+        // The editor treats any true occurrence as enabled, but financial
+        // reports read the last property. Such a form is not an exact basis.
+        const string ambiguous="{\"vat_top\":true,\"vat_top\":false}";
+        Assert.False(GmcSmeta.Core.Domain.KsFinancialPolicy.HasRule(ambiguous,"vat_top"));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireSpecialForm("dns",7,"dns",ambiguous,20d,true));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireSpecialForm("r4",8,"r4",
+            "{\"round_rows\":false,\"round_rows\":true}",20d,false));
+        Assert.Equal("{\"vat_top\":true,\"round_rows\":false}",
+            SqlActChargeOriginal.RequireSpecialForm("dns",7,"dns",
+                "{\"vat_top\":true,\"round_rows\":false}",20d,true).Rules);
+    }
+
 }

@@ -105,8 +105,26 @@ internal sealed class SqlPositionTransferOriginal
             new(new(SqlWriteEntity.Position,e.Id,"stage_src"),SqlWriteValue.From(e.StageSource)),
             new(new(SqlWriteEntity.Position,e.Id,"out_of_kp"),SqlWriteValue.From(e.Outside)) }));
 
-    internal bool SameScope(SqlPositionTransferOriginal other) => Identity == other.Identity &&
-        Sections.SequenceEqual(other.Sections) && Rows.SequenceEqual(other.Rows);
+    private bool SameContainerScope(SqlPositionTransferOriginal other) => Identity == other.Identity &&
+        Sections.SequenceEqual(other.Sections);
+
+    internal bool SameScope(SqlPositionTransferOriginal other) =>
+        SameContainerScope(other) && Rows.SequenceEqual(other.Rows);
+
+    // System and order are the owned assignments compared against the receipt.
+    // The remaining native graph must still match the original operation's scope.
+    internal bool MatchesReadbackScope(SqlPositionTransferOriginal other)
+    {
+        if (!SameContainerScope(other) || Rows.Count != other.Rows.Count) return false;
+        for (var i = 0; i < Rows.Count; i++)
+        {
+            var before = Rows[i];
+            var current = other.Rows[i];
+            if (before.Id != current.Id || before.ParentId != current.ParentId ||
+                before.StageSource != current.StageSource || before.Outside != current.Outside) return false;
+        }
+        return true;
+    }
 
     internal SqlPositionTransferOriginal Advance(SqlWriteReceipt receipt)
     {

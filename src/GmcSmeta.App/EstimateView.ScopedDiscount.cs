@@ -21,7 +21,7 @@ public partial class EstimateView
     private sealed record ScopedFinancialPending(SqlWritePreparedCommand Command, CellEditRecoveryLedger.Attempt Recovery,
         int Direction, bool StageBurst = false, bool CellBurst = false);
     private readonly Dictionary<(long Stage, long Source), SqlStageAllocationCommand.ReadbackCell> _scopedStageReadbacks = new();
-    private readonly Dictionary<SqlWriteTarget, SqlWriteAppliedChange> _scopedCellReadbacks = new();
+    private readonly Dictionary<SqlWriteTarget, (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)> _scopedCellReadbacks = new();
     private Guid? _scopedCellReadbackEpoch;
     private ScopedFinancialPending? _scopedUnresolved;
     private readonly Guid _scopedSession = Guid.NewGuid();
@@ -55,8 +55,7 @@ public partial class EstimateView
         // the same irreversible lifecycle barrier as its active owner.
         if (CanTransferDocument)
         {
-            _scopedUndo.Clear();
-            _scopedRedo.Clear();
+            ClearScopedEstimateHistory();
             _publishedEstimateRevision = "";
             UpdateUndoButtons();
         }
@@ -84,7 +83,8 @@ public partial class EstimateView
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
     private Task<EstimateLoad> ReadOwnedEstimateSnapshotAsync(string nonce, CancellationToken token,
-        SqlWriteFeedCursor? probeCursor = null, IReadOnlySet<string>? probeKinds = null, string publishedRevision = "")
+        SqlWriteFeedCursor? probeCursor = null, IReadOnlySet<string>? probeKinds = null, string publishedRevision = "",
+        SqlWriteFeedCursor? requiredDisplayed = null, SqlWriteFeedCursor? requiredObserved = null)
     {
         var pending = _scopedConfirmedReadback?.Command;
         var stageReadbacks = _scopedStageReadbacks.Values.ToArray();
@@ -98,8 +98,13 @@ public partial class EstimateView
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
                 probeCursor: mayReuse ? probeCursor : null, probeKinds: probeKinds);
             var cursor = checkpoint.Cursor;
-            if (_scopedLaunchCursor is not null && !cursor.IsCompletedContinuationOf(_scopedLaunchCursor))
-                throw new SqlWriteDependencyException("Изменилось поколение исходного протокола S-01.");
+            // A full read (including a fallback after lost feed history) must
+            // not regress the last observed cursor merely because reuse is off.
+            if (cursor.IsPartial ||
+                (_scopedLaunchCursor is not null && !cursor.IsCompletedContinuationOf(_scopedLaunchCursor)) ||
+                (requiredDisplayed is not null && !cursor.IsCompletedContinuationOf(requiredDisplayed)) ||
+                (requiredObserved is not null && !cursor.IsCompletedContinuationOf(requiredObserved)))
+                throw new SqlWriteDependencyException("Изменилось поколение истории S-01. Повторно откройте документ.");
             var enabled = checkpoint.EnabledKinds;
             if (checkpoint.Unchanged)
                 return new EstimateLoad(null, publishedRevision, null, null, null, null, null,
@@ -140,10 +145,11 @@ public partial class EstimateView
                 structureIdentity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null })
                 try { excelAppend = SqlExcelAppendCommand.ReadOriginal(conn, tx, _contractId, ct); }
                 catch (SqlWriteDependencyException) { /* wider import graphs remain unadmitted */ }
-            var cells = metadata.Kind == "kp" && !metadata.IsStage && !metadata.StageRest
+            var cells = (metadata.Kind is "kp" or "main" or "dop") && !metadata.StageRest
                 ? ReadScopedCells(conn, tx, nonce, _contractId, document, ct,
                     includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field is "cost_note" or "cost_color") == true,
-                    expectedEpoch: cursor.ProtocolEpoch) : null;
+                    expectedEpoch: cursor.ProtocolEpoch, noteOnly: metadata.Kind != "kp" || metadata.IsStage,
+                    componentNumericIds: (pending?.Adapter as SqlPurchasePriceKeyCommand)?.ComponentPositionIds) : null;
             IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? positionInserts = null;
             if (enabled.Contains(SqlRootPositionInsertCommand.FixtureKind) &&
                 structureIdentity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null, Form: "" } &&
@@ -159,6 +165,7 @@ public partial class EstimateView
             {
                 var field = planning.Field == SqlPositionNumericField.WorkCost
                     ? SqlPositionFeedFields.WorkCost : SqlPositionFeedFields.WorkSell;
+                if (planning.HasMarkupCostDependency) field |= SqlPositionFeedFields.WorkCost;
                 var verified = ReadScopedCellsForIds(conn, tx, nonce, _contractId,
                     pending.Intent.Changes.Select(change => change.Target.Id), field, ct, expectedEpoch: cursor.ProtocolEpoch);
                 if (verified is not null)
@@ -201,12 +208,13 @@ public partial class EstimateView
     }
 
     private bool ScopedEstimateReady(EstimateDocument estimate) =>
-        _scopedReadNonce is not null && _scopedCursor is not null &&
+        _scopedReadNonce is not null && _scopedCursor is { IsPartial: false } &&
         ReferenceEquals(estimate, _estimate) && !_detached &&
         IsLoaded && IsVisible && IsEnabled && !_serverConflict && !ScopedQueueBlocked &&
         _saveError is null && !_saveAwaitingReadback &&
         _publishedEstimateRevision == _serverRevision &&
-        Volatile.Read(ref _pendingWrites) == 0 && _reloadCancellation is null && !_refreshing;
+        Volatile.Read(ref _pendingWrites) == 0 && ScopedQueuePending == 0 &&
+        _reloadCancellation is null && !_refreshing;
 
     private bool ScopedDiscountReady(EstimateDocument estimate) =>
         ScopedEstimateReady(estimate) && !estimate.Locked &&
@@ -284,12 +292,26 @@ public partial class EstimateView
     private bool ScopedHistoryReady(bool undo)
     {
         if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
-            _scopedCursor is not { IsPartial: false } cursor) return false;
+            _scopedCursor is not { IsPartial: false } cursor ||
+            _scopedFeedCursor?.IsCompletedContinuationOf(cursor) != true) return false;
         var steps = undo ? _scopedUndo : _scopedRedo;
         if (steps.Count == 0) return false;
+        // A stage inverse can change the whole allocation or parent money.
+        // Do not start it while any local editor owns unsubmitted input or
+        // while a stage readback/command still owns the displayed snapshot.
+        var adapter = steps[^1].Command.Adapter;
+        if (_scopedFeedKinds?.Contains(adapter.Kind) != true) return false;
+        if (IsScopedStageCommand(adapter) &&
+            (!CanTransferDocument || _inlineStageCommandBusy || _stageEditSession is not null))
+            return false;
         if (estimate.Locked && (steps[^1].Command.Adapter switch
         {
             SqlPurchasePriceKeyCommand number => SqlPositionNumericPolicy.RequiresUnsigned(number.Field),
+            // Internal material formatting is editable even in signed KP.
+            // Customer notes and the other text fields remain prohibited.
+            SqlSchema32NoteCommand => steps[^1].Command.Intent.Changes.Any(change =>
+                change.Target.Entity != SqlWriteEntity.Position ||
+                change.Target.Field is not ("cost_note" or "cost_color")),
             SqlTotalsArticleCommand => steps[^1].Command.Intent.Changes.Any(change =>
                 change.Target.Field != "transport_note" &&
                 (!SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var article) ||
@@ -301,12 +323,20 @@ public partial class EstimateView
         // Availability, keyboard execution and the asynchronous root history
         // recheck must all use the same local owner and snapshot generation.
         var source = steps[^1].Command.Intent;
-        return source.ClientSessionId == _scopedSession && source.ProtocolEpoch == cursor.ProtocolEpoch;
+        return source.ClientSessionId == _scopedSession && source.ProtocolEpoch == cursor.ProtocolEpoch &&
+            SqlWriteReceipt.IsConfirmed(_scopedSession, source, steps[^1].Result);
     }
 
     private async Task ScopedUndoRedoAsync(bool undo)
     {
         if (!ScopedHistoryReady(undo)) return;
+        // The text editor owns local unsent input. Do not commit or cancel it
+        // implicitly to make room for a database inverse.
+        if (HasActiveEstimateEdit() || HasNestedCacheActivity)
+        {
+            SetStatus("Завершите ввод или обновление перед отменой/повтором.", false);
+            return;
+        }
         var previous = (undo ? _scopedUndo : _scopedRedo)[^1];
         try
         {
@@ -359,38 +389,50 @@ public partial class EstimateView
     private void RecordScopedFinancialHistory(SqlWritePreparedCommand prepared, SqlWriteExecutionResult confirmed,
         int direction, bool stageBurst = false, bool cellBurst = false)
     {
+        var receipt = SqlWriteReceipt.RequireConfirmed(_scopedSession, prepared.Intent, confirmed);
         if (cellBurst)
         {
             _scopedCellReadbackEpoch = prepared.Intent.ProtocolEpoch;
-            foreach (var change in confirmed.Receipt!.Changes)
-                _scopedCellReadbacks[change.Target] = change;
+            // A burst admits single logical cells only. Keep the latest receipt
+            // per cell (a numeric cell includes both scalar and formula evidence).
+            // Reuse the adapter's identity-aware proof instead of comparing only
+            // target values: a peer may move/rename the row after our COMMIT.
+            _scopedCellReadbacks[receipt.Changes[0].Target] = (prepared.Adapter, receipt);
         }
         else if (stageBurst)
         {
-            var cell = ((SqlStageAllocationCommand)prepared.Adapter).DescribeSingleCellReadback(confirmed.Receipt!);
+            var cell = ((SqlStageAllocationCommand)prepared.Adapter).DescribeSingleCellReadback(receipt);
             _scopedStageReadbacks[(cell.StageId, cell.SourceId)] = cell;
         }
-        else _scopedConfirmedReadback = (prepared, confirmed.Receipt!);
-        // Discard changes only a separate trash snapshot, not any live
-        // estimate field. Keep the existing local edit history intact.
-        if (prepared.Adapter is SqlTrashForgetCommand ||
-            prepared.Adapter is SqlStandaloneTrashRestoreCommand restored && !restored.AffectsLiveContract(_contractId) ||
-            prepared.Adapter is SqlStageRestoreCommand stage && !stage.AffectsLiveContract(_contractId)) return;
-        if (!confirmed.Receipt!.Changes.Any(c => !c.Before.Equals(c.After))) return;
+        else _scopedConfirmedReadback = (prepared, receipt);
+        // A separate trash snapshot cannot invalidate the live document history.
+        if (IsScopedHistoryNeutral(prepared.Adapter) ||
+            !receipt.Changes.Any(c => !c.Before.Equals(c.After))) return;
+        // An Undo/Redo can itself lose the transaction-local postimage on journal
+        // reconciliation. Test the inverse factory in BOTH directions before
+        // moving a step to another stack; an acknowledged write is still saved.
+        if (!(prepared.Adapter is SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or SqlProcurementFieldCommand or SqlTotalsArticleCommand or SqlSmrModeCommand or SqlSystemSmrTransferCommand or
+                SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlStageRenameCommand ||
+                CanReverseScopedStage(prepared, confirmed)))
+        {
+            ClearScopedEstimateHistory();
+            return;
+        }
         if (direction != 0)
         {
             var source = direction < 0 ? _scopedUndo : _scopedRedo;
+            if (source.Count == 0)
+            {
+                ClearScopedEstimateHistory();
+                return;
+            }
             source.RemoveAt(source.Count - 1);
             Append(direction < 0 ? _scopedRedo : _scopedUndo);
         }
         else
         {
             _scopedRedo.Clear();
-            if (prepared.Adapter is SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or SqlProcurementFieldCommand or SqlTotalsArticleCommand or SqlSmrModeCommand or SqlSystemSmrTransferCommand or
-                SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlStageRenameCommand ||
-                CanReverseScopedStage(prepared, confirmed))
-                Append(_scopedUndo);
-            else _scopedUndo.Clear(); // explicit irreversible financial barrier
+            Append(_scopedUndo);
         }
 
         void Append(List<(SqlWritePreparedCommand Command, SqlWriteExecutionResult Result)> history)
@@ -398,6 +440,17 @@ public partial class EstimateView
             history.Add((prepared, confirmed));
             if (history.Count > UndoManager.MaxSteps) history.RemoveAt(0);
         }
+    }
+
+    private bool IsScopedHistoryNeutral(ISqlWriteAdapter adapter) =>
+        adapter is SqlTrashForgetCommand ||
+        adapter is SqlStandaloneTrashRestoreCommand restored && !restored.AffectsLiveContract(_contractId) ||
+        adapter is SqlStageRestoreCommand stage && !stage.AffectsLiveContract(_contractId);
+
+    private void ClearScopedEstimateHistory()
+    {
+        _scopedUndo.Clear();
+        _scopedRedo.Clear();
     }
 
     // Only reconcile the original operation, never submit it again.
@@ -470,7 +523,7 @@ public partial class EstimateView
     {
         if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
             _scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
-            prepared.Intent.ProtocolEpoch != cursor.ProtocolEpoch)
+            !ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch))
             throw new InvalidOperationException(caption + ": контекст изменился.");
         if (prepared.Adapter is SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlStageRestoreCommand &&
             Window.GetWindow(this) is MainWindow shell && !shell.CanStartScopedTrashLifecycle(prepared.Adapter, this))
@@ -537,6 +590,13 @@ public partial class EstimateView
         UpdateUndoButtons();
     }
 
+    // Both the single/batched financial route and the inline cell burst
+    // must belong to this editor before any FIFO ticket is reserved.
+    private bool ScopedQueueIntentCurrent(SqlWritePreparedCommand prepared, string connectionString, string nonce, Guid epoch) =>
+        _scopedReadNonce == nonce && _sqlConnectionString == connectionString &&
+        _scopedCursor is { IsPartial: false } cursor && cursor.ProtocolEpoch == epoch &&
+        prepared.Intent.ClientSessionId == _scopedSession && prepared.Intent.ProtocolEpoch == epoch;
+
     private ContractCellSaveQueue GetOrCreateScopedQueue(string connectionString, Guid epoch) =>
         _scopedQueue ??= new ContractCellSaveQueue(new SqlWriteQueueMode(
             _scopedSession, epoch,
@@ -552,11 +612,27 @@ public partial class EstimateView
         var unknown = false;
         try
         {
+            if (!ScopedQueueIntentCurrent(prepared, connectionString, nonce, epoch))
+                return new(null, false, "Правка не отправлена: контекст очереди S-01 изменился.");
             // Keep the local reference: tab unload may drop the field while
             // this exact command is still in the shared FIFO.
             var queue = GetOrCreateScopedQueue(connectionString, epoch);
-            unknown = true; // once handed to the queue, do not assume rejection on exception
-            var receipt = await queue.EnqueueScoped(prepared, _scopedOrder.Reserve());
+            var reservation = _scopedOrder.Reserve();
+            Task<ContractCellSaveQueue.Receipt> completion;
+            try
+            {
+                completion = queue.EnqueueScoped(prepared, reservation);
+            }
+            catch
+            {
+                // Release only an unused ticket; a transferred ticket belongs
+                // to the FIFO. Failure before transfer cannot be a lost COMMIT.
+                unknown = reservation.HasQueueAdmission;
+                reservation.DiscardIfUnused();
+                throw;
+            }
+            unknown = true; // an admitted task may have reached SQL
+            var receipt = await completion;
             var execution = receipt.ScopedResult;
             unknown = receipt.UnknownCommit || execution?.State == SqlWriteExecutionState.Unconfirmed ||
                 receipt.Saved && (execution is null ||
@@ -593,45 +669,27 @@ public partial class EstimateView
         if (_scopedCellReadbacks.Count != 0)
         {
             var matches = scopedContinuation && loaded.ScopedCursor?.ProtocolEpoch == _scopedCellReadbackEpoch &&
-                _scopedCellReadbacks.Values.All(change => loaded.Cells?.Matches(change) == true);
+                loaded.Cells is { } burstCells && _scopedCellReadbacks.Values.All(cell =>
+                    cell.Adapter is SqlPurchasePriceKeyCommand burstNumber
+                        ? burstNumber.MatchesOwnedReadback(cell.Receipt, burstCells.Numbers)
+                        : cell.Receipt.Changes.All(burstCells.Matches));
             _scopedCellReadbacks.Clear();
             _scopedCellReadbackEpoch = null;
             if (!matches)
-            {
-                _saveError = "Ячейки подтверждены журналом, но текущие данные отличаются. Обновите документ.";
-                _saveAwaitingReadback = true;
-                _serverConflict = true;
-                SetStatus(_saveError, true);
-                return false;
-            }
+                return RejectScopedHistoryReadback("Ячейки подтверждены журналом, но текущие данные отличаются. Обновите документ.");
         }
         if (_scopedStageReadbacks.Count != 0)
         {
             var matches = scopedContinuation && loaded.StageBurstReadback == true;
             _scopedStageReadbacks.Clear();
             if (!matches)
-            {
-                _saveError = "Записи этапов подтверждены журналом, но текущие данные отличаются. Обновите документ.";
-                _saveAwaitingReadback = true;
-                _serverConflict = true;
-                SetStatus(_saveError, true);
-                return false;
-            }
+                return RejectScopedHistoryReadback("Записи этапов подтверждены журналом, но текущие данные отличаются. Обновите документ.");
         }
         if (_scopedConfirmedReadback is not { } pending) return true;
         bool Matches(SqlWriteAppliedChange change)
         {
-            if (pending.Command.Adapter is SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand)
+            if (pending.Command.Adapter is SqlSchema32NoteCommand)
                 return loaded.Cells?.Matches(change) == true;
-            if (pending.Command.Adapter is SqlContractDiscountCommand)
-            {
-                if (loaded.DiscountOriginal is not { } discount || discount.ContractId != _contractId) return false;
-                if (change.Target.Entity == SqlWriteEntity.Contract)
-                    return change.Target.Id == discount.ContractId &&
-                        change.After.Equals(SqlWriteValue.From(discount.Rate));
-                return discount.Acts.Any(act => act.Id == change.Target.Id &&
-                    change.After.Equals(SqlWriteValue.From(act.Rate)));
-            }
             if (pending.Command.Adapter is SqlProcurementFieldCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlExcelAppendCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlSystemSmrTransferCommand ||
                 IsScopedStageCommand(pending.Command.Adapter))
                 return MatchesScopedStructuralChange(loaded,change);
@@ -639,14 +697,22 @@ public partial class EstimateView
                 change.Target.Entity != SqlWriteEntity.Contract || change.Target.Id != articles.ContractId) return false;
             if (pending.Command.Adapter is SqlTotalsArticleCommand articleCommand &&
                 !articleCommand.MatchesReadbackOwner(articles)) return false;
-            if (change.Target.Field == "smr_mode") return change.After.Equals(articles.SmrMode);
+            if (pending.Command.Adapter is SqlSmrModeCommand modeCommand)
+                return change.Target.Field == "smr_mode" && modeCommand.MatchesReadbackOwner(articles) &&
+                    change.After.Equals(articles.SmrMode);
+            if (pending.Command.Adapter is not SqlTotalsArticleCommand) return false;
             if (change.Target == articles.TransportNoteTarget) return change.After.Equals(articles.TransportNote);
             return SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var article) &&
                 change.After.Equals(articles.Value(article));
         }
         _scopedConfirmedReadback = null;
         if (scopedContinuation && loaded.ScopedCursor?.ProtocolEpoch == pending.Command.Intent.ProtocolEpoch &&
-            pending.Receipt.Changes.All(Matches))
+            (pending.Command.Adapter is SqlContractDiscountCommand discountCommand
+                ? loaded.DiscountOriginal is { } discount && discount.ContractId == _contractId &&
+                    discountCommand.MatchesReadback(discount, pending.Receipt)
+                : pending.Command.Adapter is SqlPurchasePriceKeyCommand number
+                    ? loaded.Cells is { } cells && number.MatchesOwnedReadback(pending.Receipt, cells.Numbers)
+                    : pending.Receipt.Changes.All(Matches)))
         {
             if (pending.Command.Adapter is SqlStageRestoreCommand or SqlStandaloneTrashRestoreCommand &&
                 Window.GetWindow(this) is MainWindow shell)
@@ -655,9 +721,19 @@ public partial class EstimateView
         }
         // The receipt still proves the original commit. A later peer change
         // or missing authoritative target is not a reason to replay it.
-        _saveError = "Запись подтверждена журналом, но текущие данные отличаются. Обновите документ.";
+        return RejectScopedHistoryReadback("Запись подтверждена журналом, но текущие данные отличаются. Обновите документ.",
+            clearHistory: !IsScopedHistoryNeutral(pending.Command.Adapter));
+    }
+
+    private bool RejectScopedHistoryReadback(string message, bool clearHistory = true)
+    {
+        // Do not offer an inverse of a superseded or unproved publication.
+        // An unrelated peer edit that leaves all our targets intact is not a barrier.
+        if (clearHistory) ClearScopedEstimateHistory();
+        _saveError = message;
         _saveAwaitingReadback = true;
         _serverConflict = true;
+        UpdateUndoButtons();
         SetStatus(_saveError, true);
         return false;
     }

@@ -91,6 +91,8 @@ public static partial class SqlServerProcurement
                 if (!found.TryAdd(id, new ExtraInspection(decision, systemId, SqlInteger.ReadInt64(reader, 11))))
                     throw new DBConcurrencyException("Повторные данные доппозиции.");
             }
+            if (reader.NextResult())
+                throw new InvalidDataException("Неоднозначный состав дополнительных закупок.");
         }
         var result = new ExtraInspection[ids.Count];
         for (var i = 0; i < ids.Count; i++)
@@ -130,8 +132,8 @@ public static partial class SqlServerProcurement
             return SqlServerDatabase.SaveResult.Fail("Ревизия SQL изменилась. Обновите предпросмотр.", rev ?? "");
         // Never rely on SQL Server ON DELETE CASCADE for any related record.
         using (var cascades = new SqlCommand(
-            "SELECT COUNT_BIG(*) FROM sys.foreign_keys WHERE referenced_object_id=OBJECT_ID(N'dbo.positions') " +
-            "AND delete_referential_action<>0", conn, tx))
+            "SELECT COUNT_BIG(*) FROM sys.foreign_keys WHERE referenced_object_id IN " +
+            "(OBJECT_ID(N'dbo.positions'),OBJECT_ID(N'dbo.procurement')) AND delete_referential_action<>0", conn, tx))
         {
             if (SqlInteger.RequireInt64(cascades.ExecuteScalar()) > 0)
                 return SqlServerDatabase.SaveResult.Fail(
@@ -204,17 +206,42 @@ public static partial class SqlServerProcurement
             renumber.ExecuteNonQuery();
         }
         // Verify absence after all DML, not merely the pre-trigger row counts.
-        foreach (var chunk in plan.Chunk(256))
+        if (!ExtraDeletionAbsent(conn, tx, plan.Select(p => p.Decision.PositionId).ToArray(), default))
+            throw new DBConcurrencyException("После удаления остались позиции, закупки или зависимые записи.");
+    }
+
+    // The same bounded native proof is used before COMMIT and in the later
+    // authoritative Snapshot. A row outside the visible contract is not absent.
+    private static bool ExtraDeletionAbsent(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyList<long> ids, CancellationToken token)
+    {
+        if (ids.Count is < 1 or > 2500 || ids.Any(id => id <= 0))
+            throw new ArgumentException("Exact deleted position IDs required.", nameof(ids));
+        foreach (var chunk in ids.Chunk(256))
         {
+            token.ThrowIfCancellationRequested();
             var parameters = string.Join(",", Enumerable.Range(0, chunk.Length).Select(i => $"@id{i}"));
             using var verify = new SqlCommand(
                 "SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.positions WHERE id IN (" + parameters +
                 ")) OR EXISTS(SELECT 1 FROM dbo.procurement WHERE position_id IN (" + parameters +
-                ")) THEN 0 ELSE 1 END", conn, tx);
+                ")) OR EXISTS(SELECT 1 FROM dbo.positions WHERE parent_id IN (" + parameters +
+                ") OR stage_src IN (" + parameters +
+                ")) OR EXISTS(SELECT 1 FROM dbo.act_lines WHERE position_id IN (" + parameters +
+                ")) OR EXISTS(SELECT 1 FROM dbo.movements WHERE position_id IN (" + parameters +
+                ")) OR EXISTS(SELECT 1 FROM dbo.shipment_lines WHERE position_id IN (" + parameters +
+                ")) THEN 0 ELSE 1 END AS gmc_extra_absent", conn, tx);
             for (var i = 0; i < chunk.Length; i++)
-                verify.Parameters.Add($"@id{i}", SqlDbType.BigInt).Value = chunk[i].Decision.PositionId;
-            if (SqlInteger.RequireInt32(verify.ExecuteScalar()) != 1)
-                throw new DBConcurrencyException("После удаления остались позиции или закупочные строки.");
+                verify.Parameters.Add($"@id{i}", SqlDbType.BigInt).Value = chunk[i];
+            using var cancel = SqlReadCancellation.Register(verify, token);
+            using var reader = SqlReadCancellation.ExecuteReader(verify, token);
+            if (reader.FieldCount != 1 || reader.GetName(0) != "gmc_extra_absent" ||
+                reader.GetFieldType(0) != typeof(int) || !reader.Read() || reader.IsDBNull(0))
+                throw new InvalidDataException("Unexpected extra deletion proof.");
+            var absent = reader.GetInt32(0);
+            if (absent is not (0 or 1) || reader.Read() || reader.NextResult())
+                throw new InvalidDataException("Unexpected extra deletion proof.");
+            if (absent == 0) return false;
         }
+        return true;
     }
 }

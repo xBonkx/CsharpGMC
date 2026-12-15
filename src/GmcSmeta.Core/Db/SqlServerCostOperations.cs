@@ -51,6 +51,23 @@ public static partial class SqlServerCostOperations
         return (decimal)FinanceReader.PythonRound((double)retail / (double)factor, 2);
     }
 
+    // One selection/calculation policy for the optimistic material preview and
+    // authoritative batch. NULL means skip; an actual zero is a valid source.
+    internal static decimal? MaterialMarkupTarget(decimal retail, decimal? planned, decimal? fact,
+        decimal factor, bool priceFromCost, bool onlyEmpty, bool wholeRubles)
+    {
+        if (factor <= 0m || factor > 101m)
+            throw new ArgumentOutOfRangeException(nameof(factor));
+        if (priceFromCost)
+        {
+            var cost = SqlServerCostSummary.EffectiveUnitCost(fact, planned);
+            return cost is decimal unit && (!onlyEmpty || retail == 0m)
+                ? PriceFromFactor(unit, factor, wholeRubles) : null;
+        }
+        return retail != 0m && (!onlyEmpty || planned is null)
+            ? CostFromRetail(retail, factor) : null;
+    }
+
     public static decimal TransportFromSuppliers(IEnumerable<decimal> supplierTotals, decimal percent)
     {
         if (Math.Abs(percent) > NumberText.MaxNumber)
@@ -182,11 +199,11 @@ public static partial class SqlServerCostOperations
         {
             if (row.Locked && priceFromCost)
                 throw new InvalidOperationException("Подписанная смета: цену клиенту нельзя менять.");
-            var cost = row.Fact ?? row.Planned;
+            var target = MaterialMarkupTarget(row.Retail, row.Planned, row.Fact, factor,
+                priceFromCost, onlyEmpty, wholeRubles);
+            if (target is not decimal price) { skipped++; continue; }
             if (priceFromCost)
             {
-                if (cost is null || (onlyEmpty && row.Retail != 0m)) { skipped++; continue; }
-                var price = PriceFromFactor(cost.Value, factor, wholeRubles);
                 if (row.Retail == price) continue;
                 using (var update = new SqlCommand(
                     "UPDATE dbo.positions SET price=@v,formulas=@formulas WHERE id=@id", conn, tx))
@@ -210,11 +227,6 @@ public static partial class SqlServerCostOperations
             }
             else
             {
-                if (row.Retail == 0m || (onlyEmpty && row.Planned is not null))
-                {
-                    skipped++; continue;
-                }
-                var price = CostFromRetail(row.Retail, factor);
                 if (row.Planned == price) continue;
                 using var update = new SqlCommand(
                     "UPDATE dbo.positions SET purchase_price=@v,formulas=@formulas WHERE id=@id", conn, tx);

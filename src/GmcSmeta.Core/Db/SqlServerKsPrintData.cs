@@ -176,10 +176,11 @@ public static partial class SqlServerKsPrintData
     // The displayed act identity/date are required to keep the chosen file
     // name and target meaningful; all export amounts come from this snapshot.
     internal static Task<Package> ReadOwnedActAsync(string cs,string nonce,SqlWriteFeedCursor displayed,
-        long contractId,long actId,string number,DateTime date,bool single,CancellationToken token=default,bool forceGroup=false) =>
+        long contractId,long actId,string number,DateTime date,bool single,CancellationToken token=default,bool forceGroup=false,
+        string? expectedGroup=null) =>
         ReadOwnedAsync(cs,nonce,displayed,contractId,actId,number,date,(conn,tx,scope,ct)=>
             single ? ReadSingleCore(conn,contractId,actId,scope,ct,tx) :
-                ReadForActCore(conn,contractId,actId,scope,ct,forceGroup,tx),token);
+                ReadForActCore(conn,contractId,actId,scope,ct,forceGroup,tx),token,expectedGroup);
 
     internal static Task<IReadOnlyList<Package>> ReadOwnedAllAsync(string cs,string nonce,SqlWriteFeedCursor displayed,
         long contractId,long actId,string number,DateTime date,CancellationToken token=default) =>
@@ -189,7 +190,7 @@ public static partial class SqlServerKsPrintData
     private static Task<T> ReadOwnedAsync<T>(string cs,string nonce,SqlWriteFeedCursor displayed,
         long contractId,long actId,string number,DateTime date,
         Func<SqlConnection,SqlTransaction,SqlServerKsContractScope.Scope,CancellationToken,T> read,
-        CancellationToken token)
+        CancellationToken token,string? expectedGroup=null)
     {
         ArgumentNullException.ThrowIfNull(displayed);
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
@@ -199,6 +200,9 @@ public static partial class SqlServerKsPrintData
             var act=scope.Acts.SingleOrDefault(a=>a.Id==actId && a.ContractId==contractId);
             if(act is null || act.Number!=number || act.Date!=date)
                 throw new InvalidOperationException("Акт изменился. Обновите КС перед выгрузкой.");
+            if(expectedGroup is not null &&
+                !string.Equals(KsWorkspaceProjection.GroupKey(act),expectedGroup,StringComparison.Ordinal))
+                throw new InvalidOperationException("КС-2 перенесена в другую КС-3. Обновите список актов.");
             return read(conn,tx,scope,ct);
         },token);
     }

@@ -69,7 +69,8 @@ internal sealed class SqlWriteBurstPolicy
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(result);
         if (_stopped) return;
-        if (!Owns(command.Intent) || !ReferenceEquals(_inFlight, command)) { Stop(); return; }
+        if (!result.HasConsistentEvidence || !Owns(command.Intent) || !ReferenceEquals(_inFlight, command))
+        { Stop(); return; }
         _inFlight = null;
         if (result.State == SqlWriteExecutionState.ConfirmedApplied)
         {
@@ -82,10 +83,7 @@ internal sealed class SqlWriteBurstPolicy
         // the entire burst. Nothing is replayed here, including an isolated edit.
         if (result.State != SqlWriteExecutionState.Rejected ||
             result.Conflict is not { Isolated: true } conflict ||
-            !HasExactFieldScopes(command) ||
-            !command.Intent.Changes.Any(c => c.Target == conflict.Target &&
-                c.Expected.Equals(conflict.Expected) && c.Desired.Equals(conflict.Entered) &&
-                conflict.Current is not null && !c.Expected.Equals(conflict.Current)))
+            !HasExactFieldScopes(command) || !conflict.MatchesIntent(command.Intent))
         { Stop(); return; }
 
         _isolating = true;

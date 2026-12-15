@@ -17,6 +17,7 @@ public partial class MainWindow
     // R62/R63 will supply the initial binding at application startup.
     private string? _ownedShellNonce;
     private SqlWriteFeedCursor? _ownedShellCursor;
+    private bool _ownedShellBindingInvalid;
     private string? ScopedShellNonce => _ownedShellNonce ?? (PageHost?.Content as EstimateView)?.ScopedNonce;
 
     // A shell may outlive its editor. Preserve the journal generation, not
@@ -25,13 +26,27 @@ public partial class MainWindow
     {
         get
         {
+            if (_ownedShellBindingInvalid) return null;
             var owner = PageHost?.Content as EstimateView;
-            if (owner?.ScopedNonce is { } nonce && _ownedShellNonce is not null && nonce != _ownedShellNonce)
+            if (owner?.ScopedNonce is not { } nonce) return _ownedShellCursor;
+            if (_ownedShellNonce is not null && nonce != _ownedShellNonce)
+            {
+                _ownedShellBindingInvalid = true;
                 return null;
-            var current = owner?.ScopedCursor;
+            }
+
+            // Pin the first observed owner and advance only within its completed
+            // journal history. Leaving a rejected page must not revive an old cursor.
+            _ownedShellNonce = nonce;
+            var current = owner.ScopedCursor;
             if (current is null) return _ownedShellCursor;
-            if (_ownedShellCursor is null || current.IsCompletedContinuationOf(_ownedShellCursor)) return current;
-            return _ownedShellCursor.IsCompletedContinuationOf(current) ? _ownedShellCursor : null;
+            if (current.IsPartial) return null;
+            if (_ownedShellCursor is null || current.IsCompletedContinuationOf(_ownedShellCursor))
+                return _ownedShellCursor = current;
+            if (_ownedShellCursor.IsCompletedContinuationOf(current)) return _ownedShellCursor;
+
+            _ownedShellBindingInvalid = true;
+            return null;
         }
     }
 
@@ -42,20 +57,22 @@ public partial class MainWindow
     {
         if (PageHost.Content is EstimateView { ScopedNonce: { } nonce })
         {
-            if (_ownedShellNonce is not null && _ownedShellNonce != nonce)
+            _ = ScopedShellCursor; // Retain the binding (including a rejected history) before detach.
+            if (_ownedShellNonce != nonce)
                 throw new InvalidOperationException("Изменился допуск S-01.");
-            var cursor = ScopedShellCursor;
-            _ownedShellNonce = nonce;
-            // Do not replace retained evidence with another journal generation.
-            if (cursor is not null) _ownedShellCursor = cursor;
         }
+    }
+
+    private void RetainScopedNavigationCursor(SqlWriteFeedCursor? cursor)
+    {
+        if (cursor is null || !cursor.IsCompletedContinuationOf(RequireScopedShellCursor()))
+            throw new SqlWriteDependencyException("Изменился снимок навигации S-01. Повторите обновление.");
+        _ownedShellCursor = cursor;
     }
 
     private void PublishScopedObjectRows(Workspace.ScopedObjectNavigation navigation)
     {
-        if (!navigation.Cursor.IsCompletedContinuationOf(RequireScopedShellCursor()))
-            throw new SqlWriteDependencyException("Изменилось поколение протокола навигации S-01.");
-        _ownedShellCursor = navigation.Cursor;
+        RetainScopedNavigationCursor(navigation.Cursor);
         ++_navigationDataGeneration;
         CancelNavigationRefresh();
         _objects.RemoveAll(o => o.Id == navigation.Object.Id);
@@ -323,7 +340,9 @@ public partial class MainWindow
                 return;
             }
             if (!CanOpenContractWorkspace(doc)) return;
-            new ProcurementWindow(connection, doc.Id, doc.Title) { Owner = this }.Show();
+            new ProcurementWindow(connection, doc.Id, doc.Title, null, legacyAdmission:
+                () => ScopedShellNonce is null && connection == _sqlConnectionString && !_startupClosed)
+                { Owner = this }.Show();
         }
         catch (Exception ex)
         {
@@ -807,14 +826,26 @@ public partial class MainWindow
                 metadata.Where(d => !d.IsStage && (d.Kind is "main" or "kp"))
                     .ToDictionary(d => (long)d.Id, d => d.CompanyId)) { Owner = this };
             var legalCards = SqlServerAgreements.Read(_serverConn, doc.ObjectId);
-            var legalId = SqlServerAgreements.DocumentAgreementId(_serverConn, doc.Id);
-            var annexNumber = SqlServerAgreements.AnnexNumber(_serverConn, doc.Id);
+            // DocumentMatchesServer already confirmed this metadata at the dialog revision.
+            var legalId = doc.LegalIdentity?.AgreementId;
+            var annexNumber = doc.LegalIdentity?.AnnexNumber ?? "";
             dialog.ConfigureAgreements(legalCards, legalId, annexNumber);
             var original = new SqlServerWorkspace.ContractHeaderScope(revision, info, doc, tags, legalId, annexNumber);
             if (revision != SqlServerDatabase.Revision(_serverConn))
                 throw new InvalidOperationException("Данные изменились во время чтения договоров.");
-            if (dialog.ShowDialog() != true || dialog.Result is not { } value ||
-                !ObjectMutationCurrent(parent, captured) || !DocumentLocallyCurrent(doc) ||
+            // The modal dispatcher can navigate away and return to the same cached page.
+            var sourcePage = PageHost.Content;
+            var navigationGeneration = _estimateOpenGeneration;
+            var sourceConnection = _serverConn;
+            if (dialog.ShowDialog() != true || dialog.Result is not { } value || _startupClosed) return;
+            if (navigationGeneration != _estimateOpenGeneration ||
+                !ReferenceEquals(sourcePage, PageHost.Content) ||
+                !ReferenceEquals(sourceConnection, _serverConn))
+            {
+                StatusText.Text = "Рабочая вкладка изменилась. Откройте свойства документа заново.";
+                return;
+            }
+            if (!ObjectMutationCurrent(parent, captured) || !DocumentLocallyCurrent(doc) ||
                 !CanStartDocumentMutation(doc)) return;
 
             // Python: make_contract при выборе «КП» превращает документ в договор.

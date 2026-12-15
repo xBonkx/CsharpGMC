@@ -38,6 +38,64 @@ public static partial class SqlServerExcelExistingUpdate
         "(DATALENGTH(ISNULL(p.extra_json,N''))<>DATALENGTH(" + expected + ")" +
         " OR CONVERT(varbinary(max),ISNULL(p.extra_json,N''))<>CONVERT(varbinary(max)," + expected + "))";
 
+    // Transaction-local witness for only existing quantity and area-summary targets. Capture
+    // SQL-native values, not the rounded preview or the historical undo payload.
+    // Quantity/extra_json are the only fields the existing update is allowed to change.
+    private const string ExistingPreservedProjection = @"
+        p.id AS position_id,p.system_id,p.parent_id,p.catalog_item_id,p.[order],p.source_row,
+        p.out_of_kp,p.stage_src,p.area_manual,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost,
+        CONVERT(varbinary(max),p.num) AS num,DATALENGTH(p.num) AS num_len,
+        CONVERT(varbinary(max),p.basis) AS basis,DATALENGTH(p.basis) AS basis_len,
+        CONVERT(varbinary(max),p.name) AS name,DATALENGTH(p.name) AS name_len,
+        CONVERT(varbinary(max),p.unit) AS unit,DATALENGTH(p.unit) AS unit_len,
+        CONVERT(varbinary(max),p.note) AS position_note,DATALENGTH(p.note) AS position_note_len,
+        CONVERT(varbinary(max),p.formulas) AS formulas,DATALENGTH(p.formulas) AS formulas_len,
+        CONVERT(varbinary(max),p.cost_note) AS cost_note,DATALENGTH(p.cost_note) AS cost_note_len,
+        CONVERT(varbinary(max),p.cost_color) AS cost_color,DATALENGTH(p.cost_color) AS cost_color_len,
+        q.id AS procurement_id,q.position_id AS procurement_position_id,q.supplier_id,
+        q.paid_date,q.due_date,q.cost_price,q.direct_to_site,q.updated_at,
+        CONVERT(varbinary(max),q.source) AS source,DATALENGTH(q.source) AS source_len,
+        CONVERT(varbinary(max),q.stage) AS stage,DATALENGTH(q.stage) AS stage_len,
+        CONVERT(varbinary(max),q.order_ref) AS order_ref,DATALENGTH(q.order_ref) AS order_ref_len,
+        CONVERT(varbinary(max),q.invoice_ref) AS invoice_ref,DATALENGTH(q.invoice_ref) AS invoice_ref_len,
+        CONVERT(varbinary(max),q.responsible) AS responsible,DATALENGTH(q.responsible) AS responsible_len,
+        CONVERT(varbinary(max),q.replacement) AS replacement,DATALENGTH(q.replacement) AS replacement_len,
+        CONVERT(varbinary(max),q.note) AS procurement_note,DATALENGTH(q.note) AS procurement_note_len,
+        CONVERT(varbinary(max),q.buy_name) AS buy_name,DATALENGTH(q.buy_name) AS buy_name_len,
+        CONVERT(varbinary(max),q.updated_by) AS updated_by,DATALENGTH(q.updated_by) AS updated_by_len";
+
+    private static void CaptureExistingPreserved(SqlConnection conn, SqlTransaction tx, bool undo,
+        bool additionalAreaTargets = false)
+    {
+        var targets = undo ? "#excel_undo_qty" : additionalAreaTargets
+            ? "(SELECT id FROM #excel_changes UNION ALL SELECT id FROM #excel_area_preserve)"
+            : "#excel_changes";
+        using var capture = new SqlCommand("SELECT " + ExistingPreservedProjection +
+            " INTO #excel_preserved FROM " + targets + @" e
+            JOIN dbo.positions p WITH (HOLDLOCK) ON p.id=e.id
+            LEFT JOIN dbo.procurement q WITH (HOLDLOCK) ON q.position_id=p.id;
+            CREATE UNIQUE CLUSTERED INDEX IX_excel_preserved ON #excel_preserved(position_id);", conn, tx);
+        capture.CommandTimeout = 180;
+        capture.ExecuteNonQuery();
+    }
+
+    private static void VerifyExistingPreserved(SqlConnection conn, SqlTransaction tx)
+    {
+        // EXCEPT is NULL-aware. Binary text plus lengths distinguishes case,
+        // whitespace and NULL; both directions catch missing/replaced/added procurement.
+        // Check the final tables after all business and journal DML, not OUTPUT.
+        using var verify = new SqlCommand("WITH actual AS (SELECT " + ExistingPreservedProjection + @"
+            FROM #excel_preserved e
+            JOIN dbo.positions p WITH (HOLDLOCK) ON p.id=e.position_id
+            LEFT JOIN dbo.procurement q WITH (HOLDLOCK) ON q.position_id=p.id)
+            SELECT CASE WHEN EXISTS(SELECT * FROM #excel_preserved EXCEPT SELECT * FROM actual)
+                OR EXISTS(SELECT * FROM actual EXCEPT SELECT * FROM #excel_preserved)
+                THEN CAST(1 AS bigint) ELSE CAST(0 AS bigint) END;", conn, tx);
+        verify.CommandTimeout = 180;
+        if (SqlInteger.RequireInt64(verify.ExecuteScalar()) != 0)
+            throw new DBConcurrencyException("Excel: изменились цены, реквизиты или закупка существующей позиции. Операция отменена целиком.");
+    }
+
     // A supplier assignment alone is not an order. Only an uncommitted buy
     // plan is eligible; missing/unknown states and any purchase evidence block.
     // The identical predicate is used in preview, transaction and Undo.
@@ -265,7 +323,15 @@ public static partial class SqlServerExcelExistingUpdate
         var edits = chosen.Where(x => x.Action == ExcelExistingAction.ApplyQuantity).ToArray();
         var adds = chosen.Where(x => x.Action == ExcelExistingAction.AddPosition).ToArray();
         var createdAreaIds = new List<long>();
-        var quantitySnapshot = PrepareAreaEdits(conn, tx, plan.ContractId, areaMode, edits, cancellationToken);
+        Dictionary<int, (long Home, string Key, long? SummaryId)>? initialAreaTargets = null;
+        var quantitySnapshot = PrepareAreaEdits(conn, tx, plan.ContractId, areaMode, edits, cancellationToken,
+            adds.Length > 0 ? area => initialAreaTargets = AreaAdditionTargets(area, adds) : null);
+        // Area additions may update an existing summary even without a selected quantity edit.
+        // Capture those original IDs before the first business DML, reusing the initial projection.
+        var additionalPreservedIds = initialAreaTargets is null ? Array.Empty<long>() :
+            initialAreaTargets.Values.Where(x => x.SummaryId.HasValue).Select(x => x.SummaryId.GetValueOrDefault())
+                .Except(quantitySnapshot.Select(x => x.Id)).ToArray();
+        var hasExistingPreservedTargets = quantitySnapshot.Length > 0 || additionalPreservedIds.Length > 0;
         using (var create = new SqlCommand(
             @"CREATE TABLE #excel_changes(
                 id BIGINT NOT NULL PRIMARY KEY, sy BIGINT NOT NULL, parent BIGINT NULL,
@@ -286,6 +352,16 @@ public static partial class SqlServerExcelExistingUpdate
               CREATE TABLE #excel_new_ids(idx INT NOT NULL PRIMARY KEY,id BIGINT NOT NULL);", conn, tx))
             create.ExecuteNonQuery();
 
+        if (additionalPreservedIds.Length > 0)
+        {
+            using (var create = new SqlCommand(
+                "CREATE TABLE #excel_area_preserve(id bigint NOT NULL PRIMARY KEY)", conn, tx))
+                create.ExecuteNonQuery();
+            var ids = new DataTable();
+            ids.Columns.Add("id", typeof(long));
+            foreach (var id in additionalPreservedIds) ids.Rows.Add(id);
+            BulkCopy(conn, tx, "#excel_area_preserve", ids);
+        }
         if (quantitySnapshot.Length > 0)
         {
             var table = new DataTable();
@@ -341,6 +417,7 @@ public static partial class SqlServerExcelExistingUpdate
                 if (SqlInteger.RequireInt64(validate.ExecuteScalar()) != 0)
                     throw new DBConcurrencyException("Позиция, формула или связь изменились. Импорт отменён целиком.");
             }
+            CaptureExistingPreserved(conn, tx, undo: false, additionalAreaTargets: additionalPreservedIds.Length > 0);
             using (var update = new SqlCommand(
                 @"UPDATE p SET qty=e.new_qty,extra_json=e.new_extra
                   FROM dbo.positions p JOIN #excel_changes e ON e.id=p.id", conn, tx))
@@ -361,12 +438,19 @@ public static partial class SqlServerExcelExistingUpdate
             }
         }
 
+        if (quantitySnapshot.Length == 0 && additionalPreservedIds.Length > 0)
+            CaptureExistingPreserved(conn, tx, undo: false, additionalAreaTargets: true);
+
         if (adds.Length > 0)
         {
             ExcelExistingAreaProjection? additionProjection = null;
             if (areaMode != "")
             {
                 additionProjection = ReadSpecificationRows(conn, tx, plan.ContractId, areaMode, cancellationToken);
+                var actualTargets = AreaAdditionTargets(additionProjection, adds);
+                if (initialAreaTargets is null || actualTargets.Count != initialAreaTargets.Count ||
+                    actualTargets.Any(pair => !initialAreaTargets.TryGetValue(pair.Key, out var initial) || initial != pair.Value))
+                    throw new DBConcurrencyException("Целевые группы м² изменились в ходе импорта.");
                 var freshAdds = ExcelExistingUpdatePlan.Build(plan.ContractId, plan.Revision, plan.FileSha256,
                     additionProjection.Rows, adds.Select(d => d.Source!).ToArray(),
                     additionProjection.InsertionSystems, additionBlocker: additionProjection.AdditionIssue,
@@ -555,6 +639,7 @@ public static partial class SqlServerExcelExistingUpdate
             if (evidence.ExecuteNonQuery() != 1)
                 throw new DBConcurrencyException("Снимок отката Excel не записан.");
         }
+        if (hasExistingPreservedTargets) VerifyExistingPreserved(conn, tx);
         cancellationToken.ThrowIfCancellationRequested();
         // Do not observe cancellation after this point: an exception from Commit may
         // mean the server committed while the client lost its acknowledgement.
@@ -571,6 +656,19 @@ public static partial class SqlServerExcelExistingUpdate
         { MergedConcurrentChanges = lockedRevision != plan.Revision };
     }
 
+    private static Dictionary<int, (long Home, string Key, long? SummaryId)> AreaAdditionTargets(
+        ExcelExistingAreaProjection projection, IReadOnlyList<ExcelExistingDifference> adds)
+    {
+        var result = new Dictionary<int, (long Home, string Key, long? SummaryId)>();
+        foreach (var difference in adds)
+        {
+            var source = difference.Source!;
+            if (projection.ResolveAddition(source) is { } target)
+                result.Add(source.Ordinal, (target.Home, target.Key, target.Summary?.Id));
+        }
+        return result;
+    }
+
     private static void CommonParams(SqlCommand cmd, long contractId, long objectId, string planId)
     {
         var user = Environment.UserName;
@@ -585,7 +683,7 @@ public static partial class SqlServerExcelExistingUpdate
     {
         // This helper stages data only. Business DML must follow through the
         // guarded SQL statements, not through a trigger-skipping bulk target.
-        if (destination is not ("#excel_changes" or "#excel_new" or "#excel_undo_qty" or "#excel_area_moves"))
+        if (destination is not ("#excel_changes" or "#excel_new" or "#excel_undo_qty" or "#excel_area_moves" or "#excel_area_preserve"))
             throw new ArgumentException("Expected a reviewed temporary Excel staging table.", nameof(destination));
         using var copy = new SqlBulkCopy(conn, SqlBulkCopyOptions.Default, tx)
         {

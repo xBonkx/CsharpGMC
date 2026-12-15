@@ -102,7 +102,41 @@ public sealed class ExcelImportSqlSafetyTests
         Assert.True(scoped >= 0 && legacy > scoped);
         Assert.Contains("SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command)", route[scoped..legacy]);
         Assert.Contains("return;", route[scoped..legacy]);
-        Assert.Contains("scoped mode never falls through", Read("EstimateView.Import.cs"));
+        var entry = Read("EstimateView.Import.cs");
+        Assert.Contains("scoped mode never falls through", entry);
+        var capture = entry.IndexOf("bool RouteIdentityCurrent()", StringComparison.Ordinal);
+        var commit = entry.IndexOf("GridEditInteraction.TryCommitEditor", StringComparison.Ordinal);
+        var picker = entry.IndexOf("picker.ShowDialog", StringComparison.Ordinal);
+        var scopedDispatch = entry.IndexOf("ImportStructuredExcelFile(picker.FileName, revision, null, RouteIdentityCurrent)", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && commit > capture && picker > commit && scopedDispatch > picker);
+        Assert.Contains("nonce == _scopedReadNonce", entry[capture..commit]);
+        Assert.Contains("owner == _scopedSession", entry[capture..commit]);
+        Assert.Contains("connection == _sqlConnectionString && contract == _contractId", entry[capture..commit]);
+        Assert.Contains("ReferenceEquals(cursor, _scopedCursor)", entry[capture..commit]);
+        Assert.Contains("ReferenceEquals(original, _scopedExcelAppendOriginal)", entry[capture..commit]);
+        Assert.Contains("!RouteIdentityCurrent() || !CanStartScopedExcelAppend(snapshot)", entry[picker..scopedDispatch]);
+        Assert.Equal(2, entry.Split("ImportStructuredExcelFile(dialog.FileName, revision, baseline, RouteIdentityCurrent)").Length - 1);
+        Assert.Contains("mode == MessageBoxResult.Cancel || !RouteIdentityCurrent()", entry);
+        Assert.Contains("if (!RouteIdentityCurrent() || (_bulkInsertPreview is not null", entry);
+        Assert.Contains("connection, contract, systemId, afterId, copied, revision, baseline", entry);
+        Assert.Contains("if (!routeIdentityCurrent() || _estimate is not { } snapshot)", route);
+        Assert.Contains("bool Current() => routeIdentityCurrent()", route);
+        Assert.Contains("if (!routeIdentityCurrent() || !CommandWriteCurrent(snapshot, revision))", route);
+        Assert.Contains("connection, contract, sourcePath, blocks, revision", route);
+        var shell = Read("MainWindow.ExcelImport.cs");
+        Assert.Contains("!_startupClosed && SqlWritesEnabled", shell);
+        Assert.Contains("ReferenceEquals(server, _serverConn) && ReferenceEquals(page, PageHost.Content)", shell);
+        Assert.Contains("visit == _estimateOpenGeneration", shell);
+        var progress = shell.IndexOf("var progress = ImportProgressWindow", StringComparison.Ordinal);
+        var guard = shell.IndexOf("if (!ContextCurrent()) return;", progress, StringComparison.Ordinal);
+        var dispatch = shell.IndexOf("SqlServerExcelImport.Import(", progress, StringComparison.Ordinal);
+        var publishGuard = shell.IndexOf("if (!ContextCurrent()) return;", dispatch, StringComparison.Ordinal);
+        var publish = shell.IndexOf("ReloadAndSelect(checked((int)saved.ObjectId))", dispatch, StringComparison.Ordinal);
+        Assert.True(progress >= 0 && guard > progress && dispatch > guard && publishGuard > dispatch && publish > publishGuard);
+        var spec = Read("EstimateView.SpecificationUpdate.cs");
+        Assert.Contains("connection == _sqlConnectionString && contract == _contractId && objectId == _objectId", spec);
+        Assert.Contains("objectId, connection, path, fingerprint", spec);
+        Assert.Contains("SqlServerExcelExistingUpdate.Apply(connection, path, plan", spec);
     }
 
     [Fact]

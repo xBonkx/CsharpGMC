@@ -27,5 +27,26 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("displayedOrder != _materialsOrderVersion", guard);
         Assert.Contains(".SequenceEqual(selectedRows, ReferenceEqualityComparer.Instance)", guard);
         Assert.Contains("MaterialsSelectedIds().OrderBy", guard);
+
+        var owned = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.App/EstimateView.Materials.Supplier.cs"));
+        var feed = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.App/EstimateView.ScopedMaterialsFeed.cs"));
+        Assert.Contains("ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token)", feed);
+        Assert.Contains("_scopedMaterialsSupplier = scoped.Suppliers", feed);
+        Assert.Contains("SqlProcurementFeedProjection.CaptureEligibleOwned", owned);
+        Assert.Contains("ReferenceEquals(basis.Cursor, cursor)", owned);
+        Assert.Contains("original.SupplierName ?? \"\", source.Supplier", owned);
+        Assert.Contains("original.ProcurementId == source.NativeProcurementId", owned);
+        Assert.Contains("p.NativeProcurementId is > 0", owned);
+        Assert.Contains("captureProcurementIdentity: enabledKinds.Contains", feed);
+        Assert.Contains("_materialsMode != \"same\"", owned);
+        Assert.Contains("SequenceEqual(ids)", owned);
+        Assert.Contains("AssignOwnedMaterialSupplier(nonce", owned);
+        Assert.Contains("SqlSupplierChoice.TryResolveDirectoryName", owned);
+        Assert.DoesNotContain("SetSupplierBatch", owned);
+        Assert.Contains("await AssignScopedMaterialsSupplierAsync()", capture);
+        Assert.Contains("editor.Field == \"supplier\" && !ReferenceEquals(editor.SupplierBasis", source);
+        Assert.Contains("field == \"supplier\" && !ReferenceEquals(supplierBasis", source);
+        Assert.Contains("!current.SequenceEqual(selection, ReferenceEqualityComparer.Instance)", owned);
+        Assert.Contains("await SubmitScopedMaterialsSelectionAsync(\"supplier\"", owned);
     }
 }

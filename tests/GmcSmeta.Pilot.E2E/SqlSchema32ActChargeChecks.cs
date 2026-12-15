@@ -1017,6 +1017,12 @@ internal static class SqlSchema32ActChargeChecks
             var sheet=SqlServerActs.ActSheet(conn,act,contract,ct,rules,totals!.Form,tx);
             var details=SqlServerActs.ReadDetails(conn,act,ct,tx,32);
             var (summary,extras)=SqlServerActs.SummaryWithExtras(conn,contract,ct,acts,rules,totals.Form,tx,32);
+            var standaloneClosed=SqlServerActs.ClosedByActs(conn,contract,act,tx,ct);
+            var standaloneIssued=SqlServerActs.ReadIssued(conn,contract,tx,ct);
+            Check(sheet.Positions.All(row=>row.ClosedByOthers==standaloneClosed.GetValueOrDefault(row.PositionId) &&
+                row.Issued==standaloneIssued.GetValueOrDefault(row.PositionId)) &&
+                summary.Positions.All(row=>row.Issued==standaloneIssued.GetValueOrDefault(row.PositionId)),
+                "Batched KS reads changed standalone closed or issued quantities.");
             return (cursor,acts,sheet,details,summary,extras);
         },default));
         var displayed=view.sheet.Positions.Single(row=>row.PositionId==positions.Single());
@@ -1055,11 +1061,22 @@ internal static class SqlSchema32ActChargeChecks
         var groupKey=GmcSmeta.Core.Domain.KsWorkspaceProjection.GroupKey(printAct);
         var groupPrint=Await(SqlServerKsPrintData.ReadOwnedGroupAsync(cs,nonce,view.cursor,contract,groupKey));
         var memberGroup=Await(SqlServerKsPrintData.ReadOwnedActAsync(cs,nonce,view.cursor,contract,act,
-            printAct.Number,printAct.Date,single:false,forceGroup:true));
+            printAct.Number,printAct.Date,single:false,forceGroup:true,expectedGroup:groupKey));
         Check(groupPrint.Report.Key==groupKey && groupPrint.Report.Acts.Any(a=>a.Id==act) &&
             memberGroup.Report.PeriodGross==groupPrint.Report.PeriodGross &&
             memberGroup.Lines.SequenceEqual(groupPrint.Lines),
             "Scoped saved-group and member-based print differ.");
+        // Exact member number and date alone are not sufficient: the same
+        // act can be reassigned to another KS-3 without changing either.
+        var staleGroupRefused=false;
+        try
+        {
+            _=Await(SqlServerKsPrintData.ReadOwnedActAsync(cs,nonce,view.cursor,contract,act,
+                printAct.Number,printAct.Date,single:false,forceGroup:true,expectedGroup:groupKey+"-stale"));
+        }
+        catch(InvalidOperationException ex) when(ex.Message=="КС-2 перенесена в другую КС-3. Обновите список актов.")
+        { staleGroupRefused=true; }
+        Check(staleGroupRefused,"Member report silently changed its displayed KS-3 group.");
         try
         {
             _=Await(SqlServerKsPrintData.ReadOwnedGroupAsync(cs,nonce,view.cursor,contract,"999",
@@ -1111,8 +1128,40 @@ internal static class SqlSchema32ActChargeChecks
         Check(SqlWriteReceipt.IsConfirmed(peer,signaturePeerQtyUndo.Intent,
             SqlWriteExecutor.Execute(cs,signaturePeerQtyUndo.Intent,signaturePeerQtyUndo)),
             "Signature peer quantity restoration failed.");
+        // The same reviewed act must remain financially unchanged after
+        // both signature transitions, including native neighboring charges.
+        void RefuseSignatureCollateral(SqlActSignatureCommand command)
+        {
+            var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prior=SqlWritePreparation.Read(conn,fault,prepared.ExecutionScope,prepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Signature fault requires exact admission.");
+            var id=act.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_signature_collateral ON dbo.acts AFTER UPDATE AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    IF TRIGGER_NESTLEVEL()>1 RETURN;
+                    IF NOT UPDATE(signed) RETURN;
+                    UPDATE a SET transport_amount=ISNULL(a.transport_amount,0)+1
+                    FROM dbo.acts a JOIN inserted i ON i.id=a.id WHERE i.id={id};
+                END;
+                """,conn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=command.Apply(conn,fault,prepared.Intent); }
+            catch(InvalidDataException ex) when(ex.Message=="Signature changed an unjournaled dependency.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Signature accepted a trigger-modified neighboring amount.");
+        }
         var signatureBefore=Canonical();
         var sign=Signature(SignatureBasis(),true);
+        RefuseSignatureCollateral(sign);
+        Check(Canonical()==signatureBefore,"Rejected sign changed the act.");
         var pendingCharge=Make(Capture(SqlActChargeField.Transport),77m,peer);
         var pendingQuantity=Quantity(Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,contract,act,positions)),0.5m,peer);
         Check(sign.PrepareScope(sign.Intent).ConflictsWith(pendingCharge.PrepareScope(pendingCharge.Intent)) &&
@@ -1135,6 +1184,8 @@ internal static class SqlSchema32ActChargeChecks
         Refuse(()=>Capture(SqlActChargeField.Pnr));
         Refuse(()=>Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,contract,act,positions)));
         var unsign=Signature(SignatureBasis(),false);
+        RefuseSignatureCollateral(unsign);
+        Check(Canonical()==(signatureBefore with { Signed=true }),"Rejected unsign changed the act.");
         var unsignAck=ExecuteSignature(unsign);
         Check(SqlWriteReceipt.IsConfirmed(session,unsign.Intent,unsignAck) && Canonical()==signatureBefore,
             "Explicit signature reversal did not restore original status and amounts.");
@@ -1163,6 +1214,28 @@ internal static class SqlSchema32ActChargeChecks
             Check(enable.ExecuteNonQuery()==1,"Exact lifecycle registration missing.");
             tx.Commit();
         }
+        void RefuseLifecycleAuditCollateral(ISqlWriteAdapter adapter,SqlWriteIntent intent,string mutation,string error)
+        {
+            var prepared=SqlWriteExecutor.Prepare(intent,adapter);
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prior=SqlWritePreparation.Read(conn,fault,prepared.ExecutionScope,prepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Lifecycle fault requires exact admission.");
+            using var trigger=new SqlCommand("""
+                CREATE TRIGGER dbo.s1_fixture_lifecycle_audit_collateral ON dbo.change_log AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    IF TRIGGER_NESTLEVEL()>1 RETURN;
+                """+mutation+"; END;",conn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=adapter.Apply(conn,fault,intent); }
+            catch(Exception ex) when(ex.Message==error) { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Lifecycle accepted an audit-trigger modified persisted value.");
+        }
         var mainCreation=Creation(linked[0]);
         var annexCreation=Creation(linked[1]);
         var create=Create(mainCreation,session);
@@ -1172,6 +1245,20 @@ internal static class SqlSchema32ActChargeChecks
         var independentCreate=Create(Creation(contract),peer);
         Check(!create.PrepareScope(create.Intent).ConflictsWith(independentCreate.PrepareScope(independentCreate.Intent)),
             "Independent legal creation scopes conflict.");
+        RefuseLifecycleAuditCollateral(create,create.Intent,
+            "UPDATE a SET number=N'9999' FROM dbo.acts a JOIN inserted i ON i.entity_id=a.id WHERE i.entity=N'act' AND i.action=N'create'",
+            "Новая КС не соответствует подтверждённой операции.");
+        var creationPeerId=mainCreation.Scope.Acts.First().Id;
+        // The overview omits note and can round native FLOAT values. Neither
+        // change may escape the transaction-local peer witness.
+        RefuseLifecycleAuditCollateral(create,create.Intent,
+            $"UPDATE dbo.acts SET note=N'R08 collateral note' WHERE id={creationPeerId} AND EXISTS(SELECT 1 FROM inserted WHERE entity=N'act' AND action=N'create')",
+            "Создание КС-2 изменило точные строки или реквизиты соседних актов.");
+        RefuseLifecycleAuditCollateral(create,create.Intent,
+            $"UPDATE dbo.acts SET pnr_amount=ISNULL(pnr_amount,0)+0.0000001 WHERE id={creationPeerId} AND EXISTS(SELECT 1 FROM inserted WHERE entity=N'act' AND action=N'create')",
+            "Создание КС-2 изменило точные строки или реквизиты соседних актов.");
+        Check(SqlServerKsContractScope.MatchesGroupWrite(mainCreation.Scope,Creation(linked[0]).Scope),
+            "Rejected creation changed the legal scope.");
         var created=Lifecycle(create);
         Check(SqlWriteReceipt.IsConfirmed(session,create.Intent,created),"Creation not confirmed: "+created.ErrorType);
         var independentCreated=Lifecycle(independentCreate);
@@ -1201,6 +1288,28 @@ internal static class SqlSchema32ActChargeChecks
             linked[0],createdId,[mainRoot])),1m,session);
         var newQtyAck=SqlWriteExecutor.Execute(cs,newQty.Intent,newQty);
         Check(SqlWriteReceipt.IsConfirmed(session,newQty.Intent,newQtyAck),"Created act did not accept ordinary volumes.");
+        var nativeDeleteBasis=Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],createdId));
+        var nativeDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,nativeDeleteBasis,Guid.NewGuid(),session);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prepared=SqlWriteExecutor.Prepare(nativeDelete.Intent,nativeDelete);
+            var prior=SqlWritePreparation.Read(conn,fault,prepared.ExecutionScope,prepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Native deletion fault requires exact admission.");
+            using var drift=new SqlCommand("UPDATE dbo.act_lines SET qty=qty+0.00000001 WHERE act_id=@act",conn,fault);
+            drift.Parameters.Add("@act",SqlDbType.BigInt).Value=createdId;
+            Check(SqlDmlCount.Execute(drift)==1,"Exact native deletion drift missing.");
+            var rounded=SqlActSignatureCommand.Read(conn,fault,linked[0],createdId,includeAudit:false);
+            Check(rounded.Digest==nativeDeleteBasis.Digest,"Fixture drift must remain invisible in the rounded projection.");
+            var refused=false;
+            try { _=nativeDelete.Apply(conn,fault,nativeDelete.Intent); }
+            catch(SqlWriteDependencyException ex) when(ex.Message=="Изменились точные исходные строки удаляемой КС-2.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Deletion admitted changed native line hidden by rounding.");
+        }
         var newSign=Signature(Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],createdId)),true);
         Check(SqlWriteReceipt.IsConfirmed(session,newSign.Intent,ExecuteSignature(newSign)),"Created act did not sign.");
         try
@@ -1216,6 +1325,14 @@ internal static class SqlSchema32ActChargeChecks
             Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],createdId)),Guid.NewGuid(),session);
         var delayedDeletedCharge=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[0],createdId,
             SqlActChargeField.Pnr)),14m,peer);
+        var beforeDeleteFault=Creation(linked[0]).Scope;
+        RefuseLifecycleAuditCollateral(delete,delete.Intent,
+            "UPDATE a SET pnr_amount=ISNULL(a.pnr_amount,0)+1 FROM dbo.acts a WHERE a.id="+
+            linked[3].ToString(System.Globalization.CultureInfo.InvariantCulture)+
+            " AND EXISTS(SELECT 1 FROM inserted i WHERE i.entity=N'act' AND i.action=N'delete')",
+            "Удаление КС-2 изменило соседние акты или юридические связи.");
+        Check(SqlServerKsContractScope.MatchesGroupWrite(beforeDeleteFault,Creation(linked[0]).Scope),
+            "Rejected deletion changed surviving legal acts.");
         var deleted=Lifecycle(delete);
         Check(SqlWriteReceipt.IsConfirmed(session,delete.Intent,deleted) && Lifecycle(delete).AlreadyRecorded &&
             Creation(linked[0]).Scope.Acts.All(a=>a.Id!=createdId) &&
@@ -1324,6 +1441,25 @@ internal static class SqlSchema32ActChargeChecks
             GmcSmeta.Core.Domain.KsWorkspaceProjection.Build(orderedBasis.Scope.Acts)
                 .Single(g=>g.Key=="1").Acts.Select(a=>a.Id).SequenceEqual(members.Reverse()),
             "KS-3 order or replay mismatch.");
+        // A natural KS-3 may have order metadata without explicit membership.
+        var orderOnlyCreate=Create(Creation(linked[0]),session);
+        var orderOnlyAck=Lifecycle(orderOnlyCreate);
+        Check(SqlWriteReceipt.IsConfirmed(session,orderOnlyCreate.Intent,orderOnlyAck),"Ordered draft fixture creation failed.");
+        var orderOnlyId=Await(orderOnlyCreate.ReadConfirmedCreatedIdAsync(cs,session,orderOnlyAck));
+        var orderedIds=members.Reverse().Append(orderOnlyId).ToArray();
+        GroupApplied(GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Order,"1",orderedIds,session));
+        var orderOnlyBasis=Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],orderOnlyId));
+        Check(orderOnlyBasis.Header.Identity.ExplicitGroup is null && orderOnlyBasis.LegalScope is not null,
+            "Natural ordered draft lacked exact deletion scope.");
+        var orderOnlyDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,orderOnlyBasis,Guid.NewGuid(),session);
+        var orderOnlyResult=Lifecycle(orderOnlyDelete);
+        var orderOnlyAfter=GroupBasis(linked[0]);
+        Check(SqlWriteReceipt.IsConfirmed(session,orderOnlyDelete.Intent,orderOnlyResult) &&
+            orderOnlyResult.Receipt!.Changes.Count==2 &&
+            orderOnlyAfter.Ledger==orderedBasis.Ledger &&
+            SqlServerKsExplicitGroups.ParseOrder(orderOnlyAfter.Order)["1"].SequenceEqual(members.Reverse()) &&
+            orderOnlyAfter.Scope.Acts.All(a=>a.Id!=orderOnlyId),
+            "Order-only deletion rewrote the explicit ledger or left a deleted member.");
         var deductionsGroup=GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Deductions,"1",members,
             session,deductions:new(1m,2m));
         var deductionAck=GroupApplied(deductionsGroup);
@@ -1340,8 +1476,19 @@ internal static class SqlSchema32ActChargeChecks
         Check(groupAfter.Scope.ExplicitGroups.Groups.Single(g=>g.Number=="3").Members.Select(m=>m.ActId).ToHashSet().SetEquals(members) &&
             groupAfter.Scope.Acts.Single(a=>a.Id==linked[2]).Number=="1.1" &&
             groupAfter.Scope.Acts.Single(a=>a.Id==linked[3]).Number=="1.2","KS-3 rename changed native KS-2 numbers.");
-        GroupApplied(GroupEdit(groupAfter,SqlServerKsExplicitGroups.GroupOperation.Dissolve,"3",members,session));
-        Check(GroupBasis(linked[0]).Scope.ExplicitGroups.Groups.Length==0,"KS-3 dissolve failed.");
+        var dissolveGroup=GroupEdit(groupAfter,SqlServerKsExplicitGroups.GroupOperation.Dissolve,"3",members,session);
+        var staleDissolveGroup=GroupEdit(groupAfter,SqlServerKsExplicitGroups.GroupOperation.Dissolve,"3",members,peer);
+        var dissolveGroupAck=GroupApplied(dissolveGroup);
+        var dissolvedGroupBasis=GroupBasis(linked[0]);
+        Check(dissolveGroup.MatchesReadback(session,dissolveGroupAck,dissolvedGroupBasis) &&
+            dissolvedGroupBasis.Scope.ExplicitGroups.Groups.Length==0 &&
+            dissolvedGroupBasis.Order==groupAfter.Order && dissolvedGroupBasis.Initial==groupAfter.Initial &&
+            groupAfter.Scope.Acts.OrderBy(a=>a.Id).Select(a=>(a.Id,a.ContractId,a.Number,a.Date,a.Total,a.Signed))
+                .SequenceEqual(dissolvedGroupBasis.Scope.Acts.OrderBy(a=>a.Id)
+                    .Select(a=>(a.Id,a.ContractId,a.Number,a.Date,a.Total,a.Signed))) &&
+            GroupWrite(dissolveGroup).AlreadyRecorded &&
+            GroupWrite(staleDissolveGroup).State==SqlWriteExecutionState.Rejected,
+            "KS-3 dissolve lost native acts, accepted stale input or failed exact receipt/readback.");
         // The last dissolved ledger and stored order are not a financial
         // override. Ordinary cell writes must become available again.
         var reopenedCharge=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,
@@ -1479,6 +1626,14 @@ internal static class SqlSchema32ActChargeChecks
             linked[1],linked[3],SqlActChargeField.Pnr)),29m,peer);
         Check(!props.PrepareScope(props.Intent).ConflictsWith(unrelatedPropsPeer.PrepareScope(unrelatedPropsPeer.Intent)),
             "DS text change locked the peer document.");
+        var propsBeforeFault=PropertiesBasis();
+        RefuseLifecycleAuditCollateral(props,props.Intent,
+            "UPDATE a SET transport_amount=ISNULL(a.transport_amount,0)+1 FROM dbo.acts a JOIN inserted i ON i.entity_id=a.id WHERE i.entity=N'act' AND i.action=N'edit'",
+            "Изменились точные финансовые суммы при сохранении реквизитов КС-2.");
+        var propsAfterFault=PropertiesBasis();
+        Check(propsAfterFault.Native==propsBeforeFault.Native &&
+            SqlServerKsContractScope.MatchesGroupWrite(propsBeforeFault.Scope,propsAfterFault.Scope),
+            "Rejected property edit changed the legal scope.");
         var propsAck=PropsWrite(props);
         Check(SqlWriteReceipt.IsConfirmed(session,props.Intent,propsAck) && PropsWrite(props).AlreadyRecorded &&
             PropertiesBasis().Native.DsExtra=="S-01 properties" &&
@@ -2500,19 +2655,19 @@ internal static class SqlSchema32ActChargeChecks
             "Extra lifecycle changed other rows or SMR.");
         var retainedExtra=AddExtra("R04 protected linked extra",session);
         var retainedId=Await(retainedExtra.ReadConfirmedCreatedIdAsync(cs,session,ExtraApplied(retainedExtra)));
-        void RetainedFixtureSql(string sql)
+        void RetainedFixtureSql(string sql,long? positionId=null)
         {
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
             using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
             SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
             using var cmd=new SqlCommand(sql,conn,tx);
-            cmd.Parameters.Add("@pos",SqlDbType.BigInt).Value=retainedId;
+            cmd.Parameters.Add("@pos",SqlDbType.BigInt).Value=positionId??retainedId;
             cmd.Parameters.Add("@system",SqlDbType.BigInt).Value=sectionId;
             cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=linked[1];
             cmd.ExecuteNonQuery();
             tx.Commit();
         }
-        RetainedFixtureSql("""
+        const string protectedSeed="""
             INSERT dbo.procurement(position_id,note) VALUES(@pos,N'keep purchase');
             DECLARE @shipment bigint;
             INSERT dbo.shipments(object_id,number,fixed)
@@ -2524,7 +2679,8 @@ internal static class SqlSchema32ActChargeChecks
                 VALUES(@pos,N'out',1,@shipment,N'keep movement');
             INSERT dbo.positions(system_id,parent_id,name,qty,out_of_kp)
                 VALUES(@system,@pos,N'keep child',1,1);
-            """);
+            """;
+        RetainedFixtureSql(protectedSeed);
         var retainedBasis=LinkedDeleteBasis(retainedId);
         Check(retainedBasis.Positions.Single(p=>p.Id==retainedId) is {Unsafe:true,RetainOnDelete:true} &&
             retainedBasis.ProtectedDeletion is {Count:5},"Missing native protected link and fixed shipment header proof.");
@@ -2556,7 +2712,7 @@ internal static class SqlSchema32ActChargeChecks
                 c.Target.Id==retainedId && c.Target.Field=="qty" && Equals(c.After.Value,0d)),
             "Deletion changed linked procurement, fixed shipment, movement or child instead of retaining the position.");
         Pass("s1_schema32_act_extra_retains_protected_native_references");
-        RetainedFixtureSql("""
+        const string protectedCleanup="""
             DECLARE @shipment bigint=(SELECT shipment_id FROM dbo.shipment_lines WHERE position_id=@pos);
             DELETE FROM dbo.movements WHERE position_id=@pos;
             DELETE FROM dbo.shipment_lines WHERE position_id=@pos;
@@ -2564,7 +2720,8 @@ internal static class SqlSchema32ActChargeChecks
             DELETE FROM dbo.procurement WHERE position_id=@pos;
             DELETE FROM dbo.positions WHERE parent_id=@pos;
             DELETE FROM dbo.positions WHERE id=@pos;
-            """);
+            """;
+        RetainedFixtureSql(protectedCleanup);
         // A numeric or linked expression evaluating to zero follows the
         // old graph recalculation policy. The explicit menu command does not.
         var graphTarget=CreateMovementProbe("R04 graph target");
@@ -2720,6 +2877,9 @@ internal static class SqlSchema32ActChargeChecks
         var wholeExtra=AddExtra("Whole act owned extra",session);
         var wholeAck=ExtraApplied(wholeExtra);
         var wholeId=Await(wholeExtra.ReadConfirmedCreatedIdAsync(cs,session,wholeAck));
+        var wholeProtected=AddExtra("Whole act protected extra",session);
+        var wholeProtectedId=Await(wholeProtected.ReadConfirmedCreatedIdAsync(cs,session,ExtraApplied(wholeProtected)));
+        RetainedFixtureSql(protectedSeed,wholeProtectedId);
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
@@ -2736,8 +2896,9 @@ internal static class SqlSchema32ActChargeChecks
         }
         var wholeBasis=Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId));
         var wholeCascade=Await(SqlActLifecycleCommand.CaptureDeletionExtrasAsync(cs,nonce,wholeBasis));
-        Check(wholeCascade.Ids.Count==2 && wholeCascade.Ids.Contains(wholeId) && wholeCascade.Ids.Contains(sharedId),
-            "Whole-act deletion missed extra membership.");
+        Check(wholeCascade.Ids.Count==3 && wholeCascade.Ids.Contains(wholeId) && wholeCascade.Ids.Contains(sharedId) &&
+            wholeCascade.Ids.Contains(wholeProtectedId) && wholeCascade.ProtectedLinks is { Count:5 },
+            "Whole-act deletion missed extra or protected membership.");
         var wholeDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,wholeBasis,Guid.NewGuid(),session,wholeCascade);
         // A changed signed peer must invalidate the reviewed cascade, even when the current draft is untouched.
         void SeedWholePeerPrice(double price)
@@ -2752,20 +2913,40 @@ internal static class SqlSchema32ActChargeChecks
             Check(seed.ExecuteNonQuery()==1,"Missing signed peer in whole deletion fixture.");
             tx.Commit();
         }
+        RetainedFixtureSql("UPDATE dbo.procurement SET note=N'changed whole purchase' WHERE position_id=@pos;",wholeProtectedId);
+        Check(Lifecycle(wholeDelete).State==SqlWriteExecutionState.Rejected,
+            "Same-count protected reference change admitted whole-act deletion.");
+        RetainedFixtureSql("UPDATE dbo.procurement SET note=N'keep purchase' WHERE position_id=@pos;",wholeProtectedId);
         SeedWholePeerPrice(8.75d);
         Check(Lifecycle(wholeDelete).State==SqlWriteExecutionState.Rejected && ExtraBasis().Positions.Any(p=>p.Id==wholeId),
             "Stale whole-act extra cascade deleted the draft.");
         SeedWholePeerPrice(8.5d);
+        // Full-act removal drops own formulas but preserves the signed peer's
+        // exact ordinary-source formula and all protected linked rows.
+        var wholeOwnFormula="@"+linked[5]+"*0+2";
+        var wholePeerFormula="@"+linked[5]+"*0+3";
+        SeedExtraFormula(extraActId,wholeProtectedId,wholeOwnFormula);
+        SeedExtraFormula(linked[4],sharedId,wholePeerFormula);
         wholeBasis=Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId));
         wholeCascade=Await(SqlActLifecycleCommand.CaptureDeletionExtrasAsync(cs,nonce,wholeBasis));
+        Check(wholeCascade.OwnDeletedLines!.Single(l=>l.PositionId==wholeProtectedId).Formula==wholeOwnFormula &&
+            wholeCascade.PeerLines.Single(p=>p.Line.PositionId==sharedId).Line.Formula==wholePeerFormula,
+            "Whole-act deletion lost exact linked formula evidence.");
         wholeDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,wholeBasis,Guid.NewGuid(),session,wholeCascade);
         var wholeDeleteAck=Lifecycle(wholeDelete);
         Check(SqlWriteReceipt.IsConfirmed(session,wholeDelete.Intent,wholeDeleteAck),"Whole extra draft deletion failed.");
         var wholeAfter=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
             SqlActExtraCommand.ReadDeletionCascade(conn,tx,linked[1],extraActId,wholeCascade.Ids,ct),default));
         wholeCascade.VerifyAfter(wholeAfter);
-        Check(wholeAfter.Positions.Single().Id==sharedId && wholeAfter.Positions.Single().Qty==3d &&
-            wholeAfter.PeerLines.SequenceEqual(sharedBasis.PeerLines),"Whole-act deletion damaged signed history.");
+        Check(wholeAfter.Positions.Count==2 && wholeAfter.Positions.Single(p=>p.Id==sharedId).Qty==3d &&
+            wholeAfter.Positions.Single(p=>p.Id==wholeProtectedId) is { Qty:0d,RetainOnDelete:true } &&
+            wholeAfter.Positions.All(p=>p.Id!=wholeId) &&
+            wholeAfter.PeerLines.SequenceEqual(wholeCascade.PeerLines) &&
+            wholeAfter.ProtectedLinks==wholeCascade.ProtectedLinks &&
+            wholeDeleteAck.Receipt!.Changes.Any(ch=>ch.Target.Id==wholeProtectedId &&
+                ch.Target.Entity==SqlWriteEntity.Position && ch.Target.Field=="qty" && Equals(ch.After.Value,0d)),
+            "Whole-act deletion damaged signed history or protected linked rows.");
+        RetainedFixtureSql(protectedCleanup,wholeProtectedId);
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {

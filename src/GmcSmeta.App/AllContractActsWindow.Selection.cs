@@ -44,19 +44,31 @@ public partial class AllContractActsWindow
         _scope?.Documents ?? Array.Empty<SqlServerKsContractScope.Document>();
 
     internal sealed record CreationTarget(SqlServerKsContractScope.Scope Scope,
-        SqlServerKsContractScope.Document Document);
+        SqlServerKsContractScope.Document Document,SqlWriteFeedCursor? Cursor=null);
 
     internal CreationTarget? CaptureCreationTarget(long documentId)
     {
-        if (!CanUseTree || _scope is not { } scope || string.IsNullOrWhiteSpace(scope.Revision) ||
+        if (!CanUseTree || _scope is not { } scope ||
             scope.Documents.SingleOrDefault(d => d.Id == documentId) is not { } document ||
             document.Id <= 0 || document.Id > int.MaxValue) return null;
-        return new CreationTarget(scope, document);
+        if (_scopedNonce is not null)
+        {
+            // Creation is owned by the embedded editor of the current
+            // document. The linked tree only supplies its exact legal basis.
+            if (document.Id!=_contractId || _scopedCursor is not { IsPartial:false } cursor ||
+                !ReferenceEquals(scope,_scopedBasis?.Scope)) return null;
+            return new(scope,document,cursor);
+        }
+        return string.IsNullOrWhiteSpace(scope.Revision) ? null : new(scope,document);
     }
 
     internal bool IsCurrentCreationTarget(CreationTarget target) =>
-        !_closed && !_loading && !_mutating && ReferenceEquals(_scope, target.Scope) &&
-        target.Scope.Documents.Contains(target.Document) && !string.IsNullOrWhiteSpace(target.Scope.Revision);
+        !_closed && !_loading && !IsMutating && ReferenceEquals(_scope, target.Scope) &&
+        target.Scope.Documents.Contains(target.Document) &&
+        (_scopedNonce is not null
+            ? target.Cursor is { IsPartial:false } && ReferenceEquals(target.Cursor,_scopedCursor) &&
+                ReferenceEquals(target.Scope,_scopedBasis?.Scope) && target.Document.Id==_contractId
+            : target.Cursor is null && !string.IsNullOrWhiteSpace(target.Scope.Revision));
 
     internal sealed record OwnedReadOnlyActTarget(string Connection, string Nonce, long AgreementId,
         int OverviewDocumentId, SqlWriteFeedCursor Cursor, SqlServerActs.ActInfo Act);
@@ -76,6 +88,10 @@ public partial class AllContractActsWindow
             !scope.Documents.Any(d => d.Id == requested.ContractId) ||
             scope.Acts.SingleOrDefault(a => a.Id == requested.Id && a.ContractId == requested.ContractId)
                 is not { } act ||
+            // A report and the overview can come from different SQL snapshots
+            // under the same continuation floor. Both saved-group paths use
+            // the same ActInfo projection; the report preserves these rows.
+            shownReportCursor is not null && act != requested ||
             shownGroup is not null &&
                 !_groups.Any(g => g.Key == shownGroup && g.Acts.Any(a => a.Id == act.Id && a.ContractId == act.ContractId)) ||
             OpenOwnedReadOnlyAct is not { } open)

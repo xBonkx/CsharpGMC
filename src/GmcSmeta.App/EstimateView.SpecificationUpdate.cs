@@ -34,11 +34,15 @@ public partial class EstimateView
             Window.GetWindow(this) is not MainWindow owner) return;
 
         var document = _doc;
+        var connection = _sqlConnectionString;
+        var contract = _contractId;
+        var objectId = _objectId;
         var revision = _serverRevision;
         var baseline = MoveWriteBaseline(revision);
         if (baseline is null || baseline.ContractId != _contractId)
         { SetStatus("Дождись сверки сметы с SQL Server.", true); return; }
         bool TargetCurrent() => _isKp && !_doc.IsStage && !_doc.StageRest &&
+            connection == _sqlConnectionString && contract == _contractId && objectId == _objectId &&
             ReferenceEquals(document, _doc) && CommandWriteCurrent(snapshot, revision);
         bool PreviewCurrent() => TargetCurrent() && CanTransferDocument && CanAppendImport(revision);
 
@@ -46,7 +50,7 @@ public partial class EstimateView
         try
         {
             // Same approved writable-target policy as ordinary КП editing, including before preview.
-            SqlServerWorkspace.RequirePilotDatabase(_sqlConnectionString);
+            SqlServerWorkspace.RequirePilotDatabase(connection);
             var dialog = new Microsoft.Win32.OpenFileDialog
             {
                 Title = "Актуализировать объёмы КП из спецификации",
@@ -68,7 +72,7 @@ public partial class EstimateView
 
             // Only the captured document is offered in the dialog.
             var preview = new ExcelExistingUpdatePreviewWindow(owner, imported, new[] { document },
-                _objectId, _sqlConnectionString, path, fingerprint);
+                objectId, connection, path, fingerprint);
             if (preview.ShowDialog() != true || preview.Plan is not { } plan)
             {
                 SetStatus("Актуализация отменена.", false);
@@ -84,7 +88,7 @@ public partial class EstimateView
             // Apply revalidates the file, revision, row locks and plan inside SQL.
             await RunEstimateMutationAsync("Актуализация объёмов…",
                 expected => expected == revision
-                    ? SqlServerExcelExistingUpdate.Apply(_sqlConnectionString, path, plan, CancellationToken.None)
+                    ? SqlServerExcelExistingUpdate.Apply(connection, path, plan, CancellationToken.None)
                     : throw new InvalidOperationException("Ревизия КП изменилась."),
                 "Актуализация подтверждена. Выполняется сверка…", TargetCurrent,
                 invalidateLocalHistory: true);

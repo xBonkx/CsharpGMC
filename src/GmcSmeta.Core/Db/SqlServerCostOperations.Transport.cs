@@ -76,6 +76,5 @@ public static partial class SqlServerCostOperations
     }
 
     internal static string SupplierCostsFingerprint(IReadOnlyList<SupplierCost> costs) =>
-        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-            System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(costs)));
+        SqlWriteFingerprint.ComputeJsonEvidence(costs);
 }

@@ -41,6 +41,23 @@ public sealed class SqlWriteScopePlanTests
         inputs[0] = Field(999);
         Assert.DoesNotContain(first.Requests, r => r.Key == Field(999).Key);
         Assert.Throws<NotSupportedException>(() => ((IList<SqlWriteScopeRequest>)first.Requests).Clear());
+
+        // Every entity/role uses the same canonical ordering, including
+        // cross-document groups. The reserved journal/protocol prefix must
+        // always precede the complete domain regardless of caller order.
+        var operation = new SqlWriteScopeRequest(SqlWriteScopeKey.ForOperation(Guid.NewGuid()), SqlWriteLockMode.Exclusive);
+        var protocol = new SqlWriteScopeRequest(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Shared);
+        var mixed = (from entity in Enum.GetValues<SqlWriteEntity>()
+                     from role in Enum.GetValues<SqlWriteScopeRole>()
+                     select new SqlWriteScopeRequest(new(entity, 17, role,
+                         role == SqlWriteScopeRole.Field ? "note" : null), SqlWriteLockMode.Shared))
+            .Append(operation).Append(protocol).ToArray();
+        var canonical = new SqlWriteScopePlan(mixed);
+        Assert.Equal(operation, canonical.Requests[0]);
+        Assert.Equal(protocol, canonical.Requests[1]);
+        Assert.Equal(mixed.Length, canonical.Requests.Count);
+        Assert.Equal(canonical.Requests, new SqlWriteScopePlan(mixed.Reverse()).Requests);
+        Assert.Equal(canonical.Requests, new SqlWriteScopePlan(mixed.Skip(11).Concat(mixed.Take(11))).Requests);
     }
 
     [Fact]
@@ -95,6 +112,31 @@ public sealed class SqlWriteScopePlanTests
         var before = cmd.CommandText;
         Assert.Throws<ArgumentException>(() => SqlWriteScopeLocks.AppendRemainingAcquisition(cmd, modeChanged, 1));
         Assert.Equal(before, cmd.CommandText);
+        var timeout = cmd.Parameters["@timeout"];
+        foreach (var value in new object[] { -1, 15001, "123", DBNull.Value })
+        {
+            timeout.Value = value;
+            Assert.Throws<ArgumentException>(() => SqlWriteScopeLocks.AppendRemainingAcquisition(cmd, original, 1));
+            Assert.Equal(before, cmd.CommandText);
+            Assert.Equal(3, cmd.Parameters.Count);
+        }
+        timeout.Value = 123;
+        timeout.Direction = System.Data.ParameterDirection.InputOutput;
+        Assert.Throws<ArgumentException>(() => SqlWriteScopeLocks.AppendRemainingAcquisition(cmd, original, 1));
+        timeout.Direction = System.Data.ParameterDirection.Input;
+        timeout.SqlDbType = System.Data.SqlDbType.BigInt;
+        Assert.Throws<ArgumentException>(() => SqlWriteScopeLocks.AppendRemainingAcquisition(cmd, original, 1));
+        timeout.SqlDbType = System.Data.SqlDbType.Int;
+        var prefix = cmd.Parameters["@resource0"];
+        prefix.Direction = System.Data.ParameterDirection.InputOutput;
+        Assert.Throws<ArgumentException>(() => SqlWriteScopeLocks.AppendRemainingAcquisition(cmd, original, 1));
+        prefix.Direction = System.Data.ParameterDirection.Input;
+        var alias = cmd.Parameters.Add("TIMEOUT", System.Data.SqlDbType.Int);
+        alias.Value = 123;
+        Assert.Throws<ArgumentException>(() => SqlWriteScopeLocks.AppendRemainingAcquisition(cmd, original, 1));
+        cmd.Parameters.Remove(alias);
+        Assert.Equal(before, cmd.CommandText);
+        Assert.Equal(3, cmd.Parameters.Count);
         var key = cmd.Parameters["@resource0"].Value;
         cmd.Parameters["@resource0"].Value = "different-operation";
         Assert.Throws<ArgumentException>(() => SqlWriteScopeLocks.AppendRemainingAcquisition(cmd, original, 1));
@@ -104,7 +146,21 @@ public sealed class SqlWriteScopePlanTests
         SqlWriteScopeLocks.AppendRemainingAcquisition(cmd, original, 1);
         Assert.Throws<ArgumentException>(() => SqlWriteScopeLocks.AppendRemainingAcquisition(cmd, original, 1));
         Assert.Equal(4, cmd.Parameters.Count);
+        var completed = cmd.CommandText;
+        Assert.Throws<ArgumentException>(() => SqlWriteScopeLocks.BindAcquisition(cmd, original, 123));
+        Assert.Equal(completed, cmd.CommandText);
+        Assert.Equal(4, cmd.Parameters.Count);
         Assert.Equal(original.Requests[1].Key.Resource, cmd.Parameters["@resource1"].Value);
+        // Even a preexisting unprefixed/case-variant parameter reserves the
+        // same SQL name; a failed initial bind must leave the command intact.
+        foreach (var name in new[] { "timeout", "@TIMEOUT", "RESOURCE0", "@ResourceBatch" })
+        {
+            using var ambiguous = new Microsoft.Data.SqlClient.SqlCommand("SELECT 1;");
+            ambiguous.Parameters.Add(name, System.Data.SqlDbType.Int).Value = 0;
+            Assert.Throws<ArgumentException>(() => SqlWriteScopeLocks.BindAcquisition(ambiguous, original, 123));
+            Assert.Equal("SELECT 1;", ambiguous.CommandText);
+            Assert.Single(ambiguous.Parameters.Cast<Microsoft.Data.SqlClient.SqlParameter>());
+        }
         Assert.True(cmd.CommandText.IndexOf("IF @@ROWCOUNT=0", StringComparison.Ordinal) <
             cmd.CommandText.IndexOf("@Resource=@resource1", StringComparison.Ordinal));
     }

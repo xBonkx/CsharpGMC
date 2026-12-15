@@ -12,7 +12,7 @@ public sealed class AcceptedCostNavigationSourceTests
     public void AcceptedOwnerRemainsBoundToExactViewDocumentConnectionAndUndo()
     {
         var editor=Source("EstimateView.AcceptedCostWrite.cs");
-        foreach(var guard in new[]{"_contractId == contract","_sqlConnectionString == connection","EstimateWriteStateCurrent()",
+        foreach(var guard in new[]{"_scopedReadNonce is null","_contractId == contract","_sqlConnectionString == connection","EstimateWriteStateCurrent()",
             "ReferenceEquals(undo, MainWindow.Undo)","_saveClosingHost is MainWindow host","host.OwnsAcceptedCostWrite(this, contract, _objectId)"})
             Assert.Contains(guard,editor);
         var host=Source("MainWindow.AcceptedCostWrite.cs");
@@ -28,9 +28,14 @@ public sealed class AcceptedCostNavigationSourceTests
         Assert.Contains("_visibleEstimateMode == \"materials\"",Source("EstimateView.Materials.cs"));
         Assert.Contains("MaterialsRevisionReady && CostTabCanQueue(\"materials\")",Source("EstimateView.Materials.Queue.cs"));
         var summary=Source("EstimateView.CostSummary.cs");
-        Assert.Contains("SummaryWriteReady => _visibleEstimateMode == \"summary\"",summary);
+        Assert.Contains("SummaryWriteReady => _scopedReadNonce is null && _visibleEstimateMode == \"summary\"",summary);
         Assert.Contains("SummarySnapshotReady && !_summarySupplierDialogOpen && ActiveEstimateWriter()",summary);
         Assert.Contains("EstimateWriteStateCurrent() && ActiveEstimateDeleteWriter()",Source("EstimateView.CommandSelection.cs"));
+        var costQueue = Source("EstimateView.CostTabQueue.cs");
+        var admission = costQueue.IndexOf("if (!ActiveEstimateWriter() || _visibleEstimateMode != mode || !CostTabCanQueue(mode))", StringComparison.Ordinal);
+        var enqueue = costQueue.IndexOf("queue.Enqueue(", StringComparison.Ordinal);
+        Assert.True(admission >= 0 && enqueue > admission);
+        Assert.Contains("RejectUnsentLegacyInput(recovery);", costQueue[admission..enqueue]);
     }
     [Fact]
     public void DrainsKeepRevisionAndSqlReceiptGuardsWhileUsingAcceptedOwner()
@@ -54,6 +59,13 @@ public sealed class AcceptedCostNavigationSourceTests
         Assert.Contains("if (_costTabSavingMode is \"totals\")",code);
         var close=Source("EstimateView.QueueSave.cs");
         Assert.Contains("host.Closing += SaveHost_Closing;",close);
+        Assert.Contains("host.Closed += SaveHost_Closed;",close);
+        Assert.Contains("_saveClosingHost.Closed -= SaveHost_Closed;",close);
+        var closed=close.IndexOf("private void SaveHost_Closed(",StringComparison.Ordinal);
+        var closing=close.IndexOf("private void SaveHost_Closing(",StringComparison.Ordinal);
+        Assert.True(closed>=0 && closing>closed);
+        Assert.Contains("DetachSaveCloseGuard(force: true);",close[closed..closing]);
+        Assert.DoesNotContain("DetachSaveCloseGuard(",close[closing..]);
         Assert.Contains("e.Cancel = true;",close);
         Assert.Contains("HasCellRecovery && MessageBox.Show(",close);
         Assert.DoesNotContain("SaveHost_Closing",Source("MainWindow.xaml.cs"));

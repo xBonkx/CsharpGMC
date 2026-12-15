@@ -72,8 +72,7 @@ public partial class CostSummaryPane
                 MarginNeg = Negative(line.Cost, line.Sell),
             });
         }
-        var costSum = d.Lines.Sum(l => l.Cost ?? 0m);
-        var sellSum = d.Lines.Sum(l => l.Sell ?? 0m);
+        var (costSum, sellSum) = d.ArticleSubtotals();
         items.Add(new CostTotalsPreviewRow
         {
             Key = "__total__",

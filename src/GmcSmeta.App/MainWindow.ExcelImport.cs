@@ -24,8 +24,13 @@ public partial class MainWindow
         }
         var modeAtStart = CurrentMode;
         var connection = _sqlConnectionString;
-        bool ContextCurrent() => SqlWritesEnabled && connection == _sqlConnectionString &&
-            modeAtStart == CurrentMode && (preferred is null || _objects.Any(obj => Equals(obj, preferred)));
+        var server = _serverConn;
+        var page = PageHost.Content;
+        var visit = _estimateOpenGeneration;
+        bool ContextCurrent() => !_startupClosed && SqlWritesEnabled && connection == _sqlConnectionString &&
+            ReferenceEquals(server, _serverConn) && ReferenceEquals(page, PageHost.Content) &&
+            visit == _estimateOpenGeneration && modeAtStart == CurrentMode &&
+            (preferred is null || _objects.Any(obj => Equals(obj, preferred)));
         var fileDialog = new Microsoft.Win32.OpenFileDialog
         {
             Title = "Импорт КП и смет из Excel",
@@ -59,6 +64,7 @@ public partial class MainWindow
             }
             finally { loading.Close(); }
         }
+        if (!ContextCurrent()) return;
         if (result.Blocks.Count == 0)
         {
             MessageBox.Show(this, "В книге не найдено таблиц КП.\n" + string.Join("\n", result.Notes),
@@ -139,9 +145,12 @@ public partial class MainWindow
         progress.Show();
         try
         {
+            if (!ContextCurrent()) return;
             var saved = await Task.Run(() => SqlServerExcelImport.Import(
                 connection, target, name, fileDialog.FileName, selections,
                 revision, writeCancellation.Token), writeCancellation.Token);
+            // A confirmed import is not permission to retarget a newer shell visit.
+            if (!ContextCurrent()) return;
             ReloadAndSelect(checked((int)saved.ObjectId));
             StatusText.Text = $"Загружено документов: {saved.ContractIds.Count}, строк: " +
                 selections.Sum(s => s.Block.PositionCount) + ".";

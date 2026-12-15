@@ -21,6 +21,30 @@ public sealed class MaterialsMergeTests
         Assert.Equal(new long[]{4,7},groups[0].Select(p=>p.Id));
         Assert.Equal(2L,groups[1].Single().Id);
         Assert.Equal(8L,groups[2].Single().Id);
+
+        // Independent legacy oracle with large, interleaved groups and
+        // repeated native IDs. Grouping must not deduplicate constituents.
+        string[] names = [" Valve ", "Pipe", "valve", "В1", "в1 ", ""];
+        string[] units = [" ШТ ", "м", "шт", ""];
+        var input = Enumerable.Range(0, 2500).Select(i => Row(i % 1250,
+            names[i % names.Length], units[i % units.Length], i % 3 - 1, 100m, 30m)).ToArray();
+        var expected = input.GroupBy(p => ((p.Name ?? "").Trim().ToLowerInvariant(),
+            (p.Unit ?? "").Trim().ToLowerInvariant())).ToArray();
+        var enumerations = 0;
+        IEnumerable<CostMaterialsPosition> Source()
+        {
+            Assert.Equal(1, ++enumerations);
+            foreach (var row in input) yield return row;
+        }
+        var query = MaterialsMerge.Groups(Source());
+        Assert.Equal(0, enumerations);
+        var actual = query.ToArray();
+        Assert.Equal(1, enumerations);
+        Assert.Equal(expected.Length, actual.Length);
+        for (var i = 0; i < expected.Length; i++)
+            Assert.Equal(expected[i].AsEnumerable(), actual[i].AsEnumerable());
+        Assert.Equal(input.Length, actual.Sum(g => g.Count));
+        Assert.Empty(MaterialsMerge.Groups(Array.Empty<CostMaterialsPosition>()));
     }
 
     [Fact]

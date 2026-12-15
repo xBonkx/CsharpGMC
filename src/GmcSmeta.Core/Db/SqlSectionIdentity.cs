@@ -17,14 +17,27 @@ internal sealed record SqlSectionIdentity(long ContractId,long ObjectId,Guid Pro
     {
         token.ThrowIfCancellationRequested();
         if(!reader.Read()) throw new SqlWriteDependencyException("Document is missing, protected or outside section scope.");
-        long? Id(int i)=>reader.IsDBNull(i)?null:SqlInteger.ReadInt64(reader,i);
-        string? Text(int i)=>reader.IsDBNull(i)?null:reader.GetString(i);
-        var result=new SqlSectionIdentity(contractId,SqlInteger.ReadInt64(reader,1),reader.GetGuid(0),
-            reader.GetString(2),reader.GetString(3),Id(4),Id(5),Id(6),reader.GetString(7),
-            Text(8),Text(9),Text(10),SqlFlag.Read(reader,11),true,Id(12),Text(13),Id(14));
+        var result=ReadOwnedRow(reader,contractId,0);
         if(reader.Read()) throw new InvalidDataException("Ambiguous section document identity.");
         token.ThrowIfCancellationRequested();
         return result;
+    }
+
+    // Decode the same owner columns inside a bounded position projection;
+    // unlike ReadOwned, the caller owns the reader's row/result lifecycle.
+    internal static SqlSectionIdentity ReadOwnedRow(SqlDataReader reader,long contractId,int offset,
+        SqlFeedProjectionBudget? budget=null)
+    {
+        long? Id(int i)=>reader.IsDBNull(offset+i)?null:SqlInteger.ReadInt64(reader,offset+i);
+        string? Text(int i)
+        {
+            budget?.Charge(reader,offset+i);
+            return reader.IsDBNull(offset+i)?null:reader.GetString(offset+i);
+        }
+        string RequiredText(int i)=>Text(i) ?? throw new InvalidDataException("Missing native document identity.");
+        return new(contractId,SqlInteger.ReadInt64(reader,offset+1),reader.GetGuid(offset),
+            RequiredText(2),RequiredText(3),Id(4),Id(5),Id(6),RequiredText(7),
+            Text(8),Text(9),Text(10),SqlFlag.Read(reader,offset+11),true,Id(12),Text(13),Id(14));
     }
 
     internal IEnumerable<SqlWriteExpectation> Dependencies()

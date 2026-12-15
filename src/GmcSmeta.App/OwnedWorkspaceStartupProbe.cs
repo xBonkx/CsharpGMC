@@ -1,3 +1,4 @@
+using System.IO;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -31,8 +32,8 @@ internal static class OwnedWorkspaceStartupProbe
             Console.WriteLine("PASS owned_schema32_startup_admission");
             return 0;
         }
-        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or
-            Microsoft.Data.SqlClient.SqlException or OperationCanceledException)
+        catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or
+            ArgumentException or Microsoft.Data.SqlClient.SqlException or OperationCanceledException)
         {
             // Connection strings and fixture identities must not leak on rejected probes.
             Console.Error.WriteLine("Owned S-01 startup admission rejected: " + ex.GetType().Name);

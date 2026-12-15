@@ -19,6 +19,8 @@ public sealed class ShipmentReadLifecycleTests
         Assert.ThrowsAny<OperationCanceledException>(() =>
             SqlServerShipments.IssuableRows(conn, 1, token: cancellation.Token));
         Assert.ThrowsAny<OperationCanceledException>(() =>
+            SqlServerShipments.ReadObjectCandidates(conn, 1, cancellation.Token));
+        Assert.ThrowsAny<OperationCanceledException>(() =>
             SqlServerShipments.LinesOf(conn, 1, token: cancellation.Token));
     }
 
@@ -39,7 +41,19 @@ public sealed class ShipmentReadLifecycleTests
         Assert.Contains("requestedId: _resumeShipmentId, reuseObject: true, requiredReadback: false", loader);
         Assert.Contains("token.IsCancellationRequested || generation != _loadGeneration", loader);
         Assert.Contains("SqlServerDatabase.RevisionAsync(conn, token)", loader);
-        Assert.Contains("SqlServerShipments.IssuableRows(conn, _objectId, token: token, transaction: transaction)", loader);
+        Assert.Contains("SqlServerShipments.ReadObjectCandidates(conn, _objectId, token, transaction)", loader);
+        var core = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerShipments.cs"));
+        var batchStart = core.IndexOf("public static (List<ShipmentDocument> Documents, List<IssuableRow> Candidates) ReadObjectCandidates", StringComparison.Ordinal);
+        var batchEnd = core.IndexOf("private static List<IssuableRow> ReadIssuableRows", batchStart, StringComparison.Ordinal);
+        var batch = core[batchStart..batchEnd];
+        Assert.Contains("CreateIssuableReadCommand(conn, objectId)", batch);
+        Assert.Contains("ShipmentDocumentsSql +", batch);
+        Assert.Contains("cmd.Transaction = transaction;", batch);
+        Assert.Equal(1, batch.Split("SqlReadCancellation.ExecuteReader(cmd, token)", StringSplitOptions.None).Length - 1);
+        Assert.Contains("ReadShipmentDocuments(reader, token)", batch);
+        Assert.Contains("!reader.NextResult() || reader.FieldCount != 13", batch);
+        Assert.Contains("ReadIssuableRows(reader, token)", batch);
+        Assert.Contains("if (reader.NextResult()) throw", batch);
         Assert.Contains("StopScopedShipmentTimer();", pane);
         Assert.Contains("CancelOrdinaryShipmentRead();", pane);
         Assert.Contains("await ReloadAsync(preserveStatus: true)", pane);
@@ -59,33 +73,60 @@ public sealed class ShipmentReadLifecycleTests
         Assert.Contains("CaptureOwnedProjectionCheckpoint(conn, tx, ct", owned);
         Assert.Contains("checkpoint.Unchanged", owned);
         Assert.Contains("checkpoint.Cursor.IsCompletedContinuationOf(displayed)", owned);
-        Assert.Contains("!checkpoint.Cursor.IsCompletedContinuationOf(_scopedShipmentLaunchCursor)", owned);
+        Assert.Contains("if (!checkpoint.Cursor.IsCompletedContinuationOf(displayed))", owned);
         Assert.Contains("ReadObjectSnapshot(conn, \"\", false, ct, tx)", owned);
         Assert.Contains("LinesOf(conn, current.Id, token: ct, transaction: tx)", owned);
         Assert.Contains("DateTime.Today != day", owned);
         Assert.DoesNotContain("SqlServerDatabase.Revision", owned);
         Assert.True(owned.IndexOf("}, token);", StringComparison.Ordinal) <
             owned.IndexOf(": BuildShipmentSnapshot", StringComparison.Ordinal));
-        Assert.Contains("var displayed = _objectSnapshot?.Cursor;", loader);
-        Assert.Contains("ReadScopedShipmentAsync(nonce, targetId, displayed, epoch, cached, reuseScoped, token)", loader);
+        Assert.Contains("var displayed = _scopedShipmentCursor;", loader);
+        Assert.Contains("ReadScopedShipmentAsync(nonce, targetId, displayed, cached, reuseScoped, token)", loader);
         Assert.Contains("await _scopedShipmentReadGate.WaitAsync(token)", loader);
         Assert.Contains("finally { _scopedShipmentReadGate.Release(); }", loader);
         Assert.Contains("var lines = unchanged ? null :", owned);
         Assert.Contains("ReusePublished: true", owned);
-        Assert.Contains("RequireEpoch(expectedEpoch, checkpoint.Cursor.ProtocolEpoch)", owned);
-        Assert.Contains("if (snapshot.Object.Cursor is { } cursor) _scopedShipmentEpoch = cursor.ProtocolEpoch;", loader);
+        Assert.DoesNotContain("RequireEpoch(", owned);
+        Assert.Contains("checkpoint.Cursor.IsCompletedContinuationOf(cached.Cursor)", owned);
+        var publication = loader[loader.IndexOf("private void PublishShipmentSnapshot", StringComparison.Ordinal)..];
+        Assert.Contains("snapshot.Object.Day != DateTime.Today", publication);
+        Assert.Contains("!incoming.IsCompletedContinuationOf(_scopedShipmentCursor)", publication);
+        Assert.Contains("if (!snapshot.ReusePublished)", publication);
+        Assert.Contains("if (snapshot.Object.Cursor is { } cursor) _scopedShipmentCursor = cursor;", publication);
+        Assert.True(publication.IndexOf("!incoming.IsCompletedContinuationOf(_scopedShipmentCursor)", StringComparison.Ordinal) <
+            publication.IndexOf("ApplyShipment(snapshot", StringComparison.Ordinal));
+        Assert.True(publication.IndexOf("ApplyShipment(snapshot", StringComparison.Ordinal) <
+            publication.IndexOf("_scopedShipmentCursor = cursor;", StringComparison.Ordinal));
+        Assert.Contains("_scopedShipmentCursor = displayed;", pane);
+        Assert.Contains("if (displayed is not { IsPartial: false })", pane);
+        Assert.Contains("if (displayed is not { IsPartial: false })", loader);
+        Assert.True(loader.IndexOf("if (displayed is not { IsPartial: false })", StringComparison.Ordinal) <
+            loader.IndexOf("await _scopedShipmentReadGate.WaitAsync(token)", StringComparison.Ordinal));
+        Assert.DoesNotContain("_scopedShipmentCursor = null", loader + pane);
         var poll = loader[loader.IndexOf("private async Task PollScopedShipmentAsync", StringComparison.Ordinal)..
             loader.IndexOf("private void CancelOrdinaryShipmentRead", StringComparison.Ordinal)];
         Assert.Contains("ReferenceEquals(basis, _objectSnapshot)", poll);
         Assert.Contains("selected == (Current?.Id ?? 0)", poll);
         Assert.Contains("if (!CurrentPoll()) return;", poll);
-        Assert.Contains("if (snapshot.ReusePublished)", poll);
+        Assert.Contains("!snapshot.ReusePublished && snapshot.ShipmentId == _shipmentId", poll);
+        Assert.Contains("ReferenceEquals(displayed, _scopedShipmentCursor)", poll);
+        Assert.Contains("attachment == _attachmentGeneration", poll);
+        Assert.Contains("if (publishing ? !SameVisit() : !CurrentPoll()) return;", poll);
+        Assert.Contains("publishing = true;", poll);
+        Assert.Contains("if (nonce is not null && !ReferenceEquals(displayed, _scopedShipmentCursor)) return;", loader);
+        Assert.Contains("attachment != _attachmentGeneration || !IsLoaded", loader);
+        Assert.Contains("(HasHeaderDraft() || GridEditInteraction.HasPendingEdit(LinesGrid))) return;", loader);
+        var revoke = publication.IndexOf("_needsReloadAfterAttach = true;", StringComparison.Ordinal);
+        var bind = publication.IndexOf("ApplyShipment(snapshot", StringComparison.Ordinal);
+        var admit = publication.IndexOf("_needsReloadAfterAttach = false;", StringComparison.Ordinal);
+        Assert.True(revoke >= 0 && revoke < bind && bind < admit);
         Assert.Contains("CaptureGridState()", poll);
         Assert.Contains("PublishShipmentSnapshot(snapshot, state, target)", poll);
         Assert.Contains("_needsReloadAfterAttach = true;", poll);
         Assert.Contains("_scopedShipmentPoll?.Cancel();", pane);
         Assert.Contains("StartScopedShipmentTimer();", pane);
-        Assert.Contains("DocumentsOf(conn, _objectId, token, transaction)", loader);
+        Assert.Contains("var (documents, candidates) = shipments.Count == 0", loader);
+        Assert.DoesNotContain("DocumentsOf(conn, _objectId, token, transaction)", loader);
         Assert.Contains("if (!ReadAdmissionCurrent)", loader);
     }
 }

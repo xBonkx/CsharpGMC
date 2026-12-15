@@ -64,9 +64,16 @@ public static partial class SqlServerStages
         string name, mode;
         decimal smr, transport, smrPercent;
         decimal? target;
+        bool? signedInSnapshot = null;
+        var snapshot = tx.IsolationLevel == IsolationLevel.Snapshot;
+        // The same parent and sibling version is already guaranteed by
+        // Snapshot. Fold the sibling existence check into the header read.
+        // Leave the legacy ReadCommitted and mutation routes unchanged.
         using (var read = new SqlCommand(
-            "SELECT stage_of,stage_rest,locked,name,smr_mode,smr_amount,transport_amount,stage_sum,smr_percent " +
-            "FROM dbo.contracts WHERE id=@stage", conn, tx))
+            "SELECT stage_of,stage_rest,locked,name,smr_mode,smr_amount,transport_amount,stage_sum,smr_percent" +
+            (snapshot ? ",CASE WHEN EXISTS (SELECT 1 FROM dbo.contracts sibling WHERE sibling.stage_of=s.stage_of " +
+                "AND ISNULL(sibling.stage_rest,0)=0 AND sibling.stage_sum IS NOT NULL) THEN 1 ELSE 0 END" : "") +
+            " FROM dbo.contracts s WHERE id=@stage", conn, tx))
         {
             read.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
             using var cancellation = SqlReadCancellation.Register(read, token);
@@ -82,7 +89,10 @@ public static partial class SqlServerStages
             transport = Amount(r, 6);
             target = r.IsDBNull(7) ? null : Amount(r, 7);
             smrPercent = Amount(r, 8);
+            if (snapshot) signedInSnapshot = r.GetInt32(9) == 1;
+            if (r.Read() || r.NextResult()) throw new InvalidDataException("Неоднозначные реквизиты этапа.");
         }
+        token.ThrowIfCancellationRequested();
         var materials = MaterialsOf(conn, tx, stageId);
         if (mode == "percent")
             smr = Money.Round2(materials * smrPercent / 100m);
@@ -91,7 +101,7 @@ public static partial class SqlServerStages
             smr = ReadStageSmrMany(conn, tx, [(stageId, mode)])[stageId];
             if (mode == "pos") smr = Money.Round2(smr);
         }
-        var signed = HasSignedStage(conn, tx, fullId);
+        var signed = signedInSnapshot ?? HasSignedStage(conn, tx, fullId);
         token.ThrowIfCancellationRequested();
         return new StageMoneyInfo(stageId, fullId, name, mode,
             smr, transport, materials, target, signed, rest, locked);

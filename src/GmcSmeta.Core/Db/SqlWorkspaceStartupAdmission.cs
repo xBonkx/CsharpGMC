@@ -11,13 +11,16 @@ internal enum SqlWorkspaceStartupProtocol
 /// <summary>Explicit startup admission; database names and failed reads never select another protocol.</summary>
 internal static class SqlWorkspaceStartupAdmission
 {
-    private const string OwnedLaunchPrefix = "--s01-owned";
-    private const string OwnedProbeSwitch = OwnedLaunchPrefix + "-startup-check";
+    // Reserve the entire S-01 option namespace, not just the current probe
+    // spelling. A malformed or future S-01 switch must never launch legacy.
+    private const string OwnedLaunchPrefix = "--s01";
+    private const string OwnedProbeSwitch = OwnedLaunchPrefix + "-owned-startup-check";
 
-    // Reserve the owned selector namespace: invalid owned requests are never
-    // ordinary launches, regardless of argument position or other switches.
+    // Only classify the reserved namespace here. Quoted leading whitespace
+    // must not send a malformed owned request to the ordinary launcher.
+    // The strict parser below still compares the original, untrimmed token.
     internal static bool IsOwnedLaunchRequested(string[] args) =>
-        args.Any(arg => arg.StartsWith(OwnedLaunchPrefix, StringComparison.OrdinalIgnoreCase));
+        args.Any(arg => arg.AsSpan().TrimStart().StartsWith(OwnedLaunchPrefix, StringComparison.OrdinalIgnoreCase));
 
     internal static bool TryParseOwnedProbe(string[] args, out string? nonce, out Guid epoch)
     {
@@ -25,8 +28,8 @@ internal static class SqlWorkspaceStartupAdmission
         epoch = Guid.Empty;
         if (args is not [var selector, var candidate, var expected] ||
             !string.Equals(selector, OwnedProbeSwitch, StringComparison.OrdinalIgnoreCase) ||
-            !Guid.TryParseExact(candidate, "N", out _) ||
-            !Guid.TryParseExact(expected, "N", out var parsed) || parsed == Guid.Empty)
+            !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(candidate) ||
+            expected.Length != 32 || !Guid.TryParseExact(expected, "N", out var parsed) || parsed == Guid.Empty)
             return false;
         nonce = candidate;
         epoch = parsed;

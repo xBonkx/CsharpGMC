@@ -49,11 +49,14 @@ public sealed class AttachmentReadLifecycleTests
         var recovery = source[submit..retained];
         var queried = recovery.IndexOf("var queriedJournal = ack.UnknownCommit", StringComparison.Ordinal);
         var reconcile = recovery.IndexOf("if (queriedJournal)", StringComparison.Ordinal);
-        var dispose = recovery.IndexOf("AttachmentFileRecovery.Disposition(result.State, queriedJournal)", StringComparison.Ordinal);
+        var dispose = recovery.IndexOf("AttachmentFileRecovery.Disposition(result, queriedJournal)", StringComparison.Ordinal);
         Assert.True(queried >= 0 && reconcile > queried && dispose > reconcile);
         Assert.Contains("throw new AttachmentFencedCopiesRetainedException", recovery[dispose..]);
+        Assert.Contains("AttachmentFileRecovery.Disposition(result, queriedJournal: true)", source);
         Assert.Contains("RegistrationUnconfirmedException or AttachmentFencedCopiesRetainedException", source);
         Assert.Contains("if (_pendingWrite is not null) e.Cancel = true;", source);
+        Assert.Contains("ReferenceWindowOperation.ProtectOwnerCloseWhile(this,", source);
+        Assert.Contains("() => _pendingWrite is not null || _loading && !_allowCloseDuringRead", source);
         Assert.Contains("SqlAttachmentMetadataCommand.CreateRole", source.Replace("\r\n", "\n"));
         Assert.Contains("SqlAttachmentMetadataCommand.CreateDelete", source.Replace("\r\n", "\n"));
         Assert.Contains("await RunScopedAsync(original, command.Intent, command, [])", source.Replace("\r\n", "\n"));
@@ -82,11 +85,11 @@ public sealed class AttachmentReadLifecycleTests
         var held = addBody.IndexOf("publishedGuards.Add((dst, guard));", StringComparison.Ordinal);
         var checkedSize = addBody.IndexOf("guard.Length != copiedSize", StringComparison.Ordinal);
         var dispatched = addBody.IndexOf("await RegisterScopedAsync(original!, files);", StringComparison.Ordinal);
-        var retained = addBody.IndexOf("retainCopies = true;", dispatched, StringComparison.Ordinal);
-        var finished = addBody.IndexOf("AttachmentFileRecovery.FinishCopies(", retained, StringComparison.Ordinal);
+        var retainedAfterDispatch = addBody.IndexOf("retainCopies = true;", dispatched, StringComparison.Ordinal);
+        var finished = addBody.IndexOf("AttachmentFileRecovery.FinishCopies(", retainedAfterDispatch, StringComparison.Ordinal);
         var cleaned = addBody.IndexOf("File.Delete(", finished, StringComparison.Ordinal);
         Assert.True(copied >= 0 && moved > copied && held > moved && checkedSize > held &&
-            dispatched > checkedSize && retained > dispatched && finished > retained && cleaned > finished);
+            dispatched > checkedSize && retainedAfterDispatch > dispatched && finished > retainedAfterDispatch && cleaned > finished);
         var create = addBody.IndexOf("FileMode.CreateNew", StringComparison.Ordinal);
         var temporaryCandidate = addBody.IndexOf("unconfirmedPath = temp;", StringComparison.Ordinal);
         var temporaryOwned = addBody.IndexOf("ownedPaths.Add(temp);", StringComparison.Ordinal);

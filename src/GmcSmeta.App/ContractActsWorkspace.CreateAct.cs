@@ -30,9 +30,16 @@ public partial class ContractActsWorkspace
 
         var connectionString = _connectionString;
         var hostDocumentId = _contractId;
+        var nonce = _ownedKs2Nonce;
+        var editorCursor = EmbeddedEditor.ScopedReadCursor;
         bool StillCurrent() => ReferenceEquals(_allActs, overview) && _contractId == hostDocumentId &&
             _connectionString == connectionString && IsLoaded && IsVisible && ActsPage.IsVisible &&
-            overview.IsCurrentCreationTarget(target);
+            overview.IsCurrentCreationTarget(target) && _ownedKs2Nonce==nonce &&
+            (nonce is null ? target.Cursor is null :
+                target.Document.Id==hostDocumentId && target.Cursor is { } treeCursor &&
+                editorCursor is { IsPartial:false } &&
+                ReferenceEquals(editorCursor,EmbeddedEditor.ScopedReadCursor) &&
+                (treeCursor.IsCompletedContinuationOf(editorCursor) || editorCursor.IsCompletedContinuationOf(treeCursor)));
         if (!StillCurrent()) return;
 
         _creatingAct = true;
@@ -41,8 +48,11 @@ public partial class ContractActsWorkspace
         UpdateTreeCommandState();
         try
         {
-            await EmbeddedEditor.CreateWorkspaceActAsync(connectionString, checked((int)target.Document.Id),
-                target.Document.Label, target.Scope.Revision!, StillCurrent, target.Scope);
+            if (nonce is not null)
+                await EmbeddedEditor.CreateScopedWorkspaceActAsync(StillCurrent,target.Scope);
+            else
+                await EmbeddedEditor.CreateWorkspaceActAsync(connectionString, checked((int)target.Document.Id),
+                    target.Document.Label, target.Scope.Revision!, StillCurrent, target.Scope);
         }
         finally
         {

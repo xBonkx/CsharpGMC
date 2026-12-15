@@ -65,22 +65,27 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 new(new(SqlWriteEntity.Act,h.ActId,"exists"),SqlWriteValue.From(true),SqlWriteValue.From(false))
             };
             var dependencies=h.Dependencies().Append(new(SqlActChargeCommand.Target(h),h.Value))
-                .Append(new(new(SqlWriteEntity.Act,h.ActId,"deletion_snapshot"),SqlWriteValue.From(delete.Digest)));
+                .Concat(SqlActChargeOriginal.UnselectedFields([h.Field]).Select((field,index)=>
+                    new SqlWriteExpectation(new(SqlWriteEntity.Act,h.ActId,SqlActChargeOriginal.Column(field)),
+                        h.UnselectedAmounts[index])))
+                .Append(new(new(SqlWriteEntity.Act,h.ActId,"deletion_snapshot"),SqlWriteValue.From(delete.Digest)))
+                .Append(new(new(SqlWriteEntity.Act,h.ActId,"deletion_native_lines"),SqlWriteValue.From(delete.DeletionLinesDigest)));
             if(extraCascade is not null)
             {
                 dependencies=dependencies.Append(new(new(SqlWriteEntity.Act,h.ActId,"extra_deletion_snapshot"),
                     SqlWriteValue.From(extraCascade.Digest)));
-                changes.AddRange(extraCascade.Positions.Select(p=>p.Shared
+                changes.AddRange(extraCascade.Positions.Select(p=>p.Shared || p.RetainOnDelete
                     ? new SqlWriteChange(new(SqlWriteEntity.Position,p.Id,"qty"),SqlWriteValue.From(p.Qty),SqlWriteValue.From(p.RemainingQty))
                     : new SqlWriteChange(new(SqlWriteEntity.Position,p.Id,"extra_exists"),SqlWriteValue.From(true),SqlWriteValue.From(false))));
             }
-            if(h.Identity.ExplicitGroup is not null)
+            if(h.Identity.ExplicitGroup is not null || delete.LegalScope is not null)
             {
                 groupedDeletion=SqlServerKsExplicitGroups.PlanDraftDeletion(delete.LegalScope ??
                     throw new SqlWriteDependencyException("Нет проверенного состава удаляемой КС-3."),h.Identity.ContractId,h.ActId);
                 var storage=groupedDeletion.Before.Storage!;
-                changes.Add(new(new(SqlWriteEntity.Agreement,h.Identity.AgreementId,"ks3_explicit"),
-                    SqlWriteValue.From(storage.Ledger),SqlWriteValue.From(groupedDeletion.LedgerJson)));
+                if(groupedDeletion.RemoveMembership)
+                    changes.Add(new(new(SqlWriteEntity.Agreement,h.Identity.AgreementId,"ks3_explicit"),
+                        SqlWriteValue.From(storage.Ledger),SqlWriteValue.From(groupedDeletion.LedgerJson)));
                 var order=groupedDeletion.OrderAfter(h.ActId);
                 if(order.Changed)
                     changes.Add(new(new(SqlWriteEntity.Agreement,h.Identity.AgreementId,"ks3_act_order"),
@@ -163,17 +168,127 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         return new(nonce,original,null,period with { Date=period.Date.Date,From=period.From.Date,To=period.To.Date },operation,session);
     }
 
+    // Keep an exact native witness in the displayed deletion snapshot. The
+    // normal sheet rounds doubles to six decimals and is not sufficient for
+    // an irreversible removal. Stream through the shared bounded codec.
+    internal static string ReadNativeDeletionLines(SqlConnection conn,SqlTransaction tx,long actId,int expectedCount,
+        CancellationToken token=default,long? agreementId=null,int? expectedPeerActs=null)
+    {
+        if(expectedPeerActs.HasValue && !agreementId.HasValue)
+            throw new ArgumentException("Creation peer headers require an agreement scope.");
+        using var cmd=new SqlCommand(agreementId.HasValue ? """
+            SELECT l.id,l.position_id,l.qty,l.qty_formula,l.price,l.work_price,l.act_id
+            FROM dbo.act_lines l JOIN dbo.acts a ON a.id=l.act_id
+            JOIN dbo.contracts c ON c.id=a.contract_id
+            WHERE c.agreement_id=@agreement AND c.kind IN (N'main',N'dop') AND a.id<>@act ORDER BY l.id
+            """ : """
+            SELECT id,position_id,qty,qty_formula,price,work_price
+            FROM dbo.act_lines WHERE act_id=@act ORDER BY id
+            """,conn,tx);
+        // Creation must also preserve the native peer headers: rounded overview
+        // money and normalized strings cannot prove their exact persistence.
+        // Add a result set to the existing structural read, not another round trip.
+        if(expectedPeerActs.HasValue)
+            cmd.CommandText+="""
+                ;
+                SELECT a.id,a.contract_id,a.number,a.[date],a.period_from,a.period_to,a.signed,
+                    a.ds_no,a.ds_date,a.ds_extra,a.smr_amount,a.transport_amount,a.pnr_amount,
+                    a.rows_exact,a.gross_adjustment_cents,a.note,a.smr_by_system,a.created_at,
+                    a.discount_percent,a.discount_override,a.manual_total_cents,a.section_amounts_json
+                FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
+                WHERE c.agreement_id=@agreement AND c.kind IN (N'main',N'dop') AND a.id<>@act ORDER BY a.id
+                """;
+        cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
+        if(agreementId.HasValue) cmd.Parameters.Add("@agreement",SqlDbType.BigInt).Value=agreementId.Value;
+        using var cancellation=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        var count=0;
+        try
+        {
+            var digest=SqlWriteFingerprint.ComputeEvidence(writer=>
+            {
+                SqlWriteBinaryCodec.Text(writer,"act-deletion-native-lines-v1");
+                // Agreement witnesses describe the remaining native rows, not
+                // the excluded act. Creation compares before ID allocation to after it.
+                writer.Write(agreementId.HasValue?0L:actId);
+                writer.Write(agreementId.HasValue);
+                if(agreementId.HasValue) writer.Write(agreementId.Value);
+                writer.Write(expectedCount);
+                while(reader.Read())
+                {
+                    token.ThrowIfCancellationRequested();
+                    if(++count>expectedCount)
+                        throw new SqlWriteDependencyException("Изменился исходный состав строк удаляемой КС-2.");
+                    writer.Write(SqlInteger.ReadInt64(reader,0));
+                    writer.Write(SqlInteger.ReadInt64(reader,1));
+                    for(var column=2;column<6;column++)
+                        SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(reader.IsDBNull(column)?null:reader.GetValue(column)));
+                    if(agreementId.HasValue) writer.Write(SqlInteger.ReadInt64(reader,6));
+                }
+                if(expectedPeerActs is int expectedHeaders)
+                {
+                    if(count!=expectedCount || !reader.NextResult() || reader.FieldCount!=22)
+                        throw new SqlWriteDependencyException("Изменился исходный состав соседних КС-2.");
+                    SqlWriteBinaryCodec.Text(writer,"act-creation-peer-headers-v1");
+                    writer.Write(expectedHeaders);
+                    var headers=0;
+                    while(reader.Read())
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if(++headers>expectedHeaders)
+                            throw new SqlWriteDependencyException("Изменился исходный состав соседних КС-2.");
+                        for(var column=0;column<reader.FieldCount;column++)
+                            SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(reader.IsDBNull(column)?null:reader.GetValue(column)));
+                    }
+                    if(headers!=expectedHeaders)
+                        throw new SqlWriteDependencyException("Изменился исходный состав соседних КС-2.");
+                }
+            });
+            if(count!=expectedCount || reader.NextResult())
+                throw new SqlWriteDependencyException("Изменился исходный состав строк удаляемой КС-2.");
+            token.ThrowIfCancellationRequested();
+            return digest;
+        }
+        catch(ArgumentException)
+        {
+            throw new SqlWriteDependencyException("Точный исходный состав строк КС-2 превышает допустимый формат операции.");
+        }
+    }
+
+    internal static SqlActSignatureCommand.Original CaptureDeletionEvidence(SqlConnection conn,SqlTransaction tx,
+        SqlActSignatureCommand.Original original,CancellationToken token=default)
+    {
+        var h=original.Header;
+        if(h.Identity.Signed) throw new SqlWriteDependencyException("Подписанный акт удалить нельзя.");
+        var legal=original.LegalScope;
+        if(legal is null && SqlServerKsExplicitGroups.ReadActOrder(conn,tx,h.Identity.AgreementId,token)
+            .Values.Any(ids=>ids.Contains(h.ActId)))
+            legal=SqlServerKsContractScope.Read(conn,h.Identity.ContractId,32,token,tx,requireOverview:true);
+        return original with { LegalScope=legal,DeletionLinesDigest=ReadNativeDeletionLines(
+            conn,tx,h.ActId,original.LineCount,token) };
+    }
+
+    private static void RequireDeletionOriginal(SqlActSignatureCommand.Original displayed,SqlActSignatureCommand.Original current)
+    {
+        var h=displayed.Header;
+        if(current.Header.Identity!=h.Identity || current.Header.Identity.Signed ||
+            !current.Header.Value.Equals(h.Value) ||
+            !current.Header.UnselectedAmounts.SequenceEqual(h.UnselectedAmounts) ||
+            current.Digest!=displayed.Digest || current.HasExtras!=displayed.HasExtras)
+            throw new SqlWriteDependencyException("КС изменилась после подтверждения удаления.");
+    }
+
     internal static Task<SqlActExtraCommand.DeletionCascade> CaptureDeletionExtrasAsync(string cs,string nonce,
-        SqlActSignatureCommand.Original displayed,CancellationToken token=default)=>
+        SqlActSignatureCommand.Original displayed,CancellationToken token=default,SqlWriteFeedCursor? displayedCursor=null)=>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             var h=displayed.Header;
-            if(!displayed.HasExtras || SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct).ProtocolEpoch!=h.Identity.Epoch)
+            if(!displayed.HasExtras || SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayedCursor).ProtocolEpoch!=h.Identity.Epoch)
                 throw new SqlWriteDependencyException("Изменился контекст удаления КС.");
             var current=SqlActSignatureCommand.Read(conn,tx,h.Identity.ContractId,h.ActId,ct,includeAudit:false);
-            if(current.Header.Identity!=h.Identity || !current.Header.Value.Equals(h.Value) ||
-                current.Digest!=displayed.Digest || !current.HasExtras || current.Header.Identity.Signed)
-                throw new SqlWriteDependencyException("Отображаемая КС изменилась. Подтвердите удаление заново.");
+            RequireDeletionOriginal(displayed,current);
+            if(displayed.DeletionLinesDigest!=ReadNativeDeletionLines(conn,tx,h.ActId,displayed.LineCount,ct))
+                throw new SqlWriteDependencyException("Изменились точные исходные строки удаляемой КС-2.");
             return SqlActExtraCommand.ReadDeletionCascade(conn,tx,h.Identity.ContractId,h.ActId,token:ct);
         },token);
 
@@ -182,26 +297,31 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     {
         ArgumentNullException.ThrowIfNull(original);
         if(original.Header.Identity.Signed) throw new ArgumentException("Подписанный акт удалить нельзя.");
+        if(original.DeletionLinesDigest is null)
+            throw new SqlWriteDependencyException("Нет точного исходного состава строк удаляемой КС-2.");
         if(original.HasExtras!=(extraCascade is not null))
             throw new SqlWriteDependencyException("Удаление целого акта с доппозициями требует подтверждённого состава каскада.");
         return new(nonce,null,original,null,operation,session,extraCascade);
     }
 
     internal static string CreationMarker(Guid operation)=>" [S-01:"+operation.ToString("N")+"]";
-    private static long ReadCreatedId(SqlConnection conn,SqlTransaction tx,long contractId,Guid operation,bool requireAct)
+    private static long ReadCreatedId(SqlConnection conn,SqlTransaction tx,long contractId,Guid operation)
     {
         // The existing create audit row is written atomically with the new
         // act and journal. Never infer identity from MAX(id) or next number.
-        using var cmd=new SqlCommand("SELECT TOP(2) l.entity_id FROM dbo.change_log l WHERE l.contract_id=@cid AND l.entity=N'act' "+
-            "AND l.action=N'create' AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker"+
-            (requireAct?" AND EXISTS(SELECT 1 FROM dbo.acts a WHERE a.id=l.entity_id AND a.contract_id=@cid)":""),
+        using var cmd=new SqlCommand("SELECT TOP(2) l.entity_id,CONVERT(bit,CASE WHEN EXISTS("+
+            "SELECT 1 FROM dbo.acts a WHERE a.id=l.entity_id AND a.contract_id=@cid) THEN 1 ELSE 0 END) "+
+            "FROM dbo.change_log l WHERE l.contract_id=@cid AND l.entity=N'act' "+
+            "AND l.action=N'create' AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker",
             conn,tx);
         cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
         cmd.Parameters.Add("@marker",SqlDbType.NVarChar,64).Value=CreationMarker(operation);
         using var reader=cmd.ExecuteReader();
         if(!reader.Read()) throw new SqlWriteDependencyException("Не найден точный ID созданной КС.");
         var id=SqlInteger.ReadInt64(reader,0);
-        if(id<=0 || reader.Read() || reader.NextResult())
+        var exists=reader.GetBoolean(1);
+        // Detect duplicate markers even when one points to a missing act.
+        if(id<=0 || !exists || reader.Read() || reader.NextResult())
             throw new InvalidDataException("Неоднозначный журнал создания КС.");
         return id;
     }
@@ -215,7 +335,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
             if(cursor.ProtocolEpoch!=Intent.ProtocolEpoch)
                 throw new SqlWriteDependencyException("Изменилось поколение протокола создания КС.");
-            return ReadCreatedId(conn,tx,creation.ContractId,Intent.OperationId,requireAct:true);
+            return ReadCreatedId(conn,tx,creation.ContractId,Intent.OperationId);
         },default);
     }
 
@@ -235,37 +355,67 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             if(current.Epoch!=creation.Epoch || current.Digest!=creation.Digest ||
                 !SqlServerKsContractScope.MatchesGroupWrite(creation.Scope,current.Scope))
                 throw new SqlWriteDependencyException("Состав КС изменился после выбора периода.");
+            var numbering=current.Scope.Acts.Select(a=>a with { ExplicitKs3Group=null,ExplicitKs3Date=null,
+                Ks3OrderGroup=null,Ks3OrderIndex=null }).ToArray();
+            var local=numbering.Where(a=>a.ContractId==creation.ContractId).ToArray();
+            var expectedNumber=KsActNumbering.AvoidExplicitGroup(
+                KsActNumbering.NextNumber(local,numbering,numbering.Any(a=>a.ContractId!=creation.ContractId)),
+                numbering,current.Scope.ExplicitGroups);
+            var previous=local.LastOrDefault();
+            // Rounded overview totals cannot prove that a trigger left peer
+            // quantities, formulas and historical prices unchanged. Reuse the
+            // bounded streaming native witness from deletion, inside this write only.
+            var peerLineCount=current.Scope.Acts.Sum(a=>a.Lines);
+            var peerActs=current.Scope.Acts.Count;
+            var peerLines=ReadNativeDeletionLines(conn,tx,0,peerLineCount,agreementId:creation.AgreementId,
+                expectedPeerActs:peerActs);
             var id=SqlServerActs.ApplyCreate(conn,tx,creation.ContractId,true,period,current.Scope,intent.OperationId);
-            var created=SqlServerActs.ReadDetails(conn,id,transaction:tx,rehearsalSchema:32);
-            if(created.ContractId!=creation.ContractId || created.Signed || created.Date!=period!.Date ||
+            // The final legal projection (after creation and audit triggers)
+            // replaces the old conditional membership check and detail read.
+            var after=SqlServerKsContractScope.Read(conn,creation.ContractId,32,transaction:tx,requireOverview:true);
+            var created=after.Acts.SingleOrDefault(a=>a.Id==id);
+            if(created is null || created.ContractId!=creation.ContractId || created.Signed ||
+                created.Number!=expectedNumber || created.Date!=period!.Date ||
                 created.PeriodFrom!=period.From || created.PeriodTo!=period.To ||
-                created.Smr!=0m || created.Transport!=0m || created.Pnr!=0m ||
-                ReadCreatedId(conn,tx,creation.ContractId,intent.OperationId,requireAct:true)!=id)
+                created.Lines!=0 || created.Total!=0m || created.Ks3Net!=0m || created.Vat!=0m ||
+                created.Materials!=0m || created.Smr!=0m ||
+                created.Transport!=0m || created.Pnr!=0m || created.GrossAdjustmentCents!=0 || created.RowsExact ||
+                created.DsNo!=(previous?.DsNo??"") || created.DsDate!=(previous?.DsDate??"") ||
+                created.DsExtra!=(previous?.DsExtra??"") ||
+                ReadCreatedId(conn,tx,creation.ContractId,intent.OperationId)!=id)
                 throw new InvalidDataException("Новая КС не соответствует подтверждённой операции.");
-            var createdHeader=SqlActChargeOriginal.Read(conn,tx,creation.ContractId,id,SqlActChargeField.Pnr,requireUnstaged:true);
-            if(createdHeader.Identity.Discount!=current.ContractDiscount || createdHeader.Identity.ContractDiscount!=current.ContractDiscount ||
+            var createdHeader=SqlActChargeOriginal.ReadGroup(conn,tx,creation.ContractId,id,[SqlActChargeField.Pnr],
+                requireUnstaged:true,captureUnselected:true).Single();
+            if(!createdHeader.Value.Equals(SqlWriteValue.From(0d)) ||
+                createdHeader.UnselectedAmounts.Any(amount=>!amount.Equals(SqlWriteValue.From(0d))) ||
+                createdHeader.Identity.Discount!=current.ContractDiscount ||
+                createdHeader.Identity.ContractDiscount!=current.ContractDiscount ||
                 createdHeader.Identity.DiscountOverride || createdHeader.Identity.ManualTotalCents!=-1 ||
                 createdHeader.Identity.SectionJson.Length!=0 || createdHeader.Identity.SmrBySystem)
-                throw new InvalidDataException("Новая КС не унаследовала скидку договора.");
+                throw new InvalidDataException("Новая КС не унаследовала точные исходные суммы и скидку договора.");
+            if(peerLines!=ReadNativeDeletionLines(conn,tx,id,peerLineCount,agreementId:creation.AgreementId,
+                expectedPeerActs:peerActs))
+                throw new SqlWriteDependencyException("Создание КС-2 изменило точные строки или реквизиты соседних актов.");
             // Native numbering may create a new natural group, but must
-            // never pull a new act into an existing saved group.
-            if(current.Scope.ExplicitGroups.Groups.Length>0)
-            {
-                var after=SqlServerKsContractScope.Read(conn,creation.ContractId,32,transaction:tx,
-                    requireOverview:true,membershipOnly:true);
-                if(after.LegalAgreementId!=current.AgreementId || after.Storage!=current.Scope.Storage ||
-                    after.ExplicitGroups.Contains(id) ||
-                    !after.Acts.Select(a=>a.Id).ToHashSet().SetEquals(current.Scope.Acts.Select(a=>a.Id).Append(id)))
-                    throw new InvalidDataException("Создание КС изменило сохранённый состав КС-3.");
-            }
+            // never pull a new act into an existing saved group, remove or
+            // modify a previous act, even when no explicit groups exist.
+            // A natural group can gain a new member, invalidating a displayed
+            // order rank without changing the persisted order ledger.
+            static SqlServerActs.ActInfo NativeOrder(SqlServerActs.ActInfo a)=>
+                a with { Ks3OrderGroup=null,Ks3OrderIndex=null };
+            if(after.Storage!=current.Scope.Storage || after.ExplicitGroups.Contains(id) ||
+                !SqlServerKsContractScope.MatchesGroupWrite(
+                    current.Scope with { Acts=current.Scope.Acts.Select(NativeOrder).ToArray() },
+                    after with { Acts=after.Acts.Where(a=>a.Id!=id).Select(NativeOrder).ToArray() }))
+                throw new InvalidDataException("Создание КС изменило предыдущий состав или суммы КС-3.");
         }
         else
         {
             var h=deletion!.Header;
             var current=SqlActSignatureCommand.Read(conn,tx,h.Identity.ContractId,h.ActId,includeAudit:false);
-            if(current.Header.Identity!=h.Identity || current.Header.Identity.Signed ||
-                !current.Header.Value.Equals(h.Value) || current.Digest!=deletion.Digest || current.HasExtras!=deletion.HasExtras)
-                throw new SqlWriteDependencyException("КС изменилась после подтверждения удаления.");
+            RequireDeletionOriginal(deletion,current);
+            if(deletion.DeletionLinesDigest!=ReadNativeDeletionLines(conn,tx,h.ActId,deletion.LineCount))
+                throw new SqlWriteDependencyException("Изменились точные исходные строки удаляемой КС-2.");
             if(extraCascade is not null && SqlActExtraCommand.ReadDeletionCascade(conn,tx,h.Identity.ContractId,h.ActId).Digest!=extraCascade.Digest)
                 throw new SqlWriteDependencyException("Состав доппозиций изменился после подтверждения удаления.");
             SqlServerKsExplicitGroups.DraftDeletionPlan? plan=null;
@@ -276,6 +426,11 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 if(plan.LedgerJson!=groupedDeletion.LedgerJson || plan.OrderAfter(h.ActId)!=groupedDeletion.OrderAfter(h.ActId))
                     throw new SqlWriteDependencyException("План удаления КС-2 изменился.");
             }
+            var before=plan?.Before ?? SqlServerKsContractScope.Read(conn,h.Identity.ContractId,32,transaction:tx,requireOverview:true);
+            if(plan is null && SqlServerKsExplicitGroups.ParseOrder(before.Storage?.Order).Values.Any(ids=>ids.Contains(h.ActId)))
+                throw new SqlWriteDependencyException("Изменился сохранённый порядок удаляемой КС-2.");
+            var peerLineCount=before.Acts.Where(a=>a.Id!=h.ActId).Sum(a=>a.Lines);
+            var peerLines=ReadNativeDeletionLines(conn,tx,h.ActId,peerLineCount,agreementId:h.Identity.AgreementId);
             SqlServerActs.ApplyDelete(conn,tx,h.ActId,h.Identity.ContractId,h.Identity.ActNumber,
                 deletion:plan,expectedLines:deletion.LineCount,rehearsalSchema:32);
             using(var gone=new SqlCommand("SELECT (SELECT COUNT_BIG(*) FROM dbo.acts WHERE id=@id)+"+
@@ -291,6 +446,21 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 extrasAfter=SqlActExtraCommand.ReadDeletionCascade(conn,tx,h.Identity.ContractId,h.ActId,extraCascade.Ids);
                 extraCascade.VerifyAfter(extrasAfter);
             }
+            if(peerLines!=ReadNativeDeletionLines(conn,tx,h.ActId,peerLineCount,agreementId:h.Identity.AgreementId))
+                throw new SqlWriteDependencyException("Удаление КС-2 изменило точные строки соседних актов.");
+            var after=SqlServerKsContractScope.Read(conn,h.Identity.ContractId,32,transaction:tx,requireOverview:true);
+            if(plan is not null) SqlServerKsExplicitGroups.VerifyDraftDeletion(plan,h.ActId,after);
+            var expectedStorage=plan is null ? before.Storage : before.Storage! with {
+                Ledger=plan.LedgerJson,Order=plan.OrderAfter(h.ActId).Json };
+            static SqlServerActs.ActInfo NativeAct(SqlServerActs.ActInfo a)=>a with {
+                ExplicitKs3Group=null,ExplicitKs3Date=null,PreviewKs3Group=null,Ks3OrderGroup=null,Ks3OrderIndex=null };
+            if(after.LegalAgreementId!=h.Identity.AgreementId || after.AgreementNumber!=before.AgreementNumber ||
+                after.Storage!=expectedStorage || !after.Documents.SequenceEqual(before.Documents) ||
+                !after.Acts.Select(NativeAct).OrderBy(a=>a.Id).SequenceEqual(
+                    before.Acts.Where(a=>a.Id!=h.ActId).Select(NativeAct).OrderBy(a=>a.Id)) ||
+                !after.OptionalDeductionsActIds.SetEquals(before.OptionalDeductionsActIds.Where(id=>id!=h.ActId)) ||
+                after.Opening!=before.Opening || after.InitialCosts!=before.InitialCosts)
+                throw new SqlWriteDependencyException("Удаление КС-2 изменило соседние акты или юридические связи.");
             var applied=new List<SqlWriteAppliedChange>();
             foreach(var item in intent.Changes)
             {
@@ -298,9 +468,8 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                     item.Target.Entity==SqlWriteEntity.Position
                         ? item.Target.Field=="extra_exists" ? SqlWriteValue.From(extrasAfter!.Positions.Any(p=>p.Id==item.Target.Id))
                             : SqlWriteValue.From(extrasAfter!.Positions.Single(p=>p.Id==item.Target.Id).Qty)
-                    : SqlWriteValue.From(SqlServerKsExplicitGroups.ReadMeta(conn,tx,item.Target.Field=="ks3_explicit"
-                        ? SqlServerKsExplicitGroups.Key(h.Identity.AgreementId)
-                        : SqlServerKsExplicitGroups.OrderKey(h.Identity.AgreementId)));
+                    : SqlWriteValue.From(item.Target.Field=="ks3_explicit"
+                        ? after.Storage!.Ledger : after.Storage!.Order);
                 applied.Add(new(item.Target,item.Expected,actual));
             }
             return new(intent,applied);

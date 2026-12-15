@@ -89,41 +89,87 @@ public static class SqlServerWorkspaceNavigation
     private static async Task<IReadOnlyList<SearchHit>> SearchOnConnectionAsync(SqlConnection conn,
         SqlTransaction? tx, string? query, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var words = Words(query);
         var hits = new List<SearchHit>(240);
-
-        using (var cmd = new SqlCommand(
-            "SELECT TOP (60) id,name,archived FROM dbo.objects WHERE " +
+        var objectSql = "SELECT TOP (60) id,name,archived FROM dbo.objects WHERE " +
             (words.Length == 0 ? "archived=0" : MatchSql(["name", "customer", "address"], words)) +
-            " ORDER BY archived,name,id", conn, tx) { CommandTimeout = 15 })
-        {
-            AddWords(cmd, words);
-            using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-            {
-                hits.Add(new SearchHit("object", Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture), 0, 0,
-                    reader.GetString(1), SqlFlag.Read(reader, 2) ? "Архив" : ""));
-            }
-        }
+            " ORDER BY archived,name,id";
 
+        // Empty search and legacy connections retain the original independent
+        // object query. Owned nonempty searches use one consistent hit batch.
+        if (tx is null || words.Length == 0)
+            await ReadOne(objectSql, 15, ReadObjects).ConfigureAwait(false);
         if (words.Length == 0) return hits;
 
         // The independent legal card is searchable even before its first annex.
         // Legacy schemas never reference agreement tables or annex_number.
         var legalEnabled = await AgreementSearchEnabledAsync(conn, tx, cancellationToken).ConfigureAwait(false);
-        if (legalEnabled)
-            await ReadAgreementHitsAsync(conn, tx, words, hits, cancellationToken).ConfigureAwait(false);
-
-        using (var cmd = new SqlCommand(
-            "SELECT TOP (60) c.id,c.object_id,c.kind,c.name,c.number,c.[date],o.name," +
+        var contractSql = "SELECT TOP (60) c.id,c.object_id,c.kind,c.name,c.number,c.[date],o.name," +
             (legalEnabled ? "COALESCE(c.annex_number,N'') " : "N'' ") +
             "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id WHERE " +
             MatchSql(legalEnabled ? ["c.name", "c.number", "c.[date]", "o.name", "c.annex_number"] :
                 ["c.name", "c.number", "c.[date]", "o.name"], words) +
-            " ORDER BY c.id DESC", conn, tx) { CommandTimeout = 15 })
+            " ORDER BY c.id DESC";
+        var positionSql = "SELECT TOP (60) p.id,p.name,s.contract_id,c.object_id,s.name,c.name,o.name " +
+            "FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id " +
+            "JOIN dbo.contracts c ON c.id=s.contract_id JOIN dbo.objects o ON o.id=c.object_id " +
+            "WHERE NULLIF(LTRIM(RTRIM(p.name)),N'') IS NOT NULL AND " +
+            MatchSql(["p.name"], words) + " ORDER BY p.id DESC";
+
+        if (tx is not null)
         {
+            SqlFeedSnapshot.RequireSnapshot(conn, tx);
+            using var cmd = new SqlCommand(objectSql + ";" +
+                (legalEnabled ? AgreementSearchSql(words) + ";" : "") +
+                contractSql + ";" + positionSql + ";", conn, tx) { CommandTimeout = 20 };
             AddWords(cmd, words);
             using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            async Task Next()
+            {
+                if (!await reader.NextResultAsync(cancellationToken).ConfigureAwait(false))
+                    throw new InvalidOperationException("Неполный пакет поиска SQL Server.");
+            }
+            await ReadObjects(reader).ConfigureAwait(false);
+            if (legalEnabled)
+            {
+                await Next().ConfigureAwait(false);
+                await AppendAgreementHitsAsync(reader, hits, cancellationToken).ConfigureAwait(false);
+            }
+            await Next().ConfigureAwait(false);
+            await ReadContracts(reader).ConfigureAwait(false);
+            await Next().ConfigureAwait(false);
+            await ReadPositions(reader).ConfigureAwait(false);
+            if (await reader.NextResultAsync(cancellationToken).ConfigureAwait(false))
+                throw new InvalidOperationException("Лишний результат пакета поиска SQL Server.");
+        }
+        else
+        {
+            if (legalEnabled)
+                await ReadAgreementHitsAsync(conn, tx, words, hits, cancellationToken).ConfigureAwait(false);
+            await ReadOne(contractSql, 15, ReadContracts).ConfigureAwait(false);
+            await ReadOne(positionSql, 20, ReadPositions).ConfigureAwait(false);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return hits;
+
+        async Task ReadOne(string sql, int timeout, Func<SqlDataReader, Task> read)
+        {
+            using var cmd = new SqlCommand(sql, conn, tx) { CommandTimeout = timeout };
+            AddWords(cmd, words);
+            using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            await read(reader).ConfigureAwait(false);
+        }
+
+        async Task ReadObjects(SqlDataReader reader)
+        {
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                hits.Add(new SearchHit("object", Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture), 0, 0,
+                    reader.GetString(1), SqlFlag.Read(reader, 2) ? "Архив" : ""));
+        }
+
+        async Task ReadContracts(SqlDataReader reader)
+        {
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
                 var kind = reader.IsDBNull(2) ? "" : reader.GetString(2);
@@ -137,21 +183,13 @@ public static class SqlServerWorkspaceNavigation
             }
         }
 
-        using (var cmd = new SqlCommand(
-            "SELECT TOP (60) p.id,p.name,s.contract_id,c.object_id,s.name,c.name,o.name " +
-            "FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id " +
-            "JOIN dbo.contracts c ON c.id=s.contract_id JOIN dbo.objects o ON o.id=c.object_id " +
-            "WHERE NULLIF(LTRIM(RTRIM(p.name)),N'') IS NOT NULL AND " +
-            MatchSql(["p.name"], words) + " ORDER BY p.id DESC", conn, tx) { CommandTimeout = 20 })
+        async Task ReadPositions(SqlDataReader reader)
         {
-            AddWords(cmd, words);
-            using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 hits.Add(new SearchHit("position", Convert.ToInt64(reader.GetValue(3), CultureInfo.InvariantCulture), Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture),
                     Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture), reader.GetString(1),
                     reader.GetString(6) + " › " + reader.GetString(5) + " › " + reader.GetString(4)));
         }
-        return hits;
     }
 
     private static async Task<bool> AgreementSearchEnabledAsync(SqlConnection conn, SqlTransaction? tx, CancellationToken token)
@@ -164,18 +202,26 @@ public static class SqlServerWorkspaceNavigation
             CultureInfo.InvariantCulture) == 1;
     }
 
+    private static string AgreementSearchSql(string[] words) =>
+        "SELECT TOP (60) a.id,a.object_id,a.number,CONVERT(nvarchar(10),a.agreement_date,104),a.subject,o.name " +
+        "FROM dbo.agreements a JOIN dbo.objects o ON o.id=a.object_id " +
+        "WHERE a.archived=0 AND o.archived=0 AND " +
+        MatchSql(["a.number", "CONVERT(nvarchar(10),a.agreement_date,104)", "a.subject",
+            "a.customer_full", "a.cust_org", "a.contractor_full", "o.name"], words) +
+        " ORDER BY a.id DESC";
+
     private static async Task ReadAgreementHitsAsync(SqlConnection conn, SqlTransaction? tx, string[] words,
         List<SearchHit> hits, CancellationToken token)
     {
-        using var cmd = new SqlCommand(
-            "SELECT TOP (60) a.id,a.object_id,a.number,CONVERT(nvarchar(10),a.agreement_date,104),a.subject,o.name " +
-            "FROM dbo.agreements a JOIN dbo.objects o ON o.id=a.object_id " +
-            "WHERE a.archived=0 AND o.archived=0 AND " +
-            MatchSql(["a.number", "CONVERT(nvarchar(10),a.agreement_date,104)", "a.subject",
-                "a.customer_full", "a.cust_org", "a.contractor_full", "o.name"], words) +
-            " ORDER BY a.id DESC", conn, tx) { CommandTimeout = 15 };
+        using var cmd = new SqlCommand(AgreementSearchSql(words), conn, tx) { CommandTimeout = 15 };
         AddWords(cmd, words);
         using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
+        await AppendAgreementHitsAsync(reader, hits, token).ConfigureAwait(false);
+    }
+
+    private static async Task AppendAgreementHitsAsync(SqlDataReader reader, List<SearchHit> hits,
+        CancellationToken token)
+    {
         while (await reader.ReadAsync(token).ConfigureAwait(false))
         {
             string S(int i) => reader.IsDBNull(i) ? "" : reader.GetString(i);

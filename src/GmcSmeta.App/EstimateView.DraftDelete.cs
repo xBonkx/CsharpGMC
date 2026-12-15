@@ -89,6 +89,13 @@ public partial class EstimateView
             SetStatus("Выдели только новые позиции в обычном виде сметы; смешанное удаление пока недоступно.", true);
             return;
         }
+        var connection = _sqlConnectionString;
+        var contract = _contractId;
+        // The accepted dependent delete may advance to an earlier own insert receipt,
+        // but must never acquire a different connection, document or write protocol.
+        bool OwnerCurrent() => ActiveEstimateDeleteWriter() &&
+            connection == _sqlConnectionString && contract == _contractId &&
+            ReferenceEquals(snapshot, _estimate) && _visibleEstimateMode == "estimate";
         var selectedIds = selected.Select(r => r.Id).ToArray();
         var closure = DraftDeleteClosure(MoneyDraftRows().Select(r => r.Source).ToArray(), selectedIds);
         if (closure is null) return;
@@ -109,7 +116,7 @@ public partial class EstimateView
         if (!accepted) return;
         // The modal may have allowed an insert receipt to arrive. Recheck
         // exact ownership/selection, not its obsolete initial revision.
-        if (!ReferenceEquals(snapshot, _estimate) || !CanDeletePendingDrafts(selected))
+        if (!OwnerCurrent() || !CanDeletePendingDrafts(selected))
         {
             SetStatus("Выделение или данные изменились. Повтори удаление после сверки.", true);
             return;
@@ -133,7 +140,7 @@ public partial class EstimateView
             SetStatus("Новые позиции скрыты · ожидается подтверждение вставки и удаления…", false);
             await _writeLock.WaitReservedAsync(reservation);
             acquired = true;
-            if (!ReferenceEquals(snapshot, _estimate) || snapshot.Locked ||
+            if (!OwnerCurrent() || snapshot.Locked ||
                 _serverConflict || _cellSaveQueue.Blocked || _saveError is not null ||
                 string.IsNullOrWhiteSpace(_serverRevision))
                 throw new InvalidOperationException("Предыдущая запись не подтверждена. Удаление не отправлено.");
@@ -148,7 +155,7 @@ public partial class EstimateView
             var baseline = MoveWriteBaseline(revision);
             dispatched = true;
             var result = await Task.Run(() => SqlServerDatabase.DeletePositions(
-                _sqlConnectionString, _contractId, realIds, revision, baseline));
+                connection, contract, realIds, revision, baseline));
             receiptReceived = true;
             if (!result.Saved)
                 throw new InvalidOperationException(result.Error ?? "SQL Server отклонил удаление.");

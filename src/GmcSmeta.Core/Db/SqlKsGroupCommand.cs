@@ -81,7 +81,7 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
         var (ledger,order,initial)=storage;
         var digest=SqlActSignatureCommand.Digest(new { agreement,version,legal.SelectedDocumentId,
             legal.AgreementNumber,legal.Documents,legal.Acts,legal.Opening,legal.InitialCosts,
-            Optional=legal.OptionalDeductionsActIds.OrderBy(x=>x),ledger,order,initial });
+            Optional=legal.OptionalDeductionsActIds.OrderBy(x=>x),ledger,order,initial,OpeningStorage=storage.Opening });
         return new(epoch,agreement,version,legal,ledger,order,initial,digest);
     }
 
@@ -129,7 +129,16 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
     {
         if (!SqlWriteReceipt.IsConfirmed(owner, Intent, result) ||
             current.Epoch != original.Epoch || current.AgreementId != original.AgreementId ||
+            current.Scope.LegalAgreementId != original.AgreementId ||
             current.Scope.SelectedDocumentId != original.Scope.SelectedDocumentId)
+            return false;
+        // A coincidentally equal ledger on a moved document does not prove
+        // the original legal owner. Do not compare unrelated act amounts,
+        // captions or agreement row_version in this later Snapshot.
+        var selected = original.Scope.Documents.Single(d => d.Id == original.Scope.SelectedDocumentId);
+        var observed = current.Scope.Documents.SingleOrDefault(d => d.Id == selected.Id);
+        if (observed is null || observed.ObjectId != selected.ObjectId ||
+            observed.Kind != selected.Kind || observed.BaseContractId != selected.BaseContractId)
             return false;
         var change = result.Receipt!.Changes.Single();
         var value = change.Target.Field switch
@@ -173,11 +182,19 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
             key!=SqlServerKsExplicitGroups.OrderKey(current.AgreementId) && storage.Order!=current.Order ||
             key!=SqlServerKsInitialCosts.Key(current.AgreementId) && storage.Initial!=current.Initial)
             throw new InvalidDataException("Запись КС-3 не совпала с подтверждённым изменением.");
+        if(group is { Field: "ks3_act_order" })
+        {
+            var expectedGroup=KsWorkspaceProjection.GroupKey(group.Members[0]);
+            var projected=KsWorkspaceProjection.Build(after.Acts).SingleOrDefault(g=>g.Key==expectedGroup);
+            if(projected is null || !projected.Acts.Select(a=>a.Id).SequenceEqual(group.Members.Select(a=>a.Id)))
+                throw new InvalidDataException("Порядок КС-2 не подтверждён в итоговой проекции.");
+        }
         KsExplicitGroups.RequireSignedHistoryUnchanged(current.Scope,after);
         static SqlServerActs.ActInfo Raw(SqlServerActs.ActInfo a)=>a with
         { ExplicitKs3Group=null,ExplicitKs3Date=null,PreviewKs3Group=null,Ks3OrderGroup=null,Ks3OrderIndex=null };
         if(after.LegalAgreementId!=current.AgreementId || after.AgreementNumber!=current.Scope.AgreementNumber ||
             after.Opening!=current.Scope.Opening ||
+            !string.Equals(storage.Opening,current.Scope.Storage?.Opening,StringComparison.Ordinal) ||
             !after.OptionalDeductionsActIds.SetEquals(current.Scope.OptionalDeductionsActIds) ||
             !current.Scope.Acts.Select(Raw).OrderBy(a=>a.Id).SequenceEqual(after.Acts.Select(Raw).OrderBy(a=>a.Id)) ||
             !current.Scope.Documents.SequenceEqual(after.Documents))

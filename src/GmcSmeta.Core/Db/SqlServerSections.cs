@@ -1,4 +1,5 @@
 using System.Data;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -18,7 +19,82 @@ public static partial class SqlServerDatabase
             new(false, null, error, revision);
     }
 
-    private sealed record SectionEntry(long Id, long? ParentId, int Order, string Name);
+    internal sealed record SectionEntry(long Id, long? ParentId, int Order, string Name)
+    {
+        internal SectionNativeFields? Native { get; init; }
+    }
+
+    // Display/planning normalizes the name; transaction evidence must not.
+    internal sealed record SectionNativeFields(string? Name, long? SmrBits,
+        string? Heading, string? SourceNumber, long? StageSource);
+
+    internal readonly record struct SectionOrderRow(long Id, long? ParentId);
+
+    internal sealed record SectionInsertionPlan(
+        long? ParentId, string ParentName, IReadOnlyList<SectionOrderRow> ExistingRows, int InsertionIndex);
+
+    // Input is the document's [order],id sequence. Bucket children without
+    // changing root/sibling order; never use hash enumeration as display order.
+    internal static bool TryPlanSectionInsertion(IReadOnlyList<SectionEntry> original,
+        bool subsection, long? anchorId, [NotNullWhen(true)] out SectionInsertionPlan? plan, out string error)
+    {
+        plan = null;
+        error = "Некорректная структура подразделов. Сначала исправь базу.";
+        var byId = new Dictionary<long, SectionEntry>(original.Count);
+        var childrenByRoot = new Dictionary<long, List<SectionEntry>>();
+        SectionEntry? previous = null;
+        foreach (var section in original)
+        {
+            if (section.Id <= 0 ||
+                (previous is not null && (previous.Order > section.Order ||
+                    (previous.Order == section.Order && previous.Id > section.Id))) ||
+                !byId.TryAdd(section.Id, section))
+                return false;
+            previous = section;
+            if (section.ParentId is not long parent) continue;
+            if (!childrenByRoot.TryGetValue(parent, out var children))
+                childrenByRoot.Add(parent, children = []);
+            children.Add(section);
+        }
+        foreach (var parentId in childrenByRoot.Keys)
+            if (!byId.TryGetValue(parentId, out var parent) || parent.ParentId is not null)
+                return false;
+
+        SectionEntry? anchor = null;
+        if ((anchorId is long id && !byId.TryGetValue(id, out anchor)) ||
+            (subsection && anchor is null))
+        {
+            error = "Выбранный раздел отсутствует в документе.";
+            return false;
+        }
+
+        var anchorRoot = anchor?.ParentId ?? anchor?.Id;
+        var rows = new List<SectionOrderRow>(original.Count);
+        var insertionIndex = original.Count;
+        var parentName = "";
+        foreach (var root in original)
+        {
+            if (root.ParentId is not null) continue;
+            rows.Add(new(root.Id, null));
+            var anchorsGroup = root.Id == anchorRoot;
+            if (subsection && anchorsGroup)
+                parentName = root.Name;
+            if (childrenByRoot.TryGetValue(root.Id, out var children))
+            {
+                foreach (var child in children)
+                {
+                    rows.Add(new(child.Id, child.ParentId));
+                    if (subsection && child.Id == anchorId)
+                        insertionIndex = rows.Count;
+                }
+            }
+            if (anchorsGroup && (!subsection || anchor!.ParentId is null))
+                insertionIndex = rows.Count;
+        }
+        plan = new(subsection ? anchorRoot : null, parentName, rows.AsReadOnly(), insertionIndex);
+        error = "";
+        return true;
+    }
 
     /// <param name="anchorSystemId">For a top-level section, insert after its whole group.
     /// For a subsection, identifies the parent group and, when itself a subsection, the position.</param>
@@ -68,108 +144,21 @@ public static partial class SqlServerDatabase
 
         var original = new List<SectionEntry>();
         using (var list = new SqlCommand(
-            "SELECT id,parent_id,[order],name FROM dbo.systems WITH (UPDLOCK,HOLDLOCK) " +
+            "SELECT id,parent_id,[order],name,smr_amount,heading,source_num,stage_sys_src " +
+            "FROM dbo.systems WITH (UPDLOCK,HOLDLOCK) " +
             "WHERE contract_id=@contract ORDER BY [order],id", conn, tx))
         {
             list.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             using var r = list.ExecuteReader();
-            while (r.Read()) original.Add(new SectionEntry(
-                SqlInteger.ReadInt64(r, 0),
-                r.IsDBNull(1) ? null : SqlInteger.ReadInt64(r, 1),
-                SqlInteger.ReadInt32(r, 2),
-                r.IsDBNull(3) ? "" : r.GetString(3)));
+            while (r.Read()) original.Add(ReadNativeSectionEntry(r));
+            if (r.NextResult()) throw new InvalidDataException("Unexpected section tree result.");
         }
 
-        // Reconstruct the same group order as builder._groups (parent followed by its children).
-        var groups = original.Where(s => s.ParentId is null)
-            .Select(root => new List<SectionEntry> { root }).ToList();
-        foreach (var entry in original.Where(s => s.ParentId is not null))
-        {
-            var group = groups.FirstOrDefault(g => g[0].Id == entry.ParentId);
-            if (group is null)
-                return InsertSectionResult.Fail("Некорректная структура подразделов. Сначала исправь базу.", currentRev);
-            group.Add(entry);
-        }
+        if (!TryPlanSectionInsertion(original, subsection, anchorSystemId, out var plan, out var error))
+            return InsertSectionResult.Fail(error, currentRev);
 
-        var parentId = (long?)null;
-        int groupIndex;
-        int insertIndex;
-        string parentName = "";
-        if (subsection)
-        {
-            var anchor = original.FirstOrDefault(s => s.Id == anchorSystemId);
-            if (anchor is null)
-                return InsertSectionResult.Fail("Выбранный раздел отсутствует в документе.", currentRev);
-            parentId = anchor.ParentId ?? anchor.Id;
-            groupIndex = groups.FindIndex(g => g[0].Id == parentId);
-            if (groupIndex < 0)
-                return InsertSectionResult.Fail("Не найден корневой раздел.", currentRev);
-            var group = groups[groupIndex];
-            parentName = group[0].Name;
-            var selectedIndex = group.FindIndex(s => s.Id == anchor.Id);
-            insertIndex = anchor.ParentId is null ? group.Count : selectedIndex + 1;
-        }
-        else
-        {
-            groupIndex = groups.Count;
-            if (anchorSystemId is long anchorId)
-            {
-                var anchor = original.FirstOrDefault(s => s.Id == anchorId);
-                if (anchor is null)
-                    return InsertSectionResult.Fail("Выбранный раздел отсутствует в документе.", currentRev);
-                var rootId = anchor.ParentId ?? anchor.Id;
-                var after = groups.FindIndex(g => g[0].Id == rootId);
-                if (after < 0)
-                    return InsertSectionResult.Fail("Не найден корневой раздел.", currentRev);
-                groupIndex = after + 1;
-            }
-            insertIndex = 0;
-        }
-
-        long id;
-        using (var insert = new SqlCommand(
-            "INSERT INTO dbo.systems (contract_id,name,[order],parent_id,smr_amount,heading,source_num,stage_sys_src) " +
-            "OUTPUT INSERTED.id VALUES (@contract,@name,@order,@parent,NULL,N'',N'',NULL)", conn, tx))
-        {
-            insert.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            insert.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = cleanName;
-            insert.Parameters.Add("@order", SqlDbType.Int).Value = original.Count;
-            insert.Parameters.Add("@parent", SqlDbType.BigInt).Value = parentId is null ? DBNull.Value : (object)parentId.Value;
-            id = SqlInteger.RequireInt64(insert.ExecuteScalar());
-        }
-
-        var created = new SectionEntry(id, parentId, original.Count, cleanName);
-        if (subsection) groups[groupIndex].Insert(insertIndex, created);
-        else groups.Insert(groupIndex, new List<SectionEntry> { created });
-
-        // Renumber as one set-based update: no intermediate ordering visible to other editors.
-        // A temporary table avoids the 2100-parameter limit for unusually long estimates.
-        using (var temp = new SqlCommand("CREATE TABLE #section_order (id BIGINT PRIMARY KEY, ord INT NOT NULL)", conn, tx))
-            temp.ExecuteNonQuery();
-        var ordered = groups.SelectMany(g => g).ToList();
-        for (var offset = 0; offset < ordered.Count; offset += 250)
-        {
-            var batch = ordered.Skip(offset).Take(250).ToList();
-            var values = new List<string>(batch.Count);
-            using var fill = new SqlCommand { Connection = conn, Transaction = tx };
-            for (var i = 0; i < batch.Count; i++)
-            {
-                var suffix = i.ToString(CultureInfo.InvariantCulture);
-                values.Add($"(@id{suffix},@ord{suffix})");
-                fill.Parameters.Add($"@id{suffix}", SqlDbType.BigInt).Value = batch[i].Id;
-                fill.Parameters.Add($"@ord{suffix}", SqlDbType.Int).Value = offset + i;
-            }
-            fill.CommandText = "INSERT INTO #section_order (id,ord) VALUES " + string.Join(",", values);
-            fill.ExecuteNonQuery();
-        }
-        using (var renumber = new SqlCommand(
-            "UPDATE sy SET [order]=o.ord FROM dbo.systems AS sy " +
-            "JOIN #section_order AS o ON o.id=sy.id WHERE sy.contract_id=@contract", conn, tx))
-        {
-            renumber.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            if (SqlDmlCount.Execute(renumber) != ordered.Count)
-                throw new DBConcurrencyException("Порядок разделов изменился во время записи.");
-        }
+        var inserted = InsertSectionInTransaction(conn, tx, contractId, cleanName, plan);
+        var id = inserted.Id;
 
         using (var log = new SqlCommand(
             "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id) " +
@@ -179,10 +168,11 @@ public static partial class SqlServerDatabase
             log.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
             log.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
             log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = subsection
-                ? $"{title}: {parentName} › {cleanName}" : $"{title}: {cleanName}";
+                ? $"{title}: {plan.ParentName} › {cleanName}" : $"{title}: {cleanName}";
             log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             log.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
-            log.ExecuteNonQuery();
+            if (SqlDmlCount.Execute(log) != 1)
+                throw new DBConcurrencyException("Не удалось записать аудит создания раздела.");
         }
 
         var identity = $"{Environment.UserName}@{Environment.MachineName}#{Environment.ProcessId}";
@@ -194,10 +184,195 @@ public static partial class SqlServerDatabase
             if (SqlDmlCount.Execute(update) != 1)
                 throw new DBConcurrencyException("Не удалось обновить meta.rev.");
         }
+        // Audit/revision triggers run after the insertion kernel's own checks.
+        // Confirm their final effect before making any receipt or COMMIT visible.
+        VerifySectionInsertion(conn, tx, contractId, objectId, cleanName, original, inserted);
         var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, currentRev, newRev, before);
         tx.Commit();
         return new InsertSectionResult(true, id, null, newRev) { WriteReceipt = receipt };
     }
+
+    internal sealed record SectionInsertionEvidence(long Id, IReadOnlyList<SectionOrderRow> OrderedRows);
+
+    private static SectionEntry ReadNativeSectionEntry(SqlDataReader reader)
+    {
+        string? Text(int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
+        var native = new SectionNativeFields(Text(3),
+            reader.IsDBNull(4) ? null : BitConverter.DoubleToInt64Bits(reader.GetDouble(4)),
+            Text(5), Text(6), reader.IsDBNull(7) ? null : SqlInteger.ReadInt64(reader, 7));
+        return new SectionEntry(SqlInteger.ReadInt64(reader, 0),
+            reader.IsDBNull(1) ? null : SqlInteger.ReadInt64(reader, 1),
+            SqlInteger.ReadInt32(reader, 2), native.Name ?? "") { Native = native };
+    }
+
+    // The creation owns a new empty system and a complete renumber only.
+    // Reuse the locked originals and the kernel's exact ordered IDs; stream
+    // the final rows instead of retaining a second document snapshot.
+    internal static void VerifySectionInsertion(SqlConnection conn, SqlTransaction tx,
+        long contractId, long objectId, string cleanName, IReadOnlyList<SectionEntry> original,
+        SectionInsertionEvidence inserted)
+    {
+        if (inserted.OrderedRows.Count != original.Count + 1)
+            throw new DBConcurrencyException("Некорректная квитанция создания раздела.");
+        var byId = original.ToDictionary(row => row.Id);
+        var created = new SectionNativeFields(cleanName, null, "", "", null);
+        using var cmd = new SqlCommand("""
+            SELECT sy.id,sy.parent_id,sy.[order],sy.name,sy.smr_amount,sy.heading,sy.source_num,sy.stage_sys_src
+            FROM dbo.systems sy WITH (HOLDLOCK)
+            JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=sy.contract_id
+            JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id
+            WHERE sy.contract_id=@contract AND c.object_id=@object AND c.locked=0
+              AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0
+              AND NOT
+            """ + " " + SqlServerWorkspace.KpArchiveExistsForContractSql + " " + """
+              AND NOT EXISTS (SELECT 1 FROM dbo.positions p WITH (HOLDLOCK) WHERE p.system_id=@id)
+              AND NOT EXISTS (SELECT 1 FROM dbo.systems linked WITH (HOLDLOCK) WHERE linked.parent_id=@id)
+              AND NOT EXISTS (SELECT 1 FROM dbo.systems linked WITH (HOLDLOCK) WHERE linked.stage_sys_src=@id)
+            ORDER BY sy.[order],sy.id;
+            """, conn, tx);
+        cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+        cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = inserted.Id;
+        using var reader = cmd.ExecuteReader();
+        for (var order = 0; order < inserted.OrderedRows.Count; order++)
+        {
+            if (!reader.Read())
+                throw new DBConcurrencyException("SQL не подтвердил полный состав разделов после создания.");
+            var expected = inserted.OrderedRows[order];
+            var actual = ReadNativeSectionEntry(reader);
+            var expectedNative = expected.Id == inserted.Id ? created :
+                byId.GetValueOrDefault(expected.Id)?.Native;
+            if (expectedNative is null || actual.Id != expected.Id || actual.ParentId != expected.ParentId ||
+                actual.Order != order || actual.Native != expectedNative)
+                throw new DBConcurrencyException("SQL не подтвердил точный результат создания раздела.");
+        }
+        if (reader.Read() || reader.NextResult())
+            throw new DBConcurrencyException("SQL вернул лишние разделы или результаты при подтверждении создания.");
+    }
+
+    // Caller owns admission, locked originals, audit and the transaction outcome.
+    // The returned proof describes only this kernel's final section writes.
+    internal static SectionInsertionEvidence InsertSectionInTransaction(SqlConnection conn, SqlTransaction tx,
+        long contractId, string cleanName, SectionInsertionPlan plan)
+    {
+        if (!ReferenceEquals(tx.Connection, conn) || conn.State != ConnectionState.Open)
+            throw new InvalidOperationException("Для создания раздела нужна активная транзакция.");
+        if (contractId is <= 0 or > int.MaxValue || cleanName.Length is 0 or > 255 ||
+            plan.InsertionIndex < 0 || plan.InsertionIndex > plan.ExistingRows.Count)
+            throw new ArgumentException("Некорректный план создания раздела.");
+
+        var onlySection = plan.ExistingRows.Count == 0;
+        if (onlySection && plan.ParentId is not null)
+            throw new ArgumentException("У первого раздела не может быть родителя.", nameof(plan));
+
+        long id;
+        using (var insert = new SqlCommand(
+            "DECLARE @created table(id bigint NOT NULL); " +
+            "INSERT INTO dbo.systems (contract_id,name,[order],parent_id,smr_amount,heading,source_num,stage_sys_src) " +
+            "OUTPUT INSERTED.id INTO @created VALUES (@contract,@name,@order,@parent,NULL,N'',N'',NULL); " +
+            (onlySection ? VerifyFirstSectionInsertSql : "") +
+            "SELECT id FROM @created;", conn, tx))
+        {
+            insert.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+            insert.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = cleanName;
+            insert.Parameters.Add("@order", SqlDbType.Int).Value = plan.ExistingRows.Count;
+            insert.Parameters.Add("@parent", SqlDbType.BigInt).Value = plan.ParentId is long parentId ? (object)parentId : DBNull.Value;
+            // OUTPUT identifies the new row; only the later readback proves what persisted.
+            using var reader = insert.ExecuteReader();
+            if (reader.FieldCount != 1 || reader.GetName(0) != "id" ||
+                reader.GetFieldType(0) != typeof(long) || !reader.Read() || reader.IsDBNull(0))
+                throw new DBConcurrencyException("Не подтверждён ID нового раздела.");
+            id = SqlInteger.ReadInt64(reader, 0);
+            if (id <= 0 || reader.Read() || reader.NextResult() || plan.ExistingRows.Any(row => row.Id == id))
+                throw new DBConcurrencyException("Неоднозначный ID нового раздела.");
+        }
+
+        // The first row is already rank zero; no temp table or renumber is needed.
+        if (onlySection) return new(id, Array.AsReadOnly(new[] { new SectionOrderRow(id, null) }));
+
+        var ordered = new List<SectionOrderRow>(plan.ExistingRows);
+        ordered.Insert(plan.InsertionIndex, new(id, plan.ParentId));
+
+        // Renumber as one set-based update: no intermediate ordering visible to other editors.
+        // A temporary table avoids the 2100-parameter limit for unusually long estimates.
+        using (var temp = new SqlCommand("CREATE TABLE #section_order (id BIGINT PRIMARY KEY, ord INT NOT NULL, parent_id BIGINT NULL)", conn, tx))
+            temp.ExecuteNonQuery();
+        for (var offset = 0; offset < ordered.Count; offset += 250)
+        {
+            var count = Math.Min(250, ordered.Count - offset);
+            var values = new List<string>(count);
+            using var fill = new SqlCommand { Connection = conn, Transaction = tx };
+            for (var i = 0; i < count; i++)
+            {
+                var suffix = i.ToString(CultureInfo.InvariantCulture);
+                values.Add($"(@id{suffix},@ord{suffix},@parent{suffix})");
+                var row = ordered[offset + i];
+                fill.Parameters.Add($"@id{suffix}", SqlDbType.BigInt).Value = row.Id;
+                fill.Parameters.Add($"@ord{suffix}", SqlDbType.Int).Value = offset + i;
+                fill.Parameters.Add($"@parent{suffix}", SqlDbType.BigInt).Value = row.ParentId is long parent ? (object)parent : DBNull.Value;
+            }
+            fill.CommandText = "INSERT INTO #section_order (id,ord,parent_id) VALUES " + string.Join(",", values);
+            fill.ExecuteNonQuery();
+        }
+        using (var renumber = new SqlCommand(
+            "UPDATE sy SET [order]=o.ord FROM dbo.systems AS sy " +
+            "JOIN #section_order AS o ON o.id=sy.id WHERE sy.contract_id=@contract", conn, tx))
+        {
+            renumber.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+            renumber.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+            renumber.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = cleanName;
+            renumber.Parameters.Add("@parent", SqlDbType.BigInt).Value = plan.ParentId is long parentId ? (object)parentId : DBNull.Value;
+            renumber.Parameters.Add("@order", SqlDbType.Int).Value = plan.InsertionIndex;
+            if (SqlDmlCount.Execute(renumber, VerifyInsertedSectionSql) != ordered.Count)
+                throw new DBConcurrencyException("Порядок разделов изменился во время записи.");
+        }
+
+        return new(id, ordered.AsReadOnly());
+    }
+
+    private const string SectionValuesMatchSql = """
+        sy.contract_id=@contract AND sy.[order]=@order
+        AND (sy.parent_id=@parent OR (sy.parent_id IS NULL AND @parent IS NULL))
+        AND DATALENGTH(CONVERT(nvarchar(max),sy.name))=DATALENGTH(@name)
+        AND CONVERT(varbinary(max),CONVERT(nvarchar(max),sy.name))=CONVERT(varbinary(max),@name)
+        AND sy.smr_amount IS NULL AND sy.stage_sys_src IS NULL
+        AND DATALENGTH(sy.heading)=0 AND DATALENGTH(sy.source_num)=0
+        """;
+
+    private const string FirstSectionMatchesSql = """
+        EXISTS (SELECT 1 FROM dbo.systems AS sy WHERE sy.id=@system AND
+        """ + " " + SectionValuesMatchSql + """
+        ) AND NOT EXISTS (SELECT 1 FROM dbo.systems WHERE contract_id=@contract AND id<>@system)
+        """;
+
+    private const string VerifyFirstSectionInsertSql =
+        "DECLARE @system bigint; SELECT @system=MIN(id) FROM @created; " +
+        "IF (SELECT COUNT(*) FROM @created)<>1 OR NOT (" + FirstSectionMatchesSql +
+        ") THROW 51038,'Created first section differs from the empty document plan.',1; ";
+
+    // Runs after the INSERT and set-based order UPDATE (including their triggers)
+    // in the existing renumber command; the count alone cannot prove ID/order.
+    private const string VerifyInsertedSectionSql = """
+        IF EXISTS (
+            SELECT 1 FROM #section_order AS o
+            LEFT JOIN dbo.systems AS sy ON sy.id=o.id AND sy.contract_id=@contract
+            WHERE sy.id IS NULL OR sy.[order] IS NULL OR sy.[order]<>o.ord
+               OR sy.parent_id<>o.parent_id
+               OR (sy.parent_id IS NULL AND o.parent_id IS NOT NULL)
+               OR (sy.parent_id IS NOT NULL AND o.parent_id IS NULL)
+        ) OR EXISTS (
+            SELECT 1 FROM dbo.systems AS sy
+            LEFT JOIN #section_order AS o ON o.id=sy.id
+            WHERE sy.contract_id=@contract AND o.id IS NULL
+        ) OR NOT EXISTS (
+            SELECT 1 FROM dbo.systems AS sy
+            WHERE sy.id=@id AND
+        """ + " " + SectionValuesMatchSql + """
+        )
+            THROW 51038,'Created section or document section order differs from the plan.',1;
+        DROP TABLE #section_order;
+        """;
+
     /// <summary>Port of builder.rename_system: unchanged names do not alter revision or history.</summary>
     public static SaveResult RenameSection(string connectionString, long contractId,
         long systemId, string name, string expectedRevision, CellWriteBaseline? documentBaseline = null)

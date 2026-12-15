@@ -58,14 +58,15 @@ public partial class EstimateView
 
     private void ToggleInlineStages_Click(object sender, RoutedEventArgs e)
     {
-        if (_stageReadbackRequired || _inlineStageCommandBusy || (_deletePreview is not null || _moveReadbackPending || _bulkInsertPreview is not null)) return;
+        if (_scopedCellBurst is not null || _stageReadbackRequired || _inlineStageCommandBusy ||
+            (_deletePreview is not null || _moveReadbackPending || _bulkInsertPreview is not null)) return;
         if (_inlineStagesOn) { DisableInlineStages(); return; }
         RequestInlineStages();
     }
 
     internal void RequestInlineStages()
     {
-        if (!_isKp || _detached) return;
+        if (!_isKp || _detached || _scopedCellBurst is not null) return;
         _requestInlineStages = true;
         _revealInlineStageColumns = true;
         if (_estimate is not null) ApplyRequestedInlineStages();
@@ -86,7 +87,7 @@ public partial class EstimateView
 
     private async Task EnableInlineStagesAsync()
     {
-        if (!_isKp || _inlineStagesOn || _estimate is null || _detached) return;
+        if (!_isKp || _inlineStagesOn || _estimate is null || _detached || _scopedCellBurst is not null) return;
         if (ReferenceEquals(_scopedEstimatePollOwner, EstimateTablePanel))
             _scopedEstimatePollCancellation?.Cancel();
         _inlineStagesOn = true;
@@ -102,7 +103,8 @@ public partial class EstimateView
 
     private void CloseInlineStages_Click(object sender, RoutedEventArgs e)
     {
-        if (!_stageReadbackRequired && !_inlineStageCommandBusy && (_deletePreview is null && !_moveReadbackPending && _bulkInsertPreview is null)) DisableInlineStages();
+        if (_scopedCellBurst is null && !_stageReadbackRequired && !_inlineStageCommandBusy &&
+            (_deletePreview is null && !_moveReadbackPending && _bulkInsertPreview is null)) DisableInlineStages();
     }
 
     private void DisableInlineStages()
@@ -143,11 +145,16 @@ public partial class EstimateView
         stored.Remove(_contractId);
         _uiSettings.StageModeKp = stored;
         SaveEstimateUiSettings();
+        if (_scopedReadNonce is not null) UpdateUndoButtons();
     }
 
     private async Task<bool> RefreshInlineStagesAsync()
     {
-        if (_stageEditSession is not null || !_inlineStagesOn || _estimate is null || _detached || (_deletePreview is not null || _moveReadbackPending || _bulkInsertPreview is not null)) return false;
+        // A cell burst may own the displayed stage context. Only the common
+        // authoritative reload, after the FIFO has drained, may replace it.
+        if (_scopedCellBurst is { Running: true } || (_scopedCellBurst is not null && !_refreshing) ||
+            _stageEditSession is not null || !_inlineStagesOn || _estimate is null || _detached ||
+            (_deletePreview is not null || _moveReadbackPending || _bulkInsertPreview is not null)) return false;
         var version = ++_inlineStagesVersion;
         _inlineStagesReadCancellation?.Cancel();
         using var cancellation = new CancellationTokenSource();
@@ -156,6 +163,7 @@ public partial class EstimateView
         _inlineStagesLoading = true;
         _inlineStagesData = null; // No stale allocation may remain writable after a failed read.
         RefreshInlineStagesSelectionButtons();
+        if (_scopedReadNonce is not null) UpdateUndoButtons();
         InlineStagesSummary.Text = "Читаю распределение из SQL Server…";
         try
         {
@@ -241,7 +249,11 @@ public partial class EstimateView
             if (version == _inlineStagesVersion)
             {
                 _inlineStagesLoading = false;
-                if (!_detached) RefreshInlineStagesSelectionButtons();
+                if (!_detached)
+                {
+                    RefreshInlineStagesSelectionButtons();
+                    if (_scopedReadNonce is not null) UpdateUndoButtons();
+                }
             }
         }
     }
@@ -524,8 +536,24 @@ public partial class EstimateView
             return false;
         }
         var previousFormula = source.StageFormulas.ElementAtOrDefault(index) ?? "";
-        if (Math.Abs(change.PreviousQuantity - change.Row.PerStage[index]) <= StageAllocationPresentation.Epsilon &&
-            previousFormula == (formula ?? "")) return true;
+        // Scoped input already uses the exact six-decimal projection. A
+        // change by one displayed unit (or explicit tiny-to-zero deletion)
+        // is not a no-op; retain the historic tolerance only for legacy.
+        var sameQuantity = _scopedReadNonce is not null
+            ? change.PreviousQuantity == change.Row.PerStage[index]
+            : Math.Abs(change.PreviousQuantity - change.Row.PerStage[index]) <= StageAllocationPresentation.Epsilon;
+        if (sameQuantity && previousFormula == (formula ?? "")) return true;
+
+        // A modal confirmation pumps the Dispatcher. Retain the source graph
+        // from the original displayed document, not a later projection.
+        var inputDocument = _estimate;
+        var inputNonce = _scopedReadNonce;
+        var graph = inputNonce is null ? null : FreezeStageSourceGraph(row);
+        if (inputNonce is not null && graph is null)
+        {
+            SetStatus("Исходная позиция изменилась. Обновите распределение.", true);
+            return false;
+        }
 
         if (StageAllocationPresentation.NeedsOverrunConfirmation(
             source.Qty, source.PerStage, index, change.Row.PerStage[index]))
@@ -559,7 +587,8 @@ public partial class EstimateView
 
         // Recheck the exact allocation projection after the modal. Own
         // earlier receipts can advance the revision but not change this row.
-        if (!ReferenceEquals(snapshot, _inlineStagesData) ||
+        if (!ReferenceEquals(snapshot, _inlineStagesData) || inputNonce != _scopedReadNonce ||
+            (inputNonce is not null && !ReferenceEquals(inputDocument, _estimate)) ||
             !CanEditInlineStage(row, column, out var currentIndex) || currentIndex != index ||
             !TryGetInlineStageDisplayRow(row.Id, out var current) || !ReferenceEquals(source, current))
         {
@@ -567,7 +596,7 @@ public partial class EstimateView
             return false;
         }
 
-        return AcceptStageCell(snapshot, row, index, source, change, input);
+        return AcceptStageCell(snapshot, row, index, source, change, input, graph);
     }
 
     private void InlineStagesFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)

@@ -5,12 +5,18 @@ internal static class AttachmentFileRecovery
 {
     internal enum Result { BeforeCommitRejected, FencedKeepCopies, Pending }
 
-    internal static Result Disposition(SqlWriteExecutionState state, bool queriedJournal) => state switch
+    // A state flag alone is insufficient to release a pending file owner
+    // or delete a copy. Use the same evidence contract as the shared FIFO.
+    internal static Result Disposition(SqlWriteExecutionResult? result, bool queriedJournal)
     {
-        SqlWriteExecutionState.ConfirmedFenced => Result.FencedKeepCopies,
-        SqlWriteExecutionState.Rejected when !queriedJournal => Result.BeforeCommitRejected,
-        _ => Result.Pending
-    };
+        if (result is not { HasConsistentEvidence: true }) return Result.Pending;
+        return result.State switch
+        {
+            SqlWriteExecutionState.ConfirmedFenced => Result.FencedKeepCopies,
+            SqlWriteExecutionState.Rejected when !queriedJournal => Result.BeforeCommitRejected,
+            _ => Result.Pending
+        };
+    }
 
     // A close failure must neither hide the original error nor prevent other
     // handles from closing. Only paths proved owned by this attempt are deleted.
@@ -42,9 +48,9 @@ internal static class AttachmentFileRecovery
         if (errors.Count == 0) return failure;
         if (failure is not null) errors.Insert(0, failure);
         var summary = retainCopies
-            ? "Копии не удалялись; проверьте состояние регистрации и файлов:\\n" + string.Join("\\n", ownedPaths)
+            ? "Копии не удалялись; проверьте состояние регистрации и файлов:\n" + string.Join("\n", ownedPaths)
             : "Добавление отменено, но очистка копий не завершена:";
-        return new IOException(summary + "\\n" + string.Join("\\n", errors.Select(error => error.Message)),
+        return new IOException(summary + "\n" + string.Join("\n", errors.Select(error => error.Message)),
             new AggregateException(errors));
     }
 }

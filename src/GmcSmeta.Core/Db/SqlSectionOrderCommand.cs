@@ -104,8 +104,8 @@ internal sealed class SqlSectionOrderOriginal
     // stage membership follows the existing stage creation/rename policy.
     // A signed KS uses live section names/order in print, so retain its
     // explicit guard until immutable historical presentation is available.
-    private const string OwnedIdentityProjection = """
-        SELECT pm.epoch,c.object_id,c.form,c.kind,c.company_id,c.agreement_id,c.base_contract_id,c.annex_number,
+    internal const string OwnedIdentityColumns = """
+        pm.epoch,c.object_id,c.form,c.kind,c.company_id,c.agreement_id,c.base_contract_id,c.annex_number,
                CONVERT(varchar(16),g.row_version,2),c.number,b.number,c.locked,c.stage_of,
                CASE WHEN c.stage_of IS NOT NULL THEN r.kind END,
                CASE WHEN c.stage_of IS NOT NULL THEN r.base_contract_id END
@@ -161,7 +161,7 @@ internal sealed class SqlSectionOrderOriginal
               OR EXISTS(SELECT 1 FROM dbo.contracts nested WHERE nested.stage_of=d.id OR nested.base_contract_id=d.id)))
         """;
 
-    internal static readonly string OwnedIdentitySql = OwnedIdentityProjection + " " + OwnedIdentityFrom + """
+    internal static readonly string OwnedIdentitySql = "SELECT " + OwnedIdentityColumns + " " + OwnedIdentityFrom + """
           AND c.locked=0 AND (c.stage_of IS NULL OR c.stage_sum IS NULL)
           AND NOT EXISTS(SELECT 1 FROM dbo.acts a
               WHERE a.contract_id=c.id AND (a.signed<>0 OR c.kind=N'kp'))
@@ -324,6 +324,24 @@ internal sealed partial class SqlSectionOrderCommand : ISqlWriteAdapter
             SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind));
     }
 
+    // The common receipt comparison checks actual order values. Also prove
+    // unchanged membership, owner and stage-source/parent dependencies in the
+    // same readback, without issuing another SQL query or rebuilding a tree.
+    internal bool MatchesReadbackScope(SqlSectionOrderOriginal current)
+    {
+        if(current.Identity!=original.Identity || current.Entries.Count!=original.Entries.Count) return false;
+        var parentChange=Intent.Changes.SingleOrDefault(c=>c.Target.Field=="parent_id");
+        for(var i=0;i<original.Entries.Count;i++)
+        {
+            var before=original.Entries[i];
+            var after=current.Entries[i];
+            var parent=parentChange is not null && parentChange.Target.Id==before.Id
+                ? (long?)parentChange.Desired.Value : before.ParentId;
+            if(after.Id!=before.Id || after.ParentId!=parent || after.StageSource!=before.StageSource) return false;
+        }
+        return true;
+    }
+
     private void RequireIntent(SqlWriteIntent intent)
     {
         if(intent.RequestFingerprint!=Intent.RequestFingerprint) throw new ArgumentException("Exact section order intent required.");
@@ -337,7 +355,13 @@ internal sealed partial class SqlSectionOrderCommand : ISqlWriteAdapter
         var current=SqlSectionOrderOriginal.Read(conn,tx,original.ContractId);
         if(!original.SameScope(current)) throw new SqlWriteDependencyException("Section membership, parent or order changed.");
         if(intent.Changes.Any(c=>c.Target.Field=="parent_id")) return ApplyReparent(conn,tx,intent);
-        return SqlScopedOrderWrite.Apply(conn,tx,intent,SqlWriteEntity.System,original.ContractId,
+        var receipt=SqlScopedOrderWrite.Apply(conn,tx,intent,SqlWriteEntity.System,original.ContractId,
             original.ContractId,original.Identity.ObjectId);
+        // No-op commands already proved the complete original and ran no DML.
+        // For real writes, prove all native rows including unchanged siblings.
+        if(receipt.Changes.Any(c=>!c.Before.Equals(c.After)) &&
+            !original.Advance(receipt).SameScope(SqlSectionOrderOriginal.Read(conn,tx,original.ContractId)))
+            throw new SqlWriteDependencyException("Exact section order readback failed.");
+        return receipt;
     }
 }

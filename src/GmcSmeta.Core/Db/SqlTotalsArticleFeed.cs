@@ -89,8 +89,8 @@ public sealed class SqlTotalsArticleFeed
         foreach (var notification in page.Notifications)
         {
             token.ThrowIfCancellationRequested();
-            if (notification.ProtocolEpoch != ticket.Cursor.ProtocolEpoch)
-                return new(SqlNoteFeedRefreshState.RequiresResync, [], "NotificationEpochChanged");
+            if (!page.ContainsNotificationAfter(ticket.Cursor, notification))
+                return new(SqlNoteFeedRefreshState.RequiresResync, [], "InvalidNotificationWindow");
             foreach (var target in notification.Targets)
             {
                 if (SqlTrashForgetCommand.IsTrashOnlyTarget(target)) continue;

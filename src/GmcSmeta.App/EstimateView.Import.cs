@@ -19,35 +19,45 @@ public partial class EstimateView
     /// <summary>Импорт строк КП из файла Excel: xlsx → TSV → Parse → вставка в раздел.</summary>
     private async void ImportFile_Click(object sender, RoutedEventArgs e)
     {
-        if (_estimate?.Locked != false) return;
-        if (!GridEditInteraction.TryCommitEditor(EstimateGrid)) return;
-        if (_scopedReadNonce is not null)
+        if (_estimate is not { Locked: false } snapshot) return;
+        var revision = _serverRevision;
+        var connection = _sqlConnectionString;
+        var contract = _contractId;
+        var nonce = _scopedReadNonce;
+        var cursor = _scopedCursor;
+        var original = _scopedExcelAppendOriginal;
+        var owner = _scopedSession;
+        // File pickers, CommitEdit and confirmation dialogs can pump the dispatcher.
+        // Never let an old request select a new protocol, document or displayed baseline.
+        bool RouteIdentityCurrent() => ReferenceEquals(snapshot, _estimate) &&
+            revision == _serverRevision && connection == _sqlConnectionString && contract == _contractId &&
+            nonce == _scopedReadNonce && (nonce is null ||
+                (ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(original, _scopedExcelAppendOriginal) &&
+                 owner == _scopedSession));
+        if (!GridEditInteraction.TryCommitEditor(EstimateGrid) || !RouteIdentityCurrent()) return;
+        if (nonce is not null)
         {
-            if (_estimate is not { } scopedSnapshot || !CanStartScopedExcelAppend(scopedSnapshot))
+            if (!CanStartScopedExcelAppend(snapshot))
             {
                 SetStatus("Добавление Excel не допущено для текущего документа S-01.", true);
                 return;
             }
-            var scopedRevision = _serverRevision;
-            var scopedOriginal = _scopedExcelAppendOriginal;
             var picker = new Microsoft.Win32.OpenFileDialog
             {
                 Title = "Загрузить строки КП из Excel",
                 Filter = "Excel (*.xlsx;*.xlsm;*.xls)|*.xlsx;*.xlsm;*.xls"
             };
             if (picker.ShowDialog(Window.GetWindow(this)) != true) return;
-            if (!ReferenceEquals(scopedOriginal, _scopedExcelAppendOriginal) ||
-                scopedRevision != _serverRevision || !CanStartScopedExcelAppend(scopedSnapshot))
+            if (!RouteIdentityCurrent() || !CanStartScopedExcelAppend(snapshot))
             {
                 SetStatus("Исходная смета изменилась. Повторите выбор файла.", true);
                 return;
             }
-            await ImportStructuredExcelFile(picker.FileName, scopedRevision, null);
+            await ImportStructuredExcelFile(picker.FileName, revision, null, RouteIdentityCurrent);
             return; // scoped mode never falls through to the legacy TSV/append writer
         }
-        var revision = _serverRevision;
         var baseline = MoveWriteBaseline(revision);
-        if (_estimate is not { } snapshot || !CanAppendImport(revision))
+        if (!RouteIdentityCurrent() || !CanAppendImport(revision))
         {
             SetStatus("Заверши сохранение и обнови смету перед импортом.", true);
             return;
@@ -70,10 +80,11 @@ public partial class EstimateView
             Filter = "Excel (*.xlsx;*.xlsm;*.xls)|*.xlsx;*.xlsm;*.xls",
         };
         if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
+        if (!RouteIdentityCurrent() || !CanAppendImport(revision)) return;
 
         if (System.IO.Path.GetExtension(dialog.FileName).Equals(".xls", StringComparison.OrdinalIgnoreCase))
         {
-            await ImportStructuredExcelFile(dialog.FileName, revision, baseline);
+            await ImportStructuredExcelFile(dialog.FileName, revision, baseline, RouteIdentityCurrent);
             return;
         }
 
@@ -85,10 +96,10 @@ public partial class EstimateView
             "Отмена — ничего не импортировать.",
             "Способ импорта Excel", MessageBoxButton.YesNoCancel,
             MessageBoxImage.Question, MessageBoxResult.Cancel);
-        if (mode == MessageBoxResult.Cancel) return;
+        if (mode == MessageBoxResult.Cancel || !RouteIdentityCurrent() || !CanAppendImport(revision)) return;
         if (mode == MessageBoxResult.Yes)
         {
-            await ImportStructuredExcelFile(dialog.FileName, revision, baseline);
+            await ImportStructuredExcelFile(dialog.FileName, revision, baseline, RouteIdentityCurrent);
             return;
         }
 
@@ -135,7 +146,7 @@ public partial class EstimateView
         if (MessageBox.Show(Window.GetWindow(this), confirm, "Импорт из Excel",
             MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
 
-        if (!CanAppendImport(revision) || !ReferenceEquals(snapshot, _estimate) || !TargetCurrent())
+        if (!RouteIdentityCurrent() || !CanAppendImport(revision) || !TargetCurrent())
         {
             SetStatus("Смета или выбранная строка изменились. Повтори импорт.", true);
             return;
@@ -150,7 +161,7 @@ public partial class EstimateView
         var writeReceiptReceived = false;
         try
         {
-            if (!CommandWriteCurrent(snapshot, revision) || !TargetCurrent())
+            if (!RouteIdentityCurrent() || !CommandWriteCurrent(snapshot, revision) || !TargetCurrent())
                 throw new InvalidOperationException("Смета или выделение изменились до записи импорта.");
             var systemId = selected.Source.SystemId;
             var afterId = selected.IsSystem ? (long?)null : selected.Source.ParentPositionId ?? selected.Id;
@@ -161,15 +172,15 @@ public partial class EstimateView
             await _writeLock.WaitAsync();
             writeLockHeld = true;
             await WaitForDraftDeleteConfirmationAsync();
-            if (_bulkInsertPreview is not null
+            if (!RouteIdentityCurrent() || (_bulkInsertPreview is not null
                 ? !BulkInsertWriteCurrent(snapshot, revision, systemId, afterId)
-                : (!CommandWriteCurrent(snapshot, revision) || !TargetCurrent()))
+                : (!CommandWriteCurrent(snapshot, revision) || !TargetCurrent())))
                 throw new InvalidOperationException("Смета или цель импорта изменились до записи.");
-            if (baseline is null || baseline.ContractId != _contractId)
+            if (baseline is null || baseline.ContractId != contract)
                 throw new InvalidOperationException("Не подтверждён исходный снимок вставки. Обнови смету.");
             writeDispatched = true;
             var saved = await Task.Run(() => SqlServerDatabase.InsertCopiedRows(
-                _sqlConnectionString, _contractId, systemId, afterId, copied, revision, baseline));
+                connection, contract, systemId, afterId, copied, revision, baseline));
             writeReceiptReceived = true;
             if (!saved.Saved)
             {

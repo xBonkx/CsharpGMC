@@ -29,6 +29,15 @@ public sealed class KsRequisitesAdmissionSourceTests
         var legacyLock = source.IndexOf("SqlServerDatabase.LockRevision(conn, tx)", save, StringComparison.Ordinal);
         Assert.True(begin > save && legacyLock > begin);
         Assert.DoesNotContain("SqlWriteClientAdmission.ProtocolFootprintSql, conn, tx", source);
+        var dialog = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "KsRequisitesWindow.xaml.cs"));
+        Assert.Contains("LegacyAdmissionCurrent => _legacyAdmission?.Invoke() ?? true", dialog);
+        Assert.Contains("if (_closed || !IsLoaded || !LegacyAdmissionCurrent) return;", dialog);
+        var saveUi = dialog.IndexOf("private async void Save_Click", StringComparison.Ordinal);
+        var liveGuard = dialog.IndexOf("if (!LegacyAdmissionCurrent)", saveUi, StringComparison.Ordinal);
+        var dispatch = dialog.IndexOf("SqlServerKsRequisites.Save(", saveUi, StringComparison.Ordinal);
+        Assert.True(saveUi >= 0 && liveGuard > saveUi && dispatch > liveGuard);
+        Assert.Contains("RequisitesFields.IsEnabled = SaveButton.IsEnabled = false;", dialog[liveGuard..dispatch]);
+        Assert.Contains("RequisitesFields.IsEnabled = LegacyAdmissionCurrent && !string.IsNullOrWhiteSpace(_revision);", dialog);
         Assert.Contains("SqlWriteClientAdmission.LockLegacyRevision(conn, tx)",
             File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerPositions.cs")));
     }

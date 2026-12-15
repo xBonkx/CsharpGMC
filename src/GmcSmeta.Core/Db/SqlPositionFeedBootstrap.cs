@@ -110,7 +110,9 @@ internal static class SqlFeedSnapshot
                     historyLost);
             }
         }
-        var cursor = CaptureSchema32ReadCursor(conn, tx, token, displayed);
+        var cursor = CaptureSchema32ReadCursor(conn, tx, token, displayed, out var minimum);
+        historyLost |= CannotRetainHistory(cursor, displayed, minimum) ||
+            CannotRetainHistory(cursor, probeCursor, minimum);
         return new(cursor, ReadEnabledSchema32Kinds(conn, tx, token), false, historyLost);
     }
 
@@ -128,8 +130,11 @@ internal static class SqlFeedSnapshot
         while (reader.Read())
         {
             token.ThrowIfCancellationRequested();
-            enabled.Add(reader.GetString(0));
+            if (!enabled.Add(reader.GetString(0)))
+                throw new InvalidDataException("Duplicate enabled adapter kind.");
         }
+        if (reader.NextResult()) throw new InvalidDataException("Unexpected enabled adapter result.");
+        token.ThrowIfCancellationRequested();
         return enabled;
     }
 
@@ -154,12 +159,23 @@ internal static class SqlFeedSnapshot
     internal static SqlWriteFeedCursor CaptureSchema32ReadCursor(SqlConnection conn,SqlTransaction tx,
         CancellationToken token,SqlWriteFeedCursor? displayed=null)
     {
-        var current=SqlWriteNotificationFeed.CaptureCursor(conn,tx,token,requireCompleteGuardCoverage:true);
+        return CaptureSchema32ReadCursor(conn, tx, token, displayed, out _);
+    }
+
+    private static SqlWriteFeedCursor CaptureSchema32ReadCursor(SqlConnection conn, SqlTransaction tx,
+        CancellationToken token, SqlWriteFeedCursor? displayed, out long minimum)
+    {
+        var current=SqlWriteNotificationFeed.CaptureCursor(conn,tx,out minimum,token,requireCompleteGuardCoverage:true);
         if((displayed is not null && !current.IsCompletedContinuationOf(displayed)) ||
             !IsSchema32ReadAdmitted(conn,tx,token))
             throw new InvalidOperationException("S-01: недоступен согласованный снимок. Обновите данные.");
         return current;
     }
+
+    // A strict displayed cursor can still authorize a full read after retention
+    // cleanup. It cannot authorize carrying the old local history forward.
+    internal static bool CannotRetainHistory(SqlWriteFeedCursor current, SqlWriteFeedCursor? previous, long minimum) =>
+        previous is not null && (!current.IsCompletedContinuationOf(previous) || previous.Version < minimum);
 
     private static bool CheckSchema32Admission(SqlConnection conn, SqlTransaction tx,
         SqlPositionFeedFields fields, CancellationToken token)

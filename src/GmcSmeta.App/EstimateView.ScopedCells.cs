@@ -35,8 +35,9 @@ public partial class EstimateView
         CellEditRecoveryLedger.Attempt Recovery, Task<ContractCellSaveQueue.Receipt> Completion);
 
     private sealed class ScopedCellBurst(EstimateDocument document, SqlWriteFeedCursor cursor,
-        string nonce, string connection)
+        string nonce, string connection, InlineStagesSnapshot? stageSnapshot)
     {
+        internal InlineStagesSnapshot? StageSnapshot { get; } = stageSnapshot;
         internal EstimateDocument Document { get; } = document;
         internal SqlWriteFeedCursor Cursor { get; } = cursor;
         internal string Nonce { get; } = nonce;
@@ -56,21 +57,31 @@ public partial class EstimateView
     private static bool IsScopedBurstField(string? field) =>
         field is "note" or "basis" or "qty" or "price" or "purchase_price" or "work_price";
 
+    // Only the ordinary note cell is independent of the displayed stage
+    // allocations. No simultaneous stage burst or dialog may own the view.
+    private bool ScopedInlineNoteReady => !_inlineStagesOn ||
+        (_inlineStagesData is { ScopedCursor: { } stageCursor } stages &&
+         !_inlineStagesLoading && !_inlineStageCommandBusy && _stageEditSession is null &&
+         !_stageReadbackRequired && _stageCellConfirmation is null &&
+         stages.Revision == _serverRevision && stageCursor.ProtocolEpoch == _scopedCursor?.ProtocolEpoch);
+
     private bool ScopedCellBurstCurrent(ScopedCellBurst burst) =>
         ReferenceEquals(burst, _scopedCellBurst) && ReferenceEquals(burst.Document, _estimate) &&
         ReferenceEquals(burst.Cursor, _scopedCursor) && burst.Nonce == _scopedReadNonce &&
         burst.Connection == _sqlConnectionString && !_detached && IsLoaded && IsVisible && IsEnabled &&
         !_serverConflict && _saveError is null && _scopedUnresolved is null && _scopedQueue?.Blocked != true &&
-        !_refreshing && _reloadCancellation is null && _visibleEstimateMode == "estimate" && !_inlineStagesOn &&
+        !_refreshing && _reloadCancellation is null && _visibleEstimateMode == "estimate" &&
+        ReferenceEquals(burst.StageSnapshot, _inlineStagesOn ? _inlineStagesData : null) && ScopedInlineNoteReady &&
         _publishedEstimateRevision == _serverRevision &&
         Volatile.Read(ref _pendingWrites) == (burst.Running ? 1 : 0);
 
     private bool ScopedCellInputReady(EstimateDocument estimate, EditableEstimateRow row, string? field) =>
-        _scopedCellBurst is { } burst
+        (!_inlineStagesOn || field == "note" && ScopedInlineNoteReady) &&
+        (_scopedCellBurst is { } burst
             ? ScopedCellBurstCurrent(burst) && !row.IsGroup && IsScopedBurstField(field) &&
                 burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
                 field is not null && !burst.Pending.Contains((row.Id, field))
-            : ScopedEstimateReady(estimate);
+            : ScopedEstimateReady(estimate));
 
     private bool TryGetConfirmedBurstNumber(long id, string field, out SqlScopedNumericCell number)
     {
@@ -84,9 +95,10 @@ public partial class EstimateView
     {
         if (_estimate is not { } document || _scopedCursor is not { IsPartial: false } cursor ||
             _scopedReadNonce is not { } nonce || !ScopedCellInputReady(document, row, field) ||
-            prepared.Intent.ProtocolEpoch != cursor.ProtocolEpoch)
+            !ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch))
             return false;
-        var burst = _scopedCellBurst ?? new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString);
+        var burst = _scopedCellBurst ?? new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString,
+            _inlineStagesOn ? _inlineStagesData : null);
         if (prepared.Intent.EncodedPayloadBytes > SqlWriteBinaryCodec.MaxPayloadBytes - burst.Bytes)
         {
             SetStatus("Достигнут предел пакета S-01. Дождитесь сверки.", true);
@@ -195,7 +207,8 @@ public partial class EstimateView
     // enqueued the exact cell input. That idle row must not starve readback.
     private bool ScopedEstimateEditorReadbackPending =>
         _scopedReadNonce is not null && _saveAwaitingReadback &&
-        _visibleEstimateMode == "estimate" && !_inlineStagesOn &&
+        _visibleEstimateMode == "estimate" &&
+        (!_inlineStagesOn || _scopedCellBurst is { Running: false, StageSnapshot: not null }) &&
         _scopedCellBurst is not { Running: true } && !_scopedWritePending &&
         Volatile.Read(ref _pendingWrites) == 0 && ScopedQueuePending == 0;
 
@@ -213,6 +226,7 @@ public partial class EstimateView
                 !ReferenceEquals(burst.Document, _estimate) ||
                 !ReferenceEquals(burst.Cursor, _scopedCursor) ||
                 burst.Nonce != _scopedReadNonce || burst.Connection != _sqlConnectionString ||
+                !ReferenceEquals(burst.StageSnapshot, _inlineStagesOn ? _inlineStagesData : null) ||
                 !(_serverConflict || _saveError is not null ||
                   _scopedUnresolved is not null || _scopedQueue?.Blocked == true) ||
                 EstimateGrid.CurrentCell.Item is not EditableEstimateRow row ||
@@ -263,38 +277,61 @@ public partial class EstimateView
     // Reuse the bounded reader and keep only logical numeric keys, not raw maps.
     private static ScopedCells? ReadScopedCells(SqlConnection conn, SqlTransaction tx, string nonce,
         int contractId, EstimateDocument? document, CancellationToken token, bool includeCostNote = false,
-        Guid? expectedEpoch = null)
+        Guid? expectedEpoch = null, bool noteOnly = false, IReadOnlyCollection<long>? componentNumericIds = null)
     {
-        if (document is null) return null;
+        if (document is null || noteOnly && document.Locked) return null;
         return ReadScopedCellsForIds(conn, tx, nonce, contractId,
-            document.Rows.Where(r => !r.IsSystem && !r.IsSub && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id),
-            document.Locked ? SqlPositionFeedFields.PurchasePrice : SqlPositionFeedFields.Note | SqlPositionFeedFields.FormulaNumeric, token,
+            noteOnly ? Array.Empty<long>() : document.Rows
+                .Where(r => !r.IsSystem && !r.IsSub && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id),
+            noteOnly ? SqlPositionFeedFields.Note : document.Locked ? SqlPositionFeedFields.PurchasePrice :
+                SqlPositionFeedFields.Note | SqlPositionFeedFields.FormulaNumeric, token,
             includeEstimateFields: !document.Locked, includeCostNote: includeCostNote, expectedEpoch: expectedEpoch,
             maxRows: EstimateDragPlan.MaxPositions,
             estimateNoteIds: document.Locked ? null : document.Rows
+                .Where(r => !r.IsSystem && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id),
+            costTextIds: includeCostNote && !noteOnly ? document.Rows
+                .Where(r => !r.IsSystem && r.IsSub && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id) : null,
+            componentNumericIds: noteOnly ? null : componentNumericIds,
+            estimateColorIds: noteOnly || document.Locked ? null : document.Rows
                 .Where(r => !r.IsSystem && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id));
     }
 
     private static ScopedCells? ReadScopedCellsForIds(SqlConnection conn, SqlTransaction tx, string nonce,
         int contractId, IEnumerable<long> candidates, SqlPositionFeedFields fields, CancellationToken token,
         bool includeEstimateFields = false, bool includeCostNote = false, Guid? expectedEpoch = null,
-        int maxRows = SqlFeedSnapshot.MaxLargeRows, IEnumerable<long>? estimateNoteIds = null)
+        int maxRows = SqlFeedSnapshot.MaxLargeRows, IEnumerable<long>? estimateNoteIds = null,
+        IEnumerable<long>? costTextIds = null, IEnumerable<long>? componentNumericIds = null,
+        IEnumerable<long>? estimateColorIds = null)
     {
         if (maxRows is < 1 or > EstimateDragPlan.MaxPositions) throw new ArgumentOutOfRangeException(nameof(maxRows));
         if (estimateNoteIds is not null && (!includeEstimateFields || expectedEpoch is null))
             throw new ArgumentException("Expanded customer notes require the displayed unsigned estimate Snapshot.");
+        if (costTextIds is not null && (!includeCostNote || expectedEpoch is null) ||
+            componentNumericIds is not null && expectedEpoch is null)
+            throw new ArgumentException("Component originals require the displayed owned Snapshot.");
+        if (estimateColorIds is not null && (!includeEstimateFields || expectedEpoch is null))
+            throw new ArgumentException("Estimate color originals require the displayed unsigned Snapshot.");
         var ids = candidates.Distinct().Take(maxRows + 1).ToArray();
+        var colorIds = estimateColorIds?.Distinct().Take(maxRows + 1).ToArray() ?? Array.Empty<long>();
         var noteIds = estimateNoteIds?.Distinct().Take(maxRows + 1).ToArray() ?? Array.Empty<long>();
+        var componentIds = componentNumericIds?.Distinct().Take(maxRows + 1).ToHashSet() ?? new HashSet<long>();
+        var costIds = (costTextIds ?? []).Concat(componentIds).Distinct().Take(maxRows + 1).ToArray();
         // Internal material notes use the same owned note adapter, without
         // fetching the unrelated customer note in the materials projection.
         var admission = includeCostNote ? fields | SqlPositionFeedFields.Note : fields;
-        if (ids.Length > maxRows) return null;
+        if (ids.Length > maxRows || componentIds.Count > maxRows) return null;
         var primaryAdmitted = ids.Length != 0 &&
             SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, admission, token);
         var noteAdmitted = noteIds.Length > 0 && noteIds.Length <= maxRows &&
             ((primaryAdmitted && (fields & SqlPositionFeedFields.Note) != 0) ||
              SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Note, token));
-        if (!primaryAdmitted && !noteAdmitted) return null;
+        var costAdmitted = costIds.Length > 0 && costIds.Length <= maxRows &&
+            (primaryAdmitted || noteAdmitted ||
+             SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Note, token));
+        var colorAdmitted = colorIds.Length > 0 && colorIds.Length <= maxRows &&
+            (noteAdmitted || costAdmitted || primaryAdmitted && (fields & SqlPositionFeedFields.Note) != 0 ||
+             SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Note, token));
+        if (!primaryAdmitted && !noteAdmitted && !costAdmitted && !colorAdmitted) return null;
         var notes = new Dictionary<long, SqlNoteWriteBaseline>();
         var numbers = new Dictionary<(long, string), SqlScopedNumericCell>();
         var additionalText = new Dictionary<(long, string), SqlNoteWriteBaseline>();
@@ -332,9 +369,10 @@ public partial class EstimateView
             }
             // Only rows missing the strict combined projection need a
             // note-only read, with the same snapshot and text budget.
+            if (!primaryAdmitted && (noteAdmitted || costAdmitted || colorAdmitted))
+                SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
             if (noteAdmitted)
             {
-                if (!primaryAdmitted) SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
                 foreach (var chunk in noteIds.Where(id => !notes.ContainsKey(id)).Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
                 {
                     token.ThrowIfCancellationRequested();
@@ -348,6 +386,45 @@ public partial class EstimateView
                     }
                 }
             }
+            // Same bounded component projection and shared text budget.
+            // Only explicitly requested child IDs can publish numeric originals.
+            if (costAdmitted)
+                foreach (var chunk in costIds.Where(id => !additionalText.ContainsKey((id, "cost_note")))
+                    .Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                {
+                    token.ThrowIfCancellationRequested();
+                    var targets = chunk.Select(id => ((long)contractId, id)).ToArray();
+                    var componentValues = SqlPlainPositionRead.ReadSchema32ComponentValues(conn, tx,
+                        targets, token, budget, includeQuantity: (fields & SqlPositionFeedFields.Quantity) != 0,
+                        includeNumeric: chunk.Any(componentIds.Contains) && primaryAdmitted);
+                    foreach (var pair in componentValues)
+                    {
+                        if (pair.Note.ProtocolEpoch != expectedEpoch || pair.Color.ProtocolEpoch != expectedEpoch)
+                            throw new SqlWriteDependencyException("Изменилось поколение исходных пометок S-01.");
+                        additionalText.Add((pair.Note.PositionId, pair.Note.Field), pair.Note);
+                        additionalText.Add((pair.Color.PositionId, pair.Color.Field), pair.Color);
+                        if (componentIds.Contains(pair.Note.PositionId))
+                            foreach (var number in SqlScopedNumericCell.FromProjection(pair.Numbers, token))
+                                numbers.Add((number.PositionId, SqlPositionNumericPolicy.Column(number.Field)), number);
+                    }
+                }
+            // The combined plain projection already carries root colors. Read
+            // only missing eligible colors (including direct components), in
+            // this same Snapshot, without fetching unrelated cost-note text.
+            if (colorAdmitted)
+                foreach (var chunk in colorIds.Where(id => !additionalText.ContainsKey((id, "cost_color")))
+                    .Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                {
+                    token.ThrowIfCancellationRequested();
+                    foreach (var color in SqlPlainPositionRead.ReadSchema32Notes(conn, tx,
+                        chunk.Select(id => ((long)contractId, id)).ToArray(), token, budget,
+                        field: "cost_color", allowIneligible: true, requireUnsignedColor: true))
+                    {
+                        if (color.ProtocolEpoch != expectedEpoch)
+                            throw new SqlWriteDependencyException("Изменилось поколение исходных цветов S-01.");
+                        additionalText.Add((color.PositionId, color.Field), color);
+                    }
+                }
         }
         catch (SqlWriteDependencyException) { return null; } // no partial publication
         return new(notes, numbers, additionalText);
@@ -357,7 +434,7 @@ public partial class EstimateView
     {
         if (_estimate is not { } estimate || estimate.Locked && field != "purchase_price" ||
             !ScopedCellInputReady(estimate, row, field) ||
-            _visibleEstimateMode != "estimate" || _inlineStagesOn || _scopedCells is not { } originals ||
+            _visibleEstimateMode != "estimate" || _scopedCells is not { } originals ||
             field is null || row.IsSystem || ((row.IsSub || row.IsAreaSummary) && field != "note") || row.OutOfKp ||
             !(row.IsGroup ? EstimateGrid.Items.Contains(row) : !row.IsVirtual && _rows.Contains(row)) ||
             !EstimateEditorPolicy.CellAllowed(field, row.IsVirtual, row.IsSystem, row.IsSub,
@@ -457,22 +534,27 @@ public partial class EstimateView
 
     private bool ScopedColorReady(EstimateDocument snapshot, IReadOnlyList<long> ids) =>
         !snapshot.Locked && ScopedEstimateReady(snapshot) && _visibleEstimateMode == "estimate" &&
-        !_inlineStagesOn && _scopedCells is { } originals &&
+        !_inlineStagesOn && _scopedCells is { } originals && _scopedCursor is { } cursor &&
+        _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) == true &&
         ids.Count is >= 1 and <= SqlNoteWriteBatchAdapter.MaxPositions &&
-        ids.All(id => originals.AdditionalText.ContainsKey((id, "cost_color")));
+        ids.All(id => originals.AdditionalText.TryGetValue((id, "cost_color"), out var original) &&
+            original.ContractId == _contractId && original.ProtocolEpoch == cursor.ProtocolEpoch);
 
-    private async Task SaveScopedColorAsync(EstimateDocument snapshot, IReadOnlyList<long> ids, string color)
+    private async Task SaveScopedColorAsync(EstimateDocument snapshot, IReadOnlyList<long> ids, string color,
+        IReadOnlyList<string> groupKeys, IReadOnlyList<long> systemIds)
     {
         try
         {
             if (!ScopedColorReady(snapshot, ids) || _scopedReadNonce is not { } nonce || _scopedCells is not { } originals)
                 throw new SqlWriteDependencyException("Недоступен точный пакет цвета S-01.");
             var rows = ids.Select(id => originals.AdditionalText[(id, "cost_color")]).ToArray();
+            var group = groupKeys.Count == 0 && systemIds.Count == 0 ? null :
+                SqlCostGroupOriginal.FromOwnedEstimateColors(rows, groupKeys, systemIds);
             var operation = Guid.NewGuid();
-            var command = rows.Length == 1
-                ? SqlSchema32NoteCommand.Create(nonce, rows[0], operation, _scopedSession, color)
+            var command = rows.Length == 1 && group is null
+                ? SqlSchema32NoteCommand.Create(nonce, rows[0], operation, _scopedSession, color, requireUnsignedColor: true)
                 : SqlSchema32NoteCommand.CreateGroup(nonce, rows, operation, _scopedSession,
-                    ids.ToDictionary(id => id, _ => color), Guid.NewGuid());
+                    ids.ToDictionary(id => id, _ => color), Guid.NewGuid(), group, requireUnsignedColor: true);
             await SubmitScopedCellAsync(SqlWriteExecutor.Prepare(command.Intent, command), ids, "Цвет строк", "cost_color", color);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }

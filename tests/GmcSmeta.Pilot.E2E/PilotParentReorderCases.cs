@@ -26,6 +26,52 @@ internal static class PilotParentReorderCases
         var other = Section("Other");
         var sub1 = Section("Sub1", p.SmallSystem);
         var sub2 = Section("Sub2", p.SmallSystem);
+
+        // Audit triggers run after the section kernel's own INSERT/order proof.
+        // On this disposable owned fixture they must not commit a new row with
+        // corrupt metadata or overwrite a pre-existing sibling's native data.
+        string SystemTree() => PilotRunner.Text(conn, """
+            SELECT id,parent_id,[order],name,smr_amount,heading,source_num,stage_sys_src
+            FROM dbo.systems WHERE contract_id=@doc
+            ORDER BY id FOR JSON PATH, INCLUDE_NULL_VALUES
+            """, ("@doc", p.SmallContract));
+        var creationBefore = SystemTree();
+        var creationRev = p.Revision();
+        var auditBefore = PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.change_log");
+        PilotRunner.Execute(conn, $"""
+            CREATE TRIGGER dbo.qa_section_create_audit ON dbo.change_log AFTER INSERT AS
+            BEGIN
+                SET NOCOUNT ON;
+                UPDATE sy SET heading=N'tampered'
+                FROM dbo.systems sy JOIN inserted i ON sy.id=i.entity_id
+                WHERE i.entity=N'system' AND i.action=N'create'
+                  AND i.contract_id={p.SmallContract} AND i.details LIKE N'%QA-SYS-FAULT-NEW';
+                UPDATE sy SET name=sy.name+N' '
+                FROM dbo.systems sy JOIN inserted i ON sy.contract_id=i.contract_id
+                WHERE sy.id={other} AND i.entity=N'system' AND i.action=N'create'
+                  AND i.details LIKE N'%QA-SYS-FAULT-PEER-NAME';
+                UPDATE sy SET smr_amount=0
+                FROM dbo.systems sy JOIN inserted i ON sy.contract_id=i.contract_id
+                WHERE sy.id={other} AND i.entity=N'system' AND i.action=N'create'
+                  AND i.details LIKE N'%QA-SYS-FAULT-PEER-MONEY';
+            END;
+            """);
+        try
+        {
+            foreach (var name in new[] { "QA-SYS-FAULT-NEW", "QA-SYS-FAULT-PEER-NAME", "QA-SYS-FAULT-PEER-MONEY" })
+            {
+                var refused = false;
+                try { SqlServerDatabase.AddSection(cs, p.SmallContract, name, false, null, creationRev); }
+                catch (System.Data.DBConcurrencyException ex) when
+                    (ex.Message.Contains("SQL не подтвердил точный результат создания раздела.", StringComparison.Ordinal))
+                { refused = true; }
+                PilotRunner.Check(refused && SystemTree() == creationBefore && p.Revision() == creationRev &&
+                    PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.change_log") == auditBefore,
+                    $"Section audit fault committed a partial or changed tree: {name}");
+            }
+        }
+        finally { PilotRunner.Execute(conn, "DROP TRIGGER dbo.qa_section_create_audit"); }
+
         var second = Position();
         var component = Position(second);
         var third = Position();

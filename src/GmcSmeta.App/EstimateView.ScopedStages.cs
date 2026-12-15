@@ -28,7 +28,7 @@ public partial class EstimateView
             token.ThrowIfCancellationRequested();
             var roots = estimate.Rows.Where(r => !r.IsSystem && !r.IsSub && !r.OutOfKp)
                 .ToDictionary(r => (long)r.Id);
-            if (data.Cursor.ProtocolEpoch != cursor.ProtocolEpoch || roots.Count != data.Rows.Count ||
+            if (!data.Cursor.IsCompletedContinuationOf(cursor) || roots.Count != data.Rows.Count ||
                 data.Rows.Any(r => !roots.TryGetValue(r.SrcId, out var root) ||
                     root.SystemId != r.SystemId || root.Qty != r.Qty || root.Price != r.Price ||
                     root.Name != r.Name || root.Unit != r.Unit))
@@ -52,7 +52,7 @@ public partial class EstimateView
         _estimate is { } estimate && ScopedEstimateReady(estimate) && _inlineStagesOn &&
         _visibleEstimateMode == "estimate" && !_inlineStagesLoading && !_inlineStageCommandBusy &&
         ReferenceEquals(snapshot, _inlineStagesData) && snapshot.ScopedCursor is { } cursor &&
-        cursor.ProtocolEpoch == _scopedCursor?.ProtocolEpoch && snapshot.Revision == _serverRevision &&
+        cursor.IsCompletedContinuationOf(_scopedCursor) && snapshot.Revision == _serverRevision &&
         InlineStageParentEditable(snapshot);
 
     private static bool IsScopedStageCommand(ISqlWriteAdapter adapter) =>
@@ -131,23 +131,32 @@ public partial class EstimateView
         if (!MatchesScopedStageMembers(snapshot, original.Group) ||
             !(selected ?? snapshot.Rows.Keys.Select(id => (long)id).OrderBy(id => id).ToArray())
                 .OrderBy(id => id).SequenceEqual(original.Rows.Select(r => r.Id).OrderBy(id => id))) return false;
+        var targetStages = original.TargetStages.ToHashSet();
         foreach (var row in original.Rows)
         {
             var shown = predecessor is not null && predecessor.SrcId == row.Id
                 ? predecessor : snapshot.Rows.GetValueOrDefault(checked((int)row.Id));
             if (shown is null || row.Source[0].SystemId != shown.SystemId ||
-                row.Source[0].DisplayQuantity != shown.Qty) return false;
+                row.Source[0].DisplayQuantity != shown.Qty ||
+                shown.PerStage.Length != snapshot.Stages.Count ||
+                shown.StageFormulas.Count != snapshot.Stages.Count) return false;
             var amounts = row.Allocations.ToDictionary(q => q.Stage,
                 q => q.Quantity.Value is double value ? Money.FromDouble(value) : 0m);
+            var remaining = shown.Qty;
             for (var i = 0; i < snapshot.Stages.Count; i++)
             {
                 var stage = snapshot.Stages[i].Id;
-                if (shown.PerStage[i] != amounts.GetValueOrDefault(stage)) return false;
-                if (!original.TargetStages.Contains(stage)) continue;
+                var quantity = amounts.GetValueOrDefault(stage);
+                if (shown.PerStage[i] != quantity) return false;
+                remaining -= quantity;
+                if (!targetStages.Contains(stage)) continue;
                 var root = row.Destination(stage).FirstOrDefault();
                 var formula = EstimateCellFormula.Read(root?.RawFormulas ?? "", "qty");
-                if (formula != (shown.StageFormulas.ElementAtOrDefault(i) ?? "")) return false;
+                if (formula != shown.StageFormulas[i]) return false;
             }
+            // Compare the exact displayed signed remainder used by the same
+            // StageBatchPlanner; do not silently clamp over-allocation.
+            if (remaining != shown.Rest) return false;
         }
         return true;
     }
@@ -251,38 +260,67 @@ public partial class EstimateView
             }
             else if (action is "put" or "clear")
             {
-                if (!ConfirmStageCommand(action == "put" ? "Перенести весь положительный остаток в этот этап?"
-                    : "Убрать все распределённые строки из этапа?")) return;
                 if (!ScopedStageReady(snapshot)) return;
                 var original = await SqlStageAllocationCommand.CaptureOwnedSelectionAsync(
-                    _sqlConnectionString, nonce, _contractId, [stage.Id], null);
-                if (original.Group.Epoch != snapshot.ScopedCursor?.ProtocolEpoch ||
-                    !MatchesScopedAllocation(snapshot, original, null))
+                    _sqlConnectionString, nonce, _contractId, [stage.Id], null, displayed: snapshot.ScopedCursor);
+                if (_scopedReadNonce != nonce || !ScopedStageReady(snapshot) ||
+                    original.Group.Epoch != snapshot.ScopedCursor?.ProtocolEpoch ||
+                    !MatchesScopedAllocation(snapshot, original, null) || !MatchesScopedBatchSource(original))
                     throw new SqlWriteDependencyException("Распределение изменилось.");
-                var command = action == "put"
+                var session = _scopedSession;
+                var estimate = _estimate;
+                var command = await PrepareScopedStageBatchAsync(() => action == "put"
                     ? SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce, original, StageBatchPlanner.Action.PutRemaining,
-                        stage.Id, Guid.NewGuid(), _scopedSession)
-                    : SqlStageAllocationCommand.CreateClearOwnedSchema32(nonce, original, stage.Id, Guid.NewGuid(), _scopedSession);
+                        stage.Id, Guid.NewGuid(), session)
+                    : SqlStageAllocationCommand.CreateClearOwnedSchema32(nonce, original, stage.Id, Guid.NewGuid(), session));
+                if (_scopedReadNonce != nonce || _scopedSession != session ||
+                    !ReferenceEquals(estimate, _estimate) || !CanRunInlineStageCommand(snapshot))
+                    throw new SqlWriteDependencyException("Распределение изменилось при подготовке.");
                 if (command is null) { RequestRefresh(); return; }
-                await SubmitScopedStageAsync(snapshot, SqlWriteExecutor.Prepare(command.Intent, command),
+                if (!ConfirmStageCommand(action == "put" ? "Перенести весь положительный остаток в этот этап?"
+                    : "Убрать все распределённые строки из этапа?")) return;
+                if (_scopedReadNonce != nonce || _scopedSession != session ||
+                    !ReferenceEquals(estimate, _estimate) || !CanRunInlineStageCommand(snapshot))
+                    throw new SqlWriteDependencyException("Распределение изменилось.");
+                await SubmitScopedStageAsync(snapshot, command,
                     "Распределение этапа", "stage_allocation", action);
             }
         }
         catch (Exception ex) { SetStatus("Этапы: " + ex.Message, true); }
     }
 
-    private static bool MatchesFrozenStageSource(StageCellEdit edit, SqlStageAllocationCommand.Original original)
+    private static bool MatchesFrozenStageSource(StageCellEdit edit, SqlStageAllocationCommand.Original original) =>
+        edit.SourceGraph is { } shown && original.Rows.Count == 1 &&
+        MatchesStageSourceGraph(shown, original.Rows[0].Source);
+
+    private bool MatchesScopedBatchSource(SqlStageAllocationCommand.Original original)
     {
-        if (edit.SourceGraph is not { } shown || original.Rows.Count != 1) return false;
-        var native = original.Rows[0].Source;
-        if (native.Count != shown.Count) return false;
+        if (_estimate is not { } estimate) return false;
+        var roots = original.Rows.Select(r => r.Id).ToHashSet();
+        // One scan of the already published model; no second full snapshot,
+        // per-root search or extra SQL read. Out-of-KP children are excluded
+        // by the native source query as well.
+        return MatchesStageSourceGraph(
+            estimate.Rows.Where(r => !r.IsSystem && !r.OutOfKp && roots.Contains(r.ParentPositionId ?? r.Id)),
+            original.Rows.SelectMany(r => r.Source));
+    }
+
+    private static bool MatchesStageSourceGraph(IEnumerable<EstimateRow> shown,
+        IEnumerable<SqlStageAllocationCommand.Node> native)
+    {
         var byId = native.ToDictionary(n => n.Id);
-        return shown.All(row => byId.TryGetValue(row.Id, out var n) &&
-            n.ParentId == row.ParentPositionId && n.SystemId == row.SystemId &&
-            n.DisplayQuantity == row.Qty &&
-            // The Estimate reader normalizes SQL NULL to display-empty. A
-            // different displayed formula at the same quantity is stale.
-            string.Equals(n.RawFormulas ?? "", row.Formulas, StringComparison.Ordinal));
+        foreach (var row in shown)
+        {
+            // Remove the matched ID: duplicate and missing displayed nodes
+            // must both refuse the whole operation.
+            if (!byId.Remove(row.Id, out var n) ||
+                n.ParentId != row.ParentPositionId || n.SystemId != row.SystemId ||
+                n.DisplayQuantity != row.Qty ||
+                // The Estimate reader normalizes SQL NULL to display-empty.
+                !string.Equals(n.RawFormulas ?? "", row.Formulas, StringComparison.Ordinal))
+                return false;
+        }
+        return byId.Count == 0;
     }
 
     // The existing StageEditSession owns the projected input and its frozen
@@ -306,7 +344,7 @@ public partial class EstimateView
                 var edit = session.Waiting.Dequeue();
                 active = edit;
                 var original = await SqlStageAllocationCommand.CaptureOwnedSchema32Async(
-                    connection, nonce, _contractId, edit.StageId, [edit.Before.SrcId]);
+                    connection, nonce, _contractId, edit.StageId, [edit.Before.SrcId], displayed: session.Snapshot.ScopedCursor);
                 // A modal confirmation can run a nested Dispatcher loop while
                 // capture is outstanding. Do not send until it has resolved.
                 await WaitForStageCellConfirmationAsync();
@@ -366,24 +404,46 @@ public partial class EstimateView
     }
 
     private async Task RunScopedStageBatchAsync(InlineStagesSnapshot snapshot, StageBatchPlanner.Action action,
-        long? stageId, IReadOnlyList<long> selected)
+        long? stageId, IReadOnlyList<long> selected, Func<bool> confirm)
     {
         if (_scopedReadNonce is not { } nonce || !ScopedStageReady(snapshot)) return;
         try
         {
             var targets = stageId is long target ? new[] { target } : Array.Empty<long>();
             var original = await SqlStageAllocationCommand.CaptureOwnedSelectionAsync(
-                _sqlConnectionString, nonce, _contractId, targets, selected);
-            if (original.Group.Epoch != snapshot.ScopedCursor?.ProtocolEpoch ||
-                !MatchesScopedAllocation(snapshot, original, selected) || !SelectedStageSourceIds().SequenceEqual(selected))
+                _sqlConnectionString, nonce, _contractId, targets, selected, displayed: snapshot.ScopedCursor);
+            if (_scopedReadNonce != nonce || !BulkStageAllowed || !ScopedStageReady(snapshot) ||
+                original.Group.Epoch != snapshot.ScopedCursor?.ProtocolEpoch ||
+                !MatchesScopedAllocation(snapshot, original, selected) || !MatchesScopedBatchSource(original) ||
+                !SelectedStageSourceIds().SequenceEqual(selected))
                 throw new SqlWriteDependencyException("Выделение или распределение изменилось.");
-            var command = SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce, original, action, stageId, Guid.NewGuid(), _scopedSession);
+            var session = _scopedSession;
+            var estimate = _estimate;
+            bool Current() => _scopedReadNonce == nonce && _scopedSession == session &&
+                ReferenceEquals(estimate, _estimate) && CanRunInlineStageCommand(snapshot) &&
+                SelectedStageSourceIds().SequenceEqual(selected);
+            var command = await PrepareScopedStageBatchAsync(() =>
+                SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce, original, action, stageId, Guid.NewGuid(), session));
+            if (!Current())
+                throw new SqlWriteDependencyException("Выделение или распределение изменилось при подготовке.");
             if (command is null) { RequestRefresh(); return; }
-            await SubmitScopedStageAsync(snapshot, SqlWriteExecutor.Prepare(command.Intent, command),
+            if (!confirm()) return;
+            if (!Current())
+                throw new SqlWriteDependencyException("Выделение или распределение изменилось.");
+            await SubmitScopedStageAsync(snapshot, command,
                 "Массовое распределение", "stage_allocation", string.Join(", ", selected));
         }
         catch (Exception ex) { SetStatus("Этапы: " + ex.Message, true); }
     }
+
+    // Hashing and scope preparation can cover thousands of native fields.
+    // The delegate closes over the frozen SQL graph/session only, not WPF.
+    private static Task<SqlWritePreparedCommand?> PrepareScopedStageBatchAsync(
+        Func<SqlStageAllocationCommand?> create) => Task.Run<SqlWritePreparedCommand?>(() =>
+    {
+        var command = create();
+        return command is null ? null : SqlWriteExecutor.Prepare(command.Intent, command);
+    });
 
     private static IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadScopedStageReceipt(
         SqlConnection conn, SqlTransaction tx, int fullId, SqlWritePreparedCommand pending, CancellationToken token)

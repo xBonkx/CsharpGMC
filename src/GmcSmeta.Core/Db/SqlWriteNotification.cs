@@ -23,9 +23,9 @@ internal static class SqlWriteNotificationCodec
 {
     private const int Version = 1;
 
-    internal static byte[] Encode(SqlWriteReceipt receipt, Guid? epoch)
+    private static (int Size, int Count) Measure(SqlWriteReceipt receipt)
     {
-        var size = 88; // v1 header, including the protocol epoch
+        var size = SqlWriteBinaryCodec.JournalHeaderSize(includesEpoch: true);
         var count = 0;
         foreach (var change in receipt.Changes)
         {
@@ -33,32 +33,54 @@ internal static class SqlWriteNotificationCodec
             size = SqlWriteBinaryCodec.AddPayloadSize(size, SqlWriteBinaryCodec.TargetSize(change.Target));
             count++;
         }
+        return (size, count);
+    }
+
+    internal static byte[] Encode(SqlWriteReceipt receipt, Guid? epoch)
+    {
+        var (size, count) = Measure(receipt);
         var payload = new byte[size];
         using var buffer = new MemoryStream(payload, writable: true);
         using var writer = new BinaryWriter(buffer);
-        writer.Write(Version);
-        writer.Write(receipt.OperationId.ToByteArray());
-        writer.Write(receipt.ClientSessionId.ToByteArray());
-        writer.Write((epoch ?? Guid.Empty).ToByteArray());
-        writer.Write(Convert.FromHexString(receipt.RequestFingerprint));
-        writer.Write(count);
-        foreach (var change in receipt.Changes)
-            if (!change.Before.Equals(change.After)) SqlWriteBinaryCodec.Target(writer, change.Target);
+        Write(writer, receipt, epoch, count);
         if (buffer.Position != payload.Length) throw new InvalidOperationException("Notification encoding size mismatch.");
         return payload;
     }
 
-    internal static SqlWriteNotification Decode(byte[] payload, Guid operation, Guid session, Guid epoch, string fingerprint, long commitVersion)
+    internal static byte[] Digest(SqlWriteReceipt receipt, Guid? epoch, out int encodedBytes)
     {
-        if (payload.Length > SqlWriteBinaryCodec.MaxPayloadBytes) throw new InvalidDataException("Notification budget exceeded.");
-        using var buffer = new MemoryStream(payload, writable: false);
+        var (size, count) = Measure(receipt);
+        var digest = SqlWriteFingerprint.ComputeEvidenceBytes((Receipt: receipt, Epoch: epoch, Count: count),
+            static (writer, state) => Write(writer, state.Receipt, state.Epoch, state.Count), out encodedBytes);
+        if (encodedBytes != size) throw new InvalidOperationException("Notification encoding size mismatch.");
+        return digest;
+    }
+
+    // One v1 encoding, used for the stored bytes and recovery's bounded hash.
+    private static void Write(BinaryWriter writer, SqlWriteReceipt receipt, Guid? epoch, int count)
+    {
+        SqlWriteBinaryCodec.WriteJournalIdentity(writer, Version,
+            receipt.OperationId, receipt.ClientSessionId, epoch ?? Guid.Empty, receipt.RequestFingerprint);
+        writer.Write(count);
+        foreach (var change in receipt.Changes)
+            if (!change.Before.Equals(change.After)) SqlWriteBinaryCodec.Target(writer, change.Target);
+    }
+
+    internal static SqlWriteNotification Decode(byte[] payload, Guid operation, Guid session, Guid epoch, string fingerprint, long commitVersion) =>
+        Decode(payload, payload.Length, operation, session, epoch, fingerprint, commitVersion);
+
+    // Feed pages reuse a local buffer. Only the exact native payload segment
+    // is evidence; the unused tail can contain bytes from the previous event.
+    internal static SqlWriteNotification Decode(byte[] payload, int payloadLength, Guid operation, Guid session,
+        Guid epoch, string fingerprint, long commitVersion)
+    {
+        if (payloadLength < 0 || payloadLength > payload.Length || payloadLength > SqlWriteBinaryCodec.MaxPayloadBytes)
+            throw new InvalidDataException("Notification budget exceeded.");
+        using var buffer = new MemoryStream(payload, 0, payloadLength, writable: false);
         using var reader = new BinaryReader(buffer);
-        if (reader.ReadInt32() != Version || new Guid(SqlWriteBinaryCodec.Bytes(reader, 16)) != operation ||
-            new Guid(SqlWriteBinaryCodec.Bytes(reader, 16)) != session || new Guid(SqlWriteBinaryCodec.Bytes(reader, 16)) != epoch ||
-            Convert.ToHexString(SqlWriteBinaryCodec.Bytes(reader, 32)) != fingerprint)
+        if (!SqlWriteBinaryCodec.MatchesJournalIdentity(reader, Version, operation, session, epoch, fingerprint))
             throw new InvalidDataException("Notification identity, epoch or version mismatch.");
-        var count = reader.ReadInt32();
-        if (count is < 0 or > SqlWriteBinaryCodec.MaxItems) throw new InvalidDataException("Notification target count invalid.");
+        var count = SqlWriteBinaryCodec.ReadJournalCount(reader, SqlWriteBinaryCodec.MinTargetSize);
         var targets = new SqlWriteTarget[count];
         var distinct = new HashSet<SqlWriteTarget>();
         for (var index = 0; index < count; index++)

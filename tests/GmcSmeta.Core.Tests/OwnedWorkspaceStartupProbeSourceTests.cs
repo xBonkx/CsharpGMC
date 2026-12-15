@@ -16,6 +16,21 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
         Assert.True(parse >= 0 && admission > parse);
         Assert.DoesNotContain("new MainWindow", probe);
         Assert.DoesNotContain("SqlServerDatabase.Open(", probe);
+        // Malformed feed metadata is an expected admission rejection, not an
+        // unhandled process error or a reason to print the underlying payload.
+        var rejection = probe.IndexOf("catch (Exception ex) when (", admission, StringComparison.Ordinal);
+        Assert.True(rejection > admission);
+        Assert.Contains("or InvalidDataException or", probe[rejection..]);
+        Assert.Contains("ex.GetType().Name", probe[rejection..]);
+        Assert.Contains("return 1;", probe[rejection..]);
+        Assert.DoesNotContain("ex.Message", probe[rejection..]);
+        var app = Source("App.xaml.cs");
+        var directGate = app.IndexOf("SqlWorkspaceStartupAdmission.IsOwnedLaunchRequested(e.Args)", StringComparison.Ordinal);
+        Assert.True(directGate >= 0);
+        Assert.True(directGate < app.IndexOf("DemoMode.IsRequested(e.Args)", StringComparison.Ordinal));
+        Assert.True(directGate < app.IndexOf("InstallWindowBranding(demo", StringComparison.Ordinal));
+        Assert.True(directGate < app.IndexOf("window = new MainWindow();", StringComparison.Ordinal));
+        Assert.Contains("Shutdown(2);", app[directGate..app.IndexOf("DemoMode.IsRequested(e.Args)", StringComparison.Ordinal)]);
     }
 
     [Fact]
@@ -36,6 +51,8 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
         Assert.Contains("ReadNavigationMetadata(conn, null, totals, token, tx)", workspace[projection..refresh]);
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", workspace[refresh..startup]);
         Assert.Contains("ReadOwnedNavigationProjection(conn, tx, ct)", workspace[refresh..startup]);
+        Assert.Contains("ArgumentNullException.ThrowIfNull(displayed);", workspace[refresh..startup]);
+        Assert.Contains("return (navigation.Objects, navigation.Documents, cursor);", workspace[refresh..startup]);
         Assert.Contains("SqlWorkspaceStartupAdmission.ReadOwnedSchema32Async(connection, nonce, expectedEpoch", workspace[startup..end]);
         Assert.Contains("ReadOwnedNavigationProjection(conn, tx, ct)", workspace[startup..end]);
         Assert.Contains("return (navigation.Objects, navigation.Documents, cursor);", workspace[startup..end]);

@@ -36,6 +36,37 @@ public sealed class SummaryViewSourceTests
         Assert.True(main.IndexOf("cached.TryFinishSummaryEditorForCache()", StringComparison.Ordinal) <
             main.IndexOf("WorkspaceNavigationPolicy.CanReplaceCachedEstimate", StringComparison.Ordinal));
         Assert.Contains("cached.ScheduleCellRecoveryReport();", main);
+
+        // Owned Summary row objects may be reused by an in-place presentation patch.
+        var edit = summary[summary.IndexOf("private bool ScopedSummaryInlineCurrent", StringComparison.Ordinal)..
+            summary.IndexOf("private static string? SummaryInlineText", StringComparison.Ordinal)];
+        Assert.Contains("ReferenceEquals(edit.Row, row)", edit);
+        Assert.Contains("ReferenceEquals(edit.Column, column)", edit);
+        Assert.Contains("edit.Identity == SummaryRowSequence.Identity(row)", edit);
+        Assert.Contains("edit.MemberIds.AsSpan().SequenceEqual(row.MemberIds)", edit);
+        Assert.Contains("edit.OriginalText == SummaryInlineText", edit);
+        Assert.Contains("ReferenceEquals(edit.Cursor, _scopedSummaryCursor)", edit);
+        Assert.Contains("ReferenceEquals(edit.Owner, _scopedCursor)", edit);
+        Assert.Contains("ReferenceEquals(edit.Observed, _summaryFeedObserved)", edit);
+        Assert.Contains("edit.Nonce == _scopedReadNonce", edit);
+        Assert.Contains("edit.Connection == _sqlConnectionString", edit);
+        Assert.Contains("edit.Contract == _contractId", edit);
+        Assert.Contains("edit.Visit == _summaryFeedVisit", edit);
+        Assert.Contains("edit.LoadVersion == _summaryLoadVersion", edit);
+        var begin = summary[summary.IndexOf("internal void SummaryGrid_BeginningEdit", StringComparison.Ordinal)..
+            summary.IndexOf("internal void SummaryGrid_PreparingCellForEdit", StringComparison.Ordinal)];
+        Assert.Contains("!observed.IsCompletedContinuationOf(cursor)", begin);
+        Assert.Contains("row.MemberIds.ToArray()", begin);
+        var ending = summary[summary.IndexOf("internal void SummaryGrid_CellEditEnding", StringComparison.Ordinal)..
+            summary.IndexOf("private sealed record SummaryWriteReceipt", StringComparison.Ordinal)];
+        var guard = ending.IndexOf("if (originalEdit is not null || _scopedReadNonce is not null)", StringComparison.Ordinal);
+        var verify = ending.IndexOf("!ScopedSummaryInlineCurrent(originalEdit, row, e.Column)", StringComparison.Ordinal);
+        var prepare = ending.IndexOf("PrepareScopedSummaryNumeric(row, column, text)", StringComparison.Ordinal);
+        var submit = ending.IndexOf("SubmitScopedCellAsync(prepared, ids", StringComparison.Ordinal);
+        var legacy = ending.IndexOf("SummaryCommitAsync(column, ids, text", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && verify > guard && prepare > verify && submit > prepare && legacy > submit);
+        Assert.Contains("e.Cancel = true;", ending[verify..prepare]);
+        Assert.Contains("if (text == SummaryInlineText(row, column))", ending);
     }
 
     [Fact]
@@ -111,6 +142,24 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("var firstBind = source is null;", source);
     }
 
+    [Theory]
+    [InlineData("EstimateView.CostSummary.cs", "private static SummaryViewState CaptureSummaryView(", "return new(selected,")]
+    [InlineData("CostSummaryPane.ViewState.cs", "private void ReplaceCostRows(", "grid.ItemsSource = source;")]
+    public void SummaryRefreshDoesNotPromoteStaleCurrentCellToAStableKey(
+        string file, string method, string publish)
+    {
+        var source = SummarySource(file);
+        var captureAt = source.IndexOf(method, StringComparison.Ordinal);
+        Assert.True(captureAt >= 0);
+        var end = source.IndexOf(publish, captureAt, StringComparison.Ordinal);
+        Assert.True(end > captureAt);
+        var capture = source[captureAt..end];
+        var guard = capture.IndexOf("GridSelectionScope.IsCurrentVisibleCell(grid, current)", StringComparison.Ordinal);
+        Assert.True(guard >= 0);
+        var key = capture.IndexOf("var currentKey", StringComparison.Ordinal);
+        Assert.True(key >= 0 && key <= guard);
+    }
+
     [Fact]
     public void SummaryStructuralRefreshClearsOldIndicesAndRestoresActualRowsAfterLayout()
     {
@@ -126,13 +175,16 @@ public sealed class SummaryViewSourceTests
         var patch = replace.IndexOf("patch.ApplyStructure(source);", StringComparison.Ordinal);
         var dispatch = replace.IndexOf("grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded", StringComparison.Ordinal);
         var restore = replace.IndexOf("RestoreCandidates(grid.Items.OfType<SummaryRow>()", StringComparison.Ordinal);
-        var current = replace.IndexOf("grid.CurrentCell = new DataGridCellInfo(restoredCurrent, column);", StringComparison.Ordinal);
+        var current = replace.IndexOf("GridSelectionScope.RestoreCurrentCell(grid, restoredCurrent, state.Column);", StringComparison.Ordinal);
         Assert.True(clear >= 0 && patch > clear && dispatch > patch && restore > dispatch && current > restore);
         Assert.Contains("grid.UnselectAllCells();", replace);
         Assert.Contains("grid.CurrentCell = default;", replace);
-        Assert.Contains("allowStructure: false", replace);
-        Assert.Contains("if (editing && structural)", replace);
-        Assert.Contains("grid.Items.Contains(restoredCurrent)", replace);
+        var defer = replace.IndexOf("if (editing && patch.Structural) { _summaryDeferredRows = built; return; }", StringComparison.Ordinal);
+        Assert.True(defer >= 0 && defer < clear);
+        Assert.Contains("if (HasGridEdit(grid)) return;", replace);
+        Assert.Contains("() => IsCurrent() && !HasGridEdit(grid)", replace);
+        var scope = SummarySource("GridSelectionScope.cs");
+        Assert.Contains("!IsCurrentRow(grid, item)) return false;", scope);
         Assert.Contains("generation == _summaryViewRestoreGeneration", replace);
         Assert.Contains("_contractId == contractId", replace);
         Assert.DoesNotContain("RestoreCandidates(built,", replace);
@@ -183,7 +235,23 @@ public sealed class SummaryViewSourceTests
     public void SummaryMarkupRechecksLockedAndRevisionAndUsesSetEquality()
     {
         var source = SummarySource("EstimateView.CostSummary.cs");
-        Assert.Contains("new MenuItem { Header = \"Наценка на СМР…\", IsEnabled = _estimate?.Locked == false }", source);
+        var menu = source[source.IndexOf("internal void SummaryGrid_ContextMenuOpening", StringComparison.Ordinal)..
+            source.IndexOf("private long[] SummarySupplierIds", StringComparison.Ordinal)];
+        Assert.Contains("new MenuItem { Header = \"Наценка на СМР…\", IsEnabled = _estimate?.Locked == false &&", menu);
+        Assert.Contains("nonce is null || ScopedSummaryMarkupReady(ids, allRows: false)", menu);
+        var guard = menu[menu.IndexOf("bool MenuCurrent()", StringComparison.Ordinal)..
+            menu.IndexOf("var menu = new ContextMenu()", StringComparison.Ordinal)];
+        Assert.Contains("_scopedReadNonce == nonce", guard);
+        Assert.Contains("ReferenceEquals(estimateAtMenu, _estimate)", guard);
+        Assert.Contains("ReferenceEquals(data, _costSummaryData)", guard);
+        Assert.Contains("mode == _summaryMode && visit == _summaryFeedVisit && load == _summaryLoadVersion", guard);
+        Assert.Contains("session == _scopedSession && ReferenceEquals(owner, _scopedCursor)", guard);
+        Assert.Contains("ReferenceEquals(cursor, _scopedSummaryCursor) && ReferenceEquals(originals, _scopedSummaryNumbers)", guard);
+        Assert.Contains("ContextMenuTarget.MenuScopeCurrent(SummaryGrid, selection, hit)", guard);
+        var click = menu[menu.IndexOf("item.Click +=", StringComparison.Ordinal)..];
+        Assert.Contains("MenuCurrent() && new HashSet<long>(ids).SetEquals(SummarySelectedIds())", click);
+        Assert.True(click.IndexOf("MenuCurrent()", StringComparison.Ordinal) <
+            click.IndexOf("SummaryMarkupAsync(ids, allRows: false)", StringComparison.Ordinal));
         Assert.Contains("new HashSet<long>(ids).SetEquals(SummarySelectedIds())", source);
         Assert.Contains("!SummarySnapshotReady || _estimate?.Locked != false || revision != _summaryRevision", source);
         Assert.Contains("IsCancel = true", source);
@@ -233,18 +301,18 @@ public sealed class SummaryViewSourceTests
     public void LegacySummaryPreservesVisibleIdentityAnchorAndSelectedCellRange()
     {
         var source = SummarySource("CostSummaryPane.ViewState.cs");
-        Assert.Contains("RealizedCostRows(viewport)", source);
+        Assert.Contains("GridViewportOffsets.RealizedRows(viewport)", source);
         Assert.Contains("VirtualizingPanel.GetScrollUnit(grid) == ScrollUnit.Pixel", source);
         Assert.Contains("SummaryViewportAnchor.Choose(active, top,", source);
-        Assert.Contains("foreach (var key in duplicateAnchors) anchorCandidates.Remove(key)", source);
+        Assert.Contains("GridRestoreIdentity.FindUnique(grid.Items.Cast<object>(), wanted", source);
         Assert.Contains("grid.ScrollIntoView(item)", source);
         Assert.Contains("SummaryViewportAnchor.Offset(", source);
         Assert.Contains("!ReferenceEquals(grid.ItemsSource, source)", source);
         Assert.Contains("!ReferenceEquals(row.Item, item)", source);
-        Assert.Contains("grid.SelectedCells.Where(cell => cell.IsValid", source);
+        Assert.Contains("GridSelectionScope.CaptureVisibleCells<object>(grid)", source);
         Assert.Contains("foreach (var (key, selectedColumn) in selectedCells)", source);
         Assert.Contains("!grid.Columns.Contains(selectedColumn)", source);
-        Assert.Contains("foreach (var key in duplicates) candidates.Remove(key)", source);
+        Assert.Contains("!candidates.TryGetValue(key, out var item)", source);
     }
 
     [Fact]

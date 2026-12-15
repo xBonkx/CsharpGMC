@@ -94,6 +94,7 @@ public sealed class SqlTotalsArticleOriginal
     internal SqlSectionIdentity? LegalOwner { get; }
     internal bool LegalHasActs { get; }
     internal bool StageGroup { get; }
+    internal bool ExtendedOwner => StageGroup || LegalOwner?.Kind == "kp";
     internal bool StageGroupAllocated { get; }
     internal bool StageHasTarget { get; }
 
@@ -272,13 +273,15 @@ public sealed class SqlTotalsArticleOriginal
         FROM dbo.contracts c
         """ + " " + SqlActChargeOriginal.DocumentJoins + """
          WHERE c.id=@id AND c.kind IN(N'main',N'dop') AND c.annex_number IS NOT NULL
-        """ + " " + SqlActChargeOriginal.DocumentEligibility.Replace("@unstaged", "1", StringComparison.Ordinal) +
+        """ + " " + SqlActChargeOriginal.DocumentOwnerEligibility.Replace("@unstaged", "0", StringComparison.Ordinal) +
+        // An annex's articles do not depend on allocation of its base
+        // document. Its own stages still require the group-specific route.
+        " AND NOT EXISTS(SELECT 1 FROM dbo.contracts s WHERE s.stage_of=c.id)" +
         " AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ");";
 
-    // Internal expenses are local to the selected contract even in a stage
-    // group. Share the existing document/group ownership checks, not the
-    // heavy position graph or the stage aggregate calculation.
-    private static readonly string StageGroupOriginalSql = """
+    // Explicit linked/special KP and stage-group ownership. Share the
+    // document checks, not the heavy position graph or aggregate calculation.
+    private static readonly string ExtendedOwnerOriginalSql = """
         SELECT pm.epoch,c.object_id,c.form,c.pnr_cost,c.transport_cost,c.consumables_cost,c.other_cost,c.reserve_cost,
                c.pnr_amount,c.transport_amount,c.smr_amount,c.smr_percent,c.locked,c.smr_mode,
                c.kind,c.company_id,c.agreement_id,c.base_contract_id,c.annex_number,
@@ -288,9 +291,13 @@ public sealed class SqlTotalsArticleOriginal
                CASE WHEN c.stage_of IS NOT NULL THEN r.base_contract_id END,
                CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts s WHERE s.stage_of=r.id
                    AND s.stage_sum IS NOT NULL AND s.stage_rest=0) THEN 1 ELSE 0 END),
-               CONVERT(bit,CASE WHEN c.stage_sum IS NOT NULL THEN 1 ELSE 0 END)
+               CONVERT(bit,CASE WHEN c.stage_sum IS NOT NULL THEN 1 ELSE 0 END),
+               CONVERT(bit,CASE WHEN c.stage_of IS NOT NULL OR EXISTS(
+                   SELECT 1 FROM dbo.contracts s WHERE s.stage_of=c.id) THEN 1 ELSE 0 END)
         """ + " " + SqlSectionOrderOriginal.OwnedIdentityFrom + """
-          AND (c.stage_of IS NOT NULL OR EXISTS(SELECT 1 FROM dbo.contracts s WHERE s.stage_of=c.id))
+          AND (c.kind=N'kp' OR c.stage_of IS NOT NULL OR EXISTS(SELECT 1 FROM dbo.contracts s WHERE s.stage_of=c.id))
+          AND (c.kind<>N'kp' OR c.stage_of IS NOT NULL OR
+              NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id))
           AND (
         """ + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ");";
 
@@ -313,7 +320,8 @@ public sealed class SqlTotalsArticleOriginal
         }
         catch (SqlWriteDependencyException) when (!stageGroupHint)
         {
-            // Only a verified stage group can acquire this separate capability.
+            // Only an explicitly verified linked/special KP or stage group
+            // can acquire this separate capability.
             original = Read(conn, tx, contractId, token, schema32Fixture: true,
                 includeTransportNote: includeTransportNote, stageGroup: true);
         }
@@ -327,7 +335,7 @@ public sealed class SqlTotalsArticleOriginal
     {
         if ((legalDocument || stageGroup) && !schema32Fixture || legalDocument && stageGroup)
             throw new InvalidOperationException("Explicit article ownership requires owned schema 32.");
-        var sql = stageGroup ? StageGroupOriginalSql : legalDocument ? LegalOriginalSql :
+        var sql = stageGroup ? ExtendedOwnerOriginalSql : legalDocument ? LegalOriginalSql :
             schema32Fixture ? SqlPlainPositionRead.WithSchema32Eligibility(OriginalSql) : OriginalSql;
         return includeTransportNote
             ? sql.Replace("c.locked,c.smr_mode", "c.locked,c.smr_mode,c.transport_note", StringComparison.Ordinal)
@@ -372,6 +380,7 @@ public sealed class SqlTotalsArticleOriginal
         var legalHasActs = false;
         var stageGroupAllocated = false;
         var stageHasTarget = false;
+        var actualStageGroup = false;
         if (legalDocument || stageGroup)
         {
             var first = includeTransportNote ? 15 : 14;
@@ -389,12 +398,13 @@ public sealed class SqlTotalsArticleOriginal
             {
                 stageGroupAllocated = SqlFlag.Read(reader, first + 12);
                 stageHasTarget = SqlFlag.Read(reader, first + 13);
+                actualStageGroup = SqlFlag.Read(reader, first + 14);
             }
         }
         var result = new SqlTotalsArticleOriginal(contractId, SqlInteger.ReadInt64(reader, 1),
             reader.GetGuid(0), SqlWriteValue.From(reader.GetString(2)), values,
             SqlWriteValue.From(SqlFlag.Read(reader, 12)), SqlWriteValue.From(reader.IsDBNull(13) ? null : reader.GetString(13)),
-            schema32Fixture, transportNote, legalOwner, legalHasActs, stageGroup, stageGroupAllocated, stageHasTarget);
+            schema32Fixture, transportNote, legalOwner, legalHasActs, actualStageGroup, stageGroupAllocated, stageHasTarget);
         if (reader.Read()) throw new InvalidDataException("Ambiguous totals article original.");
         token.ThrowIfCancellationRequested();
         return result;
@@ -605,13 +615,42 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         // Apply reads/validates once, under the same already acquired scopes.
     }
 
+    // Only actual legal client-money changes need this transaction-local
+    // witness. Read the five agreement-local keys in the existing dependent
+    // batch, without loading an agreement's acts, lines or parsed KS tree.
+    private static string LegalStorageSql(bool lockForWrite) =>
+        "SELECT [key],[value] FROM dbo.meta" + (lockForWrite ? " WITH (HOLDLOCK)" : "") +
+        " WHERE [key] IN (@ksLedger,@ksOrder,@ksInitial,@ksOpening,@ksDeductions);";
+
+    private static void BindLegalStorage(SqlCommand command, SqlSectionIdentity owner)
+    {
+        var agreement = owner.AgreementId!.Value;
+        var number = (owner.BaseNumber ?? owner.Number ?? "").Trim();
+        void Add(string parameter, string key) =>
+            command.Parameters.Add(parameter, SqlDbType.NVarChar, 512).Value = key;
+        Add("@ksLedger", SqlServerKsExplicitGroups.Key(agreement));
+        Add("@ksOrder", SqlServerKsExplicitGroups.OrderKey(agreement));
+        Add("@ksInitial", SqlServerKsInitialCosts.Key(agreement));
+        Add("@ksOpening", SqlServerKsContractScope.OpeningKey(owner.ObjectId, number));
+        Add("@ksDeductions", SqlServerKsExplicitGroups.OptionalDeductionsKey(agreement));
+    }
+
+    private static string ReadLegalStorage(System.Data.Common.DbDataReader reader)
+    {
+        var values = SqlServerKsContractScope.ReadStorageValues(reader, default);
+        if (reader.NextResult()) throw new InvalidDataException("Unexpected KS storage witness result.");
+        // Keep only a deterministic witness across DML, not copies of
+        // potentially large group/act-order JSON in the command or history.
+        return SqlActSignatureCommand.Digest(values.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray());
+    }
+
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireIntent(intent);
         var note = intent.Changes.SingleOrDefault(change => change.Target == original.TransportNoteTarget);
         var current = SqlTotalsArticleOriginal.Read(conn, tx, original.ContractId,
             schema32Fixture: FixtureNonce is not null, includeTransportNote: note is not null,
-            legalDocument: original.LegalOwner is not null && !original.StageGroup, stageGroup: original.StageGroup);
+            legalDocument: original.LegalOwner is not null && !original.ExtendedOwner, stageGroup: original.ExtendedOwner);
         if (!original.SameIdentity(current)) throw new SqlWriteDependencyException("Totals document identity changed.");
         SqlWriteConflict? conflict = null;
         var conflicts = 0;
@@ -652,14 +691,28 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         // charges are derived at read time. For a real client change, pin the
         // native act amounts in this transaction, not in the old UI snapshot.
         // This permits already confirmed peer act edits and preserves them.
-        var verifyActs = current.LegalOwner is not null && current.LegalHasActs &&
-            articleChanges.Where((change, index) => SqlTotalsArticlePolicy.IsClient(articles[index]))
-                .Any(change => !change.Expected.Equals(change.Desired));
-        var dependentBefore = verifyActs
-            ? SqlContractDiscountCommand.ReadRates(conn, tx, original.ContractId, default, lockForArticle: true)
-            : default;
-        if (verifyActs && dependentBefore.Acts.Length == 0)
-            throw new SqlWriteDependencyException("Dependent act membership changed.");
+        var changesClientMoney = articleChanges.Where((change, index) => SqlTotalsArticlePolicy.IsClient(articles[index]))
+            .Any(change => !change.Expected.Equals(change.Desired));
+        var verifyStorage = changesClientMoney && current.LegalOwner is { Kind: "main" or "dop", AgreementId: not null };
+        var verifyActs = changesClientMoney && current.LegalOwner is not null &&
+            (current.LegalHasActs || verifyStorage);
+        var verifyActDetails = verifyActs && current.Form.Value is string { Length: > 0 };
+        (double Rate, SqlContractDiscountCommand.ActRate[] Acts, SqlContractDiscountCommand.DependentMoney Money) dependentBefore = default;
+        string? storageBefore = null;
+        if (verifyActs)
+        {
+            using var dependent = new SqlCommand(SqlContractDiscountCommand.RatesSql(lockForArticle: true, includeArticleDetails: verifyActDetails) +
+                (verifyStorage ? LegalStorageSql(lockForWrite: true) : ""), conn, tx);
+            dependent.Parameters.Add("@id", SqlDbType.BigInt).Value = original.ContractId;
+            if (verifyStorage) BindLegalStorage(dependent, current.LegalOwner!);
+            using var proof = dependent.ExecuteReader();
+            dependentBefore = SqlContractDiscountCommand.ReadRatesResult(proof, default, expectAdditionalResult: verifyStorage,
+                includeArticleDetails: verifyActDetails);
+            if ((dependentBefore.Acts.Length != 0) != current.LegalHasActs)
+                throw new SqlWriteDependencyException("Dependent act membership changed.");
+            if (verifyStorage)
+                storageBefore = ReadLegalStorage(proof);
+        }
         RequireSupplierBasis();
         if (noChange)
             return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
@@ -669,6 +722,7 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = original.ObjectId;
         cmd.Parameters.Add("@ts", SqlDbType.DateTime2).Value = DateTime.Now;
         cmd.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
+        if (verifyStorage) BindLegalStorage(cmd, current.LegalOwner!);
         var setters = new List<string>();
         var guards = new List<string>();
         var output = new List<string>();
@@ -711,21 +765,34 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         foreach (var article in unselected)
             output.Add("deleted.[" + SqlTotalsArticlePolicy.Column(article) + "]");
         var actualColumns = Enumerable.Range(0, output.Count).Select(i => "v" + i.ToString(CultureInfo.InvariantCulture)).ToArray();
-        var noteColumns = note is null ? "" : ",note_before nvarchar(max) NULL,note_after nvarchar(max) NULL";
-        var noteOutput = note is null ? "" : ",deleted.transport_note,inserted.transport_note";
+        // Preserve the actual UPDATE predecessor of unrelated financial metadata,
+        // not an older UI snapshot. Keep an unselected note entirely server-side.
+        var noteColumns = ",note_before nvarchar(max) NULL" + (note is null ? "" : ",note_after nvarchar(max) NULL");
+        var noteOutput = ",deleted.transport_note" + (note is null ? "" : ",inserted.transport_note");
         var noteSelect = note is null ? "" : ",note_before,note_after";
+        // Schema28 has no contract discount column. Preserve its original
+        // physical projection; only the schema32 route can witness discount.
+        var discountOutput = FixtureNonce is null ? ",CAST(NULL AS float)" : ",deleted.discount_percent";
+        var discountSelect = FixtureNonce is null ? ",CAST(NULL AS float)," : ",c.discount_percent,";
+        var protectedNote = note is null
+            ? "CONVERT(bit,CASE WHEN (CONVERT(varbinary(max),c.transport_note)=CONVERT(varbinary(max),a.note_before) " +
+                "AND DATALENGTH(c.transport_note)=DATALENGTH(a.note_before)) OR (c.transport_note IS NULL AND a.note_before IS NULL) " +
+                "THEN 1 ELSE 0 END)"
+            : "CONVERT(bit,1)";
         cmd.CommandText = "SET NOCOUNT ON; DECLARE @actual TABLE(" +
             string.Join(",", actualColumns.Select(c => c + " float NULL")) +
-            ",locked_before bit NULL,mode_before nvarchar(max) NULL" + noteColumns + "); UPDATE dbo.contracts SET " +
+            ",locked_before bit NULL,mode_before nvarchar(max) NULL,discount_before float NULL" + noteColumns + "); UPDATE dbo.contracts SET " +
             string.Join(",", setters) + " OUTPUT " + string.Join(",", output) +
-            ",deleted.locked,deleted.smr_mode" + noteOutput + " INTO @actual WHERE id=@id AND object_id=@object AND " +
+            ",deleted.locked,deleted.smr_mode" + discountOutput + noteOutput + " INTO @actual WHERE id=@id AND object_id=@object AND " +
             string.Join(" AND ", guards) + "; IF @@ROWCOUNT<>1 THROW 51007,'Guarded totals article changed',1; " +
             "INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id) VALUES " +
             string.Join(",", audit) + "; IF @@ROWCOUNT<>" + audit.Count.ToString(CultureInfo.InvariantCulture) +
-            " THROW 51007,'Totals audit incomplete',1; SELECT " + string.Join(",", actualColumns) + ",locked_before,mode_before" + noteSelect + " FROM @actual;" +
+            " THROW 51007,'Totals audit incomplete',1; SELECT " + string.Join(",", actualColumns) + ",locked_before,mode_before" + noteSelect +
+            ",a.discount_before" + discountSelect + protectedNote + " FROM @actual a JOIN dbo.contracts c ON c.id=@id;" +
             SqlTotalsArticleOriginal.ReadSql(FixtureNonce is not null, note is not null,
-                original.LegalOwner is not null && !original.StageGroup, original.StageGroup) +
-            (verifyActs ? SqlContractDiscountCommand.RatesSql() : "");
+                original.LegalOwner is not null && !original.ExtendedOwner, original.ExtendedOwner) +
+            (verifyActs ? SqlContractDiscountCommand.RatesSql(includeArticleDetails: verifyActDetails) : "") +
+            (verifyStorage ? LegalStorageSql(lockForWrite: false) : "");
         using var reader = cmd.ExecuteReader();
         if (!reader.Read()) throw new InvalidDataException("Missing totals article receipt.");
         var actual = new SqlWriteAppliedChange[articles.Length];
@@ -738,20 +805,31 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
             ? null : reader.GetString(actualColumns.Length + 1));
         var actualNote = note is null ? null : new SqlWriteAppliedChange(note.Target,
             ReadText(actualColumns.Length + 2), ReadText(actualColumns.Length + 3));
+        var metadataOrdinal = actualColumns.Length + 2 + (note is null ? 0 : 2);
+        var discountBefore = ReadValue(metadataOrdinal);
+        var discountAfter = ReadValue(metadataOrdinal + 1);
+        var protectedNoteUnchanged = reader.GetBoolean(metadataOrdinal + 2);
         if (reader.Read() || !reader.NextResult()) throw new InvalidDataException("Ambiguous totals article receipt.");
         // OUTPUT reflects the UPDATE, not later writes by contract or audit triggers.
         // Reuse the same bounded eligibility/identity projection after all DML.
         var final = SqlTotalsArticleOriginal.ReadCurrentResult(reader, original.ContractId, default,
             schema32Fixture: FixtureNonce is not null, includeTransportNote: note is not null,
-            legalDocument: original.LegalOwner is not null && !original.StageGroup, stageGroup: original.StageGroup);
+            legalDocument: original.LegalOwner is not null && !original.ExtendedOwner, stageGroup: original.ExtendedOwner);
         if (verifyActs)
         {
             if (!reader.NextResult())
                 throw new InvalidDataException("Missing dependent act financial verification.");
-            var dependentAfter = SqlContractDiscountCommand.ReadRatesResult(reader, default);
+            var dependentAfter = SqlContractDiscountCommand.ReadRatesResult(reader, default, expectAdditionalResult: verifyStorage,
+                includeArticleDetails: verifyActDetails);
             if (dependentAfter.Rate != dependentBefore.Rate ||
                 !dependentAfter.Acts.SequenceEqual(dependentBefore.Acts))
                 throw new SqlWriteDependencyException("Dependent act amounts or discount changed during direct article write.");
+            if (verifyStorage)
+            {
+                var storageAfter = ReadLegalStorage(reader);
+                if (!string.Equals(storageBefore, storageAfter, StringComparison.Ordinal))
+                    throw new SqlWriteDependencyException("KS group storage changed during direct article write.");
+            }
         }
         else if (reader.NextResult()) throw new InvalidDataException("Unexpected totals article verification result.");
         if (!current.SameIdentity(final) || !lockedBefore.Equals(final.Locked) || !modeBefore.Equals(final.SmrMode) ||
@@ -765,6 +843,8 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
             if (!final.Value(article).Equals(expected))
                 throw new SqlWriteDependencyException("Totals article verification changed a selected or unrelated value.");
         }
+        if (!discountBefore.Equals(discountAfter) || !protectedNoteUnchanged)
+            throw new SqlWriteDependencyException("Totals article verification changed unrelated financial metadata.");
         if (actualNote is not null && !actualNote.After.Equals(final.TransportNote))
             throw new SqlWriteDependencyException("Transport note verification changed the selected value.");
         // OUTPUT is pre-trigger. Recheck the calculation basis after audit

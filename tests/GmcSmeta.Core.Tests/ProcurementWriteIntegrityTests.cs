@@ -113,7 +113,7 @@ public sealed class ProcurementWriteIntegrityTests
     {
         var source = Source("SqlServerProcurement.Movements.cs");
         var add = source.IndexOf("public static SqlServerDatabase.SaveResult AddMovements(", StringComparison.Ordinal);
-        var helper = source.IndexOf("private static Dictionary<long, string>? ReadMovementTargets(", StringComparison.Ordinal);
+        var helper = source.IndexOf("private static Dictionary<long, MovementTarget>? ReadMovementTargets(", StringComparison.Ordinal);
         Assert.True(add >= 0 && helper > add);
         var method = source[add..helper];
         Assert.Contains("ReadMovementTargets(conn, tx, contractId, rows, requireIssueHierarchy: false)", method);
@@ -122,13 +122,66 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.Contains("Any(count => count != 1)", method);
         Assert.True(method.IndexOf("ReadMovementTargets(conn, tx", StringComparison.Ordinal) <
             method.IndexOf("pending.Add(insert)", StringComparison.Ordinal));
-        Assert.True(method.LastIndexOf("FlushWrites();", StringComparison.Ordinal) <
+        Assert.True(method.IndexOf("ApplyIndependentMovementBatch(conn, tx", StringComparison.Ordinal) <
             method.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal));
+        Assert.True(method.LastIndexOf("FlushWrites();", StringComparison.Ordinal) <
+            method.IndexOf("Independent movement batch readback mismatch", StringComparison.Ordinal));
+        Assert.Contains("OUTPUT INSERTED.id,@position,@qty,@system,@object,@name_bytes INTO #gmc_independent_movements", method);
+        Assert.Contains("p.system_id<>e.system_id OR c.object_id<>e.object_id", method);
+        Assert.Contains("DATALENGTH(p.name)<>DATALENGTH(e.name_bytes)", method);
+        Assert.Contains("CONVERT(varbinary(max),p.name)<>e.name_bytes", method);
+        Assert.Contains("Value = target.NameBytes", method);
+        Assert.Contains("p.id,p.name,p.system_id,c.object_id,CONVERT(varbinary(max),p.name)", source);
+        Assert.Contains("COUNT_BIG(*) FROM #gmc_independent_movements", method);
+        Assert.Contains("LEFT JOIN dbo.movements m ON m.id=e.id", method);
+        Assert.Contains("EXCEPT", method);
+        Assert.Contains("DATALENGTH(m.note)", method);
+        Assert.Contains("m.shipment_id IS NOT NULL", method);
         Assert.Contains("rows.Chunk(256)", source);
         Assert.Contains("chunk.Any(row => !names.ContainsKey(row.PositionId))", source);
-        Assert.Contains("EstimateStatistics.IsWorkName(name) || !names.TryAdd(id, name)", source);
+        Assert.Contains("EstimateStatistics.IsWorkName(name) || !names.TryAdd(id, new MovementTarget(name,", source);
+        Assert.Contains("SqlInteger.ReadInt64(reader, 2), SqlInteger.ReadInt64(reader, 3), reader.GetFieldValue<byte[]>(4)", source);
         Assert.Contains("ReadMovementTargets(conn, tx, contractId, rows, requireIssueHierarchy: true)", source);
         Assert.Contains("parent.id IS NOT NULL AND parent.parent_id IS NULL", source);
+    }
+
+    [Fact]
+    public void IndependentMovementCoresDoNotOwnRevisionOrCommitAndVerifyActualRows()
+    {
+        var source = Source("SqlServerProcurement.Movements.cs");
+        var add = source[source.IndexOf("private static string? ApplyIndependentMovementBatch(", StringComparison.Ordinal)..
+            source.IndexOf("// Same exact contract/lock/archive/work-name guards", StringComparison.Ordinal)];
+        var edit = source[source.IndexOf("private static string? ApplyIndependentMovementEdit(", StringComparison.Ordinal)..
+            source.IndexOf("// SQL-native originals", StringComparison.Ordinal)];
+        var deletion = Source("SqlServerProcurement.cs");
+        var remove = deletion[deletion.IndexOf("private static string? ApplyIndependentMovementDeletion(", StringComparison.Ordinal)..
+            deletion.IndexOf("private static string PositionName(", StringComparison.Ordinal)];
+        foreach (var core in new[] { add, edit, remove })
+        {
+            Assert.DoesNotContain("BeginTransaction", core);
+            Assert.DoesNotContain("LockRevision", core);
+            Assert.DoesNotContain("BumpPositionRevision", core);
+            Assert.DoesNotContain("tx.Commit()", core);
+        }
+        Assert.Contains("SqlDmlCount.Execute(update)", edit);
+        Assert.Contains("SqlDmlCount.Execute(log)", edit);
+        Assert.Contains("var actual = ReadMovementMutationOriginal(conn, tx, contractId, positionId, movementId)", edit);
+        Assert.Contains("actual != expected", edit);
+        Assert.Contains("BitConverter.DoubleToInt64Bits(actual.Quantity) != BitConverter.DoubleToInt64Bits(expected.Quantity)", edit);
+        Assert.Contains("DateTime? CreatedAt", source);
+        Assert.Contains("c.object_id,m.created_at", source);
+        Assert.Contains("reader.IsDBNull(12) ? null : reader.GetDateTime(12)", source);
+        Assert.Contains("m.doc,m.note,m.[user]", source);
+        Assert.Contains("m.shipment_id,p.name,p.system_id,c.object_id", source);
+        Assert.Contains("SqlDmlCount.Execute(delete)", remove);
+        Assert.Contains("SqlDmlCount.Execute(log)", remove);
+        Assert.True(remove.IndexOf("SqlDmlCount.Execute(log)", StringComparison.Ordinal) <
+            remove.IndexOf("SELECT p.name,p.system_id,c.object_id", StringComparison.Ordinal));
+        Assert.Contains("NOT EXISTS (SELECT 1 FROM dbo.movements WITH (HOLDLOCK) WHERE id=@mid)", remove);
+        Assert.Contains("movement.PositionName, StringComparison.Ordinal", remove);
+        Assert.Contains("SqlInteger.ReadInt64(reader, 1) != movement.SystemId", remove);
+        Assert.Contains("SqlInteger.ReadInt64(reader, 2) != movement.ObjectId", remove);
+        Assert.Contains("reader.Read() || reader.NextResult()", remove);
     }
 
     [Fact]
@@ -210,7 +263,17 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.Contains("counts[i * 3 + 1] != 1 || counts[i * 3 + 2] != 1", source);
         Assert.Contains("SqlInteger.ReadInt64(reader, 11)", source);
         Assert.Contains("WHERE ch.parent_id=p.id OR ch.stage_src=p.id", source);
-        Assert.Contains("После удаления остались позиции или закупочные строки.", source);
+        Assert.Contains("После удаления остались позиции, закупки или зависимые записи.", source);
+        Assert.Contains("OBJECT_ID(N'dbo.positions'),OBJECT_ID(N'dbo.procurement')", source);
+        Assert.Contains("WHERE parent_id IN (", source);
+        Assert.Contains("OR stage_src IN (", source);
+        Assert.Contains("FROM dbo.act_lines WHERE position_id IN (", source);
+        Assert.Contains("FROM dbo.movements WHERE position_id IN (", source);
+        Assert.Contains("FROM dbo.shipment_lines WHERE position_id IN (", source);
+        Assert.Contains("reader.GetName(0) != \"gmc_extra_absent\"", source);
+        Assert.Contains("absent is not (0 or 1) || reader.Read() || reader.NextResult()", source);
+        Assert.Contains("if (absent == 0) return false;", source);
+        Assert.Contains("ExtraDeletionAbsent(conn, tx, plan.Select(p => p.Decision.PositionId).ToArray(), default)", source);
         Assert.Contains("p.system_id=@sys AND sy.contract_id=@contract", source);
         Assert.Contains("delete_referential_action<>0", source);
         Assert.Contains("WHERE ch.parent_id=p.id", source);
@@ -225,7 +288,9 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.DoesNotContain("BumpPositionRevision", shared);
         Assert.DoesNotContain("tx.Commit()", shared);
         Assert.True(shared.IndexOf("SqlDmlCount.ExecuteBatch", StringComparison.Ordinal) <
-            shared.IndexOf("После удаления остались позиции или закупочные строки.", StringComparison.Ordinal));
+            shared.IndexOf("После удаления остались позиции, закупки или зависимые записи.", StringComparison.Ordinal));
+        Assert.True(shared.IndexOf("renumber.ExecuteNonQuery()", StringComparison.Ordinal) <
+            shared.IndexOf("END AS gmc_extra_absent", StringComparison.Ordinal));
         Assert.DoesNotContain("SELECT p.system_id FROM dbo.positions", source);
     }
 
@@ -262,13 +327,58 @@ public sealed class ProcurementWriteIntegrityTests
             params SqlServerProcurement.BuyRow[] rows) =>
             new(new(rows, [], "", DateTime.Today), next,
                 System.Collections.Immutable.ImmutableDictionary<(long, SqlProcurementField), SqlProcurementFieldOriginal>.Empty,
-                null, 7, true, true);
+                null, 7, true, true) { ConfirmedExtraDeletion = (command.Intent.OperationId, true) };
         var next = new SqlWriteFeedCursor(epoch, 6, 2, 1);
         Assert.True(command.MatchesReadback(Snapshot(next, row), session, ack));
+        Assert.False(command.MatchesReadback(Snapshot(next, row) with { ConfirmedExtraDeletion = null }, session, ack));
+        Assert.False(command.MatchesReadback(Snapshot(next, row) with
+            { ConfirmedExtraDeletion = (Guid.NewGuid(), true) }, session, ack));
+        Assert.False(command.MatchesReadback(Snapshot(next, row) with
+            { ConfirmedExtraDeletion = (command.Intent.OperationId, false) }, session, ack));
         Assert.False(command.MatchesReadback(Snapshot(next, row with { PositionOrder = 1 }), session, ack));
         Assert.False(command.MatchesReadback(Snapshot(next, row, row with { PositionId = 10 }), session, ack));
         Assert.False(command.MatchesReadback(Snapshot(new(Guid.NewGuid(), 6, 2, 1), row), session, ack));
         Assert.Throws<InvalidOperationException>(() => command.MatchesReadback(Snapshot(next, row), Guid.NewGuid(), ack));
+    }
+
+    [Fact]
+    public void ExtraAgreementTransferKeepsOneTransactionAndBoundedHierarchyPreflight()
+    {
+        var source = Source("SqlServerProcurement.Extras.cs");
+        var start = source.IndexOf("public static ExtraResult CreateDopFromExtras(", StringComparison.Ordinal);
+        var coreStart = source.IndexOf("private static ExtraResult ApplyCreateDopFromExtras(", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && coreStart > start);
+        var wrapper = source[start..coreStart];
+        var core = source[coreStart..];
+        Assert.Contains("ApplyCreateDopFromExtras(conn, tx, sourceContractId, expectedRoots)", wrapper);
+        Assert.True(wrapper.IndexOf("if (!applied.Saved)", StringComparison.Ordinal) <
+            wrapper.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal));
+        Assert.Contains("tx.Commit();", wrapper);
+        Assert.DoesNotContain("LockRevision", core);
+        Assert.DoesNotContain("BumpPositionRevision", core);
+        Assert.DoesNotContain("BeginTransaction", core);
+        Assert.DoesNotContain("tx.Commit()", core);
+        Assert.Contains("tx.IsolationLevel != IsolationLevel.Serializable", core);
+        Assert.Contains("SELECT TOP(2501)", core);
+        Assert.Contains("ch.parent_id=p.id AND (ch.system_id<>p.system_id", core);
+        Assert.Contains("al.position_id=p.id OR", core);
+        Assert.Contains("SequenceEqual(expectedRoots.OrderBy(id => id))", core);
+        Assert.True(core.IndexOf("if (root.BadHierarchy)", StringComparison.Ordinal) <
+            core.IndexOf("INSERT dbo.contracts", StringComparison.Ordinal));
+        Assert.True(core.IndexOf("if (root.HasAct)", StringComparison.Ordinal) <
+            core.IndexOf("INSERT dbo.contracts", StringComparison.Ordinal));
+        Assert.DoesNotContain("hierarchy.ExecuteScalar()", core);
+        Assert.DoesNotContain("check.ExecuteScalar()", core);
+        Assert.Equal(2, core.Split("OUTPUT INSERTED.id INTO @created").Length - 1);
+        Assert.Contains("WHERE id=@id AND system_id=@source AND out_of_kp=1 AND parent_id IS NULL", core);
+        Assert.Contains("WHERE id=@id AND parent_id=@parent AND system_id=@source", core);
+        Assert.Contains("SqlDmlCount.Execute(relocate)", core);
+        Assert.Contains("SqlDmlCount.Execute(move)", core);
+        Assert.Contains("SqlDmlCount.Execute(log)", core);
+        Assert.DoesNotContain("INSERT dbo.positions", core);
+        Assert.DoesNotContain("UPDATE dbo.procurement", core);
+        Assert.DoesNotContain("UPDATE dbo.movements", core);
+        Assert.DoesNotContain("UPDATE dbo.shipment_lines", core);
     }
 
     [Fact]

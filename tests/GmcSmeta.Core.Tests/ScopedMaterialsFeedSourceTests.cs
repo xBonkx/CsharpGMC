@@ -13,12 +13,33 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.Contains("!HasGridEdit(MaterialsGrid)", route);
         Assert.Contains("ReferenceEquals(displayed, _scopedMaterialsCursor)", route);
         Assert.Contains("!checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner)", route);
+        Assert.Contains("checkpoint.Cursor.IsCompletedContinuationOf(probeCursor)", route);
+        Assert.Contains("!result.Checkpoint.Cursor.IsCompletedContinuationOf(probeCursor)", route);
+        Assert.Contains("_materialsFeedObserved = scoped.Cursor;", route);
+        Assert.Contains("_materialsFeedBasis = scoped.Cursor;", route);
+        Assert.Contains("_materialsFeedKinds = scoped.EnabledKinds;", route);
+        Assert.Contains("checkpoint.Cursor, checkpoint.EnabledKinds, ct, stageGroupHint", route);
+        Assert.Contains("var probeKinds = sameBasis ? _materialsFeedKinds : null;", route);
+        var revoke=route.IndexOf("_scopedMaterialsCursor = null;",StringComparison.Ordinal);
+        Assert.True(revoke>=0);
+        Assert.DoesNotContain("_materialsFeedObserved = null",route);
         Assert.Equal(1, route.Split("RunOwnedSchema32Async", StringSplitOptions.None).Length - 1);
         Assert.DoesNotContain("LoadMaterialsAsync", route);
         Assert.Contains("if (!Current() || _materialsMode != options.Mode || _materialsSort != options.Sort || options.OrderVersion != _materialsOrderVersion) return;", route);
         Assert.Contains("PublishScopedMaterialsSnapshot(scoped, prepared, expected);", Source("EstimateView.Materials.cs"));
         Assert.Contains("!_materialsProjection.IsPending && !_materialsSearchProjection.IsPending", route);
         Assert.Contains("ReferenceEquals(previous, _materialsData)", route);
+        Assert.Contains("ReferenceEquals(observed, _materialsFeedObserved)", route);
+        Assert.Contains("!System.Windows.Interop.ComponentDispatcher.IsThreadModal", route);
+        Assert.Contains("Mouse.LeftButton == MouseButtonState.Released", route);
+        var pollFailure = route[route.LastIndexOf("catch (Exception ex)", StringComparison.Ordinal)..];
+        Assert.Contains("if (!Current()) return;", pollFailure);
+        Assert.Contains("_materialsRevision = \"\";", pollFailure);
+        Assert.Contains("_scopedMaterialsCells = null;", pollFailure);
+        Assert.Contains("_scopedMaterialsArticles = null;", pollFailure);
+        Assert.Contains("_scopedMaterialsCursor = null;", pollFailure);
+        Assert.DoesNotContain("_materialsFeedObserved = null", pollFailure);
+        Assert.Contains("UpdateUndoButtons();", pollFailure);
         Assert.Contains("ReferenceEquals(_materialsKpPublished, previous)", route);
         Assert.Contains("ReferenceEquals(ordered.Data, previous)", route);
         Assert.Contains("MaterialsProjection.TryReuseEqualReadback(previous, snapshot.Data, token)", route);
@@ -28,6 +49,19 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.DoesNotContain("MaterialsRebuild", equalBranch);
         Assert.Contains("_scopedMaterialsCells = scoped.Cells;", route);
         Assert.Contains("_scopedMaterialsArticles = scoped.Articles;", route);
+        var publishStart = route.IndexOf("private void PublishScopedMaterialsSnapshot(", StringComparison.Ordinal);
+        var publishEnd = route.IndexOf("private void PublishScopedMaterialsEvidence(", publishStart, StringComparison.Ordinal);
+        var publication = route[publishStart..publishEnd];
+        var fence = publication.IndexOf("_materialsRevision = \"\";", StringComparison.Ordinal);
+        var cache = publication.IndexOf("MaterialsPrepareCache();", StringComparison.Ordinal);
+        var rebuild = publication.IndexOf("MaterialsRebuild(preserveRows: true);", StringComparison.Ordinal);
+        var evidence = publication.IndexOf("PublishScopedMaterialsEvidence(scoped);", StringComparison.Ordinal);
+        var admit = publication.IndexOf("_materialsRevision = localRevision;", StringComparison.Ordinal);
+        Assert.True(fence >= 0 && cache > fence && rebuild > cache && evidence > rebuild && admit > evidence);
+        Assert.Contains("_scopedMaterialsCells = null;", publication[admit..]);
+        Assert.Contains("_scopedMaterialsArticles = null;", publication[admit..]);
+        Assert.Contains("_scopedMaterialsCursor = null;", publication[admit..]);
+        Assert.DoesNotContain("_materialsFeedObserved = null", publication);
         Assert.Contains("ReadDirectOwned(conn, tx, contract, kind, token,", route);
         Assert.Contains("includeTransportNote: true", route);
         var materials = Source("EstimateView.Materials.cs");
@@ -56,6 +90,32 @@ public sealed class ScopedMaterialsFeedSourceTests
             scoped.IndexOf("await SubmitScopedEstimateAsync", StringComparison.Ordinal));
         Assert.Contains("_scopedMaterialsCursor = scoped.Cursor;", route);
         Assert.DoesNotContain("SqlServerDatabase.Revision", route);
+    }
+
+    [Fact]
+    public void ReentrantMaterialsBindingCannotAdmitOrRevokeAnotherVisitsEvidence()
+    {
+        var route = Source("EstimateView.ScopedMaterialsFeed.cs");
+        var publication = route[route.IndexOf("private void PublishScopedMaterialsSnapshot(", StringComparison.Ordinal)..
+            route.IndexOf("private void PublishScopedMaterialsEvidence(", StringComparison.Ordinal)];
+        Assert.Contains("_materialsFeedVisit == visit && _materialsLoadVersion == load", publication);
+        Assert.Contains("ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor)", publication);
+        Assert.Contains("ReferenceEquals(displayed, _scopedMaterialsCursor) && ReferenceEquals(observed, _materialsFeedObserved)", publication);
+        Assert.Contains("ReferenceEquals(scoped.Data, _materialsData)", publication);
+        var rebuild = publication.IndexOf("MaterialsRebuild(preserveRows: true);", StringComparison.Ordinal);
+        var guard = publication.IndexOf("if (!PublicationCurrent()) return;", rebuild, StringComparison.Ordinal);
+        var evidence = publication.IndexOf("PublishScopedMaterialsEvidence(scoped);", StringComparison.Ordinal);
+        Assert.True(rebuild >= 0 && guard > rebuild && evidence > guard);
+        var failedBinding = publication.IndexOf("catch (Exception ex)", StringComparison.Ordinal);
+        Assert.True(failedBinding > evidence);
+        Assert.Contains("if (!PublicationCurrent()) return;", publication[failedBinding..]);
+
+        var changed = route.IndexOf("else PublishScopedMaterialsSnapshot(snapshot, prepared, revision)", StringComparison.Ordinal);
+        Assert.True(changed >= 0);
+        var unchanged = route.IndexOf("_materialsFeedBasis = _scopedMaterialsCursor;", changed, StringComparison.Ordinal);
+        Assert.True(unchanged > changed);
+        Assert.Contains("return;", route[changed..unchanged]);
+        Assert.Contains("if (!result.Checkpoint.Unchanged) return;", route[changed..unchanged]);
     }
 
     [Fact]

@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 
 namespace GmcSmeta.Core.Db;
 
@@ -7,46 +8,66 @@ internal static class SqlWriteFingerprint
 {
     internal static string Compute(SqlWriteIntent intent) => Compute(intent, out _);
 
-    internal static string Compute(SqlWriteIntent intent, out int encodedBytes)
-    {
-        using var buffer = new BoundedHashStream();
-        using (var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true))
+    internal static string Compute(SqlWriteIntent intent, out int encodedBytes) =>
+        Convert.ToHexString(ComputeEvidenceBytes(intent, static (writer, request) =>
         {
             // Existing v1 intents retain their encoding; admitted execution requires the epoch-bound v2 form.
-            writer.Write(intent.ProtocolEpoch.HasValue ? (byte)2 : (byte)1);
-            writer.Write(intent.OperationId.ToByteArray());
-            writer.Write(intent.ClientSessionId.ToByteArray());
-            if (intent.ProtocolEpoch is Guid epoch) writer.Write(epoch.ToByteArray());
-            writer.Write(intent.AtomicGroupId.HasValue);
-            if (intent.AtomicGroupId is Guid group) writer.Write(group.ToByteArray());
-            SqlWriteBinaryCodec.Text(writer, intent.Kind);
-            writer.Write(intent.Changes.Count);
-            foreach (var change in intent.Changes)
+            writer.Write(request.ProtocolEpoch.HasValue ? (byte)2 : (byte)1);
+            SqlWriteBinaryCodec.WriteGuid(writer, request.OperationId);
+            SqlWriteBinaryCodec.WriteGuid(writer, request.ClientSessionId);
+            if (request.ProtocolEpoch is Guid epoch) SqlWriteBinaryCodec.WriteGuid(writer, epoch);
+            writer.Write(request.AtomicGroupId.HasValue);
+            if (request.AtomicGroupId is Guid group) SqlWriteBinaryCodec.WriteGuid(writer, group);
+            SqlWriteBinaryCodec.Text(writer, request.Kind);
+            writer.Write(request.Changes.Count);
+            foreach (var change in request.Changes)
             {
                 SqlWriteBinaryCodec.Target(writer, change.Target);
                 SqlWriteBinaryCodec.Scalar(writer, change.Expected);
                 SqlWriteBinaryCodec.Scalar(writer, change.Desired);
             }
-            writer.Write(intent.Expectations.Count);
-            foreach (var expected in intent.Expectations)
+            writer.Write(request.Expectations.Count);
+            foreach (var expected in request.Expectations)
             {
                 SqlWriteBinaryCodec.Target(writer, expected.Target);
                 SqlWriteBinaryCodec.Scalar(writer, expected.Expected);
             }
-        }
-        encodedBytes = checked((int)buffer.Length);
-        return buffer.Finish();
+        }, out encodedBytes));
+
+    // The existing default UTF-8 JSON domain evidence format is distinct
+    // from the bounded native request protocol. Hash it directly without
+    // allocating a second serialized representation or changing its options.
+    internal static string ComputeJsonEvidence<T>(T value)
+    {
+        using var sha = SHA256.Create();
+        using var stream = new CryptoStream(Stream.Null, sha, CryptoStreamMode.Write);
+        JsonSerializer.Serialize(stream, value);
+        stream.FlushFinalBlock();
+        return Convert.ToHexString(sha.Hash!);
     }
 
     // Reuse the exact bounded scalar encoding for a native domain preimage.
     // This digest is evidence inside an intent, not the intent fingerprint.
-    internal static string ComputeEvidence(Action<BinaryWriter> encode)
+    internal static string ComputeEvidence(Action<BinaryWriter> encode) =>
+        Convert.ToHexString(ComputeEvidenceBytes(encode, out _));
+
+    // The same bounded streaming SHA-256 for binary journal evidence.
+    // Avoid a serialized buffer or hex round-trip when only the digest is needed.
+    internal static byte[] ComputeEvidenceBytes(Action<BinaryWriter> encode, out int encodedBytes)
     {
         ArgumentNullException.ThrowIfNull(encode);
+        return ComputeEvidenceBytes(encode, static (writer, callback) => callback(writer), out encodedBytes);
+    }
+
+    // One bounded binary hash pipeline; static callbacks avoid capturing a
+    // request on the hot path. Each format still owns its exact byte layout.
+    internal static byte[] ComputeEvidenceBytes<T>(T state, Action<BinaryWriter, T> encode, out int encodedBytes)
+    {
         using var buffer = new BoundedHashStream();
         using (var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true))
-            encode(writer);
-        return buffer.Finish();
+            encode(writer, state);
+        encodedBytes = checked((int)buffer.Length);
+        return buffer.FinishBytes();
     }
 
     // BinaryWriter emits the same versioned little-endian bytes as before,
@@ -78,7 +99,7 @@ internal static class SqlWriteFingerprint
             one[0] = value;
             Write(one);
         }
-        internal string Finish() => Convert.ToHexString(_hash.GetHashAndReset());
+        internal byte[] FinishBytes() => _hash.GetHashAndReset();
         protected override void Dispose(bool disposing)
         {
             if (disposing) _hash.Dispose();

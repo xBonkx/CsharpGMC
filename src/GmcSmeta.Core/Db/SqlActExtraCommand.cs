@@ -380,14 +380,15 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     // or an additional copy of the complete act sheet. The same native
     // position/peer projections and reference guards are used as single-row deletion.
     internal sealed record DeletionCascade(IReadOnlyList<long> Ids,IReadOnlyList<Position> Positions,
-        IReadOnlyList<PeerLine> PeerLines,IReadOnlyList<Line>? OwnDeletedLines=null)
+        IReadOnlyList<PeerLine> PeerLines,IReadOnlyList<Line>? OwnDeletedLines=null,
+        ProtectedDeletionEvidence? ProtectedLinks=null)
     {
-        internal string Digest=>SqlActSignatureCommand.Digest(new {Ids,Positions,PeerLines,OwnDeletedLines});
+        internal string Digest=>SqlActSignatureCommand.Digest(new {Ids,Positions,PeerLines,OwnDeletedLines,ProtectedLinks});
         internal void VerifyAfter(DeletionCascade after)
         {
             if(!after.Ids.SequenceEqual(Ids) ||
-                !after.Positions.SequenceEqual(Positions.Where(p=>p.Shared).Select(p=>p with {Qty=p.RemainingQty})) ||
-                !after.PeerLines.SequenceEqual(PeerLines))
+                !after.Positions.SequenceEqual(Positions.Where(p=>p.Shared || p.RetainOnDelete).Select(p=>p with {Qty=p.RemainingQty})) ||
+                !after.PeerLines.SequenceEqual(PeerLines) || after.ProtectedLinks!=ProtectedLinks)
                 throw new InvalidDataException("Удаление КС изменило связанные доппозиции или чужие строки.");
         }
     }
@@ -437,6 +438,12 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             FROM dbo.act_lines l LEFT JOIN dbo.acts a ON a.id=l.act_id
             WHERE l.position_id IN ({{keys}}) AND l.act_id<>@act ORDER BY l.id;
             SELECT COUNT_BIG(*) FROM dbo.positions p WHERE p.id IN ({{keys}});
+            SELECT object_id FROM dbo.contracts WHERE id=@cid;
+            IF EXISTS(SELECT 1 FROM dbo.act_lines WHERE position_id IN ({{keys}}) AND CHARINDEX(N'@',qty_formula)>0)
+                SELECT TOP(@maxOriginalRowsPlusOne) p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE sy.contract_id=@cid AND p.parent_id IS NULL AND p.out_of_kp=0 ORDER BY p.id;
+            ELSE SELECT CONVERT(bigint,NULL) AS id WHERE 1=0;
+            {{ProtectedDeletionQueries(keys)}}
             """,conn,tx);
         cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
@@ -446,18 +453,38 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         using var r=SqlReadCancellation.ExecuteReader(cmd,token);
         var positions=ReadPositions(r,token);
         if(!r.NextResult()) throw new InvalidDataException("Нет состава общих доппозиций.");
-        var peers=ReadPeers(r,contractId,token);
-        if(!r.NextResult() || !r.Read() || SqlInteger.ReadInt64(r,0)!=positions.Count || r.Read() || r.NextResult())
+        var peers=ReadPeers(r,contractId,token,allowLinkedFormulas:true);
+        if(!r.NextResult() || !r.Read() || SqlInteger.ReadInt64(r,0)!=positions.Count || r.Read())
             throw new SqlWriteDependencyException("Доппозиция находится за пределами проверенного договора.");
+        if(!r.NextResult() || !r.Read())
+            throw new SqlWriteDependencyException("Нет проверенного объекта удаляемой КС-2.");
+        var objectId=SqlInteger.ReadInt64(r,0);
+        if(objectId<=0 || r.Read())
+            throw new SqlWriteDependencyException("Неоднозначный объект удаляемой КС-2.");
+        if(!r.NextResult()) throw new SqlWriteDependencyException("Нет исходных позиций формул удаляемой КС-2.");
+        var sources=new HashSet<long>();
+        while(r.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if(sources.Count==MaxOriginalRows || !sources.Add(SqlInteger.ReadInt64(r,0)))
+                throw new SqlWriteDependencyException("Исходный состав формул КС вне допустимого пакета.");
+        }
+        // All own lines are removed, not recalculated. Surviving peers must
+        // reference ordinary retained positions only; no extra is a source.
+        foreach(var line in own.Concat(peers.Select(p=>p.Line)).Where(l=>l.Formula.Contains('@')))
+            ActQuantityFormulas.RequireAllowedStoredReferences(line.Formula,sources);
+        var protectedLinks=ReadProtectedDeletion(r,positions.ToDictionary(p=>p.Id,p=>p.SystemId),objectId,token);
+        if(r.NextResult() || (protectedLinks.Count>0)!=positions.Any(p=>p.RetainOnDelete))
+            throw new SqlWriteDependencyException("Состав защищённых ссылок удаляемой КС-2 не подтверждён.");
         if(before && (!positions.Select(p=>p.Id).SequenceEqual(ids) ||
-            positions.Any(p=>!p.Extra || !p.Root || p.Unsafe)))
+            positions.Any(p=>!p.Extra || !p.Root || p.Unsafe && !p.RetainOnDelete)))
             throw new SqlWriteDependencyException("Удаление КС имеет неподтверждённые ссылки доппозиций.");
-        if(before) RequireExactDeletionCascade(positions,own,peers);
-        return new(ids.AsReadOnly(),positions,peers,before?own.AsReadOnly():null);
+        if(before) RequireExactDeletionCascade(positions,own,peers,protectedLinks.Count>0,nativeLinesVerified:true);
+        return new(ids.AsReadOnly(),positions,peers,before?own.AsReadOnly():null,protectedLinks);
     }
 
     internal static void RequireExactDeletionCascade(IReadOnlyList<Position> positions,
-        IReadOnlyList<Line> own,IReadOnlyList<PeerLine> peers)
+        IReadOnlyList<Line> own,IReadOnlyList<PeerLine> peers,bool protectedLinksVerified=false,bool nativeLinesVerified=false)
     {
         if(positions.Count!=own.Count || !positions.Select(p=>p.Id).SequenceEqual(own.Select(l=>l.PositionId)) ||
             own.Select(l=>l.Id).Distinct().Count()!=own.Count ||
@@ -465,7 +492,11 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Состав удаляемых строк КС не подтверждён.");
         var byPosition=peers.ToLookup(peer=>peer.Line.PositionId);
         for(var i=0;i<positions.Count;i++)
-            RequireExactDeletionQuantity(positions[i],own[i],byPosition[positions[i].Id].ToArray());
+        {
+            var retain=positions[i].RetainOnDelete && protectedLinksVerified;
+            RequireExactDeletionQuantity(positions[i],own[i],byPosition[positions[i].Id].ToArray(),
+                linkedReferencesVerified:retain || nativeLinesVerified,retainProtectedReferences:retain);
+        }
     }
 
     // A row missing from the current section or act alone is not proof of

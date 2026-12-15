@@ -96,6 +96,27 @@ internal static class SqlSchema32FinancialFieldsChecks
             cs,nonce,linkedContract,historyRow,screen.Cursor)
             .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult());
         Pass("s1_schema32_procurement_history_batch_parity_and_stale_refusal");
+
+        var multiBasis=SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs,nonce,percentContract)
+            .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var multiIds=multiBasis.Originals.Values.Where(o=>o.Field==SqlProcurementField.Note)
+            .Select(o=>o.PositionId).Order().ToArray();
+        Check(multiIds.Length==257,"Missing exact two-chunk procurement fixture.");
+        var multiDelta=SqlServerProcurement.ReadBuyDeltaOwnedSchema32Async(cs,nonce,percentContract,multiIds,
+            multiBasis.Cursor,multiBasis.Snapshot.Day).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        Check(multiDelta is not null && multiDelta.Rows.Count==257 &&
+            multiDelta.Originals.Count==257*SqlProcurementFeedProjection.FieldGroups.Count &&
+            multiDelta.Originals.All(o=>multiBasis.Originals[(o.PositionId,o.Field)].SameEvidence(o)),
+            "Two-chunk procurement readback lost exact originals.");
+        var multiMerged=SqlServerProcurement.TryMergeOwnedBuyDelta(multiBasis,multiDelta!) ??
+            throw new InvalidOperationException("Complete two-chunk procurement readback refused.");
+        Check(ReferenceEquals(multiMerged.Cursor,multiBasis.Cursor),
+            "Partial readback advanced full-list cursor.");
+        var missingLate=multiIds[..^1].Append(long.MaxValue).ToArray();
+        Check(SqlServerProcurement.ReadBuyDeltaOwnedSchema32Async(cs,nonce,percentContract,missingLate,
+            multiBasis.Cursor,multiBasis.Snapshot.Day).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult() is null,
+            "Missing last chunk published a partial procurement readback.");
+        Pass("s1_schema32_procurement_sparse_multichunk_exact_or_no_result");
         // Force two bounded document batches in the same owned Snapshot.
         // Missing high IDs are deliberately synthetic: no fixture writes.
         var rulesParity=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
@@ -183,6 +204,23 @@ internal static class SqlSchema32FinancialFieldsChecks
             "Direct article ownership is not exact.");
         Refuse<SqlWriteDependencyException>(()=>A(legal[0].Document));
         Refuse<SqlWriteDependencyException>(()=>LegalArticles(linkedContract));
+        // Explicit direct ownership admits the independent KP linked to an
+        // agreement; the original KP-only numeric/mode readers remain narrow.
+        SqlTotalsArticleOriginal LinkedArticles()=>SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,linkedContract,"kp",ct),default)
+            .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var linkedArticleBasis=LinkedArticles();
+        Check(linkedArticleBasis.ExtendedOwner && !linkedArticleBasis.StageGroup &&
+            linkedArticleBasis.LegalOwner is { Kind:"kp", AgreementId:not null },
+            "Linked KP lost exact agreement ownership.");
+        var linkedArticle=Article(linkedArticleBasis,SqlTotalsArticle.PnrAmount,18.75m);
+        var linkedArticleAck=SaveA(linkedArticle);
+        Check(LinkedArticles().Value(SqlTotalsArticle.PnrAmount).Equals(SqlWriteValue.From(18.75d)),
+            "Linked KP article did not save its own amount.");
+        SaveA(linkedArticle.CreateInverse(session,linkedArticleAck,Guid.NewGuid()));
+        Check(LinkedArticles().Value(SqlTotalsArticle.PnrAmount).Equals(linkedArticleBasis.Value(SqlTotalsArticle.PnrAmount)),
+            "Linked KP article inverse lost native value.");
+        Refuse<SqlWriteDependencyException>(()=>A(linkedContract));
         var ownLegalCost=Article(legalMainArticles,SqlTotalsArticle.PnrCost,42.5m);
         var peerLegalCost=Article(legalAnnexArticles,SqlTotalsArticle.PnrCost,17.5m,peer);
         SaveA(peerLegalCost);
@@ -314,6 +352,111 @@ internal static class SqlSchema32FinancialFieldsChecks
         Check(!retryDependent.AlreadyRecorded,"Faulted legal article left a receipt.");
         SaveA(dependentFault.CreateInverse(session,retryDependent,Guid.NewGuid()));
 
+        // Reuse the linked legal fixture. Every special-form mutation and
+        // fault is rolled back, so subsequent KS tests see the original data.
+        foreach(var form in new[]{"dns","r4"})
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            var agreement=annexBefore.Original.LegalOwner!.AgreementId!.Value;
+            var driftOperation=Guid.NewGuid();
+            var drift=new SqlWriteIntent(driftOperation,peer,SqlTotalsArticleCommand.FixtureKind,
+                [new(new(SqlWriteEntity.Contract,linkedKs.Annex,"fixture_drift"),
+                    SqlWriteValue.From(null),SqlWriteValue.From(true))],protocolEpoch:epoch);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([
+                new(SqlWriteScopeKey.ForOperation(driftOperation),SqlWriteLockMode.Exclusive),
+                new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Shared),
+                new(new(SqlWriteEntity.Contract,linkedKs.Annex,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive),
+                new(new(SqlWriteEntity.Agreement,agreement,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive)
+            ]));
+            using(var admission=new SqlCommand{Connection=conn,Transaction=tx})
+            {
+                SqlWriteProtocolAdmission.AppendEnter(admission,drift,schema32FixtureNonce:nonce);
+                admission.ExecuteNonQuery();
+            }
+            using(var changeForm=new SqlCommand("UPDATE dbo.contracts SET form=@form WHERE id=@id",conn,tx))
+            {
+                var formParameter=changeForm.Parameters.Add("@form",SqlDbType.NVarChar,16);
+                changeForm.Parameters.Add("@id",SqlDbType.BigInt).Value=linkedKs.Annex;
+                if(form=="dns")
+                {
+                    // Isolate padding from the KS-3 metadata exclusions below.
+                    var draftId=annexBefore.Acts.First(a=>!a.Signed).Id;
+                    var ordinary=SqlActChargeOriginal.Read(conn,tx,linkedKs.Annex,draftId,
+                        SqlActChargeField.Pnr,allowExtras:true);
+                    Check(ordinary.Identity.Form.Length==0,"Expected a native empty form before the padding probe.");
+                    formParameter.Value=" ";
+                    Check(changeForm.ExecuteNonQuery()==1,"Missing whitespace-form fixture.");
+                    Refuse<SqlWriteDependencyException>(()=>SqlActChargeOriginal.Read(conn,tx,
+                        linkedKs.Annex,draftId,SqlActChargeField.Pnr,allowExtras:true));
+                }
+                formParameter.Value=form;
+                Check(changeForm.ExecuteNonQuery()==1,"Missing special-form fixture.");
+            }
+            var owner=annexBefore.Original.LegalOwner!;
+            var openingKey=SqlServerKsContractScope.OpeningKey(owner.ObjectId,(owner.BaseNumber??owner.Number??"").Trim());
+            var initialKey=SqlServerKsInitialCosts.Key(agreement);
+            var marker=form=="dns"?openingKey:initialKey;
+            var markerValue=form=="dns"?"{\"through\":\"2025-12-31\",\"gross_cents\":12345}":
+                System.Text.Json.JsonSerializer.Serialize(new GmcSmeta.Core.Domain.Ks3InitialCosts(2026,123m,45m));
+            var metadata=new Dictionary<string,string>
+            {
+                [marker]=markerValue,
+                [SqlServerKsExplicitGroups.OrderKey(agreement)]="{}",
+                [SqlServerKsExplicitGroups.Key(agreement)]=System.Text.Json.JsonSerializer.Serialize(GmcSmeta.Core.Domain.KsExplicitGroups.Empty)
+            };
+            if(form=="r4") metadata[SqlServerKsExplicitGroups.OptionalDeductionsKey(agreement)]=
+                System.Text.Json.JsonSerializer.Serialize(annexBefore.Acts.Select(a=>a.Id).ToArray());
+            foreach(var pair in metadata) SqlServerKsExplicitGroups.WriteMeta(conn,tx,pair.Key,pair.Value);
+            SqlTotalsArticleOriginal Special()=>SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,linkedKs.Annex,"dop");
+            var specialBefore=Special();
+            var actsBefore=SqlServerActs.ActsOfVersion(conn,linkedKs.Annex,tx,32);
+            var draft=actsBefore.First(a=>!a.Signed);
+            // Do not accidentally enable the special-form KS charge writer.
+            Refuse<SqlWriteDependencyException>(()=>SqlActChargeOriginal.Read(conn,tx,linkedKs.Annex,draft.Id,SqlActChargeField.Pnr));
+            var specialEdit=Article(specialBefore,SqlTotalsArticle.TransportAmount,97.123456m);
+            SqlWriteReceipt ApplySpecial(SqlTotalsArticleCommand command)
+            {
+                var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+                Check(SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,prepared.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,
+                    "Special form test requires a fresh exact operation.");
+                return command.Apply(conn,tx,command.Intent);
+            }
+            var specialReceipt=ApplySpecial(specialEdit);
+            Check(specialBefore.Form.Equals(SqlWriteValue.From(form)) &&
+                specialReceipt.Changes.Single().After.Equals(SqlWriteValue.From(97.123456d)) &&
+                Special().Value(SqlTotalsArticle.TransportAmount).Equals(SqlWriteValue.From(97.123456d)) &&
+                SqlServerActs.ActsOfVersion(conn,linkedKs.Annex,tx,32).SequenceEqual(actsBefore) &&
+                metadata.All(p=>SqlServerKsExplicitGroups.ReadMeta(conn,tx,p.Key)==p.Value),
+                "Special-form client article modified historical acts or KS storage.");
+            // A trigger changing a protected marker must reject the entire
+            // direct article command, even though its scalar receipt matches.
+            var faultEdit=Article(Special(),SqlTotalsArticle.PnrAmount,98m);
+            var docLiteral=linkedKs.Annex.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var markerLiteral=marker.Replace("'","''",StringComparison.Ordinal);
+            using(var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_special_article_audit ON dbo.change_log AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE dbo.meta SET [value]=[value]+N' '
+                    WHERE [key]=N'{markerLiteral}' AND EXISTS(
+                        SELECT 1 FROM inserted i WHERE i.contract_id={docLiteral} AND i.entity=N'contract');
+                END;
+                """,conn,tx))
+                trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=ApplySpecial(faultEdit); }
+            catch(SqlWriteDependencyException ex) when(ex.Message=="KS group storage changed during direct article write.")
+            { refused=true; }
+            finally { tx.Rollback(); }
+            Check(refused,"Special-form KS metadata mutation was not rejected.");
+        }
+        Check(ReadLegalFinance(linkedKs.Annex,"dop").Original.SameIdentity(annexBefore.Original) &&
+            ReadLegalFinance(linkedKs.Annex,"dop").Acts.SequenceEqual(annexBefore.Acts),
+            "Rollback-only special form check left fixture changes.");
+
         (SqlTotalsArticleOriginal Original,GmcSmeta.Core.Domain.ContractTotals Totals,
             SqlContractDiscountCommand.ActRate[] NativeActs,List<SqlServerActs.ActInfo> Acts)
             ReadLegalFinance(int doc,string kind) =>
@@ -344,6 +487,91 @@ internal static class SqlSchema32FinancialFieldsChecks
             Equals(P(extra.PositionId,SqlProcurementField.FactCost,legal[0].Document).Value.Value,12.5d),
             "Component undo touched existing extra procurement.");
         Pass("s1_schema32_procurement_existing_legal_component_and_extra_independent");
+
+        // A linked source is still an existing physical procurement row.
+        // The valid stage copy is not the selected row or a second write.
+        var linkedLegalDocs=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT id FROM dbo.contracts WHERE name IN
+                    (N'S1 procurement linked main',N'S1 procurement linked stage') ORDER BY id
+                """,conn,tx);
+            using var reader=cmd.ExecuteReader();
+            var docs=new List<int>();
+            while(reader.Read()) docs.Add(SqlInteger.ReadInt32(reader,0));
+            return docs.ToArray();
+        },default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        Check(linkedLegalDocs.Length==2,"Linked legal procurement fixtures missing.");
+        var linkedLegal=SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs,nonce,linkedLegalDocs[0])
+            .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var linkedStage=SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs,nonce,linkedLegalDocs[1])
+            .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var linkedRoot=linkedLegal.Snapshot.Rows.Single(r=>r.Name=="Procurement linked valid root");
+        var linkedComponent=linkedLegal.Snapshot.Rows.Single(r=>r.Name=="Procurement linked valid component");
+        var invalidLink=linkedLegal.Snapshot.Rows.Single(r=>r.Name=="Procurement linked invalid root");
+        Check(linkedLegal.Originals.Keys.Count(k=>k.PositionId==linkedRoot.PositionId)==11 &&
+            linkedLegal.Originals.Keys.Count(k=>k.PositionId==linkedComponent.PositionId)==11 &&
+            !linkedLegal.Originals.Keys.Any(k=>k.PositionId==invalidLink.PositionId) &&
+            linkedStage.Originals.Count==0,
+            "Linked source admission lost valid originals or admitted invalid/derived copies.");
+        Refuse<SqlWriteDependencyException>(()=>P(invalidLink.PositionId,SqlProcurementField.Note,linkedLegalDocs[0]));
+        var linkedRootNote=linkedLegal.Originals[(linkedRoot.PositionId,SqlProcurementField.Note)];
+        var linkedComponentCost=linkedLegal.Originals[(linkedComponent.PositionId,SqlProcurementField.FactCost)];
+        Check(linkedRootNote.SameEvidence(P(linkedRoot.PositionId,SqlProcurementField.Note,linkedLegalDocs[0])) &&
+            linkedComponentCost.SameEvidence(P(linkedComponent.PositionId,SqlProcurementField.FactCost,linkedLegalDocs[0])),
+            "Source screen and strict original disagree.");
+        var linkedOwn=Proc(linkedRootNote,"source procurement note");
+        SaveP(Proc(linkedComponentCost,"21.125",peer));
+        var linkedAck=SaveP(linkedOwn);
+        SaveP(linkedOwn.CreateInverse(session,linkedAck,Guid.NewGuid()));
+        var stageAfter=SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs,nonce,linkedLegalDocs[1])
+            .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        Check(P(linkedRoot.PositionId,SqlProcurementField.Note,linkedLegalDocs[0]).SameEvidence(linkedRootNote) &&
+            Equals(P(linkedComponent.PositionId,SqlProcurementField.FactCost,linkedLegalDocs[0]).Value.Value,21.125d) &&
+            stageAfter.Snapshot.Rows.Count==linkedStage.Snapshot.Rows.Count &&
+            linkedStage.Snapshot.Rows.Zip(stageAfter.Snapshot.Rows,(before,after)=>
+                before.Flags.SequenceEqual(after.Flags) && (before with { Flags=after.Flags })==after).All(same=>same),
+            "Source receipt/inverse changed a peer component or a stage copy.");
+        Pass("s1_schema32_procurement_legal_stage_source_exact_independent");
+
+        var migrated=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT id,name FROM dbo.contracts WHERE name LIKE N'S1 procurement AGR10%' AND kind<>N'kp'
+                ORDER BY id
+                """,conn,tx);
+            using var reader=cmd.ExecuteReader();
+            var docs=new List<(int Id,string Name)>();
+            while(reader.Read()) docs.Add((SqlInteger.ReadInt32(reader,0),reader.GetString(1)));
+            return docs.ToArray();
+        },default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        Check(migrated.Length==4,"AGR10 procurement fixtures missing.");
+        foreach(var doc in migrated)
+        {
+            var view=SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs,nonce,doc.Id)
+                .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+            var item=view.Snapshot.Rows.Single(r=>r.Name=="AGR10 existing procurement");
+            if(doc.Name.EndsWith("unproved DS",StringComparison.Ordinal))
+            {
+                Check(view.Originals.Count==0,"Unproved historic base admitted.");
+                Refuse<SqlWriteDependencyException>(()=>P(item.PositionId,SqlProcurementField.Note,doc.Id));
+                continue;
+            }
+            Check(view.Originals.Count==11,"Approved AGR10 existing row lost field admission.");
+            var note=view.Originals[(item.PositionId,SqlProcurementField.Note)];
+            Check(note.SameEvidence(P(item.PositionId,SqlProcurementField.Note,doc.Id)) &&
+                note.LegalOwner?.AgreementId is not null &&
+                (doc.Name.EndsWith("KP base",StringComparison.Ordinal)
+                    ? note.LegalBase is { Kind:"kp", AgreementId:null }
+                    : note.LegalOwner.BaseContractId is null && note.LegalBase is null),
+                "AGR10 original inferred a base or agreement instead of reading its exact native relation.");
+            var change=Proc(note,"AGR10 procurement independent");
+            var result=SaveP(change);
+            SaveP(change.CreateInverse(session,result,Guid.NewGuid()));
+            Check(P(item.PositionId,SqlProcurementField.Note,doc.Id).SameEvidence(note),
+                "AGR10 own inverse changed the original legal identity.");
+        }
+        Pass("s1_schema32_procurement_agr10_multiple_applications_and_historic_ds");
         var cost=Proc(screen.Originals[(id,SqlProcurementField.FactCost)],"123.5");
         SetP(SqlProcurementField.Note,"foreign note");
         SetP(SqlProcurementField.InvoiceRef,"INV-1");
@@ -368,13 +596,21 @@ internal static class SqlSchema32FinancialFieldsChecks
         var delta=SqlServerProcurement.ReadBuyDeltaOwnedSchema32Async(cs,nonce,contract,[id],
             deltaBasis.Cursor,deltaBasis.Snapshot.Day).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
         Check(delta is not null && delta.Rows.Count==1 && delta.Rows[0].PositionId==id,"Sparse procurement ACK failed.");
-        var deltaMerged=SqlServerProcurement.MergeOwnedBuyDelta(deltaBasis,delta!);
+        var deltaMerged=SqlServerProcurement.TryMergeOwnedBuyDelta(deltaBasis,delta!) ??
+            throw new InvalidOperationException("Valid sparse procurement ACK could not merge.");
         Check(delta!.ObservedCursor.IsCompletedContinuationOf(deltaBasis.Cursor) &&
             delta.ObservedCursor.Version>deltaBasis.Cursor.Version &&
             ReferenceEquals(deltaBasis.Cursor,deltaMerged.Cursor) &&
             ReferenceEquals(unaffected,deltaMerged.Originals[(id+1,SqlProcurementField.Note)]) &&
             deltaMerged.Originals[(id,SqlProcurementField.FactCost)].SameEvidence(P(id,SqlProcurementField.FactCost)),
             "Sparse ACK falsely advanced cursor or replaced unrelated evidence.");
+        Check(SqlServerProcurement.TryMergeOwnedBuyDelta(deltaBasis,delta with
+            { Rows=[delta.Rows[0] with { ProcurementId=long.MaxValue }] }) is null &&
+            SqlServerProcurement.TryMergeOwnedBuyDelta(deltaBasis,delta with
+            { Originals=delta.Originals.Skip(1).ToArray() }) is null &&
+            SqlServerProcurement.TryMergeOwnedBuyDelta(deltaBasis,delta with
+            { Originals=delta.Originals.Skip(1).Append(delta.Originals[^1]).ToArray() }) is null,
+            "Sparse ACK published recreated, missing or duplicate native evidence.");
         // A simulated cursor from another journal must return explicit
         // discontinuity, never a publishable sparse delta or a replay.
         var wrongGeneration=new SqlWriteFeedCursor(Guid.NewGuid(),deltaBasis.Cursor.Version,
@@ -383,7 +619,8 @@ internal static class SqlSchema32FinancialFieldsChecks
             wrongGeneration,deltaBasis.Snapshot.Day).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
         Check(broken is { HistoryDiscontinuity:true } && broken.Rows.Count==0 && broken.Originals.Count==0,
             "Sparse ACK did not report journal discontinuity.");
-        Refuse<InvalidOperationException>(()=>SqlServerProcurement.MergeOwnedBuyDelta(deltaBasis,broken!));
+        Check(SqlServerProcurement.TryMergeOwnedBuyDelta(deltaBasis,broken!) is null,
+            "Discontinuous sparse procurement ACK was merged.");
         // The ordinary tab-return reader consumes the ENTIRE window after
         // a sparse own ACK. In particular it must not skip the peer's row.
         var refreshed=SqlServerProcurement.RefreshBuySnapshotOwnedSchema32Async(cs,nonce,contract,
@@ -453,6 +690,43 @@ internal static class SqlSchema32FinancialFieldsChecks
         Check(Equals(P(id,SqlProcurementField.Supplier).Companion?.Value,"shop"),"Supplier inverse did not restore source.");
         Pass("s1_schema32_existing_supplier_and_source_exact_inverse");
 
+        // Explicit clear is a separate user action, not merely the inverse
+        // of assignment. An older clear must not remove a peer's supplier.
+        var assigned=SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(nonce,[P(id,SqlProcurementField.Supplier)],
+            Guid.NewGuid(),session,choice,Guid.NewGuid());
+        var assignedAck=SaveP(assigned);
+        var displayedSupplier=assigned.AdvanceConfirmed(session,assignedAck).Single();
+        var clearSupplier=SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(nonce,[displayedSupplier],
+            Guid.NewGuid(),session,null,Guid.NewGuid());
+        var staleClear=SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(nonce,[displayedSupplier],
+            Guid.NewGuid(),session,null,Guid.NewGuid());
+        var clearAck=SaveP(clearSupplier);
+        var clearedDisplay=clearSupplier.AdvanceConfirmed(session,clearAck).Single();
+        Check(clearedDisplay.SameEvidence(P(id,SqlProcurementField.Supplier)) &&
+            clearedDisplay.Value.Value is null && Equals(clearedDisplay.Companion?.Value,"buy"),
+            "Explicit supplier clear did not preserve source or exact NULL.");
+        SetP(SqlProcurementField.Note,"peer note during supplier clear");
+        SaveP(clearSupplier.CreateInverse(session,clearAck,Guid.NewGuid()));
+        PV(SqlProcurementField.Supplier,choice.Id);
+        PV(SqlProcurementField.Note,"peer note during supplier clear");
+        // Source is part of the CAS: the peer changes only source via stage.
+        SetP(SqlProcurementField.Stage,"shop_queued");
+        var refusedClear=Execute(staleClear.Intent,staleClear);
+        Check(refusedClear.State==SqlWriteExecutionState.Rejected,
+            "Stale clear removed a supplier after a peer changed source.");
+        PV(SqlProcurementField.Supplier,choice.Id);
+        Check(Equals(P(id,SqlProcurementField.Supplier).Companion?.Value,"shop"),
+            "Stale clear changed peer procurement source.");
+        var finalClear=SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(nonce,[P(id,SqlProcurementField.Supplier)],
+            Guid.NewGuid(),session,null,Guid.NewGuid());
+        SaveP(finalClear);
+        PV(SqlProcurementField.Supplier,null);
+        PV(SqlProcurementField.Note,"peer note during supplier clear");
+        Check(Equals(P(id,SqlProcurementField.Supplier).Companion?.Value,"shop"),
+            "Clearing a shop supplier changed source.");
+        Pass("s1_schema32_supplier_explicit_clear_and_peer_source_conflict");
+
+
         var procBoot=SqlProcurementFeedBootstrap.CaptureOwnedSchema32Async(cs,nonce,contract,[id],SqlPositionFeedFields.ProcurementAll)
             .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
         Check(procBoot.Originals.Count==7 && procBoot.Originals.All(o=>o.Identity.Schema32Fixture && o.ProcurementId==original.ProcurementId),"Wrong procurement view identity.");
@@ -504,7 +778,39 @@ internal static class SqlSchema32FinancialFieldsChecks
         var largePrepared=SqlWriteExecutor.Prepare(large.Intent,large);
         Check(largePrepared.ExecutionScope.Requests.Count<=SqlWriteScopeLocks.MaxRequests,
             "Large procurement group bypassed shared scope budget.");
+        Check(largeTargets.Length>=SqlProcurementFieldBatch.BulkThreshold,
+            "Large fixture no longer exercises staged DML.");
+        var faultPosition=largeTargets[^1].Item2.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prior=SqlWritePreparation.Read(conn,fault,largePrepared.ExecutionScope,largePrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Staging fault requires fresh admission.");
+            large.Validate(conn,fault,large.Intent);
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_large_procurement_after_audit ON dbo.change_log AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE p SET invoice_ref=N'large batch invoice '
+                    FROM dbo.procurement p WHERE p.position_id={faultPosition}
+                        AND EXISTS(SELECT 1 FROM inserted i WHERE i.entity=N'procurement' AND i.entity_id=p.position_id);
+                END;
+                """,conn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=large.Apply(conn,fault,large.Intent); }
+            catch(InvalidOperationException ex) when(ex.Message=="Actual receipt does not match the exact submitted command.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Staged procurement accepted a late SQL text substitution.");
+        }
+        Check(largeOriginals.Zip(SqlProcurementFieldOriginal.CaptureOwnedSchema32(cs,nonce,
+            largeTargets,SqlProcurementField.InvoiceRef)).All(pair=>pair.First.SameEvidence(pair.Second)),
+            "Fault after staging left partially changed procurement.");
         var largeAck=SaveP(large);
+        Check(!largeAck.AlreadyRecorded,"Fault after staging left a durable operation.");
         Check(largeAck.Receipt?.Changes.Count==64 && Execute(large.Intent,large).AlreadyRecorded &&
             large.AdvanceConfirmed(session,largeAck).All(o=>o.InputText=="large batch invoice"),
             "Large procurement receipt is incomplete.");
@@ -543,8 +849,26 @@ internal static class SqlSchema32FinancialFieldsChecks
                 [SqlTotalsArticle.PnrAmount]=100m,[SqlTotalsArticle.TransportAmount]=200m,[SqlTotalsArticle.SmrAmount]=300m},Guid.NewGuid());
         var articleAck=SaveA(articles);
         Check(articleAck.Receipt?.Changes.Count==8,"Article group incomplete.");
-        var percent=Article(A(percentContract),SqlTotalsArticle.SmrPercent,15m);
-        SaveA(percent);
+        var percentOriginal=A(percentContract);
+        var percentStale=Article(percentOriginal,SqlTotalsArticle.SmrPercent,16m,peer);
+        var percent=Article(percentOriginal,SqlTotalsArticle.SmrPercent,15.123456m);
+        var percentResult=SaveA(percent);
+        AV(SqlTotalsArticle.SmrPercent,15.123456d,percentContract);
+        Check(percentResult.Receipt?.Changes.Count==1 &&
+            Execute(percent.Intent,percent).AlreadyRecorded,"Percent receipt or duplicate evidence lost.");
+        Check(Execute(percentStale.Intent,percentStale).State==SqlWriteExecutionState.Rejected,
+            "Stale percent overwrote the confirmed native value.");
+        var percentPeer=Article(A(percentContract),SqlTotalsArticle.OtherCost,313m,peer);
+        var percentPeerAck=SaveA(percentPeer);
+        var percentUndo=percent.CreateInverse(session,percentResult,Guid.NewGuid());
+        var percentUndone=SaveA(percentUndo);
+        AV(SqlTotalsArticle.SmrPercent,percentOriginal.Value(SqlTotalsArticle.SmrPercent).Value,percentContract);
+        AV(SqlTotalsArticle.OtherCost,313d,percentContract);
+        SaveA(percentUndo.CreateInverse(session,percentUndone,Guid.NewGuid()));
+        AV(SqlTotalsArticle.SmrPercent,15.123456d,percentContract);
+        AV(SqlTotalsArticle.OtherCost,313d,percentContract);
+        SaveA(percentPeer.CreateInverse(peer,percentPeerAck,Guid.NewGuid()));
+        SaveA(Article(A(percentContract),SqlTotalsArticle.SmrPercent,15m));
         AV(SqlTotalsArticle.SmrPercent,15d,percentContract);
         Refuse<SqlWriteDependencyException>(()=>Article(A(),SqlTotalsArticle.SmrPercent,15m));
         Refuse<SqlWriteDependencyException>(()=>Article(A(percentContract),SqlTotalsArticle.SmrAmount,300m));
@@ -622,7 +946,20 @@ internal static class SqlSchema32FinancialFieldsChecks
         // real runs. Admit an exact owned operation first, then inject inside
         // that isolated rollback-only transaction and test the adapter itself.
         var triggerBasis=A();
-        foreach(var value in new[]{705m,706m})
+        (SqlWriteValue Discount,SqlWriteValue Note) ReadCollateral()=>SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>
+            {
+                using var command=new SqlCommand("SELECT discount_percent,transport_note FROM dbo.contracts WHERE id=@id;",conn,tx);
+                command.Parameters.Add("@id",SqlDbType.BigInt).Value=contract;
+                using var reader=command.ExecuteReader();
+                Check(reader.Read(),"Missing collateral metadata.");
+                var result=(SqlWriteValue.From(reader.IsDBNull(0)?null:reader.GetDouble(0)),
+                    SqlWriteValue.From(reader.IsDBNull(1)?null:reader.GetString(1)));
+                Check(!reader.Read(),"Ambiguous collateral metadata.");
+                return result;
+            },default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var collateralBefore=ReadCollateral();
+        foreach(var value in new[]{705m,706m,707m,708m})
         {
             var disturbed=Article(triggerBasis,SqlTotalsArticle.TransportAmount,value);
             var prepared=SqlWriteExecutor.Prepare(disturbed.Intent,disturbed);
@@ -642,6 +979,10 @@ internal static class SqlSchema32FinancialFieldsChecks
                         FROM dbo.contracts c JOIN inserted i ON i.id=c.id WHERE i.transport_amount=705;
                         UPDATE c SET transport_cost=NULL
                         FROM dbo.contracts c JOIN inserted i ON i.id=c.id WHERE i.transport_amount=706;
+                        UPDATE c SET transport_note=COALESCE(c.transport_note,N'')+N' '
+                        FROM dbo.contracts c JOIN inserted i ON i.id=c.id WHERE i.transport_amount=707;
+                        UPDATE c SET discount_percent=CASE WHEN c.discount_percent=1 THEN 2 ELSE 1 END
+                        FROM dbo.contracts c JOIN inserted i ON i.id=c.id WHERE i.transport_amount=708;
                     END;
                     """,triggerConn,fault);
                 trigger.ExecuteNonQuery();
@@ -650,13 +991,18 @@ internal static class SqlSchema32FinancialFieldsChecks
                 {
                     _=disturbed.Apply(triggerConn,fault,disturbed.Intent);
                 }
-                catch(SqlWriteDependencyException ex) when(ex.Message=="Totals article verification changed a selected or unrelated value.")
+                catch(SqlWriteDependencyException ex) when(ex.Message==(value<=706m
+                    ?"Totals article verification changed a selected or unrelated value."
+                    :"Totals article verification changed unrelated financial metadata."))
                 { refused=true; }
                 finally { fault.Rollback(); }
                 Check(refused,"Article adapter accepted post-trigger native collateral.");
             }
             AV(SqlTotalsArticle.TransportAmount,triggerBasis.Value(SqlTotalsArticle.TransportAmount).Value);
             AV(SqlTotalsArticle.TransportCost,triggerBasis.Value(SqlTotalsArticle.TransportCost).Value);
+            var collateralAfter=ReadCollateral();
+            Check(collateralAfter.Discount.Equals(collateralBefore.Discount) && collateralAfter.Note.Equals(collateralBefore.Note),
+                "Faulted article altered discount or untouched transport note.");
         }
         Pass("s1_schema32_article_rejects_trigger_rewritten_and_collateral_amounts");
 
@@ -672,9 +1018,17 @@ internal static class SqlSchema32FinancialFieldsChecks
             "Exact calculator note seed missing or normalized.");
         Refuse<ArgumentException>(()=>ManualTransport(A(),-15m));
         var staleNote=ManualTransport(transportOriginal,-15m);
+        var independentBasis=A();
+        var independentArticle=Article(independentBasis,SqlTotalsArticle.OtherCost,937m);
         var peerClear=ManualTransport(transportOriginal,120m,peer); // cost unchanged, only the note changes
         var peerClearAck=SaveA(peerClear);
         Check(Transport().TransportNote!.Equals(SqlWriteValue.From("")),"Manual cost did not clear the calculator note.");
+        var independentArticleAck=SaveA(independentArticle);
+        AV(SqlTotalsArticle.OtherCost,937d);
+        Check(Transport().TransportNote!.Equals(SqlWriteValue.From("")),"Independent article overwrote the peer calculator note.");
+        SaveA(independentArticle.CreateInverse(session,independentArticleAck,Guid.NewGuid()));
+        AV(SqlTotalsArticle.OtherCost,independentBasis.Value(SqlTotalsArticle.OtherCost).Value);
+        Check(Transport().TransportNote!.Equals(SqlWriteValue.From("")),"Independent article inverse overwrote the peer calculator note.");
         Check(Execute(staleNote.Intent,staleNote).State==SqlWriteExecutionState.Rejected,
             "Manual cost accepted a changed calculator note.");
         AV(SqlTotalsArticle.TransportCost,120d);

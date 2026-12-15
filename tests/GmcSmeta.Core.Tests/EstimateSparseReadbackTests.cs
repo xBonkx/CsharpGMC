@@ -67,15 +67,35 @@ public sealed class EstimateSparseReadbackTests : IDisposable
         var topRow = sparse.Rows.Single(r => r.Id == _top);
         Assert.Equal(3m, topRow.Qty);
         Assert.Equal(Money.Round2(3m * 100m), topRow.Amount);
+        // Changed parent amount is rebuilt; unrelated section and untouched
+        // position keep their immutable source instances.
+        var oldHeader = before.Rows.Single(r => r.IsSystem && r.SystemId == _system);
+        var newHeader = sparse.Rows.Single(r => r.IsSystem && r.SystemId == _system);
+        Assert.NotSame(oldHeader, newHeader);
+        var otherHeader = before.Rows.Single(r => r.IsSystem && r.Name == "Отопление");
+        Assert.Same(otherHeader, sparse.Rows.Single(r => r.IsSystem && r.SystemId == otherHeader.SystemId));
+        Assert.Same(before.Rows.Single(r => r.Id == _child), sparse.Rows.Single(r => r.Id == _child));
+        Assert.All(sparse.PositionsInOrder, row => Assert.Same(row, sparse.Rows.Single(r => r.SortKey == row.SortKey)));
     }
 
     [Fact]
     public void SparseMatchesFullReloadWithoutEditsToo()
     {
+        // SQL-order ties, negative order and child-before-parent input
+        // must still use root/child presentation order with exact row IDs.
+        RowWriter.Update(_conn, "positions", _top, new Dictionary<string, object?> { ["order"] = 0 });
+        RowWriter.Update(_conn, "positions", _work, new Dictionary<string, object?> { ["order"] = 0 });
+        RowWriter.Update(_conn, "positions", _child, new Dictionary<string, object?> { ["order"] = -1 });
+        RowWriter.Update(_conn, "positions", _outside, new Dictionary<string, object?> { ["order"] = 1 });
         var full = EstimateReader.Load(_conn, _contract);
+        Assert.Equal(new[] { _top, _child, _work, _outside }, full.PositionsInOrder
+            .Where(r => r.SystemId == _system).Select(r => (long)r.Id));
+        Assert.All(full.PositionsInOrder, row => Assert.Same(row, full.Rows.Single(r => r.SortKey == row.SortKey)));
         var sparse = EstimateReader.ReadSparse(_conn, _contract, full, new List<long> { _top });
         Assert.NotNull(sparse);
         AssertDocumentsEqual(full, sparse!);
+        foreach (var header in full.Rows.Where(r => r.IsSystem))
+            Assert.Same(header, sparse!.Rows.Single(r => r.IsSystem && r.SystemId == header.SystemId));
     }
 
     [Fact]

@@ -28,7 +28,8 @@ internal static class BackgroundAgreementChecks
             if(!hits.Any(h=>h.Kind=="agreement"&&h.AgreementId==target.Id&&h.ObjectId==objectId&&h.ContractId==0))
                 throw new Exception("Global search did not return the exact legal agreement.");
         }
-        var page=new AgreementCardView(connection,objectId,target.Id);
+        var legacyAdmission=true;
+        var page=new AgreementCardView(connection,objectId,target.Id,legacyAdmission:()=>legacyAdmission);
         var host=new Window{Content=page,Width=1065,Height=780,Left=-30000,Top=-30000,ShowActivated=false,ShowInTaskbar=false,WindowStyle=WindowStyle.None};
         var previousContext=SynchronizationContext.Current;
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(host.Dispatcher));
@@ -46,7 +47,13 @@ internal static class BackgroundAgreementChecks
             var subject=(TextBox)page.FindName("LegalSubjectBox");
             subject.Text="Verified by background WPF save";
             var saved=false;page.Saved+=()=>saved=true;
-            ((Button)page.FindName("SaveButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var saveButton=(Button)page.FindName("SaveButton");
+            legacyAdmission=false;
+            saveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if(saved||!fields.IsEnabled||subject.Text!="Verified by background WPF save")
+                throw new Exception("Stale legal owner accepted or discarded the local edit.");
+            legacyAdmission=true;
+            saveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Wait(()=>saved,"save legal card");
             var read=SqlServerWorkspace.ReadAgreementCard(connection,objectId,target.Id);
             if(read.SelectedLegal?.Subject!=subject.Text||read.SelectedLegal.Id!=target.Id)throw new Exception("WPF legal edit was not persisted to the selected card.");

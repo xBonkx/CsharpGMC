@@ -51,13 +51,12 @@ public static partial class SqlServerActs
         var numManual = rules.Has(form, "num_manual");
 
         var systemRows = new List<(long Id, string Name, long Parent)>();
-        using (var read = new SqlCommand(
+        var positions = new List<ActSheetRow>();
+        const string systemsQuery =
             "SELECT s.id, s.name, ISNULL(s.parent_id,0) FROM dbo.systems s " +
-            "WHERE s.contract_id=@id ORDER BY s.[order], s.id", conn, transaction))
+            "WHERE s.contract_id=@cid ORDER BY s.[order], s.id";
+        void ReadSystems(IDataReader r)
         {
-            read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-            using var cancellation = SqlReadCancellation.Register(read, token);
-            using var r = SqlReadCancellation.ExecuteReader(read, token);
             while (r.Read())
             {
                 token.ThrowIfCancellationRequested();
@@ -67,22 +66,9 @@ public static partial class SqlServerActs
                     SqlInteger.ReadInt64(r, 2)));
             }
         }
-        var nameById = systemRows.ToDictionary(s => s.Id, s => s.Name);
-        // System.label: «П1 › отметка +0,000» — подразделы с родителем
-        var systems = systemRows
-            .Select(s => new ActSheetSystem(s.Id,
-                s.Parent != 0 ? nameById.GetValueOrDefault(s.Parent) + " › " + s.Name : s.Name,
-                s.Parent != 0, s.Parent))
-            .ToList();
 
-        var closedByOthers = ClosedByActs(conn, contractId, actId, transaction, token);
-        var positions = new List<ActSheetRow>();
-        using (var read = new SqlCommand(ActSheetPositionsQuery(), conn, transaction))
+        void ReadPositions(IDataReader r, Dictionary<long, decimal> closedByOthers)
         {
-            read.Parameters.Add("@act", SqlDbType.BigInt).Value = actId;
-            read.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
-            using var cancellation = SqlReadCancellation.Register(read, token);
-            using var r = SqlReadCancellation.ExecuteReader(read, token);
             decimal D(int i) => r.IsDBNull(i) ? 0m :
                 Money.FromDouble(Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture));
             string S(int i) => r.IsDBNull(i) ? "" :
@@ -103,6 +89,63 @@ public static partial class SqlServerActs
                     D(15), SqlFlag.Read(r, 16)));
             }
         }
+
+        // All three SELECTs observe the same transaction Snapshot. Keep
+        // their original aggregation/conversion policy, including per-line
+        // decimal closed quantities; do not replace it with SQL SUM(float).
+        if (transaction?.IsolationLevel == IsolationLevel.Snapshot)
+        {
+            using var read = new SqlCommand(systemsQuery + "; " + ClosedByActsQuery + "; " +
+                ActSheetPositionsQuery(), conn, transaction);
+            read.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
+            read.Parameters.Add("@act", SqlDbType.BigInt).Value = actId;
+            read.Parameters.Add("@exclude", SqlDbType.BigInt).Value = actId;
+            using var cancellation = SqlReadCancellation.Register(read, token);
+            using var r = SqlReadCancellation.ExecuteReader(read, token);
+            void Next()
+            {
+                token.ThrowIfCancellationRequested();
+                var hasNext = r.NextResult();
+                token.ThrowIfCancellationRequested();
+                if (!hasNext) throw new InvalidOperationException("Неполный пакет строк акта КС.");
+            }
+            ReadSystems(r);
+            Next();
+            var closedByOthers = ReadClosedQuantities(r, token);
+            Next();
+            ReadPositions(r, closedByOthers);
+            var hasMore = r.NextResult();
+            token.ThrowIfCancellationRequested();
+            if (hasMore) throw new InvalidOperationException("Лишний набор строк акта КС.");
+        }
+        else
+        {
+            // Preserve separate executions for callers without Snapshot.
+            using (var read = new SqlCommand(systemsQuery, conn, transaction))
+            {
+                read.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
+                using var cancellation = SqlReadCancellation.Register(read, token);
+                using var r = SqlReadCancellation.ExecuteReader(read, token);
+                ReadSystems(r);
+            }
+            var closedByOthers = ClosedByActs(conn, contractId, actId, transaction, token);
+            using (var read = new SqlCommand(ActSheetPositionsQuery(), conn, transaction))
+            {
+                read.Parameters.Add("@act", SqlDbType.BigInt).Value = actId;
+                read.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
+                using var cancellation = SqlReadCancellation.Register(read, token);
+                using var r = SqlReadCancellation.ExecuteReader(read, token);
+                ReadPositions(r, closedByOthers);
+            }
+        }
+
+        var nameById = systemRows.ToDictionary(s => s.Id, s => s.Name);
+        // System.label: «П1 › отметка +0,000» — подразделы с родителем
+        var systems = systemRows
+            .Select(s => new ActSheetSystem(s.Id,
+                s.Parent != 0 ? nameById.GetValueOrDefault(s.Parent) + " › " + s.Name : s.Name,
+                s.Parent != 0, s.Parent))
+            .ToList();
 
         var (rows, refNumbers, refDisplay) = KsActSheetProjection.NumberRows(systemRows, positions, numManual, token);
         token.ThrowIfCancellationRequested();
@@ -133,21 +176,30 @@ public static partial class SqlServerActs
         SqlTransaction? transaction = null, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        var map = new Dictionary<long, decimal>();
-        using var cmd = new SqlCommand(
-            "SELECT m.position_id, " +
-            "SUM(CASE WHEN m.kind=N'out' THEN m.qty WHEN m.kind=N'back' THEN -m.qty ELSE 0 END) " +
-            "FROM dbo.movements m " +
-            "JOIN dbo.positions p ON p.id=m.position_id " +
-            "JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "WHERE sy.contract_id=@id GROUP BY m.position_id", conn, transaction);
+        using var cmd = new SqlCommand(IssuedQuery, conn, transaction);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
+        return ReadIssuedQuantities(r, token);
+    }
+
+    private const string IssuedQuery =
+        "SELECT m.position_id, " +
+        "SUM(CASE WHEN m.kind=N'out' THEN m.qty WHEN m.kind=N'back' THEN -m.qty ELSE 0 END) " +
+        "FROM dbo.movements m " +
+        "JOIN dbo.positions p ON p.id=m.position_id " +
+        "JOIN dbo.systems sy ON sy.id=p.system_id " +
+        "WHERE sy.contract_id=@id GROUP BY m.position_id";
+
+    private static Dictionary<long, decimal> ReadIssuedQuantities(IDataReader r,
+        CancellationToken token, IReadOnlySet<long>? visibleIds = null)
+    {
+        var map = new Dictionary<long, decimal>();
         while (r.Read())
         {
             token.ThrowIfCancellationRequested();
             var pid = SqlInteger.ReadInt64(r, 0);
+            if (visibleIds is not null && !visibleIds.Contains(pid)) continue;
             map[pid] = r.IsDBNull(1) ? 0m :
                 Money.FromDouble(Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture));
         }

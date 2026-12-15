@@ -169,6 +169,12 @@ public partial class EstimateView
         var baseline = revision == _cellWriteBaselineRevision &&
             _cellWriteBaseline?.ContractId == _contractId ? _cellWriteBaseline : null;
         var recovery = _cellRecovery.Begin(ids, field, input, group.Name);
+        if (!ActiveEstimateWriter() || _visibleEstimateMode != "estimate")
+        {
+            RejectUnsentLegacyInput(recovery);
+            return;
+        }
+        var undo = MainWindow.Undo;
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
         var count = Interlocked.Increment(ref _pendingWrites);
@@ -181,7 +187,8 @@ public partial class EstimateView
         {
             await _writeLock.WaitWithoutBaselineAsync();
             acquired = true;
-            if (_serverConflict || baseline is null || _detached)
+            if (_serverConflict || baseline is null || _detached ||
+                !AcceptedCostWriteCurrent(_contractId, _sqlConnectionString, undo))
             {
                 InvalidateCellMoneyPreview();
                 _saveError ??= "Данные на сервере изменились. Обнови смету.";

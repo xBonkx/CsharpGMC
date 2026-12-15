@@ -100,19 +100,18 @@ public partial class ActsEditorView
             try
             {
                 var original=SqlActSignatureCommand.FromProjection(conn,tx,contractId,actId,
-                    acts.Single(a=>a.Id==actId),details,sheet,token);
+                    acts.Single(a=>a.Id==actId),details,sheet,token,captureDeletion:false);
                 if(enabled.Contains(SqlActSignatureCommand.FixtureKind)) signature=original;
                 if(!details.Signed && enabled.Contains(SqlActLifecycleCommand.FixtureKind))
-                {
-                    if(original.Header.Identity.ExplicitGroup is null) deletion=original;
-                    else if(original.LegalScope is { } legal)
-                        try
-                        {
-                            _=SqlServerKsExplicitGroups.PlanDraftDeletion(legal,contractId,actId);
-                            deletion=original;
-                        }
-                        catch(InvalidOperationException) { /* group or signed history prevents deletion */ }
-                }
+                    try
+                    {
+                        var captured=SqlActLifecycleCommand.CaptureDeletionEvidence(conn,tx,original,token);
+                        if(captured.Header.Identity.ExplicitGroup is not null || captured.LegalScope is not null)
+                            _=SqlServerKsExplicitGroups.PlanDraftDeletion(captured.LegalScope ??
+                                throw new SqlWriteDependencyException("Нет проверенного состава КС-3."),contractId,actId);
+                        deletion=captured;
+                    }
+                    catch(InvalidOperationException) { /* unsupported deletion must not disable signing */ }
             }
             catch(SqlWriteDependencyException) { /* unsupported lifecycle scope */ }
         if(!details.Signed && enabled.Contains(SqlActChargeCommand.FixtureKind))
@@ -468,8 +467,15 @@ public partial class ActsEditorView
     {
         var source=redo ? _scopedRedo : _scopedUndo;
         if(!ScopedCanSubmit || source.Count==0 || GridEditInteraction.HasPendingEdit(ActGrid) ||
-            ScopedChargeHasPendingInput()) return Task.CompletedTask;
+            ScopedChargeHasPendingInput() || _scopedHistoryActId!=_actId ||
+            ScopedReadCursor is not { IsPartial:false } cursor ||
+            !cursor.IsCompletedContinuationOf(_scopedHistoryCursor) ||
+            (_scopedActFeedCursor is not null && !_scopedActFeedCursor.IsCompletedContinuationOf(cursor)))
+            return Task.CompletedTask;
         var step=source[^1];
+        if(step.Command.Intent.ProtocolEpoch!=cursor.ProtocolEpoch ||
+            !SqlWriteReceipt.IsConfirmed(_scopedSession,step.Command.Intent,step.Result))
+            return Task.CompletedTask;
         var operation=Guid.NewGuid();
         var prepared=step.Command.Adapter switch
         {
@@ -488,6 +494,22 @@ public partial class ActsEditorView
                 SqlActPropertiesCommand p=>p.Intent, SqlActExtraCommand e=>e.Intent,
                 _=>throw new InvalidOperationException("Unsupported KS inverse.")
             },adapter);
+    }
+
+    // Extra metadata/order/quantity inverses require the command's exact
+    // transaction-local postimage, which may be absent on journal-only replay.
+    // Do not put an unusable entry above earlier local history. No SQL read or
+    // fresh baseline: use the same inverse factory as the keyboard route.
+    private bool CanRetainScopedActExtraHistory(SqlActExtraCommand extra,SqlWriteExecutionResult result)
+    {
+        try
+        {
+            _=extra.CreateInverse(_scopedSession,result,Guid.NewGuid());
+            return true;
+        }
+        catch(InvalidOperationException) { return false; }
+        catch(ArgumentException) { return false; }
+        catch(OverflowException) { return false; }
     }
 
     private Task BeginScopedActWrite(SqlWritePreparedCommand command,string input,int direction=0)
@@ -532,6 +554,7 @@ public partial class ActsEditorView
         string? failure=null;
         var unknown=reconcileOnly;
         var applied=false;
+        var historyUnavailable=false;
         try
         {
             // Let the real WPF cell finish committing before disabling it.
@@ -600,15 +623,23 @@ public partial class ActsEditorView
                         }
                     }
                 }
-                else if(_scopedHistoryActId==actId && previousHistory?.IsCompletedContinuationOf(pending.Cursor)==true &&
-                    result.Receipt!.Changes.Any(change=>!change.Before.Equals(change.After)))
+                else if(result.Receipt!.Changes.Any(change=>!change.Before.Equals(change.After)))
                 {
-                    if(pending.Direction<0) _scopedUndo.RemoveAt(_scopedUndo.Count-1);
-                    else if(pending.Direction>0) _scopedRedo.RemoveAt(_scopedRedo.Count-1);
-                    else _scopedRedo.Clear();
-                    var history=pending.Direction<0 ? _scopedRedo : _scopedUndo;
-                    history.Add(new(pending.Command,result));
-                    if(history.Count>128) history.RemoveAt(0);
+                    if(_scopedHistoryActId!=actId || previousHistory?.IsCompletedContinuationOf(pending.Cursor)!=true ||
+                        pending.Command.Adapter is SqlActExtraCommand candidateExtra && !CanRetainScopedActExtraHistory(candidateExtra,result))
+                    {
+                        _scopedUndo.Clear(); _scopedRedo.Clear();
+                        historyUnavailable=true;
+                    }
+                    else
+                    {
+                        if(pending.Direction<0) _scopedUndo.RemoveAt(_scopedUndo.Count-1);
+                        else if(pending.Direction>0) _scopedRedo.RemoveAt(_scopedRedo.Count-1);
+                        else _scopedRedo.Clear();
+                        var history=pending.Direction<0 ? _scopedRedo : _scopedUndo;
+                        history.Add(new(pending.Command,result));
+                        if(history.Count>128) history.RemoveAt(0);
+                    }
                 }
                 if(pending.Command.Adapter is SqlActExtraCommand extra)
                 {
@@ -670,7 +701,8 @@ public partial class ActsEditorView
         if(failure is null)
         {
             SetStatus(_loadFailed ? "SQL подтвердил правку; требуется повторная загрузка." :
-                "КС-2 сохранена · S-01",_loadFailed);
+                historyUnavailable ? "КС-2 сохранена · точная отмена недоступна, история сброшена." :
+                "КС-2 сохранена · S-01",_loadFailed || historyUnavailable);
             return;
         }
         SetStatus("S-01: "+failure,true);

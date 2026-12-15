@@ -55,6 +55,25 @@ public sealed class KsWorkspaceReuseSourceTests
         Assert.Contains("ReplayRefreshRequest();", feed);
 
         var scoped = Source("AllContractActsWindow.ScopedWrites.cs");
+        var attach = scoped.IndexOf("owner.Closing+=ProtectGroupWrite;", StringComparison.Ordinal);
+        var prepare = scoped.IndexOf("var (command,prepared)=await Task.Run(()=>", StringComparison.Ordinal);
+        var dispatch = scoped.IndexOf("_pendingScopedGroup=prepared;", StringComparison.Ordinal);
+        Assert.True(attach >= 0 && prepare > attach && dispatch > prepare);
+        Assert.Contains("Window.GetWindow(this) is not { } owner", scoped[..attach]);
+        Assert.Contains("!IsLoaded || !CanRead || !_mutating || !ReferenceEquals(Window.GetWindow(this),owner)", scoped[prepare..dispatch]);
+        Assert.Contains("!ReferenceEquals(scope,_scope) || !ReferenceEquals(basis,_scopedBasis)", scoped[prepare..dispatch]);
+        Assert.Contains("!ReferenceEquals(displayed,_scopedCursor) || !ReferenceEquals(observed,_scopedOverviewFeedCursor)", scoped[prepare..dispatch]);
+        Assert.Contains("prepared.Intent.ClientSessionId!=_groupSession", scoped[prepare..dispatch]);
+        Assert.Contains("prepared.Intent.ProtocolEpoch!=displayed.ProtocolEpoch", scoped[prepare..dispatch]);
+        Assert.Contains("SqlWriteExecutor.Prepare(built.Intent,built)", scoped[prepare..dispatch]);
+        Assert.Contains("_scopedCursor is { IsPartial:false } displayed && displayed.ProtocolEpoch==basis.Epoch", scoped[..attach]);
+        Assert.Contains("_scopedOverviewFeedCursor.IsCompletedContinuationOf(displayed)", scoped[..attach]);
+        var reserve = scoped.IndexOf("reservation=_groupOrder.Reserve();", dispatch, StringComparison.Ordinal);
+        var enqueue = scoped.IndexOf("queue.EnqueueScoped(prepared,reservation)", reserve, StringComparison.Ordinal);
+        var drain = scoped.IndexOf("finally { await queue.SealScopedAndDrainAsync(); }", enqueue, StringComparison.Ordinal);
+        Assert.True(dispatch < reserve && reserve < enqueue && enqueue < drain);
+        Assert.Contains("if(reservation is null || !reservation.HasQueueAdmission)", scoped[enqueue..drain]);
+        Assert.Contains("reservation?.DiscardIfUnused();", scoped[enqueue..drain]);
         var refused = scoped.IndexOf("else if(!ack.Saved && result is null)", StringComparison.Ordinal);
         var reconcile = scoped.IndexOf("SqlWriteExecutor.ReconcileOwnedSchema32", StringComparison.Ordinal);
         Assert.True(refused >= 0 && reconcile > refused);
@@ -68,6 +87,19 @@ public sealed class KsWorkspaceReuseSourceTests
         Assert.Contains("pending.Command.MatchesReadback(_groupSession,pending.Result,basis)", scoped);
         Assert.Contains("_mutationResult=null;", scoped);
         Assert.Contains("_confirmedGroupReadback is null", tree);
+        Assert.Contains("private bool HasUnsettledScopedGroup => _pendingScopedGroup is not null || _confirmedGroupReadback is not null;", scoped);
+        Assert.Contains("internal bool IsMutating => _mutating || HasUnsettledScopedGroup;", tree);
+        Assert.Contains("if(HasUnsettledScopedGroup) return;", scoped);
+        Assert.Contains("RecoverGroupButton.Visibility=HasUnsettledScopedGroup ? Visibility.Visible : Visibility.Collapsed;", tree);
+        Assert.Contains("RecoverGroupButton.IsEnabled=HasUnsettledScopedGroup && !_loading && !_mutating;", tree);
+        Assert.Contains("force |= _forceRefreshRequested || _confirmedGroupReadback is not null;", tree);
+        var completion = scoped.IndexOf("private string? CompleteConfirmedGroupReadback(", StringComparison.Ordinal);
+        var guard = scoped.IndexOf("private void ProtectGroupWrite(", completion, StringComparison.Ordinal);
+        Assert.True(completion >= 0 && guard > completion);
+        var publication = scoped[completion..guard];
+        Assert.Contains("_confirmedGroupReadback=null;", publication);
+        Assert.True(publication.IndexOf("ReleaseGroupWriteOwner();", StringComparison.Ordinal) >
+            publication.IndexOf("_confirmedGroupReadback=null;", StringComparison.Ordinal));
         var publish = tree.IndexOf("PublishTreeRows();", replace, StringComparison.Ordinal);
         var verify = tree.IndexOf("CompleteConfirmedGroupReadback(basis,cursor)", replace, StringComparison.Ordinal);
         Assert.True(publish >= replace && verify > publish);

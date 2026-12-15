@@ -89,21 +89,67 @@ internal static class SqlNoteWriteSql
         // OUTPUT is pre-trigger evidence. Only the deleted value belongs in
         // the witness table; confirm the persisted target after UPDATE and
         // audit triggers in the same transaction, including no-op members.
-        var actualJoin = SqlPlainPositionWriteIdentity.FinalJoin(originals[0].Schema32Fixture,
-            field is not ("cost_note" or "cost_color"), originals[0].Schema32Fixture);
-        if (originals[0].EstimateNoteOnly)
-            actualJoin += " " + SqlPlainPositionRead.EstimateNoteFinalEligibility;
-        sql.AppendLine($"SELECT a.id,a.before_value,p.[{field}] FROM @actual a {actualJoin} ORDER BY a.id;");
+        var estimateNoteOnly = originals[0].EstimateNoteOnly;
+        if (estimateNoteOnly)
+            sql.AppendLine(SqlPlainPositionRead.EstimateNoteReceiptSql());
+        else
+        {
+            var costText = field is "cost_note" or "cost_color";
+            var requireUnsigned = !costText || field == "cost_color" &&
+                intent.Expectations.Any(e => e.Target.Entity == SqlWriteEntity.Contract &&
+                    e.Target.Field == "locked" && Equals(e.Expected.Value, false));
+            var actualJoin = SqlPlainPositionWriteIdentity.FinalJoin(originals[0].Schema32Fixture,
+                requireUnsigned, originals[0].Schema32Fixture);
+            if (costText)
+                actualJoin += " " + (requireUnsigned && field == "cost_color"
+                    ? SqlPlainPositionRead.EstimateColorReceiptEligibility : SqlPlainPositionRead.CostTextReceiptEligibility);
+            sql.AppendLine($"SELECT a.id,a.before_value,p.[{field}] FROM @actual a {actualJoin} ORDER BY a.id;");
+        }
         command.CommandText = sql.ToString();
         using var reader = command.ExecuteReader();
+        var witness = new SqlNativeValueWitness();
         return new SqlWriteReceipt(intent, Actual());
 
         IEnumerable<SqlWriteAppliedChange> Actual()
         {
-            while (reader.Read())
-                yield return new(new(SqlWriteEntity.Position, reader.GetInt64(0), field),
-                    SqlWriteValue.From(reader.IsDBNull(1) ? null : reader.GetValue(1)),
-                    SqlWriteValue.From(reader.IsDBNull(2) ? null : reader.GetValue(2)));
+            if (estimateNoteOnly)
+            {
+                var original = originals.Single(); // only a single-cell note can use this route
+                if (reader.Read())
+                {
+                    if (reader.GetInt32(10) != 0) throw new InvalidDataException("Unexpected note receipt ordinal.");
+                    var budget = new SqlFeedProjectionBudget();
+                    var actual = SqlPlainPositionRead.ReadEstimateNoteOriginal(reader,
+                        original.ContractId, original.PositionId, budget);
+                    if (!SqlPlainPositionRead.SameIdentity(original, actual))
+                        throw new InvalidOperationException("Incomplete actual receipt.");
+                    var ordinal = SqlPlainPositionRead.EstimateNoteBeforeOrdinal;
+                    budget.Charge(reader, ordinal);
+                    var change = intent.Changes.Single();
+                    if (!witness.Matches(reader, ordinal, change.Expected) || !change.Desired.Equals(actual.OriginalNote))
+                        throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
+                    yield return new(change.Target, change.Expected, change.Desired);
+                }
+                if (reader.Read()) throw new InvalidDataException("Ambiguous note receipt.");
+            }
+            else
+            {
+                var index = 0;
+                while (reader.Read())
+                {
+                    var id = reader.GetInt64(0);
+                    // Missing rows must remain incomplete receipts, not an
+                    // apparent conflict on the next otherwise valid row.
+                    while (index < intent.Changes.Count && intent.Changes[index].Target.Id < id) index++;
+                    if (index >= intent.Changes.Count)
+                        throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
+                    var change = intent.Changes[index++];
+                    if (change.Target != new SqlWriteTarget(SqlWriteEntity.Position, id, field) ||
+                        !witness.Matches(reader, 1, change.Expected) || !witness.Matches(reader, 2, change.Desired))
+                        throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
+                    yield return new(change.Target, change.Expected, change.Desired);
+                }
+            }
             if (reader.NextResult()) throw new InvalidDataException("Unexpected guarded note mutation result.");
         }
     }

@@ -2,10 +2,10 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class KsMutationAccessSourceTests
 {
-    private static string Source(string name)
+    private static string Source(string name, string project = "GmcSmeta.App")
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
-        var path = Path.Combine("src", "GmcSmeta.App", name);
+        var path = Path.Combine("src", project, name);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, path)))
             root = root.Parent;
         Assert.NotNull(root);
@@ -81,7 +81,44 @@ public sealed class KsMutationAccessSourceTests
         Assert.Contains("SqlServerActs.Create(connectionString, contractId, revision, period,", create);
         Assert.Contains("baseline, originalScope", create);
         Assert.Contains("MatchesGroupWrite(originalScope, current)", create);
-        Assert.Contains("StillCurrent, target.Scope", Source("ContractActsWorkspace.CreateAct.cs"));
+        var host=Source("ContractActsWorkspace.CreateAct.cs");
+        Assert.Contains("StillCurrent, target.Scope", host);
+        Assert.Contains("CreateScopedWorkspaceActAsync(StillCurrent,target.Scope)", host);
+        Assert.Contains("ReferenceEquals(editorCursor,EmbeddedEditor.ScopedReadCursor)", host);
+        Assert.Contains("treeCursor.IsCompletedContinuationOf(editorCursor)", host);
+        Assert.Contains("ScopedReadCursor is not { IsPartial:false } cursor", create);
+        var capture=create.IndexOf("var nonce=_scopedReadNonce!",StringComparison.Ordinal);
+        var commit=create.IndexOf("!TryCommitWorkspaceNavigation() || !CurrentTarget()",capture,StringComparison.Ordinal);
+        var read=create.IndexOf("CaptureCreationAsync(cs,nonce,cid,cursor)",commit,StringComparison.Ordinal);
+        Assert.True(capture>=0 && commit>capture && read>commit);
+        Assert.Contains("finally { _openingScopedCreation=false; }",create);
+        var lifecycle=Source("Db/SqlActLifecycleCommand.cs", "GmcSmeta.Core");
+        var peerBefore=lifecycle.IndexOf("ReadNativeDeletionLines(conn,tx,0,peerLineCount,agreementId:creation.AgreementId,",StringComparison.Ordinal);
+        var insert=lifecycle.IndexOf("SqlServerActs.ApplyCreate",peerBefore,StringComparison.Ordinal);
+        var peerAfter=lifecycle.IndexOf("ReadNativeDeletionLines(conn,tx,id,peerLineCount,agreementId:creation.AgreementId,",insert,StringComparison.Ordinal);
+        Assert.True(peerBefore>=0 && insert>peerBefore && peerAfter>insert);
+        Assert.Contains("expectedPeerActs:peerActs",lifecycle[peerBefore..insert]);
+        Assert.Contains("expectedPeerActs:peerActs",lifecycle[peerAfter..]);
+        Assert.Contains("if(expectedPeerActs is int expectedHeaders)",lifecycle);
+        Assert.Contains("!reader.NextResult() || reader.FieldCount!=22",lifecycle);
+        Assert.Contains("if(headers!=expectedHeaders)",lifecycle);
+        Assert.Contains("a.pnr_amount",lifecycle);
+        Assert.Contains("a.note,a.smr_by_system,a.created_at",lifecycle);
+        Assert.Contains("a.discount_percent,a.discount_override,a.manual_total_cents,a.section_amounts_json",lifecycle);
+        Assert.Contains("writer.Write(agreementId.HasValue?0L:actId)",lifecycle);
+        Assert.Contains("AND c.kind IN (N'main',N'dop') AND a.id<>@act",lifecycle);
+        Assert.Contains("created.Total!=0m || created.Ks3Net!=0m || created.Vat!=0m",lifecycle);
+        Assert.Contains("SELECT TOP(2) l.entity_id,CONVERT(bit,CASE WHEN EXISTS(",lifecycle);
+        Assert.Contains("if(id<=0 || !exists || reader.Read() || reader.NextResult())",lifecycle);
+        Assert.DoesNotContain("requireAct:",lifecycle);
+        var tree=Source("AllContractActsWindow.Selection.cs");
+        Assert.Contains("return new(scope,document,cursor)",tree);
+        Assert.Contains("ReferenceEquals(target.Cursor,_scopedCursor)",tree);
+        Assert.Contains("RefreshCreationSources(overview)",Source("ContractActsWorkspace.OwnedKs2.cs"));
+        var props=source.IndexOf("private async void Props_Click",StringComparison.Ordinal);
+        var scoped=source.IndexOf("await OpenScopedPropertiesAsync()",props,StringComparison.Ordinal);
+        var legacy=source.IndexOf("if (_actId == 0 || _signed || _contractLocked)",props,StringComparison.Ordinal);
+        Assert.True(props>=0 && scoped>props && legacy>scoped);
         Assert.DoesNotContain("SqlServerActs.Create(", source);
         Assert.DoesNotContain("SqlServerActs.Create(\n                _connectionString, _contractId, ServerRevision())", create);
         Assert.Contains("string doneMessage, ActCommandTarget target)", source);

@@ -208,6 +208,9 @@ public sealed class AttachmentWindow : Window
         DockPanel.SetDock(_grid, Dock.Top);
         root.Children.Add(_grid);
 
+        if (_scopedNonce is not null)
+            ReferenceWindowOperation.ProtectOwnerCloseWhile(this,
+                () => _pendingWrite is not null || _loading && !_allowCloseDuringRead);
         Loaded += async (_, _) => await ReloadAsync(allowClose: true);
         Closing += (_, e) =>
         {
@@ -701,7 +704,7 @@ public sealed class AttachmentWindow : Window
                 _pendingWrite = pending with { Result = result };
                 return;
             }
-            switch (AttachmentFileRecovery.Disposition(result.State, queriedJournal))
+            switch (AttachmentFileRecovery.Disposition(result, queriedJournal))
             {
                 case AttachmentFileRecovery.Result.BeforeCommitRejected:
                     _pendingWrite = null;
@@ -749,7 +752,8 @@ public sealed class AttachmentWindow : Window
                 SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString, nonce, pending.Command.Intent));
             if (SqlWriteReceipt.IsConfirmed(_writeSession, pending.Command.Intent, result))
                 _pendingWrite = pending with { Result = result };
-            else if (result.State == SqlWriteExecutionState.ConfirmedFenced)
+            else if (AttachmentFileRecovery.Disposition(result, queriedJournal: true) ==
+                AttachmentFileRecovery.Result.FencedKeepCopies)
             {
                 _pendingWrite = null;
                 // Do not delete files after a delayed recovery: other users may

@@ -26,6 +26,7 @@ public sealed class SqlObjectHeaderModalSourceTests
         var save=file.IndexOf("basis.SelectForm(values.Form)",StringComparison.Ordinal);
         Assert.True(captured>=0 && shown>captured && save>shown);
         Assert.Contains("!IsCurrent()",file[shown..save]);
+        Assert.Contains("SubmitOwnedObjectHeaderAsync(context,basis.Cursor,command)",file);
     }
 
     [Fact]
@@ -53,5 +54,77 @@ public sealed class SqlObjectHeaderModalSourceTests
         Assert.DoesNotContain("ExecutePrepared",terminal);
         Assert.DoesNotContain("EnqueueScoped",terminal);
         Assert.DoesNotContain("ReloadAndSelect(",terminal);
+        var receipt=terminal.IndexOf("_objectHeaderPending=pending with {Confirmed=result};",StringComparison.Ordinal);
+        var read=terminal.IndexOf("command.IsConfirmedCurrentAsync",StringComparison.Ordinal);
+        var proof=terminal.IndexOf("command.IsConfirmedCurrent(conn,tx,pending.Cursor,cursor",StringComparison.Ordinal);
+        var card=terminal.IndexOf("Workspace.ReadScopedObjectNavigation(conn,tx,pending.ObjectId,null,cursor",StringComparison.Ordinal);
+        var continuation=terminal.IndexOf("!read.Cursor.IsCompletedContinuationOf(ScopedShellCursor)",StringComparison.Ordinal);
+        var publication=terminal.IndexOf("PublishScopedObjectRows(fresh)",StringComparison.Ordinal);
+        Assert.True(receipt>=0 && proof>receipt && card>proof && continuation>card && publication>continuation && read>publication);
+        Assert.Contains("var navigation=matches ? Workspace.ReadScopedObjectNavigation",terminal);
+        Assert.Contains("result??=pending.Confirmed;",terminal);
+        Assert.Contains("!queriedJournal && result.State==SqlWriteExecutionState.Rejected",terminal);
+        Assert.Contains("HasConsistentEvidence:true",terminal);
+        Assert.Contains("PublishScopedObjectRows(fresh)",terminal);
+        Assert.Contains("ShowObject(fresh.Object,fresh)",terminal);
+        Assert.Contains("await ReloadNavigationDataAsync(SameShell)",terminal);
+        Assert.DoesNotContain("ReloadNavigationAfterWriteAsync",terminal);
+        Assert.Contains("if(SamePage()) ShowObject(fresh.Object,fresh)",terminal);
+        Assert.Contains("else ShowEmptyPage();",terminal);
+    }
+
+    [Fact]
+    public void ObjectHeaderHistoryUsesConfirmedOwnInverseAndSameQueue()
+    {
+        var shell=Source("MainWindow.xaml.cs");
+        var file=Source("MainWindow.OwnedObjectHeader.cs");
+        Assert.Contains("GetOwnedObjectHeaderHistory(selected,historyNonce,undo:true)",shell);
+        Assert.Contains("GetOwnedObjectHeaderHistory(selected,historyNonce,undo:false)",shell);
+        Assert.Contains("entry.Connection==connection && entry.Nonce==nonce && entry.ObjectId==id",file);
+        Assert.Contains("context.Route.Cursor?.IsCompletedContinuationOf(entry.Cursor)==true",file);
+        Assert.Contains("!ReferenceEquals(GetOwnedObjectHeaderHistory(target,nonce,undo),source)",file);
+        Assert.Contains("source.Command.CreateInverse(_objectHeaderSession,source.Result,Guid.NewGuid())",file);
+        Assert.Contains("await SubmitOwnedObjectHeaderAsync(context,cursor,inverse,undo ? -1 : 1,source)",file);
+        Assert.Contains("Direction:direction,HistorySource:historySource",file);
+        Assert.Contains("!ReferenceEquals(source[index],pending.HistorySource)",file);
+        Assert.Contains("if (target.Count>100) target.RemoveAt(0);",file);
+        Assert.Contains("result.Conflict?.MatchesIntent(command.Intent)==true",file);
+        Assert.Contains("SettleOwnedObjectHeaderHistory(pending,result,read.Cursor,current)",file);
+        Assert.Contains("SettleOwnedObjectHeaderHistory(pending,result,ScopedShellCursor,current)",file);
+        var settle=file.IndexOf("private void SettleOwnedObjectHeaderHistory",StringComparison.Ordinal);
+        var close=file.IndexOf("private void GuardOwnedObjectHeaderClose",settle,StringComparison.Ordinal);
+        Assert.True(settle>=0 && close>settle);
+        var settlement=file[settle..close];
+        Assert.Contains("SqlWriteReceipt.RequireConfirmed",settlement);
+        Assert.Contains("!cursor.IsCompletedContinuationOf(pending.Cursor)",settlement);
+        Assert.Contains("ClearOwnedObjectHeaderHistory(pending)",settlement);
+        Assert.DoesNotContain("ExecutePrepared",settlement);
+        Assert.DoesNotContain("EnqueueScoped",settlement);
+        Assert.Equal(1,file.Split("new ContractCellSaveQueue").Length-1);
+        var core=Source("../GmcSmeta.Core/Db/SqlServerWorkspace.ObjectHeaderCommand.cs");
+        Assert.Contains("new SqlWriteConflictException(new(change.Target,change.Expected,before,change.Desired,Isolated:false))",core);
+    }
+
+    [Fact]
+    public void OwnedRenameUsesExistingInlineAndTreeInputAndSharedReceiptOwner()
+    {
+        var shell=Source("MainWindow.xaml.cs");
+        Assert.Contains("RenameOwnedObjectAsync(obj,nonce,page:true)",shell);
+        Assert.Contains("RenameOwnedObjectAsync(target,nonce,page:false)",shell);
+        Assert.Contains("SaveOwnedPageRenameAsync(owned,name)",shell);
+        Assert.Contains("_ownedPageRenameDraft = null;",shell);
+        Assert.Contains("ownedHeader:true",shell);
+        var file=Source("MainWindow.OwnedObjectHeader.cs");
+        var capture=file.IndexOf("HeaderCommand.CaptureRenameAsync",StringComparison.Ordinal);
+        var inline=file.IndexOf("ShowPageRenameEditor(basis.Name)",capture,StringComparison.Ordinal);
+        var prompt=file.IndexOf("new PromptDialog",capture,StringComparison.Ordinal);
+        Assert.True(capture>=0 && inline>capture && prompt>inline);
+        Assert.Contains("StringComparer.Ordinal.Equals(basis.Name,target.Name)",file);
+        Assert.Contains("context.DataGeneration==_navigationDataGeneration",file);
+        Assert.Contains("HeaderCommand.CreateRename(draft.Context.Route.Nonce!",file);
+        Assert.Contains("SubmitOwnedObjectHeaderAsync(draft.Context,draft.Basis.Cursor,command)",file);
+        Assert.Equal(1,file.Split("new ContractCellSaveQueue").Length-1);
+        Assert.DoesNotContain("SaveSqlServerObjectRename",file);
+        Assert.DoesNotContain("SqlServerDatabase.Revision",file);
     }
 }

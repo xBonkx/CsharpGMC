@@ -18,6 +18,8 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
     internal sealed record ActRate(long Id,bool Signed,bool Override,long ManualCents,double Rate)
     {
         public DependentMoney Money { get; init; }
+        // Transaction-local witness only for special-form article writes.
+        internal string? ArticleDetails { get; init; }
         internal bool Inherits=>DiscountPolicy.InheritsContractRate(Signed,Override,ManualCents);
     }
     internal readonly record struct DependentMoney(double? Smr,double? Transport,double? Pnr);
@@ -82,11 +84,12 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
     // Direct articles with existing acts reuse this native money witness.
     // Pin the contract row before the dependent act range only on that write
     // path. Ordinary discount already owns its exclusive lifecycle fence.
-    internal static string RatesSql(bool lockForArticle=false) =>
+    internal static string RatesSql(bool lockForArticle=false,bool includeArticleDetails=false) =>
         "SELECT discount_percent,smr_amount,transport_amount,pnr_amount FROM dbo.contracts" +
         (lockForArticle?" WITH (UPDLOCK,HOLDLOCK)":"") + " WHERE id=@id; "+
-        "SELECT id,signed,discount_override,manual_total_cents,discount_percent,smr_amount,transport_amount,pnr_amount "+
-        "FROM dbo.acts" + (lockForArticle?" WITH (HOLDLOCK)":"") + " WHERE contract_id=@id ORDER BY id;";
+        "SELECT id,signed,discount_override,manual_total_cents,discount_percent,smr_amount,transport_amount,pnr_amount" +
+        (includeArticleDetails ? ",smr_by_system,section_amounts_json,rows_exact,gross_adjustment_cents,ds_extra" : "") +
+        " FROM dbo.acts" + (lockForArticle?" WITH (HOLDLOCK)":"") + " WHERE contract_id=@id ORDER BY id;";
 
     internal static (double Rate,ActRate[] Acts,DependentMoney Money) ReadRates(SqlConnection conn,SqlTransaction tx,long contract,
         CancellationToken token,bool lockForArticle=false)
@@ -99,7 +102,8 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
     }
 
     internal static (double Rate,ActRate[] Acts,DependentMoney Money) ReadRatesResult(
-        System.Data.Common.DbDataReader reader,CancellationToken token)
+        System.Data.Common.DbDataReader reader,CancellationToken token,bool expectAdditionalResult=false,
+        bool includeArticleDetails=false)
     {
         if(!reader.Read() || reader.IsDBNull(0))
             throw new SqlWriteDependencyException("Нет точной ставки договора.");
@@ -114,13 +118,20 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
             if(result.Count>=4096 || Enumerable.Range(0,5).Any(reader.IsDBNull))
                 throw new SqlWriteDependencyException("Нет полного исходного состава ставок КС.");
             var row=new ActRate(SqlInteger.ReadInt64(reader,0),reader.GetBoolean(1),reader.GetBoolean(2),
-                SqlInteger.ReadInt64(reader,3),reader.GetDouble(4)) { Money=ReadMoney(reader,5) };
+                SqlInteger.ReadInt64(reader,3),reader.GetDouble(4))
+            {
+                Money=ReadMoney(reader,5),
+                // Do not retain large section JSON for every saved act.
+                // Preserve NULL and exact text in the native digest.
+                ArticleDetails=includeArticleDetails ? SqlActSignatureCommand.Digest(
+                    Enumerable.Range(8,5).Select(i=>reader.IsDBNull(i)?null:reader.GetValue(i)).ToArray()) : null
+            };
             if(!double.IsFinite(row.Rate) || row.Rate is <0 or >100 ||
                 row.ManualCents is <-1 or >100000000000000L)
                 throw new SqlWriteDependencyException("Некорректная ставка КС.");
             result.Add(row);
         }
-        if(reader.NextResult()) throw new InvalidDataException("Unexpected contract discount result.");
+        if(reader.NextResult()!=expectAdditionalResult) throw new InvalidDataException("Unexpected contract discount result.");
         return (rate,result.ToArray(),money);
     }
 
@@ -212,6 +223,39 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
         var afterById=after.ToDictionary(a=>a.Id);
         return new(intent,intent.Changes.Select(change=>new SqlWriteAppliedChange(change.Target,change.Expected,
             SqlWriteValue.From(change.Target.Entity==SqlWriteEntity.Contract?rate:afterById[change.Target.Id].Rate))));
+    }
+
+    // A later authoritative Snapshot is not the original COMMIT receipt.
+    // Compare its owner and the exact submitted rate targets, not unrelated
+    // financial edits or a new agreement row version.
+    internal bool MatchesReadback(Original observed,SqlWriteReceipt receipt)
+    {
+        if(observed.Epoch!=original.Epoch || observed.ContractId!=original.ContractId ||
+            observed.ObjectId!=original.ObjectId || observed.AgreementId!=original.AgreementId ||
+            observed.BaseId!=original.BaseId ||
+            receipt.OperationId!=Intent.OperationId || receipt.ClientSessionId!=Intent.ClientSessionId ||
+            receipt.RequestFingerprint!=Intent.RequestFingerprint ||
+            receipt.Changes.Count!=Intent.Changes.Count) return false;
+        // The observed act list is ordered by native ID. Walk it once;
+        // receipt targets are in canonical entity/ID/field order.
+        var index=0;
+        foreach(var change in receipt.Changes)
+        {
+            if(change.Target.Field!="discount_percent") return false;
+            if(change.Target.Entity==SqlWriteEntity.Contract)
+            {
+                if(change.Target.Id!=observed.ContractId ||
+                    !change.After.Equals(SqlWriteValue.From(observed.Rate))) return false;
+            }
+            else if(change.Target.Entity==SqlWriteEntity.Act)
+            {
+                while(index<observed.Acts.Length && observed.Acts[index].Id<change.Target.Id) index++;
+                if(index==observed.Acts.Length || observed.Acts[index].Id!=change.Target.Id ||
+                    !change.After.Equals(SqlWriteValue.From(observed.Acts[index].Rate))) return false;
+            }
+            else return false;
+        }
+        return true;
     }
 
     internal static void RequirePersistedRates(Original current,double desired,double actual,

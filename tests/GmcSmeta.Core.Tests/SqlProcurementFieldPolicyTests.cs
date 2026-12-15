@@ -120,11 +120,45 @@ public sealed class SqlProcurementFieldPolicyTests
         Assert.Throws<ArgumentOutOfRangeException>(() => SqlProcurementFieldPolicy.Column((SqlProcurementField)999));
     }
 
+    [Theory]
+    [InlineData(SqlProcurementField.Replacement, "  existing  ", "  existing  ", "  existing  ", false)]
+    [InlineData(SqlProcurementField.Replacement, "first\nsecond", "first\r\nsecond", "first\r\nsecond", false)]
+    [InlineData(SqlProcurementField.Responsible, "existing", "existing", " existing ", false)]
+    [InlineData(SqlProcurementField.Responsible, "  existing  ", "  existing  ", "", true)]
+    [InlineData(SqlProcurementField.InvoiceRef, "A-10 ", "A-10", "A-10", false)]
+    [InlineData(SqlProcurementField.InvoiceRef, "A-10 ", "A-10", "", true)]
+    public void OnlyEditedScreenFieldsBecomeNativeWrites(SqlProcurementField field, string original,
+        string published, string input, bool expected) =>
+        Assert.Equal(expected, SqlProcurementFieldPolicy.HasChangedScreenInput(field,
+            SqlWriteValue.From(original), published, input, Day));
+
+    [Fact]
+    public void DisplayRoundingDoesNotTurnNoOpIntoWriteOrHideExplicitNativeChange()
+    {
+        var native = SqlWriteValue.From(1.234567890123d);
+        Assert.False(SqlProcurementFieldPolicy.HasChangedScreenInput(SqlProcurementField.FactCost,
+            native, "1,234568", "1,234568", Day));
+        Assert.True(SqlProcurementFieldPolicy.HasChangedScreenInput(SqlProcurementField.FactCost,
+            native, "1,234568", "1.234568", Day));
+        Assert.False(SqlProcurementFieldPolicy.HasChangedScreenInput(SqlProcurementField.FactCost,
+            native, "1,234568", "1.234567890123", Day));
+        Assert.True(SqlProcurementFieldPolicy.HasChangedScreenInput(SqlProcurementField.FactCost,
+            native, "1,234568", "", Day));
+        Assert.False(SqlProcurementFieldPolicy.HasChangedScreenInput(SqlProcurementField.Stage,
+            SqlWriteValue.From(""), "none", "none", Day));
+        Assert.True(SqlProcurementFieldPolicy.HasChangedScreenInput(SqlProcurementField.Note,
+            SqlWriteValue.From("  exact original  "), "  exact original  ", "exact original", Day));
+    }
+
     [Fact]
     public void DetailsUseNativeBitAndExactTextWithoutChangingLegacyFeedMask()
     {
         Assert.Equal(true, SqlProcurementFieldPolicy.Prepare(SqlProcurementField.DirectToSite, "1", Day).Value);
         Assert.Equal(false, SqlProcurementFieldPolicy.Prepare(SqlProcurementField.DirectToSite, "0", Day).Value);
+        Assert.True(SqlProcurementFieldPolicy.HasChangedScreenInput(SqlProcurementField.DirectToSite,
+            SqlWriteValue.From(true), "1", "0", Day));
+        Assert.False(SqlProcurementFieldPolicy.HasChangedScreenInput(SqlProcurementField.DirectToSite,
+            SqlWriteValue.From(false), "0", "0", Day));
         Assert.Throws<ArgumentException>(() => SqlProcurementFieldPolicy.Prepare(SqlProcurementField.DirectToSite, "true", Day));
         Assert.Equal("1", SqlProcurementFieldOriginal.FormatInput(SqlProcurementField.DirectToSite, SqlWriteValue.From(true)));
         Assert.Equal("", SqlProcurementFieldPolicy.Prepare(SqlProcurementField.Replacement, " ", Day).Value);

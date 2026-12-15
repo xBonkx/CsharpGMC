@@ -11,16 +11,19 @@ public partial class KsRequisitesWindow : Window
 {
     private readonly string _connectionString;
     private readonly long _contractId;
+    private readonly Func<bool>? _legacyAdmission;
+    private bool LegacyAdmissionCurrent => _legacyAdmission?.Invoke() ?? true;
     private string _revision = "";
     private SqlServerKsRequisites.Values? _loaded;
     private bool _saving;
     private bool _closed;
     private readonly CancellationTokenSource _readLifetime = new();
 
-    public KsRequisitesWindow(string connectionString, long contractId)
+    public KsRequisitesWindow(string connectionString, long contractId, Func<bool>? legacyAdmission = null)
     {
         _connectionString = connectionString;
         _contractId = contractId;
+        _legacyAdmission = legacyAdmission;
         InitializeComponent();
         Loaded += OnLoaded;
     }
@@ -28,13 +31,14 @@ public partial class KsRequisitesWindow : Window
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         Loaded -= OnLoaded;
+        if (!LegacyAdmissionCurrent) { StatusText.Text = "Контекст КС изменился. Откройте окно заново."; return; }
         StatusText.Text = "Чтение реквизитов SQL Server…";
         try
         {
             var token = _readLifetime.Token;
             var (values, revision) = await Task.Run(() =>
                 SqlServerKsRequisites.ReadSnapshot(_connectionString, _contractId, token), token);
-            if (_closed || !IsLoaded) return;
+            if (_closed || !IsLoaded || !LegacyAdmissionCurrent) return;
             _loaded = values;
             _revision = revision;
             ObjectTitle.Text = values.ObjectName;
@@ -63,6 +67,13 @@ public partial class KsRequisitesWindow : Window
     private async void Save_Click(object sender, RoutedEventArgs e)
     {
         if (_closed || _saving || _loaded is null || string.IsNullOrWhiteSpace(_revision) || !SaveButton.IsEnabled) return;
+        if (!LegacyAdmissionCurrent)
+        {
+            _revision = "";
+            RequisitesFields.IsEnabled = SaveButton.IsEnabled = false;
+            StatusText.Text = "Контекст КС изменился. Откройте окно заново.";
+            return;
+        }
         var start = WorksStartBox.Text.Trim();
         if (start.Length > 0 && !DateTime.TryParseExact(start, "dd.MM.yyyy",
                 CultureInfo.GetCultureInfo("ru-RU"), DateTimeStyles.None, out _))
@@ -118,7 +129,7 @@ public partial class KsRequisitesWindow : Window
             _saving = false;
             if (!_closed)
             {
-                RequisitesFields.IsEnabled = !string.IsNullOrWhiteSpace(_revision);
+                RequisitesFields.IsEnabled = LegacyAdmissionCurrent && !string.IsNullOrWhiteSpace(_revision);
                 SaveButton.IsEnabled = RequisitesFields.IsEnabled;
             }
         }

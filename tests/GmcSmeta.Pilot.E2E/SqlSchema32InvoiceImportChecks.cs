@@ -74,6 +74,28 @@ internal static class SqlSchema32InvoiceImportChecks
             return (Cursor:cursor,Rows:rows);
         },default));
         Check(seed.Rows.Count==2,"Need exactly two existing procurement rows.");
+        // A missing explicit ID must remain a row-level blocking diagnostic;
+        // it must not enter the native proof query or authorize the valid row.
+        var malformed=new[]{seed.Rows[0],seed.Rows[1] with { PositionId=long.MaxValue }};
+        var beforePreview=Snapshot();
+        var blockedPreview=Await(SqlServerProcurement.PreviewOwnedSheetAsync(cs,nonce,contract,malformed,seed.Cursor,default));
+        Check(blockedPreview.Decisions.Count==2 &&
+            blockedPreview.Decisions[0].State=="READY" &&
+            blockedPreview.Decisions[1] is { State:"BLOCKED",PositionId:long.MaxValue } &&
+            blockedPreview.Targets.Count==1 && blockedPreview.Targets[0].Id==seed.Rows[0].PositionId &&
+            blockedPreview.NativeTargetProof=="" && Snapshot()==beforePreview,
+            "Missing explicit ID must produce a blocked preview without a writable proof.");
+        try
+        {
+            _=SqlServerProcurement.RequireOwnedInvoiceInputs(blockedPreview);
+            throw new InvalidOperationException("Blocked preview admitted a partial import.");
+        }
+        catch(SqlWriteDependencyException) { }
+        var duplicateRows=new[]{seed.Rows[0],seed.Rows[0]};
+        var duplicatePreview=Await(SqlServerProcurement.PreviewOwnedSheetAsync(cs,nonce,contract,duplicateRows,seed.Cursor,default));
+        Check(duplicatePreview.Decisions.Count==2 && duplicatePreview.Decisions.All(d=>d.State=="BLOCKED") &&
+            duplicatePreview.Targets.Count==1 && duplicatePreview.NativeTargetProof=="" && Snapshot()==beforePreview,
+            "Deduplicated preview read keys must not deduplicate input decisions or authorize a write.");
         var preview=Await(SqlServerProcurement.PreviewOwnedSheetAsync(cs,nonce,contract,seed.Rows,seed.Cursor,default));
         SqlServerProcurement.OwnedSheetInvoiceWrite Prepare()=>Await(SqlServerProcurement.PrepareOwnedSheetInvoicesAsync(
             cs,nonce,preview,Guid.NewGuid(),session,Guid.NewGuid()));
@@ -228,6 +250,24 @@ internal static class SqlSchema32InvoiceImportChecks
                 Enable(true);
                 FaultRejected(forward.CreateInverse(session,saved,Guid.NewGuid()));
                 LinkedInverseRejected(forward.CreateInverse(session,saved,Guid.NewGuid()));
+                // Freeze the inverse before an independent client edits one
+                // of the exact invoice targets. No member may be reverted.
+                var staleUndo=forward.CreateInverse(session,saved,Guid.NewGuid());
+                var peerInvoice=SqlProcurementFieldCommand.CreateOwnedSchema32(nonce,
+                    Original(second,SqlProcurementField.InvoiceRef),Guid.NewGuid(),peer,
+                    "R57 peer invoice",DateTime.Today);
+                var peerInvoiceSaved=SqlWriteExecutor.Execute(cs,peerInvoice.Intent,peerInvoice);
+                Check(SqlWriteReceipt.IsConfirmed(peer,peerInvoice.Intent,peerInvoiceSaved),
+                    "Peer invoice fixture edit failed.");
+                Rejected(staleUndo,nameof(SqlWriteConflictException));
+                Check(SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,staleUndo.Intent).State==
+                    SqlWriteExecutionState.ConfirmedFenced,"Stale invoice inverse did not fence.");
+                var peerRestore=peerInvoice.CreateInverse(peer,peerInvoiceSaved,Guid.NewGuid());
+                Check(SqlWriteReceipt.IsConfirmed(peer,peerRestore.Intent,
+                    SqlWriteExecutor.Execute(cs,peerRestore.Intent,peerRestore)),
+                    "Peer invoice fixture restore failed.");
+                Check(Run(staleUndo).State==SqlWriteExecutionState.ConfirmedFenced,
+                    "Fenced invoice inverse replayed after restoration.");
                 var undo=forward.CreateInverse(session,saved,Guid.NewGuid());
                 var undone=Confirm(undo);
                 Check(ids.All(id=>Equals(Original(id,SqlProcurementField.InvoiceRef).Value.Value,"")) &&

@@ -19,9 +19,14 @@ public sealed record CostSummaryAmounts(decimal MaterialCost, decimal MaterialSe
     /// financial inputs are unchanged. Metadata/text can differ, but a change
     /// of any contribution, extras or document totals falls back to Calculate.</summary>
     public static CostSummaryAmounts? TryReuseUnchanged(CostSummaryData previous,
-        CostSummaryAmounts amounts, CostSummaryData next, CancellationToken token = default)
+        CostSummaryAmounts amounts, CostSummaryData next, CancellationToken token = default) =>
+        TryReuseUnchanged(previous, amounts, next, out _, token);
+
+    private static CostSummaryAmounts? TryReuseUnchanged(CostSummaryData previous,
+        CostSummaryAmounts amounts, CostSummaryData next, out int missingCostDelta, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        missingCostDelta = 0;
         if (!ReferenceEquals(previous.Extra, next.Extra) ||
             previous.DocumentTotals?.Materials != next.DocumentTotals?.Materials ||
             (previous.DocumentTotals?.Smr ?? previous.SmrContract) !=
@@ -34,6 +39,7 @@ public sealed record CostSummaryAmounts(decimal MaterialCost, decimal MaterialSe
             var before = previous.Rows[i];
             var after = next.Rows[i];
             if (ReferenceEquals(before, after)) continue;
+            missingCostDelta += (after.NoCost ? 1 : 0) - (before.NoCost ? 1 : 0);
             if (before.MCost != after.MCost || before.MSell != after.MSell ||
                 before.WCost != after.WCost || before.WSell != after.WSell) return null;
         }
@@ -47,12 +53,14 @@ public sealed record CostSummaryAmounts(decimal MaterialCost, decimal MaterialSe
         public CostSummaryData Data { get; }
         public CostSummaryAmounts Amounts { get; }
         internal bool Exact { get; }
+        internal int NoCost { get; }
 
-        internal Snapshot(CostSummaryData data, CostSummaryAmounts amounts, bool exact)
+        internal Snapshot(CostSummaryData data, CostSummaryAmounts amounts, bool exact, int noCost)
         {
             Data = data;
             Amounts = amounts;
             Exact = exact;
+            NoCost = noCost;
         }
     }
 
@@ -62,8 +70,8 @@ public sealed record CostSummaryAmounts(decimal MaterialCost, decimal MaterialSe
 
     public static Snapshot PrepareSnapshot(CostSummaryData data, CancellationToken token = default)
     {
-        var amounts = CalculateCore(data, token, prove: true, out var exact);
-        return new(data, amounts, exact);
+        var amounts = CalculateCore(data, token, prove: true, out var exact, out var noCost);
+        return new(data, amounts, exact, noCost);
     }
 
     // Only a proven direct predecessor can avoid the ordered full row sum.
@@ -87,19 +95,21 @@ public sealed record CostSummaryAmounts(decimal MaterialCost, decimal MaterialSe
             // An unproven successor can reuse unchanged sums, but may not
             // inherit a proof for future deltas on a different row collection.
             if (extrasChanged || documentChanged) return null;
-            var unchanged = TryReuseUnchanged(before, previous.Amounts, next, token);
-            return unchanged is null ? null : new(next, unchanged, false);
+            var unchanged = TryReuseUnchanged(before, previous.Amounts, next, out var missingCostDelta, token);
+            return unchanged is null ? null : new(next, unchanged, false, previous.NoCost + missingCostDelta);
         }
 
         var amounts = previous.Amounts;
         var (mc, ms, wc, ws, oc, os) = (amounts.MaterialCost, amounts.MaterialSell,
             amounts.WorkCost, amounts.WorkSell, amounts.OtherCost, amounts.OtherSell);
         var moneyChanged = false;
+        var noCost = previous.NoCost;
         foreach (var i in changed)
         {
             token.ThrowIfCancellationRequested();
             var old = before.Rows[i];
             var row = next.Rows[i];
+            noCost += (row.NoCost ? 1 : 0) - (old.NoCost ? 1 : 0);
             if (old.MCost == row.MCost && old.MSell == row.MSell &&
                 old.WCost == row.WCost && old.WSell == row.WSell) continue;
             if (!previous.Exact || !Fits(old) || !Fits(row)) return null;
@@ -130,10 +140,10 @@ public sealed record CostSummaryAmounts(decimal MaterialCost, decimal MaterialSe
             }
             moneyChanged = true;
         }
-        if (!moneyChanged && !documentChanged) return new(next, amounts, previous.Exact);
+        if (!moneyChanged && !documentChanged) return new(next, amounts, previous.Exact, noCost);
         var updated = new CostSummaryAmounts(mc, ms, wc, ws, oc, os,
             next.DocumentTotals?.Materials ?? ms, next.DocumentTotals?.Smr ?? next.SmrContract);
-        return new(next, updated == amounts ? amounts : updated, previous.Exact);
+        return new(next, updated == amounts ? amounts : updated, previous.Exact, noCost);
     }
 
     private static void AddExtra(string kind, decimal cost, decimal sell,
@@ -145,18 +155,23 @@ public sealed record CostSummaryAmounts(decimal MaterialCost, decimal MaterialSe
     }
 
     public static CostSummaryAmounts Calculate(CostSummaryData data) =>
-        CalculateCore(data, CancellationToken.None, prove: false, out _);
+        CalculateCore(data, CancellationToken.None, prove: false, out _, out _);
+
+    internal static CostSummaryAmounts CalculateForTotals(CostSummaryData data, CancellationToken token, out int noCost) =>
+        CalculateCore(data, token, prove: false, out _, out noCost);
 
     private static CostSummaryAmounts CalculateCore(CostSummaryData data, CancellationToken token,
-        bool prove, out bool exact)
+        bool prove, out bool exact, out int noCost)
     {
         token.ThrowIfCancellationRequested();
         exact = prove && (long)data.Rows.Count + data.Extra.Count <= ExactDecimalSum.MaxContributions;
+        noCost = 0;
         decimal materialCost = 0m, materialSell = 0m, workCost = 0m, workSell = 0m;
         foreach (var row in data.Rows)
         {
             token.ThrowIfCancellationRequested();
             if (exact) exact = Fits(row);
+            if (row.NoCost) noCost++;
             materialCost += row.MCost;
             materialSell += row.MSell;
             workCost += row.WCost;

@@ -46,11 +46,14 @@ public static partial class SqlServerWorkspace
     }
 
     internal static Task<AgreementCardSnapshot> ReadAgreementCardOwnedSchema32Async(string connectionString,
-        string nonce, int objectId, long? legalId = null, CancellationToken token = default,
-        SqlWriteFeedCursor? displayed = null) =>
+        string nonce, int objectId, long? requestedLegalId = null, CancellationToken token = default,
+        SqlWriteFeedCursor? displayed = null,
+        Func<SqlConnection, SqlTransaction, SqlWriteFeedCursor, long>? resolveCreatedId = null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            // Creation proof and the card it selects must see the same native rows.
+            var legalId = resolveCreatedId?.Invoke(conn, tx, cursor) ?? requestedLegalId;
             var card = ReadAgreementCardCore(conn, objectId, legalId, "", tx, cursor, ct);
             if (legalId is null && card.LegalEnabled && !card.RequiresLegalSelection &&
                 card.LegalCards.Count == 0 && card.Documents.Count == 0)

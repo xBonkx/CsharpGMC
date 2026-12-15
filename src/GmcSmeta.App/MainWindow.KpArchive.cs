@@ -12,7 +12,9 @@ public partial class MainWindow
 {
     private void ToggleKpArchive(DocRow doc)
     {
-        if (doc.Kind != "kp" || doc.IsStage || doc.StageRest ||
+        // This is the legacy writer; an owned shell must never fall back to it.
+        if (ScopedShellNonce is not null || PageHost.Content is EstimateView { ScopedNonce: not null } ||
+            doc.Kind != "kp" || doc.IsStage || doc.StageRest ||
             _objects.FirstOrDefault(o => o.Id == doc.ObjectId && !o.Archived) is not { } parent ||
             CaptureObjectMutation(parent) is not { } captured ||
             !DocumentLocallyCurrent(doc) || !CanStartDocumentMutation(doc)) return;
@@ -31,7 +33,8 @@ public partial class MainWindow
                 : $"Вернуть КП «{doc.NavigationName}» в работу в исходной папке?";
             if (MessageBox.Show(this, prompt, title, MessageBoxButton.YesNo,
                     MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-            if (!ObjectMutationCurrent(parent, captured) || !DocumentLocallyCurrent(doc) ||
+            if (ScopedShellNonce is not null || PageHost.Content is EstimateView { ScopedNonce: not null } ||
+                !ObjectMutationCurrent(parent, captured) || !DocumentLocallyCurrent(doc) ||
                 !CanStartDocumentMutation(doc))
                 throw new InvalidOperationException("КП или состояние сохранения изменилось. Повторите операцию.");
             if (!SqlServerWorkspace.SetKpArchived(captured.Connection, doc.Id, archive, captured.Revision, original)) return;
@@ -62,7 +65,8 @@ public partial class MainWindow
     // no edit controls, undo, write queues or cost mutation paths are attached.
     private async Task ShowArchivedKpAsync(DocRow doc)
     {
-        if (_sqlConnectionString is not { } connection || !CanStartDocumentMutation(doc)) return;
+        if (ScopedShellNonce is not null || PageHost.Content is EstimateView { ScopedNonce: not null } ||
+            _sqlConnectionString is not { } connection || !CanStartDocumentMutation(doc)) return;
         ResetPageSelection();
         var panel = new DockPanel { Margin = LayoutSpacing.Get("LayoutAuxTabPageMargin") };
         var header = new StackPanel { Margin = LayoutSpacing.Get("LayoutCompactSectionGap") };
@@ -109,8 +113,9 @@ public partial class MainWindow
         _openDocumentId = doc.Id;
         SynchronizeNavigation(doc);
         var generation = _estimateOpenGeneration;
-        bool Current() => !_startupClosed && connection == _sqlConnectionString &&
-            generation == _estimateOpenGeneration && ReferenceEquals(PageHost.Content, panel);
+        bool Current() => !_startupClosed && ScopedShellNonce is null && connection == _sqlConnectionString &&
+            generation == _estimateOpenGeneration && _openDocumentId == doc.Id &&
+            DocumentLocallyCurrent(doc) && ReferenceEquals(PageHost.Content, panel);
         try
         {
             var estimate = await Task.Run(async () =>
@@ -118,7 +123,8 @@ public partial class MainWindow
                 using var conn = await SqlServerDatabase.OpenAsync(connection, CancellationToken.None);
                 var revision = SqlServerDatabase.Revision(conn);
                 var metadata = Workspace.ReadDocumentMetadata(conn, doc.Id);
-                if (metadata is null || !metadata.IsKpArchived || string.IsNullOrWhiteSpace(revision))
+                if (metadata is null || !metadata.IsKpArchived || metadata.ObjectId != doc.ObjectId ||
+                    metadata.KpArchivedOn != doc.KpArchivedOn || string.IsNullOrWhiteSpace(revision))
                     throw new InvalidOperationException("Состояние КП изменилось. Нажмите F5.");
                 var data = await EstimateReader.LoadSqlAsync(conn, doc.Id, CancellationToken.None);
                 if (revision != SqlServerDatabase.Revision(conn))

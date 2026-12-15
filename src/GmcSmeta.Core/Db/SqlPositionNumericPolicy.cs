@@ -83,7 +83,9 @@ internal static class SqlPositionNumericPolicy
         var formula = SqlFormulaKeyEvidence.FromInput(column, input);
         var old = original.Value is null ? (decimal?)null :
             Convert.ToDecimal(original.Value, System.Globalization.CultureInfo.InvariantCulture);
-        var desired = old == value && originalFormula.Equals(formula) ? original :
+        // Removing a formula while retaining its evaluated decimal value
+        // changes only the logical key, not the native FLOAT representation.
+        var desired = old == value && (originalFormula.Equals(formula) || formula.Value is null) ? original :
             SqlWriteValue.From(value is null ? null : (object)(double)value.Value);
         return (desired, formula);
     }

@@ -177,6 +177,7 @@ public static partial class SqlServerExcelExistingUpdate
                     "Undo отказан: количество, цены, формулы, дети, документы или происхождение строки изменились.");
         }
         cancellationToken.ThrowIfCancellationRequested();
+        CaptureExistingPreserved(conn, tx, undo: true);
         using (var update = new SqlCommand(
             @"UPDATE p SET qty=e.old_qty,extra_json=e.old_extra
               FROM dbo.positions p JOIN #excel_undo_qty e ON e.id=p.id", conn, tx))
@@ -203,6 +204,7 @@ public static partial class SqlServerExcelExistingUpdate
             "SELECT [value] FROM dbo.meta WITH (HOLDLOCK) WHERE [key]=N'rev'", conn, tx))
             undoneRevision = Convert.ToString(rev.ExecuteScalar(), CultureInfo.InvariantCulture) ??
                 throw new DBConcurrencyException("Не найдена ревизия после Undo.");
+        VerifyExistingPreserved(conn, tx);
         cancellationToken.ThrowIfCancellationRequested();
         // After this point never assume a failed acknowledgement means rollback.
         try { tx.Commit(); }

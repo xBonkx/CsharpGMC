@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Domain;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -15,6 +16,14 @@ public sealed class StageAllocationCommandPolicyTests
         Assert.NotNull(StageAllocationCommandPolicy.PrepareQuantity(1, 0, 1m, null).Error);
         Assert.NotNull(StageAllocationCommandPolicy.PrepareQuantity(1, 2, -0.000001m, null).Error);
         Assert.NotNull(StageAllocationCommandPolicy.PrepareQuantity(1, 2, NumberText.MaxNumber + 1m, null).Error);
+
+        // A single display unit or a hidden native FLOAT difference must
+        // still run the scoped commitment check; legacy epsilon stays intact.
+        Assert.False(SqlServerStages.ScopedRootQuantityChanges(SqlWriteValue.From(3d), 3m));
+        Assert.True(SqlServerStages.ScopedRootQuantityChanges(SqlWriteValue.From(3d), 3.000001m));
+        Assert.True(SqlServerStages.ScopedRootQuantityChanges(SqlWriteValue.From(3.0000001d), 3m));
+        Assert.True(SqlServerStages.ScopedRootQuantityChanges(SqlWriteValue.From(null), 3m));
+        Assert.False(StageMutationPolicy.ChangesQuantity(3m, 3.000001m));
     }
 
     [Fact]
@@ -27,6 +36,14 @@ public sealed class StageAllocationCommandPolicyTests
         Assert.NotNull(StageAllocationCommandPolicy.PrepareQuantity(1, 2, 0m, "=2-2").Error);
         Assert.NotNull(StageAllocationCommandPolicy.PrepareQuantity(1, 2, 0.000001m, "=1/1000000").Error);
         Assert.Null(StageAllocationCommandPolicy.PrepareQuantity(1, 2, 0m, null).Error);
+
+        const string original = "{\"price\":\"=2*3\",\"qty\":\"=1+2\",\"extra\":{\"x\":4}}";
+        var changed = SqlServerStages.StageQtyFormulas(original, "=6/2");
+        Assert.Equal("=6/2", EstimateCellFormula.Read(changed, "qty"));
+        Assert.Equal("=2*3", EstimateCellFormula.Read(changed, "price"));
+        using var parsed = System.Text.Json.JsonDocument.Parse(changed);
+        Assert.Equal(4, parsed.RootElement.GetProperty("extra").GetProperty("x").GetInt32());
+        Assert.Throws<InvalidOperationException>(() => SqlServerStages.StageQtyFormulas("{", "=1+2"));
     }
 
     [Fact]
@@ -48,6 +65,14 @@ public sealed class StageAllocationCommandPolicyTests
         Assert.Equal(-1.235d, StageAllocationCommandPolicy.ScaleChild(-1.2345d, 1m, 1m), 10);
         Assert.Equal(3d, StageAllocationCommandPolicy.ScaleChild(12d, 8m, 2m), 10);
         Assert.Equal(12d, StageAllocationCommandPolicy.ScaleChild(12d, 0.000001m, 2m));
+
+        // A no-op is the exact native value, not just the same displayed qty.
+        Assert.True(SqlServerStages.MatchesNativeStageChildQuantity(3d, 3d));
+        Assert.False(SqlServerStages.MatchesNativeStageChildQuantity(3.0000001d, 3d));
+        Assert.False(SqlServerStages.MatchesNativeStageChildQuantity(null, 0d));
+        Assert.False(SqlServerStages.MatchesNativeStageChildQuantity(-0d, 0d));
+        Assert.True(SqlServerStages.MatchesNativeStageChildQuantity(-0d, -0d));
+        Assert.False(SqlServerStages.MatchesNativeStageChildQuantity(double.NaN, double.NaN));
     }
 
     [Fact]

@@ -27,6 +27,35 @@ public sealed class SqlObjectHeaderCommandTests
     }
 
     [Fact]
+    public void RenameIntentAndInverseOwnOnlyNameAndActiveObject()
+    {
+        var epoch=Guid.NewGuid();
+        var cursor=new SqlWriteFeedCursor(epoch,10,2,123);
+        var owner=Guid.NewGuid();
+        var nonce=Guid.NewGuid().ToString("N");
+        var basis=new SqlServerWorkspace.SqlObjectHeaderCommand.RenameBasis(cursor,42," old ");
+        var command=SqlServerWorkspace.SqlObjectHeaderCommand.CreateRename(nonce,basis," new ",Guid.NewGuid(),owner);
+        var change=Assert.Single(command.Intent.Changes);
+        Assert.Equal("name",change.Target.Field);
+        Assert.Equal(" old ",change.Expected.Value);
+        Assert.Equal("new",change.Desired.Value);
+        Assert.Equal(new[]{"archived","name"},command.Intent.Expectations.Select(c=>c.Target.Field).ToArray());
+        var scopes=command.PrepareScope(command.Intent).Requests;
+        Assert.Equal(3,scopes.Count);
+        Assert.Contains(scopes,r=>r.Key==new SqlWriteScopeKey(SqlWriteEntity.Object,42,SqlWriteScopeRole.State) &&
+            r.Mode==SqlWriteLockMode.Shared);
+        Assert.Contains(scopes,r=>r.Key==new SqlWriteScopeKey(SqlWriteEntity.Object,42,SqlWriteScopeRole.Field,"name"));
+        var result=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(command.Intent,[new(change.Target,change.Expected,change.Desired)]));
+        var inverse=command.CreateInverse(owner,result,Guid.NewGuid());
+        var reversed=Assert.Single(inverse.Intent.Changes);
+        Assert.Equal(change.Desired,reversed.Expected);
+        Assert.Equal(change.Expected,reversed.Desired);
+        Assert.Throws<ArgumentException>(()=>SqlServerWorkspace.SqlObjectHeaderCommand.CreateRename(
+            nonce,basis,new string('x',256),Guid.NewGuid(),owner));
+    }
+
+    [Fact]
     public void DialogNameEditDoesNotNormalizeUnchangedNativeFields()
     {
         var tag = new SqlServerWorkspace.SqlObjectHeaderCommand.TagEvidence("",null,null);

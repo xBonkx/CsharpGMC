@@ -157,6 +157,8 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
             token.ThrowIfCancellationRequested();
         }
         var after = SqlStageTargetCommand.ReadNative(conn, tx, h, token, expectStage: false);
+        if (refreshParent)
+            SqlStageTargetCommand.RequireCanonicalParentMoney(conn, tx, h.FullId, after, token);
         return Intent.Changes.ToDictionary(c => c.Target, c => c.Target.Field switch
         {
             "stage_exists" => SqlWriteValue.From(after.Stages.Any(s => s.Id == h.StageId)),
@@ -204,6 +206,8 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
             if (saved != expected)
                 throw new InvalidDataException("Изменены посторонние денежные данные этапа.");
         }
+        if (refreshParent)
+            SqlStageTargetCommand.RequireCanonicalParentMoney(conn, tx, h.FullId, after, default);
         return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected,
             c.Target.Field switch
             {

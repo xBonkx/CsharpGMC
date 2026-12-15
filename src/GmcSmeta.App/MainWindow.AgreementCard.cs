@@ -41,7 +41,12 @@ public partial class MainWindow
         EndPageRename();
         _selectedObject = target;
         _openDocumentId = null;
-        var page = new AgreementCardView(connection, target.Id, legalId);
+        var mode = CurrentMode;
+        AgreementCardView? page = null;
+        page = new AgreementCardView(connection, target.Id, legalId, legacyAdmission: () =>
+            !_startupClosed && SqlWritesEnabled && _sqlConnectionString == connection &&
+            CurrentMode == mode && ReferenceEquals(PageHost.Content, page) &&
+            _selectedObject?.Id == target.Id && _objects.Any(o => o.Id == target.Id && !o.Archived));
         page.BackRequested += () =>
         {
             if (ReferenceEquals(PageHost.Content, page)) ReloadAndSelect(target.Id);

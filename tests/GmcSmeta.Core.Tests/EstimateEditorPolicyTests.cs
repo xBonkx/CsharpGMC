@@ -81,7 +81,12 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("if (_serverConflict) RunRequestedRefreshNow();", owner);
         Assert.Contains("originals.AdditionalText[(row.Id, field)]", owner);
         Assert.Contains("SqlSchema32NoteCommand.CreateGroup", owner);
-        Assert.Contains("await SaveScopedColorAsync(snapshot, ids, color)", Source("EstimateView.TemporaryView.cs"));
+        Assert.Contains("await SaveScopedColorAsync(snapshot, ids, color, groupKeys, systemIds)", Source("EstimateView.TemporaryView.cs"));
+        Assert.Contains("SqlCostGroupOriginal.FromOwnedEstimateColors(rows, groupKeys, systemIds)", owner);
+        Assert.Contains("requireUnsignedColor: true", owner);
+        Assert.Contains("estimateColorIds: noteOnly || document.Locked ? null", owner);
+        Assert.Contains("colorIds.Where(id => !additionalText.ContainsKey((id, \"cost_color\")))", owner);
+        Assert.Contains("field: \"cost_color\", allowIneligible: true", owner);
         Assert.Contains("originals.Numbers.ContainsKey((row.Id, field))", owner);
         Assert.Contains("SqlSchema32NoteCommand.Create", owner);
         Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogical", owner);
@@ -93,6 +98,10 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("CanPasteScopedNumber", Source("EstimateView.Undo.cs"));
         Assert.Contains("ScopedPasteReady()", Source("EstimateView.TemporaryView.cs"));
         var paste = Source("EstimateView.Work.cs");
+        Assert.Contains("var scopedNonce = _scopedReadNonce;", paste);
+        Assert.Contains("var scopedCursor = _scopedCursor;", paste);
+        Assert.Contains("scopedNonce != _scopedReadNonce", paste);
+        Assert.Contains("ReferenceEquals(scopedCursor, _scopedCursor)", paste);
         Assert.Contains("ReferenceEquals(scopedOriginals, _scopedCells)", paste);
         Assert.Contains("await SubmitScopedCellAsync(prepared", paste);
         Assert.True(paste.IndexOf("var prepared = PrepareScopedNumeric(field, inputs)", StringComparison.Ordinal) <
@@ -114,8 +123,20 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("receipt.UnknownCommit", owner);
         var financial = Source("EstimateView.ScopedDiscount.cs");
         Assert.Contains("_scopedCellReadbacks.Values.All", financial);
+        // Keep only the latest confirmed logical cell, not two independent
+        // scalar/formula values that could match a different row identity.
+        Assert.Contains("_scopedCellReadbacks[receipt.Changes[0].Target] = (prepared.Adapter, receipt);", financial);
+        Assert.Contains("burstNumber.MatchesOwnedReadback(cell.Receipt, burstCells.Numbers)", financial);
+        Assert.Contains("cell.Receipt.Changes.All(burstCells.Matches)", financial);
+        Assert.DoesNotContain("_scopedCellReadbacks[change.Target] = change", financial);
         Assert.Contains("pending.CellBurst", financial);
         Assert.Contains("GetOrCreateScopedQueue", financial);
+        Assert.Contains("!ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch)", owner);
+        Assert.Contains("!ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch)", financial);
+        Assert.Contains("_scopedReadNonce == nonce && _sqlConnectionString == connectionString", financial);
+        Assert.Contains("_scopedCursor is { IsPartial: false } cursor && cursor.ProtocolEpoch == epoch", financial);
+        Assert.Contains("prepared.Intent.ClientSessionId == _scopedSession && prepared.Intent.ProtocolEpoch == epoch", financial);
+        Assert.Contains("Volatile.Read(ref _pendingWrites) == 0 && ScopedQueuePending == 0", financial);
         Assert.Contains("TryGetConfirmedBurstNumber", Source("EstimateView.Formulas.cs"));
         Assert.Contains("loaded.Cells?.Matches(change)", Source("EstimateView.ScopedDiscount.cs"));
         // A cell-only WPF commit can retain an idle row transaction.
@@ -149,6 +170,17 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("notes.Add(note.PositionId, note)", owner[noteOnly..endNote]);
         Assert.DoesNotContain("numbers.Add", owner[noteOnly..endNote]);
         Assert.DoesNotContain("additionalText.Add", owner[noteOnly..endNote]);
+        Assert.Contains("noteOnly: metadata.Kind != \"kp\" || metadata.IsStage", financial);
+        Assert.Contains("noteOnly ? Array.Empty<long>()", owner);
+        Assert.Contains("noteOnly ? SqlPositionFeedFields.Note", owner);
+        Assert.Contains("(!_inlineStagesOn || field == \"note\" && ScopedInlineNoteReady)", owner);
+        Assert.Contains("ReferenceEquals(burst.StageSnapshot, _inlineStagesOn ? _inlineStagesData : null)", owner);
+        Assert.Contains("_stageEditSession is null", owner);
+        Assert.Contains("_scopedCellBurst is { Running: false, StageSnapshot: not null }", owner);
+        var stageMode = Source("EstimateView.InlineStages.cs");
+        Assert.Contains("_scopedCellBurst is not null || _stageReadbackRequired", stageMode);
+        Assert.Contains("_scopedCellBurst is null && !_stageReadbackRequired", stageMode);
+        Assert.Contains("_scopedCellBurst is { Running: true } || (_scopedCellBurst is not null && !_refreshing)", stageMode);
     }
 
     private static string Source(string name)

@@ -105,9 +105,17 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("SqlContractDiscountCommand.CaptureInSnapshot", scoped);
         Assert.Contains("includeDiscount: true", scoped);
         Assert.Contains("CreateOwnedSchema32(nonce, original", scoped);
-        Assert.Contains("EnqueueScoped(prepared, _scopedOrder.Reserve())", scoped);
+        Assert.Contains("EnqueueScoped(prepared, reservation)", scoped);
         Assert.Contains("ReconcileOwnedSchema32(connectionString, nonce, prepared.Intent)", scoped);
         var dispatch = scoped[scoped.IndexOf("private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync", StringComparison.Ordinal)..];
+        var ownerCheck = dispatch.IndexOf("!ScopedQueueIntentCurrent(prepared, connectionString, nonce, epoch)", StringComparison.Ordinal);
+        var reserve = dispatch.IndexOf("var reservation = _scopedOrder.Reserve();", StringComparison.Ordinal);
+        var enqueue = dispatch.IndexOf("completion = queue.EnqueueScoped(prepared, reservation);", StringComparison.Ordinal);
+        var wait = dispatch.IndexOf("var receipt = await completion;", StringComparison.Ordinal);
+        Assert.True(ownerCheck >= 0 && reserve > ownerCheck && enqueue > reserve && wait > enqueue);
+        Assert.Contains("unknown = reservation.HasQueueAdmission;", dispatch);
+        Assert.Contains("reservation.DiscardIfUnused();", dispatch);
+        Assert.DoesNotContain("reservation.Dispose()", dispatch);
         Assert.Contains("unknown = receipt.UnknownCommit || execution?.State == SqlWriteExecutionState.Unconfirmed", dispatch);
         Assert.DoesNotContain("unknown = receipt.UnknownCommit || execution is null", dispatch);
         Assert.DoesNotContain("if (unknown || execution is null)", dispatch);
@@ -162,6 +170,10 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, _contractId, metadata.Kind, ct,", scoped);
         Assert.Contains("stageGroupHint: metadata.IsStage || document.MoneyFromStages", scoped);
         Assert.Contains("!articleCommand.MatchesReadbackOwner(articles)", scoped);
+        Assert.Contains("change.Target.Field == \"smr_mode\" && modeCommand.MatchesReadbackOwner(articles)", scoped);
+        Assert.Contains("discountCommand.MatchesReadback(discount, pending.Receipt)", scoped);
+        Assert.Contains("if (pending.Command.Adapter is not SqlTotalsArticleCommand) return false;", scoped);
+        Assert.DoesNotContain("discount.Acts.Any(act => act.Id == change.Target.Id", scoped);
         Assert.Contains("loaded.ArticlesAdmitted ? loaded.ArticleOriginal : null", Source("EstimateView.xaml.cs"));
         var totals = Source("EstimateView.CostTotals.cs");
         Assert.Contains("SqlServerCostTotals.CaptureOwnedTotalsAsync", totals);
@@ -184,7 +196,8 @@ public sealed class EstimateDocumentActionsSourceTests
         var structure = Source("EstimateView.ScopedStructure.cs");
         Assert.Contains("SqlSectionOrderOriginal.MatchesDisplayedTree", structure);
         Assert.Contains("captureNativeSectionOrders: true", scoped);
-        Assert.Contains("SqlSectionRenameOriginal.FromDisplayed(_scopedStructureIdentity!, snapshot", structure);
+        Assert.Contains("SqlSectionRenameOriginal.FromDisplayed(context.Identity, snapshot", structure);
+        Assert.Contains("prompt.RawValue == original.Name", structure);
         Assert.Contains("SqlSectionOrderOriginal.FromDisplayed(_scopedStructureIdentity!, snapshot)", structure);
         Assert.Contains("structureIdentity = SqlSectionOrderOriginal.ReadOwnedIdentity", scoped);
         Assert.DoesNotContain("!selection[0].IsSystem && _scopedArticleOriginal is null", structure);
@@ -211,7 +224,7 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("await RenameScopedSectionAsync()", Source("EstimateView.Sections.cs"));
         Assert.Contains("await MoveScopedSelectionAsync(direction)", Source("EstimateView.Sections.cs"));
         Assert.Contains("await MoveScopedSectionToAnchorAsync()", Source("EstimateView.SectionOrder.cs"));
-        Assert.Contains("ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct, out restoredIdentity)", scoped);
+        Assert.Contains("ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct, out restoredIdentity,out createdPosition)", scoped);
         Assert.Contains("positions.CreateInverse(_scopedSession", scoped);
         var stages = Source("EstimateView.ScopedStages.cs");
         Assert.Contains("CaptureOwnedStageDistributionAsync", stages);
@@ -224,7 +237,7 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("SqlStageDeleteCommand.CreateOwnedSchema32", stages);
         Assert.Contains("deletion.ReadReceiptValues", stages);
         Assert.Contains("_scopedReadNonce is null", cells);
-        Assert.Contains("AcceptStageCell(snapshot, row, index, source, change, input)", Source("EstimateView.InlineStages.cs"));
+        Assert.Contains("AcceptStageCell(snapshot, row, index, source, change, input, graph)", Source("EstimateView.InlineStages.cs"));
         Assert.Contains("await SubmitScopedEstimateAsync", stages);
         Assert.Contains("MatchesScopedAllocation", stages);
         Assert.Contains("allocation.ReadReceiptValues", stages);

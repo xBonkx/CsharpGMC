@@ -10,9 +10,12 @@ namespace GmcSmeta.App;
 public partial class ContractActsWorkspace
 {
     private string? _ownedKs2Nonce;
+    private SqlWriteFeedCursor? _ownedKs2LaunchCursor;
     private Window? _ownedKs2Host;
     private DispatcherTimer? _ownedProgressTimer;
     private SqlWriteFeedCursor? _ownedProgressCursor;
+    // Observation survives an invalidated/failed UI publication; it is not export admission.
+    private SqlWriteFeedCursor? _ownedProgressObserved;
     private IReadOnlySet<string>? _ownedProgressKinds;
     private Guid? _ownedProgressEpoch;
     private readonly SemaphoreSlim _ownedProgressReadGate = new(1, 1);
@@ -51,16 +54,23 @@ public partial class ContractActsWorkspace
         var connection = _connectionString;
         var contract = _contractId;
         var displayed = _ownedProgressCursor;
+        var observed = _ownedProgressObserved;
+        var launch = _ownedKs2LaunchCursor;
+        var editor = EmbeddedEditor.ScopedReadCursor;
         var kinds = _ownedProgressKinds;
         var epoch = _ownedProgressEpoch;
         var previous = _summary;
         using var cancellation = new CancellationTokenSource();
         _summaryCancellation = cancellation;
         var token = cancellation.Token;
-        bool Current() => !token.IsCancellationRequested && version == _summaryVersion &&
+        bool SameRequest() => !token.IsCancellationRequested && version == _summaryVersion &&
             OwnedProgressVisible && nonce == _ownedKs2Nonce && connection == _connectionString &&
-            contract == _contractId && ReferenceEquals(previous, _summary) &&
-            ReferenceEquals(displayed, _ownedProgressCursor);
+            contract == _contractId && ReferenceEquals(launch, _ownedKs2LaunchCursor) &&
+            ReferenceEquals(editor, EmbeddedEditor.ScopedReadCursor);
+        bool Current() => SameRequest() && ReferenceEquals(previous, _summary) &&
+            ReferenceEquals(displayed, _ownedProgressCursor) &&
+            ReferenceEquals(observed, _ownedProgressObserved);
+        var publishing = false;
         try
         {
             await _ownedProgressReadGate.WaitAsync(token);
@@ -75,6 +85,12 @@ public partial class ContractActsWorkspace
                         probeCursor: previous is not null ? displayed : null, probeKinds: kinds);
                     if (epoch is Guid expected)
                         SqlWorkspaceStartupAdmission.RequireEpoch(expected, checkpoint.Cursor.ProtocolEpoch);
+                    var cursor = checkpoint.Cursor;
+                    if (launch is null || !cursor.IsCompletedContinuationOf(launch) ||
+                        displayed is not null && !cursor.IsCompletedContinuationOf(displayed) ||
+                        observed is not null && !cursor.IsCompletedContinuationOf(observed) ||
+                        editor is not null && !cursor.IsCompletedContinuationOf(editor))
+                        throw new SqlWriteDependencyException("Изменилось поколение журнала сводной КС-2.");
                     if (checkpoint.Unchanged)
                         return (Checkpoint: checkpoint, Summary: (SqlServerActs.SummaryData?)null,
                             Extras: (IReadOnlyList<SqlServerActs.ExtraRow>?)null, Totals: (ContractTotals?)null);
@@ -91,6 +107,8 @@ public partial class ContractActsWorkspace
             if (!Current() || Window.GetWindow(this) is not { IsActive: true } ||
                 Mouse.LeftButton != MouseButtonState.Released ||
                 SummaryGrid.IsMouseCaptureWithin || System.Windows.Interop.ComponentDispatcher.IsThreadModal) return;
+            publishing = true;
+            _ownedProgressObserved = result.Checkpoint.Cursor;
             if (result.Summary is { } summary)
                 PublishProgress(summary, result.Extras!, result.Totals, "");
             _ownedProgressCursor = result.Checkpoint.Cursor;
@@ -101,7 +119,9 @@ public partial class ContractActsWorkspace
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            if (!Current()) return;
+            // PublishProgress clears the old references before binding. A failed
+            // bind is still this request, not a stale result that can be ignored.
+            if (publishing ? !SameRequest() : !Current()) return;
             _ownedProgressCursor = null;
             _ownedProgressKinds = null;
             SummarySourceText.Text = "Сводная: ошибка чтения — " + ex.Message;
@@ -114,20 +134,41 @@ public partial class ContractActsWorkspace
 
     // This is the explicitly admitted owned schema32 mode only. It must not
     // mount the legacy overview, settings, or progress readers alongside KS2.
-    internal void BindOwnedKs2(string connection, string nonce, int contractId, string title)
+    internal void BindOwnedKs2(string connection, string nonce, int contractId, string title, SqlWriteFeedCursor launchCursor)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(connection, nonce);
-        if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
+        ArgumentNullException.ThrowIfNull(launchCursor);
+        if (launchCursor.IsPartial || contractId <= 0) throw new ArgumentException("Требуется исходный снимок договора КС-2.");
         if (_bound)
         {
-            if (_ownedKs2Nonce != nonce || _contractId != contractId || _connectionString != connection)
+            if (_ownedKs2Nonce != nonce || _contractId != contractId || _connectionString != connection ||
+                _ownedKs2LaunchCursor is not { } prior ||
+                !prior.IsCompletedContinuationOf(launchCursor) && !launchCursor.IsCompletedContinuationOf(prior))
                 throw new InvalidOperationException("Контекст КС-2 изменился. Откройте договор заново.");
+            if (launchCursor.Version > prior.Version)
+            {
+                // The host can own a command before the editor reserves its FIFO ticket.
+                // Do not change the command's launch floor during that interval.
+                if (_creatingAct || _treeCommandPending)
+                    throw new InvalidOperationException("Завершите текущую команду КС-2 перед обновлением договора.");
+                // Both consumers must admit the same owner generation before
+                // the host advances its floor. A busy editor keeps its input.
+                EmbeddedEditor.AdmitOwnedWorkspaceLaunch(connection, nonce, contractId, title, launchCursor);
+                _ownedKs2LaunchCursor = launchCursor;
+                if (_ownedProgressCursor is not { } current || !current.IsCompletedContinuationOf(launchCursor))
+                {
+                    CancelSummaryRead();
+                    _ownedProgressCursor = null;
+                    _ownedProgressKinds = null;
+                }
+            }
             if (ActsPage.IsVisible) EmbeddedEditor.RefreshOnTabReturn();
             else ResumeSummaryIfNeeded();
             return;
         }
 
         _ownedKs2Nonce = nonce;
+        _ownedKs2LaunchCursor = launchCursor;
         _bound = true;
         _connectionString = connection;
         _contractId = contractId;
@@ -139,12 +180,16 @@ public partial class ContractActsWorkspace
         EmbeddedEditor.ShowActSelector(true);
         EmbeddedEditor.ShowListToggle(false);
         Loaded += (_, _) => AttachOwnedKs2CloseGuard();
-        Unloaded += (_, _) => DetachOwnedKs2CloseGuard();
+        Unloaded += (_, _) => ReleaseOwnedKs2CloseGuardIfSettled();
+        EmbeddedEditor.ActsChanged += (_, _) =>
+        {
+            if (!IsLoaded) ReleaseOwnedKs2CloseGuardIfSettled();
+        };
         AttachOwnedKs2CloseGuard();
 
         // The editor obtains its own authoritative Snapshot and verified
         // cursor before exposing writes; no revision is synthesized here.
-        _ = EmbeddedEditor.BindOwnedSchema32EditableAsync(connection, nonce, contractId, title, 0);
+        _ = EmbeddedEditor.BindOwnedSchema32EditableAsync(connection, nonce, contractId, title, 0, launchCursor);
     }
 
     private void EnsureOwnedKs3(string nonce)
@@ -156,6 +201,16 @@ public partial class ContractActsWorkspace
         overview.CanNavigate = () => ReferenceEquals(_allActs, overview) && IsLoaded && IsVisible &&
             ActsPage.IsVisible && !_creatingAct && !_treeCommandPending && EmbeddedEditor.CanNavigateWorkspace;
         overview.CanMutate = () => false;
+        // The tree is read-only for group mutations; its current legal
+        // snapshot still supplies the existing editor's create button.
+        overview.OverviewReadCompleted += (_, _) =>
+        {
+            if (ReferenceEquals(_allActs, overview)) RefreshCreationSources(overview);
+        };
+        overview.StateChanged += (_, _) =>
+        {
+            if (ReferenceEquals(_allActs, overview)) UpdateTreeCommandState();
+        };
         overview.OpenOwnedReadOnlyAct = target => OpenOwnedLinkedKs2(overview, target);
         overview.ReportRequested += (_, report) =>
         {
@@ -180,36 +235,72 @@ public partial class ContractActsWorkspace
 
     private bool OpenOwnedLinkedKs2(AllContractActsWindow overview, AllContractActsWindow.OwnedReadOnlyActTarget target)
     {
+        if (_ownedKs2LaunchCursor is not { IsPartial: false } launchFloor || target.Cursor.IsPartial)
+            return false;
+        // A proven unchanged tree can retain an earlier published cursor.
+        // Keep its exact member, but read at least the newer admitted floor.
+        var readFloor = target.Cursor.IsCompletedContinuationOf(launchFloor) ? target.Cursor
+            : launchFloor.IsCompletedContinuationOf(target.Cursor) ? launchFloor : null;
+        if (readFloor is null) return false;
+
         bool StaleTarget() => !ReferenceEquals(_allActs, overview) || !IsLoaded || !IsVisible ||
             !ActsPage.IsVisible ||
             target.Nonce != _ownedKs2Nonce || target.Connection != _connectionString ||
             target.OverviewDocumentId != _contractId || target.Act.ContractId <= 0 ||
             target.Act.ContractId > int.MaxValue ||
+            !ReferenceEquals(launchFloor, _ownedKs2LaunchCursor) ||
             !ReferenceEquals(target.Cursor, overview.ScopedOverviewCursor);
         if (StaleTarget() || !EmbeddedEditor.TryCommitWorkspaceNavigation() || StaleTarget()) return false;
         var editor = new ActsEditorView();
         editor.ShowActSelector(false);
         editor.ShowListToggle(false);
         var popup = CreateOwnedKsWindow("КС-2 · только просмотр", editor);
+        // Loaded may run after a cached tab has gone away and come back.
+        // Observe departure only while preparing this read-only launch.
+        var launchInvalidated = false;
+        void PageVisibilityChanged(object sender, DependencyPropertyChangedEventArgs args)
+        {
+            if (!ActsPage.IsVisible) launchInvalidated = true;
+        }
+        void WorkspaceUnloaded(object sender, RoutedEventArgs args) => launchInvalidated = true;
         RoutedEventHandler? load = null;
-        load = async (_, _) =>
+        void StopWatchingLaunch()
         {
             popup.Loaded -= load;
+            ActsPage.IsVisibleChanged -= PageVisibilityChanged;
+            Unloaded -= WorkspaceUnloaded;
+        }
+
+        load = async (_, _) =>
+        {
+            StopWatchingLaunch();
+            if (launchInvalidated || StaleTarget() || !ReferenceEquals(popup.Owner, Window.GetWindow(this)))
+            {
+                launchInvalidated = true;
+                popup.Close();
+                return;
+            }
             try
             {
                 await editor.BindOwnedLinkedSchema32ReadOnlyAsync(target.Connection, target.Nonce,
-                    target.OverviewDocumentId, target.AgreementId, checked((int)target.Act.ContractId),
-                    target.Act.SourceName, target.Act.Id, target.Cursor);
+                    target.OverviewDocumentId, target.AgreementId, target.Act, readFloor);
             }
             catch (Exception ex)
             {
                 if (popup.IsLoaded) popup.Title = "Не удалось открыть КС-2: " + ex.Message;
             }
         };
+        ActsPage.IsVisibleChanged += PageVisibilityChanged;
+        Unloaded += WorkspaceUnloaded;
         popup.Loaded += load;
-        popup.Closed += (_, _) => popup.Content = null;
-        popup.Show();
-        return true;
+        popup.Closed += (_, _) =>
+        {
+            StopWatchingLaunch();
+            popup.Content = null;
+        };
+        try { popup.Show(); }
+        catch { StopWatchingLaunch(); throw; }
+        return !launchInvalidated;
     }
 
     private Window CreateOwnedKsWindow(string title, object content) => new()
@@ -225,31 +316,79 @@ public partial class ContractActsWorkspace
     private void AttachOwnedKs2CloseGuard()
     {
         var host = Window.GetWindow(this);
-        if (ReferenceEquals(host, _ownedKs2Host)) return;
+        if (host is null || ReferenceEquals(host, _ownedKs2Host)) return;
         DetachOwnedKs2CloseGuard();
         _ownedKs2Host = host;
-        if (host is not null) host.Closing += GuardOwnedKs2Close;
+        host.Closing += GuardOwnedKs2Close;
+        host.Closed += OwnedKs2HostClosed;
+    }
+
+    // Navigation can unload a cached editor while its SQL outcome is still
+    // pending. Keep the original window protected until that owner settles.
+    private bool HasPendingOwnedWorkspaceOutcome =>
+        _creatingAct || _treeCommandPending || EmbeddedEditor.HasPendingOwnedKs2Outcome;
+
+    private void ReleaseOwnedKs2CloseGuardIfSettled()
+    {
+        if (!HasPendingOwnedWorkspaceOutcome) DetachOwnedKs2CloseGuard();
+    }
+
+    private void OwnedKs2HostClosed(object? sender, EventArgs e)
+    {
+        if (ReferenceEquals(sender, _ownedKs2Host)) DetachOwnedKs2CloseGuard();
     }
 
     private void DetachOwnedKs2CloseGuard()
     {
-        if (_ownedKs2Host is { } host) host.Closing -= GuardOwnedKs2Close;
+        if (_ownedKs2Host is { } host)
+        {
+            host.Closing -= GuardOwnedKs2Close;
+            host.Closed -= OwnedKs2HostClosed;
+        }
         _ownedKs2Host = null;
     }
 
     private void GuardOwnedKs2Close(object? sender, CancelEventArgs args)
     {
-        if (!EmbeddedEditor.HasPendingOwnedKs2Outcome) return;
+        if (!HasPendingOwnedWorkspaceOutcome)
+        {
+            if (!IsLoaded) ReleaseOwnedKs2CloseGuardIfSettled();
+            return;
+        }
         args.Cancel = true;
-        EmbeddedEditor.ReportPendingOwnedKs2Close();
+        EmbeddedEditor.ReportPendingOwnedKs2Close(_creatingAct || _treeCommandPending);
     }
 }
 
 public partial class ActsEditorView
 {
-    internal bool HasPendingOwnedKs2Outcome =>
-        _scopedReadNonce is not null && (ActWritePending || _scopedPending is not null);
+    internal void AdmitOwnedWorkspaceLaunch(string connection, string nonce, int contractId, string title,
+        SqlWriteFeedCursor launchCursor)
+    {
+        if (launchCursor.IsPartial || !_scopedEditable || _scopedReadNonce != nonce ||
+            _connectionString != connection || _contractId != contractId || _ownedLinkedAct is not null)
+            throw new SqlWriteDependencyException("Изменился владелец рабочего пространства КС-2.");
 
-    internal void ReportPendingOwnedKs2Close() =>
-        SetStatus("Сначала завершите сверку записи КС-2.", true);
+        // A newer displayed snapshot already proves the incoming floor. Do
+        // not reset a valid editor, its undo or an in-flight save needlessly.
+        if (ScopedReadCursor is { IsPartial:false } displayed && displayed.IsCompletedContinuationOf(launchCursor))
+            return;
+
+        if (!TryCommitWorkspaceNavigation())
+            throw new InvalidOperationException("Завершите ввод и сверку КС-2 перед обновлением договора.");
+
+        // The existing binder preserves the latest complete observation,
+        // revokes stale admission and reloads the exact selected act (or
+        // defers that read while hidden). No legacy writer or replay.
+        _ = BindOwnedSchema32EditableAsync(connection, nonce, contractId, title, SelectedActId, launchCursor);
+    }
+
+    internal bool HasPendingOwnedKs2Outcome =>
+        _scopedReadNonce is not null && (ActWritePending || _scopedPending is not null || _actLoadRequired ||
+            ScopedChargeHasPendingInput() || GridEditInteraction.HasPendingEdit(ActGrid));
+
+    internal void ReportPendingOwnedKs2Close(bool workspaceCommandPending = false) =>
+        SetStatus(workspaceCommandPending || ActWritePending || _scopedPending is not null || _actLoadRequired
+            ? "Сначала завершите команду и сверку записи КС-2."
+            : "Сначала завершите или отмените ввод в КС-2.", true);
 }

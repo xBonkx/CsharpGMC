@@ -68,8 +68,12 @@ public static partial class SqlServerProcurement
         IReadOnlyList<SheetRow> rows, IReadOnlyList<SheetCandidate> candidates, bool contractLocked)
     {
         var byId = candidates.ToDictionary(x => x.Id);
-        var byKey = candidates.GroupBy(x => SheetKey(x.System, x.Name, x.Unit, x.Quantity))
-            .ToDictionary(g => g.Key, g => g.ToArray());
+        // Explicit IDs never fall back to a composite key. Build that index
+        // only for a sheet that actually contains a row without an ID.
+        var byKey = rows.Any(r => r.PositionId is null)
+            ? candidates.GroupBy(x => SheetKey(x.System, x.Name, x.Unit, x.Quantity))
+                .ToDictionary(g => g.Key, g => g.ToArray())
+            : null;
         var result = new List<SheetDecision>(rows.Count);
         for (var i = 0; i < rows.Count; i++)
         {
@@ -100,14 +104,14 @@ public static partial class SqlServerProcurement
             SheetCandidate? candidate = null;
             if (row.PositionId is long explicitId)
             {
-                if (!byId.TryGetValue(explicitId, out candidate) ||
+                if (explicitId <= 0 || !byId.TryGetValue(explicitId, out candidate) ||
                     SheetKey(candidate.System, candidate.Name, candidate.Unit, candidate.Quantity) != key)
                 {
                     result.Add(Block("ID не найден в договоре или реквизиты позиции отличаются.", explicitId));
                     continue;
                 }
             }
-            else if (!byKey.TryGetValue(key, out var matches) || matches.Length == 0)
+            else if (byKey is null || !byKey.TryGetValue(key, out var matches) || matches.Length == 0)
             {
                 result.Add(Block("Строка не найдена; автоматическое добавление вне КП запрещено."));
                 continue;
@@ -185,9 +189,12 @@ public static partial class SqlServerProcurement
 
     private static (bool Locked, List<SheetCandidate> Candidates) SheetSnapshot(
         SqlConnection conn, SqlTransaction? tx, int contractId, int? rowLimit = null,
-        bool ownedSnapshot = false, CancellationToken token = default, IReadOnlyList<long>? invoiceTargets = null)
+        bool ownedSnapshot = false, CancellationToken token = default, IReadOnlyList<long>? invoiceTargets = null,
+        bool requireExactTargets = false, SqlFeedProjectionBudget? budget = null)
     {
         token.ThrowIfCancellationRequested();
+        if (ownedSnapshot != (budget is not null))
+            throw new InvalidOperationException("Owned sheet reads require one shared projection budget.");
         bool locked;
         using (var contract = new SqlCommand(
             "SELECT c.locked FROM dbo.contracts c" + (tx is null || ownedSnapshot ? "" : " WITH (UPDLOCK,HOLDLOCK)") +
@@ -203,39 +210,66 @@ public static partial class SqlServerProcurement
         var result = new List<SheetCandidate>();
         if(invoiceTargets is not null && (!ownedSnapshot || invoiceTargets.Count is <1 or >MaxOwnedSheetInvoiceRows))
             throw new SqlWriteDependencyException("Недопустимый ограниченный набор счетов.");
-        string[] targetParameters = invoiceTargets is null ? [] : Enumerable.Range(0,invoiceTargets.Count)
-            .Select(i => "@invoiceTarget"+i.ToString(CultureInfo.InvariantCulture)).ToArray();
-        using (var cmd = new SqlCommand(
-            (rowLimit.HasValue ? "SELECT TOP (@rowLimit) " : "SELECT ") + "p.id,sy.name,p.name,p.unit,p.qty,pr.supplier_id,ISNULL(sup.name,N'')," +
-            "ISNULL(pr.stage,N''),ISNULL(pr.order_ref,N''),ISNULL(pr.invoice_ref,N'')," +
-            "COALESCE(pr.cost_price,p.purchase_price),pr.due_date,ISNULL(pr.replacement,N''),ISNULL(pr.note,N'')," +
-            "CASE WHEN "+SheetLinkedSql(protectUntilCommit:false)+" THEN 1 ELSE 0 END AS linked " +
-            "FROM dbo.positions p" + (tx is null || ownedSnapshot ? "" : " WITH (UPDLOCK,HOLDLOCK)") +
-            " JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "LEFT JOIN dbo.procurement pr ON pr.position_id=p.id " +
-            "LEFT JOIN dbo.suppliers sup ON sup.id=pr.supplier_id " +
-            "WHERE sy.contract_id=@contract" +
-            (targetParameters.Length==0 ? "" : " AND p.id IN ("+string.Join(",",targetParameters)+")") +
-            " ORDER BY sy.[order],sy.id,p.[order],p.id", conn, tx))
+        // A bounded read transport is not a business write batch. Every chunk
+        // uses the same caller transaction, and no partial candidate set escapes.
+        void ReadCandidates(IReadOnlyList<long>? batch)
         {
-            if (rowLimit is int max) cmd.Parameters.Add("@rowLimit", SqlDbType.Int).Value = max;
-            for(var i=0;i<targetParameters.Length;i++)
-                cmd.Parameters.Add(targetParameters[i],SqlDbType.BigInt).Value=invoiceTargets![i];
-            cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            using var r = SqlReadCancellation.ExecuteReader(cmd,token);
-            while (r.Read())
+            string[] targetParameters = batch is null ? [] : Enumerable.Range(0,batch.Count)
+                .Select(i => "@invoiceTarget"+i.ToString(CultureInfo.InvariantCulture)).ToArray();
+            using (var cmd = new SqlCommand(
+                (rowLimit.HasValue ? "SELECT TOP (@rowLimit) " : "SELECT ") + "p.id,sy.name,p.name,p.unit,p.qty,pr.supplier_id,ISNULL(sup.name,N'')," +
+                "ISNULL(pr.stage,N''),ISNULL(pr.order_ref,N''),ISNULL(pr.invoice_ref,N'')," +
+                "COALESCE(pr.cost_price,p.purchase_price),pr.due_date,ISNULL(pr.replacement,N''),ISNULL(pr.note,N'')," +
+                "CASE WHEN "+SheetLinkedSql(protectUntilCommit:false)+" THEN 1 ELSE 0 END AS linked " +
+                "FROM dbo.positions p" + (tx is null || ownedSnapshot ? "" : " WITH (UPDLOCK,HOLDLOCK)") +
+                " JOIN dbo.systems sy ON sy.id=p.system_id " +
+                "LEFT JOIN dbo.procurement pr ON pr.position_id=p.id " +
+                "LEFT JOIN dbo.suppliers sup ON sup.id=pr.supplier_id " +
+                "WHERE sy.contract_id=@contract" +
+                (targetParameters.Length==0 ? "" : " AND p.id IN ("+string.Join(",",targetParameters)+")") +
+                " ORDER BY sy.[order],sy.id,p.[order],p.id", conn, tx))
+            {
+                if (rowLimit is int max) cmd.Parameters.Add("@rowLimit", SqlDbType.Int).Value =
+                    batch is null ? max : Math.Min(max, batch.Count + 1);
+                for(var i=0;i<targetParameters.Length;i++)
+                    cmd.Parameters.Add(targetParameters[i],SqlDbType.BigInt).Value=batch![i];
+                cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+                using var r = SqlReadCancellation.ExecuteReader(cmd,token);
+                while (r.Read())
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (budget is not null)
+                    {
+                        // Charge every projected text column before materializing
+                        // the candidate; the same budget covers all read chunks.
+                        budget.Charge(r, 1); budget.Charge(r, 2); budget.Charge(r, 3);
+                        budget.Charge(r, 6); budget.Charge(r, 7); budget.Charge(r, 8);
+                        budget.Charge(r, 9); budget.Charge(r, 12); budget.Charge(r, 13);
+                    }
+                    result.Add(new SheetCandidate(
+                        SqlInteger.ReadInt64(r, 0),
+                        r.GetString(1), r.GetString(2), r.GetString(3),
+                        decimal.Round(Convert.ToDecimal(r.GetValue(4), CultureInfo.InvariantCulture), 6),
+                        SqlFlag.Read(r, 14),
+                        r.IsDBNull(5) ? null : SqlInteger.ReadInt64(r, 5),
+                        r.GetString(6), r.GetString(7), r.GetString(8), r.GetString(9),
+                        r.IsDBNull(10) ? null : Convert.ToDecimal(r.GetValue(10), CultureInfo.InvariantCulture),
+                        r.IsDBNull(11) ? null : r.GetDateTime(11),
+                        r.GetString(12), r.GetString(13)));
+                }
+            }
+        }
+        if (invoiceTargets is null) ReadCandidates(null);
+        else
+        {
+            foreach (var batch in invoiceTargets.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
             {
                 token.ThrowIfCancellationRequested();
-                result.Add(new SheetCandidate(
-                    SqlInteger.ReadInt64(r, 0),
-                    r.GetString(1), r.GetString(2), r.GetString(3),
-                    decimal.Round(Convert.ToDecimal(r.GetValue(4), CultureInfo.InvariantCulture), 6),
-                    SqlFlag.Read(r, 14),
-                    r.IsDBNull(5) ? null : SqlInteger.ReadInt64(r, 5),
-                    r.GetString(6), r.GetString(7), r.GetString(8), r.GetString(9),
-                    r.IsDBNull(10) ? null : Convert.ToDecimal(r.GetValue(10), CultureInfo.InvariantCulture),
-                    r.IsDBNull(11) ? null : r.GetDateTime(11),
-                    r.GetString(12), r.GetString(13)));
+                var before = result.Count;
+                ReadCandidates(batch);
+                var received = result.Count - before;
+                if (received > batch.Length || (requireExactTargets && received != batch.Length))
+                    throw new SqlWriteDependencyException("Изменился исходный состав счетов импорта.");
             }
         }
         return (locked, result);
@@ -264,17 +298,45 @@ public static partial class SqlServerProcurement
         }, token);
     }
 
+    // A fully explicit sheet does not need unrelated contract rows. A mixed
+    // or composite sheet still needs the complete candidate set to prove uniqueness.
+    // Deduplicate only the read keys: the planner must still reject repeated input rows.
+    internal static long[]? ExplicitSheetPreviewIds(IReadOnlyList<SheetRow> rows)
+    {
+        if (rows.Count is < 1 or > MaxOwnedSheetRows || rows.Any(r => r.PositionId is not > 0))
+            return null;
+        return rows.Select(r => r.PositionId!.Value).Distinct().OrderBy(id => id).ToArray();
+    }
+
+    internal static SqlFeedProjectionBudget CreateOwnedSheetTextBudget(IReadOnlyList<SheetRow> rows,
+        CancellationToken token = default)
+    {
+        if (rows.Count is < 1 or > MaxOwnedSheetRows)
+            throw new SqlWriteDependencyException("Недопустимый состав строк импорта.");
+        var budget = new SqlFeedProjectionBudget();
+        foreach (var row in rows)
+        {
+            token.ThrowIfCancellationRequested();
+            budget.Charge(row.System.Length); budget.Charge(row.Name.Length); budget.Charge(row.Unit.Length);
+            budget.Charge(row.Supplier.Length); budget.Charge(row.Stage.Length); budget.Charge(row.OrderRef.Length);
+            budget.Charge(row.InvoiceRef.Length); budget.Charge(row.Replacement.Length); budget.Charge(row.Note.Length);
+        }
+        return budget;
+    }
+
     private static OwnedSheetPlan CaptureOwnedSheetPlan(SqlConnection conn, SqlTransaction tx, int contractId,
         SqlWriteFeedCursor cursor, IReadOnlyList<SheetRow> rows, CancellationToken token,
         IReadOnlySet<long>? explicitInvoiceTargets = null)
     {
         token.ThrowIfCancellationRequested();
-        // Full initial preview still supports composite matches. Only the
-        // narrow invoice writer may replace this with its exact explicit IDs.
-        var targetsForRead=explicitInvoiceTargets is null ? null : RequireInvoiceCandidateIds(rows,explicitInvoiceTargets);
+        var budget = CreateOwnedSheetTextBudget(rows, token);
+        // Missing explicit IDs are row-level diagnostics during preview, but
+        // must reject an already prepared invoice operation during revalidation.
+        var targetsForRead=explicitInvoiceTargets is null ? ExplicitSheetPreviewIds(rows) :
+            RequireInvoiceCandidateIds(rows,explicitInvoiceTargets);
         var limit=targetsForRead is null ? MaxOwnedSheetCandidates + 1 : targetsForRead.Length + 1;
         var snapshot = SheetSnapshot(conn, tx, contractId, limit, ownedSnapshot: true, token:token,
-            invoiceTargets:targetsForRead);
+            invoiceTargets:targetsForRead, requireExactTargets:explicitInvoiceTargets is not null, budget:budget);
         if(explicitInvoiceTargets is not null &&
             (snapshot.Candidates.Count!=explicitInvoiceTargets.Count ||
                 !explicitInvoiceTargets.SetEquals(snapshot.Candidates.Select(c=>c.Id))))
@@ -285,6 +347,12 @@ public static partial class SqlServerProcurement
         var ids = decisions.Where(d => d.PositionId.HasValue)
             .Select(d => d.PositionId!.Value).ToHashSet();
         var targets = snapshot.Candidates.Where(c => ids.Contains(c.Id)).OrderBy(c => c.Id).ToArray();
+        // A blocked sheet is diagnostic only. Its rejected explicit IDs
+        // may not exist in this contract, so never include them in a SQL
+        // native proof or resolve suppliers for a non-writable plan.
+        if (decisions.Any(d => d.State == "BLOCKED"))
+            return new OwnedSheetPlan(contractId, cursor, rows, Array.AsReadOnly(decisions.ToArray()),
+                Array.AsReadOnly(targets), [], "");
         var byId = targets.ToDictionary(c => c.Id);
         var names = decisions.Where(d => d.State == "READY" && d.PositionId is long id &&
                 string.IsNullOrWhiteSpace(byId[id].Supplier))
@@ -334,7 +402,7 @@ public static partial class SqlServerProcurement
         int contractId, IReadOnlySet<long> ids, CancellationToken token, bool preserveOthersOnly = false)
     {
         if (ids.Count == 0) return "";
-        if (ids.Count > 2500 || ids.Any(id => id <= 0))
+        if (ids.Count > MaxOwnedSheetRows || ids.Any(id => id <= 0))
             throw new SqlWriteDependencyException("Недопустимый состав строк импорта.");
         // Exact native positive integers only; no external text in SQL.
         var idList = string.Join(",",ids.OrderBy(id => id).Select(id =>
@@ -387,7 +455,7 @@ public static partial class SqlServerProcurement
     public static SqlServerDatabase.SaveResult ApplySheet(string connectionString, int contractId,
         IReadOnlyList<SheetRow> rows, string expectedRevision)
     {
-        if (rows.Count is 0 or > 2500)
+        if (rows.Count is 0 or > MaxOwnedSheetRows)
             return SqlServerDatabase.SaveResult.Fail("Допускается 1–2500 строк за одну операцию.", expectedRevision);
         RequirePilotWrite(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);

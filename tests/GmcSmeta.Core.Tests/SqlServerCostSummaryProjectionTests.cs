@@ -218,6 +218,24 @@ public sealed class SqlServerCostSummaryProjectionTests
         Assert.Equal(154.31m, SqlServerCostOperations.PriceFromFactor(123.45m, 1.25m));
         Assert.Equal(154m, SqlServerCostOperations.PriceFromFactor(123.45m, 1.25m, wholeRubles: true));
         Assert.Equal(40m, SqlServerCostOperations.CostFromRetail(50m, 1.25m));
+
+        // The material batch and its preview share this policy. Actual zero
+        // is not an absent fact; reverse markup writes plan, not actual.
+        decimal? Target(decimal retail, decimal? plan, decimal? fact,
+            bool fromCost = true, bool onlyEmpty = false, bool whole = false) =>
+            SqlServerCostOperations.MaterialMarkupTarget(retail, plan, fact,
+                1.25m, fromCost, onlyEmpty, whole);
+        Assert.Equal(0m, Target(50m, 40m, 0m));
+        Assert.Equal(25m, Target(50m, 40m, 20m));
+        Assert.Equal(50m, Target(50m, 40m, null));
+        Assert.Null(Target(50m, null, null));
+        Assert.Null(Target(50m, 40m, 20m, onlyEmpty: true));
+        Assert.Equal(25m, Target(0m, 40m, 20m, onlyEmpty: true));
+        Assert.Equal(154m, Target(0m, null, 123.45m, whole: true));
+        Assert.Equal(40m, Target(50m, null, 20m, fromCost: false, onlyEmpty: true, whole: true));
+        Assert.Null(Target(50m, 0m, 20m, fromCost: false, onlyEmpty: true));
+        Assert.Equal(40m, Target(50m, 0m, 20m, fromCost: false));
+        Assert.Null(Target(0m, null, 20m, fromCost: false));
         Assert.Equal(4.20m, SqlServerCostOperations.TransportFromSuppliers(
             new[] { 120.10m, 89.90m }, 2m));
     }

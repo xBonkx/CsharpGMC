@@ -41,6 +41,8 @@ public partial class ActsEditorView
         _scopedReadNonce is not null && _contractId > 0 && IsLoaded && IsVisible && IsEnabled &&
         Window.GetWindow(this) is { IsActive: true } && !_building && !_actLoadRequired &&
         _actLoadCancellation is null && !_resumeActId.HasValue && !HasCacheActivity &&
+        !System.Windows.Interop.ComponentDispatcher.IsThreadModal &&
+        Mouse.LeftButton == MouseButtonState.Released && !ActGrid.IsMouseCaptureWithin &&
         !(IsKeyboardFocusWithin && Keyboard.FocusedElement is TextBox);
 
     private async Task PollScopedActFromFeedAsync()
@@ -57,23 +59,29 @@ public partial class ActsEditorView
         var attachment = _exportAttachmentGeneration;
         var displayed = ScopedReadCursor;
         var observed = _scopedActFeedCursor;
+        var launch = _scopedActLaunchCursor;
+        var editable = _scopedEditable;
+        var linked = _ownedLinkedAct;
         bool Current() => !token.IsCancellationRequested && CanPollScopedAct() &&
             generation == _actLoadGeneration && attachment == _exportAttachmentGeneration &&
             nonce == _scopedReadNonce && connection == _connectionString && contract == _contractId &&
             id == _actId && ReferenceEquals(displayed, ScopedReadCursor) &&
-            ReferenceEquals(observed, _scopedActFeedCursor);
+            ReferenceEquals(observed, _scopedActFeedCursor) && ReferenceEquals(launch, _scopedActLaunchCursor) &&
+            editable == _scopedEditable && ReferenceEquals(linked, _ownedLinkedAct);
         try
         {
             var canReuse = !_loadFailed && displayed is not null && _publishedActId == id;
             var loaded = await ReadOwnedActSnapshotAsync(connection, nonce, contract, id, id > 0,
-                _scopedEditable, token, probeCursor: canReuse ? observed ?? displayed : null,
-                probeKinds: canReuse ? _scopedActFeedKinds : null, linked: _ownedLinkedAct);
+                editable, token, probeCursor: canReuse ? observed ?? displayed : null,
+                probeKinds: canReuse ? _scopedActFeedKinds : null, linked: linked,
+                ownerCursor: observed ?? displayed ?? launch, requiredDisplayed: displayed, launchCursor: launch);
             if (!Current()) return;
             if (loaded.ReusePublished)
             {
-                if (loaded.ScopedCursor is not null &&
-                    loaded.ScopedCursor.IsCompletedContinuationOf(observed ?? displayed))
-                    _scopedActFeedCursor = loaded.ScopedCursor;
+                if (loaded.ScopedCursor is not { IsPartial:false } next ||
+                    !next.IsCompletedContinuationOf(observed ?? displayed))
+                    throw new SqlWriteDependencyException("Изменилось поколение журнала КС-2.");
+                _scopedActFeedCursor = next;
                 return;
             }
             // The SQL read is complete before we take the ordinary publication

@@ -59,6 +59,11 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         var publish = source.IndexOf("PublishScopedTotals(financial, displayed, expected);", read, StringComparison.Ordinal);
         Assert.True(guard >= 0 && read > guard && publish > read);
         Assert.Contains("!financial.Cursor.IsCompletedContinuationOf(displayed)", source[read..publish]);
+        Assert.Contains("displayed, token, observedHistory)", source[read..publish]);
+        Assert.Contains("visit == _totalsFeedVisit && ReferenceEquals(observedHistory, _totalsFeedObserved)", source);
+        Assert.DoesNotContain("_totalsFeedObserved = null", source);
+        Assert.Contains("observed, canReuse ? _totalsFeedKinds : null, token)", source);
+        Assert.Contains("!result.Checkpoint.Cursor.IsCompletedContinuationOf(observed)", source);
         Assert.Contains("if (nonce is not null ? ScopedContextCurrent() :", source);
         Assert.Contains("ReferenceEquals(_totalsFeedOwner, _scopedCursor)", source);
         var poll = source[source.IndexOf("private async Task PollScopedTotalsAsync()", StringComparison.Ordinal)..
@@ -86,12 +91,16 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.True(start >= 0 && end > start);
         var scoped = summary[start..end];
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", scoped);
-        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", scoped);
-        Assert.Contains("ReadScopedSummarySnapshot(conn, tx, contract, ct)", scoped);
+        Assert.Contains("CaptureOwnedProjectionCheckpoint(conn, tx, ct, displayed)", scoped);
+        Assert.Contains("!checkpoint.Cursor.IsCompletedContinuationOf(observed)", scoped);
+        Assert.Contains("ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint.Cursor, checkpoint.EnabledKinds, ct)", scoped);
+        Assert.Contains("visit != _summaryFeedVisit || !ReferenceEquals(document, _estimate)", summary);
+        Assert.Contains("!ReferenceEquals(observed, _summaryFeedObserved)", summary);
+        Assert.Contains("ReferenceEquals(_scopedEstimatePollOwner, SummaryPanel)", summary);
         var sharedReader=Read("EstimateView.ScopedSummaryFeed.cs");
         Assert.Contains("transaction: tx, rehearsalSchema: 32", sharedReader);
         Assert.DoesNotContain("ReadCellWriteBaseline",sharedReader);
-        Assert.Contains("return (Data: ReadScopedSummarySnapshot(conn, tx, contract, ct), Cursor: cursor)", scoped);
+        Assert.Contains("return (owned.Data, Owned: owned, Cursor: checkpoint.Cursor, Kinds: checkpoint.EnabledKinds)", scoped);
         Assert.Contains("Baseline: (CellWriteBaseline?)null", scoped);
         Assert.DoesNotContain("RevisionAsync", scoped);
         Assert.DoesNotContain("ReadCellWriteBaseline", scoped);

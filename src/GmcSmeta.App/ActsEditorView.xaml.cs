@@ -62,6 +62,9 @@ public partial class ActsEditorView : UserControl
     internal bool HasCacheActivity => ActWritePending || _loadingAct || _exportInProgress ||
         GridEditInteraction.HasPendingEdit(ActGrid) || ScopedChargeHasPendingInput() || _scopedPending is not null;
     internal bool CanNavigateWorkspace => !_building && !_actLoadRequired && !HasCacheActivity;
+    // Only the explicit recovery path may read while an owned write or charge draft is unresolved.
+    private bool ScopedActReadBlocked => _scopedReadNonce is not null &&
+        (_scopedPending is not null || ScopedChargeHasPendingInput());
 
     /// <summary>Акт сменился или его итоги обновились (список актов слева перечитывает суммы).</summary>
     public event EventHandler? ActsChanged;
@@ -106,7 +109,7 @@ public partial class ActsEditorView : UserControl
     internal bool TryStartOverviewActLoad(string connectionString, int contractId, string title, long actId, out Task load)
     {
         load = Task.CompletedTask;
-        if (contractId <= 0 || actId <= 0 || _building || _actLoadRequired || HasCacheActivity)
+        if (_scopedReadNonce is not null || contractId <= 0 || actId <= 0 || _building || _actLoadRequired || HasCacheActivity)
             return false;
         if (!TryCommitWorkspaceNavigation()) return false;
         load = BindDocument(connectionString, contractId, title, actId, exactAct: true);
@@ -122,13 +125,32 @@ public partial class ActsEditorView : UserControl
     }
 
     private Task BindDocument(string connectionString, int contractId, string title,
-        long? selectedActId, bool exactAct, string? scopedReadNonce = null, bool scopedEditable = false)
+        long? selectedActId, bool exactAct, string? scopedReadNonce = null, bool scopedEditable = false,
+        SqlWriteFeedCursor? scopedLaunchCursor = null)
     {
-        if (ActWritePending || _actLoadRequired || _scopedPending is not null || ScopedChargeHasPendingInput())
+        // A retained owned editor must never be rebound through a legacy route.
+        if (_scopedReadNonce is not null && scopedReadNonce is null ||
+            ActWritePending || _actLoadRequired || _scopedPending is not null || ScopedChargeHasPendingInput())
             return Task.CompletedTask;
         RememberActViewport();
         var sameDocument = _contractId == contractId && _connectionString == connectionString &&
             _scopedReadNonce == scopedReadNonce && _scopedEditable == scopedEditable;
+        // Keep the newest complete observation, even if a caller repeats an
+        // older launch cursor while a previous rebind is still loading.
+        static SqlWriteFeedCursor? Latest(SqlWriteFeedCursor? first, SqlWriteFeedCursor? second)
+        {
+            if (first is { IsPartial:true } || second is { IsPartial:true })
+                throw new SqlWriteDependencyException("Требуется полный курсор КС-2.");
+            if (first is null) return second;
+            if (second is null || first.IsCompletedContinuationOf(second)) return first;
+            if (second.IsCompletedContinuationOf(first)) return second;
+            throw new SqlWriteDependencyException("Изменилось поколение журнала КС-2.");
+        }
+        var sameOwner = _contractId == contractId && _connectionString == connectionString &&
+            _scopedReadNonce == scopedReadNonce && scopedReadNonce is not null;
+        var prior = sameOwner
+            ? Latest(Latest(_scopedActFeedCursor, ScopedReadCursor), _scopedActLaunchCursor) : null;
+        _scopedActLaunchCursor = Latest(prior, scopedLaunchCursor);
         if(!sameDocument) ResetScopedActHistory();
         _scopedReadNonce = scopedReadNonce;
         _scopedEditable = scopedEditable;
@@ -167,7 +189,7 @@ public partial class ActsEditorView : UserControl
         if (ActWritePending || _scopedPending is not null || ScopedChargeHasPendingInput() ||
             (!_loadingAct && !_resumeActId.HasValue && _sheet is not null &&
              (!GridEditInteraction.TryCommitEditor(ActGrid))) ||
-            ActWritePending)
+            ActWritePending || ScopedActReadBlocked)
         {
             SetStatus("Завершите ввод и сохранение текущей КС-2 перед переключением.", true);
             SyncActSelector();
@@ -198,7 +220,7 @@ public partial class ActsEditorView : UserControl
     // Prevent a selection change from redirecting a pending write to another act.
     private async Task<T> RunActWriteAsync<T>(Func<T> action)
     {
-        if (_contractLocked || !IsLoaded || _loadFailed || _loadingAct)
+        if (_scopedReadNonce is not null || _contractLocked || !IsLoaded || _loadFailed || _loadingAct)
             throw new InvalidOperationException("Запись КС недоступна для текущего документа.");
         _pendingActWrites++;
         try { return await Task.Run(action); }
@@ -214,7 +236,8 @@ public partial class ActsEditorView : UserControl
             ScopedWriteCompletion = RunScopedActWriteAsync(pending,reconcileOnly:true);
             return;
         }
-        if (_sheet is not null && (!GridEditInteraction.TryCommitEditor(ActGrid) || ActWritePending)) return;
+        if (_sheet is not null && !GridEditInteraction.TryCommitEditor(ActGrid)) return;
+        if (ActWritePending || ScopedActReadBlocked) return;
         _revision = string.Empty;
         _ = ReloadAsync(null, reuseList: false, requiredReadback: false);
     }
@@ -235,7 +258,7 @@ public partial class ActsEditorView : UserControl
 
     internal async void RefreshOnTabReturn()
     {
-        if (_contractId == 0 || _building || _loadingAct || ActWritePending) return;
+        if (_contractId == 0 || _building || _loadingAct || ActWritePending || ScopedActReadBlocked) return;
         if (_resumeActId.HasValue)
         {
             ResumeActReadIfNeeded();
@@ -248,7 +271,7 @@ public partial class ActsEditorView : UserControl
         }
         if (_scopedReadNonce is not null)
         {
-            if(_scopedPending is null) await PollScopedActFromFeedAsync(); // never auto-replay or auto-reconcile a pending write
+            await PollScopedActFromFeedAsync(); // never auto-replay or auto-reconcile a pending write
             return;
         }
         var revision = _revision;
@@ -1901,14 +1924,16 @@ public partial class ActsEditorView : UserControl
     private async void Props_Click(object sender, RoutedEventArgs e)
     {
         if (_openingActProperties) return;
-        if (_actId == 0 || _signed || _contractLocked)
-        {
-            if (_signed) SetStatus("Акт подписан — сначала снимите отметку «Подписан»", true);
-            return;
-        }
+        // The owned binding intentionally disables legacy writes via
+        // _contractLocked. Its own exact properties capability is the gate.
         if(_scopedReadNonce is not null)
         {
             await OpenScopedPropertiesAsync();
+            return;
+        }
+        if (_actId == 0 || _signed || _contractLocked)
+        {
+            if (_signed) SetStatus("Акт подписан — сначала снимите отметку «Подписан»", true);
             return;
         }
         var target = CaptureActCommand();

@@ -22,6 +22,8 @@ internal static class FinancialColumnsChecks
         var snapshot = CostFinancialSnapshot.ReadTotals(conn, doc.Id);
         var amounts = snapshot.Summary.Amounts;
         var lines = snapshot.Totals.Lines;
+        Require(snapshot.Totals.ArticleSubtotals() == (amounts.TotalCost, amounts.DocumentSell),
+            "Canonical shared article subtotal mismatch");
         Require(amounts.TotalCost == lines.Sum(l => l.Cost ?? 0m), "Total cost mismatch");
         Require(amounts.DocumentSell == lines.Sum(l => l.Sell ?? 0m), "Total sale mismatch");
         Require(amounts.MaterialCost == lines.Single(l => l.Key == "mat").Cost, "Material cost mismatch");
@@ -59,10 +61,46 @@ internal static class FinancialColumnsChecks
             Program.PumpUntil(() => Ready("TotalsSnapshotReady"), "financial totals load");
             var totals = (EstimateTotalsPanel)((Border)page.FindName("TotalsPanel")).Child;
             Require(((TextBlock)totals.FindName("TotalsTileCostValue")).Text == Text("SummaryTileCostValue"), "Visible cost tabs mismatch");
-            Require(((TextBlock)totals.FindName("TotalsTileSellValue")).Text == Text("SummaryTileSellValue"), "Visible sale tabs mismatch");
+            var totalRows = ((DataGrid)totals.FindName("TotalsGrid")).Items.OfType<EstimateView.TotalsRow>().ToArray();
+            var subtotal = totalRows.Single(row => row.Kind == "total");
+            Require(subtotal.CostText == Text("SummaryTileCostValue"), "Visible article cost mismatch");
+            Require(subtotal.SellText == Text("SummaryTileSellValue"), "Visible article sale mismatch");
+            Require(((TextBlock)totals.FindName("TotalsTileSellValue")).Text ==
+                Money.Format(snapshot.Totals.VatTop ? snapshot.Totals.Total : amounts.DocumentSell),
+                "Visible payable/subtotal tile mismatch");
             Console.WriteLine("PASS WPF: summary/totals cost, sale and margins; installation row; displayed Excel.");
         }
         finally { window.Close(); }
+
+        // Compatibility window retains the same article layout and must
+        // publish the same numbers, including after switching its tabs.
+        var compatibility = new CostSummaryWindow(cs, doc.Id, "Проверка итогов", readOnly: true)
+            { ShowInTaskbar = false };
+        compatibility.Show();
+        try
+        {
+            var pane = (CostSummaryPane)((ContentControl)compatibility.FindName("InlinePaneHost")).Content;
+            var tabs = (TabControl)pane.FindName("CostTabs");
+            bool Ready() => (bool)typeof(CostSummaryPane).GetProperty("CanUseSnapshot", Private)!.GetValue(pane)!;
+            tabs.SelectedIndex = 2;
+            Program.PumpUntil(() => Ready() && tabs.SelectedIndex == 2, "compatibility summary load");
+            var footer = ((TextBlock)pane.FindName("FooterText")).Text;
+            Require(footer.Contains("Итого закуп: " + Money.Format(amounts.TotalCost)) &&
+                footer.Contains("Итого розница: " + Money.Format(amounts.DocumentSell)) &&
+                footer.Contains("Маржа: " + Money.Format(amounts.Margin)),
+                "Compatibility Summary footer mismatch");
+            tabs.SelectedIndex = 3;
+            Program.PumpUntil(() => Ready() && tabs.SelectedIndex == 3, "compatibility totals load");
+            var subtotal = ((DataGrid)pane.FindName("TotalsGrid")).Items
+                .OfType<CostSummaryPane.CostTotalsPreviewRow>().Single(row => row.IsSubtotal);
+            Require(subtotal.Cost == Money.Format(amounts.TotalCost) &&
+                subtotal.Sell == Money.Format(amounts.DocumentSell), "Compatibility article subtotal mismatch");
+            Require(((TextBlock)pane.FindName("TotCostValue")).Text == Money.Format(amounts.TotalCost) &&
+                ((TextBlock)pane.FindName("TotSellValue")).Text ==
+                    Money.Format(snapshot.Totals.VatTop ? snapshot.Totals.Total : amounts.DocumentSell),
+                "Compatibility payable/subtotal tile mismatch");
+        }
+        finally { compatibility.Close(); }
 
         var export = SqlServerSummaryExcel.Capture(cs, doc.Id, before);
         using var book = SummaryRoundTripExport.Create(new(export.Document.Identity, export.Document.Title,
@@ -74,8 +112,8 @@ internal static class FinancialColumnsChecks
         Require(SummaryRoundTripWorkbook.Read(reopened).Edits.Count == 0, "Untouched workbook changes inputs");
         var ws = reopened.Worksheet(SummaryRoundTrip.Sheet);
         var totalRow = ws.RowsUsed().Single(r => r.Cell(21).GetString() == "total").RowNumber();
-        Require(decimal.Round((decimal)ws.Cell(totalRow, 18).GetDouble(), 2) == amounts.TotalCost, "Editable Excel cost mismatch");
-        Require(decimal.Round((decimal)ws.Cell(totalRow, 19).GetDouble(), 2) == amounts.PositionSell, "Editable Excel sale mismatch");
+        Require(Money.Format((decimal)ws.Cell(totalRow, 18).GetDouble()) == Money.Format(amounts.TotalCost), "Editable Excel cost mismatch");
+        Require(Money.Format((decimal)ws.Cell(totalRow, 19).GetDouble()) == Money.Format(amounts.PositionSell), "Editable Excel sale mismatch");
         Require(before == SqlServerDatabase.Revision(conn), "Read-only check changed database revision");
         Console.WriteLine("PASS editable Excel save/reopen, round-trip and totals; database revision unchanged.");
     }
