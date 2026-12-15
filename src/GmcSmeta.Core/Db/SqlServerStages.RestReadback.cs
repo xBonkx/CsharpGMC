@@ -86,19 +86,14 @@ public static partial class SqlServerStages
     // Unknown links and user-owned auxiliary data must never be discarded.
     private static int RepairAndConfirmRestRefresh(SqlConnection conn, SqlTransaction tx,
         long fullId, long restId, IReadOnlyList<StageTableRow> rows,
-        IReadOnlyDictionary<long, StageExistingRowReader.Row> actual, Func<bool>? afterRestMoney)
+        IReadOnlyDictionary<long, StageExistingRowReader.Row> actual, Func<bool>? afterRestMoney,
+        RestComponentRefreshPlan? componentPlan = null)
     {
         var sourceRows = rows.Where(r => actual.ContainsKey(r.SrcId)).ToDictionary(r => r.SrcId);
         var roots = new Dictionary<long, RestMoneyInputs>();
         var components = new Dictionary<long, RestComponentRefresh>();
         var repairs = Scan(confirm: false);
-        if (repairs.Count != 0)
-            foreach (var source in components.Keys.ToArray())
-            {
-                var component = components[source];
-                if (repairs.ContainsKey(component.RootSource))
-                    components[source] = component with { Formula = StageQtyFormulas(component.Formula, null) };
-            }
+        componentPlan ??= new RestComponentRefreshPlan(components);
         foreach (var (source, system) in repairs)
         {
             var root = actual[source];
@@ -106,15 +101,10 @@ public static partial class SqlServerStages
             if (HasReference(conn, tx, "SELECT TOP(1) id FROM dbo.act_lines WHERE position_id IN " + StageRowPositionSet, root.Id))
                 throw new SqlWriteDependencyException("Комплектующие остатка связаны с КС-2.");
             var row = sourceRows[source];
+            componentPlan.Prepare(source);
             SyncStageChildren(conn, tx, restId, source, root.Id, system, row.Qty,
                 StageAllocationCommandPolicy.ComputedRest(row.Rest), commitmentChecked: true, exactNativeQuantity: true,
-                onCreated: (sourceId, destinationId) =>
-                {
-                    var component = components[sourceId];
-                    if (component.DestinationId is not null)
-                        throw new InvalidDataException("Повторное создание комплектующего остатка.");
-                    components[sourceId] = component with { DestinationId = destinationId };
-                });
+                onCreated: componentPlan.RecordCreated);
         }
         // Keep the original write order: component repair, rest money,
         // then (for lifecycle only) parent money. Prove the rest graph
@@ -192,15 +182,15 @@ public static partial class SqlServerStages
                     row.Qty, StageAllocationCommandPolicy.ComputedRest(row.Rest));
                 long? destinationId = reader.IsDBNull(5) ? null : SqlInteger.ReadInt64(reader, 5);
                 var formula = reader.IsDBNull(7) ? null : reader.GetString(7);
-                if (confirm)
+                var sourceFormula = reader.IsDBNull(13) ? null : reader.GetString(13);
+                if (componentPlan is not null)
                 {
-                    if (!components.TryGetValue(childSource, out var expected) ||
-                        !expected.Matches(source, sourceQuantity, destinationId, formula))
+                    if (!componentPlan.Matches(childSource, source, sourceQuantity, destinationId, formula, sourceFormula, confirm))
                         throw new InvalidDataException("Изменился исходный состав или формула комплектующего остатка.");
                 }
                 else
                     components.Add(childSource, new(source, sourceQuantity, destinationId,
-                        destinationId is null && !reader.IsDBNull(13) ? reader.GetString(13) : formula));
+                        destinationId is null ? sourceFormula : formula));
                 // Same native FLOAT as both component DML paths; a decimal
                 // round-trip would hide drift below the displayed precision.
                 if (reader.IsDBNull(5) || reader.IsDBNull(6) ||
@@ -212,8 +202,8 @@ public static partial class SqlServerStages
                 throw new SqlWriteDependencyException("Неверная связь или расценка позиции/комплектующего остатка.");
             if (confirm)
                 RequireFinalRestVerification(needsRepair.Count, rootsUnchanged && seenRoots.Count == actual.Count &&
-                    seenChildren.Count == components.Count);
-            else if (seenRoots.Count != actual.Count)
+                    seenChildren.Count == componentPlan!.Count);
+            else if (seenRoots.Count != actual.Count || componentPlan is not null && seenChildren.Count != componentPlan.Count)
                 throw new InvalidDataException("Не подтверждён состав остатка.");
             return needsRepair;
         }
