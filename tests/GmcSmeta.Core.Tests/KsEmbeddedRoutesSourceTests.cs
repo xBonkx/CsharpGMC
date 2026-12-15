@@ -38,6 +38,9 @@ public sealed class KsEmbeddedRoutesSourceTests
         var admission = ownedWorkspace.IndexOf("RequireOwnedFixtureTarget", StringComparison.Ordinal);
         var binding = ownedWorkspace.IndexOf("BindOwnedSchema32EditableAsync", StringComparison.Ordinal);
         Assert.True(admission >= 0 && binding > admission);
+        Assert.Contains("launchCursor.IsPartial || contractId <= 0", ownedWorkspace);
+        Assert.Contains("!prior.IsCompletedContinuationOf(launchCursor)", ownedWorkspace);
+        Assert.Contains("BindOwnedSchema32EditableAsync(connection, nonce, contractId, title, 0, launchCursor)", ownedWorkspace);
         Assert.Contains("host.Closing += GuardOwnedKs2Close", ownedWorkspace);
         Assert.Contains("host.Closing -= GuardOwnedKs2Close", ownedWorkspace);
         Assert.Contains("host.Closed += OwnedKs2HostClosed", ownedWorkspace);
