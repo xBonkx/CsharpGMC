@@ -39,7 +39,9 @@ public partial class CostSummaryPane
     /// <summary>Загрузить вкладку «Итоги» (cost_totals_view.totals).</summary>
     private void ApplyTotalsTab(CostTotalsData d)
     {
-        _totalsData = d;
+        var generation = _loadGeneration;
+        bool IsCurrent() => _attached && generation == _loadGeneration && CostTabs.SelectedIndex == 3;
+        if (!IsCurrent()) return;
         var items = new ObservableCollection<CostTotalsPreviewRow>();
         string M(decimal? v) => v is null || v == 0m ? "" : Money.Format(v.Value);
         string Margin(decimal? cost, decimal? sell)
@@ -101,15 +103,22 @@ public partial class CostSummaryPane
             });
         }
         ReplaceCostRows(TotalsGrid, items);
+        bool OwnsRows() => IsCurrent() && ReferenceEquals(TotalsGrid.ItemsSource, items);
+        if (!OwnsRows()) return;
         TotCostValue.Text = Money.Format(costSum);
+        if (!OwnsRows()) return;
         TotSellCaption.Text = d.VatTop ? "Розница — всего с НДС" : "Розница — всего";
+        if (!OwnsRows()) return;
         TotSellValue.Text = Money.Format(d.VatTop ? d.Total : sellSum);
         var margin = sellSum - costSum;
         var pct = costSum == 0m ? "" :
             (margin / costSum * 100m).ToString("0.0", TotalsDisplayCulture) + "%";
+        if (!OwnsRows()) return;
         TotMarginValue.Foreground = margin < 0m ? CellRenderBrushes.Danger : CellRenderBrushes.Text;
+        if (!OwnsRows()) return;
         TotMarginValue.Text = margin != 0m || sellSum != 0m
             ? Money.Format(margin) + (pct.Length > 0 ? "  ·  " + pct : "") : "—";
+        if (OwnsRows()) _totalsData = d;
     }
 
     private static string? TotalsField(DataGridColumn column, CostTotalsPreviewRow row) =>
