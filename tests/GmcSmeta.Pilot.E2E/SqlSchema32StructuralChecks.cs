@@ -1799,6 +1799,31 @@ internal static class SqlSchema32StructuralChecks
                 calculatedRestoreValues[parentSmr].Equals(SqlWriteValue.From(expectedRestored)) &&
                 Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,legalParent)).Rows.Single().PerStage.Sum()==3m,
                 "Calculated remainder restoration failed exact parent money or quantity receipt: "+lifecycleMode);
+            // The restored stage already has a canonical parent aggregate
+            // in each calculated mode. Reuse it to check direct article
+            // input without introducing another fixture or money formula.
+            var calcStage=StageArticles(calculatedRestored);
+            var calcGroup=Await(SqlStageTargetCommand.CaptureOwnedMoneyAsync(cs,nonce,legalParent,calculatedRestored));
+            var calcArticle=lifecycleMode=="percent" ? SqlTotalsArticle.SmrPercent : SqlTotalsArticle.TransportAmount;
+            var calcAmount=lifecycleMode=="percent" ? 33.333333m : 7.123456m;
+            Check(calcStage.CanUseStageMoneyArticle(calcArticle) &&
+                !calcStage.CanUseStageMoneyArticle(SqlTotalsArticle.SmrAmount),
+                "Calculated stage direct input acquired an invalid mode capability.");
+            var calcEdit=SqlStageTargetCommand.CreateDirectArticleOwnedSchema32(nonce,calcGroup,calcStage,
+                calcArticle,calcAmount,Guid.NewGuid(),session);
+            var calcEditAck=Applied(calcEdit.Intent,calcEdit);
+            var calcAfter=StageArticles(calculatedRestored);
+            var calcParent=Await(SqlStageTargetCommand.CaptureOwnedMoneyAsync(cs,nonce,legalParent,calculatedRestored));
+            Check(calcAfter.Value(calcArticle).Equals(SqlWriteValue.From((double)calcAmount)) &&
+                calcAfter.SmrMode.Equals(calcStage.SmrMode) &&
+                calcAfter.Value(SqlTotalsArticle.SmrAmount).Equals(calcStage.Value(SqlTotalsArticle.SmrAmount)) &&
+                calcParent.Money.Smr.Equals(SqlWriteValue.From((double)calcParent.ParentSmr)) &&
+                calcParent.Money.Transport.Equals(SqlWriteValue.From((double)calcParent.ParentTransport)),
+                "Calculated stage article changed mode/native SMR or left a stale parent.");
+            var calcUndo=calcEdit.CreateInverse(session,calcEditAck,Guid.NewGuid());
+            Applied(calcUndo.Intent,calcUndo);
+            Check(Await(SqlStageTargetCommand.CaptureOwnedMoneyAsync(cs,nonce,legalParent,calculatedRestored)).Digest==calcGroup.Digest,
+                "Calculated stage article inverse lost exact mode or percent.");
             lifecycleStage=calculatedRestored;
         }
         Pass("s1_schema32_signed_sibling_calculated_rest_stage_delete_restore");
