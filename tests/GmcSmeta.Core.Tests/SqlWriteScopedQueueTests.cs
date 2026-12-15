@@ -83,6 +83,8 @@ public sealed class SqlWriteScopedQueueTests
         Assert.False(results[1].UnknownCommit);
         Assert.Same(second.Intent, results[1].ScopedIntent);
         Assert.Null(results[1].ScopedResult);
+        Assert.True(results[0].RequiresScopedReconciliation(session, first.Intent));
+        Assert.False(results[1].RequiresScopedReconciliation(session, second.Intent));
         Assert.True(queue.Blocked);
         Assert.Throws<InvalidOperationException>(queue.ResumeAfterReadback);
     }
@@ -180,6 +182,8 @@ public sealed class SqlWriteScopedQueueTests
         Assert.False(results[1].UnknownCommit);
         Assert.Same(second.Intent, results[1].ScopedIntent);
         Assert.Null(results[1].ScopedResult);
+        Assert.True(results[0].RequiresScopedReconciliation(session, first.Intent));
+        Assert.False(results[1].RequiresScopedReconciliation(session, second.Intent));
         Assert.True(queue.Blocked);
         Assert.True(queue.FirstFailure!.Value.UnknownCommit);
         Assert.Throws<InvalidOperationException>(queue.ResumeAfterReadback);
