@@ -330,7 +330,7 @@ public partial class EstimateView
         if (!ScopedHistoryReady(undo)) return;
         // The text editor owns local unsent input. Do not commit or cancel it
         // implicitly to make room for a database inverse.
-        if (HasActiveEstimateEdit() || HasActiveCostGridEdit() || HasNestedCacheActivity)
+        if (HasActiveEstimateEdit() || HasNestedCacheActivity)
         {
             SetStatus("Завершите ввод или обновление перед отменой/повтором.", false);
             return;
