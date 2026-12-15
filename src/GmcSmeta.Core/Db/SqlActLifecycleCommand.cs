@@ -268,9 +268,14 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             // Native numbering may create a new natural group, but must
             // never pull a new act into an existing saved group, remove or
             // modify a previous act, even when no explicit groups exist.
+            // A natural group can gain a new member, invalidating a displayed
+            // order rank without changing the persisted order ledger.
+            static SqlServerActs.ActInfo NativeOrder(SqlServerActs.ActInfo a)=>
+                a with { Ks3OrderGroup=null,Ks3OrderIndex=null };
             if(after.Storage!=current.Scope.Storage || after.ExplicitGroups.Contains(id) ||
-                !SqlServerKsContractScope.MatchesGroupWrite(current.Scope,
-                    after with { Acts=after.Acts.Where(a=>a.Id!=id).ToArray() }))
+                !SqlServerKsContractScope.MatchesGroupWrite(
+                    current.Scope with { Acts=current.Scope.Acts.Select(NativeOrder).ToArray() },
+                    after with { Acts=after.Acts.Where(a=>a.Id!=id).Select(NativeOrder).ToArray() }))
                 throw new InvalidDataException("Создание КС изменило предыдущий состав или суммы КС-3.");
         }
         else
