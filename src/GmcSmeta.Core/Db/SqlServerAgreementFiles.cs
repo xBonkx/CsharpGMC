@@ -262,6 +262,12 @@ public static class SqlServerAgreementFiles
                 ". Перед повтором проверьте журнал операции и архив.",error) { }
     }
 
+    internal sealed class RegistrationFencedException : InvalidOperationException
+    {
+        internal RegistrationFencedException(string path)
+            : base("Регистрация PDF не выполнена. Копия сохранена: "+path) { }
+    }
+
     // Call on a worker; no connection/transaction is retained while copying.
     // The owner supplies its existing FIFO/reconciliation delegate, retaining
     // the immutable command if acknowledgement is unknown. Never auto-replay.
@@ -282,7 +288,9 @@ public static class SqlServerAgreementFiles
             try { result=submit(command); }
             catch(Exception error) { throw new RegistrationUnconfirmedException(pdf.Path,error); }
             if(result is not null && SqlWriteReceipt.IsConfirmed(session,command.Intent,result)) return;
-            if(result?.State is SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced)
+            if(result?.State==SqlWriteExecutionState.ConfirmedFenced)
+                throw new RegistrationFencedException(pdf.Path);
+            if(result?.State==SqlWriteExecutionState.Rejected)
                 throw new InvalidOperationException("Регистрация PDF отклонена: "+result.ErrorType);
             throw new RegistrationUnconfirmedException(pdf.Path,new InvalidOperationException("Исход SQL COMMIT неизвестен."));
         });
@@ -298,21 +306,30 @@ public static class SqlServerAgreementFiles
         if(destination.Length>2000) throw new ArgumentException("Слишком длинный путь PDF (до 2000 символов).");
         GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder);
         var ownedFile=false;
+        var retainFile=false;
         try
         {
-            byte[] hash;
+            // Hold the exact copied/hashed file through registration. There is no
+            // second path lookup or interval in which the hash can become stale.
+            using var output=new FileStream(GmcSmeta.Core.Demo.DemoMode.ProfilePath(destination),FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None);
+            ownedFile=true;
             using(var input=new FileStream(sourceFile,FileMode.Open,FileAccess.Read,FileShare.Read))
-            using(var output=new FileStream(GmcSmeta.Core.Demo.DemoMode.ProfilePath(destination),FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None))
-            {
-                ownedFile=true;
                 input.CopyTo(output);
-                output.Flush(flushToDisk:true);
-                output.Position=0;
-                hash=AgreementPdfIntegrity.ReadHash(output);
+            output.Flush(flushToDisk:true);
+            output.Position=0;
+            var hash=AgreementPdfIntegrity.ReadHash(output);
+            try
+            {
+                register(new PublishedPdf(original,destination,Convert.ToHexString(hash)));
+                retainFile=true;
             }
-            register(new PublishedPdf(original,destination,Convert.ToHexString(hash)));
+            catch(Exception error) when(error is RegistrationUnconfirmedException or RegistrationFencedException)
+            {
+                retainFile=true;
+                throw;
+            }
         }
-        catch(Exception error) when(error is not RegistrationUnconfirmedException)
+        catch(Exception error) when(!retainFile)
         {
             if(ownedFile)
             {
