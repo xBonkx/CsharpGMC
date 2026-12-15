@@ -840,7 +840,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             n.SourceSystem == actual.SourceSystem);
     }
 
-    internal sealed record ReadbackCell(long StageId, long SourceId, IReadOnlyList<long> NativeSourceIds,
+    internal sealed record ReadbackCell(long StageId, long SourceId, long SourceSystem, IReadOnlyList<long> NativeSourceIds,
         IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> Expected,
         IReadOnlyDictionary<long, long>? DestinationIds,
         IReadOnlyList<long> RemovedPhysicalIds,
@@ -850,7 +850,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         internal bool Matches(Original current, bool requireNativeIdentity = false)
         {
             var row = current.Rows.SingleOrDefault(r => r.Id == SourceId);
-            if (row is null || !row.Source.Select(n => n.Id).SequenceEqual(NativeSourceIds) ||
+            if (row is null || row.Source[0].SystemId != SourceSystem ||
+                !row.Source.Select(n => n.Id).SequenceEqual(NativeSourceIds) ||
                 !MatchesReadbackSectionEdges(current, SectionEdges)) return false;
             var saved = row.Destination(StageId).ToDictionary(n => n.SourceId!.Value);
             if (saved.Keys.Any(id => !NativeSourceIds.Contains(id)) ||
@@ -878,12 +879,12 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         // values, but cannot authorize a repeated edit against a new row ID.
         var destinationIds = confirmedReadback?.Rows.Single(r => r.Id == input.SourceId)
             .Destination(input.StageId).ToDictionary(n => n.SourceId!.Value, n => n.Id);
-        return new(input.StageId, input.SourceId,
-            original.Rows.Single(r => r.Id == input.SourceId).Source.Select(n => n.Id).ToArray(),
+        var source = original.Rows.Single(r => r.Id == input.SourceId).Source;
+        return new(input.StageId, input.SourceId, source[0].SystemId,
+            source.Select(n => n.Id).ToArray(),
             receipt.Changes.ToDictionary(c => c.Target, c => c.After), destinationIds,
             removedPhysicalIds, confirmedRemovedSections ?? pruneSections.Select(s => s.Section.Id).ToArray(),
-            DescribeSectionEdges(confirmedReadback ?? original, input.StageId,
-                original.Rows.Single(r => r.Id == input.SourceId).Source[0].SystemId, !Removes(input)));
+            DescribeSectionEdges(confirmedReadback ?? original, input.StageId, source[0].SystemId, !Removes(input)));
     }
 
     internal static bool VerifyReadbackCells(SqlConnection conn, SqlTransaction tx, long fullId,
