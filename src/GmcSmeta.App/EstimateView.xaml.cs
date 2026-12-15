@@ -704,12 +704,15 @@ public partial class EstimateView : UserControl
             if (menu.Items.Count > 0) menu.Items.Add(new Separator());
             menu.Items.Add(new MenuItem { Header = title, IsEnabled = false });
         }
-        void Add(string title, RoutedEventHandler handler, bool available = true, string shortcut = "", string glyph = "RowPlus")
+        void Add(string title, RoutedEventHandler handler, bool available = true, string shortcut = "", string glyph = "RowPlus", Func<bool>? scopedGuard = null)
         {
-            var item = ContextMenuIcons.Create(title, glyph, Current() && available, shortcut);
+            bool Ready() => available && (_scopedReadNonce is null || scopedGuard is null ? Current() :
+                ReferenceEquals(snapshot, _estimate) && ReferenceEquals(row, EstimateGrid.SelectedItem) &&
+                EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().SequenceEqual(selected, ReferenceEqualityComparer.Instance) && scopedGuard());
+            var item = ContextMenuIcons.Create(title, glyph, Ready(), shortcut);
             item.Click += (s, args) =>
             {
-                if (!item.IsEnabled || !Current())
+                if (!item.IsEnabled || !Ready())
                 {
                     SetStatus("Выбор или данные изменились. Откройте меню снова.", true);
                     return;
@@ -724,7 +727,7 @@ public partial class EstimateView : UserControl
         Add("Комплектующее к строке (без цены)", AddComponent_Click,
             row is { IsSystem: false, IsVirtual: false }, "Shift+Insert", "Stage");
         Group("Системы");
-        Add("Систему (П1, В3, К1…)", AddSection_Click, shortcut: "Ctrl+Shift+Insert", glyph: "Layers");
+        Add("Систему (П1, В3, К1…)", AddSection_Click, shortcut: "Ctrl+Shift+Insert", glyph: "Layers", scopedGuard: CanStartScopedSystemCreate);
         Add("Подраздел в систему («отм. +0,000», «1 этаж»)", AddSubsection_Click,
             row?.IsVirtual != true, "Ctrl+Alt+Insert", "Indent");
         Add("Копию системы («П2 как П1»)…", CopySection_Click,
@@ -1218,6 +1221,7 @@ public partial class EstimateView : UserControl
                     _scopedStructureIdentity = loaded.StructureIdentity;
                     _scopedExcelAppendOriginal = loaded.ExcelAppendOriginal;
                     _scopedPositionInsertOriginals = loaded.PositionInsertOriginals;
+                    _scopedSystemCreateOriginal = loaded.SystemCreateOriginal;
                     _scopedModeOriginal = loaded.ModeOriginal;
                     _scopedCells = loaded.Cells;
                     ResetScopedQueue();
@@ -1248,7 +1252,11 @@ public partial class EstimateView : UserControl
                 if (identityChanged) IsEnabled = false;
                 var firstLoad = _estimate is null;
                 _publishedEstimateRevision = "";
-                if(loaded.ScopedCursor is not null) PrepareScopedInsertedPositionSelection(loaded,scopedContinuation);
+                if (loaded.ScopedCursor is not null)
+                {
+                    PrepareScopedInsertedPositionSelection(loaded, scopedContinuation);
+                    PrepareScopedCreatedSystemSelection(loaded, scopedContinuation);
+                }
                 StartupTrace.Mark("estimate_publish_begin");
                 using (StartupTrace.Measure("estimate_ui_publish"))
                     SetDocument(loaded.Estimate, metadata, loaded.StageParent, firstLoad ? initialRows : null);

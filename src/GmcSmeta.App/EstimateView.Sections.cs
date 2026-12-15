@@ -27,6 +27,11 @@ public partial class EstimateView
 
     private async Task AddSectionAsync(bool subsection)
     {
+        if (_scopedReadNonce is not null && !subsection)
+        {
+            await CreateScopedSystemAsync();
+            return;
+        }
         if (_estimate?.Locked != false)
             return;
         if (_serverConflict)

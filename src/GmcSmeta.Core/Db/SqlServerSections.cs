@@ -161,6 +161,40 @@ public static partial class SqlServerDatabase
         var id = inserted.Id;
 
         var details = subsection ? $"{title}: {plan.ParentName} › {cleanName}" : $"{title}: {cleanName}";
+        var auditId = InsertSectionAudit(conn, tx, contractId, objectId, id, details);
+
+        var identity = $"{Environment.UserName}@{Environment.MachineName}#{Environment.ProcessId}";
+        var newRev = $"{identity}|{Guid.NewGuid():N}|{DateTime.Now:HH:mm:ss}";
+        using (var update = new SqlCommand(
+            "UPDATE dbo.meta SET [value]=@rev WHERE [key]=N'rev'", conn, tx))
+        {
+            update.Parameters.Add("@rev", SqlDbType.NVarChar, -1).Value = newRev;
+            if (SqlDmlCount.Execute(update) != 1)
+                throw new DBConcurrencyException("Не удалось обновить meta.rev.");
+        }
+        // Audit/revision triggers run after the insertion kernel's own checks.
+        // Confirm their final effect before making any receipt or COMMIT visible.
+        VerifySectionInsertion(conn, tx, contractId, objectId, cleanName, original, inserted, auditId, details);
+        var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, currentRev, newRev, before);
+        tx.Commit();
+        return new InsertSectionResult(true, id, null, newRev) { WriteReceipt = receipt };
+    }
+
+    internal sealed record SectionAuditTitleBasis(string? Kind, string? Number, string? Date, string? Name)
+    {
+        internal string Display => Documents.ContractTitleText(Kind ?? "kp", Number ?? "", Date ?? "", Name ?? "");
+        internal static SectionAuditTitleBasis Read(SqlDataReader reader)
+        {
+            string? Text(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
+            return new(Text(0), Text(1), Text(2), Text(3));
+        }
+    }
+
+    internal sealed record SectionInsertionEvidence(long Id, IReadOnlyList<SectionOrderRow> OrderedRows);
+
+    internal static long InsertSectionAudit(SqlConnection conn, SqlTransaction tx,
+        long contractId, long objectId, long id, string details)
+    {
         long auditId;
         using (var log = new SqlCommand("""
             DECLARE @audit table (id bigint NOT NULL);
@@ -185,26 +219,10 @@ public static partial class SqlServerDatabase
                 throw new DBConcurrencyException("Неоднозначный ID аудита создания раздела.");
         }
 
-        var identity = $"{Environment.UserName}@{Environment.MachineName}#{Environment.ProcessId}";
-        var newRev = $"{identity}|{Guid.NewGuid():N}|{DateTime.Now:HH:mm:ss}";
-        using (var update = new SqlCommand(
-            "UPDATE dbo.meta SET [value]=@rev WHERE [key]=N'rev'", conn, tx))
-        {
-            update.Parameters.Add("@rev", SqlDbType.NVarChar, -1).Value = newRev;
-            if (SqlDmlCount.Execute(update) != 1)
-                throw new DBConcurrencyException("Не удалось обновить meta.rev.");
-        }
-        // Audit/revision triggers run after the insertion kernel's own checks.
-        // Confirm their final effect before making any receipt or COMMIT visible.
-        VerifySectionInsertion(conn, tx, contractId, objectId, cleanName, original, inserted, auditId, details);
-        var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, currentRev, newRev, before);
-        tx.Commit();
-        return new InsertSectionResult(true, id, null, newRev) { WriteReceipt = receipt };
+        return auditId;
     }
 
-    internal sealed record SectionInsertionEvidence(long Id, IReadOnlyList<SectionOrderRow> OrderedRows);
-
-    private static SectionEntry ReadNativeSectionEntry(SqlDataReader reader)
+    internal static SectionEntry ReadNativeSectionEntry(SqlDataReader reader)
     {
         string? Text(int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
         var native = new SectionNativeFields(Text(3),
@@ -220,26 +238,28 @@ public static partial class SqlServerDatabase
     // the final rows instead of retaining a second document snapshot.
     internal static void VerifySectionInsertion(SqlConnection conn, SqlTransaction tx,
         long contractId, long objectId, string cleanName, IReadOnlyList<SectionEntry> original,
-        SectionInsertionEvidence inserted, long auditId, string details)
+        SectionInsertionEvidence inserted, long auditId, string details, CancellationToken token = default,
+        SectionAuditTitleBasis? titleBasis = null)
     {
         if (inserted.OrderedRows.Count != original.Count + 1)
             throw new DBConcurrencyException("Некорректная квитанция создания раздела.");
         var byId = original.ToDictionary(row => row.Id);
         var created = new SectionNativeFields(cleanName, null, "", "", null);
-        using var cmd = new SqlCommand("""
+        var lockHint = tx.IsolationLevel == IsolationLevel.Snapshot ? "" : "WITH (HOLDLOCK)";
+        using var cmd = new SqlCommand($"""
             SELECT sy.id,sy.parent_id,sy.[order],sy.name,sy.smr_amount,sy.heading,sy.source_num,sy.stage_sys_src
-            FROM dbo.systems sy WITH (HOLDLOCK)
-            JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=sy.contract_id
-            JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id
+            FROM dbo.systems sy {lockHint}
+            JOIN dbo.contracts c {lockHint} ON c.id=sy.contract_id
+            JOIN dbo.objects o {lockHint} ON o.id=c.object_id
             WHERE sy.contract_id=@contract AND c.object_id=@object AND c.locked=0
               AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0
               AND NOT
-            """ + " " + SqlServerWorkspace.KpArchiveExistsForContractSql + " " + """
-              AND NOT EXISTS (SELECT 1 FROM dbo.positions p WITH (HOLDLOCK) WHERE p.system_id=@id)
-              AND NOT EXISTS (SELECT 1 FROM dbo.systems linked WITH (HOLDLOCK) WHERE linked.parent_id=@id)
-              AND NOT EXISTS (SELECT 1 FROM dbo.systems linked WITH (HOLDLOCK) WHERE linked.stage_sys_src=@id)
+            """ + " " + SqlServerWorkspace.KpArchiveExistsForContractSql + " " + $"""
+              AND NOT EXISTS (SELECT 1 FROM dbo.positions p {lockHint} WHERE p.system_id=@id)
+              AND NOT EXISTS (SELECT 1 FROM dbo.systems linked {lockHint} WHERE linked.parent_id=@id)
+              AND NOT EXISTS (SELECT 1 FROM dbo.systems linked {lockHint} WHERE linked.stage_sys_src=@id)
             ORDER BY sy.[order],sy.id;
-            SELECT log.id FROM dbo.change_log log WITH (HOLDLOCK)
+            SELECT log.id FROM dbo.change_log log {lockHint}
             WHERE log.id=@audit AND log.entity_id=@id
               AND log.contract_id=@contract AND log.object_id=@object
               AND DATALENGTH(log.entity)=DATALENGTH(N'system')
@@ -248,15 +268,20 @@ public static partial class SqlServerDatabase
               AND CONVERT(varbinary(max),log.action)=CONVERT(varbinary(max),N'create')
               AND DATALENGTH(log.details)=DATALENGTH(@details)
               AND CONVERT(varbinary(max),log.details)=CONVERT(varbinary(max),@details);
-            """, conn, tx);
+            """ + (titleBasis is null ? "" : $"""
+            SELECT c.kind,c.number,c.[date],c.name FROM dbo.contracts c {lockHint}
+            WHERE c.id=@contract AND c.object_id=@object;
+            """), conn, tx);
         cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
         cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = inserted.Id;
         cmd.Parameters.Add("@audit", SqlDbType.BigInt).Value = auditId;
         cmd.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = details;
-        using var reader = cmd.ExecuteReader();
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
         for (var order = 0; order < inserted.OrderedRows.Count; order++)
         {
+            token.ThrowIfCancellationRequested();
             if (!reader.Read())
                 throw new DBConcurrencyException("SQL не подтвердил полный состав разделов после создания.");
             var expected = inserted.OrderedRows[order];
@@ -271,8 +296,12 @@ public static partial class SqlServerDatabase
             throw new DBConcurrencyException("SQL вернул лишние разделы при подтверждении создания.");
         if (!reader.NextResult() || reader.FieldCount != 1 || reader.GetName(0) != "id" ||
             !reader.Read() || reader.IsDBNull(0) || SqlInteger.ReadInt64(reader, 0) != auditId ||
-            reader.Read() || reader.NextResult())
+            reader.Read())
             throw new DBConcurrencyException("SQL не подтвердил точный аудит создания раздела.");
+        if (titleBasis is not null && (!reader.NextResult() || !reader.Read() ||
+            SectionAuditTitleBasis.Read(reader) != titleBasis || reader.Read()))
+            throw new DBConcurrencyException("SQL не подтвердил нативные реквизиты заголовка создания системы.");
+        if (reader.NextResult()) throw new DBConcurrencyException("SQL вернул неоднозначное подтверждение создания раздела.");
     }
 
     // Caller owns admission, locked originals, audit and the transaction outcome.

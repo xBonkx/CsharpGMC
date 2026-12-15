@@ -23,6 +23,42 @@ public sealed class SqlServerSectionsTests
     }
 
     [Fact]
+    public void ScopedSystemCreationFreezesNativeTreeAndNamesOnlyItsOrderChanges()
+    {
+        var owner = new SqlSectionIdentity(18, 12, Guid.NewGuid(), "", "kp", null,
+            null, null, "", null, "18", null, false, true);
+        var native = new SqlServerDatabase.SectionNativeFields("П1 ", null, null, "", null);
+        var anchor = new SqlServerDatabase.SectionEntry(5, null, 0, "П1 ")
+            { Native = native };
+        var peer = new SqlServerDatabase.SectionEntry(7, null, 1, "В1")
+            { Native = native with { Name = "В1" } };
+        var nonce = Guid.NewGuid().ToString("N");
+        var operation = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var original = new SqlSectionCreateCommand.Original(owner, new("kp", null, "", "КП"), [anchor, peer]);
+        SqlSectionCreateCommand Make(SqlSectionCreateCommand.Original baseline, string name = "П2", long? after = 5) =>
+            new(nonce, baseline, operation, session, name, after);
+
+        var command = Make(original);
+        var changes = command.Intent.Changes;
+        Assert.Equal(2, changes.Count);
+        Assert.Contains(changes, c => c.Target == new SqlWriteTarget(SqlWriteEntity.System, 7, "order") &&
+            c.Expected.Equals(SqlWriteValue.From(1)) && c.Desired.Equals(SqlWriteValue.From(2)));
+        Assert.DoesNotContain(changes, c => c.Target.Id == 5 && c.Target.Entity == SqlWriteEntity.System);
+        Assert.NotEqual(command.Intent.RequestFingerprint, Make(original, "П3").Intent.RequestFingerprint);
+        Assert.NotEqual(command.Intent.RequestFingerprint, Make(original, after: null).Intent.RequestFingerprint);
+        Assert.NotEqual(command.Intent.RequestFingerprint, Make(original with { Sections = [
+            anchor with { Native = native with { Heading = "" } }, peer] }).Intent.RequestFingerprint);
+        Assert.NotEqual(command.Intent.RequestFingerprint, Make(original with { Sections = [
+            anchor with { Native = native with { SmrBits = 0 } }, peer] }).Intent.RequestFingerprint);
+        Assert.NotEqual(command.Intent.RequestFingerprint,
+            Make(original with { Title = original.Title with { Name = "КП " } }).Intent.RequestFingerprint);
+        Assert.Single(Make(original with { Sections = [] }, after: null).Intent.Changes);
+        Assert.Throws<SqlWriteDependencyException>(() => Make(original, after: 999));
+        Assert.Throws<SqlWriteDependencyException>(() => Make(original with { Identity = owner with { AgreementId = 42 } }));
+    }
+
+    [Fact]
     public void AddSection_RejectsLongNameBeforeNetwork()
     {
         var result = SqlServerDatabase.AddSection("not-a-connection-string", 1,

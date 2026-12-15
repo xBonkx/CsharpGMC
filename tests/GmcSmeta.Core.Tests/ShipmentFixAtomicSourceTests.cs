@@ -22,6 +22,24 @@ public sealed class ShipmentFixAtomicSourceTests
     }
 
     [Fact]
+    public void FixUsesSequentialNativeLongTextProof()
+    {
+        const string file = "SqlServerShipments.WholeScope.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", file)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", file));
+        var start = source.IndexOf("private static void RequireFixedShipmentTerminal", StringComparison.Ordinal);
+        var end = source.IndexOf("internal sealed record ShipmentRemovalWitness", start, StringComparison.Ordinal);
+        var proof = source[start..end];
+        Assert.Contains("ExecuteReader(CommandBehavior.SequentialAccess)", proof);
+        Assert.Contains("MatchesSequentialShipmentText(reader, 4, native.Note.Value, textBuffer)", proof);
+        Assert.Contains("MatchesSequentialShipmentText(reader, 5, recipient, textBuffer)", proof);
+        Assert.DoesNotContain("GetValue(4)", proof);
+    }
+
+    [Fact]
     public void FixConfirmsTerminalLedgerAfterEveryWriteAndBeforeCommit()
     {
         const string file = "SqlServerShipments.cs";
@@ -63,6 +81,12 @@ public sealed class ShipmentFixAtomicSourceTests
     [InlineData("wrong-movement-float")]
     [InlineData("wrong-physical-line")]
     [InlineData("wrong-line-note")]
+    [InlineData("long-exact")]
+    [InlineData("last-line-tail")]
+    [InlineData("last-line-extra-tail")]
+    [InlineData("last-line-short-tail")]
+    [InlineData("last-line-null-vs-empty")]
+    [InlineData("last-line-empty-vs-null")]
     [InlineData("wrong-system")]
     [InlineData("wrong-contract")]
     [InlineData("wrong-fixed-user")]
@@ -84,10 +108,17 @@ public sealed class ShipmentFixAtomicSourceTests
         var rawDraft = Math.BitIncrement(parameter);
         var date = new DateTime(2026, 12, 15);
         const string doc = "doc", recipient = "recipient ", user = "user";
+        var longNote = new string('я', 4095) + "😀 ";
+        object? lastNote = change switch
+        {
+            "long-exact" or "last-line-tail" or "last-line-extra-tail" or "last-line-short-tail" => longNote,
+            "last-line-empty-vs-null" => "",
+            _ => null
+        };
         var expected = new Dictionary<long, SqlServerShipments.FixedShipmentLineExpectation>
         {
             [7] = new(70, BitConverter.DoubleToInt64Bits(rawDraft), BitConverter.DoubleToInt64Bits(parameter), SqlWriteValue.From("note "), 11, 12),
-            [9] = new(90, BitConverter.DoubleToInt64Bits(2d), BitConverter.DoubleToInt64Bits(2d), SqlWriteValue.From(null), 11, 12)
+            [9] = new(90, BitConverter.DoubleToInt64Bits(2d), BitConverter.DoubleToInt64Bits(2d), SqlWriteValue.From(lastNote), 11, 12)
         };
         var header = new DataTable();
         header.Columns.Add("object_id", typeof(long));
@@ -120,7 +151,15 @@ public sealed class ShipmentFixAtomicSourceTests
         lines.Rows.Add(7L, change == "wrong-line-float" ? parameter : rawDraft, change != "wrong-line-owner",
             change == "wrong-physical-line" ? 71L : 70L, change == "wrong-line-note" ? "note" : "note ",
             change == "wrong-system" ? 13L : 11L, change == "wrong-contract" ? 14L : 12L);
-        lines.Rows.Add(9L, 2d, true, 90L, DBNull.Value, 11L, 12L);
+        lines.Rows.Add(9L, 2d, true, 90L, change switch
+        {
+            "long-exact" => longNote,
+            "last-line-tail" => longNote[..^1] + "!",
+            "last-line-extra-tail" => longNote + " ",
+            "last-line-short-tail" => longNote[..^1],
+            "last-line-null-vs-empty" => "",
+            _ => (object)DBNull.Value
+        }, 11L, 12L);
         if (change == "extra-line") lines.Rows.Add(99L, 1d, false, 99L, "", 11L, 12L);
         if (change == "duplicate-line") lines.Rows.Add(7L, rawDraft, true, 70L, "note ", 11L, 12L);
 
@@ -142,7 +181,7 @@ public sealed class ShipmentFixAtomicSourceTests
 
         using var reader = new DataTableReader(change == "extra-result"
             ? new[] { header, lines, movements, header } : new[] { header, lines, movements });
-        if (change == "exact")
+        if (change is "exact" or "long-exact")
             SqlServerShipments.RequireFixedShipmentTerminal(reader, 10, expected, date, doc, recipient, user, expectedHeader);
         else
             Assert.Throws<DBConcurrencyException>(() =>

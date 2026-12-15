@@ -2,15 +2,47 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class ActsEditorScopedHistorySourceTests
 {
-    [Fact]
-    public void ConfirmedNoOpNeverBecomesAnUndoStepThatRedoCouldReplay()
+    [Theory]
+    [InlineData(true, "ScopedPendingOwnerCurrent(pending)")]
+    [InlineData(true, "ScopedHistorySourceCurrent(pending.Direction,pending.HistorySource)")]
+    [InlineData(true, "_scopedHistoryActId==pending.ActId")]
+    [InlineData(true, "ReferenceEquals(ScopedReadCursor,pending.Cursor)")]
+    [InlineData(true, "observed.IsCompletedContinuationOf(pending.Cursor)")]
+    [InlineData(true, "ReferenceEquals(previousHistory,_scopedHistoryCursor)")]
+    [InlineData(true, "pending.Cursor.IsCompletedContinuationOf(previousHistory)")]
+    [InlineData(false, "pending.Direction!=0")]
+    [InlineData(false, "!unknown && !receipt.Saved")]
+    [InlineData(false, "unknown=receipt.RequiresScopedReconciliation(_scopedSession,pending.Command.Intent)")]
+    [InlineData(false, "SqlWriteExecutionState.Rejected")]
+    [InlineData(false, "Conflict:not null")]
+    public void OnlyExactDirectConflictRetiresTheCurrentInverseChain(bool publication, string gate)
+    {
+        var source = ReadSource();
+        var confirmation = source.IndexOf("directInverseConflict=pending.Direction", StringComparison.Ordinal);
+        var journal = source.IndexOf("if(reconcileOnly || unknown)", StringComparison.Ordinal);
+        var pendingGate = source.IndexOf("if(!ReferenceEquals(_scopedPending,pending)) return;", journal, StringComparison.Ordinal);
+        var retirement = source.IndexOf("if(directInverseConflict", pendingGate, StringComparison.Ordinal);
+        Assert.True(confirmation >= 0 && confirmation < journal && journal < pendingGate && pendingGate < retirement);
+        var clearing = source.IndexOf("_scopedUndo.Clear(); _scopedRedo.Clear();", retirement, StringComparison.Ordinal);
+        Assert.True(clearing > retirement);
+        Assert.Contains(gate, publication ? source[retirement..clearing] : source[source.LastIndexOf("var receipt=await completion!;", confirmation, StringComparison.Ordinal)..journal]);
+        Assert.True(source.LastIndexOf("if(!unknown)", retirement, StringComparison.Ordinal) > pendingGate);
+    }
+
+    private static string ReadSource()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         const string relative = "src/GmcSmeta.App/ActsEditorView.ScopedWrites.cs";
         while (root is not null && !File.Exists(Path.Combine(root.FullName, relative)))
             root = root.Parent;
         Assert.NotNull(root);
-        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        return File.ReadAllText(Path.Combine(root!.FullName, relative));
+    }
+
+    [Fact]
+    public void ConfirmedNoOpNeverBecomesAnUndoStepThatRedoCouldReplay()
+    {
+        var source = ReadSource();
 
         ConfirmedHistoryChecksOriginalOwner(source);
 

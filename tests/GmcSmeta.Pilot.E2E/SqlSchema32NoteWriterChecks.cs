@@ -532,10 +532,13 @@ internal static class SqlSchema32NoteWriterChecks
             tx.Commit();
         }
         var rev = SqlServerDatabase.Revision(conn);
+        var systemCreateFixture = SqlSchema32SystemCreateChecks.Enabled;
         var contractHeaderFixture = SqlSchema32ContractHeaderChecks.Enabled;
-        var epoch = contractHeaderFixture
-            ? SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32ContractHeaderFixture(cs, nonce)
-            : SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32Fixture(cs, nonce);
+        var epoch = systemCreateFixture
+            ? SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32SystemCreateFixture(cs, nonce)
+            : contractHeaderFixture
+                ? SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32ContractHeaderFixture(cs, nonce)
+                : SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32Fixture(cs, nonce);
         Check(Equals(Scalar("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE enabled=1"),0),
             "Fixture installer must leave note admission disabled.");
         using (var installed = new SqlCommand("SELECT kind FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND enabled=0", conn))
@@ -544,8 +547,10 @@ internal static class SqlSchema32NoteWriterChecks
             var actual = new HashSet<string>(StringComparer.Ordinal);
             while (reader.Read()) Check(actual.Add(reader.GetString(0)), "Duplicate installed fixture kind.");
             var expected = SqlWriteProtocolAdmission.Fixture32Kinds;
-            if (contractHeaderFixture)
+            if (contractHeaderFixture || systemCreateFixture)
                 expected = expected.Append(SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind);
+            if (systemCreateFixture)
+                expected = expected.Append(SqlSectionCreateCommand.FixtureKind);
             Check(actual.SetEquals(expected), "Installed fixture kind set does not match executor admission.");
         }
         var legacyRefused = false;
@@ -569,6 +574,15 @@ internal static class SqlSchema32NoteWriterChecks
         }
         catch (SqlException ex) when (ex.Number == 51005) { }
         Pass("s1_schema32_note_fixture_installs_disabled_and_refuses_legacy_startup_and_dml");
+
+        if (systemCreateFixture)
+        {
+            // The generic suite intentionally tests the older fixture before
+            // and after installing the protected identity slot. This explicit
+            // profile starts with that slot and runs only the system case.
+            Pass(SqlSchema32SystemCreateChecks.Run(cs, nonce));
+            return results.ToArray();
+        }
 
         // A form rule used to validate an editable field must remain stable
         // through the write transaction, but not lock out other writers

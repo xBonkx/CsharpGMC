@@ -59,7 +59,7 @@ public static partial class SqlServerShipments
             """, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = shipmentId;
         cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
-        using var reader = cmd.ExecuteReader();
+        using var reader = cmd.ExecuteReader(CommandBehavior.SequentialAccess);
         RequireFixedShipmentTerminal(reader, objectId, expected, date, doc, recipient, user, expectedHeader);
     }
 
@@ -71,11 +71,15 @@ public static partial class SqlServerShipments
         static bool TextEquals(DbDataReader row, int ordinal, string value) =>
             !row.IsDBNull(ordinal) && string.Equals(row.GetString(ordinal), value, StringComparison.Ordinal);
         if (expected.Count == 0 || expectedHeader.Length != ShipmentHeaderCount ||
-            !expectedHeader[1].Equals(SqlWriteValue.From(true)) ||
-            !expectedHeader[3].Equals(SqlWriteValue.From(user)))
+            !expectedHeader[1].MatchesNative(true) ||
+            !expectedHeader[3].MatchesNative(user) ||
+            SqlInteger.RequireInt64(expectedHeader[0].Value) != objectId)
             throw new DBConcurrencyException(mismatch);
-        RequireNativeShipmentRow(reader, expectedHeader, mismatch, serverGeneratedOrdinal: 2);
-        if (SqlInteger.ReadInt64(reader, 0) != objectId || reader.Read() || !reader.NextResult())
+        // The header check includes exact ordinal 0 evidence; do not seek
+        // backward to object_id after consuming the rest of the header.
+        var textBuffer = new char[4096];
+        RequireNativeShipmentRow(reader, expectedHeader, mismatch, serverGeneratedOrdinal: 2, textBuffer: textBuffer);
+        if (reader.Read() || !reader.NextResult())
             throw new DBConcurrencyException(mismatch);
 
         var seen = new HashSet<long>();
@@ -87,18 +91,19 @@ public static partial class SqlServerShipments
             {
                 var id = SqlInteger.ReadInt64(reader, 0);
                 if (!expected.TryGetValue(id, out var native) || !seen.Add(id) ||
-                    (movements ? reader.IsDBNull(1) || reader.GetString(1) != "out" : !SqlFlag.Read(reader, 2)) ||
+                    (movements && !TextEquals(reader, 1, "out")) ||
                     reader.IsDBNull(qty) ||
                     BitConverter.DoubleToInt64Bits(reader.GetDouble(qty)) != (movements ? native.Movement : native.Line))
                     throw new DBConcurrencyException(mismatch);
                 if (movements)
                 {
                     if (reader.IsDBNull(3) || reader.GetDateTime(3) != date.Date ||
-                        !TextEquals(reader, 4, doc) || !TextEquals(reader, 5, recipient) || !TextEquals(reader, 6, user))
+                        !TextEquals(reader, 4, doc) ||
+                        !MatchesSequentialShipmentText(reader, 5, recipient, textBuffer) || !TextEquals(reader, 6, user))
                         throw new DBConcurrencyException(mismatch);
                 }
-                else if (SqlInteger.ReadInt64(reader, 3) != native.LineId ||
-                    !native.Note.Equals(SqlWriteValue.From(reader.IsDBNull(4) ? null : reader.GetValue(4))) ||
+                else if (!SqlFlag.Read(reader, 2) || SqlInteger.ReadInt64(reader, 3) != native.LineId ||
+                    !MatchesSequentialShipmentText(reader, 4, native.Note.Value, textBuffer) ||
                     reader.IsDBNull(5) || SqlInteger.ReadInt64(reader, 5) != native.SystemId ||
                     reader.IsDBNull(6) || SqlInteger.ReadInt64(reader, 6) != native.ContractId)
                     throw new DBConcurrencyException(mismatch);
@@ -141,7 +146,7 @@ public static partial class SqlServerShipments
     }
 
     internal static void RequireNativeShipmentRow(DbDataReader reader, SqlWriteValue[] expected,
-        string mismatch, int serverGeneratedOrdinal = -1)
+        string mismatch, int serverGeneratedOrdinal = -1, char[]? textBuffer = null)
     {
         if (reader.FieldCount != expected.Length || !reader.Read())
             throw new DBConcurrencyException(mismatch);
@@ -152,8 +157,10 @@ public static partial class SqlServerShipments
                 if (reader.IsDBNull(index)) throw new DBConcurrencyException(mismatch);
                 continue;
             }
-            if (!expected[index].Equals(SqlWriteValue.From(reader.IsDBNull(index) ? null : reader.GetValue(index))))
-                throw new DBConcurrencyException(mismatch);
+            bool matches = index == 8 && textBuffer is not null
+                ? MatchesSequentialShipmentText(reader, index, expected[index].Value, textBuffer)
+                : expected[index].MatchesNative(reader.IsDBNull(index) ? null : reader.GetValue(index));
+            if (!matches) throw new DBConcurrencyException(mismatch);
         }
     }
 
@@ -302,34 +309,10 @@ public static partial class SqlServerShipments
             for (var ordinal = 0; ordinal < row.Length; ordinal++)
             {
                 var expectedValue = row[ordinal];
-                if (expectedValue.Value is null)
-                {
-                    if (!reader.IsDBNull(ordinal)) throw new DBConcurrencyException(RemovalMismatch);
-                    continue;
-                }
-                if (reader.GetFieldType(ordinal) != expectedValue.Value.GetType())
-                    throw new DBConcurrencyException(RemovalMismatch);
-                if (ordinal != noteOrdinal || expectedValue.Value is not string text)
-                {
-                    if (!expectedValue.MatchesNative(reader.GetValue(ordinal)))
-                        throw new DBConcurrencyException(RemovalMismatch);
-                    continue;
-                }
-
-                if (reader.IsDBNull(ordinal))
-                    throw new DBConcurrencyException(RemovalMismatch);
-                using var noteReader = reader.GetTextReader(ordinal);
-                int offset = 0;
-                while (offset < text.Length)
-                {
-                    var count = noteReader.Read(textBuffer, 0,
-                        Math.Min(textBuffer.Length, text.Length - offset));
-                    if (count == 0 || !text.AsSpan(offset, count).SequenceEqual(textBuffer.AsSpan(0, count)))
-                        throw new DBConcurrencyException(RemovalMismatch);
-                    offset += count;
-                }
-                if (noteReader.Read(textBuffer, 0, 1) != 0)
-                    throw new DBConcurrencyException(RemovalMismatch);
+                bool matches = ordinal == noteOrdinal
+                    ? MatchesSequentialShipmentText(reader, ordinal, expectedValue.Value, textBuffer)
+                    : expectedValue.MatchesNative(reader.IsDBNull(ordinal) ? null : reader.GetValue(ordinal));
+                if (!matches) throw new DBConcurrencyException(RemovalMismatch);
             }
         }
 
@@ -342,5 +325,21 @@ public static partial class SqlServerShipments
             SqlInteger.ReadInt64(reader, 0) != 0 || SqlInteger.ReadInt64(reader, 1) != 0 ||
             reader.Read() || reader.NextResult())
             throw new DBConcurrencyException(RemovalMismatch);
+    }
+
+    // Use this only for known native SQL note columns on a sequential reader.
+    // IsDBNull must precede GetTextReader: SQL NULL is not the empty string.
+    private static bool MatchesSequentialShipmentText(DbDataReader reader, int ordinal, object? expected, char[] buffer)
+    {
+        if (reader.IsDBNull(ordinal)) return expected is null;
+        if (expected is not string text || reader.GetFieldType(ordinal) != typeof(string)) return false;
+        using var noteReader = reader.GetTextReader(ordinal);
+        for (int offset = 0; offset < text.Length;)
+        {
+            var count = noteReader.Read(buffer, 0, Math.Min(buffer.Length, text.Length - offset));
+            if (count == 0 || !text.AsSpan(offset, count).SequenceEqual(buffer.AsSpan(0, count))) return false;
+            offset += count;
+        }
+        return noteReader.Read(buffer, 0, 1) == 0;
     }
 }

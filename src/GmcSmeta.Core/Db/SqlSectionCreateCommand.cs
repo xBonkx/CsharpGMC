@@ -1,0 +1,200 @@
+using System.Data;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+using Entry = GmcSmeta.Core.Db.SqlServerDatabase.SectionEntry;
+
+namespace GmcSmeta.Core.Db;
+
+// Existing "add system" action. No subsection admission and no legacy revision writes.
+internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
+{
+    internal const string FixtureKind = "fixture32_system_create";
+    internal const string CreationField = "system_creation";
+    internal sealed record Original(SqlSectionIdentity Identity,
+        SqlServerDatabase.SectionAuditTitleBasis Title, IReadOnlyList<Entry> Sections);
+    internal string FixtureNonce { get; }
+    internal SqlWriteIntent Intent { get; }
+    public string Kind => FixtureKind;
+    private readonly Original original;
+    private readonly string name;
+    private readonly SqlServerDatabase.SectionInsertionPlan plan;
+
+    internal static bool Supports(SqlSectionIdentity owner) => owner is
+        { Schema32Fixture: true, Locked: false, Kind: "kp", StageOf: null, AgreementId: null,
+          BaseContractId: null, Form: "", AnnexNumber: "" };
+
+    internal SqlSectionCreateCommand(string nonce, Original baseline, Guid operation, Guid session,
+        string name, long? anchor)
+    {
+        if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || !Supports(baseline.Identity) ||
+            baseline.Sections.Count > SqlSectionOrderOriginal.MaxSections)
+            throw new SqlWriteDependencyException("Недоступен точный исходный снимок систем.");
+        FixtureNonce = nonce;
+        original = baseline with { Sections = Array.AsReadOnly(baseline.Sections.ToArray()) };
+        this.name = name.Trim();
+        if (this.name.Length is < 1 or > 255) throw new ArgumentException("Название системы: от 1 до 255 символов.");
+        if (!SqlServerDatabase.TryPlanSectionInsertion(original.Sections, false, anchor, out var planned, out var error))
+            throw new SqlWriteDependencyException(error);
+        plan = planned;
+        var owner = original.Identity;
+        var byId = original.Sections.ToDictionary(row => row.Id);
+        var order = plan.ExistingRows.Select((row, i) => new SqlWriteChange(
+            new(SqlWriteEntity.System, row.Id, "order"), SqlWriteValue.From(byId[row.Id].Order),
+            SqlWriteValue.From(i + (i >= plan.InsertionIndex ? 1 : 0)))).Where(c => !c.Expected.Equals(c.Desired));
+        SqlWriteExpectation Contract(string field, object? value) =>
+            new(new(SqlWriteEntity.Contract, owner.ContractId, field), SqlWriteValue.From(value));
+        Intent = new(operation, session, Kind, new[] {
+            new SqlWriteChange(new(SqlWriteEntity.Contract, owner.ContractId, CreationField),
+                SqlWriteValue.From(null), SqlWriteValue.From(operation.ToString("N")))
+        }.Concat(order), owner.Dependencies().Concat([
+            Contract("system_create_anchor", anchor), Contract("system_create_title_kind", original.Title.Kind),
+            Contract("system_create_title_number", original.Title.Number), Contract("system_create_title_date", original.Title.Date),
+            Contract("system_create_title_name", original.Title.Name),
+            Contract("system_create_name", this.name), Contract("system_create_count", original.Sections.Count)
+        ]).Concat(original.Sections.SelectMany(row =>
+        {
+            var n = row.Native ?? throw new SqlWriteDependencyException("Отсутствуют исходные поля системы.");
+            SqlWriteExpectation Field(string field, object? value) =>
+                new(new(SqlWriteEntity.System, row.Id, field), SqlWriteValue.From(value));
+            return new[] { Field("order", row.Order), Field("parent_id", row.ParentId), Field("name", n.Name),
+                Field("heading", n.Heading), Field("source_num", n.SourceNumber),
+                Field("stage_sys_src", n.StageSource), Field("smr_bits", n.SmrBits) };
+        })), protocolEpoch: owner.ProtocolEpoch);
+    }
+
+    private void RequireIntent(SqlWriteIntent intent)
+    {
+        if (Intent.RequestFingerprint != intent.RequestFingerprint)
+            throw new ArgumentException("Exact system creation intent required.");
+    }
+
+    public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
+    {
+        RequireIntent(intent);
+        return new(original.Identity.IdentityScopes().Concat([
+            new(new(SqlWriteEntity.Contract, original.Identity.ContractId, SqlWriteScopeRole.Aggregate),
+                SqlWriteLockMode.Exclusive)]));
+    }
+
+    public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
+
+    internal static Original Read(SqlConnection conn, SqlTransaction tx, long contract,
+        CancellationToken token, SqlSectionIdentity? snapshotIdentity = null)
+    {
+        SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, contract, token);
+        var writing = snapshotIdentity is null;
+        if (!writing && (tx.IsolationLevel != IsolationLevel.Snapshot || snapshotIdentity!.ContractId != contract))
+            throw new InvalidOperationException("The exact displayed snapshot identity is required.");
+        var locks = writing ? "WITH (UPDLOCK,HOLDLOCK)" : "";
+        var linkedLocks = writing ? "WITH (HOLDLOCK)" : "";
+        using var cmd = new SqlCommand((writing ? SqlWriteGeneratedIds.RequireFixtureColumnSql +
+            SqlSectionOrderOriginal.OwnedIdentitySql : "") + $"""
+            SELECT c.kind,c.number,c.[date],c.name FROM dbo.contracts c {locks}
+            WHERE c.id=@id AND NOT EXISTS(SELECT 1 FROM dbo.contracts d {linkedLocks}
+                 WHERE d.stage_of=@id OR d.base_contract_id=@id);
+            SELECT TOP(@limit) id,parent_id,[order],name,smr_amount,heading,source_num,stage_sys_src
+            FROM dbo.systems {locks} WHERE contract_id=@id ORDER BY [order],id;
+            """, conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contract;
+        cmd.Parameters.Add("@limit", SqlDbType.Int).Value = SqlSectionOrderOriginal.MaxSections + 1;
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var r = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
+        var owner = snapshotIdentity ?? SqlSectionIdentity.ReadOwned(r, contract, token);
+        if (!Supports(owner) || (writing && !r.NextResult()) || !r.Read())
+            throw new SqlWriteDependencyException("Создание системы не допущено для связанного документа.");
+        var title = SqlServerDatabase.SectionAuditTitleBasis.Read(r);
+        if (r.Read() || !r.NextResult()) throw new InvalidDataException("Ambiguous system creation owner.");
+        var rows = new List<Entry>();
+        while (r.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            var row = SqlServerDatabase.ReadNativeSectionEntry(r);
+            if (rows.Count == SqlSectionOrderOriginal.MaxSections || row.Native?.StageSource is not null)
+                throw new SqlWriteDependencyException("Исходный состав систем неполон или связан с этапами.");
+            rows.Add(row);
+        }
+        if (r.NextResult()) throw new InvalidDataException("Unexpected system creation original.");
+        return new(owner, title, rows.AsReadOnly());
+    }
+
+    internal static bool MatchesDisplayed(Original basis, EstimateDocument document)
+    {
+        if (basis.Identity.ContractId != document.ContractId || document.Locked ||
+            document.NativeSectionOrders is not { } native || native.Count != basis.Sections.Count)
+            return false;
+        var displayed = document.Rows.Where(row => row.IsSystem)
+            .Select(row => ((long)row.SystemId, (long?)row.ParentSystemId)).ToArray();
+        return basis.Sections.All(row => row.Id <= int.MaxValue && native.TryGetValue((int)row.Id, out var order) && order == row.Order) &&
+            SqlSectionOrderOriginal.MatchesDisplayedTree(basis.Sections.Select(row =>
+                new SqlSectionOrderOriginal.Entry(row.Id, row.ParentId, row.Order)).ToArray(), displayed, minEntries: 0);
+    }
+
+    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    {
+        RequireIntent(intent);
+        var contract = original.Identity.ContractId;
+        var live = Read(conn, tx, contract, default);
+        if (live.Identity != original.Identity || live.Title != original.Title ||
+            !live.Sections.SequenceEqual(original.Sections))
+            throw new SqlWriteDependencyException("Состав систем или документ изменился. Обновите смету.");
+        var inserted = SqlServerDatabase.InsertSectionInTransaction(conn, tx, contract, name, plan);
+        if (inserted.Id > int.MaxValue) throw new SqlWriteDependencyException("ID системы вне диапазона сметы.");
+        var audit = SqlServerDatabase.InsertSectionAudit(conn, tx, contract, original.Identity.ObjectId, inserted.Id, Details);
+        if (ReadMarker(conn, tx, default) != (audit, inserted.Id) ||
+            SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, contract) != original.Identity)
+            throw new SqlWriteDependencyException("Не подтверждён собственный ID новой системы.");
+        SqlServerDatabase.VerifySectionInsertion(conn, tx, contract, original.Identity.ObjectId, name,
+            original.Sections, inserted, audit, Details, titleBasis: original.Title);
+        return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)))
+        {
+            GeneratedIdentity = SqlWriteGeneratedIds.Encode(intent, FixtureNonce, [inserted.Id])
+        };
+    }
+
+    private string Details => $"{original.Title.Display}: {name}" + SqlActLifecycleCommand.CreationMarker(Intent.OperationId);
+
+    private (long Audit, long System) ReadMarker(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    {
+        using var cmd = new SqlCommand("""
+            SELECT TOP(2) id,entity_id,details FROM dbo.change_log
+            WHERE contract_id=@contract AND object_id=@object
+              AND DATALENGTH(entity)=DATALENGTH(N'system') AND CONVERT(varbinary(max),entity)=CONVERT(varbinary(max),N'system')
+              AND DATALENGTH(action)=DATALENGTH(N'create') AND CONVERT(varbinary(max),action)=CONVERT(varbinary(max),N'create')
+              AND CONVERT(varbinary(max),RIGHT(details,LEN(@marker)))=CONVERT(varbinary(max),@marker)
+            ORDER BY id;
+            """, conn, tx);
+        cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = original.Identity.ContractId;
+        cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = original.Identity.ObjectId;
+        cmd.Parameters.Add("@marker", SqlDbType.NVarChar, 64).Value = SqlActLifecycleCommand.CreationMarker(Intent.OperationId);
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var r = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
+        if (!r.Read() || r.IsDBNull(1) || r.IsDBNull(2) || r.GetString(2) != Details)
+            throw new SqlWriteDependencyException("Не найдена точная запись создания системы.");
+        var result = (SqlInteger.ReadInt64(r, 0), SqlInteger.ReadInt64(r, 1));
+        if (result.Item1 <= 0 || result.Item2 <= 0 || r.Read() || r.NextResult())
+            throw new SqlWriteDependencyException("Неоднозначный ID создания системы.");
+        return result;
+    }
+
+    internal long ReadConfirmedSystem(SqlConnection conn, SqlTransaction tx, SqlSectionIdentity? identity,
+        SqlWriteReceipt receipt, CancellationToken token)
+    {
+        if (identity != original.Identity || receipt.OperationId != Intent.OperationId ||
+            receipt.ClientSessionId != Intent.ClientSessionId || receipt.RequestFingerprint != Intent.RequestFingerprint)
+            throw new SqlWriteDependencyException("Документ создания системы изменился.");
+        var payload = SqlWriteGeneratedIds.Read(conn, tx, Intent, count: 1, token);
+        if (payload is null || receipt.GeneratedIdentity is { } emitted && !emitted.AsSpan().SequenceEqual(payload))
+            throw new SqlWriteDependencyException("Журнал не подтвердил точный ID создания системы.");
+        var protectedId = SqlWriteGeneratedIds.Decode(payload, Intent, FixtureNonce, expectedCount: 1)[0];
+        var (audit, id) = ReadMarker(conn, tx, token);
+        if (id != protectedId)
+            throw new SqlWriteDependencyException("Аудит и защищённая квитанция создания системы расходятся.");
+        if (original.Sections.Any(row => row.Id == id))
+            throw new SqlWriteDependencyException("Запись создания указывает на старую систему.");
+        var ordered = plan.ExistingRows.ToList();
+        ordered.Insert(plan.InsertionIndex, new(id, null));
+        SqlServerDatabase.VerifySectionInsertion(conn, tx, original.Identity.ContractId, original.Identity.ObjectId,
+            name, original.Sections, new(id, ordered), audit, Details, token, original.Title);
+        return id;
+    }
+}

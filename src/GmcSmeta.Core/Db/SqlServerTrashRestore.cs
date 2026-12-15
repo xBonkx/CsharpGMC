@@ -114,10 +114,11 @@ public static partial class SqlServerTrash
     }
 
     internal static Task<IReadOnlyList<TrashEntry>> ReadOwnedStageEntriesAsync(string cs, string nonce,
-        long fullId, Guid epoch, CancellationToken token = default, bool includeStandalone = false) =>
+        long fullId, Guid epoch, CancellationToken token = default, bool includeStandalone = false,
+        SqlWriteFeedCursor? displayed = null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
-            if (SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct).ProtocolEpoch != epoch)
+            if (SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed).ProtocolEpoch != epoch)
                 throw new SqlWriteDependencyException("Изменилось поколение протокола корзины.");
             return List(conn, ct, tx, fullId, includeStandalone);
         }, token);

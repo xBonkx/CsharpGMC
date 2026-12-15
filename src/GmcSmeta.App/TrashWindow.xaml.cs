@@ -23,6 +23,9 @@ public partial class TrashWindow : Window
     private readonly string? _scopedNonce;
     private readonly long _scopedFullId;
     private readonly Guid _scopedEpoch;
+    private readonly Func<bool>? _scopedReadCurrent;
+    private readonly SqlWriteFeedCursor? _scopedReadFloor;
+    private bool ScopedReadCurrent => _scopedReadCurrent?.Invoke() ?? true;
     internal SqlStageRestoreCommand.Original? ScopedSelection { get; private set; }
     internal SqlTrashForgetCommand.Original? ScopedForgetSelection { get; private set; }
     internal SqlStandaloneTrashRestoreCommand.Original? ScopedStandaloneSelection { get; private set; }
@@ -40,13 +43,16 @@ public partial class TrashWindow : Window
     // Scoped mode is a selector only. The existing estimate owner executes
     // the confirmed command after this dialog closes, through its own FIFO.
     internal TrashWindow(string connectionString, string? scopedNonce, long fullId, Guid epoch,
-        Func<bool>? legacyAdmission = null)
+        Func<bool>? legacyAdmission = null, Func<bool>? scopedReadCurrent = null,
+        SqlWriteFeedCursor? scopedReadFloor = null)
     {
         _connectionString = connectionString;
         _legacyAdmission = legacyAdmission;
         _scopedNonce = scopedNonce;
         _scopedFullId = fullId;
         _scopedEpoch = epoch;
+        _scopedReadCurrent = scopedReadCurrent;
+        _scopedReadFloor = scopedReadFloor;
         if (scopedNonce is not null)
         {
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, scopedNonce);
@@ -69,7 +75,7 @@ public partial class TrashWindow : Window
 
     private async Task SafeReloadAsync()
     {
-        if (_loadCancellation is not null || (_scopedNonce is null && !LegacyAdmissionCurrent)) return;
+        if (_loadCancellation is not null || !ScopedReadCurrent || (_scopedNonce is null && !LegacyAdmissionCurrent)) return;
         _revision = "";
         RestoreButton.IsEnabled = ForgetButton.IsEnabled = false;
         TrashGrid.ItemsSource = null;
@@ -84,7 +90,7 @@ public partial class TrashWindow : Window
             {
                 var (entries, revision) = _scopedNonce is { } nonce
                     ? (await SqlServerTrash.ReadOwnedStageEntriesAsync(_connectionString, nonce,
-                        _scopedFullId, _scopedEpoch, token, includeStandalone: true).ConfigureAwait(false), "")
+                        _scopedFullId, _scopedEpoch, token, includeStandalone: true, displayed: _scopedReadFloor).ConfigureAwait(false), "")
                     : SqlServerTrash.ReadSnapshot(_connectionString, token);
                 var rows = new List<Row>(entries.Count);
                 foreach (var entry in entries)
@@ -96,11 +102,19 @@ public partial class TrashWindow : Window
             }, token);
             if (token.IsCancellationRequested || !IsLoaded) return;
             if (_scopedNonce is null && !LegacyAdmissionCurrent) return;
+            if (!ScopedReadCurrent) return;
             TrashGrid.ItemsSource = snapshot.Rows;
             var hasData = snapshot.Rows.Count > 0;
             EmptyText.Text = "Корзина пуста — ничего не удаляли.";
             EmptyText.Visibility = hasData ? Visibility.Collapsed : Visibility.Visible;
             if (hasData) TrashGrid.SelectedIndex = 0;
+            if (!ScopedReadCurrent)
+            {
+                TrashGrid.ItemsSource = null;
+                EmptyText.Text = "Контекст корзины изменился. Откройте её повторно.";
+                EmptyText.Visibility = Visibility.Visible;
+                return;
+            }
             if (!_commitUncertain && _canWrite && (_scopedNonce is not null || LegacyAdmissionCurrent))
             {
                 _revision = snapshot.Revision;
@@ -126,7 +140,7 @@ public partial class TrashWindow : Window
     private void RefreshScopedSelectionButtons()
     {
         if (_scopedNonce is null) return;
-        var ready = _canWrite && IsLoaded && _loadCancellation is null && !_mutationBusy &&
+        var ready = _canWrite && IsLoaded && ScopedReadCurrent && _loadCancellation is null && !_mutationBusy &&
             !_commitUncertain && TrashGrid.SelectedItems.Count == 1;
         var row = ready ? TrashGrid.SelectedItem as Row : null;
         RestoreButton.IsEnabled = row is not null && (row.Entry.StageOf is null || _scopedFullId == 0 || row.Entry.StageOf == _scopedFullId);
@@ -206,7 +220,7 @@ public partial class TrashWindow : Window
 
     private async Task SelectScopedStageAsync(string nonce, bool forget = false)
     {
-        if (!_canWrite || !IsLoaded || _loadCancellation is not null || _mutationBusy || _commitUncertain ||
+        if (!_canWrite || !IsLoaded || !ScopedReadCurrent || _loadCancellation is not null || _mutationBusy || _commitUncertain ||
             TrashGrid.SelectedItems.Count != 1 || TrashGrid.SelectedItem is not Row row ||
             (forget ? row.Entry.StageOf is not null : row.Entry.StageOf is long parent && _scopedFullId != 0 && parent != _scopedFullId)) return;
         using var cancellation = new CancellationTokenSource();
@@ -231,7 +245,7 @@ public partial class TrashWindow : Window
             else
                 original = await SqlStageRestoreCommand.CaptureOwnedEntryAsync(_connectionString, nonce,
                     row.Entry, row.Entry.StageOf!.Value, _scopedEpoch, token);
-            if (token.IsCancellationRequested || !IsLoaded || !ReferenceEquals(TrashGrid.SelectedItem, row)) return;
+            if (token.IsCancellationRequested || !IsLoaded || !ScopedReadCurrent || !ReferenceEquals(TrashGrid.SelectedItem, row)) return;
             var caption = forget ? "Удалить навсегда" : standalone is not null ? "Восстановление из корзины" : "Восстановление этапа";
             var details = forget
                 ? "Снимок будет удалён без возможности возврата. Связанные архивы и файлы проверяются на сервере."
@@ -247,6 +261,7 @@ public partial class TrashWindow : Window
                 MessageBoxResult.No) != MessageBoxResult.Yes) return;
             if (!token.IsCancellationRequested && IsLoaded && ReferenceEquals(TrashGrid.SelectedItem, row))
             {
+                if (!ScopedReadCurrent) return;
                 ScopedSelection = original;
                 ScopedForgetSelection = discard;
                 ScopedStandaloneSelection = standalone;
@@ -270,7 +285,8 @@ public partial class TrashWindow : Window
                 EmptyText.Visibility = Visibility.Collapsed;
             }
         }
-        if ((ScopedSelection is not null || ScopedForgetSelection is not null || ScopedStandaloneSelection is not null) && IsLoaded) DialogResult = true;
+        if ((ScopedSelection is not null || ScopedForgetSelection is not null || ScopedStandaloneSelection is not null) &&
+            IsLoaded && ScopedReadCurrent) DialogResult = true;
         else if (reload && IsLoaded) await SafeReloadAsync();
     }
 

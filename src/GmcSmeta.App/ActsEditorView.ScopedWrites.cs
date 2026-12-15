@@ -668,11 +668,16 @@ public partial class ActsEditorView
             EditorRoot.IsEnabled=false;
             SetStatus(reconcileOnly ? "Сверка SQL COMMIT…" : "Сохранение КС-2 · S-01…");
             SqlWriteExecutionResult? result=null;
+            var directInverseConflict=false;
             if(!reconcileOnly)
             {
                 var receipt=await completion!;
                 result=receipt.ScopedResult;
                 unknown=receipt.RequiresScopedReconciliation(_scopedSession,pending.Command.Intent);
+                // The exact FIFO ACK already checks owner, intent and terminal conflict evidence.
+                // A journal response cannot stand in for that direct CAS refusal.
+                directInverseConflict=pending.Direction!=0 && !unknown && !receipt.Saved &&
+                    result is { State:SqlWriteExecutionState.Rejected, Conflict:not null };
                 applied=receipt.Saved && !unknown;
                 if(!receipt.Saved || unknown)
                 {
@@ -768,7 +773,21 @@ public partial class ActsEditorView
                 if(result?.State==SqlWriteExecutionState.ConfirmedApplied) unknown=true;
                 failure=unknown ? "Исход COMMIT не подтверждён. Нажмите «Обновить» для сверки." :
                     failure ?? "Правка отклонена. Проверьте актуальные данные.";
-                if(!unknown) _scopedPending=null;
+                if(!unknown)
+                {
+                    _scopedPending=null;
+                    if(directInverseConflict && ScopedPendingOwnerCurrent(pending) &&
+                        ScopedHistorySourceCurrent(pending.Direction,pending.HistorySource) &&
+                        _scopedHistoryActId==pending.ActId &&
+                        ReferenceEquals(ScopedReadCursor,pending.Cursor) &&
+                        _scopedActFeedCursor is { } observed && observed.IsCompletedContinuationOf(pending.Cursor) &&
+                        ReferenceEquals(previousHistory,_scopedHistoryCursor) &&
+                        pending.Cursor.IsCompletedContinuationOf(previousHistory))
+                    {
+                        _scopedUndo.Clear(); _scopedRedo.Clear();
+                        failure="Данные КС-2 изменились. Отмена или повтор не выполнены, история сброшена.";
+                    }
+                }
             }
         }
         catch(Exception ex)

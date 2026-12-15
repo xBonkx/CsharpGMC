@@ -204,8 +204,9 @@ public partial class EstimateView
                     canWrite && ordinaryAnchor && selected is { IsSystem: false }, "Shift+Insert", glyph: "Stage",
                 writeGuard: _scopedReadNonce is null ? null : () => CanStartScopedPositionInsert(selected,component:true));
         Add("Из справочника…", () => AddFromCatalog_Click(this, new RoutedEventArgs()), canWrite && ordinaryAnchor, "Ctrl+K", glyph: "Book");
-        Add("Добавить систему", () => AddSection_Click(this, new RoutedEventArgs()), canWrite && (ordinaryAnchor || emptyDocument),
-            "Ctrl+Shift+Insert", needsAnchor: false, glyph: "Layers");
+        Add("Добавить систему", () => AddSection_Click(this, new RoutedEventArgs()), _scopedReadNonce is not null ? CanStartScopedSystemCreate() : canWrite && (ordinaryAnchor || emptyDocument),
+            "Ctrl+Shift+Insert", needsAnchor: false, glyph: "Layers",
+            writeGuard: _scopedReadNonce is null ? null : CanStartScopedSystemCreate);
         if (realSelected)
             Add("Добавить подраздел в систему", () => AddSubsection_Click(this, new RoutedEventArgs()),
                 canWrite && ordinaryAnchor, "Ctrl+Alt+Insert", glyph: "Indent");

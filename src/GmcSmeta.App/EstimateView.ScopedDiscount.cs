@@ -80,7 +80,8 @@ public partial class EstimateView
         IReadOnlySet<string>? EnabledKinds = null, bool FeedHistoryLost = false,
         IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? PositionInsertOriginals = null,
         long? CreatedPosition = null, SqlExcelAppendCommand.Original? ExcelAppendOriginal = null,
-        Guid? ContractHeaderReadbackOperation = null, Guid? MaterialFactMarkupReadbackOperation = null);
+        Guid? ContractHeaderReadbackOperation = null, Guid? MaterialFactMarkupReadbackOperation = null,
+        SqlSectionCreateCommand.Original? SystemCreateOriginal = null, (Guid Operation, long Id)? CreatedSystem = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -146,6 +147,18 @@ public partial class EstimateView
             if ((metadata.Kind is "kp" or "main" or "dop") && !metadata.StageRest && !document.Locked)
                 try { structureIdentity = SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, _contractId, ct); }
                 catch (SqlWriteDependencyException) { /* unsupported groups stay read-only */ }
+            SqlSectionCreateCommand.Original? systemCreateOriginal = null;
+            if (enabled.Contains(SqlSectionCreateCommand.FixtureKind) && !cursor.IsPartial &&
+                structureIdentity is { } systemOwner && SqlSectionCreateCommand.Supports(systemOwner))
+            {
+                try
+                {
+                    var original = SqlSectionCreateCommand.Read(conn, tx, _contractId, ct, systemOwner);
+                    if (original.Identity == systemOwner && SqlSectionCreateCommand.MatchesDisplayed(original, document))
+                        systemCreateOriginal = original;
+                }
+                catch (SqlWriteDependencyException) { /* unavailable exact system tree */ }
+            }
             SqlExcelAppendCommand.Original? excelAppend = null;
             if (enabled.Contains(SqlExcelAppendCommand.FixtureKind) && !cursor.IsPartial &&
                 structureIdentity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null })
@@ -185,7 +198,7 @@ public partial class EstimateView
             }
             (long ObjectId, long? DocumentId)? restoredIdentity = null;
             long? createdPosition = null;
-            var structural = pending is null or { Adapter: SqlProcurementFieldCommand { MaterialSupplierTransition: not null } } ? null :
+            var structural = pending is null or { Adapter: SqlSectionCreateCommand } or { Adapter: SqlProcurementFieldCommand { MaterialSupplierTransition: not null } } ? null :
                 ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct, out restoredIdentity,out createdPosition);
             Workspace.ScopedObjectNavigation? trashNavigation = null;
             string? trashNavigationError = null;
@@ -221,6 +234,19 @@ public partial class EstimateView
                 }
                 catch (SqlWriteDependencyException) { /* revoked or superseded owner */ }
             }
+            (Guid Operation, long Id)? createdSystem = null;
+            if (pendingReadback is { Command.Adapter: SqlSectionCreateCommand createSystem } confirmedSystem &&
+                createSystem.FixtureNonce == nonce && createSystem.Intent.ProtocolEpoch == cursor.ProtocolEpoch)
+            {
+                try
+                {
+                    var id = createSystem.ReadConfirmedSystem(conn, tx, structureIdentity, confirmedSystem.Receipt, ct);
+                    if (document.Rows.Count(row => row.IsSystem && row.ParentSystemId is null && row.SystemId == id) == 1)
+                        createdSystem = (confirmedSystem.Receipt.OperationId, id);
+                }
+                catch (Exception ex) when (ex is SqlWriteDependencyException or System.Data.DBConcurrencyException or System.IO.InvalidDataException)
+                { /* a confirmed write no longer owns the visible result */ }
+            }
             Guid? materialMarkupReadback = null;
             if (pendingReadback is { Command.Adapter: SqlPurchasePriceKeyCommand { HasMaterialFactMarkupDependency: true } markup } confirmedMarkup &&
                 markup.MatchesMaterialFactMarkupReadback(conn, tx, confirmedMarkup.Receipt, ct))
@@ -228,7 +254,8 @@ public partial class EstimateView
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, null, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
                 trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost,
-                PositionInsertOriginals: positionInserts,CreatedPosition: createdPosition,ExcelAppendOriginal: excelAppend, ContractHeaderReadbackOperation: headerReadback, MaterialFactMarkupReadbackOperation: materialMarkupReadback);
+                PositionInsertOriginals: positionInserts,CreatedPosition: createdPosition,ExcelAppendOriginal: excelAppend, ContractHeaderReadbackOperation: headerReadback, MaterialFactMarkupReadbackOperation: materialMarkupReadback,
+                SystemCreateOriginal: systemCreateOriginal, CreatedSystem: createdSystem);
         }, token);
     }
 
@@ -776,6 +803,8 @@ public partial class EstimateView
         {
             if (pending.Command.Adapter is SqlSchema32NoteCommand)
                 return loaded.Cells?.Matches(change) == true;
+            if (pending.Command.Adapter is SqlSectionCreateCommand)
+                return loaded.CreatedSystem?.Operation == pending.Command.Intent.OperationId;
             if (pending.Command.Adapter is ContractHeaderCommand)
                 return loaded.ContractHeaderReadbackOperation == pending.Command.Intent.OperationId;
             if (pending.Command.Adapter is SqlServerWorkspace.SqlContractLockCommand)

@@ -27,7 +27,8 @@ public partial class MainWindow
 
     private async Task OpenOwnedShellTrashAsync(string nonce)
     {
-        if (_shellTrashBusy || _startupClosed || _sqlConnectionString is not { } connection ||
+        if (_shellTrashBusy || _startupClosed || _serverConn is not { } server ||
+            _sqlConnectionString is not { } connection ||
             ScopedShellNonce != nonce) return;
         if (_shellTrashPending is { } unresolved &&
             (unresolved.Connection != connection || unresolved.Nonce != nonce))
@@ -41,6 +42,10 @@ public partial class MainWindow
         var source = PageHost.Content;
         var generation = _estimateOpenGeneration;
         var dataGeneration = _navigationDataGeneration;
+        bool NavigationCurrent() => !_startupClosed && ReferenceEquals(server, _serverConn) &&
+            _sqlConnectionString == connection && ScopedShellNonce == nonce &&
+            generation == _estimateOpenGeneration && dataGeneration == _navigationDataGeneration &&
+            ReferenceEquals(source, PageHost.Content);
         try
         {
             if (_shellTrashPending is null)
@@ -50,14 +55,14 @@ public partial class MainWindow
                 var displayed = RequireScopedShellCursor();
                 var cursor = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce,
                     (conn, tx, ct) => SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed), default);
-                if (_startupClosed || _sqlConnectionString != connection || ScopedShellNonce != nonce ||
-                    generation != _estimateOpenGeneration ||
-                    !ReferenceEquals(source, PageHost.Content)) return;
-                var dialog = new TrashWindow(connection, nonce, 0, cursor.ProtocolEpoch) { Owner = this };
+                bool SelectionCurrent() => NavigationCurrent() &&
+                    (source is not EstimateView editor || editor.CanTransferDocument) &&
+                    ScopedShellCursor is { } current && cursor.IsCompletedContinuationOf(current);
+                if (!SelectionCurrent()) return;
+                var dialog = new TrashWindow(connection, nonce, 0, cursor.ProtocolEpoch,
+                    scopedReadCurrent: SelectionCurrent, scopedReadFloor: cursor) { Owner = this };
                 if (dialog.ShowDialog() != true) return;
-                if (_startupClosed || _sqlConnectionString != connection || ScopedShellNonce != nonce ||
-                    generation != _estimateOpenGeneration ||
-                    !ReferenceEquals(source, PageHost.Content))
+                if (!SelectionCurrent())
                     throw new InvalidOperationException("Контекст корзины изменился.");
                 var operation = Guid.NewGuid();
                 SqlWritePreparedCommand prepared;
@@ -161,9 +166,7 @@ public partial class MainWindow
             if (!_startupClosed && _sqlConnectionString == pending.Connection && ScopedShellNonce == pending.Nonce)
                 NotifyScopedTrashCaches(pending.Command.Adapter);
             RootLayout.IsEnabled = enabled;
-            if (!_startupClosed && _sqlConnectionString == pending.Connection &&
-                ScopedShellNonce == pending.Nonce && generation == _estimateOpenGeneration &&
-                dataGeneration == _navigationDataGeneration && ReferenceEquals(source, PageHost.Content))
+            if (NavigationCurrent() && (source is not EstimateView editor || editor.CanTransferDocument))
             {
                 if (restored is not null) PublishScopedTrashNavigation(nonce, restored);
                 else StatusText.Text = "Запись корзины удалена и сверена с SQL Server.";
