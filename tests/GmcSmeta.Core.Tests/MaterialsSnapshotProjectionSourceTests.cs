@@ -47,7 +47,8 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("CaptureOwnedProjectionCheckpoint(conn, tx, ct, owner)",branch);
         Assert.Contains("ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, cursor, checkpoint.EnabledKinds, ct, stageGroupHint)",branch);
         var feed=Read("EstimateView.ScopedMaterialsFeed.cs","GmcSmeta.App");
-        Assert.Contains("MaterialsDataInSnapshot(conn, tx, contract, token)",feed);
+        Assert.Contains("MaterialsDataInSnapshot(conn, tx, contract, token,",feed);
+        Assert.Contains("captureProcurementIdentity: enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind)",feed);
         Assert.Contains("ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token)",feed);
         Assert.Contains("!ReferenceEquals(owner, _scopedCursor)",branch);
         Assert.Contains("HasGridEdit(MaterialsGrid)",branch);
@@ -66,7 +67,10 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.True(endSnapshot>=0 && projection>endSnapshot);
         var db=Read("Db/SqlServerCostSummary.Materials.cs");
         Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn, tx)",db);
-        Assert.Contains("new SqlCommand(MaterialsReadBatchSql, conn, tx)",db);
+        Assert.Contains("var sql = captureProcurementIdentity ? MaterialsReadBatchSql.Replace(",db);
+        Assert.Contains("StringComparison.Ordinal) : MaterialsReadBatchSql",db);
+        Assert.Contains("new SqlCommand(sql, conn, tx)",db);
+        Assert.Contains("captureProcurementIdentity && !r.IsDBNull(13)",db);
     }
 
     [Fact]
