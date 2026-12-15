@@ -43,6 +43,10 @@ public sealed class MaterialsViewMenuSourceTests
         Assert.Contains("_materialsOrder.Order(_contractId, _materialsMode, _materialsSort, _materialsTop, MatRowColors)", code);
         Assert.Contains("MaterialsTileTotals.CountBySystem(data.Positions)", code);
         Assert.Contains("top.ToLookup(p => p.SystemId)", code);
+        Assert.Contains(".ToLookup(p => p.ParentId!.Value)", code);
+        Assert.Contains("foreach (var kid in children[p.Id])", code);
+        Assert.Contains("private static IEnumerable<MaterialsRow> MaterialsMergedRows", code);
+        Assert.Contains("yield return group;", code);
         Assert.Contains("MaterialsVisibleRows.SameReferences(existing, result)", code);
         var grouped = File.ReadAllText(Path.Combine(app, "EstimateView.Groups.cs"));
         Assert.DoesNotContain("materialsGrid.ItemsSource", grouped);
@@ -104,6 +108,10 @@ public sealed class MaterialsViewMenuSourceTests
         Assert.Contains("export: true", view);
         Assert.Contains("if (row.IsSystemHeader) { e.Cancel = true; return; }", view);
         var projection = File.ReadAllText(Path.Combine(app, "MaterialsVisibleRows.cs"));
+        Assert.Contains("_entries = new Entry[rows.Count];", projection);
+        Assert.Contains("_entries[i] = new Entry(row", projection);
+        Assert.DoesNotContain("var entries = new List<Entry>()", projection);
+        Assert.DoesNotContain("_entries = entries.ToArray()", projection);
         Assert.Contains("eligible[e.Parent] = true", projection);
         Assert.Contains("export ? parent.IsGroup && !parent.IsSystemHeader : !(expanded is null ? parent.Row.IsExpanded : expanded[e.Parent])", projection);
     }
