@@ -11,7 +11,7 @@ internal static class SqlProcurementFieldSql
     internal static SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction,
         SqlWriteIntent intent, IReadOnlyList<SqlProcurementFieldOriginal> originals)
     {
-        if (originals.Count is < 1 or > SqlProcurementFieldCommand.MaxPositions)
+        if (originals.Count < 1 || originals.Count > SqlProcurementFieldCommand.PositionLimit(originals[0].Identity.Schema32Fixture))
             throw new ArgumentException("Bounded procurement group required.");
         var field = originals[0].Field;
         var column = SqlProcurementFieldPolicy.Column(field);
@@ -129,7 +129,7 @@ internal static class SqlProcurementFieldSql
     {
         string[] fields = ["order_ref", "stage", "supplier_id", "source", "invoice_ref", "paid_date"];
         var expected = intent.Changes.ToDictionary(c => c.Target, c => c.Desired);
-        if (keys.Count is < 1 or > SqlProcurementFieldCommand.MaxPositions ||
+        if (keys.Count is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions ||
             keys.Select(k => k.ProcurementId).Distinct().Count() != keys.Count ||
             keys.Select(k => k.PositionId).Distinct().Count() != keys.Count ||
             expected.Keys.Any(t => t.Entity != SqlWriteEntity.Procurement || !fields.Contains(t.Field)))
