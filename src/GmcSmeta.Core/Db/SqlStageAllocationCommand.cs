@@ -67,9 +67,10 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         // Every admitted input emits at least one pair of exact targets.
         inputs = requested.Take(SqlWriteBinaryCodec.MaxItems/2+1).OrderBy(x => x.SourceId).ThenBy(x => x.StageId).ToArray();
         var rows = original.Rows.ToDictionary(r => r.Id);
+        if (prune is { Count: > SqlWriteBinaryCodec.MaxItems })
+            throw new SqlWriteDependencyException("Не подтверждён собственный состав удаляемых разделов.");
         pruneSections = prune?.OrderByDescending(s => s.Depth).ThenBy(s => s.Section.Id).ToArray() ?? [];
-        if (pruneSections.Length > SqlWriteBinaryCodec.MaxItems ||
-            pruneSections.Select(s => s.Section.Id).Distinct().Count() != pruneSections.Length ||
+        if (pruneSections.Select(s => s.Section.Id).Distinct().Count() != pruneSections.Length ||
             pruneSections.Any(s => s.Depth is < 0 or >= 128 ||
                 !original.TargetStages.Contains(s.StageId) ||
                 original.SectionFor(s.StageId, s.SourceSystem) != s.Section ||
@@ -374,8 +375,15 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 r.Source[0].DisplayQuantity - values.Sum(), values);
         }).ToArray();
         if (snapshots.Length == 0) return null;
+        // Reuse the exact receipt item accounting during planning, not after
+        // allocating an unbounded list of stage changes. The constructor
+        // repeats the same guard for every input route, including Undo.
+        var nativeNodeCounts = original.Rows.ToDictionary(r => r.Id, r => r.Source.Count);
+        var dependencyCount = checked(original.Rows.Count+1);
+        var targetCount = 0;
         var changes = StageBatchPlanner.Plan(snapshots, snapshots.Select(r => r.PositionId).ToArray(),
-            stages.Length, action, targetStage is long stage ? Array.IndexOf(stages, stage) : -1);
+            stages.Length, action, targetStage is long stage ? Array.IndexOf(stages, stage) : -1,
+            id => { targetCount = AddAllocationTargets(targetCount,nativeNodeCounts[id],dependencyCount); });
         if (changes.Count == 0) return null;
         return new(nonce, original, changes.Select(c =>
             new Input(stages[c.StageIndex], c.PositionId, c.After, Inline: false)), operation, session);

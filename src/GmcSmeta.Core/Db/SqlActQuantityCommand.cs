@@ -81,7 +81,27 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     // and native quantity, not merely a potentially equal rounded sum.
     // Each peer contributes three explicit expectations. The common codec
     // also checks the combined intent count and encoded payload size.
-    private const int MaxOtherLines = SqlWriteBinaryCodec.MaxItems/3;
+    // Each ordinary row has four separate position originals plus its
+    // quantity (and formula in a complete graph). Historical prices add
+    // their own logical targets. A nonempty peer set also has one digest.
+    // Header/extra dependencies and byte size remain checked by the intent.
+    internal static int PeerEvidenceRowBudget(int ordinaryRows,bool fullFormulaScope,int historicalTargets=0)
+    {
+        if(ordinaryRows<0 || historicalTargets<0 || historicalTargets>2L*ordinaryRows)
+            throw new ArgumentOutOfRangeException(nameof(ordinaryRows));
+        var mandatory=(fullFormulaScope?6L:5L)*ordinaryRows+historicalTargets+(fullFormulaScope?1:0);
+        return (int)(Math.Max(0L,SqlWriteBinaryCodec.MaxItems-mandatory-1)/3);
+    }
+
+    private static int PeerEvidenceRowBudget(IReadOnlyCollection<Row> rows,bool fullFormulaScope) =>
+        PeerEvidenceRowBudget(rows.Count,fullFormulaScope,
+            rows.Sum(row=>(row.HistoricalPrice.HasValue?1:0)+(row.HistoricalWorkPrice.HasValue?1:0)));
+
+    private static void RequirePeerEvidenceBudget(Original original)
+    {
+        if(original.OtherLines.Length>PeerEvidenceRowBudget(original.Rows,original.FullFormulaScope))
+            throw new SqlWriteDependencyException("Complete KS quantity exceeds the exact receipt target budget.");
+    }
     internal sealed record OtherLine(long LineId,long ActId,long PositionId,SqlWriteValue Quantity,
         SqlWriteValue? HistoricalPrice=null,SqlWriteValue? HistoricalWorkPrice=null,SqlWriteValue? Formula=null);
     private const int MaxFixedExtras=EstimateDragPlan.MaxPositions;
@@ -162,10 +182,10 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         IReadOnlyList<SqlServerActs.ActInfo> acts,IEnumerable<SqlActChargeOriginal> charges)
     {
         var h=graph.Header;
-        var selected=charges.OrderBy(c=>c.Field).ToArray();
         var expected=h.Identity.SmrMode=="pos"
             ? new[]{SqlActChargeField.Pnr,SqlActChargeField.Transport}
             : new[]{SqlActChargeField.Pnr,SqlActChargeField.Transport,SqlActChargeField.Smr};
+        var selected=charges.Take(expected.Length+1).OrderBy(c=>c.Field).ToArray();
         if(!graph.FullFormulaScope || h.Identity.SectionJson.Length!=0 || totals.Id!=h.Identity.ContractId ||
             acts.Count>64 || acts.Any(a=>a.ContractId!=h.Identity.ContractId) ||
             acts.Select(a=>a.Id).Distinct().Count()!=acts.Count || acts.Count(a=>a.Id==h.ActId)!=1 ||
@@ -188,7 +208,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     {
         FixtureNonce = nonce; this.original = original; Intent = intent; this.fullRest=fullRest;
         var selected=original.Rows.Select(row=>row.PositionId).ToHashSet();
-        if(original.OtherLines.Length>MaxOtherLines || original.OtherLines.Any(line=>!selected.Contains(line.PositionId)))
+        RequirePeerEvidenceBudget(original);
+        if(original.OtherLines.Any(line=>!selected.Contains(line.PositionId)))
             throw new SqlWriteDependencyException("Other-act evidence outside the selected position scope.");
         if(original.FixedExtras.Count>MaxFixedExtras || (!original.FullFormulaScope && original.FixedExtras.Count!=0) ||
             original.FixedExtras.Any(line=>selected.Contains(line.PositionId)) ||
@@ -490,6 +511,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         IReadOnlyCollection<long>? extraTargets=null)
     {
         ids=Selection(ids,fullFormulaScope);
+        var peerRowBudget=PeerEvidenceRowBudget(ids.Length,fullFormulaScope);
         var contractId=header.Identity.ContractId;
         var actId=header.ActId;
         var positional=header.Identity.SmrMode=="pos";
@@ -531,7 +553,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
               AND NOT EXISTS(SELECT 1 FROM sys.foreign_keys WHERE referenced_object_id=OBJECT_ID(N'dbo.act_lines'))
               AND (SELECT COUNT(*) FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.act_lines'))=7
             """ + selectedPredicate + " ORDER BY p.id; " +
-            "SELECT TOP (" + (MaxOtherLines + 1) + ") al.id,al.act_id,al.position_id,al.qty,al.price,al.work_price,al.qty_formula " +
+            "SELECT TOP (" + (peerRowBudget + 1) + ") al.id,al.act_id,al.position_id,al.qty,al.price,al.work_price,al.qty_formula " +
             "FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id " +
             "WHERE a.contract_id=@cid AND a.id<>@act" + peerPredicate + " ORDER BY al.id;" +
             (fullFormulaScope ? " SELECT TOP ("+(MaxFixedExtras+1)+") al.id,al.position_id,al.qty,al.price,al.work_price,al.qty_formula"+
@@ -584,11 +606,14 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         }
         if(rows.Count!=ids.Length || !rows.Select(row=>row.PositionId).ToHashSet().SetEquals(ids) || !reader.NextResult())
             throw new SqlWriteDependencyException("Exact existing line selection unavailable.");
+        // Refine the coarse SQL TOP once the exact historical price targets
+        // are known. Encountering the first excess row rejects the full graph.
+        peerRowBudget=PeerEvidenceRowBudget(rows,fullFormulaScope);
         var otherLines=new List<OtherLine>();
         while(reader.Read())
         {
             token.ThrowIfCancellationRequested();
-            if(otherLines.Count==MaxOtherLines || reader.IsDBNull(3))
+            if(otherLines.Count>=peerRowBudget || reader.IsDBNull(3))
                 throw new SqlWriteDependencyException("Other-act quantity evidence exceeds the reviewed budget or is incomplete.");
             var amount=reader.GetDouble(3);
             if(!double.IsFinite(amount) || amount<0 || amount>1_000_000_000_000d)
@@ -717,6 +742,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             captured.Rows.Any(row=>row.Formula.Length!=0))
             throw new ArgumentException("Formula graphs require the shared graph planner.",nameof(captured));
         var ids = Selection(captured.Rows.Select(row=>row.PositionId));
+        RequirePeerEvidenceBudget(captured);
         if(inputs.Count!=ids.Length || ids.Any(id=>!inputs.ContainsKey(id)) ||
             (ids.Length>1 && atomicGroup is null))
             throw new ArgumentException("Exact selected quantity inputs and group identity required.",nameof(inputs));
@@ -746,6 +772,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         FullRestOriginal balance,Guid operation,Guid session,Guid group)
     {
         ArgumentNullException.ThrowIfNull(balance);
+        _=Selection(graph.Rows.Select(row=>row.PositionId),true);
+        RequirePeerEvidenceBudget(graph);
         var closed=graph.ClosedTotals();
         var plan=KsClosePlan.AllRemaining(graph.Rows.Select(row=>(row.PositionId,Amount(row.Limit),
             closed.GetValueOrDefault(row.PositionId),Amount(row.Quantity),Amount(row.Price),false,row.Formula)));
@@ -779,6 +807,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         if(!Guid.TryParseExact(nonce,"N",out _) || !captured.FullFormulaScope || group==Guid.Empty)
             throw new ArgumentException("Exact owned full formula graph required.");
         var ids=Selection(captured.Rows.Select(row=>row.PositionId),true);
+        RequirePeerEvidenceBudget(captured);
         if(ids.Length==0 && captured.FixedExtras.Count==0)
             throw new SqlWriteDependencyException("Complete quantity graph has no editable positions.");
         var sources=ids.ToHashSet();

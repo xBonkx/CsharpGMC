@@ -40,6 +40,28 @@ public sealed class StageBatchPlannerTests
     }
 
     [Fact]
+    public void ScopedPlanChecksBudgetBeforeAccumulatingFurtherChanges()
+    {
+        var rows = new[] { Row(2, 4, 1, 3), Row(1, 10, 2, 3) };
+        var selected = new long[] { 2, 1 };
+        var accepted = StageBatchPlanner.Plan(rows, selected, 2, StageBatchPlanner.Action.ReturnSelected);
+        var visited = new List<long>();
+        var checkedPlan = StageBatchPlanner.Plan(rows, selected, 2, StageBatchPlanner.Action.ReturnSelected, -1,
+            id => visited.Add(id));
+        Assert.Equal(accepted.ToArray(), checkedPlan.ToArray());
+        Assert.Equal(new long[] { 1, 1, 2, 2 }, visited.ToArray());
+        visited.Clear();
+        Assert.Throws<InvalidOperationException>(() => StageBatchPlanner.Plan(rows, selected, 2,
+            StageBatchPlanner.Action.ReturnSelected, -1, id =>
+            {
+                visited.Add(id);
+                if (visited.Count == 3) throw new InvalidOperationException("Budget exceeded.");
+            }));
+        Assert.Equal(new long[] { 1, 1, 2 }, visited.ToArray());
+        Assert.Equal(new decimal[] { 2, 3 }, rows[1].PerStage);
+    }
+
+    [Fact]
     public void SnapshotCheckRejectsChangedThirdPartyStageAndRemainder()
     {
         var before = new[] { Row(1, 10, 2, 3), Row(2, 5, 0, 0) };

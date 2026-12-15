@@ -183,6 +183,11 @@ public sealed class SummaryViewSourceTests
         Assert.True(defer >= 0 && defer < clear);
         Assert.Contains("if (HasGridEdit(grid)) return;", replace);
         Assert.Contains("() => IsCurrent() && !HasGridEdit(grid)", replace);
+        // Horizontal scrolling can raise UI callbacks before vertical restoration.
+        var horizontal = replace.IndexOf("scroll.ScrollToHorizontalOffset(state.Horizontal);", StringComparison.Ordinal);
+        var recheck = replace.IndexOf("if (!IsCurrent() || HasGridEdit(grid)) return;", horizontal, StringComparison.Ordinal);
+        var vertical = replace.IndexOf("scroll.ScrollToVerticalOffset(state.Vertical);", horizontal, StringComparison.Ordinal);
+        Assert.True(horizontal >= 0 && recheck > horizontal && vertical > recheck);
         var scope = SummarySource("GridSelectionScope.cs");
         Assert.Contains("!IsCurrentRow(grid, item)) return false;", scope);
         Assert.Contains("generation == _summaryViewRestoreGeneration", replace);
