@@ -173,42 +173,7 @@ internal sealed class SqlTagUpdateCommand : ISqlWriteAdapter
             SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.tags WHERE id=@id OR [key]=@key)
                 OR EXISTS(SELECT 1 FROM dbo.contracts WHERE form=@key)
                 OR EXISTS(SELECT 1 FROM dbo.objects WHERE form=@key)
-                OR EXISTS(SELECT 1 FROM OPENJSON(@objects) WITH (id bigint '(string connection,SqlWriteExecutionResult result,
-        CancellationToken token=default)
-    {
-        SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId,Intent,result);
-        return SqlFeedSnapshot.RunOwnedSchema32Async(connection,FixtureNonce,(conn,tx,ct)=>
-        {
-            // The original COMMIT is already proved by its receipt. Capture
-            // an independent current snapshot even if journal history changed.
-            var next=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
-            long? created=null;
-            if(operation==Operation.Create && next.IsCompletedContinuationOf(cursor))
-            {
-                try { created=ReadCreatedTagId(conn,tx,CreationDetails,ct); }
-                catch(SqlWriteDependencyException) { /* missing/ambiguous marker: do not select a guessed ID */ }
-            }
-            return new Snapshot(next,SqlServerWorkspaceNavigation.ReadTags(conn,tx,ct),created);
-        },token);
-    }
-
-    internal (bool Matches,long? SelectedId) AssessReadback(Snapshot snapshot,SqlWriteExecutionResult result)
-    {
-        SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId,Intent,result);
-        if(!snapshot.Cursor.IsCompletedContinuationOf(cursor)) return (false,null);
-        if(operation==Operation.Delete)
-            return (!snapshot.Rows.Any(r=>r.Id==original.Id),null);
-        long? id=operation==Operation.Create ? snapshot.CreatedId : original.Id;
-        if(id is null) return (false,null);
-        var row=snapshot.Rows.SingleOrDefault(r=>r.Id==id);
-        if(row is null || (operation==Operation.Create ?
-            (TagValues.FromDisplayed(row) with { Id=0,Key="" }) != desired :
-            TagValues.FromDisplayed(row)!=desired))
-            return (false,null);
-        return (true,id);
-    }
-}
-) x
+                OR EXISTS(SELECT 1 FROM OPENJSON(@objects) WITH (id bigint '$') x
                     LEFT JOIN dbo.objects o ON o.id=x.id
                     WHERE o.id IS NULL OR o.form IS NULL OR DATALENGTH(o.form)<>0)
                 THEN 0 ELSE 1 END;
