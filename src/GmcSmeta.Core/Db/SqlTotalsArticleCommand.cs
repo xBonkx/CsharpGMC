@@ -94,6 +94,7 @@ public sealed class SqlTotalsArticleOriginal
     internal SqlSectionIdentity? LegalOwner { get; }
     internal bool LegalHasActs { get; }
     internal bool StageGroup { get; }
+    internal bool ExtendedOwner => StageGroup || LegalOwner?.Kind == "kp";
     internal bool StageGroupAllocated { get; }
     internal bool StageHasTarget { get; }
 
@@ -275,10 +276,9 @@ public sealed class SqlTotalsArticleOriginal
         """ + " " + SqlActChargeOriginal.DocumentOwnerEligibility.Replace("@unstaged", "1", StringComparison.Ordinal) +
         " AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ");";
 
-    // Internal expenses are local to the selected contract even in a stage
-    // group. Share the existing document/group ownership checks, not the
-    // heavy position graph or the stage aggregate calculation.
-    private static readonly string StageGroupOriginalSql = """
+    // Explicit linked/special KP and stage-group ownership. Share the
+    // document checks, not the heavy position graph or aggregate calculation.
+    private static readonly string ExtendedOwnerOriginalSql = """
         SELECT pm.epoch,c.object_id,c.form,c.pnr_cost,c.transport_cost,c.consumables_cost,c.other_cost,c.reserve_cost,
                c.pnr_amount,c.transport_amount,c.smr_amount,c.smr_percent,c.locked,c.smr_mode,
                c.kind,c.company_id,c.agreement_id,c.base_contract_id,c.annex_number,
@@ -288,9 +288,13 @@ public sealed class SqlTotalsArticleOriginal
                CASE WHEN c.stage_of IS NOT NULL THEN r.base_contract_id END,
                CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts s WHERE s.stage_of=r.id
                    AND s.stage_sum IS NOT NULL AND s.stage_rest=0) THEN 1 ELSE 0 END),
-               CONVERT(bit,CASE WHEN c.stage_sum IS NOT NULL THEN 1 ELSE 0 END)
+               CONVERT(bit,CASE WHEN c.stage_sum IS NOT NULL THEN 1 ELSE 0 END),
+               CONVERT(bit,CASE WHEN c.stage_of IS NOT NULL OR EXISTS(
+                   SELECT 1 FROM dbo.contracts s WHERE s.stage_of=c.id) THEN 1 ELSE 0 END)
         """ + " " + SqlSectionOrderOriginal.OwnedIdentityFrom + """
-          AND (c.stage_of IS NOT NULL OR EXISTS(SELECT 1 FROM dbo.contracts s WHERE s.stage_of=c.id))
+          AND (c.kind=N'kp' OR c.stage_of IS NOT NULL OR EXISTS(SELECT 1 FROM dbo.contracts s WHERE s.stage_of=c.id))
+          AND (c.kind<>N'kp' OR c.stage_of IS NOT NULL OR
+              NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id))
           AND (
         """ + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ");";
 
@@ -313,7 +317,8 @@ public sealed class SqlTotalsArticleOriginal
         }
         catch (SqlWriteDependencyException) when (!stageGroupHint)
         {
-            // Only a verified stage group can acquire this separate capability.
+            // Only an explicitly verified linked/special KP or stage group
+            // can acquire this separate capability.
             original = Read(conn, tx, contractId, token, schema32Fixture: true,
                 includeTransportNote: includeTransportNote, stageGroup: true);
         }
@@ -327,7 +332,7 @@ public sealed class SqlTotalsArticleOriginal
     {
         if ((legalDocument || stageGroup) && !schema32Fixture || legalDocument && stageGroup)
             throw new InvalidOperationException("Explicit article ownership requires owned schema 32.");
-        var sql = stageGroup ? StageGroupOriginalSql : legalDocument ? LegalOriginalSql :
+        var sql = stageGroup ? ExtendedOwnerOriginalSql : legalDocument ? LegalOriginalSql :
             schema32Fixture ? SqlPlainPositionRead.WithSchema32Eligibility(OriginalSql) : OriginalSql;
         return includeTransportNote
             ? sql.Replace("c.locked,c.smr_mode", "c.locked,c.smr_mode,c.transport_note", StringComparison.Ordinal)
@@ -372,6 +377,7 @@ public sealed class SqlTotalsArticleOriginal
         var legalHasActs = false;
         var stageGroupAllocated = false;
         var stageHasTarget = false;
+        var actualStageGroup = false;
         if (legalDocument || stageGroup)
         {
             var first = includeTransportNote ? 15 : 14;
@@ -389,12 +395,13 @@ public sealed class SqlTotalsArticleOriginal
             {
                 stageGroupAllocated = SqlFlag.Read(reader, first + 12);
                 stageHasTarget = SqlFlag.Read(reader, first + 13);
+                actualStageGroup = SqlFlag.Read(reader, first + 14);
             }
         }
         var result = new SqlTotalsArticleOriginal(contractId, SqlInteger.ReadInt64(reader, 1),
             reader.GetGuid(0), SqlWriteValue.From(reader.GetString(2)), values,
             SqlWriteValue.From(SqlFlag.Read(reader, 12)), SqlWriteValue.From(reader.IsDBNull(13) ? null : reader.GetString(13)),
-            schema32Fixture, transportNote, legalOwner, legalHasActs, stageGroup, stageGroupAllocated, stageHasTarget);
+            schema32Fixture, transportNote, legalOwner, legalHasActs, actualStageGroup, stageGroupAllocated, stageHasTarget);
         if (reader.Read()) throw new InvalidDataException("Ambiguous totals article original.");
         token.ThrowIfCancellationRequested();
         return result;
@@ -638,7 +645,7 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         var note = intent.Changes.SingleOrDefault(change => change.Target == original.TransportNoteTarget);
         var current = SqlTotalsArticleOriginal.Read(conn, tx, original.ContractId,
             schema32Fixture: FixtureNonce is not null, includeTransportNote: note is not null,
-            legalDocument: original.LegalOwner is not null && !original.StageGroup, stageGroup: original.StageGroup);
+            legalDocument: original.LegalOwner is not null && !original.ExtendedOwner, stageGroup: original.ExtendedOwner);
         if (!original.SameIdentity(current)) throw new SqlWriteDependencyException("Totals document identity changed.");
         SqlWriteConflict? conflict = null;
         var conflicts = 0;
@@ -764,7 +771,7 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
             string.Join(",", audit) + "; IF @@ROWCOUNT<>" + audit.Count.ToString(CultureInfo.InvariantCulture) +
             " THROW 51007,'Totals audit incomplete',1; SELECT " + string.Join(",", actualColumns) + ",locked_before,mode_before" + noteSelect + " FROM @actual;" +
             SqlTotalsArticleOriginal.ReadSql(FixtureNonce is not null, note is not null,
-                original.LegalOwner is not null && !original.StageGroup, original.StageGroup) +
+                original.LegalOwner is not null && !original.ExtendedOwner, original.ExtendedOwner) +
             (verifyActs ? SqlContractDiscountCommand.RatesSql() : "") +
             (verifyStorage ? LegalStorageSql(lockForWrite: false) : "");
         using var reader = cmd.ExecuteReader();
@@ -784,7 +791,7 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         // Reuse the same bounded eligibility/identity projection after all DML.
         var final = SqlTotalsArticleOriginal.ReadCurrentResult(reader, original.ContractId, default,
             schema32Fixture: FixtureNonce is not null, includeTransportNote: note is not null,
-            legalDocument: original.LegalOwner is not null && !original.StageGroup, stageGroup: original.StageGroup);
+            legalDocument: original.LegalOwner is not null && !original.ExtendedOwner, stageGroup: original.ExtendedOwner);
         if (verifyActs)
         {
             if (!reader.NextResult())
