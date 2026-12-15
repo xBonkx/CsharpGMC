@@ -143,7 +143,7 @@ public sealed class SqlProcurementFieldOriginal
                 field == SqlProcurementField.Supplier && !reader.IsDBNull(14) ? reader.GetString(14) : null, owner, parent, outside);
         }
         IReadOnlyList<SqlProcurementFieldOriginal> ReadBatch(IReadOnlyList<(long ContractId, long PositionId)> batch) =>
-            SqlPlainPositionRead.ReadProcurement(conn, tx, batch, field, Project, schema32Fixture);
+            SqlPlainPositionRead.ReadProcurement<SqlProcurementFieldOriginal>(conn, tx, batch, field, Project, schema32Fixture);
         if (targets.Count <= SqlNoteWriteBaseline.MaxRefreshPositions) return ReadBatch(targets);
         // Both evidence budgets are shared across every chunk. No partial
         // result is exposed, and the same transaction protects the full read.
