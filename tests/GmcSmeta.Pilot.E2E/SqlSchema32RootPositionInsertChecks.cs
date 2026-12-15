@@ -103,6 +103,18 @@ internal static class SqlSchema32RootPositionInsertChecks
         Check(SqlWriteReceipt.IsConfirmed(owner,undo.Intent,removed) && Execute(undo).AlreadyRecorded &&
             Await(undo.ResolveConfirmedNativeIdAsync(cs,owner,removed,displayed))==id,
             "Own root removal/readback or replay failed.");
+        // A genuine removal marker must not be accepted for a different
+        // physical ID, even when the caller uses the same operation key.
+        var mismatchedRemoval=good.CreateUndo(owner,committed,undo.Intent.OperationId,checked(id+1));
+        var mismatchedReadbackRejected=false;
+        try
+        {
+            _=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+                (conn,tx,ct)=>mismatchedRemoval.ReadRemovedId(conn,tx,ct),default));
+        }
+        catch(SqlWriteDependencyException ex) when(ex.Message=="Removed position identity differs from the confirmed intent.")
+        { mismatchedReadbackRejected=true; }
+        Check(mismatchedReadbackRejected,"Removal marker was accepted for a different physical ID.");
         var redo=undo.CreateRedo(owner,removed,Guid.NewGuid());
         var redone=Execute(redo);
         Check(SqlWriteReceipt.IsConfirmed(owner,redo.Intent,redone) && Execute(redo).AlreadyRecorded,
