@@ -681,6 +681,48 @@ internal static class SqlSchema32NumericChecks
             SqlSchema32NoteCommand.CaptureOwned(cs,nonce,mixedIds.Select(position=>((long)contract,position)),field:"cost_note")
                 .Select(o=>o.OriginalNote).SequenceEqual(mixedNotes.Select(o=>o.OriginalNote)),
             "Mixed material selection inverse lost text or NULL.");
+        var kpColorKeys=new[]{GmcSmeta.Core.Domain.EstimateGroups.Key(tag+" Ё","шт"),
+            GmcSmeta.Core.Domain.EstimateGroups.Key(tag+" В","шт")};
+        SqlNoteWriteBaseline[] KpColors()=>SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
+            selectedIds.Select(position=>((long)contract,position)),field:"cost_color").ToArray();
+        var kpColors=KpColors();
+        SqlSchema32NoteCommand MakeKpColors(SqlNoteWriteBaseline[] before,string value)
+        {
+            var proof=SqlCostGroupOriginal.FromOwnedEstimateColors(before,kpColorKeys,[]);
+            return SqlSchema32NoteCommand.CreateGroup(nonce,before,Guid.NewGuid(),session,
+                selectedIds.ToDictionary(position=>position,_=>value),Guid.NewGuid(),proof,requireUnsignedColor:true);
+        }
+        var paintKp=MakeKpColors(kpColors,"#E8F0FE");
+        Check(paintKp.Intent.Expectations.Any(e=>e.Target.Entity==SqlWriteEntity.Contract &&
+            e.Target.Field=="locked" && Equals(e.Expected.Value,false)),
+            "KP color omitted unsigned state dependency.");
+        SetIdentity(id,tag+" В","шт");
+        Check(ExecuteNote(paintKp).State==SqlWriteExecutionState.Rejected &&
+            KpColors().Select(o=>o.OriginalNote).SequenceEqual(kpColors.Select(o=>o.OriginalNote)),
+            "KP color admitted an entering group member or changed part of the selection.");
+        SetIdentity(id,tag+" explicit","шт");
+        var freshPaintKp=MakeKpColors(kpColors,"#E8F0FE");
+        var paintKpAck=ExecuteNote(freshPaintKp);
+        Check(SqlWriteReceipt.IsConfirmed(session,freshPaintKp.Intent,paintKpAck) &&
+            KpColors().All(o=>Equals(o.OriginalNote.Value,"#E8F0FE")), "KP group color failed.");
+        var clearKp=MakeKpColors(KpColors(),"");
+        var clearKpAck=ExecuteNote(clearKp);
+        Check(SqlWriteReceipt.IsConfirmed(session,clearKp.Intent,clearKpAck) &&
+            KpColors().All(o=>Equals(o.OriginalNote.Value,"")), "KP group color removal failed.");
+        var undoKpClear=clearKp.CreateInverse(session,clearKpAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,undoKpClear.Intent,ExecuteNote(undoKpClear)),
+            "KP group color removal Undo failed.");
+        var undoKpPaint=freshPaintKp.CreateInverse(session,paintKpAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,undoKpPaint.Intent,ExecuteNote(undoKpPaint)) &&
+            KpColors().Select(o=>o.OriginalNote).SequenceEqual(kpColors.Select(o=>o.OriginalNote)),
+            "KP group color inverse lost native originals.");
+        var signedColor=SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(signedContract,signedRow)],field:"cost_color")[0];
+        var deniedSignedColor=SqlSchema32NoteCommand.Create(nonce,signedColor,Guid.NewGuid(),session,
+            "#ABCDEF",requireUnsignedColor:true);
+        Check(ExecuteNote(deniedSignedColor).State==SqlWriteExecutionState.Rejected &&
+            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(signedContract,signedRow)],field:"cost_color")[0]
+                .OriginalNote.Equals(signedColor.OriginalNote), "Signed KP color changed a locked document.");
+        Pass("s1_schema32_kp_color_group_clear_inverse_and_signed_guard");
         SetIdentity(logicalId,secondIdentity.Name.Value,secondIdentity.Unit.Value);
         SetIdentity(id,explicitIdentity.Name.Value,explicitIdentity.Unit.Value);
         for(var i=0;i<kpIds.Length;i++) SetIdentity(kpIds[i],names[i].Name.Value,names[i].Unit.Value);
