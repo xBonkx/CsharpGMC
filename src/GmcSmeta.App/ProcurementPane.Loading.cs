@@ -470,25 +470,38 @@ public partial class ProcurementPane
         var observed = _scopedBuyHistoryCursor;
         var baseline = BuyBaselineAt(revision);
         var row = SelectedHistoryRow();
-        MovementHistoryGrid.ItemsSource = null;
-        MovementDeleteButton.IsEnabled = false;
-        MovementEditButton.IsEnabled = false;
-        if (row is null || (_scopedBuyNonce is null ? string.IsNullOrEmpty(revision) :
-            scoped is null || observed is null || !observed.IsCompletedContinuationOf(scoped.Cursor))) return;
         using var cancellation = new CancellationTokenSource();
         _historyCancellation = cancellation;
         var token = cancellation.Token;
-        MovementDetailsText.Text = "Загрузка истории из SQL Server…";
+        bool HistoryVisitCurrent()
+        {
+            if (!BuyReadAdmissionCurrent || token.IsCancellationRequested || generation != _historyLoadToken ||
+                !ReferenceEquals(_historyCancellation, cancellation) || !IsLoaded || !IsVisible ||
+                MovementHistoryExpander?.IsExpanded != true || _revision != revision ||
+                _buyCellSession is not null || _pendingScopedBuy is not null ||
+                !ReferenceEquals(scoped, _scopedBuySnapshot) ||
+                !ReferenceEquals(observed, _scopedBuyHistoryCursor)) return false;
+            var selected = SelectedHistoryRow();
+            return _scopedBuyNonce is null ? selected?.PositionId == row?.PositionId : ReferenceEquals(selected, row);
+        }
         try
         {
+            // Reserve the visit before any synchronous WPF selection callbacks.
+            if (!HistoryVisitCurrent()) return;
+            MovementHistoryGrid.ItemsSource = null;
+            if (!HistoryVisitCurrent()) return;
+            MovementDeleteButton.IsEnabled = false;
+            if (!HistoryVisitCurrent()) return;
+            MovementEditButton.IsEnabled = false;
+            if (!HistoryVisitCurrent()) return;
+            if (row is null || (_scopedBuyNonce is null ? string.IsNullOrEmpty(revision) :
+                scoped is null || observed is null || !observed.IsCompletedContinuationOf(scoped.Cursor))) return;
+            MovementDetailsText.Text = "Загрузка истории из SQL Server…";
+            if (!HistoryVisitCurrent()) return;
             // Keyboard/group selection may emit a burst of events. No SQL opens until
             // the target has remained selected for 150 ms. Cancellation also reaches SQL.
             await Task.Delay(150, token);
-            if (!BuyReadAdmissionCurrent || token.IsCancellationRequested || generation != _historyLoadToken || !IsLoaded || !IsVisible ||
-                MovementHistoryExpander?.IsExpanded != true || _revision != revision ||
-                !ReferenceEquals(scoped, _scopedBuySnapshot) ||
-                !ReferenceEquals(observed, _scopedBuyHistoryCursor) ||
-                SelectedHistoryRow()?.PositionId != row.PositionId) return;
+            if (!HistoryVisitCurrent()) return;
             using var historyTiming = StartupTrace.MeasureElapsed("procurement_history_read");
             var rows = _scopedBuyNonce is { } readNonce
                 ? await SqlServerProcurement.ReadMovementHistoryOwnedSchema32Async(_connectionString, readNonce, _contractId,
@@ -512,10 +525,7 @@ public partial class ProcurementPane
                 // only because the original document was verified unchanged.
                 return SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult() == head ? history : null;
             }, token);
-            if (!BuyReadAdmissionCurrent || token.IsCancellationRequested || generation != _historyLoadToken || !IsLoaded || !IsVisible || MovementHistoryExpander?.IsExpanded != true || _revision != revision ||
-                !ReferenceEquals(scoped, _scopedBuySnapshot) ||
-                !ReferenceEquals(observed, _scopedBuyHistoryCursor) ||
-                SelectedHistoryRow()?.PositionId != row.PositionId) return;
+            if (!HistoryVisitCurrent()) return;
             if (rows is null)
             {
                 MovementDetailsText.Text = "История изменилась. Обновите закупки.";
@@ -524,6 +534,7 @@ public partial class ProcurementPane
             historyTiming?.Dispose();
             _historyRevision = revision;
             MovementHistoryGrid.ItemsSource = rows;
+            if (!HistoryVisitCurrent()) return;
             MovementDetailsText.Text =
                 $"По КП: {row.Qty} {row.Unit} · пришло {row.Received} · выдано {row.Issued}" +
                 $" · записей: {rows.Count}" +
@@ -531,7 +542,10 @@ public partial class ProcurementPane
         }
         catch (Exception ex)
         {
-            if (token.IsCancellationRequested || generation != _historyLoadToken || !IsLoaded || !IsVisible) return;
+            if (!HistoryVisitCurrent()) return;
+            _historyRevision = "";
+            UpdateHistoryButtons();
+            if (!HistoryVisitCurrent()) return;
             MovementDetailsText.Text = "Не удалось прочитать историю: " + ex.Message;
         }
         finally
