@@ -274,10 +274,15 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         Dictionary<(long Stage, long Source), string> cache)
     {
         if (cache.TryGetValue((stage, sourceSystem), out var digest)) return digest;
-        digest = SqlActSignatureCommand.Digest(SourcePath(graph, sourceSystem).Select(id => new
+        digest = SqlActSignatureCommand.Digest(SourcePath(graph, sourceSystem).Select(id =>
         {
-            Source = graph.SectionFor(graph.Group.FullId, id),
-            Target = graph.SectionFor(stage, id)
+            var source = graph.SectionFor(graph.Group.FullId, id)!;
+            var target = graph.SectionFor(stage, id);
+            // Ancestor identity and source clone metadata are dependencies;
+            // unrelated derived money on existing ancestors is not. An
+            // explicitly owned prune still fences the full native digest.
+            return new { source.Id, source.ParentId, source.MetadataDigest,
+                TargetId = target?.Id, TargetParent = target?.ParentId };
         }).ToArray());
         cache.Add((stage, sourceSystem), digest);
         return digest;
@@ -527,16 +532,24 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                     throw new SqlWriteDependencyException("Раздел этапа привязан к неверному родителю.");
                 var fields = new object?[r.FieldCount - 5];
                 for (var i = 4; i < r.FieldCount - 1; i++) fields[i - 4] = r.IsDBNull(i) ? null : r.GetValue(i);
-                var section = new Section(SqlInteger.ReadInt64(r, 2), Id(3), SqlActSignatureCommand.Digest(fields))
+                var sectionId = SqlInteger.ReadInt64(r, 2);
+                var parentId = Id(3);
+                var digest = SqlActSignatureCommand.Digest(fields);
+                if (!seenSections.Add(key))
+                    throw new SqlWriteDependencyException("Неоднозначная связь раздела этапа.");
+                if (sections.TryGetValue(key, out var previous))
+                {
+                    if (previous.Id != sectionId || previous.ParentId != parentId || previous.Digest != digest)
+                        throw new SqlWriteDependencyException("Неоднозначная связь раздела этапа.");
+                    continue;
+                }
+                sections.Add(key, new Section(sectionId, parentId, digest)
                 {
                     MetadataDigest = SqlActSignatureCommand.Digest(fields.Take(4).ToArray()),
                     CopyDigest = SqlActSignatureCommand.Digest(fields.Take(3).ToArray()),
                     EmptySourceNumber = fields[3] is string number && number.Length == 0,
                     Smr = fields[4] is double amount ? amount : null
-                };
-                if (!seenSections.Add(key) || sections.TryGetValue(key, out var previous) && previous != section)
-                    throw new SqlWriteDependencyException("Неоднозначная связь раздела этапа.");
-                sections.TryAdd(key, section);
+                });
                 if (sections.Count > SqlWriteBinaryCodec.MaxItems - totalNodes)
                     throw new SqlWriteDependencyException("Состав разделов превышает допустимый пакет.");
             }
@@ -742,6 +755,28 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         return removed.OrderBy(id => id).ToArray();
     }
 
+    internal sealed record ReadbackSection(long Contract, long Source, long Id, long? ParentId);
+
+    private static IReadOnlyList<ReadbackSection> DescribeSectionEdges(Original graph, long stage, long sourceSystem,
+        bool includeTarget)
+    {
+        var result = new List<ReadbackSection>();
+        foreach (var id in SourcePath(graph, sourceSystem))
+        {
+            var source = graph.SectionFor(graph.Group.FullId, id)!;
+            result.Add(new(graph.Group.FullId, id, source.Id, source.ParentId));
+            // For a journal-only creation, no new physical identity is
+            // invented. Existing ancestors still remain exact witnesses.
+            if (includeTarget && graph.SectionFor(stage, id) is { } target)
+                result.Add(new(stage, id, target.Id, target.ParentId));
+        }
+        return result;
+    }
+
+    private static bool MatchesReadbackSectionEdges(Original graph, IReadOnlyList<ReadbackSection> edges) =>
+        edges.All(e => graph.SectionFor(e.Contract, e.Source) is { } section &&
+            section.Id == e.Id && section.ParentId == e.ParentId);
+
     // The full transaction receipt includes native root and component values.
     // Read the same selected graph after publication, not formatted grid text.
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(
@@ -759,10 +794,17 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Связь собственного удалённого раздела уже изменилась.");
         var values = new Dictionary<SqlWriteTarget, SqlWriteValue>();
         var missing = SqlWriteValue.From(null);
+        var checkedPaths = new HashSet<(long Stage, long Source, bool Positive)>();
         foreach (var input in inputs)
         {
             if (!rows.TryGetValue(input.SourceId, out var row))
                 throw new SqlWriteDependencyException("Исходная позиция больше не существует.");
+            var sourceSystem = before[input.SourceId].Source[0].SystemId;
+            if (row.Source[0].SystemId != sourceSystem ||
+                checkedPaths.Add((input.StageId, sourceSystem, !Removes(input))) &&
+                !MatchesReadbackSectionEdges(current, DescribeSectionEdges(confirmedReadback ?? original,
+                    input.StageId, sourceSystem, !Removes(input))))
+                throw new SqlWriteDependencyException("Принадлежность раздела изменилась после записи.");
             var saved = row.Destination(input.StageId).ToDictionary(n => n.SourceId!.Value);
             var sourceIds = row.Source.Select(n => n.Id).ToHashSet();
             if (!row.Source.Select(n => n.Id).SequenceEqual(before[input.SourceId].Source.Select(n => n.Id)) ||
@@ -802,12 +844,14 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> Expected,
         IReadOnlyDictionary<long, long>? DestinationIds,
         IReadOnlyList<long> RemovedPhysicalIds,
-        IReadOnlyList<long> RemovedPhysicalSectionIds)
+        IReadOnlyList<long> RemovedPhysicalSectionIds,
+        IReadOnlyList<ReadbackSection> SectionEdges)
     {
         internal bool Matches(Original current, bool requireNativeIdentity = false)
         {
             var row = current.Rows.SingleOrDefault(r => r.Id == SourceId);
-            if (row is null || !row.Source.Select(n => n.Id).SequenceEqual(NativeSourceIds)) return false;
+            if (row is null || !row.Source.Select(n => n.Id).SequenceEqual(NativeSourceIds) ||
+                !MatchesReadbackSectionEdges(current, SectionEdges)) return false;
             var saved = row.Destination(StageId).ToDictionary(n => n.SourceId!.Value);
             if (saved.Keys.Any(id => !NativeSourceIds.Contains(id)) ||
                 (requireNativeIdentity && DestinationIds is null) ||
@@ -837,7 +881,9 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         return new(input.StageId, input.SourceId,
             original.Rows.Single(r => r.Id == input.SourceId).Source.Select(n => n.Id).ToArray(),
             receipt.Changes.ToDictionary(c => c.Target, c => c.After), destinationIds,
-            removedPhysicalIds, confirmedRemovedSections ?? pruneSections.Select(s => s.Section.Id).ToArray());
+            removedPhysicalIds, confirmedRemovedSections ?? pruneSections.Select(s => s.Section.Id).ToArray(),
+            DescribeSectionEdges(confirmedReadback ?? original, input.StageId,
+                original.Rows.Single(r => r.Id == input.SourceId).Source[0].SystemId, !Removes(input)));
     }
 
     internal static bool VerifyReadbackCells(SqlConnection conn, SqlTransaction tx, long fullId,
