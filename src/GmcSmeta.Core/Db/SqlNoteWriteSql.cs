@@ -95,8 +95,11 @@ internal static class SqlNoteWriteSql
         else
         {
             var costText = field is "cost_note" or "cost_color";
+            var requireUnsigned = !costText || field == "cost_color" &&
+                intent.Expectations.Any(e => e.Target.Entity == SqlWriteEntity.Contract &&
+                    e.Target.Field == "locked" && Equals(e.Expected.Value, false));
             var actualJoin = SqlPlainPositionWriteIdentity.FinalJoin(originals[0].Schema32Fixture,
-                !costText, originals[0].Schema32Fixture);
+                requireUnsigned, originals[0].Schema32Fixture);
             if (costText)
                 actualJoin += " " + SqlPlainPositionRead.CostTextReceiptEligibility;
             sql.AppendLine($"SELECT a.id,a.before_value,p.[{field}] FROM @actual a {actualJoin} ORDER BY a.id;");
