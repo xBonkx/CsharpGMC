@@ -494,7 +494,8 @@ public partial class MainWindow
                 a != b && _docs.Any(d => d.Id == a && d.ObjectId == doc.ObjectId && CanStartDocumentMutation(d)) &&
                 _docs.Any(d => d.Id == b && d.ObjectId == doc.ObjectId && CanStartDocumentMutation(d));
             var dialog = new CompareDialog(connection, doc.Id, docs, route.Nonce, doc.ObjectId,
-                route.Cursor, route.Nonce is null ? null : SelectionCurrent) { Owner = this };
+                route.Cursor, route.Nonce is null ? null : SelectionCurrent,
+                route.Nonce is null ? null : () => ScopedShellCursor) { Owner = this };
             dialog.ShowDialog();
         }
         catch (Exception ex)
