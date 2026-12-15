@@ -115,6 +115,16 @@ public sealed class KsWorkspaceReuseSourceTests
         var publish = tree.IndexOf("PublishTreeRows();", replace, StringComparison.Ordinal);
         var verify = tree.IndexOf("CompleteConfirmedGroupReadback(basis,cursor)", replace, StringComparison.Ordinal);
         Assert.True(publish >= replace && verify > publish);
+        var bind = tree.IndexOf("incompleteOwnedBind = true;", hit, StringComparison.Ordinal);
+        var revoke = tree.IndexOf("_scopedBasis=null; _scopedCursor=null; _scopedGroupEnabled=false;", bind, StringComparison.Ordinal);
+        var publishCursor = tree.IndexOf("_scopedOverviewFeedCursor=cursor; _scopedOverviewFeedKinds=kinds;", publish, StringComparison.Ordinal);
+        var publishGuard = tree.IndexOf("if (!RequestCurrent() || incompleteOwnedBind && !ReferenceEquals(_visibleGroups, _groups)) return;", publish, StringComparison.Ordinal);
+        Assert.True(bind >= 0 && revoke > bind && publish > revoke && publishGuard > publish &&
+            publishCursor > publishGuard && verify > publishCursor);
+        Assert.Contains("_scopedOverviewFeedCursor=observedCursor ?? displayedCursor;", tree[revoke..publish]);
+        Assert.Contains("if (incompleteOwnedBind)", tree);
+        Assert.Contains("_forceRefreshRequested = true;", tree[tree.IndexOf("if (incompleteOwnedBind)", StringComparison.Ordinal)..]);
+        Assert.Contains("else if (completed is bool success && !token.IsCancellationRequested", tree);
         Assert.Contains("Запись КС-3 подтверждена SQL. Обновите список, не повторяйте операцию", tree);
     }
 
