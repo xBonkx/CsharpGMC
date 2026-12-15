@@ -56,7 +56,12 @@ public sealed class SqlObjectHeaderModalSourceTests
         Assert.DoesNotContain("ReloadAndSelect(",terminal);
         var receipt=terminal.IndexOf("_objectHeaderPending=pending with {Confirmed=result};",StringComparison.Ordinal);
         var read=terminal.IndexOf("command.IsConfirmedCurrentAsync",StringComparison.Ordinal);
-        Assert.True(receipt>=0 && read>receipt);
+        var proof=terminal.IndexOf("command.IsConfirmedCurrent(conn,tx,pending.Cursor,cursor",StringComparison.Ordinal);
+        var card=terminal.IndexOf("Workspace.ReadScopedObjectNavigation(conn,tx,pending.ObjectId,null,cursor",StringComparison.Ordinal);
+        var continuation=terminal.IndexOf("!read.Cursor.IsCompletedContinuationOf(ScopedShellCursor)",StringComparison.Ordinal);
+        var publication=terminal.IndexOf("PublishScopedObjectRows(fresh)",StringComparison.Ordinal);
+        Assert.True(receipt>=0 && proof>receipt && card>proof && continuation>card && publication>continuation && read>publication);
+        Assert.Contains("var navigation=matches ? Workspace.ReadScopedObjectNavigation",terminal);
         Assert.Contains("result??=pending.Confirmed;",terminal);
         Assert.Contains("!queriedJournal && result.State==SqlWriteExecutionState.Rejected",terminal);
         Assert.Contains("HasConsistentEvidence:true",terminal);
