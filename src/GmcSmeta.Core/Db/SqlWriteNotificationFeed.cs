@@ -170,7 +170,7 @@ public static class SqlWriteNotificationFeed
               ORDER BY c.SYS_CHANGE_VERSION,c.operation_id
             )
             SELECT c.SYS_CHANGE_VERSION,c.operation_id,c.SYS_CHANGE_OPERATION,
-              j.client_session_id,j.request_hash,j.outcome,DATALENGTH(j.notification),
+              j.client_session_id,j.request_hash,j.receipt_version,j.outcome,DATALENGTH(j.notification),
               CASE WHEN ROW_NUMBER() OVER (ORDER BY c.SYS_CHANGE_VERSION,c.operation_id)<=@pageSize
                 AND j.outcome=1 AND DATALENGTH(j.notification) BETWEEN 1 AND @maxBytes
                 AND SUM(COALESCE(DATALENGTH(j.notification),CONVERT(bigint,0))) OVER
@@ -208,22 +208,27 @@ public static class SqlWriteNotificationFeed
             var operation = reader.GetGuid(1);
             if (reader.GetString(2) != "I" || reader.IsDBNull(3)) return new(cursor, [], reason: "JournalHistoryChanged");
             var session = reader.GetGuid(3);
-            var fingerprint = Convert.ToHexString((byte[])reader.GetValue(4));
-            var outcome = reader.GetByte(5);
+            var hash = (byte[])reader.GetValue(4);
+            // Fences have no notification to decode, but must obey the same
+            // terminal identity/version contract as recorded operations.
+            if (operation == Guid.Empty || session == Guid.Empty || hash.Length != 32 ||
+                reader.GetInt32(5) != SqlWriteReceiptCodec.Version)
+                return new(cursor, [], reason: "InvalidTerminalEvidence");
+            var outcome = reader.GetByte(6);
             if (outcome == 1)
             {
-                if (reader.IsDBNull(6)) return new(cursor, [], reason: "MissingNotificationPayload");
-                var length = reader.GetInt64(6);
+                if (reader.IsDBNull(7)) return new(cursor, [], reason: "MissingNotificationPayload");
+                var length = reader.GetInt64(7);
                 if (length is < 1 or > SqlWriteBinaryCodec.MaxPayloadBytes) return new(cursor, [], reason: "InvalidNotificationBudget");
                 if (bytes + length > SqlWriteBinaryCodec.MaxPayloadBytes) { more = true; break; }
-                if (reader.IsDBNull(7)) return new(cursor, [], reason: "MissingNotificationPayload");
+                if (reader.IsDBNull(8)) return new(cursor, [], reason: "MissingNotificationPayload");
                 var payloadLength = checked((int)length);
                 if (payload.Length < payloadLength) payload = new byte[payloadLength];
-                if (reader.GetBytes(7, 0, payload, 0, payloadLength) != length) throw new EndOfStreamException("Truncated SQL notification.");
+                if (reader.GetBytes(8, 0, payload, 0, payloadLength) != length) throw new EndOfStreamException("Truncated SQL notification.");
                 SqlWriteNotification notification;
                 try
                 {
-                    notification = SqlWriteNotificationCodec.Decode(payload, payloadLength, operation, session, metadata.Epoch, fingerprint, version);
+                    notification = SqlWriteNotificationCodec.Decode(payload, payloadLength, operation, session, metadata.Epoch, Convert.ToHexString(hash), version);
                 }
                 catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException or ArgumentException)
                 {
@@ -235,7 +240,7 @@ public static class SqlWriteNotificationFeed
                 if (notification.Targets.Count > 0) events.Add(notification);
                 bytes += length;
             }
-            else if (outcome != 2 || !reader.IsDBNull(6) || !reader.IsDBNull(7))
+            else if (outcome != 2 || !reader.IsDBNull(7) || !reader.IsDBNull(8))
                 return new(cursor, [], reason: "InvalidTerminalEvidence");
             processed++;
             afterVersion = version;
