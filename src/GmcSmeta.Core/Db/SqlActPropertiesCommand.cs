@@ -200,6 +200,7 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         if(readback.DsNo!=edit.DsNo || readback.DsDate!=edit.DsDate || readback.DsExtra!=edit.DsExtra ||
             readback.Identity!=expectedIdentity)
             throw new InvalidDataException("Точные реквизиты КС-2 не подтверждены.");
+        string? witnessedLedger=null;
         if(legal is not null)
         {
             var legalAfter=SqlServerKsContractScope.Read(conn,h.ContractId,32,transaction:tx,requireOverview:true);
@@ -217,6 +218,7 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
                 groupPlan is not null && !legalAfter.Acts.Any(a=>a.Id==n.ActId && a.ContractId==h.ContractId &&
                     KsWorkspaceProjection.GroupKey(a)==edit.GroupTransfer!.To))
                 throw new SqlWriteDependencyException("Изменился юридический состав КС-3 после записи реквизитов.");
+            witnessedLedger=legalAfter.Storage?.Ledger;
         }
         var witnessed=actualEdit with { Number=readback.Identity.ActNumber,Date=readback.Identity.Date,
             PeriodFrom=readback.Identity.From,PeriodTo=readback.Identity.To,
@@ -225,8 +227,7 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         if(groupPlan is not null)
         {
             var change=intent.Changes.Single(ch=>ch.Target.Entity==SqlWriteEntity.Agreement);
-            result.Add(new(change.Target,change.Expected,SqlWriteValue.From(
-                SqlServerKsExplicitGroups.ReadMeta(conn,tx,SqlServerKsExplicitGroups.Key(h.AgreementId)))));
+            result.Add(new(change.Target,change.Expected,SqlWriteValue.From(witnessedLedger)));
         }
         return new(intent,result);
     }
