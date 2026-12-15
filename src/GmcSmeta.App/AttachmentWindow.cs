@@ -51,6 +51,7 @@ public sealed class AttachmentWindow : Window
     // Accessed only from the owning WPF dispatcher; one direct-open request per window.
     private static readonly HashSet<Window> DirectOpenOwners = new();
     private readonly string? _scopedNonce;
+    private readonly Func<bool>? _legacyAdmission;
     private readonly SqlWriteFeedCursor? _scopedLaunchCursor;
     private SqlServerAttachments.ScopedSnapshot? _scopedBasis;
     private readonly Guid _writeSession = Guid.NewGuid();
@@ -63,7 +64,9 @@ public sealed class AttachmentWindow : Window
     private string _objectFolder = "";
     private bool _archived = true;
     private readonly List<(Button Button, Func<bool> Available)> _commands = new();
-    private bool CanWriteLegacy => !_loading && !string.IsNullOrWhiteSpace(_revision) &&
+    private bool LegacyAdmissionCurrent => _scopedNonce is null && !_closed && !_ownerRevoked &&
+        (_legacyAdmission?.Invoke() ?? true);
+    private bool CanWriteLegacy => LegacyAdmissionCurrent && !_loading && !string.IsNullOrWhiteSpace(_revision) &&
         !_archived && SqlSchemaCompatibility.IsWritablePilot(new SqlConnectionStringBuilder(_connectionString).InitialCatalog,
             new SqlConnectionStringBuilder(_connectionString).DataSource);
     private bool CanWrite => _scopedNonce is null ? CanWriteLegacy :
@@ -81,11 +84,13 @@ public sealed class AttachmentWindow : Window
         : this(connectionString, contractId, contractTitle, signedOnly, null) { }
 
     internal AttachmentWindow(string connectionString, long contractId, string contractTitle, bool signedOnly,
-        string? ownedSchema32Nonce, long? expectedObjectId = null, SqlWriteFeedCursor? displayed = null)
+        string? ownedSchema32Nonce, long? expectedObjectId = null, SqlWriteFeedCursor? displayed = null,
+        Func<bool>? legacyAdmission = null)
     {
         if (ownedSchema32Nonce is not null)
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, ownedSchema32Nonce);
         _scopedNonce = ownedSchema32Nonce;
+        _legacyAdmission = legacyAdmission;
         _scopedLaunchCursor = displayed;
         _openedObjectId = expectedObjectId;
         _connectionString = connectionString;
@@ -143,7 +148,7 @@ public sealed class AttachmentWindow : Window
                 if (_ownerRevoked || _loading || _pendingWrite is not null ||
                     (_scopedNonce is not null && _openedObjectId is null)) return;
                 new AttachmentWindow(_connectionString, _contractId, Title, false, _scopedNonce, _openedObjectId,
-                    _scopedBasis?.Cursor ?? _scopedLaunchCursor)
+                    _scopedBasis?.Cursor ?? _scopedLaunchCursor, () => LegacyAdmissionCurrent)
                     { Owner = this }.ShowDialog();
                 await ReloadAsync(allowClose: true);
             };
@@ -517,6 +522,14 @@ public sealed class AttachmentWindow : Window
         }
     }
 
+    // The admission callback belongs to the shell's Dispatcher, not the file worker.
+    // Recheck before any legacy mutation, without changing the displayed revision.
+    private async Task RequireLegacyAdmissionAsync()
+    {
+        if (!await Dispatcher.InvokeAsync(() => LegacyAdmissionCurrent))
+            throw new InvalidOperationException("Контекст вложений изменился. Откройте окно заново.");
+    }
+
     private async Task ChangeRoleAsync(AttachmentRow row, bool signed, bool primary, string revision)
     {
         if (!CanWrite || _revision != revision || !_rows.Contains(row)) return;
@@ -531,7 +544,10 @@ public sealed class AttachmentWindow : Window
                     ? OpenAttachmentGuard(GmcSmeta.Core.Demo.DemoMode.ProfilePath(row.Path), pdf: true)
                     : null;
                 if (_scopedNonce is null)
+                {
+                    await RequireLegacyAdmissionAsync();
                     SqlServerAttachments.SetSigned(_connectionString, _contractId, row.Id, row.Path, signed, primary, revision);
+                }
                 else
                 {
                     if (original is null) throw new InvalidOperationException("Нет исходного снимка вложений.");
@@ -572,6 +588,7 @@ public sealed class AttachmentWindow : Window
                 }
                 else
                 {
+                    await RequireLegacyAdmissionAsync();
                     var confirmed = SqlServerAttachments.Read(_connectionString, _contractId);
                     if (confirmed.Archived || confirmed.Revision != revision ||
                         !string.Equals(confirmed.Folder, objectFolder, StringComparison.OrdinalIgnoreCase))
@@ -581,6 +598,7 @@ public sealed class AttachmentWindow : Window
                 if (!GmcSmeta.Core.Demo.DemoMode.Active && !Directory.Exists(objectFolder)) throw new DirectoryNotFoundException("Общая папка объекта недоступна.");
                 // Validate all PDFs before copying anything.
                 if (_signedOnly) foreach (var file in selected) ValidatePdf(file);
+                if (_scopedNonce is null) await RequireLegacyAdmissionAsync();
                 GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder);
                 var files = new List<SqlServerAttachments.NewFile>();
                 var ownedPaths = new List<string>();
@@ -628,7 +646,10 @@ public sealed class AttachmentWindow : Window
                         files.Add(new SqlServerAttachments.NewFile(name, dst, copiedSize));
                     }
                     if (_scopedNonce is null)
+                    {
+                        await RequireLegacyAdmissionAsync();
                         SqlServerAttachments.Register(_connectionString, _contractId, files, _signedOnly, revision);
+                    }
                     else
                         await RegisterScopedAsync(original!, files);
                     retainCopies = true;
@@ -846,7 +867,11 @@ public sealed class AttachmentWindow : Window
         {
             await Task.Run(async () =>
             {
-                if (_scopedNonce is null) SqlServerAttachments.Delete(_connectionString, _contractId, ids, revision);
+                if (_scopedNonce is null)
+                {
+                    await RequireLegacyAdmissionAsync();
+                    SqlServerAttachments.Delete(_connectionString, _contractId, ids, revision);
+                }
                 else
                 {
                     if (original is null) throw new InvalidOperationException("Нет исходного снимка вложений.");
