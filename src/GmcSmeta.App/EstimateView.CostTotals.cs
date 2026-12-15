@@ -127,7 +127,8 @@ public partial class EstimateView
         SupersedeTotalsRead();
         _costTotalsData = null;
         _scopedTotalsGridOriginal = null;
-        _totalsFeedOwner = _totalsFeedObserved = null;
+        // Invalidation retires the view, not the last observed journal identity.
+        _totalsFeedOwner = null;
         _totalsFeedKinds = null;
         _totalsSourceSummary = null;
         _totalsRevision = "";
@@ -150,6 +151,8 @@ public partial class EstimateView
         var nonce = _scopedReadNonce;
         var document = _estimate;
         var displayed = _scopedCursor;
+        var observedHistory = _totalsFeedObserved;
+        var visit = _totalsFeedVisit;
         // A visible scoped read must not enter the legacy snapshot path.
         if (nonce is not null && (_visibleEstimateMode != "totals" || displayed is not { IsPartial: false })) return;
         var publishedBaseline = nonce is null ? CapturePublishedCostBaseline(expected, false) : null;
@@ -167,6 +170,7 @@ public partial class EstimateView
         bool ScopedContextCurrent() => CostReadCurrent(request, version, _totalsLoadVersion, contract, connection) &&
             !_detached && _visibleEstimateMode == "totals" && expected == _serverRevision &&
             _scopedReadNonce == nonce && ReferenceEquals(document, _estimate) && ReferenceEquals(displayed, _scopedCursor) &&
+            visit == _totalsFeedVisit && ReferenceEquals(observedHistory, _totalsFeedObserved) &&
             Volatile.Read(ref _pendingWrites) == 0 && !HasGridEdit(TotalsGrid);
         try
         {
@@ -177,7 +181,7 @@ public partial class EstimateView
                 _scopedTotalsGridOriginal = null;
                 await _totalsReadGate.WaitAsync(token);
                 SqlServerCostTotals.OwnedTotals financial;
-                try { financial = await SqlServerCostTotals.CaptureOwnedTotalsAsync(connection, nonce, contract, displayed, token); }
+                try { financial = await SqlServerCostTotals.CaptureOwnedTotalsAsync(connection, nonce, contract, displayed, token, observedHistory); }
                 finally { _totalsReadGate.Release(); }
                 if (!ScopedContextCurrent() || !financial.Cursor.IsCompletedContinuationOf(displayed)) return;
                 PublishScopedTotals(financial, displayed, expected);
@@ -234,19 +238,22 @@ public partial class EstimateView
 
     private void PublishScopedTotals(SqlServerCostTotals.OwnedTotals financial, SqlWriteFeedCursor owner, string revision)
     {
+        _totalsRevision = "";
+        SyncTotalsEditAvailability();
         _scopedTotalsGridOriginal = financial.Original;
         _costTotalsData = financial.Totals;
         _totalsSourceSummary = null;
+        TotalsShow(preserveRows: true);
         _totalsFeedOwner = owner;
         _totalsFeedObserved = financial.Cursor;
         _totalsFeedKinds = financial.EnabledKinds;
-        TotalsShow(preserveRows: true);
         _totalsRevision = revision; // local publication generation, not a SQL CAS
         SyncTotalsEditAvailability();
     }
 
     private bool CanPollScopedTotals() =>
-        _scopedReadNonce is not null && _estimate is { } estimate && ScopedEstimateReady(estimate) &&
+        _scopedReadNonce is not null && IsLoaded && IsVisible && IsEnabled && !_detached &&
+        _estimate is { } estimate && ScopedEstimateReady(estimate) &&
         TotalsPanel.IsVisible && _visibleEstimateMode == "totals" && Window.GetWindow(this) is { IsActive: true } &&
         !_reloadAfterAttach && !_reloadTimer.IsEnabled && CanTransferDocument && !_totalsLoading &&
         _costTabSavingMode is null && !_totalsProjection.IsPending && TotalsGrid is { } grid && !HasGridEdit(grid) &&
@@ -281,11 +288,12 @@ public partial class EstimateView
             try
             {
                 result = await SqlServerCostTotals.PollOwnedTotalsAsync(connection, nonce, contract, owner,
-                    canReuse ? observed : null, canReuse ? _totalsFeedKinds : null, token);
+                    observed, canReuse ? _totalsFeedKinds : null, token);
             }
             finally { _totalsReadGate.Release(); }
             if (!Current()) return;
-            if (!result.Checkpoint.Cursor.IsCompletedContinuationOf(owner))
+            if (!result.Checkpoint.Cursor.IsCompletedContinuationOf(owner) ||
+                (observed is not null && !result.Checkpoint.Cursor.IsCompletedContinuationOf(observed)))
                 throw new InvalidOperationException("Изменилось поколение S-01. Повторно откройте документ.");
             if (result.Data is { } financial)
                 PublishScopedTotals(financial, owner, revision);
