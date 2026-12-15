@@ -48,7 +48,14 @@ internal static class SqlSchema32ContractHeaderChecks
         Enable(true);
         try
         {
-            foreach (var journalFault in new[] { false, true })
+            foreach (var (journalFault, mutation, ownerFault) in new[]
+            {
+                (false, "annex_number=N'invalid late annex'", true),
+                (true, "annex_number=N'invalid late annex'", true),
+                (true, "discount_percent=CASE WHEN discount_percent=0 THEN 1 ELSE 0 END", false),
+                (true, "declared_total=CASE WHEN declared_total IS NULL THEN CONVERT(float,0) ELSE NULL END", false),
+                (true, "pnr_cost=CASE WHEN pnr_cost IS NULL THEN CONVERT(float,0) ELSE NULL END", false)
+            })
             {
                 var disturbed = Create(owner, "S-01 R41.02 post-audit rollback", original.Row.Display.Note);
                 var prepared = SqlWriteExecutor.Prepare(disturbed.Intent, disturbed);
@@ -63,7 +70,7 @@ internal static class SqlSchema32ContractHeaderChecks
                         CREATE TRIGGER dbo.s1_fixture_contract_header_after_journal ON dbo.gmc_write_operations AFTER INSERT AS
                         BEGIN
                             SET NOCOUNT ON;
-                            UPDATE c SET annex_number=N'invalid late annex'
+                            UPDATE c SET {mutation}
                                 FROM dbo.contracts c WHERE c.id={idLiteral}
                                 AND EXISTS(SELECT 1 FROM inserted i WHERE i.operation_id='{disturbed.Intent.OperationId:D}');
                         END;
@@ -71,7 +78,7 @@ internal static class SqlSchema32ContractHeaderChecks
                         CREATE TRIGGER dbo.s1_fixture_contract_header_after_audit ON dbo.change_log AFTER INSERT AS
                         BEGIN
                             SET NOCOUNT ON;
-                            UPDATE c SET annex_number=N'invalid late annex'
+                            UPDATE c SET {mutation}
                                 FROM dbo.contracts c WHERE c.id={idLiteral}
                                 AND EXISTS(SELECT 1 FROM inserted i WHERE i.contract_id=c.id AND i.entity=N'contract');
                         END;
@@ -82,12 +89,15 @@ internal static class SqlSchema32ContractHeaderChecks
                     {
                         _ = disturbed.ApplyAndRecord(conn, fault, disturbed.Intent);
                     }
-                    catch (SqlWriteDependencyException) { refused = true; }
+                    catch (SqlWriteDependencyException) when (ownerFault) { refused = true; }
+                    catch (DBConcurrencyException ex) when (!ownerFault &&
+                        ex.Message == "Проверка реквизитов КП после записи не совпала. Изменения отменены.")
+                    { refused = true; }
                     finally { fault.Rollback(); }
                     using var journal = new SqlCommand("SELECT COUNT(*) FROM dbo.gmc_write_operations WHERE operation_id=@operation", conn);
                     journal.Parameters.Add("@operation", SqlDbType.UniqueIdentifier).Value = disturbed.Intent.OperationId;
                     Check(refused && Capture() == original && (int)journal.ExecuteScalar()! == 0,
-                        "Post-audit or post-journal annex drift escaped exact rollback.");
+                        "Post-audit or post-journal native header drift escaped exact rollback: " + mutation);
                 }
             }
             var nameReceipt = Apply(first, owner, out var firstResult);
