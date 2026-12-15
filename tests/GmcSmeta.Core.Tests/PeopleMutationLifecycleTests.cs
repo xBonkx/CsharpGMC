@@ -168,7 +168,7 @@ public sealed class PeopleMutationLifecycleTests
         Assert.Contains("WHERE object_id=@oid AND kind=@kind", sql);
         Assert.Contains("Обнаружены дубли записи экспорта", sql);
         Assert.Contains("FROM dbo.access_lists WHERE id=@id", register);
-        Assert.Contains("FindExportReceipt(conn, null, objectId, kind, file, payloadJson, operationId).HasValue", register);
+        Assert.Contains("return FindExportReceipt(conn, null, objectId, kind, file, payloadJson, operationId);", register);
         Assert.Contains("System.Transactions.Transaction.Current is not null", register);
     }
 
@@ -209,6 +209,10 @@ public sealed class PeopleMutationLifecycleTests
         Assert.True(export >= 0 && dialog > export && admission > dialog && file > admission);
         Assert.Contains("_db.Site(objectId) != site || !_db.Companies().SequenceEqual(companies)",code);
         Assert.Contains("await MutateAsync(expected => _db.RegisterExport",code);
+        Assert.Contains("var json = JsonSerializer.Serialize(snapshot);", code);
+        Assert.Contains("payload, operation, expected));", code);
+        Assert.Contains("_db.FindRegisteredExport(objectId, \"list\", path, payload, operation)", code);
+        Assert.Contains("registeredId = recoveredId.Value;", code);
         Assert.Contains("_registrationUncertain = true;",code);
         Assert.Contains("await RefreshHistoryAsync(registeredId);",code);
         Assert.Contains("registeredId = registered.Id;",code);

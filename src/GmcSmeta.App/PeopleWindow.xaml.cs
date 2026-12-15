@@ -197,7 +197,7 @@ public partial class PeopleView : UserControl
             if (_registrationUncertain)
                 HintText.Text = "Файл создан, но запись в журнал не подтверждена. Повторный экспорт не выполняйте.";
             else if (string.IsNullOrWhiteSpace(_revision))
-                HintText.Text = "Запись или чтение не подтверждены. Проверьте данные и обновите справочник перед повтором.";
+                HintText.Text = "Нет актуальной ревизии. Проверьте данные и обновите справочник перед следующим действием.";
         }
     }
 
@@ -754,8 +754,9 @@ public partial class PeopleView : UserControl
         var operation = Guid.NewGuid();
         var snapshot = new AccessSnapshot(people, cars, intro, req, company?.Id,
             company?.Name ?? "", signer, operation);
-        await Task.Run(() =>
+        var payload = await Task.Run(() =>
         {
+            var json = JsonSerializer.Serialize(snapshot);
             if (File.Exists(path))
                 throw new IOException("Файл уже существует. Выберите другое имя — перезапись не допускается.");
             if (_db.Load(showInactive).Revision != revision ||
@@ -763,22 +764,35 @@ public partial class PeopleView : UserControl
                 throw new InvalidOperationException("Справочник, объект или реквизиты изменились. Перезапустите окно.");
             // No history record if XLSX was not successfully saved.
             PeopleDocuments.ExportAccessList(path, company, req, intro, people, cars, signer);
+            return json;
         });
         long registeredId;
         try
         {
             var registered = await MutateAsync(expected => _db.RegisterExport(objectId, "list", path,
-                JsonSerializer.Serialize(snapshot), operation, expected));
+                payload, operation, expected));
             registeredId = registered.Id;
             _revision = registered.Revision;
         }
         catch (Exception)
         {
-            // COMMIT may be uncertain: retain the file and idempotency token, never delete blindly.
-            _registrationUncertain = true;
-            ExportButton.IsEnabled = false;
-            HintText.Text = "Файл создан, но запись в журнал не подтверждена. Повторный экспорт не выполняйте.";
-            throw;
+            // Recover only from a committed exact receipt; never repeat DML or remove the file.
+            _revision = "";
+            long? recoveredId = null;
+            try
+            {
+                recoveredId = await Task.Run(() =>
+                    _db.FindRegisteredExport(objectId, "list", path, payload, operation));
+            }
+            catch { /* An unreadable or conflicting receipt is still uncertain. */ }
+            if (!recoveredId.HasValue)
+            {
+                _registrationUncertain = true;
+                ExportButton.IsEnabled = false;
+                HintText.Text = "Файл создан, но запись в журнал не подтверждена. Повторный экспорт не выполняйте.";
+                throw;
+            }
+            registeredId = recoveredId.Value;
         }
         HintText.Text = "Список создан и зарегистрирован в SQL Server.";
         try { await RefreshHistoryAsync(registeredId); }

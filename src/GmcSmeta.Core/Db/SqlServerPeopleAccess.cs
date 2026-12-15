@@ -622,13 +622,16 @@ public sealed partial class SqlServerPeopleAccess
         return (id, rev);
     }
 
-    public bool WasRegistered(long objectId, string kind, string file, string payloadJson, Guid operationId)
+    public bool WasRegistered(long objectId, string kind, string file, string payloadJson, Guid operationId) =>
+        FindRegisteredExport(objectId, kind, file, payloadJson, operationId).HasValue;
+
+    public long? FindRegisteredExport(long objectId, string kind, string file, string payloadJson, Guid operationId)
     {
         if (kind is not ("list" or "order") || operationId == Guid.Empty)
             throw new ArgumentException("Неизвестный тип экспорта или пустой идентификатор операции.");
         if (System.Transactions.Transaction.Current is not null)
             throw new InvalidOperationException("Подтверждение регистрации требует независимого чтения после COMMIT.");
         using var conn = Open();
-        return FindExportReceipt(conn, null, objectId, kind, file, payloadJson, operationId).HasValue;
+        return FindExportReceipt(conn, null, objectId, kind, file, payloadJson, operationId);
     }
 }
