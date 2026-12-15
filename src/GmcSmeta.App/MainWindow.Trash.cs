@@ -95,11 +95,23 @@ public partial class MainWindow
                 var submitted = new ShellTrashPending(connection, nonce, cursor, prepared);
                 _shellTrashPending = submitted;
                 ContractCellSaveQueue.Receipt ack;
-                try { ack = await queue.EnqueueScoped(prepared, _shellTrashOrder.Reserve()); }
+                OrderedWriteGate.Ticket? reservation = null;
+                try
+                {
+                    reservation = _shellTrashOrder.Reserve();
+                    ack = await queue.EnqueueScoped(prepared, reservation);
+                }
+                catch
+                {
+                    reservation?.DiscardIfUnused();
+                    if (reservation is null || !reservation.HasQueueAdmission) _shellTrashPending = null;
+                    throw;
+                }
                 finally { await queue.SealScopedAndDrainAsync(); }
                 var result = ack.ScopedResult;
                 if (!ack.UnknownCommit && (!ack.Saved && result is null ||
-                    result?.State is SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced))
+                    result is { HasConsistentEvidence: true } &&
+                    result.State is (SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced)))
                 {
                     _shellTrashPending = null;
                     throw new InvalidOperationException(ack.Error ?? "Операция корзины отклонена.");
@@ -117,7 +129,7 @@ public partial class MainWindow
                 throw new SqlWriteDependencyException("Изменилось подключение операции корзины.");
             var confirmed = pending.Confirmed ?? await Task.Run(() =>
                 SqlWriteExecutor.ReconcileOwnedSchema32(pending.Connection, pending.Nonce, pending.Command.Intent));
-            if (confirmed.State == SqlWriteExecutionState.ConfirmedFenced)
+            if (confirmed is { HasConsistentEvidence: true, State: SqlWriteExecutionState.ConfirmedFenced })
             {
                 _shellTrashPending = null;
                 throw new InvalidOperationException("Операция не выполнена, повторная отправка запрещена.");
