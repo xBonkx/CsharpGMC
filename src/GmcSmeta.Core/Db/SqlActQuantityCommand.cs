@@ -129,6 +129,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         bool FullFormulaScope = false, SqlWriteValue? PositionalSmr = null,FixedExtra[]? ExtraLines = null,
         SqlActExtraCommand.FormulaDeletionEvidence? LinkedExtraEvidence=null)
     {
+        // Only populated by the transaction-local full-rest Apply reads.
+        internal string? RestMoneyDigest { get; init; }
         internal IReadOnlyList<FixedExtra> FixedExtras=>ExtraLines??Array.Empty<FixedExtra>();
         internal IEnumerable<FixedExtra> EvidenceExtras
         {
@@ -483,7 +485,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
 
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long contractId, long actId,
         long[] ids, CancellationToken token = default,bool fullFormulaScope=false,IReadOnlyCollection<long>? extraTargets=null,
-        bool captureUnselectedCharges=false)
+        bool captureUnselectedCharges=false,bool captureRestMoney=false)
     {
         // Only a graph write holding the exclusive legal fence needs the
         // extra charge witness. Ordinary independent edits keep their scope.
@@ -493,7 +495,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var header=SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,[SqlActChargeField.Pnr],token,
             requireUnstaged:true,allowExtras:true,captureUnselected:captureUnselectedCharges,
             allowSpecialForms:true).Single();
-        return ReadRows(conn,tx,header,ids,token,fullFormulaScope,extraTargets:extraTargets);
+        return ReadRows(conn,tx,header,ids,token,fullFormulaScope,extraTargets:extraTargets,captureRestMoney:captureRestMoney);
     }
 
     // Large formula-free sheets use one reviewed header on the same owned
@@ -517,7 +519,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
 
     private static Original ReadRows(SqlConnection conn,SqlTransaction tx,SqlActChargeOriginal header,
         long[] ids,CancellationToken token,bool fullFormulaScope,Original? priorExtraGraph=null,
-        IReadOnlyCollection<long>? extraTargets=null)
+        IReadOnlyCollection<long>? extraTargets=null,bool captureRestMoney=false)
     {
         ids=Selection(ids,fullFormulaScope);
         var peerRowBudget=PeerEvidenceRowBudget(ids.Length,fullFormulaScope);
@@ -573,6 +575,14 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 " FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id"+
                 " WHERE al.act_id=@act AND p.out_of_kp=1 ORDER BY al.position_id,al.id;" : "") +
             (positional ? " SELECT smr_amount FROM dbo.acts WHERE id=@act AND contract_id=@cid AND signed=0;" : "");
+        // Full-rest already owns the selected contract's exclusive State fence.
+        // Reuse the native totals/act kernel in the same provider command, not
+        // another calculated overview or a read of other legal documents.
+        if(captureRestMoney)
+        {
+            cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;
+            cmd.CommandText+=SqlContractDiscountCommand.RatesSql();
+        }
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
         var rows = new List<Row>(ids.Length);
@@ -643,7 +653,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             otherLines.Add(new(SqlInteger.ReadInt64(reader,0),SqlInteger.ReadInt64(reader,1),
                 SqlInteger.ReadInt64(reader,2),SqlWriteValue.From(amount),NativeMoney(4),NativeMoney(5),SqlWriteValue.From(formula)));
         }
-        if(reader.NextResult()!=(fullFormulaScope||positional) ||
+        if(reader.NextResult()!=(fullFormulaScope||positional||captureRestMoney) ||
             otherLines.Select(line=>(line.ActId,line.PositionId)).Distinct().Count()!=otherLines.Count)
             throw new SqlWriteDependencyException("Ambiguous other-act line membership.");
         var extras=new List<FixedExtra>();
@@ -666,7 +676,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 extras.Add(new(SqlInteger.ReadInt64(reader,0),SqlInteger.ReadInt64(reader,1),
                     SqlWriteValue.From(qty),SqlWriteValue.From(price),SqlWriteValue.From(work),reader.GetString(5)));
             }
-            if(reader.NextResult()!=positional)
+            if(reader.NextResult()!=(positional||captureRestMoney))
                 throw new InvalidDataException("Unexpected fixed-extra result shape.");
         }
         SqlWriteValue? smr=null;
@@ -676,7 +686,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Missing native positional SMR.");
             var stored=reader.GetDouble(0);
             if(!double.IsFinite(stored) || Math.Abs(stored)>1_000_000_000_000d ||
-                reader.Read() || reader.NextResult())
+                reader.Read() || reader.NextResult()!=captureRestMoney)
                 throw new SqlWriteDependencyException("Ambiguous or unsupported positional SMR.");
             smr=SqlWriteValue.From(stored);
             var expected=CalculatedSmr(rows.Select(row=>(row,row.Quantity)),extras);
@@ -684,7 +694,12 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Stored positional SMR does not match the ordinary line calculation.");
         }
         var original=new Original(header,rows.ToArray(),otherLines.ToArray(),fullFormulaScope,smr,
-            fullFormulaScope?extras.ToArray():null);
+            fullFormulaScope?extras.ToArray():null)
+        {
+            RestMoneyDigest=captureRestMoney
+                ? FullRestMoneyDigest(actId,SqlContractDiscountCommand.ReadRatesResult(reader,token))
+                : null
+        };
         // Only linked or explicitly selected extras need a native aggregate
         // witness. Close the prior result set before the optional second read.
         reader.Close();
@@ -695,6 +710,35 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Existing quantity is above the remaining KP balance.");
         token.ThrowIfCancellationRequested();
         return original;
+    }
+
+    internal static string FullRestMoneyDigest(long actId,
+        (double Rate,SqlContractDiscountCommand.ActRate[] Acts,SqlContractDiscountCommand.DependentMoney Money) read)
+    {
+        if(read.Acts.Length is <1 or >64 || !read.Acts.Any(act=>act.Id==actId) ||
+            read.Acts.Select(act=>act.Id).Distinct().Count()!=read.Acts.Length)
+            throw new SqlWriteDependencyException("Нет полного исходного состава сумм КС.");
+        static long? Bits(double? value)=>value is double amount ? BitConverter.DoubleToInt64Bits(amount) : null;
+        static (long? Smr,long? Transport,long? Pnr) Native(SqlContractDiscountCommand.DependentMoney money)=>
+            (Bits(money.Smr),Bits(money.Transport),Bits(money.Pnr));
+        // Selected act changes are already checked by the main receipt.
+        var contract=Native(read.Money);
+        return SqlActSignatureCommand.Digest(new
+        {
+            Discount=Bits(read.Rate),contract.Smr,contract.Transport,contract.Pnr,
+            Peers=read.Acts.Where(act=>act.Id!=actId).OrderBy(act=>act.Id).Select(act=>
+            {
+                var money=Native(act.Money);
+                return new {act.Id,act.Signed,act.Override,act.ManualCents,Discount=Bits(act.Rate),
+                    money.Smr,money.Transport,money.Pnr};
+            })
+        });
+    }
+
+    internal static void RequireFullRestMoney(string? expected,string? actual)
+    {
+        if(expected is null || !string.Equals(expected,actual,StringComparison.Ordinal))
+            throw new InvalidDataException("Закрытие остатка изменило суммы договора или соседних КС.");
     }
 
     private static SqlWriteValue CalculatedSmr(IEnumerable<(Row Row,SqlWriteValue Quantity)> lines,
@@ -974,7 +1018,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var captureCharges=extraPlan is not null || fullRest is not null || wholeContractScope;
         var current=Read(conn,tx,header.Identity.ContractId,header.ActId,ids,fullFormulaScope:original.FullFormulaScope,
             extraTargets:original.LinkedExtraEvidence?.Positions.Select(p=>p.Id).ToArray(),
-            captureUnselectedCharges:captureCharges);
+            captureUnselectedCharges:captureCharges,captureRestMoney:fullRest is not null);
         if(!current.Header.Identity.SameNative(header.Identity) || !current.OtherLines.SequenceEqual(original.OtherLines) ||
             !current.FixedExtras.SequenceEqual(original.FixedExtras) ||
             SqlActSignatureCommand.Digest(current.LinkedExtraEvidence)!=SqlActSignatureCommand.Digest(original.LinkedExtraEvidence) ||
@@ -1059,7 +1103,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // back the charge changes and both audit entries as well.
         var chargeChanges=fullRest is null ? Array.Empty<SqlWriteAppliedChange>() :
             SqlActChargeCommand.ApplySelected(conn,tx,fullRest.Charges,intent);
-        if(desired.Count==0 && extraPlan is null)
+        var wroteQuantity=desired.Count!=0 || extraPlan is not null;
+        if(!wroteQuantity && !chargeChanges.Any(change=>!change.Before.Equals(change.After)))
             return Receipt(intent,current,current,chargeChanges);
         if(extraPlan is not null)
             foreach(var edit in extraPlan.Edits)
@@ -1076,9 +1121,10 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 allowSingle:true,plannedFormulas:formulas,scopedOriginal:current,restoredPrices:restoredPrices))
                 throw new SqlWriteDependencyException("Ordinary quantity batch no longer eligible.");
         }
-        else if(header.Identity.SmrMode=="pos")
+        else if(extraPlan is not null && header.Identity.SmrMode=="pos")
             SqlServerDatabase.SyncActWork(conn,tx,new[]{header.ActId});
-        SqlServerActs.LogQuantityBatch(conn,tx,header.ActId,header.Identity.ContractId,desired.Count+(extraPlan?.Edits.Count??0));
+        if(wroteQuantity)
+            SqlServerActs.LogQuantityBatch(conn,tx,header.ActId,header.Identity.ContractId,desired.Count+(extraPlan?.Edits.Count??0));
         // Group membership was rechecked before DML under the shared legal
         // fence. Recheck native header/target group without reading every
         // peer act header again while holding this act's SQL write locks.
@@ -1099,7 +1145,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 throw new InvalidDataException("Quantity graph changed an unjournaled financial amount.");
         }
         var after=ReadRows(conn,tx,afterHeader,ids,default,original.FullFormulaScope,
-            priorExtraGraph:current.LinkedExtraEvidence is null ? null : current);
+            priorExtraGraph:current.LinkedExtraEvidence is null ? null : current,
+            captureRestMoney:fullRest is not null);
+        if(fullRest is not null) RequireFullRestMoney(current.RestMoneyDigest,after.RestMoneyDigest);
         if(!after.Header.Identity.SameNative(header.Identity) || !after.OtherLines.SequenceEqual(current.OtherLines) ||
             !after.FixedExtras.SequenceEqual(ExpectedExtras(current,extraPlan)) ||
             after.Rows.Any(row=>!row.SameNative(expectedRows[row.PositionId])))

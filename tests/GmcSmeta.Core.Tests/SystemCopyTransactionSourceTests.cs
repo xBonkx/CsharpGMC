@@ -12,6 +12,25 @@ public sealed class SystemCopyTransactionSourceTests
     }
 
     [Fact]
+    public void CrossDocumentCopyPublishesNativeMapOnlyAfterTerminalVerification()
+    {
+        var physical = Source("GmcSmeta.Core", "Db/SqlPositionCopy.cs");
+        Assert.Contains("VerifyCrossDocumentMap(", physical);
+        Assert.Contains("inserted.id,{sourceSystem},inserted.system_id,{originalParent},inserted.parent_id", physical);
+        Assert.Contains("SELECT src,dst FROM @made;", physical);
+        Assert.Contains("JOIN #new_section_order expected ON expected.id=k.dst", physical);
+        Assert.Contains("LEFT JOIN dbo.positions d ON d.id=k.dst", physical);
+        Assert.Contains("WHERE p.dst IS NULL", physical);
+        Assert.Contains("DATALENGTH(d.formulas),CONVERT(varbinary(max),d.formulas)", physical);
+        var writer = Source("GmcSmeta.Core", "Db/SqlServerSystemCopy.cs");
+        var bump = writer.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal);
+        var verify = writer.IndexOf("SqlPositionCopy.VerifyCrossDocumentMap(", StringComparison.Ordinal);
+        var commit = writer.IndexOf("tx.Commit()", StringComparison.Ordinal);
+        var publish = writer.IndexOf("PositionMap = positionMap", StringComparison.Ordinal);
+        Assert.True(bump >= 0 && bump < verify && verify < commit && commit < publish);
+    }
+
+    [Fact]
     public void CopyTransactionChecksSameObjectAndExcludesPurchaseOnlyRows()
     {
         var code = Source("GmcSmeta.Core", "Db/SqlServerSystemCopy.cs");

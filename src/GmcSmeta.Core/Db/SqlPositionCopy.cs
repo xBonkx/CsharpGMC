@@ -21,8 +21,85 @@ internal static class SqlPositionCopy
         IReadOnlyDictionary<long, long> systems, Func<string, string> remapExtra) =>
         CopyCore(connection, transaction, sourceContract, systems, wholeContract: true, remapExtra);
 
+    internal static void BeginCrossDocumentMap(SqlConnection conn, SqlTransaction tx)
+    {
+        // Session-scoped tables: this batch must have no parameters so later SQL sees them.
+        using var stage = new SqlCommand("""
+            CREATE TABLE #cross_copy_sections(src bigint PRIMARY KEY,dst bigint NOT NULL UNIQUE,
+                src_parent bigint NULL,dst_parent bigint NULL);
+            CREATE TABLE #cross_copy_positions(src bigint PRIMARY KEY,dst bigint NOT NULL UNIQUE,
+                src_system bigint NOT NULL,dst_system bigint NOT NULL,src_parent bigint NULL,dst_parent bigint NULL,
+                [order] bigint NOT NULL,formula varbinary(max) NULL);
+            """, conn, tx);
+        stage.ExecuteNonQuery();
+    }
+
+    private sealed record CrossSection(long Target, long? SourceParent, long? TargetParent);
+
+    internal static void CopyCrossDocumentSection(SqlConnection conn, SqlTransaction tx,
+        long sourceSystem, long targetSystem, long? sourceParent, long? targetParent, Dictionary<long, long> map) =>
+        CopyCore(conn, tx, sourceSystem, new Dictionary<long, long> { [sourceSystem] = targetSystem },
+            wholeContract: false, null, new CrossSection(targetSystem, sourceParent, targetParent), map);
+
+    internal static void VerifyCrossDocumentMap(SqlConnection conn, SqlTransaction tx,
+        long sourceContract, long targetContract, long objectId, int expectedCount)
+    {
+        using var proof = new SqlCommand("""
+            IF NOT EXISTS(
+                SELECT 1 FROM dbo.contracts s
+                JOIN dbo.contracts d ON d.id=@target AND d.object_id=s.object_id
+                JOIN dbo.objects o ON o.id=s.object_id
+                WHERE s.id=@source AND s.object_id=@object AND ISNULL(o.archived,0)=0
+                  AND ISNULL(s.stage_rest,0)=0 AND ISNULL(d.locked,0)=0
+                  AND d.stage_of IS NULL AND ISNULL(d.stage_rest,0)=0 AND d.kind IN (N'kp',N'main',N'dop'))
+               OR EXISTS(SELECT 1 FROM dbo.contracts c WHERE c.id IN (@source,@target) AND
+            """ + "\n" + SqlServerWorkspace.KpArchiveExistsForContractSql + """
+            )
+              THROW 51007,'Cross-document copy owners changed',1;
+            IF NOT EXISTS(SELECT 1 FROM #cross_copy_sections)
+               OR EXISTS(SELECT 1 FROM #cross_copy_sections k
+                  LEFT JOIN dbo.systems s ON s.id=k.src
+                  LEFT JOIN dbo.systems d ON d.id=k.dst
+                  LEFT JOIN #new_section_order expected ON expected.id=k.dst
+                  WHERE s.id IS NULL OR d.id IS NULL OR expected.id IS NULL OR EXISTS(
+                      SELECT @source,@target,k.src_parent,k.dst_parent,expected.ord
+                      EXCEPT SELECT s.contract_id,d.contract_id,s.parent_id,d.parent_id,d.[order]))
+               OR EXISTS(SELECT 1 FROM #cross_copy_sections k
+                  JOIN dbo.systems child ON child.parent_id=k.src AND child.contract_id=@source
+                  LEFT JOIN #cross_copy_sections c ON c.src=child.id WHERE k.src_parent IS NULL AND c.src IS NULL)
+               OR EXISTS(SELECT 1 FROM #cross_copy_sections k
+                  JOIN dbo.systems child ON child.parent_id=k.dst
+                  LEFT JOIN #cross_copy_sections c ON c.dst=child.id WHERE c.dst IS NULL)
+              THROW 51007,'Cross-document copy section map changed',1;
+            IF (SELECT COUNT_BIG(*) FROM #cross_copy_positions)<>@expected
+               OR EXISTS(SELECT 1 FROM #cross_copy_positions k
+                  LEFT JOIN dbo.positions s ON s.id=k.src
+                  LEFT JOIN dbo.positions d ON d.id=k.dst
+                  WHERE s.id IS NULL OR d.id IS NULL OR EXISTS(
+                      SELECT k.src_system,k.dst_system,k.src_parent,k.dst_parent,k.[order],k.[order],
+                             DATALENGTH(k.formula),k.formula,DATALENGTH(k.formula),k.formula,0,0
+                      EXCEPT SELECT s.system_id,d.system_id,s.parent_id,d.parent_id,s.[order],d.[order],
+                             DATALENGTH(s.formulas),CONVERT(varbinary(max),s.formulas),
+                             DATALENGTH(d.formulas),CONVERT(varbinary(max),d.formulas),ISNULL(s.out_of_kp,0),d.out_of_kp))
+               OR EXISTS(SELECT 1 FROM #cross_copy_sections k JOIN dbo.positions d ON d.system_id=k.dst
+                  LEFT JOIN #cross_copy_positions p ON p.dst=d.id WHERE p.dst IS NULL)
+               OR EXISTS(SELECT 1 FROM #cross_copy_sections k JOIN dbo.positions s ON s.system_id=k.src
+                  LEFT JOIN dbo.positions parent ON parent.id=s.parent_id
+                  LEFT JOIN #cross_copy_positions p ON p.src=s.id
+                  WHERE p.src IS NULL AND ISNULL(s.out_of_kp,0)=0
+                    AND (s.parent_id IS NULL OR ISNULL(parent.out_of_kp,0)=0))
+              THROW 51007,'Cross-document copy position map or formula changed',1;
+            """, conn, tx);
+        proof.Parameters.Add("@source", SqlDbType.BigInt).Value = sourceContract;
+        proof.Parameters.Add("@target", SqlDbType.BigInt).Value = targetContract;
+        proof.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
+        proof.Parameters.Add("@expected", SqlDbType.Int).Value = expectedCount;
+        proof.ExecuteNonQuery();
+    }
+
     private static void CopyCore(SqlConnection connection, SqlTransaction transaction, long scope,
-        IReadOnlyDictionary<long, long> systems, bool wholeContract, Func<string, string>? remapExtra)
+        IReadOnlyDictionary<long, long> systems, bool wholeContract, Func<string, string>? remapExtra, CrossSection? cross = null,
+        Dictionary<long, long>? crossMap = null)
     {
         if (!ReferenceEquals(transaction.Connection, connection) || scope <= 0 ||
             systems.Any(pair => pair.Key <= 0 || pair.Value <= 0 || systems.ContainsKey(pair.Value)) ||
@@ -30,13 +107,21 @@ internal static class SqlPositionCopy
             throw new InvalidOperationException("Distinct source/target systems in the caller's active transaction required.");
         if (systems.Count == 0) return;
         var rows = new List<Source>();
-        using (var read = new SqlCommand("SELECT p.id,p.parent_id,ISNULL(p.out_of_kp,0),p.system_id" +
+        using (var read = new SqlCommand((cross is null ? "" :
+            "INSERT #cross_copy_sections(src,dst,src_parent,dst_parent) VALUES(@scope,@target,@sourceParent,@targetParent);") +
+            "SELECT p.id,p.parent_id,ISNULL(p.out_of_kp,0),p.system_id" +
             (remapExtra is null ? "" : ",p.extra_json") + " FROM dbo.positions p WITH (HOLDLOCK) " +
             (wholeContract
                 ? "JOIN dbo.systems sy WITH (HOLDLOCK) ON sy.id=p.system_id WHERE sy.contract_id=@scope ORDER BY sy.[order],sy.id,p.[order],p.id"
                 : "WHERE p.system_id=@scope ORDER BY p.[order],p.id"), connection, transaction))
         {
             read.Parameters.Add("@scope", SqlDbType.BigInt).Value = scope;
+            if (cross is not null)
+            {
+                read.Parameters.Add("@target", SqlDbType.BigInt).Value = cross.Target;
+                read.Parameters.Add("@sourceParent", SqlDbType.BigInt).Value = (object?)cross.SourceParent ?? DBNull.Value;
+                read.Parameters.Add("@targetParent", SqlDbType.BigInt).Value = (object?)cross.TargetParent ?? DBNull.Value;
+            }
             using var reader = read.ExecuteReader();
             while (reader.Read()) rows.Add(new(SqlInteger.ReadInt64(reader, 0),
                 reader.IsDBNull(1) ? null : SqlInteger.ReadInt64(reader, 1), SqlFlag.Read(reader, 2),
@@ -73,9 +158,9 @@ internal static class SqlPositionCopy
             }
         }
         var ordered = Ordered();
-        var made = new Dictionary<long, long>();
+        var made = crossMap ?? new Dictionary<long, long>();
         foreach (var chunk in ordered.Chunk(BatchSize))
-            InsertBatch(connection, transaction, systems, chunk, made, remapExtra);
+            InsertBatch(connection, transaction, systems, chunk, made, remapExtra, cross is not null);
     }
 
     private static IEnumerable<Source> Interleave(IEnumerable<Source> roots, ILookup<long, Source> children)
@@ -88,10 +173,12 @@ internal static class SqlPositionCopy
     }
 
     private static void InsertBatch(SqlConnection connection, SqlTransaction transaction, IReadOnlyDictionary<long, long> systems,
-        IReadOnlyList<Source> rows, Dictionary<long, long> made, Func<string, string>? remapExtra)
+        IReadOnlyList<Source> rows, Dictionary<long, long> made, Func<string, string>? remapExtra, bool cross)
     {
         using var command = new SqlCommand { Connection = connection, Transaction = transaction };
-        var sql = new StringBuilder("SET NOCOUNT ON; DECLARE @made TABLE(src bigint PRIMARY KEY,dst bigint NOT NULL UNIQUE);");
+        var sql = new StringBuilder("SET NOCOUNT ON; DECLARE @made TABLE(src bigint PRIMARY KEY,dst bigint NOT NULL UNIQUE");
+        if (cross) sql.Append(",src_system bigint NOT NULL,dst_system bigint NOT NULL,src_parent bigint NULL,dst_parent bigint NULL,[order] bigint NOT NULL,formula varbinary(max) NULL");
+        sql.Append(");");
         var expected = new HashSet<long>();
         var earlier = new HashSet<long>();
         var systemParameters = new Dictionary<long, (string Source, string Target)>();
@@ -113,12 +200,14 @@ internal static class SqlPositionCopy
             var (sourceSystem, targetSystem) = bound;
             command.Parameters.Add(source, SqlDbType.BigInt).Value = row.Id;
             var parent = "NULL";
+            var originalParent = "NULL";
             var parentPredicate = "p.parent_id IS NULL";
             if (row.Parent is long parentId)
             {
                 var oldParent = "@oldParent" + suffix;
                 command.Parameters.Add(oldParent, SqlDbType.BigInt).Value = parentId;
                 parentPredicate = "p.parent_id=" + oldParent;
+                originalParent = oldParent;
                 if (made.TryGetValue(parentId, out var mapped))
                 {
                     parent = "@parent" + suffix;
@@ -138,11 +227,16 @@ internal static class SqlPositionCopy
                 extra = "@extra" + suffix;
                 command.Parameters.Add(extra, SqlDbType.NVarChar, -1).Value = remapExtra(row.Extra);
             }
+            // The keyed physical OUTPUT is the same map used to link children.
+            // Expand its witness only for cross-document copy; no extra per-row reads.
+            var output = cross
+                ? $"OUTPUT {source},inserted.id,{sourceSystem},inserted.system_id,{originalParent},inserted.parent_id,inserted.[order],CONVERT(varbinary(max),inserted.formulas) INTO @made"
+                : $"OUTPUT {source},inserted.id INTO @made(src,dst)";
             sql.Append($"""
                 INSERT dbo.positions(system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price,
                   purchase_price,note,extra_json,source_row,[order],out_of_kp,formulas,area_manual,
                   work_price,cost_note,cost_color,work_sell,work_cost)
-                OUTPUT {source},inserted.id INTO @made(src,dst)
+                {output}
                 SELECT {targetSystem},{parent},p.catalog_item_id,p.num,p.basis,p.name,p.unit,p.qty,p.price,
                   p.purchase_price,p.note,{extra},p.source_row,p.[order],0,p.formulas,p.area_manual,
                   p.work_price,p.cost_note,p.cost_color,p.work_sell,p.work_cost
@@ -152,6 +246,8 @@ internal static class SqlPositionCopy
                 """);
             earlier.Add(row.Id);
         }
+        if (cross)
+            sql.Append("INSERT #cross_copy_positions(src,dst,src_system,dst_system,src_parent,dst_parent,[order],formula) SELECT src,dst,src_system,dst_system,src_parent,dst_parent,[order],formula FROM @made;");
         sql.Append("SELECT src,dst FROM @made;");
         command.CommandText = sql.ToString();
         using var result = command.ExecuteReader();

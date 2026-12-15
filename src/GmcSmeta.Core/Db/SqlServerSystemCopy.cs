@@ -15,7 +15,11 @@ public static class SqlServerSystemCopy
 {
     private static readonly Regex NumberTail = new("^(.*?)(\\d+)(\\D*)$", RegexOptions.Compiled);
 
-    public sealed record CopyResult(SqlServerDatabase.SaveResult Save, long? SystemId);
+    public sealed record CopyResult(SqlServerDatabase.SaveResult Save, long? SystemId)
+    {
+        /// <summary>Original → confirmed native position IDs for cross-document copies.</summary>
+        public IReadOnlyDictionary<long, long>? PositionMap { get; init; }
+    }
 
     /// <summary>«П1» → «П2» (первый свободный номер); иначе «имя (копия)».</summary>
     public static string SuggestName(string name, IReadOnlyList<string> existing)
@@ -86,8 +90,9 @@ public static class SqlServerSystemCopy
 
         // One database and one object only. Destination stages are managed by
         // their allocation editor, not by inserting unlinked copied positions.
+        long objectId;
         using (var document = new SqlCommand(
-            "SELECT target.id FROM dbo.contracts target WITH (UPDLOCK,HOLDLOCK) " +
+            "SELECT target.object_id FROM dbo.contracts target WITH (UPDLOCK,HOLDLOCK) " +
             "JOIN dbo.contracts source WITH (HOLDLOCK) ON source.object_id=target.object_id " +
             "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=target.object_id " +
             "WHERE target.id=@target AND source.id=@source AND ISNULL(o.archived,0)=0 " +
@@ -96,8 +101,10 @@ public static class SqlServerSystemCopy
         {
             document.Parameters.Add("@target", SqlDbType.BigInt).Value = targetContractId;
             document.Parameters.Add("@source", SqlDbType.BigInt).Value = sourceContractId;
-            if (document.ExecuteScalar() is null)
+            var owner = document.ExecuteScalar();
+            if (owner is null or DBNull)
                 return Fail("Назначение недоступно: другой объект, архив, подпись или этап.");
+            objectId = SqlInteger.RequireInt64(owner);
         }
 
         var (srcId, srcParent, _, _, srcLabel, srcSmr) = ReadSystem(conn, tx, sourceSystemId, sourceContractId);
@@ -105,15 +112,19 @@ public static class SqlServerSystemCopy
         var subsection = same && srcParent is not null;
         var existing = ReadSectionOrder(conn, tx, targetContractId);
         var children = srcParent is null ? SubsectionsOf(conn, tx, sourceSystemId, sourceContractId) : new();
+        var mappedPositions = same ? null : new Dictionary<long, long>();
+        if (mappedPositions is not null) SqlPositionCopy.BeginCrossDocumentMap(conn, tx);
         var newId = InsertSystem(conn, tx, targetContractId, subsection ? srcParent : null,
             newName, 0, srcSmr);
-        CopyPositions(conn, tx, sourceSystemId, newId);
+        if (mappedPositions is null) CopyPositions(conn, tx, sourceSystemId, newId);
+        else SqlPositionCopy.CopyCrossDocumentSection(conn, tx, sourceSystemId, newId, srcParent, null, mappedPositions);
         var newChildren = new List<long>();
         foreach (var (subId, _, subName, subSmr, _) in children)
         {
             var subCopy = InsertSystem(conn, tx, targetContractId, newId, subName, 0, subSmr);
             newChildren.Add(subCopy);
-            CopyPositions(conn, tx, subId, subCopy);
+            if (mappedPositions is null) CopyPositions(conn, tx, subId, subCopy);
+            else SqlPositionCopy.CopyCrossDocumentSection(conn, tx, subId, subCopy, sourceSystemId, newId, mappedPositions);
         }
         var order = SystemCopySource.InsertCopyOrder(existing, same ? sourceSystemId : null,
             newId, newChildren, subsection);
@@ -135,8 +146,14 @@ public static class SqlServerSystemCopy
             ? new SqlServerDatabase.SaveResult(true, null, updated)
             : SqlServerDatabase.DocumentWriteReceipt(conn, tx, (int)targetContractId,
                 expectedRevision, rev, updated, targetBefore);
+        IReadOnlyDictionary<long, long>? positionMap = null;
+        if (mappedPositions is not null)
+        {
+            SqlPositionCopy.VerifyCrossDocumentMap(conn, tx, sourceContractId, targetContractId, objectId, mappedPositions.Count);
+            positionMap = new System.Collections.ObjectModel.ReadOnlyDictionary<long, long>(mappedPositions);
+        }
         tx.Commit();
-        return new(receipt, newId);
+        return new(receipt, newId) { PositionMap = positionMap };
     }
 
     private static List<SystemCopySource.Section> ReadSectionOrder(SqlConnection conn, SqlTransaction tx, long contractId)

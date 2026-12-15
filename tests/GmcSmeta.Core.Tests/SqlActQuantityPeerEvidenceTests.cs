@@ -33,6 +33,52 @@ public sealed class SqlActQuantityPeerEvidenceTests
     }
 
     [Fact]
+    public void FullRestChecksNativeDependentMoneyAfterQuantityOrChargeOnlyWrites()
+    {
+        const string relative="src/GmcSmeta.Core/Db/SqlActQuantityCommand.cs";
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,relative))) root=root.Parent;
+        Assert.NotNull(root);
+        var source=File.ReadAllText(Path.Combine(root!.FullName,relative));
+        Assert.Contains("SqlContractDiscountCommand.RatesSql()",source);
+        Assert.Contains("SqlContractDiscountCommand.ReadRatesResult(reader,token)",source);
+        var apply=source.IndexOf("public SqlWriteReceipt Apply(",StringComparison.Ordinal);
+        Assert.True(apply>=0);
+        var route=source[apply..];
+        var charges=route.IndexOf("SqlActChargeCommand.ApplySelected(conn,tx,fullRest.Charges,intent)",StringComparison.Ordinal);
+        var chargeOnly=route.IndexOf("if(!wroteQuantity && !chargeChanges.Any",StringComparison.Ordinal);
+        var audit=route.IndexOf("SqlServerActs.LogQuantityBatch(conn,tx",StringComparison.Ordinal);
+        var proof=route.IndexOf("RequireFullRestMoney(current.RestMoneyDigest,after.RestMoneyDigest)",StringComparison.Ordinal);
+        var receipt=route.IndexOf("return Receipt(intent,current,after",StringComparison.Ordinal);
+        Assert.True(charges>=0 && chargeOnly>charges && audit>chargeOnly && proof>audit && receipt>proof);
+        Assert.Contains("if(wroteQuantity)\n            SqlServerActs.LogQuantityBatch",route);
+    }
+
+    [Fact]
+    public void FullRestNativeWitnessGuardsPeersAndContractButAllowsOwnConfirmedAmounts()
+    {
+        var selected=new SqlContractDiscountCommand.ActRate(1,false,false,-1,0d)
+            { Money=new(1d,2d,3d) };
+        var peer=new SqlContractDiscountCommand.ActRate(2,true,false,-1,0d)
+            { Money=new(10d,null,30d) };
+        var contract=new SqlContractDiscountCommand.DependentMoney(100d,200d,300d);
+        string Capture(SqlContractDiscountCommand.DependentMoney money,params SqlContractDiscountCommand.ActRate[] acts) =>
+            SqlActQuantityCommand.FullRestMoneyDigest(1,(0d,acts,money));
+
+        var basis=Capture(contract,selected,peer);
+        SqlActQuantityCommand.RequireFullRestMoney(basis,Capture(contract,
+            selected with { Money=new(90d,200d,270d) },peer));
+        Assert.Throws<InvalidDataException>(()=>SqlActQuantityCommand.RequireFullRestMoney(
+            basis,Capture(contract,selected,peer with { Money=peer.Money with { Smr=Math.BitIncrement(10d) } })));
+        Assert.Throws<InvalidDataException>(()=>SqlActQuantityCommand.RequireFullRestMoney(
+            basis,Capture(contract,selected,peer with { Money=peer.Money with { Transport=0d } })));
+        Assert.Throws<InvalidDataException>(()=>SqlActQuantityCommand.RequireFullRestMoney(
+            basis,Capture(contract with { Pnr=301d },selected,peer)));
+        Assert.Throws<InvalidDataException>(()=>SqlActQuantityCommand.RequireFullRestMoney(
+            basis,Capture(contract,selected)));
+    }
+
+    [Fact]
     public void RowHistoricalChangesKeepExactNativeBitsAndClearOnLineDeletion()
     {
         var price = Math.BitIncrement(15d);

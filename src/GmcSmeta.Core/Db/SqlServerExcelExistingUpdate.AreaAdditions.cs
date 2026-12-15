@@ -12,17 +12,24 @@ public static partial class SqlServerExcelExistingUpdate
     private static ExcelExistingQuantityUndoRow[] AttachNewAreaRows(SqlConnection conn, SqlTransaction tx,
         ExcelExistingUpdatePlan plan, string mode, ExcelExistingAreaProjection projection,
         IReadOnlyList<ExcelExistingDifference> adds, ExcelExistingQuantityUndoRow[] prior,
-        List<long> createdAreaIds, CancellationToken token)
+        List<long> createdAreaIds, CancellationToken token, out bool hasAreaMoves)
     {
+        hasAreaMoves = false;
         var targets = adds.Select(d => (Source: d.Source!, Target: projection.ResolveAddition(d.Source!)))
             .Where(x => x.Target is not null).Select(x => (x.Source, Target: x.Target!)).ToArray();
         if (targets.Length == 0) return prior;
 
+        // A post-insert read cannot supply a new source placement or JSON.
+        // Consume the staged inputs and check the physical row against them.
         var inserted = new Dictionary<int, (long Id, long Home, int Order, string Extra)>();
         using (var read = new SqlCommand(
-            @"SELECT n.idx,p.id,p.system_id,p.[order],ISNULL(p.extra_json,N'')
-              FROM #excel_new_ids n JOIN dbo.positions p ON p.id=n.id
-              WHERE p.parent_id IS NULL ORDER BY n.idx", conn, tx))
+            @"SELECT n.idx,n.id,s.sy,n.source_order,s.extra_json
+              FROM #excel_new_ids n JOIN #excel_new s ON s.idx=n.idx
+              JOIN dbo.positions p ON p.id=n.id
+              WHERE p.parent_id IS NULL AND p.system_id=s.sy AND p.[order]=n.source_order
+                AND DATALENGTH(p.extra_json)=DATALENGTH(s.extra_json)
+                AND CONVERT(varbinary(max),p.extra_json)=CONVERT(varbinary(max),s.extra_json)
+              ORDER BY n.idx", conn, tx))
         using (var r = read.ExecuteReader())
             while (r.Read())
                 inserted.Add(SqlInteger.ReadInt32(r, 0), (SqlInteger.ReadInt64(r, 1),
@@ -38,7 +45,7 @@ public static partial class SqlServerExcelExistingUpdate
         moves.Columns.Add("destination", typeof(long));
         moves.Columns.Add("parent", typeof(long));
         moves.Columns.Add("extra", typeof(string));
-        var summaries = new List<(long Id, ExcelExistingDbRow? Before)>();
+        var summaries = new List<(long Id, long System, ExcelExistingDbRow? Before)>();
 
         foreach (var group in targets.GroupBy(x => (System: Area.IsWholeCollapseMode(mode) ? 0L : x.Target.Home, x.Target.Key)))
         {
@@ -68,7 +75,7 @@ public static partial class SqlServerExcelExistingUpdate
                     purchase == 0 ? null : AreaCollapsePlan.PricePerSquareMeter(purchase, area));
                 createdAreaIds.Add(parent);
             }
-            summaries.Add((parent, before));
+            summaries.Add((parent, destination, before));
 
             foreach (var item in group.OrderBy(x => x.Source.Ordinal))
             {
@@ -84,7 +91,9 @@ public static partial class SqlServerExcelExistingUpdate
 
         using (var create = new SqlCommand(
             @"CREATE TABLE #excel_area_moves(id bigint PRIMARY KEY, home bigint NOT NULL,
-                destination bigint NOT NULL, parent bigint NOT NULL, extra nvarchar(max) NOT NULL)", conn, tx))
+                destination bigint NOT NULL, parent bigint NOT NULL, extra nvarchar(max) NOT NULL);
+              CREATE TABLE #excel_area_move_orders(id bigint PRIMARY KEY,row_order int NOT NULL);
+              CREATE TABLE #excel_area_summary_after(id bigint PRIMARY KEY,system_id bigint NOT NULL,qty float NOT NULL);", conn, tx))
             create.ExecuteNonQuery();
         BulkCopy(conn, tx, "#excel_area_moves", moves);
         // Existing rows are never moved or renumbered. New details append to
@@ -96,6 +105,7 @@ public static partial class SqlServerExcelExistingUpdate
                     + ROW_NUMBER() OVER(PARTITION BY m.destination ORDER BY m.id) AS ord
                 FROM #excel_area_moves m)
               UPDATE p SET system_id=m.destination,parent_id=m.parent,[order]=m.ord,extra_json=m.extra
+              OUTPUT INSERTED.id,INSERTED.[order] INTO #excel_area_move_orders(id,row_order)
               FROM dbo.positions p JOIN ranked m ON p.id=m.id
               JOIN #excel_new_ids n ON n.id=p.id
               JOIN dbo.systems orig ON orig.id=m.home AND orig.contract_id=@contract
@@ -135,13 +145,15 @@ public static partial class SqlServerExcelExistingUpdate
             if (children.Count == 0) throw new DBConcurrencyException("Пустая группа м².");
             var quantity = AreaCellPresentation.SummaryQuantity(children);
             using (var update = new SqlCommand(
-                @"UPDATE p SET qty=@qty FROM dbo.positions p
-                  JOIN dbo.systems sy ON sy.id=p.system_id
-                  WHERE p.id=@id AND p.parent_id IS NULL AND sy.contract_id=@contract
+                @"UPDATE p SET qty=@qty
+                  OUTPUT INSERTED.id,@system,@qty INTO #excel_area_summary_after(id,system_id,qty)
+                  FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                  WHERE p.id=@id AND p.parent_id IS NULL AND sy.id=@system AND sy.contract_id=@contract
                     AND p.qty=@before", conn, tx))
             {
                 update.Parameters.Add("@id", SqlDbType.BigInt).Value = summary.Id;
                 update.Parameters.Add("@contract", SqlDbType.BigInt).Value = plan.ContractId;
+                update.Parameters.Add("@system", SqlDbType.BigInt).Value = summary.System;
                 update.Parameters.Add("@qty", SqlDbType.Float).Value = (double)quantity;
                 update.Parameters.Add("@before", SqlDbType.Float).Value = (double)(summary.Before?.Quantity ?? 0m);
                 if (update.ExecuteNonQuery() != 1)
@@ -155,6 +167,47 @@ public static partial class SqlServerExcelExistingUpdate
                     evidence.Add(summary.Id, QuantityEdit(before, quantity));
             }
         }
+        hasAreaMoves = true;
         return evidence.Values.OrderBy(r => r.Id).ToArray();
     }
+
+    // Runs after the final snapshot journal in its existing SQL command.
+    // These are the exact newly moved children and recalculated summaries,
+    // not the unrelated historical children of an existing m² group.
+    private const string VerifyAreaAdditionsSql = """
+        IF EXISTS (
+            SELECT 1 FROM #excel_area_moves m
+            LEFT JOIN #excel_area_move_orders o ON o.id=m.id
+            LEFT JOIN #excel_new_ids n ON n.id=m.id
+            LEFT JOIN #excel_new s ON s.idx=n.idx
+            LEFT JOIN dbo.positions p ON p.id=m.id
+            WHERE o.id IS NULL OR s.idx IS NULL OR p.id IS NULL OR EXISTS (
+                SELECT p.system_id,p.parent_id,p.[order],p.catalog_item_id,p.source_row,
+                       CONVERT(binary(8),p.qty),CONVERT(binary(8),p.price),
+                       CONVERT(binary(8),p.purchase_price),CONVERT(binary(8),p.work_price),
+                       DATALENGTH(p.extra_json),CONVERT(varbinary(max),p.extra_json),
+                       DATALENGTH(p.name),CONVERT(varbinary(max),p.name),DATALENGTH(p.unit),CONVERT(varbinary(max),p.unit),
+                       DATALENGTH(p.num),CONVERT(varbinary(max),p.num),DATALENGTH(p.basis),CONVERT(varbinary(max),p.basis),
+                       DATALENGTH(p.note),CONVERT(varbinary(max),p.note),p.out_of_kp,p.stage_src,p.area_manual,
+                       DATALENGTH(p.formulas),DATALENGTH(p.cost_note),DATALENGTH(p.cost_color),p.work_sell,p.work_cost
+                EXCEPT
+                SELECT m.destination,m.parent,o.row_order,n.catalog_id,s.source_row,
+                       CONVERT(binary(8),s.qty),CONVERT(binary(8),s.price),
+                       CONVERT(binary(8),s.purchase_price),CONVERT(binary(8),s.work_price),
+                       DATALENGTH(m.extra),CONVERT(varbinary(max),m.extra),
+                       DATALENGTH(s.name),CONVERT(varbinary(max),s.name),DATALENGTH(s.unit),CONVERT(varbinary(max),s.unit),
+                       DATALENGTH(s.num),CONVERT(varbinary(max),s.num),DATALENGTH(s.basis),CONVERT(varbinary(max),s.basis),
+                       DATALENGTH(s.note),CONVERT(varbinary(max),s.note),0,NULL,NULL,0,0,0,NULL,NULL
+            )
+        ) OR EXISTS (
+            SELECT 1 FROM #excel_area_moves m
+            LEFT JOIN #excel_area_summary_after a ON a.id=m.parent AND a.system_id=m.destination
+            LEFT JOIN dbo.positions p ON p.id=a.id
+            LEFT JOIN dbo.systems s ON s.id=p.system_id AND s.contract_id=@contract
+            WHERE a.id IS NULL OR p.id IS NULL OR s.id IS NULL OR p.parent_id IS NOT NULL OR EXISTS (
+                SELECT p.system_id,CONVERT(binary(8),p.qty)
+                EXCEPT SELECT a.system_id,CONVERT(binary(8),a.qty)
+            )
+        ) THROW 51007,'Excel area addition differs after final audit',1;
+        """;
 }

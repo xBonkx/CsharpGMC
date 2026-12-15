@@ -274,10 +274,28 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.True(sparse >= 0 && fallback > sparse);
         Assert.DoesNotContain("ClearScopedBuyPending()", branch);
         Assert.DoesNotContain("SubmitScopedBuy", branch);
-        var fullRead = Source("GmcSmeta.App/ProcurementPane.Loading.cs");
+        var loader = Source("GmcSmeta.App/ProcurementPane.Loading.cs");
+        var reload = loader.IndexOf("private async Task<bool> ReloadAsync(", StringComparison.Ordinal);
+        var fullRead = loader[reload..];
+        Assert.Contains("bool allowUnchanged = false,\n        bool requiredReadback = true, SqlServerProcurement.ScopedBuyRefresh? prefetched = null", fullRead);
+        Assert.Contains("var cachedScoped = allowUnchanged && !requiredReadback && !_batchBusy && pending is null &&", fullRead);
+        Assert.Contains("var fullCursor = _scopedBuyFullCursor;", fullRead);
         Assert.Contains("var displayed = observed ?? _scopedBuyLaunchCursor;", fullRead);
-        Assert.Contains("token, displayed: displayed)", fullRead);
+        Assert.Contains("ReferenceEquals(fullCursor, _scopedBuyFullCursor)", fullRead);
+        Assert.Contains("token, displayed: displayed, historyBasis: fullCursor)", fullRead);
         Assert.Contains("scoped!.Cursor.IsCompletedContinuationOf(pending.Cursor)", fullRead);
+        Assert.Contains("if (scoped is not null && (!scopedContinuation || scoped.HistoryLost))", fullRead);
+        Assert.Contains("CompleteScopedBuyReadback(pending, pendingContinuation && !scoped!.HistoryLost, matches);", fullRead);
+
+        var incremental = Source("GmcSmeta.App/ProcurementPane.Incremental.cs");
+        var sparseRead = incremental.IndexOf("private async Task<bool> TryPatchScopedBuyRowsAsync(", StringComparison.Ordinal);
+        var sparsePath = incremental[sparseRead..incremental.IndexOf("CompleteScopedBuyReadback(pending, continuation: true, matches: matches);", sparseRead, StringComparison.Ordinal)];
+        Assert.Contains("_scopedBuyHistoryCursor = delta.ObservedCursor;", sparsePath);
+        Assert.DoesNotContain("_scopedBuyFullCursor =", sparsePath);
+
+        var sql = Source("GmcSmeta.Core/Db/SqlServerProcurement.cs");
+        Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(displayed, historyBasis)", sql);
+        Assert.Contains("SqlFeedSnapshot.CannotRetainHistory(cursor, displayed, minimum) ||\n            SqlFeedSnapshot.CannotRetainHistory(cursor, historyBasis, minimum)", sql);
     }
 
     [Fact]

@@ -352,6 +352,7 @@ public static partial class SqlServerExcelExistingUpdate
         var edits = chosen.Where(x => x.Action == ExcelExistingAction.ApplyQuantity).ToArray();
         var adds = chosen.Where(x => x.Action == ExcelExistingAction.AddPosition).ToArray();
         var createdAreaIds = new List<long>();
+        var hasAreaMoves = false;
         Dictionary<int, (long Home, string Key, long? SummaryId)>? initialAreaTargets = null;
         var quantitySnapshot = PrepareAreaEdits(conn, tx, plan.ContractId, areaMode, edits, cancellationToken,
             adds.Length > 0 ? area => initialAreaTargets = AreaAdditionTargets(area, adds) : null,
@@ -379,7 +380,8 @@ public static partial class SqlServerExcelExistingUpdate
                 unit NVARCHAR(32) NOT NULL, qty FLOAT NOT NULL, price FLOAT NOT NULL,
                 purchase_price FLOAT NULL, work_price FLOAT NULL, note NVARCHAR(MAX) NOT NULL,
                 source_row INT NOT NULL, extra_json NVARCHAR(MAX) NOT NULL);
-              CREATE TABLE #excel_new_ids(idx INT NOT NULL PRIMARY KEY,id BIGINT NOT NULL);", conn, tx))
+              CREATE TABLE #excel_new_ids(idx INT NOT NULL PRIMARY KEY,id BIGINT NOT NULL UNIQUE,
+                source_order INT NOT NULL,catalog_id BIGINT NOT NULL);", conn, tx))
             create.ExecuteNonQuery();
 
         if (additionalPreservedIds.Length > 0)
@@ -588,7 +590,8 @@ public static partial class SqlServerExcelExistingUpdate
                     source.qty,source.price,source.purchase_price,source.note,source.extra_json,
                     source.source_row,source.new_order,0,N'',NULL,NULL,source.work_price,
                     N'',N'',NULL,NULL)
-                  OUTPUT source.idx,INSERTED.id INTO #excel_new_ids(idx,id);", conn, tx))
+                  OUTPUT source.idx,INSERTED.id,INSERTED.[order],source.catalog_id
+                  INTO #excel_new_ids(idx,id,source_order,catalog_id);", conn, tx))
             {
                 insert.CommandTimeout = 180;
                 if (insert.ExecuteNonQuery() != adds.Length)
@@ -596,7 +599,7 @@ public static partial class SqlServerExcelExistingUpdate
             }
             if (additionProjection is not null)
                 quantitySnapshot = AttachNewAreaRows(conn, tx, plan, areaMode, additionProjection,
-                    adds, quantitySnapshot, createdAreaIds, cancellationToken);
+                    adds, quantitySnapshot, createdAreaIds, cancellationToken, out hasAreaMoves);
             // Record each inserted position ID for reconciliation and audit.
             using (var rowLog = new SqlCommand(
                 @"INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
@@ -668,7 +671,8 @@ public static partial class SqlServerExcelExistingUpdate
             CommonParams(evidence, plan.ContractId, objectId, plan.PlanId);
             evidence.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value =
                 JsonSerializer.Serialize(snapshot);
-            if (SqlDmlCount.Execute(evidence) != 1)
+            if (hasAreaMoves) evidence.CommandTimeout = 180;
+            if (SqlDmlCount.Execute(evidence, hasAreaMoves ? VerifyAreaAdditionsSql : "") != 1)
                 throw new DBConcurrencyException("Снимок отката Excel не записан.");
         }
         if (hasExistingPreservedTargets)

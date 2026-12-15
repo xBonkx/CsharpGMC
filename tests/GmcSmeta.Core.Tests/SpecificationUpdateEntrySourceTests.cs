@@ -12,6 +12,32 @@ public sealed class SpecificationUpdateEntrySourceTests
     }
 
     [Fact]
+    public void ExistingAreaAdditionsProveStagedOriginAndMovedRowsAfterTheFinalAudit()
+    {
+        var apply = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.cs"));
+        var area = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.AreaAdditions.cs"));
+        Assert.Contains("OUTPUT source.idx,INSERTED.id,INSERTED.[order],source.catalog_id", apply);
+        Assert.Contains("SELECT n.idx,n.id,s.sy,n.source_order,s.extra_json", area);
+        Assert.Contains("p.system_id=s.sy AND p.[order]=n.source_order", area);
+        Assert.Contains("DATALENGTH(p.extra_json)=DATALENGTH(s.extra_json)", area);
+        Assert.Contains("OUTPUT INSERTED.id,INSERTED.[order] INTO #excel_area_move_orders", area);
+        Assert.Contains("OUTPUT INSERTED.id,@system,@qty INTO #excel_area_summary_after", area);
+
+        var finalAudit = apply.IndexOf("N'excel_snapshot_v1',@details", StringComparison.Ordinal);
+        var terminal = apply.IndexOf("SqlDmlCount.Execute(evidence, hasAreaMoves ? VerifyAreaAdditionsSql", StringComparison.Ordinal);
+        var commit = apply.IndexOf("try { tx.Commit(); }", StringComparison.Ordinal);
+        Assert.True(finalAudit>=0 && terminal>finalAudit && commit>terminal);
+        var verify = area[area.IndexOf("private const string VerifyAreaAdditionsSql", StringComparison.Ordinal)..];
+        Assert.Contains("p.system_id,p.parent_id,p.[order],p.catalog_item_id,p.source_row", verify);
+        Assert.Contains("m.destination,m.parent,o.row_order,n.catalog_id,s.source_row", verify);
+        Assert.Contains("CONVERT(binary(8),p.purchase_price)", verify);
+        Assert.Contains("DATALENGTH(p.extra_json)", verify);
+        Assert.Contains("p.parent_id IS NOT NULL", verify);
+        Assert.Contains("CONVERT(binary(8),a.qty)", verify);
+        Assert.Contains("THROW 51007", verify);
+    }
+
+    [Fact]
     public void ReconciliationIsSeparateAndScopedToTheOpenKp()
     {
         string Read(string name) => Source("GmcSmeta.App", name);
@@ -144,9 +170,9 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Contains("SqlDmlCount.Execute(update) != quantitySnapshot.Length", sql);
         Assert.Contains("SqlDmlCount.Execute(log) != quantitySnapshot.Length", sql);
         Assert.Contains("SqlDmlCount.Execute(journal) != 1", sql);
-        Assert.Contains("SqlDmlCount.Execute(evidence) != 1", sql);
+        Assert.Contains("SqlDmlCount.Execute(evidence, hasAreaMoves ? VerifyAreaAdditionsSql", sql);
         var verify = sql.IndexOf("VerifyExistingPreserved(conn, tx, verifyMatched: true", StringComparison.Ordinal);
-        Assert.True(verify > sql.IndexOf("SqlDmlCount.Execute(evidence)", StringComparison.Ordinal));
+        Assert.True(verify > sql.IndexOf("SqlDmlCount.Execute(evidence, hasAreaMoves ? VerifyAreaAdditionsSql", StringComparison.Ordinal));
         Assert.True(sql.IndexOf("try { tx.Commit(); }", verify, StringComparison.Ordinal) > verify);
         Assert.Contains("ExistingMetadataDiffers(\"e.applied_extra\")", undo);
         Assert.DoesNotContain("ISNULL(p.extra_json,N'')<>e.old_extra", sql);
