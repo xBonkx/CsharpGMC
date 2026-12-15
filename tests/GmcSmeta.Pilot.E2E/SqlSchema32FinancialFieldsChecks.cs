@@ -165,6 +165,61 @@ internal static class SqlSchema32FinancialFieldsChecks
             Equals(P(legal[1].Position,SqlProcurementField.Note,legal[1].Document).Value.Value,"peer annex"),
             "Legal procurement undo touched another document.");
         Pass("s1_schema32_procurement_legal_main_annex_own_history");
+
+        // Explicit legal article originals are not a widened plain-KP
+        // capability. The canonical Totals read and the write original
+        // belong to one Snapshot; legal amounts on distinct documents
+        // preserve each other's independent edits and exact inverse.
+        SqlTotalsArticleOriginal LegalArticles(int doc) =>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+                (conn,tx,ct)=>SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,doc,ct),default)
+                .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var legalMainArticles=LegalArticles(legal[0].Document);
+        var legalAnnexArticles=LegalArticles(legal[1].Document);
+        Check(legalMainArticles.LegalOwner?.Kind=="main" &&
+            legalAnnexArticles.LegalOwner?.BaseContractId==legal[0].Document &&
+            legalAnnexArticles.LegalOwner?.AgreementId==legalMainArticles.LegalOwner?.AgreementId,
+            "Direct article ownership is not exact.");
+        Refuse<SqlWriteDependencyException>(()=>A(legal[0].Document));
+        Refuse<SqlWriteDependencyException>(()=>LegalArticles(linkedContract));
+        var ownLegalCost=Article(legalMainArticles,SqlTotalsArticle.PnrCost,42.5m);
+        var peerLegalCost=Article(legalAnnexArticles,SqlTotalsArticle.PnrCost,17.5m,peer);
+        SaveA(peerLegalCost);
+        var ownLegalCostAck=SaveA(ownLegalCost);
+        var legalCostUndo=ownLegalCost.CreateInverse(session,ownLegalCostAck,Guid.NewGuid());
+        var legalCostUndone=SaveA(legalCostUndo);
+        Check(LegalArticles(legal[0].Document).Value(SqlTotalsArticle.PnrCost)
+                .Equals(legalMainArticles.Value(SqlTotalsArticle.PnrCost)) &&
+            LegalArticles(legal[1].Document).Value(SqlTotalsArticle.PnrCost).Equals(SqlWriteValue.From(17.5d)),
+            "Legal direct cost inverse touched another document.");
+        var legalCostRedo=legalCostUndo.CreateInverse(session,legalCostUndone,Guid.NewGuid());
+        var legalCostRedone=SaveA(legalCostRedo);
+        Check(LegalArticles(legal[0].Document).Value(SqlTotalsArticle.PnrCost).Equals(SqlWriteValue.From(42.5d)),
+            "Legal direct cost redo lost native value.");
+        SaveA(legalCostRedo.CreateInverse(session,legalCostRedone,Guid.NewGuid()));
+        // Compare original client articles independently: the same field on
+        // a peer annex must not prevent a write to the main contract.
+        Check(!legalMainArticles.LegalHasActs && !legalAnnexArticles.LegalHasActs,
+            "Unstaged direct-article fixture unexpectedly owns acts.");
+        var ownLegalSale=Article(legalMainArticles,SqlTotalsArticle.PnrAmount,45m);
+        var peerLegalSale=Article(legalAnnexArticles,SqlTotalsArticle.PnrAmount,18m,peer);
+        var peerLegalSaleAck=SaveA(peerLegalSale);
+        var ownLegalSaleAck=SaveA(ownLegalSale);
+        Check(LegalArticles(legal[0].Document).Value(SqlTotalsArticle.PnrAmount).Equals(SqlWriteValue.From(45d)) &&
+            LegalArticles(legal[1].Document).Value(SqlTotalsArticle.PnrAmount).Equals(SqlWriteValue.From(18d)),
+            "Legal direct sale lost independent annex value.");
+        var staleLegalSale=Article(legalMainArticles,SqlTotalsArticle.PnrAmount,99m,peer);
+        Check(Execute(staleLegalSale.Intent,staleLegalSale).State==SqlWriteExecutionState.Rejected,
+            "Stale legal article overwrote a confirmed client sum.");
+        SaveA(ownLegalSale.CreateInverse(session,ownLegalSaleAck,Guid.NewGuid()));
+        Check(LegalArticles(legal[0].Document).Value(SqlTotalsArticle.PnrAmount)
+                .Equals(legalMainArticles.Value(SqlTotalsArticle.PnrAmount)) &&
+            LegalArticles(legal[1].Document).Value(SqlTotalsArticle.PnrAmount).Equals(SqlWriteValue.From(18d)),
+            "Legal client inverse touched peer annex.");
+        SaveA(peerLegalSale.CreateInverse(peer,peerLegalSaleAck,Guid.NewGuid()));
+        var peerLegalCostConfirmed=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,peerLegalCost.Intent);
+        SaveA(peerLegalCost.CreateInverse(peer,peerLegalCostConfirmed,Guid.NewGuid()));
+
         var component=mainBuy.Snapshot.Rows.Single(r=>r.Name=="Procurement legal component");
         var extra=mainBuy.Snapshot.Rows.Single(r=>r.Name=="Procurement legal extra");
         var componentNote=mainBuy.Originals[(component.PositionId,SqlProcurementField.Note)];
