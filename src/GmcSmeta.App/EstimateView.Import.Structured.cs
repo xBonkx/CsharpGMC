@@ -10,11 +10,28 @@ namespace GmcSmeta.App;
 /// <summary>Non-destructive, full-structure Excel append from the already-open KP.</summary>
 public partial class EstimateView
 {
+    private bool CanStartScopedExcelAppend(EstimateDocument snapshot) =>
+        _scopedReadNonce is not null && _scopedCursor is { IsPartial: false } cursor &&
+        _scopedFeedKinds?.Contains(SqlExcelAppendCommand.FixtureKind) == true &&
+        _scopedExcelAppendOriginal is { } original && original.Identity == _scopedStructureIdentity &&
+        original.Identity.ProtocolEpoch == cursor.ProtocolEpoch &&
+        ScopedStructureContextReady(snapshot) && ScopedOrderViewReady;
+
     private async Task ImportStructuredExcelFile(string sourcePath, string revision, CellWriteBaseline? baseline)
     {
-        if (_estimate is not { } snapshot || !CanAppendImport(revision))
+        if (_estimate is not { } snapshot)
         { SetStatus("Обнови КП перед импортом.", true); return; }
-        if (baseline is null || baseline.ContractId != _contractId)
+        var nonce = _scopedReadNonce;
+        var cursor = _scopedCursor;
+        var original = _scopedExcelAppendOriginal;
+        var owner = _scopedSession;
+        bool Current() => ReferenceEquals(snapshot, _estimate) && revision == _serverRevision &&
+            (nonce is null ? _scopedReadNonce is null && CanAppendImport(revision) :
+                _scopedReadNonce == nonce && ReferenceEquals(cursor, _scopedCursor) &&
+                ReferenceEquals(original, _scopedExcelAppendOriginal) && _scopedSession == owner &&
+                CanStartScopedExcelAppend(snapshot));
+        if (!Current()) { SetStatus("Обнови КП перед импортом.", true); return; }
+        if (nonce is null && (baseline is null || baseline.ContractId != _contractId))
         { SetStatus("Дождись сверки сметы с SQL Server.", true); return; }
         ExcelImportResult parsed;
         string parsedFingerprint;
@@ -40,7 +57,7 @@ public partial class EstimateView
         if (dialog.ShowDialog() != true) return;
         var blocks = dialog.SelectedBlocks;
         if (blocks.Count == 0) return;
-        if (!CanAppendImport(revision) || !ReferenceEquals(snapshot, _estimate))
+        if (!Current())
         {
             SetStatus("Данные или состояние окна изменились. Повтори импорт после обновления КП.", true);
             return;
@@ -58,9 +75,30 @@ public partial class EstimateView
                 "СМР при импорте", MessageBoxButton.YesNo, MessageBoxImage.Warning,
                 MessageBoxResult.No) != MessageBoxResult.Yes) return;
 
-        if (!CanAppendImport(revision) || !ReferenceEquals(snapshot, _estimate))
+        if (!Current())
         {
             SetStatus("КП изменилось после подтверждения. Повтори импорт.", true);
+            return;
+        }
+        if (nonce is not null)
+        {
+            try
+            {
+                SetStatus("Проверка выбранного файла Excel…", false);
+                var command = await Task.Run(() =>
+                {
+                    if (SqlServerExcelExistingUpdate.FileFingerprint(sourcePath, CancellationToken.None) != parsedFingerprint)
+                        throw new SqlWriteDependencyException("Файл Excel изменился после предпросмотра.");
+                    return SqlExcelAppendCommand.CreateOwnedSchema32(nonce, original!, sourcePath,
+                        blocks, Guid.NewGuid(), owner);
+                });
+                if (!Current())
+                    throw new SqlWriteDependencyException("Исходная смета изменилась до записи Excel.");
+                // Common FIFO owns dispatch and COMMIT reconciliation.
+                await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
+                    "Добавление Excel", "excel_append_operation", Path.GetFileName(sourcePath));
+            }
+            catch (Exception ex) { SetStatus(ex.Message, true); }
             return;
         }
         _reloadTimer.Stop();

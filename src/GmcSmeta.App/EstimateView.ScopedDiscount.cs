@@ -14,6 +14,7 @@ public partial class EstimateView
     private SqlContractDiscountCommand.Original? _scopedDiscountOriginal;
     private SqlTotalsArticleOriginal? _scopedArticleOriginal, _scopedTotalsGridOriginal;
     private SqlSectionIdentity? _scopedStructureIdentity;
+    private SqlExcelAppendCommand.Original? _scopedExcelAppendOriginal;
     private SqlSmrModeOriginal? _scopedModeOriginal;
     private readonly List<(SqlWritePreparedCommand Command, SqlWriteExecutionResult Result)> _scopedUndo = new(), _scopedRedo = new();
     private (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt)? _scopedConfirmedReadback;
@@ -78,7 +79,7 @@ public partial class EstimateView
         string? TrashNavigationError = null, bool? StageBurstReadback = null, bool ArticlesAdmitted = false,
         IReadOnlySet<string>? EnabledKinds = null, bool FeedHistoryLost = false,
         IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? PositionInsertOriginals = null,
-        long? CreatedPosition = null);
+        long? CreatedPosition = null, SqlExcelAppendCommand.Original? ExcelAppendOriginal = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -133,6 +134,11 @@ public partial class EstimateView
             if ((metadata.Kind is "kp" or "main" or "dop") && !metadata.StageRest && !document.Locked)
                 try { structureIdentity = SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, _contractId, ct); }
                 catch (SqlWriteDependencyException) { /* unsupported groups stay read-only */ }
+            SqlExcelAppendCommand.Original? excelAppend = null;
+            if (enabled.Contains(SqlExcelAppendCommand.FixtureKind) && !cursor.IsPartial &&
+                structureIdentity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null })
+                try { excelAppend = SqlExcelAppendCommand.ReadOriginal(conn, tx, _contractId, ct); }
+                catch (SqlWriteDependencyException) { /* wider import graphs remain unadmitted */ }
             var cells = metadata.Kind == "kp" && !metadata.IsStage && !metadata.StageRest
                 ? ReadScopedCells(conn, tx, nonce, _contractId, document, ct,
                     includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field is "cost_note" or "cost_color") == true,
@@ -189,7 +195,7 @@ public partial class EstimateView
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, null, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
                 trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost,
-                PositionInsertOriginals: positionInserts,CreatedPosition: createdPosition);
+                PositionInsertOriginals: positionInserts,CreatedPosition: createdPosition,ExcelAppendOriginal: excelAppend);
         }, token);
     }
 
@@ -595,7 +601,7 @@ public partial class EstimateView
                 return discount.Acts.Any(act => act.Id == change.Target.Id &&
                     change.After.Equals(SqlWriteValue.From(act.Rate)));
             }
-            if (pending.Command.Adapter is SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlSystemSmrTransferCommand ||
+            if (pending.Command.Adapter is SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlExcelAppendCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlSystemSmrTransferCommand ||
                 IsScopedStageCommand(pending.Command.Adapter))
                 return MatchesScopedStructuralChange(loaded,change);
             if (loaded.ArticleOriginal is not { } articles || articles.ContractId != _contractId ||

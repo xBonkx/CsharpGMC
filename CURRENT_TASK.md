@@ -1,3 +1,5 @@
+15.12.2026 — R44.03 PARTIAL: owned scoped append подключён к предпросмотру/FIFO и readback. Широкие виды документов, TSV, Undo, дополнительные audit keys и фактическая приёмка открыты. [Остаток](docs/S1_REMAINING_STEPS_20261214.md).
+
 15.12.2026 — R44.03 PARTIAL: отключённый owned schema32 append adapter с exact detached payload, локальными fences, durable marker и потоковым before/after digest. UI и приёмка открыты. [Остаток](docs/S1_REMAINING_STEPS_20261214.md).
 
 15.12.2026 — R44.04 дополнительная сверка: проверка обратного членства секций/комплектующих/этапов, включая чужой system_id; нативные NULL расходов и этапных полей нового документа, явный legal link. R44.02/.03/.05 остаются. [Остаток](docs/S1_REMAINING_STEPS_20261214.md).

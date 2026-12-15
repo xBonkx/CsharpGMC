@@ -82,6 +82,30 @@ public sealed class ExcelImportSqlSafetyTests
     }
 
     [Fact]
+    public void ScopedAppendUsesDisplayedOriginalAndCommonFifoWithoutLegacyFallback()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        string Read(string name) => File.ReadAllText(Path.Combine(app, name));
+        var load = Read("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("SqlExcelAppendCommand.ReadOriginal(conn, tx, _contractId, ct)", load);
+        Assert.Contains("ExcelAppendOriginal: excelAppend", load);
+        Assert.Contains("SqlRootPositionInsertCommand or SqlExcelAppendCommand", load);
+        Assert.Contains("_scopedExcelAppendOriginal = loaded.ExcelAppendOriginal", Read("EstimateView.xaml.cs"));
+        Assert.Contains("excel.ReadReceiptValues(conn, tx, ct)", Read("EstimateView.ScopedStructure.cs"));
+        var route = Read("EstimateView.Import.Structured.cs");
+        Assert.Contains("ReferenceEquals(original, _scopedExcelAppendOriginal)", route);
+        var scoped = route.IndexOf("if (nonce is not null)", StringComparison.Ordinal);
+        var legacy = route.IndexOf("SqlServerExcelAppend.Append(", StringComparison.Ordinal);
+        Assert.True(scoped >= 0 && legacy > scoped);
+        Assert.Contains("SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command)", route[scoped..legacy]);
+        Assert.Contains("return;", route[scoped..legacy]);
+        Assert.Contains("scoped mode never falls through", Read("EstimateView.Import.cs"));
+    }
+
+    [Fact]
     public void ImportTransactionCoresDoNotOwnRevisionOrCommit()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
