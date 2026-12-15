@@ -335,6 +335,61 @@ internal static class SqlSchema32FinancialSnapshotChecks
         _=ExecutePrice(priceRedo.CreateInverse(session,priceRedoResult,Guid.NewGuid()));
         CheckOriginalClientPrice();
 
+        // A purchase-price-only change is not a client revenue change. Reuse
+        // the logical KP command and financial feed, including exact history.
+        var purchaseBefore=snapshot;
+        var purchaseOriginal=SqlScopedNumericCell.From(SqlPurchasePriceOriginal.CaptureOwnedSchema32(
+            cs,nonce,[((long)contract,target)],SqlPositionNumericField.PurchasePrice)[0]);
+        var purchaseEdit=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,purchaseOriginal,
+            Guid.NewGuid(),session,"22.25-1",requireInEstimate:true);
+        SqlWriteExecutionResult ExecutePurchase(SqlPurchasePriceKeyCommand command,decimal? expected)
+        {
+            var result=SqlWriteExecutor.Execute(cs,command.Intent,command);
+            Check(SqlWriteReceipt.IsConfirmed(session,command.Intent,result),
+                "Single purchase price or inverse lacks exact own receipt.");
+            Check(Publish().ClientCalculation==SqlClientCalculation.None && snapshot.HasExactClientBasis,
+                "Purchase-only change recalculated client revenue.");
+            var native=SqlScopedNumericCell.From(SqlPurchasePriceOriginal.CaptureOwnedSchema32(
+                cs,nonce,[((long)contract,target)],SqlPositionNumericField.PurchasePrice)[0]);
+            Check(command.MatchesOwnedReadback(result.Receipt!,
+                new Dictionary<(long,string),SqlScopedNumericCell>{[(target,"purchase_price")]=native}),
+                "Purchase price or inverse lacks exact native readback.");
+            var actual=snapshot.Summary.Rows.Single(r=>r.Id==target);
+            var prior=purchaseBefore.Summary.Rows.Single(r=>r.Id==target);
+            var effective=prior.FactPrice??expected;
+            Check(actual.Plan==expected && actual.UCost==effective &&
+                actual.MCost==decimal.Round(prior.ComponentCost+(effective is { } cost?prior.Qty*cost:0m),2) &&
+                actual.Qty==prior.Qty && actual.UPrice==prior.UPrice && actual.MSell==prior.MSell &&
+                actual.WCost==prior.WCost && actual.WSell==prior.WSell && actual.FactPrice==prior.FactPrice &&
+                ReferenceEquals(purchaseBefore.Summary.Rows.Single(r=>r.Id==second),
+                    snapshot.Summary.Rows.Single(r=>r.Id==second)) &&
+                snapshot.Summary.DocumentTotals==purchaseBefore.Summary.DocumentTotals,
+                "Purchase-only edit lost plan/effective cost or changed client revenue or an independent row.");
+            return result;
+        }
+        void CheckOriginalPurchase()
+        {
+            var restored=SqlScopedNumericCell.From(SqlPurchasePriceOriginal.CaptureOwnedSchema32(
+                cs,nonce,[((long)contract,target)],SqlPositionNumericField.PurchasePrice)[0]);
+            Check(restored.Value.Equals(purchaseOriginal.Value) &&
+                restored.FormulaEvidence.Equals(purchaseOriginal.FormulaEvidence) &&
+                snapshot.Summary.Rows.SequenceEqual(purchaseBefore.Summary.Rows) &&
+                snapshot.Amounts.Amounts==purchaseBefore.Amounts.Amounts &&
+                snapshot.Totals.Lines.SequenceEqual(purchaseBefore.Totals.Lines) &&
+                (snapshot.Totals with { Lines=purchaseBefore.Totals.Lines })==purchaseBefore.Totals,
+                "Purchase inverse did not restore native original and financial totals.");
+        }
+        var originalPlan=purchaseBefore.Summary.Rows.Single(r=>r.Id==target).Plan;
+        var purchaseResult=ExecutePurchase(purchaseEdit,21.25m);
+        var purchaseUndo=purchaseEdit.CreateInverse(session,purchaseResult,Guid.NewGuid());
+        var purchaseUndoResult=ExecutePurchase(purchaseUndo,originalPlan);
+        CheckOriginalPurchase();
+        var purchaseRedo=purchaseUndo.CreateInverse(session,purchaseUndoResult,Guid.NewGuid());
+        var purchaseRedoResult=ExecutePurchase(purchaseRedo,21.25m);
+        _=ExecutePurchase(purchaseRedo.CreateInverse(session,purchaseRedoResult,Guid.NewGuid()),originalPlan);
+        CheckOriginalPurchase();
+        Pass("s1_schema32_single_purchase_price_preserves_client_basis_and_exact_history");
+
         Numeric(target,SqlPositionNumericField.SalePrice,"100000000000",peer);
         Check(Publish().ClientCalculation==SqlClientCalculation.FullNumericRead && !snapshot.HasExactClientBasis,
             "Out-of-proof contribution used incremental sum.");
