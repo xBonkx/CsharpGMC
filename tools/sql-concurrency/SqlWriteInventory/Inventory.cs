@@ -9,7 +9,12 @@ public sealed record Evidence(int Line, string Kind, string Name);
 public sealed record MethodInventory(string File, string Owner, int Line, string Access,
     string Category, string[] DirectTables, string[] Calls, Evidence[] Evidence);
 public sealed record FileDiagnostic(string File, int Line, string Kind);
-public sealed record SourceInventory(MethodInventory[] Methods, FileDiagnostic[] Diagnostics);
+public sealed record CallSite(int Line, string? Receiver, string Name);
+public sealed record CallOwner(string File, string Owner, int Line, string TypeKey, string TypeName,
+    string Name, bool IsStatic, CallSite[] Calls);
+public sealed record TransitiveCallCandidate(string File, string Owner, int Line, int CallLine,
+    string? Receiver, string Name, string TargetFile, string TargetOwner, int TargetLine, bool Ambiguous);
+public sealed record SourceInventory(MethodInventory[] Methods, FileDiagnostic[] Diagnostics, CallOwner[] CallOwners);
 
 /// <summary>
 /// Conservative syntax inventory, not semantic SQL analysis or a proof of runtime reachability.
@@ -50,6 +55,7 @@ public static class Inventory
             .Select(t => new FileDiagnostic(file, Line(t.GetLocation()), "DisabledPreprocessorText")));
         var groups = new Dictionary<SyntaxNode, List<Evidence>>();
         var tables = new Dictionary<SyntaxNode, HashSet<string>>();
+        var callOwners = new Dictionary<MethodDeclarationSyntax, List<CallSite>>();
 
         void Add(SyntaxNode site, string kind, string name)
         {
@@ -61,6 +67,25 @@ public static class Inventory
         foreach (var call in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
         {
             var name = CallName(call.Expression);
+            // Keep syntactic method-to-method candidates even when the caller owns no SQL.
+            // A receiver identifier is not proof of a type: the graph below is review-only.
+            if (Owner(call, root) is MethodDeclarationSyntax caller)
+            {
+                CallSite? site = call.Expression switch
+                {
+                    SimpleNameSyntax simple => new(Line(call.GetLocation()), null, simple.Identifier.ValueText),
+                    MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax } member =>
+                        new(Line(call.GetLocation()), null, member.Name.Identifier.ValueText),
+                    MemberAccessExpressionSyntax { Expression: SimpleNameSyntax receiver } member =>
+                        new(Line(call.GetLocation()), receiver.Identifier.ValueText, member.Name.Identifier.ValueText),
+                    _ => null
+                };
+                if (site is not null)
+                {
+                    if (!callOwners.TryGetValue(caller, out var sites)) callOwners[caller] = sites = [];
+                    sites.Add(site);
+                }
+            }
             if (name.StartsWith("ExecuteNonQuery", StringComparison.Ordinal))
                 Add(call, "ExecuteNonQuery", name);
             else if (name.StartsWith("ExecuteScalar", StringComparison.Ordinal) ||
@@ -132,7 +157,73 @@ public static class Inventory
                 Category(file), tables.GetValueOrDefault(owner)?.Order(StringComparer.Ordinal).ToArray() ?? [],
                 calls, pair.Value.Distinct().OrderBy(e => e.Line).ThenBy(e => e.Kind, StringComparer.Ordinal).ToArray());
         }).OrderBy(m => m.Line).ToArray();
-        return new SourceInventory(methods, diagnostics.OrderBy(d => d.Line).ToArray());
+        // Include leaf declarations too, so direct writer seeds can be matched across files.
+        var owners = root.DescendantNodes().OfType<MethodDeclarationSyntax>().Select(method =>
+        {
+            var types = method.Ancestors().OfType<BaseTypeDeclarationSyntax>().Reverse().ToArray();
+            var namespaces = method.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Reverse().Select(n => n.Name.ToString());
+            return new CallOwner(file, OwnerName(method), Line(method.GetLocation()),
+                string.Join(".", namespaces) + "/" + string.Join("/", types.Select(t => t.Identifier.ValueText)),
+                types.LastOrDefault()?.Identifier.ValueText ?? "", method.Identifier.ValueText,
+                method.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword)),
+                callOwners.GetValueOrDefault(method)?.Distinct().ToArray() ?? []);
+        }).ToArray();
+        return new SourceInventory(methods, diagnostics.OrderBy(d => d.Line).ToArray(), owners);
+    }
+
+    // Reverse reachability over syntactic candidates, not a semantic graph. Preserve the
+    // authoritative direct evidence/CSV: this separate list also finds owners absent from it.
+    public static TransitiveCallCandidate[] FindTransitiveCandidates(
+        IEnumerable<MethodInventory> direct, IEnumerable<CallOwner> declarations)
+    {
+        var owners = declarations.OrderBy(o => o.File, StringComparer.Ordinal).ThenBy(o => o.Line).ToArray();
+        var seeds = direct.Where(m => m.Evidence.Any(e => e.Kind is "ExecuteNonQuery" or "BulkWrite" or
+            "SqlWriteLiteralCandidate" or "SchemaLiteralCandidate" or "ReviewedCliWriterCall"))
+            .Select(m => (m.File, m.Owner, m.Line)).ToHashSet();
+        var sameType = owners.Select((o, i) => (o, i)).ToLookup(x => (x.o.TypeKey, x.o.Name), x => x.i);
+        var staticType = owners.Select((o, i) => (o, i)).Where(x => x.o.IsStatic)
+            .ToLookup(x => (x.o.TypeName, x.o.Name), x => x.i);
+        var reverse = new Dictionary<int, List<(int Caller, CallSite Site, bool Ambiguous)>>();
+        for (var i = 0; i < owners.Length; i++)
+        {
+            var caller = owners[i];
+            foreach (var call in caller.Calls)
+            {
+                // Generic names are deliberately not inferred as writer sinks.
+                if (call.Name is "Execute" or "Add" or "Register") continue;
+                var targets = (call.Receiver is null
+                    ? sameType[(caller.TypeKey, call.Name)]
+                    : staticType[(call.Receiver, call.Name)]).ToArray();
+                foreach (var target in targets)
+                {
+                    if (!reverse.TryGetValue(target, out var edges)) reverse[target] = edges = [];
+                    edges.Add((i, call, targets.Length > 1));
+                }
+            }
+        }
+        var reached = new HashSet<int>();
+        var pending = new Queue<int>();
+        for (var i = 0; i < owners.Length; i++)
+            if (seeds.Contains((owners[i].File, owners[i].Owner, owners[i].Line)))
+            {
+                reached.Add(i);
+                pending.Enqueue(i);
+            }
+        var candidates = new List<TransitiveCallCandidate>();
+        while (pending.TryDequeue(out var target))
+        {
+            if (!reverse.TryGetValue(target, out var edges)) continue;
+            foreach (var edge in edges)
+            {
+                if (!reached.Add(edge.Caller)) continue;
+                pending.Enqueue(edge.Caller);
+                var caller = owners[edge.Caller];
+                var callee = owners[target];
+                candidates.Add(new(caller.File, caller.Owner, caller.Line, edge.Site.Line,
+                    edge.Site.Receiver, edge.Site.Name, callee.File, callee.Owner, callee.Line, edge.Ambiguous));
+            }
+        }
+        return candidates.OrderBy(c => c.File, StringComparer.Ordinal).ThenBy(c => c.Line).ToArray();
     }
 
     internal static bool IsScriptCandidate(string line) =>
