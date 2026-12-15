@@ -174,7 +174,7 @@ public partial class ProcurementPane
     private async Task<bool> TryPatchCommittedBuyRowsAsync(IReadOnlyList<long> ids, string revision,
         Func<bool>? permitPublication = null, CellWriteBaseline? committedBaseline = null)
     {
-        if (!IsLoaded || _needsReloadAfterAttach || ids.Count == 0 || ids.Count > SqlServerProcurement.MaxIncrementalBuyRows ||
+        if (!LegacyBuyAdmissionCurrent || !IsLoaded || _needsReloadAfterAttach || ids.Count == 0 || ids.Count > SqlServerProcurement.MaxIncrementalBuyRows ||
             _snapshotDay != DateTime.Today ||
             BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false }) return false;
         var attachment = _attachmentGeneration;
@@ -184,7 +184,7 @@ public partial class ProcurementPane
         using var readTiming = StartupTrace.MeasureElapsed("procurement_delta_read");
         var rows = await Task.Run(() =>
             SqlServerProcurement.ReadChangedBuyRows(_connectionString, _contractId, ids, revision));
-        if (!IsLoaded || attachment != _attachmentGeneration || generation != _reloadGeneration ||
+        if (!LegacyBuyAdmissionCurrent || !IsLoaded || attachment != _attachmentGeneration || generation != _reloadGeneration ||
             rows is null || _snapshotDay != day ||
             !SqlServerProcurement.CanPublishBuyDelta(ids, rows.Select(row => row.PositionId).ToArray(), day, DateTime.Today) ||
             BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false }) return false;
