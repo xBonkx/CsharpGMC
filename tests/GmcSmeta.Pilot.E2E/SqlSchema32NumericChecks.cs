@@ -520,10 +520,11 @@ internal static class SqlSchema32NumericChecks
         Check(!summaryMarkup.MatchesOwnedReadback(summaryMarkupAck.Receipt!,MarkupReadback()),
             "Summary markup readback accepted a renamed native owner.");
         SetIdentity(logicalGroupRows[0],tag+" Ё","шт");
-        var roundedUndoAck=Applied(summaryMarkupUndo);
+        var roundedUndo=summaryMarkup.CreateInverse(session,summaryMarkupAck,Guid.NewGuid());
+        var roundedUndoAck=Applied(roundedUndo);
         Check(logicalGroupRows.Select(position=>Read(position,SqlPositionNumericField.WorkSell).Price)
             .SequenceEqual(markupPairs.Select(pair=>pair.Sell.Value)), "Markup inverse lost native sell values.");
-        var roundedRedo=summaryMarkupUndo.CreateInverse(session,roundedUndoAck,Guid.NewGuid());
+        var roundedRedo=roundedUndo.CreateInverse(session,roundedUndoAck,Guid.NewGuid());
         var roundedRedoAck=Applied(roundedRedo);
         Value(logicalGroupRows[0],SqlPositionNumericField.WorkSell,roundedMarkup);
         Check(Read(logicalGroupRows[1],SqlPositionNumericField.WorkSell).Price.Equals(markupPairs[1].Sell.Value),
