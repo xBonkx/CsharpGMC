@@ -56,13 +56,17 @@ var transitive = Inventory.FindTransitiveCandidates(methods, callOwners);
 var output = Path.GetFullPath(args[1]);
 if (args.Length > 2)
 {
+    var peopleBulkArguments = new List<Inventory.PeopleBulkTableArgument>();
     var bound = Inventory.FindCoreHelperCandidates(coreSources,
-        args.Skip(3).Select(reference => MetadataReference.CreateFromFile(Path.GetFullPath(reference))));
+        args.Skip(3).Select(reference => MetadataReference.CreateFromFile(Path.GetFullPath(reference))),
+        peopleBulkArguments);
     var previousOwners = transitive.Select(x => (x.File, x.Owner, x.Line)).ToHashSet();
     var supplemental = new
     {
         Scope = "Opt-in source-only Core binding with supplied reference metadata and default preprocessing. Unresolved, dynamic or omitted calls are not covered; no actual write evidence.",
         BoundHelperCalls = bound,
+        PeopleBulkScope = "Only constant reviewed table arguments of the exact source-owned PeopleAccess.Bulk overload. Empty can indicate missing bindings. No destination dataflow or execution proof.",
+        BoundPeopleBulkTableArguments = peopleBulkArguments.OrderBy(x => x.CallLine).ToArray(),
         UpstreamSyntacticReview = Inventory.FindTransitiveCandidates(methods, callOwners, bound)
             .Where(x => !previousOwners.Contains((x.File, x.Owner, x.Line))).ToArray()
     };

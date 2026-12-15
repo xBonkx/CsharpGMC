@@ -119,7 +119,7 @@ public sealed class ReferenceWriteSafetyTests
         Assert.Contains("DATALENGTH(c.",save);
         Assert.Contains("CONVERT(varbinary(max),c.",save);
         Assert.Contains("FROM dbo.companies c JOIN @changed a ON a.id=c.id",save);
-        Assert.Contains("c.vat_rate=@vat AND c.[order]=@order",save);
+        Assert.Contains("exact + \" AND \" + exactVat + \" AND c.[order]=@order;",save);
         Assert.Contains("reader.Read() || reader.NextResult()",save);
         Assert.DoesNotContain("CheckRevision",save);
         Assert.DoesNotContain("BumpRevision",save);
@@ -355,17 +355,40 @@ public sealed class ReferenceWriteSafetyTests
     }
 
     [Fact]
-    public void CompanyMapperKeepsLegalAndDocumentCountsSeparate()
+    public void CompanyEditCarriesOriginalNativeVatWithoutDisplayRounding()
+    {
+        var source = Source("GmcSmeta.App/WorkspaceReferenceWindows.cs");
+        var companyWindow = source[..source.IndexOf("public sealed class TagsWindow", StringComparison.Ordinal)];
+        Assert.DoesNotContain("VatRate.ToString(\"0.##\"", companyWindow);
+        Assert.Contains("vat == previous.VatRate ? previous.NativeVatRate : null", companyWindow);
+        Assert.Contains("SaveCompany(_connectionString, company, revision, originalVat)", companyWindow);
+        var writer = Source("GmcSmeta.Core/Db/SqlServerWorkspaceReferenceWrites.cs");
+        Assert.Contains("originalVat is { } nativeVat", writer);
+        Assert.Contains("nativeVat.IsNull ? DBNull.Value : nativeVat.Value", writer);
+        Assert.Contains("Exact(\"vat_rate\",\"@vat\")", writer);
+        Assert.Contains("originalVat.HasValue ? \" AND \" + exactVat", writer);
+    }
+
+    [Theory]
+    [InlineData(19.125)]
+    [InlineData(19.125000000000004)]
+    [InlineData(null)]
+    public void CompanyMapperKeepsLegalAndDocumentCountsAndNativeVatSeparate(double? vat)
     {
         using var table = new DataTable();
         Type[] types = [typeof(long), typeof(string), typeof(string), typeof(string), typeof(string), typeof(string),
             typeof(double), typeof(string), typeof(string), typeof(string), typeof(int), typeof(long), typeof(byte[]), typeof(long)];
         for (var i = 0; i < types.Length; i++) table.Columns.Add("c" + i, types[i]);
-        table.Rows.Add(42L, "Организация", "", "", "", "", 22d, "", "", "", 3, 0L, DBNull.Value, 2L);
+        table.Rows.Add(42L, "Организация", "", "", "", "", (object?)vat ?? DBNull.Value, "", "", "", 3, 0L, DBNull.Value, 2L);
         using var reader = table.CreateDataReader();
         Assert.True(reader.Read());
         var company = SqlServerWorkspaceNavigation.ReadCompany(reader);
         Assert.Equal(0L, company.Uses);
         Assert.Equal(2L, company.AgreementUses);
+        Assert.True(company.NativeVatRate.HasValue);
+        var nativeVat = company.NativeVatRate.GetValueOrDefault();
+        Assert.Equal(vat is null, nativeVat.IsNull);
+        if (vat is double value)
+            Assert.Equal(BitConverter.DoubleToInt64Bits(value), BitConverter.DoubleToInt64Bits(nativeVat.Value));
     }
 }

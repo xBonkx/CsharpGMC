@@ -526,10 +526,29 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         return new(intent,ApplySelected(conn,tx,originals,intent));
     }
 
+    internal bool RequiresTerminalGraph => originals[0].Identity.SpecialForm is not null;
+
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    {
+        RequireIntent(intent);
+        if(!RequiresTerminalGraph)
+            throw new InvalidOperationException("The terminal graph is only for special-form charges.");
+        SqlWriteReceipt? receipt=null;
+        ApplySelectedCore(conn,tx,originals,intent,actual=>
+        {
+            receipt=new(intent,actual);
+            SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
+        });
+        return receipt??throw new InvalidDataException("Missing terminal act charge receipt.");
+    }
+
     // Shared CAS/audit implementation. An outer quantity/charge operation
     // supplies its own immutable exact intent and caller-owned transaction.
     internal static IReadOnlyList<SqlWriteAppliedChange> ApplySelected(SqlConnection conn,SqlTransaction tx,
-        SqlActChargeOriginal[] originals,SqlWriteIntent intent)
+        SqlActChargeOriginal[] originals,SqlWriteIntent intent) => ApplySelectedCore(conn,tx,originals,intent,null);
+
+    private static IReadOnlyList<SqlWriteAppliedChange> ApplySelectedCore(SqlConnection conn,SqlTransaction tx,
+        SqlActChargeOriginal[] originals,SqlWriteIntent intent,Action<IReadOnlyList<SqlWriteAppliedChange>>? record)
     {
         var original=originals[0];
         var linked=original.Identity.BaseContractId.HasValue;
@@ -549,7 +568,11 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             if(change.Expected.Equals(change.Desired)) actual.Add(new(change.Target,row.Value,row.Value));
             else changed.Add(change);
         }
-        if(changed.Count==0) return actual;
+        if(changed.Count==0)
+        {
+            record?.Invoke(actual);
+            return actual;
+        }
 
         // A direct charge is not a historical line edit. Reuse the existing
         // exact streaming native-line witness (including qty/formula and both
@@ -627,6 +650,9 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         // DELETED above pins the real predecessor under the physical UPDATE,
         // not an earlier read that can race an independent charge write.
         reader.Close();
+        // Special-form acknowledgement is provisional until the exact existing
+        // readback passes after all journal DML, inside the same transaction.
+        record?.Invoke(actual);
         var persisted=SqlActChargeOriginal.ReadGroup(conn,tx,original.Identity.ContractId,original.ActId,
             originals.Select(o=>o.Field),allowExtras:originals.All(o=>o.AllowExtras),captureUnselected:true,
             allowSpecialForms:allowSpecialForms);

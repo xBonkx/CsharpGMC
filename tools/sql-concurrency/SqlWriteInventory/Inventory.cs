@@ -173,19 +173,25 @@ public static class Inventory
 
     // Bind only the reviewed Core helper, with caller-supplied build reference metadata.
     // The target is a method declaration, not evidence that a command ran or changed rows.
+    internal sealed record PeopleBulkTableArgument(string File, string Owner, int CallLine,
+        string TargetFile, int TargetLine, string TableArgument);
+
     internal static TransitiveCallCandidate[] FindCoreHelperCandidates(
-        IEnumerable<(string File, string Text)> sources, IEnumerable<MetadataReference> references)
+        IEnumerable<(string File, string Text)> sources, IEnumerable<MetadataReference> references,
+        List<PeopleBulkTableArgument>? peopleBulkArguments = null)
     {
         const string helperFile = "src/GmcSmeta.Core/Db/SqlDmlCount.cs";
+        const string peopleFile = "src/GmcSmeta.Core/Db/SqlServerPeopleAccess.cs";
         var trees = sources.Select(x => CSharpSyntaxTree.ParseText(x.Text, path: x.File)).ToArray();
-        if (!trees.Any(t => t.FilePath == helperFile)) return [];
+        if (!trees.Any(t => t.FilePath == helperFile || peopleBulkArguments is not null && t.FilePath == peopleFile)) return [];
         var compilation = CSharpCompilation.Create("GmcSmeta.Core", trees.Append(CSharpSyntaxTree.ParseText(
             "global using System; global using System.IO; global using System.Linq; " +
             "global using System.Collections.Generic; global using System.Net.Http; " +
             "global using System.Threading; global using System.Threading.Tasks;")), references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         var helper = compilation.GetTypeByMetadataName("GmcSmeta.Core.Db.SqlDmlCount");
-        if (helper is null) return [];
+        var people = peopleBulkArguments is null ? null :
+            compilation.GetTypeByMetadataName("GmcSmeta.Core.Db.SqlServerPeopleAccess");
 
         var candidates = new List<TransitiveCallCandidate>();
         foreach (var tree in trees)
@@ -195,18 +201,41 @@ public static class Inventory
             foreach (var call in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
             {
                 var name = CallName(call.Expression);
-                if (name is not ("Execute" or "ExecuteBatch") ||
-                    Owner(call, root) is not (MethodDeclarationSyntax or LocalFunctionStatementSyntax) ||
-                    model.GetOperation(call) is not Microsoft.CodeAnalysis.Operations.IInvocationOperation ||
+                if (name is not ("Execute" or "ExecuteBatch") &&
+                    !(name == "Bulk" && people is not null && tree.FilePath == peopleFile))
+                    continue;
+                if (Owner(call, root) is not (MethodDeclarationSyntax or LocalFunctionStatementSyntax) ||
+                    model.GetOperation(call) is not Microsoft.CodeAnalysis.Operations.IInvocationOperation invocation ||
                     model.GetSymbolInfo(call).Symbol is not IMethodSymbol { IsStatic: true } target ||
-                    !SymbolEqualityComparer.Default.Equals(target.ContainingType, helper) ||
                     target.Parameters.Any(x => x.Type.TypeKind == TypeKind.Error) ||
                     target.DeclaringSyntaxReferences.Length != 1 ||
                     target.DeclaringSyntaxReferences[0].GetSyntax() is not MethodDeclarationSyntax callee ||
-                    callee.SyntaxTree.FilePath != helperFile)
+                    callee.SyntaxTree.FilePath is not (helperFile or peopleFile))
                     continue;
 
                 var caller = Owner(call, root);
+                if (name == "Bulk")
+                {
+                    // Report only the call-site argument of the manually reviewed PeopleAccess
+                    // overload, not a general destination/dataflow or execution claim.
+                    if (callee.SyntaxTree.FilePath == peopleFile &&
+                        SymbolEqualityComparer.Default.Equals(target.ContainingType, people) &&
+                        target.DeclaredAccessibility == Accessibility.Private &&
+                        target.Parameters.Length == 4 &&
+                        target.Parameters[0].Type.ToDisplayString() == "Microsoft.Data.SqlClient.SqlConnection" &&
+                        target.Parameters[0].Type.ContainingAssembly.Name == "Microsoft.Data.SqlClient" &&
+                        target.Parameters[1].Type.ToDisplayString() == "Microsoft.Data.SqlClient.SqlTransaction" &&
+                        target.Parameters[2].Type.SpecialType == SpecialType.System_String &&
+                        target.Parameters[3].Type.ToDisplayString() == "System.Data.DataTable" &&
+                        invocation.Arguments.SingleOrDefault(a => a.Parameter is { Ordinal: 2, Name: "table" })
+                            ?.Value.ConstantValue is { HasValue: true, Value: string table } &&
+                        table is "dbo.people" or "dbo.cars")
+                        peopleBulkArguments!.Add(new(tree.FilePath, OwnerName(caller),
+                            Line(call.GetLocation()), peopleFile, Line(callee.GetLocation()), table));
+                    continue;
+                }
+                if (callee.SyntaxTree.FilePath != helperFile ||
+                    !SymbolEqualityComparer.Default.Equals(target.ContainingType, helper)) continue;
                 var receiver = call.Expression is MemberAccessExpressionSyntax member
                     ? CandidateReceiver(member.Expression) : null;
                 candidates.Add(new(tree.FilePath, OwnerName(caller), Line(caller.GetLocation()),

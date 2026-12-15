@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.SqlTypes;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -12,7 +13,11 @@ public static class SqlServerWorkspaceReferenceWrites
     public static string TagKey(string name) => WorkspaceReferencePolicy.TagKey(name);
 
     public static long SaveCompany(string connectionString,
-        SqlServerWorkspaceNavigation.CompanyEntry company, string expectedRevision)
+        SqlServerWorkspaceNavigation.CompanyEntry company, string expectedRevision) =>
+        SaveCompany(connectionString, company, expectedRevision, null);
+
+    internal static long SaveCompany(string connectionString,
+        SqlServerWorkspaceNavigation.CompanyEntry company, string expectedRevision, SqlDouble? originalVat)
     {
         WorkspaceReferencePolicy.ValidateCompany(company);
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
@@ -23,7 +28,7 @@ public static class SqlServerWorkspaceReferenceWrites
         {
             Log(conn, tx, "company", savedId, company.Id == 0 ? "create" : "update", company.Name);
             SqlServerWorkspace.BumpRevision(conn, tx);
-        });
+        }, originalVat);
         tx.Commit();
         return id;
     }
@@ -31,10 +36,12 @@ public static class SqlServerWorkspaceReferenceWrites
     // The caller owns authorization, transaction and journal. Legacy and scoped
     // writers must use the same typed parameters and post-trigger confirmation.
     internal static long ApplyCompanySave(SqlConnection conn, SqlTransaction tx,
-        SqlServerWorkspaceNavigation.CompanyEntry company, Action<long>? afterWrite = null)
+        SqlServerWorkspaceNavigation.CompanyEntry company, Action<long>? afterWrite = null,
+        SqlDouble? originalVat = null)
     {
         WorkspaceReferencePolicy.ValidateCompany(company);
-        if (company.Id < 0) throw new ArgumentOutOfRangeException(nameof(company));
+        if (company.Id < 0 || (company.Id == 0 && originalVat.HasValue))
+            throw new ArgumentOutOfRangeException(nameof(company));
         const string fields = "name,address,inn_kpp,phone,email,vat_rate,legal_full,signer_post,signer_name,[order],logo";
         const string values = "@name,@address,@inn,@phone,@email,@vat,@legal,@post,@signer,@order,@logo";
         // Exact text/binary equality, including length and NULL, rather than
@@ -49,20 +56,24 @@ public static class SqlServerWorkspaceReferenceWrites
             ("email","@email"),("legal_full","@legal"),("signer_post","@post"),
             ("signer_name","@signer"),("logo","@logo")
         }.Select(p => Exact(p.Column,p.Parameter)));
+        var exactVat = Exact("vat_rate","@vat");
         var dml = company.Id == 0
             ? "INSERT dbo.companies("+fields+") OUTPUT INSERTED.id INTO @changed VALUES("+values+");"
-            : "UPDATE dbo.companies SET name=@name,address=@address,inn_kpp=@inn,phone=@phone,email=@email," +
+            : "UPDATE c SET name=@name,address=@address,inn_kpp=@inn,phone=@phone,email=@email," +
               "vat_rate=@vat,legal_full=@legal,signer_post=@post,signer_name=@signer,[order]=@order,logo=@logo " +
-              "OUTPUT INSERTED.id INTO @changed WHERE id=@id;";
+              "OUTPUT INSERTED.id INTO @changed FROM dbo.companies c WHERE c.id=@id" +
+              (originalVat.HasValue ? " AND " + exactVat : "") + ";";
         using var cmd = new SqlCommand("SET NOCOUNT ON; DECLARE @changed TABLE(id bigint NOT NULL); " +
             dml + " SELECT c.id FROM dbo.companies c JOIN @changed a ON a.id=c.id WHERE " +
-            exact + " AND c.vat_rate=@vat AND c.[order]=@order;", conn, tx);
+            exact + " AND " + exactVat + " AND c.[order]=@order;", conn, tx);
         cmd.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = company.Name.Trim();
         cmd.Parameters.Add("@address", SqlDbType.NVarChar, -1).Value = company.Address;
         cmd.Parameters.Add("@inn", SqlDbType.NVarChar, 255).Value = company.InnKpp;
         cmd.Parameters.Add("@phone", SqlDbType.NVarChar, 255).Value = company.Phone;
         cmd.Parameters.Add("@email", SqlDbType.NVarChar, 255).Value = company.Email;
-        cmd.Parameters.Add("@vat", SqlDbType.Float).Value = (double)company.VatRate;
+        cmd.Parameters.Add("@vat", SqlDbType.Float).Value = originalVat is { } nativeVat
+            ? nativeVat.IsNull ? DBNull.Value : nativeVat.Value
+            : (double)company.VatRate;
         cmd.Parameters.Add("@legal", SqlDbType.NVarChar, -1).Value = company.LegalFull;
         cmd.Parameters.Add("@post", SqlDbType.NVarChar, 128).Value = company.SignerPost;
         cmd.Parameters.Add("@signer", SqlDbType.NVarChar, 128).Value = company.SignerName;
@@ -76,7 +87,7 @@ public static class SqlServerWorkspaceReferenceWrites
             afterWrite(id);
             if (company.Id == 0) cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
             cmd.CommandText = "SELECT c.id FROM dbo.companies c WHERE c.id=@id AND " +
-                exact + " AND c.vat_rate=@vat AND c.[order]=@order;";
+                exact + " AND " + exactVat + " AND c.[order]=@order;";
             ReadConfirmedCompanyId(cmd, id);
         }
         return id;

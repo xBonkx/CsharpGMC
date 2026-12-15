@@ -208,7 +208,7 @@ public sealed class CompanyWindow : Window
         _editingId = entry.Id;
         _fields["Name"].Text = entry.Name; _fields["Address"].Text = entry.Address;
         _fields["InnKpp"].Text = entry.InnKpp; _fields["Phone"].Text = entry.Phone;
-        _fields["Email"].Text = entry.Email; _fields["Vat"].Text = entry.VatRate.ToString("0.##", CultureInfo.GetCultureInfo("ru-RU"));
+        _fields["Email"].Text = entry.Email; _fields["Vat"].Text = entry.VatRate.ToString("0.############################", CultureInfo.GetCultureInfo("ru-RU"));
         _fields["LegalFull"].Text = entry.LegalFull; _fields["SignerPost"].Text = entry.SignerPost;
         _fields["SignerName"].Text = entry.SignerName;
         _logo = entry.Logo?.ToArray();
@@ -316,11 +316,13 @@ public sealed class CompanyWindow : Window
             _fields["LegalFull"].Text, _fields["SignerPost"].Text, _fields["SignerName"].Text,
             previous?.Order ?? _companies.Count, previous?.Uses ?? 0)
         { Logo = _logo?.ToArray() };
+        // Preserve the actual SQL FLOAT (or NULL), not the decimal display projection.
+        var originalVat = previous is not null && vat == previous.VatRate ? previous.NativeVatRate : null;
         if (!LegacyAdmissionCurrent) return;
         try
         {
             var saved = await Task.Run(() =>
-                SqlServerWorkspaceReferenceWrites.SaveCompany(_connectionString, company, revision));
+                SqlServerWorkspaceReferenceWrites.SaveCompany(_connectionString, company, revision, originalVat));
             _dirty = false;
             _editingId = saved;
             await LoadCoreAsync(saved);

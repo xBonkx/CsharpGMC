@@ -88,7 +88,7 @@ public sealed class ActMutationLineScopeTests
         // Direct special forms reuse the existing quantity graph fence and
         // exact streaming historical witness only for real transaction writes.
         var count = evidence.IndexOf("captureNativeLineCount:allowSpecialForms", StringComparison.Ordinal);
-        var noOp = evidence.IndexOf("if(changed.Count==0) return actual;", StringComparison.Ordinal);
+        var noOp = evidence.IndexOf("if(changed.Count==0)", StringComparison.Ordinal);
         var nativeBefore = evidence.IndexOf("SqlActLifecycleCommand.ReadNativeDeletionLines", StringComparison.Ordinal);
         var nativeAfter = evidence.LastIndexOf("SqlActLifecycleCommand.ReadNativeDeletionLines", StringComparison.Ordinal);
         Assert.True(count > original && noOp > count && nativeBefore > noOp && nativeBefore < output &&
@@ -100,6 +100,34 @@ public sealed class ActMutationLineScopeTests
         Assert.Contains("COUNT_BIG(*) FROM dbo.act_lines l WHERE l.act_id=a.id", source);
         Assert.Contains("financial+6+unselected.Length+(allowSpecialForms?5:0)", source);
         Assert.Contains("result[i].NativeLineCount", source);
+    }
+
+    [Fact]
+    public void SpecialChargeVerifiesTheHistoricalGraphAfterRecordingAndBeforeCommit()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string relative = "src/GmcSmeta.Core/Db/SqlActChargeCommand.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var executor = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlWriteExecutor.cs"));
+        var route = executor.IndexOf("adapter is SqlActChargeCommand { RequiresTerminalGraph: true }", StringComparison.Ordinal);
+        Assert.True(route >= 0);
+        Assert.Contains("charge.ApplyAndRecord(conn, tx, intent)", executor[route..executor.IndexOf("var receipt = adapter.Apply", route, StringComparison.Ordinal)]);
+        var terminal = source.Split("internal SqlWriteReceipt ApplyAndRecord(", StringSplitOptions.None)[1]
+            .Split("internal static IReadOnlyList", StringSplitOptions.None)[0];
+        Assert.Contains("ApplySelectedCore(conn,tx,originals,intent,actual=>", terminal);
+        Assert.Contains("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)", terminal);
+        var core = source.Split("private static IReadOnlyList<SqlWriteAppliedChange> ApplySelectedCore(", StringSplitOptions.None)[1];
+        var close = core.IndexOf("reader.Close();", StringComparison.Ordinal);
+        var record = core.LastIndexOf("record?.Invoke(actual)", StringComparison.Ordinal);
+        var verify = core.LastIndexOf("SqlActLifecycleCommand.ReadNativeDeletionLines", StringComparison.Ordinal);
+        Assert.True(close >= 0 && record > close && verify > record && core.LastIndexOf("return actual;", StringComparison.Ordinal) > verify);
+        var transaction = executor.IndexOf("tx.Commit()", StringComparison.Ordinal);
+        Assert.True(executor.IndexOf("var outcome = work(", StringComparison.Ordinal) is var work && work >= 0 && transaction > work);
+        Assert.Equal(2, source.Split("SqlActLifecycleCommand.ReadNativeDeletionLines", StringSplitOptions.None).Length - 1);
+        Assert.False(SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr, "pos"));
+        Assert.True(SqlActChargeOriginal.SupportsMode(SqlActChargeField.Pnr, "pos"));
     }
 
     [Fact]

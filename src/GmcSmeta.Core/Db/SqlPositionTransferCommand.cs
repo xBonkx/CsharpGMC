@@ -108,11 +108,15 @@ internal sealed class SqlPositionTransferCommand : ISqlWriteAdapter
             """ + SqlPositionTransferGuard.ScopedFailureSql + """
             -- Protect stationary neighbors in the sections this move/inverse
             -- crosses. KP formulas are row-local; a transfer must not let its
-            -- DML or audit trigger rewrite a neighbor's native expression.
+            -- DML or audit trigger rewrite a neighbor's native expression
+            -- or a native financial operand on either side of the transfer.
             -- Reuse the bounded staging and the existing contract fence.
-            DECLARE @peer_formulas TABLE(id bigint PRIMARY KEY,formula_bytes varbinary(max) NULL);
-            INSERT @peer_formulas(id,formula_bytes)
-            SELECT p.id,CONVERT(varbinary(max),p.formulas)
+            DECLARE @peer_formulas TABLE(id bigint PRIMARY KEY,formula_bytes varbinary(max) NULL,
+                qty float NULL, price float NULL, purchase_price float NULL, work_price float NULL,
+                work_sell float NULL, work_cost float NULL);
+            INSERT @peer_formulas(id,formula_bytes,qty,price,purchase_price,work_price,work_sell,work_cost)
+            SELECT p.id,CONVERT(varbinary(max),p.formulas),
+                p.qty,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost
             FROM #scoped_transfer_input v JOIN dbo.positions p ON p.id=v.id
             JOIN (
                 SELECT old_system AS system_id FROM #scoped_transfer_input WHERE old_system<>next_system
@@ -160,11 +164,13 @@ internal sealed class SqlPositionTransferCommand : ISqlWriteAdapter
                 SELECT 1 FROM @peer_formulas original
                 LEFT JOIN dbo.positions p ON p.id=original.id
                 WHERE p.id IS NULL OR EXISTS (
-                    SELECT DATALENGTH(original.formula_bytes),original.formula_bytes
+                    SELECT DATALENGTH(original.formula_bytes),original.formula_bytes,
+                        original.qty,original.price,original.purchase_price,original.work_price,original.work_sell,original.work_cost
                     EXCEPT
-                    SELECT DATALENGTH(p.formulas),CONVERT(varbinary(max),p.formulas)
+                    SELECT DATALENGTH(p.formulas),CONVERT(varbinary(max),p.formulas),
+                        p.qty,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost
                 )
-            ) THROW 51007, 'Position transfer changed peer formulas', 1;
+            ) THROW 51007, 'Position transfer changed preserved peer data', 1;
             """, conn, tx))
         {
             update.Parameters.Add("@count", SqlDbType.Int).Value = original.Rows.Count;

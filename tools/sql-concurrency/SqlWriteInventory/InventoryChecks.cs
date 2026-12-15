@@ -218,6 +218,43 @@ internal static class InventoryChecks
             helperSyntax.SelectMany(x => x.Methods), helperSyntax.SelectMany(x => x.CallOwners), helperCalls)
             .Select(x => x.Owner).SequenceEqual(["Fixture/Outer()"]),
             "Only the new supplemental seeds expose their SQL-free upstream owner");
+        var runtime = Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(typeof(object).Assembly.Location);
+        using var provider = new MemoryStream();
+        var providerFixture = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create("Microsoft.Data.SqlClient",
+            [Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText("""
+                namespace Microsoft.Data.SqlClient;
+                public class SqlConnection { }
+                public class SqlTransaction { }
+                """)], [runtime], new(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
+        Check(providerFixture.Emit(provider).Success, "Synthetic metadata-only provider fixture compiles");
+        (string File, string Text)[] peopleSources = [
+            ("src/GmcSmeta.Core/Db/SqlServerPeopleAccess.cs", """
+            using Microsoft.Data.SqlClient;
+            namespace GmcSmeta.Core.Db {
+                class SqlServerPeopleAccess {
+                    static void Import(string variable) {
+                        Bulk(null, null, "dbo.people", null);
+                        Bulk(null, null, "dbo." + "cars", null);
+                        Bulk(null, null, "#stage", null);
+                        Bulk(null, null, variable, null);
+                        Other.Bulk(null, null, "dbo.people", null);
+                    }
+                    private static void Bulk(SqlConnection c, SqlTransaction t, string table, System.Data.DataTable d) { }
+                }
+                class Other { public static void Bulk(object c, object t, string table, object d) { } }
+            }
+            namespace System.Data { public class DataTable { } }
+            """)];
+        var peopleCalls = new List<Inventory.PeopleBulkTableArgument>();
+        Inventory.FindCoreHelperCandidates(peopleSources,
+            [runtime, Microsoft.CodeAnalysis.MetadataReference.CreateFromImage(provider.ToArray())], peopleCalls);
+        Check(peopleCalls.Select(x => (x.Owner, x.TableArgument)).SequenceEqual(
+            [("SqlServerPeopleAccess/Import(string variable)", "dbo.people"),
+             ("SqlServerPeopleAccess/Import(string variable)", "dbo.cars")]),
+            "Only reviewed constants of the exact bound PeopleAccess helper are reported");
+        peopleCalls.Clear();
+        Inventory.FindCoreHelperCandidates(peopleSources, [runtime], peopleCalls);
+        Check(peopleCalls.Count == 0, "Missing provider metadata never becomes bound bulk review");
         Console.WriteLine($"PASS: {count} syntax inventory checks; no database connections.");
     }
 }

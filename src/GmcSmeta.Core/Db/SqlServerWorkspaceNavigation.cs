@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.SqlTypes;
 using System.Globalization;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -44,6 +45,7 @@ public static class SqlServerWorkspaceNavigation
     {
         public byte[]? Logo { get; init; }
         public long AgreementUses { get; init; }
+        internal SqlDouble? NativeVatRate { get; init; }
     }
 
     public sealed record TagEntry(long Id, string Key, string Name, string Rules,
@@ -434,12 +436,15 @@ public static class SqlServerWorkspaceNavigation
     internal static CompanyEntry ReadCompany(IDataRecord r)
     {
         string S(int i) => r.IsDBNull(i) ? "" : r.GetString(i);
+        var nativeVat = r.IsDBNull(6) ? SqlDouble.Null :
+            new SqlDouble(Convert.ToDouble(r.GetValue(6), CultureInfo.InvariantCulture));
         return new CompanyEntry(Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture), S(1), S(2), S(3), S(4), S(5),
-            r.IsDBNull(6) ? 0 : Convert.ToDecimal(r.GetValue(6), CultureInfo.InvariantCulture),
+            nativeVat.IsNull ? 0 : Convert.ToDecimal(nativeVat.Value, CultureInfo.InvariantCulture),
             S(7), S(8), S(9), r.IsDBNull(10) ? 0 : Convert.ToInt32(r.GetValue(10), CultureInfo.InvariantCulture),
             Convert.ToInt64(r.GetValue(11), CultureInfo.InvariantCulture))
             {
                 Logo = r.IsDBNull(12) ? null : (byte[])r.GetValue(12),
+                NativeVatRate = nativeVat,
                 AgreementUses = r.FieldCount > 13 ? SqlInteger.ReadInt64(r, 13) : 0
             };
     }

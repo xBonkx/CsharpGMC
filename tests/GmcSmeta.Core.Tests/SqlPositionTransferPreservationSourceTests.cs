@@ -101,4 +101,29 @@ public sealed class SqlPositionTransferPreservationSourceTests
         Assert.Contains("SELECT DATALENGTH(p.formulas),CONVERT(varbinary(max),p.formulas)", readback);
     }
 
+    [Fact]
+    public void TransferPreservesNativeFinancialInputsOfStationaryRowsOnBothSides()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlPositionTransferCommand.cs"));
+        var capture = source.IndexOf("INSERT @peer_formulas", StringComparison.Ordinal);
+        var update = source.IndexOf("UPDATE p SET system_id=", StringComparison.Ordinal);
+        var proof = source.IndexOf("FROM @peer_formulas original", StringComparison.Ordinal);
+        var execute = source.IndexOf("update.ExecuteNonQuery()", StringComparison.Ordinal);
+        var snapshot = source[capture..update];
+        Assert.Contains("SELECT old_system AS system_id", snapshot);
+        Assert.Contains("SELECT next_system FROM", snapshot);
+        const string operands = "qty,price,purchase_price,work_price,work_sell,work_cost";
+        var fields = operands.Split(',');
+        Assert.Contains("INSERT @peer_formulas(id,formula_bytes," + operands + ")", snapshot);
+        Assert.Contains(string.Join(",", fields.Select(x => $"p.{x}")), snapshot);
+        var readback = source[proof..execute];
+        var compare = readback.IndexOf("EXCEPT", StringComparison.Ordinal);
+        Assert.True(compare > 0);
+        Assert.Contains(string.Join(",", fields.Select(x => $"original.{x}")), readback[..compare]);
+        Assert.Contains(string.Join(",", fields.Select(x => $"p.{x}")), readback[compare..]);
+    }
+
 }
