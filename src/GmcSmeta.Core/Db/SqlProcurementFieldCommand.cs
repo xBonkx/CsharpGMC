@@ -42,7 +42,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
                 .SelectMany(o => o.LegalOwner!.IdentityScopes(exclusiveContract: false)))
             .Concat(originals.Where(o => o.LegalOwner is not null).Select(o => new SqlWriteScopeRequest(
                 new(SqlWriteEntity.Contract, o.ContractId, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared)))
-            .Concat(originals.Select(o => o.LegalParentId).OfType<long>().Distinct().SelectMany(parent =>
+            .Concat(originals.Select(o => o.NativeParentId).OfType<long>().Distinct().SelectMany(parent =>
                 new[] { SqlWriteScopeRole.Structure, SqlWriteScopeRole.Membership, SqlWriteScopeRole.Identity }
                     .Select(role => new SqlWriteScopeRequest(new(SqlWriteEntity.Position, parent, role), SqlWriteLockMode.Shared))))
             .Concat(originals.Select(o => new SqlWriteScopeRequest(
@@ -122,7 +122,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
 
     // Materials' legacy SetSupplierBatch/ClearMaterialCells preserve source
     // on existing procurement rows. Do not apply the Buy pane's source rule.
-    // Only the existing admitted unsigned root rows are accepted here.
+    // Existing admitted unsigned root rows and exact direct components;
+    // new component assignments are outside the supplier-clear route.
     internal static SqlProcurementFieldCommand AssignOwnedMaterialSupplier(string nonce,
         IEnumerable<SqlProcurementFieldOriginal> originals, Guid operation, Guid session,
         SqlSupplierChoice? desired, Guid atomicGroupId, IEnumerable<(string Name, string Unit)> groups)
@@ -134,8 +135,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         var rows = originals.Take(MaxOwnedPositions + 1).ToArray();
         if (rows.Length is < 1 or > MaxOwnedPositions || rows.Any(o => o is null ||
             o.Field != SqlProcurementField.Supplier || o.Identity.ParentId is not null ||
-            o.LegalParentId is not null || o.LegalOutOfKp == true))
-            throw new SqlWriteDependencyException("Exact existing root material supplier originals required.");
+            o.LegalOutOfKp == true || desired is not null && o.NativeParentId is not null))
+            throw new SqlWriteDependencyException("Exact existing material supplier originals required; components support clearing.");
         var keys = groups.Take(rows.Length + 1).ToArray();
         var proof = keys.Length == 0 ? null : SqlCostGroupOriginal.FromOwnedMaterialSuppliers(rows, keys);
         return CreateCore(rows, operation, session, rows.ToDictionary(o => o.PositionId, _ => ""),
@@ -346,7 +347,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     // Only the procurement fields that this request/material command wrote
     // are read for the estimate owner's ACK. Native ownership remains exact.
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadRequestReceiptValues(
-        SqlConnection connection, SqlTransaction transaction, int contractId, CancellationToken token)
+        SqlConnection connection, SqlTransaction transaction, long contractId, CancellationToken token)
     {
         if (!(requestProof.Length != 0 && Field == SqlProcurementField.OrderRef ||
                 materialSupplier && Field == SqlProcurementField.Supplier) ||
@@ -354,7 +355,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Требуется исходная операция заявки или поставщика материалов.");
         token.ThrowIfCancellationRequested();
         var current = SqlProcurementFieldOriginal.ReadCurrent(connection, transaction,
-            originals.Select(o => (o.ContractId, o.PositionId)).ToArray(), Field, schema32Fixture: true);
+            originals.Select(o => (o.ContractId, o.PositionId)).ToArray(), Field, schema32Fixture: true, materialSupplier: materialSupplier);
         if (materialSupplier)
         {
             SqlSupplierChoice.RequireCurrent(connection, transaction, supplierChoices);
@@ -399,7 +400,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     {
         RequireIntent(intent);
         var current = SqlProcurementFieldOriginal.ReadCurrent(connection, transaction,
-            originals.Select(o => (o.ContractId, o.PositionId)).ToArray(), Field, FixtureNonce is not null);
+            originals.Select(o => (o.ContractId, o.PositionId)).ToArray(), Field, FixtureNonce is not null, materialSupplier);
         SqlSupplierChoice.RequireCurrent(connection, transaction, supplierChoices);
         if (materialGroup is not null) materialGroup.RequireCurrent(connection, transaction);
         if(requestProof.Length!=0) SqlSupplierRequestProof.RequireCurrent(connection,transaction,checked((int)ContractId),requestProof);
@@ -438,10 +439,18 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         // The supplier ID can survive an audit trigger while its selected or
         // restorative name changes. Validate the same captured directory
         // evidence for ordinary owned assignments and inverses as for Materials.
-        if (materialSupplier || RequiresOwnedSupplierReadback(Field, FixtureNonce, receipt, supplierChoices.Length))
+        if (materialSupplier)
+        {
+            // Reuse the authoritative receipt reader inside this transaction:
+            // a trigger must not detach the target or change its native parent,
+            // source, supplier identity or complete root group before COMMIT.
+            var current = ReadRequestReceiptValues(connection, transaction, ContractId, default);
+            if (receipt.Changes.Any(change => !current.TryGetValue(change.Target, out var value) ||
+                    !change.After.Equals(value)))
+                throw new SqlWriteDependencyException("Material supplier final native evidence changed.");
+        }
+        else if (RequiresOwnedSupplierReadback(Field, FixtureNonce, receipt, supplierChoices.Length))
             SqlSupplierChoice.RequireCurrent(connection, transaction, supplierChoices);
-        if (materialSupplier && materialGroup is not null)
-            materialGroup.RequireCurrent(connection, transaction);
         return receipt;
     }
 }
