@@ -115,7 +115,7 @@ public sealed class ScopedStageSourceOwnershipTests
         Assert.Contains("!byId.Remove(row.Id, out var n)", scoped);
         Assert.Contains("return byId.Count == 0;", scoped);
         Assert.Equal(2, scoped.Split("!MatchesScopedBatchSource(original)").Length - 1);
-        Assert.Contains("data.Cursor.IsCompletedContinuationOf(cursor)", scoped);
+        Assert.Contains("data.Cursor.IsCompletedContinuationOf(floor)", scoped);
         Assert.Contains("cursor.IsCompletedContinuationOf(_scopedCursor)", scoped);
         Assert.Contains("shown.PerStage.Length != snapshot.Stages.Count", scoped);
         Assert.Contains("shown.StageFormulas.Count != snapshot.Stages.Count", scoped);
@@ -127,5 +127,68 @@ public sealed class ScopedStageSourceOwnershipTests
         Assert.Contains("cursor.IsCompletedContinuationOf(_scopedCursor)",queue);
         var command=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlStageAllocationCommand.cs"));
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)",command);
+    }
+
+    [Fact]
+    public void StageModalRevalidatesItsLaunchOwnerBeforePreparingOrSubmitting()
+    {
+        const string relative = "src/GmcSmeta.App/EstimateView.ScopedStages.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var owner = source[source.IndexOf("private Func<bool> CaptureScopedStageOwner", StringComparison.Ordinal)..
+            source.IndexOf("private static bool IsScopedStageCommand", StringComparison.Ordinal)];
+        foreach (var witness in new[] { "_inlineStagesVersion == version", "_scopedSession == session",
+            "visits == (_materialsFeedVisit, _summaryFeedVisit, _totalsFeedVisit)",
+            "_scopedReadNonce == nonce", "_sqlConnectionString == connection", "_contractId == contract",
+            "ReferenceEquals(estimate, _estimate)", "ReferenceEquals(cursor, _scopedCursor)",
+            "ReferenceEquals(observed, _scopedStageObservedCursor)", "ReferenceEquals(feed, _scopedFeedCursor)",
+            "CanRunInlineStageCommand(snapshot)" })
+            Assert.Contains(witness, owner);
+        var action = source[source.IndexOf("private async Task InvokeScopedStageActionAsync", StringComparison.Ordinal)..
+            source.IndexOf("private static bool MatchesFrozenStageSource", StringComparison.Ordinal)];
+        foreach (var pair in new[] { ("dialog.ShowDialog() != true || string.IsNullOrWhiteSpace(dialog.Value)", "SqlStageRenameCommand.CreateOwnedSchema32"),
+            ("var dialog = new StageMoneyDialog", "SqlStageTargetCommand.CreateMoneyOwnedSchema32"),
+            ("var dialog = new StageSystemsMoneyDialog", "SqlStageTargetCommand.CreateSystemsOwnedSchema32"),
+            ("if (!ConfirmStageCommand($", "SqlStageDeleteCommand.CreateOwnedSchema32") })
+        {
+            var start = action.IndexOf(pair.Item1, StringComparison.Ordinal);
+            var end = action.IndexOf(pair.Item2, start, StringComparison.Ordinal);
+            Assert.Contains("if (!Current()) return;", action[start..end]);
+        }
+        Assert.Contains("data.Cursor.IsCompletedContinuationOf(displayed)", action);
+        var batch = source[source.IndexOf("private async Task RunScopedStageBatchAsync", StringComparison.Ordinal)..
+            source.IndexOf("// Hashing and scope preparation", StringComparison.Ordinal)];
+        Assert.Contains("SelectedStageSourceIds().SequenceEqual(selected)", batch);
+        Assert.Contains("if (!confirm() || !Current()) return;", batch);
+        Assert.Contains("current: Current", action);
+        Assert.Contains("current: Current", batch);
+    }
+
+    [Fact]
+    public void ScopedEstimateTrashObservesOwnerAcrossModalWithoutRequiringInlineStages()
+    {
+        const string relative = "src/GmcSmeta.App/EstimateView.ScopedStages.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var modal = source[source.IndexOf("internal async Task OpenScopedStageTrashAsync", StringComparison.Ordinal)..
+            source.IndexOf("private bool CanReverseScopedStage", StringComparison.Ordinal)];
+        var track = modal.IndexOf("Unloaded += RetireOwner;", StringComparison.Ordinal);
+        var show = modal.IndexOf("dialog.ShowDialog()", StringComparison.Ordinal);
+        var untrack = modal.IndexOf("Unloaded -= RetireOwner;", StringComparison.Ordinal);
+        var guard = modal.IndexOf("if (!owner()) return;", untrack, StringComparison.Ordinal);
+        var prepare = modal.IndexOf("SqlTrashForgetCommand.CreateOwnedSchema32", StringComparison.Ordinal);
+        Assert.True(track >= 0 && show > track && untrack > show && guard > untrack && prepare > guard);
+        Assert.Contains("CaptureScopedStageOwner(null, nonce)", modal[..show]);
+        Assert.Contains("IsVisibleChanged += RetireVisibility", modal[..show]);
+        Assert.Contains("IsVisibleChanged -= RetireVisibility", modal[show..guard]);
+        Assert.Contains("!retired && launchOwner() && CanTransferDocument", modal[..show]);
+        foreach (var selection in new[] { "nonce, discard", "nonce, standalone", "nonce, original" })
+            Assert.Contains(selection + ", Guid.NewGuid(), session)", modal[guard..]);
+        Assert.DoesNotContain("DispatchScopedEstimateAsync", modal);
+        Assert.Contains("ReferenceEquals(window, Window.GetWindow(this))", source);
     }
 }

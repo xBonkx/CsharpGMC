@@ -54,12 +54,27 @@ internal static class SqlPurchasePriceWriteSql
         var exactBefore = hasFormula ? ExactBeforeTemplate.Replace("{{column}}", column) :
             "((p.[" + column + "]=r.bp) OR (p.[" + column + "] IS NULL AND r.bp IS NULL))";
         if (markup) exactBefore += " AND (p.work_cost=r.bc OR (p.work_cost IS NULL AND r.bc IS NULL))";
+        var materialFact = intent.Expectations.SingleOrDefault(e =>
+            e.Target.Entity == SqlWriteEntity.Procurement && e.Target.Field == "cost_price");
+        if (materialFact is not null)
+        {
+            if (!logicalKey || markup || componentNumeric || edits.Count != 1 || field != SqlPositionNumericField.SalePrice ||
+                materialFact.Expected.Value is not double raw || !double.IsFinite(raw))
+                throw new SqlWriteDependencyException("Invalid standalone material actual-cost dependency.");
+            exactBefore += " AND EXISTS (SELECT 1 FROM dbo.procurement mf WITH (HOLDLOCK) " +
+                "WHERE mf.id=@mf_id AND mf.position_id=p.id AND CONVERT(binary(8),mf.cost_price)=CONVERT(binary(8),@mf_cost))";
+        }
         // Match the exact membership policy used by logical-key validation.
         // Raw purchase-price candidates intentionally retain their narrower legacy contract.
         var requireInEstimate = !hasFormula || intent.Expectations.Any(e =>
             e.Target.Entity == SqlWriteEntity.Position && e.Target.Field == "out_of_kp" &&
             Equals(e.Expected.Value, false));
         using var cmd = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
+        if (materialFact is not null)
+        {
+            cmd.Parameters.Add("@mf_id", SqlDbType.BigInt).Value = materialFact.Target.Id;
+            cmd.Parameters.Add("@mf_cost", SqlDbType.Float).Value = materialFact.Expected.Value!;
+        }
         var sql = new StringBuilder($"""
             SET NOCOUNT ON;
             DECLARE @requested TABLE(id bigint PRIMARY KEY,bp float,ap float,bf nvarchar(max),af nvarchar(max),
@@ -152,6 +167,7 @@ internal static class SqlPurchasePriceWriteSql
         sql.Append("SELECT a.id,a.bp,p.[").Append(column).Append("],a.bf,")
             .Append(hasFormula ? "p.formulas" : "CAST(NULL AS nvarchar(max))");
         if (markup) sql.Append(",p.work_cost");
+        if (materialFact is not null) sql.Append(",mf.cost_price,p.extra_json");
         // Manual area is valid only on a nonsummary row. OUTPUT and the
         // identity join cannot establish that extra_json still has that role.
         if (field == SqlPositionNumericField.ManualArea || componentNumeric) sql.Append(",p.extra_json");
@@ -165,7 +181,11 @@ internal static class SqlPurchasePriceWriteSql
                 e.Target.Field == "locked" && Equals(e.Expected.Value, false));
         sql.Append(" FROM @actual a ").Append(SqlPlainPositionWriteIdentity.FinalJoin(requireInEstimate,
             requireUnsigned, edits[0].Original.Identity.Schema32Fixture));
-        if (field == SqlPositionNumericField.ManualArea && !componentNumeric)
+        if (materialFact is not null)
+            sql.Append(" INNER JOIN dbo.procurement mf WITH (HOLDLOCK) ON mf.id=@mf_id AND mf.position_id=p.id");
+        if (materialFact is not null)
+            sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.MaterialFactMarkupReceiptEligibility);
+        else if (field == SqlPositionNumericField.ManualArea && !componentNumeric)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.ManualAreaReceiptEligibility);
         else if (componentNumeric)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.CostTextReceiptEligibility);
@@ -173,7 +193,8 @@ internal static class SqlPurchasePriceWriteSql
         cmd.CommandText = sql.ToString();
         using var reader = cmd.ExecuteReader();
         var witness = new SqlNativeValueWitness(bufferedSqlText: true);
-        var areaBudget = field == SqlPositionNumericField.ManualArea || componentNumeric ? new SqlFeedProjectionBudget() : null;
+        var areaBudget = field == SqlPositionNumericField.ManualArea || componentNumeric || materialFact is not null
+            ? new SqlFeedProjectionBudget() : null;
         return new SqlWriteReceipt(intent, Actual());
 
         IEnumerable<SqlWriteAppliedChange> Actual()
@@ -193,8 +214,11 @@ internal static class SqlPurchasePriceWriteSql
                 // the other formula keys which must survive this atomic mutation.
                 if (!witness.Matches(reader, 1, beforePrice) || !witness.Matches(reader, 2, afterPrice) ||
                     !witness.Matches(reader, 3, beforeMap) || !witness.Matches(reader, 4, afterMap) ||
-                    markup && !witness.Matches(reader, 5, edit.Original.MarkupCost!))
+                    markup && !witness.Matches(reader, 5, edit.Original.MarkupCost!) ||
+                    materialFact is not null && !witness.Matches(reader, 5, materialFact.Expected))
                     throw new InvalidDataException("Physical numeric evidence mismatch.");
+                if (materialFact is not null && !SqlPurchasePriceOriginal.IsPlainManualArea(reader, 6, areaBudget!))
+                    throw new InvalidDataException("Material markup no longer targets a standalone material.");
                 if (areaBudget is not null &&
                     (field == SqlPositionNumericField.ManualArea || edit.Original.Identity.ComponentNumeric) &&
                     (!SqlPurchasePriceOriginal.IsPlainManualArea(reader, 5, areaBudget) ||

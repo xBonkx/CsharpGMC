@@ -78,21 +78,23 @@ internal static class SqlProcurementFeedProjection
     // Feed refresh/CAS must continue to require every requested original.
     internal static IReadOnlyList<SqlProcurementFieldOriginal> CaptureEligibleOwned(SqlConnection conn, SqlTransaction tx,
         long contractId, IReadOnlyList<long> positionIds, CancellationToken token, SqlFeedProjectionBudget budget,
-        SqlPositionFeedFields fields = SqlPositionFeedFields.ProcurementScreen, bool materialSupplier = false) =>
+        SqlPositionFeedFields fields = SqlPositionFeedFields.ProcurementScreen, bool materialSupplier = false,
+        (Dictionary<long, SqlScopedNumericCell> Sales, SqlFeedProjectionBudget Budget)? materialMarkup = null) =>
         ReadCore(conn, tx, contractId, positionIds.Select(id => (id, fields)).ToArray(),
-            null, token, budget, schema32Fixture: true, allowIneligible: true, materialSupplier: materialSupplier);
+            null, token, budget, schema32Fixture: true, allowIneligible: true, materialSupplier: materialSupplier, materialMarkup: materialMarkup);
 
     private static IReadOnlyList<SqlProcurementFieldOriginal> ReadCore(SqlConnection conn, SqlTransaction tx,
         long contractId, IReadOnlyList<(long PositionId, SqlPositionFeedFields Fields)> targets,
         IReadOnlyDictionary<long, long>? expectedIds, CancellationToken token, SqlFeedProjectionBudget? budget = null,
-        bool schema32Fixture = false, bool allowIneligible = false, bool materialSupplier = false)
+        bool schema32Fixture = false, bool allowIneligible = false, bool materialSupplier = false,
+        (Dictionary<long, SqlScopedNumericCell> Sales, SqlFeedProjectionBudget Budget)? materialMarkup = null)
     {
         token.ThrowIfCancellationRequested();
         if (targets.Count == 0) return [];
         var originals = new List<SqlProcurementFieldOriginal>();
         var textBudget = budget ?? new SqlFeedProjectionBudget();
         _ = SqlPlainPositionRead.ReadProcurementProjection(conn, tx,
-            targets.Select(t => (contractId, t.PositionId, t.Fields)).ToArray(), Project, token, schema32Fixture, allowIneligible, materialSupplier);
+            targets.Select(t => (contractId, t.PositionId, t.Fields)).ToArray(), Project, token, schema32Fixture, allowIneligible, materialSupplier, materialMarkup: materialMarkup is not null);
         return originals.AsReadOnly();
 
         bool Project(SqlDataReader reader, long contract, long position)
@@ -131,6 +133,23 @@ internal static class SqlProcurementFeedProjection
                     originals.Add(new(identity, id, field, Value(ordinal), companion < 0 ? null : Value(companion),
                         field == SqlProcurementField.Supplier && !reader.IsDBNull(21) ? reader.GetString(21) : null,
                         owner, parent, outside, baseOwner, materialSupplier && field == SqlProcurementField.Supplier));
+            // The invoice-fact mask already proves the standalone Materials
+            // owner; sale-price/formula are opt-in tail columns of the same row.
+            if (materialMarkup is { } markup && (fields & SqlPositionFeedFields.FactCost) != 0 &&
+                owner is null && baseOwner is null && parent is null && outside is not true && !reader.IsDBNull(13) &&
+                reader.GetDouble(13) is var raw && double.IsFinite(raw) && Money.FromDouble(raw) != 0m)
+            {
+                try
+                {
+                    markup.Budget.Charge(reader, 40);
+                    var sale = new SqlPurchasePriceOriginal(identity, ReadValue(39), ReadValue(40), SqlPositionNumericField.SalePrice);
+                    markup.Sales.Add(position, SqlScopedNumericCell.From(sale));
+                }
+                catch (Exception ex) when (ex is SqlWriteDependencyException or InvalidDataException)
+                {
+                    // Optional markup cannot deny existing supplier/fact edits.
+                }
+            }
             return true;
         }
     }

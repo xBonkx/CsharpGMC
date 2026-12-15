@@ -8,6 +8,44 @@ public sealed class SqlScopedPurchasePriceTests
     private static (SqlWriteValue Price, SqlWriteValue Formulas) Prepare(object? price, string? map, string input) =>
         SqlServerDatabase.PrepareScopedPurchasePrice(SqlWriteValue.From(price), SqlWriteValue.From(map), input);
 
+    [Fact]
+    public void MaterialSaleUndoKeepsTheRawReadOnlyFactDependency()
+    {
+        var owner = Guid.NewGuid();
+        var sale = new SqlWriteTarget(SqlWriteEntity.Position, 7, "price");
+        var fact = new SqlWriteTarget(SqlWriteEntity.Procurement, 9, "cost_price");
+        var rawFact = SqlWriteValue.From(Math.BitIncrement(100d));
+        var before = SqlWriteValue.From(110d);
+        var after = SqlWriteValue.From(120d);
+        var intent = new SqlWriteIntent(Guid.NewGuid(), owner, SqlPurchasePriceKeyCommand.FixtureKind,
+            [new(sale, before, after)], [new(fact, rawFact)], protocolEpoch: Guid.NewGuid());
+        var result = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(intent, [new(sale, before, after)]));
+        var inverse = SqlWriteUndoStep.FromConfirmed(owner, intent, result)
+            .CreateInverse(Guid.NewGuid(), intent.Kind);
+        var change = Assert.Single(inverse.Changes);
+        Assert.Equal(sale, change.Target);
+        Assert.Equal(after, change.Expected);
+        Assert.Equal(before, change.Desired);
+        var actual = Assert.Single(inverse.Expectations.Where(e => e.Target == fact));
+        Assert.Equal(rawFact, actual.Expected);
+        Assert.NotEqual(SqlWriteValue.From(100d), actual.Expected);
+    }
+
+    [Fact]
+    public void MaterialSaleReceiptUsesTheExistingOwnershipExclusionsExceptTheProvedProcurementRow()
+    {
+        var scoped = SqlPlainPositionRead.MaterialFactMarkupReceiptEligibility;
+        Assert.Contains("mf.cost_price IS NOT NULL", scoped);
+        Assert.DoesNotContain("NOT EXISTS(SELECT 1 FROM dbo.procurement", scoped);
+        Assert.Contains("ch.parent_id=p.id OR ch.stage_src=p.id", scoped);
+        Assert.Contains("al.position_id=p.id", scoped);
+        Assert.Contains("sl.position_id=p.id", scoped);
+        Assert.Contains("m.position_id=p.id", scoped);
+        Assert.Contains("gmc_kp_archived:", scoped);
+        Assert.Contains("agreement_migration_links", scoped);
+    }
+
     [Theory]
     [InlineData("12*1,15", 13.8d, "=12*1,15")]
     [InlineData("1 234,5", 1234.5d, null)]

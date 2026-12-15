@@ -45,6 +45,9 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                     new SqlWriteScopeRequest(new(SqlWriteEntity.Position, o.Identity.ParentId!.Value, role), SqlWriteLockMode.Shared))))
             .Concat(SqlPositionNumericPolicy.HasFormula(field) ? originals.Select(o => SqlPlainPositionRead.FieldScope(
                 Target(o, "formulas"), SqlWriteLockMode.Exclusive)) : [])
+            .Concat(intent.Expectations.Where(e => e.Target.Entity == SqlWriteEntity.Procurement)
+                .Select(e => new SqlWriteScopeRequest(new(SqlWriteEntity.Procurement, e.Target.Id,
+                    SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared)))
             .Concat(intent.Expectations.Select(e => SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
             .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
         if (scope.Requests.Count + 2 > SqlWriteScopeLocks.MaxRequests)
@@ -180,6 +183,56 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             atomicGroupId, displayGroup, percent, nonce, requireInEstimate: true);
     }
 
+    internal static SqlPurchasePriceKeyCommand CreateOwnedMaterialFactMarkup(string nonce,
+        SqlScopedNumericCell sale, SqlProcurementFieldOriginal fact,
+        Guid operation, Guid session, decimal percent)
+    {
+        SqlPositionNumericPolicy.RequireMarkupPercent(percent);
+        if (!Guid.TryParseExact(nonce, "N", out _) ||
+            sale.Field != SqlPositionNumericField.SalePrice ||
+            !SqlProcurementFieldCommand.IsMaterialInvoiceFactOriginal(fact) ||
+            !SqlPlainPositionRead.SameIdentity(sale.Identity, fact.Identity) ||
+            fact.Value.Value is not double raw || !double.IsFinite(raw))
+            throw new SqlWriteDependencyException("Требуется исходный факт одиночной позиции Материалов.");
+        var cost = Money.FromDouble(raw);
+        if (cost == 0m) throw new SqlWriteDependencyException("Сначала впишите закупочную цену.");
+        var price = SqlServerCostOperations.PriceFromMarkup(cost, percent);
+        var original = new Basis(sale.Identity, sale.Value, sale.FormulaEvidence, null);
+        return Build([original], SqlPositionNumericField.SalePrice, operation, session,
+            new Dictionary<long, string> { [sale.PositionId] = price.ToString("0.##", CultureInfo.InvariantCulture) },
+            null, null, null, nonce, requireInEstimate: true, materialFact: fact);
+    }
+
+    internal bool HasMaterialFactMarkupDependency => Intent.Expectations.Any(e =>
+        e.Target.Entity == SqlWriteEntity.Procurement && e.Target.Field == "cost_price");
+
+    private SqlPlainPositionRead.MaterialFactMarkupOriginal ReadCurrentMaterialFactMarkup(
+        SqlConnection connection, SqlTransaction transaction, CancellationToken token = default)
+    {
+        var expected = Intent.Expectations.Single(e => e.Target.Entity == SqlWriteEntity.Procurement &&
+            e.Target.Field == "cost_price");
+        var identity = originals[0].Identity;
+        var current = SqlPlainPositionRead.ReadMaterialFactMarkupSale(connection, transaction,
+            (identity.ContractId, identity.PositionId), token);
+        if (!SqlPlainPositionRead.SameIdentity(identity, current.Sale.Identity) ||
+            current.ProcurementId != expected.Target.Id || !current.Actual.Equals(expected.Expected))
+            throw new SqlWriteDependencyException("Изменился исходный факт Материалов. Проверьте наценку.");
+        return current;
+    }
+
+    internal bool MatchesMaterialFactMarkupReadback(SqlConnection connection,
+        SqlTransaction transaction, SqlWriteReceipt receipt, CancellationToken token)
+    {
+        if (!HasMaterialFactMarkupDependency) return false;
+        try
+        {
+            var sale = SqlScopedNumericCell.From(ReadCurrentMaterialFactMarkup(connection, transaction, token).Sale);
+            return MatchesOwnedReadback(receipt, new Dictionary<(long Id, string Field), SqlScopedNumericCell>
+                { [(sale.PositionId, "price")] = sale });
+        }
+        catch (SqlWriteDependencyException) { return false; }
+    }
+
     // Copy only differing prices. The source and already-equal rows remain
     // exact no-op witnesses (including formula keys) in the same receipt.
     internal static SqlPurchasePriceKeyCommand CreateOwnedLogicalPriceLike(string nonce,
@@ -288,7 +341,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 
     internal SqlScopedNumericCell[] AdvanceOwnedLogicalCells(Guid ownerSession, SqlWriteExecutionResult result)
     {
-        if (FixtureNonce is null || displayGroup is not null || markup)
+        if (FixtureNonce is null || displayGroup is not null || markup || HasMaterialFactMarkupDependency)
             throw new InvalidOperationException("Exact direct owned numeric command required.");
         return AdvanceBasis(SqlWriteReceipt.RequireConfirmed(ownerSession, Intent, result))
             .Select(next => new SqlScopedNumericCell(next.Identity, Field, next.Price, next.Formula)).ToArray();
@@ -320,7 +373,8 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 
     private static SqlPurchasePriceKeyCommand Build(Basis[] originals, SqlPositionNumericField field,
         Guid operationId, Guid session, IReadOnlyDictionary<long, string>? inputs, Guid? group,
-        SqlCostGroupOriginal? displayGroup, decimal? markupPercent, string? fixtureNonce = null, bool keepUnspecified = false, bool requireInEstimate = false)
+        SqlCostGroupOriginal? displayGroup, decimal? markupPercent, string? fixtureNonce = null, bool keepUnspecified = false, bool requireInEstimate = false,
+        SqlProcurementFieldOriginal? materialFact = null)
     {
         if (originals.Any(o => o.Identity.ComponentNumeric) &&
             (fixtureNonce is null || displayGroup is not null && field != SqlPositionNumericField.PurchasePrice))
@@ -352,6 +406,8 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 SqlWriteValue.From(false)));
         if (markupPercent is not null)
             dependencies = dependencies.Concat(originals.Select(o => new SqlWriteExpectation(Target(o, "work_cost"), o.MarkupCost!)));
+        if (materialFact is not null)
+            dependencies = dependencies.Append(new(materialFact.Target("cost_price"), materialFact.Value));
         var intent = new SqlWriteIntent(operationId, session,
             fixtureNonce is not null ? FixtureKind : markupPercent is null ? SqlPositionNumericPolicy.Kind(field) : MarkupKind, changes,
             dependencies, group, originals[0].Identity.ProtocolEpoch);
@@ -368,7 +424,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     public SqlPurchasePriceKeyCommand CreateNextConfirmed(Guid ownerSession,
         SqlWriteExecutionResult result, Guid operationId, string input)
     {
-        if (originals.Length != 1 || displayGroup is not null || markup || Intent.AtomicGroupId is not null)
+        if (originals.Length != 1 || displayGroup is not null || markup || HasMaterialFactMarkupDependency || Intent.AtomicGroupId is not null)
             throw new InvalidOperationException("A fresh displayed group is required for grouped or markup input.");
         if (operationId == Intent.OperationId)
             throw new ArgumentException("New input requires a new operation identity.", nameof(operationId));
@@ -451,7 +507,9 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         // the shared scope is already present in IdentityScopes for every target.
         displayGroup?.RequireCurrent(connection, transaction);
         var targets = originals.Select(o => (o.Identity.ContractId, o.Identity.PositionId)).ToArray();
-        var current = FixtureNonce is not null
+        IReadOnlyList<SqlPurchasePriceOriginal> current = HasMaterialFactMarkupDependency
+            ? [ReadCurrentMaterialFactMarkup(connection, transaction).Sale]
+            : FixtureNonce is not null
             ? SqlPurchasePriceOriginal.ReadCurrentSchema32(connection, transaction, targets, Field,
                 requireInEstimate: RequiresInEstimate, includeMarkupCost: markup,
                 includeComponents: originals.Any(o => o.Identity.ComponentNumeric))

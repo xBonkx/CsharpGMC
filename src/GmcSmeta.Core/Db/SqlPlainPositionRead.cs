@@ -33,6 +33,7 @@ internal static class SqlPlainPositionRead
           AND c.company_id IS NULL AND c.form IN (N'',N'kp')
           {{lockPredicate}} AND ISNULL(c.stage_rest,0)=0 AND o.archived=0
         """ + " " + ActiveKpArchive;
+    private const string NoProcurement = "AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)";
     private const string PlainPositionEligibility = """
           AND p.parent_id IS NULL AND p.stage_src IS NULL
           AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)
@@ -40,8 +41,7 @@ internal static class SqlPlainPositionRead
           AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)
           AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)
           AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
-          AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)
-        """;
+        """ + " " + NoProcurement;
     private const string PlainEligibility = PlainOwnerEligibility + " " + PlainPositionEligibility;
 
     // Internal formatting is independent of root quantity/price calculations.
@@ -429,6 +429,44 @@ internal static class SqlPlainPositionRead
         return ReadCore(conn, tx, targets, template, project, null, token, allowIneligible);
     }
 
+    // Only the standalone actual-cost markup path changes this one admission
+    // rule. Other sale readers still reject any procurement row.
+    private static readonly string MaterialFactMarkupPositionEligibility = PlainPositionEligibility.Replace(
+        NoProcurement, "AND mf.cost_price IS NOT NULL", StringComparison.Ordinal);
+
+    internal static readonly string MaterialFactMarkupReceiptEligibility =
+        MaterialFactMarkupPositionEligibility + " " + ActiveKpArchive + " " + NoAgreementMapping;
+
+    internal sealed record MaterialFactMarkupOriginal(SqlPurchasePriceOriginal Sale, long ProcurementId, SqlWriteValue Actual);
+
+    internal static MaterialFactMarkupOriginal ReadMaterialFactMarkupSale(
+        SqlConnection conn, SqlTransaction tx, (long ContractId, long PositionId) target, CancellationToken token)
+    {
+        if (!ReferenceEquals(tx.Connection, conn) ||
+            tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted))
+            throw new ArgumentException("Exact bounded material markup originals required.");
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
+        var sql = WithSchema32Eligibility(CandidateSql)
+            .Replace(PlainPositionEligibility, MaterialFactMarkupPositionEligibility, StringComparison.Ordinal)
+            .Replace("CROSS JOIN dbo.gmc_write_protocol pm",
+                "JOIN dbo.procurement mf ON mf.position_id=p.id CROSS JOIN dbo.gmc_write_protocol pm", StringComparison.Ordinal)
+            .Replace("{{value}}", "CAST(NULL AS nvarchar(max))", StringComparison.Ordinal)
+            .Replace("{{extra}}", ",p.price,p.formulas,mf.id,mf.cost_price,p.extra_json", StringComparison.Ordinal)
+            .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0", StringComparison.Ordinal);
+        var budget = new SqlFeedProjectionBudget();
+        return ReadCore(conn, tx, [target], sql, (reader, contractId, positionId) =>
+        {
+            budget.ChargeIdentity(reader);
+            budget.Charge(reader, 12);
+            if (!SqlPurchasePriceOriginal.IsPlainManualArea(reader, 15, budget))
+                throw new SqlWriteDependencyException("Строка площади требует связанного пересчёта.");
+            var sale = new SqlPurchasePriceOriginal(new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true),
+                SqlWriteValue.From(reader.IsDBNull(11) ? null : reader.GetDouble(11)),
+                SqlWriteValue.From(reader.IsDBNull(12) ? null : reader.GetString(12)), SqlPositionNumericField.SalePrice);
+            return new MaterialFactMarkupOriginal(sale, SqlInteger.ReadInt64(reader, 13), SqlWriteValue.From(reader.GetDouble(14)));
+        }, null, token).Single();
+    }
+
     internal static string WithSchema32Eligibility(string template)
     {
         const string marker="AND EXISTS(SELECT 1 FROM dbo.meta sv WHERE sv.[key]=N'schema_version' AND sv.[value]=N'28')";
@@ -566,7 +604,7 @@ internal static class SqlPlainPositionRead
     internal static IReadOnlyList<T> ReadProcurementProjection<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId, SqlPositionFeedFields Fields)> targets,
         Func<SqlDataReader, long, long, T> project, CancellationToken token = default, bool schema32Fixture = false,
-        bool allowIneligible = false, bool materialSupplier = false)
+        bool allowIneligible = false, bool materialSupplier = false, bool materialMarkup = false)
     {
         token.ThrowIfCancellationRequested();
         const SqlPositionFeedFields supplierWithFact = SqlPositionFeedFields.Supplier | SqlPositionFeedFields.FactCost;
@@ -574,6 +612,8 @@ internal static class SqlPlainPositionRead
         if (materialSupplier && (!schema32Fixture || targets.Any(t => t.Fields != SqlPositionFeedFields.Supplier &&
                 (!allowIneligible || t.Fields != supplierWithFact))))
             throw new ArgumentException("Expanded material projection requires owned supplier or optional single-root fact.");
+        if (materialMarkup && (!materialInvoiceFact || !allowIneligible || targets.Any(t => t.Fields != supplierWithFact)))
+            throw new ArgumentException("Markup capture requires the initial owned material fact projection.");
         if (allowIneligible && !schema32Fixture)
             throw new InvalidOperationException("Only the initial owned procurement view may omit ineligible originals.");
         var allowed = allowIneligible ? SqlPositionFeedFields.ProcurementScreen : SqlPositionFeedFields.ProcurementAll;
@@ -602,7 +642,11 @@ internal static class SqlPlainPositionRead
                 ,CASE WHEN (requested.mask & 16777216)<>0 THEN pr.responsible END
                 ,CASE WHEN (requested.mask & 33554432)<>0 THEN pr.direct_to_site END
                 ,CASE WHEN (requested.mask & 67108864)<>0 THEN pr.paid_date END
-                """ : "") + (schema32Fixture ? ProcurementBaseColumns : ""))
+                """ : "") + (schema32Fixture ? ProcurementBaseColumns : "") +
+                (materialMarkup ? """
+                ,CASE WHEN (admitted.mask & 128)<>0 AND pr.cost_price<>0 THEN p.price END
+                ,CASE WHEN (admitted.mask & 128)<>0 AND pr.cost_price<>0 THEN p.formulas END
+                """ : ""))
             .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
         if (materialInvoiceFact) template = WithScopedMaterialInvoiceFactMask(template);
         return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),

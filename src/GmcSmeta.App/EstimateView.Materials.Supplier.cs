@@ -32,9 +32,13 @@ public partial class EstimateView
             var budget = new SqlFeedProjectionBudget();
             var originals = new Dictionary<long, SqlProcurementFieldOriginal>();
             var invoiceFacts = new Dictionary<long, SqlProcurementFieldOriginal>();
+            (Dictionary<long, SqlScopedNumericCell> Sales, SqlFeedProjectionBudget Budget)? markup =
+                !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+                eligible.Any(row => row.ParentId is null && row.Fact is decimal fact && fact != 0m)
+                    ? (new(), new()) : null;
             foreach (var batch in ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
                 foreach (var original in SqlProcurementFeedProjection.CaptureEligibleOwned(
-                    conn, tx, contract, batch, token, budget, fields, materialSupplier: true))
+                    conn, tx, contract, batch, token, budget, fields, materialSupplier: true, materialMarkup: markup))
                 {
                     if (original.ProtocolEpoch != cursor.ProtocolEpoch || original.ContractId != contract)
                         throw new SqlWriteDependencyException("Изменился исходный состав закупок.");
@@ -49,7 +53,7 @@ public partial class EstimateView
                 }
             return originals.Count == 0 ? null : new(cursor, originals,
                 SqlSupplierChoice.ReadDirectory(conn, tx, cursor.ProtocolEpoch, token),
-                invoiceFacts.Count == 0 ? null : new(cursor, invoiceFacts));
+                invoiceFacts.Count == 0 ? null : new(cursor, invoiceFacts) { MarkupSales = markup?.Sales });
         }
         catch (SqlWriteDependencyException) { return null; }
     }

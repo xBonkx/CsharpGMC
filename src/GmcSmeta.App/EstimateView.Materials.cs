@@ -137,6 +137,7 @@ public partial class EstimateView
         "Ед." => "unit",
         "Кол-во" => "qty",
         "Цена клиенту" => "price",
+        "Наценка, %" => "material_fact_markup",
         "Факт по счёту" => "cost_price",
         "Закуп за ед." => "purchase_price",
         "Пометки" => "cost_note",
@@ -152,7 +153,7 @@ public partial class EstimateView
     private static string ScopedMaterialsInput(MaterialsRow row, string field) => field switch
     {
         "name" => row.Name, "unit" => row.Unit, "qty" => row.QtyRaw,
-        "price" => row.PriceRaw, "cost_price" => row.FactRaw, "cost_note" => row.NoteText, "supplier" => row.Supplier, _ => row.CostRaw
+        "price" => row.PriceRaw, "material_fact_markup" => row.MarkupRaw, "cost_price" => row.FactRaw, "cost_note" => row.NoteText, "supplier" => row.Supplier, _ => row.CostRaw
     };
 
     // One admission/target planner at both edit start and commit. A group
@@ -175,6 +176,7 @@ public partial class EstimateView
             return null;
         if (field == "supplier") return ScopedMaterialsSupplierTargets(row, cursor);
         if (field == "cost_price") return ScopedMaterialsInvoiceFactTarget(row, cursor);
+        if (field == "material_fact_markup") return ScopedMaterialFactMarkupTarget(row, cursor);
         if (_scopedMaterialsCells is not { } originals) return null;
 
         // Identity text is already captured in the same native sale-price original.
@@ -296,7 +298,8 @@ public partial class EstimateView
         if (!ReferenceEquals(editor.Row, row) || !ReferenceEquals(editor.Column, column) ||
             !ReferenceEquals(editor.Originals, _scopedMaterialsCells) ||
             (editor.Field == "supplier" && !ReferenceEquals(editor.SupplierBasis, _scopedMaterialsSupplier)) ||
-            (editor.Field == "cost_price" && !ReferenceEquals(editor.InvoiceFactBasis, _scopedMaterialsInvoiceFact)) ||
+            ((editor.Field is "cost_price" or "material_fact_markup") &&
+                !ReferenceEquals(editor.InvoiceFactBasis, _scopedMaterialsInvoiceFact)) ||
             editor.Cursor != _scopedMaterialsCursor || editor.Nonce != _scopedReadNonce ||
             editor.Contract != _contractId || ScopedMaterialsField(column.Header?.ToString() ?? "") != editor.Field ||
             !string.Equals(editor.Input, ScopedMaterialsInput(row, editor.Field), StringComparison.Ordinal) ||
@@ -331,6 +334,18 @@ public partial class EstimateView
         if (field == "supplier") return PrepareScopedMaterialSupplier(nonce, ids, value, groups);
         if (field == "cost_price") return PrepareScopedMaterialsInvoiceFact(nonce, ids, value);
         var groupKeys = groups.Select(group => (group.Name, group.Unit)).ToArray();
+        if (field == "material_fact_markup")
+        {
+            if (ids.Length != 1 || groups.Count != 0 || _scopedMaterialsInvoiceFact is not { } factBasis ||
+                !ReferenceEquals(factBasis.Cursor, _scopedMaterialsCursor) ||
+                !factBasis.Originals.TryGetValue(ids[0], out var fact) ||
+                factBasis.MarkupSales is not { } sales || !sales.TryGetValue(ids[0], out var sale))
+                throw new SqlWriteDependencyException("Недоступен исходный факт для наценки Материалов.");
+            var command = SqlPurchasePriceKeyCommand.CreateOwnedMaterialFactMarkup(nonce,
+                sale, fact, operation, _scopedSession,
+                NumberText.Parse(value) ?? throw new ArgumentException("Недопустимая наценка."));
+            return SqlWriteExecutor.Prepare(command.Intent, command);
+        }
         ArgumentNullException.ThrowIfNull(originals);
         if (field is "name" or "unit")
         {
@@ -1162,7 +1177,7 @@ public partial class EstimateView
             if (e.Row.Item is not MaterialsRow scopedRow ||
                 ScopedMaterialsField(e.Column.Header?.ToString() ?? "") is not { } field ||
                 ScopedMaterialsTargets(scopedRow, field) is not { } ids ||
-                (field is not ("supplier" or "cost_price") && _scopedMaterialsCells is null) || _scopedMaterialsCursor is not { } cursor)
+                (field is not ("supplier" or "cost_price" or "material_fact_markup") && _scopedMaterialsCells is null) || _scopedMaterialsCursor is not { } cursor)
             {
                 e.Cancel = true;
                 return;

@@ -53,6 +53,46 @@ public sealed class ScopedMaterialsInvoiceFactSourceTests
         Assert.Contains("materialSupplier && field == SqlProcurementField.Supplier", decoder);
     }
 
+    [Fact]
+    public void StandaloneMaterialMarkupBindsTheShownActualWithoutWritingIt()
+    {
+        var grid = Source("App/EstimateView.Materials.cs");
+        Assert.Contains("ScopedMaterialFactMarkupTarget(row, cursor)", grid);
+        Assert.Contains("factBasis.MarkupSales is not { } sales", grid);
+        var shown = Source("App/EstimateView.Materials.InvoiceFact.cs");
+        Assert.Contains("ScopedMaterialsInvoiceFactTarget(row, cursor) is not { } target", shown);
+        Assert.Contains("_scopedMaterialsInvoiceFact?.MarkupSales is not { } sales", shown);
+        var supplier = Source("App/EstimateView.Materials.Supplier.cs");
+        Assert.Contains("materialSupplier: true, materialMarkup: markup", supplier);
+        Assert.Contains("MarkupSales = markup?.Sales", supplier);
+        var procurement = Source("Core/Db/SqlProcurementFeedProjection.cs");
+        Assert.Contains("materialMarkup: materialMarkup is not null", procurement);
+        Assert.Contains("markup.Sales.Add(position, SqlScopedNumericCell.From(sale))", procurement);
+        Assert.DoesNotContain("ReadScopedMaterialFactMarkupSales", Source("App/EstimateView.ScopedMaterialsFeed.cs"));
+        Assert.Contains("CreateOwnedMaterialFactMarkup(nonce,", grid);
+        var adapter = Source("Core/Db/SqlPurchasePriceKeyCommand.cs");
+        Assert.Contains("SqlPlainPositionRead.SameIdentity(sale.Identity, fact.Identity)", adapter);
+        Assert.Contains("Money.FromDouble(raw)", adapter);
+        Assert.Contains("materialFact.Target(\"cost_price\"), materialFact.Value", adapter);
+        Assert.Contains("current.Actual.Equals(expected.Expected)", adapter);
+        Assert.Contains("? [ReadCurrentMaterialFactMarkup(connection, transaction).Sale]", adapter);
+        var reader = Source("Core/Db/SqlPlainPositionRead.cs");
+        Assert.Contains("NoProcurement, \"AND mf.cost_price IS NOT NULL\"", reader);
+        Assert.Contains("JOIN dbo.procurement mf ON mf.position_id=p.id", reader);
+        Assert.Contains("IsPlainManualArea(reader, 15, budget)", reader);
+        var readback = Source("App/EstimateView.ScopedDiscount.cs");
+        Assert.Contains("markup.MatchesMaterialFactMarkupReadback(conn, tx, confirmedMarkup.Receipt, ct)", readback);
+        Assert.Contains("loaded.MaterialFactMarkupReadbackOperation == pending.Receipt.OperationId", readback);
+        Assert.Contains("HasMaterialFactMarkupDependency || Intent.AtomicGroupId", adapter);
+        var physical = Source("Core/Db/SqlPurchasePriceWriteSql.cs");
+        Assert.Contains("mf.id=@mf_id AND mf.position_id=p.id", physical);
+        Assert.Contains("CONVERT(binary(8),mf.cost_price)=CONVERT(binary(8),@mf_cost)", physical);
+        Assert.Contains("!witness.Matches(reader, 5, materialFact.Expected)", physical);
+        Assert.Contains("SqlPlainPositionRead.MaterialFactMarkupReceiptEligibility", physical);
+        Assert.Contains("IsPlainManualArea(reader, 6, areaBudget!)", physical);
+        Assert.DoesNotContain("UPDATE mf", physical);
+    }
+
     private static string Source(string file)
     {
         var path = "src/GmcSmeta." + file;

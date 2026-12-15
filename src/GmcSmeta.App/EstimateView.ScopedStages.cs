@@ -73,32 +73,78 @@ public partial class EstimateView
         cursor.IsCompletedContinuationOf(_scopedCursor) && snapshot.Revision == _serverRevision &&
         InlineStageParentEditable(snapshot);
 
+    private Func<bool> CaptureScopedStageOwner(InlineStagesSnapshot? snapshot, string nonce)
+    {
+        var connection = _sqlConnectionString;
+        var contract = _contractId;
+        var session = _scopedSession;
+        var estimate = _estimate;
+        var window = Window.GetWindow(this);
+        var version = _inlineStagesVersion;
+        // A tab round-trip can keep the stage snapshot. Observe the existing
+        // visibility generations as well as stage-mode and refresh changes.
+        var visits = (_materialsFeedVisit, _summaryFeedVisit, _totalsFeedVisit);
+        var cursor = _scopedCursor;
+        var observed = _scopedStageObservedCursor;
+        var feed = _scopedFeedCursor;
+        return () => _inlineStagesVersion == version && _scopedSession == session &&
+            visits == (_materialsFeedVisit, _summaryFeedVisit, _totalsFeedVisit) &&
+            _scopedReadNonce == nonce && _sqlConnectionString == connection && _contractId == contract &&
+            window is not null && ReferenceEquals(window, Window.GetWindow(this)) &&
+            ReferenceEquals(estimate, _estimate) && ReferenceEquals(cursor, _scopedCursor) &&
+            ReferenceEquals(observed, _scopedStageObservedCursor) && ReferenceEquals(feed, _scopedFeedCursor) &&
+            (snapshot is null ? estimate is not null && ScopedEstimateReady(estimate) :
+                CanRunInlineStageCommand(snapshot));
+    }
+
     private static bool IsScopedStageCommand(ISqlWriteAdapter adapter) =>
         adapter is SqlStageCreationCommand or SqlStageRenameCommand or SqlStageAllocationCommand or SqlStageTargetCommand
             or SqlStageDeleteCommand or SqlStageRestoreCommand;
 
     internal async Task OpenScopedStageTrashAsync()
     {
+        Func<bool>? owner = null;
         try
         {
             if (_scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
                 _estimate is not { } estimate || !ScopedEstimateReady(estimate) || !CanTransferDocument)
                 throw new SqlWriteDependencyException("Завершите текущие правки и сверку перед открытием корзины S-01.");
-            var dialog = new TrashWindow(_sqlConnectionString, nonce, 0, cursor.ProtocolEpoch)
-                { Owner = Window.GetWindow(this) };
-            if (dialog.ShowDialog() != true) return;
-            if (!ScopedEstimateReady(estimate) || !CanTransferDocument || cursor.ProtocolEpoch != _scopedCursor?.ProtocolEpoch)
-                throw new SqlWriteDependencyException("Контекст КП изменился. Повторите выбор после обновления.");
+            if (Window.GetWindow(this) is not { } window) return;
+            var session = _scopedSession;
+            var launchOwner = CaptureScopedStageOwner(null, nonce);
+            // Returning to the same cached view is not the same dialog visit.
+            var retired = false;
+            void RetireOwner(object sender, RoutedEventArgs e) => retired = true;
+            void RetireVisibility(object sender, DependencyPropertyChangedEventArgs e)
+            {
+                if (e.NewValue is false) retired = true;
+            }
+            owner = () => !retired && launchOwner() && CanTransferDocument;
+            if (!owner()) return;
+            TrashWindow dialog;
+            Unloaded += RetireOwner;
+            IsVisibleChanged += RetireVisibility;
+            try
+            {
+                dialog = new TrashWindow(_sqlConnectionString, nonce, 0, cursor.ProtocolEpoch) { Owner = window };
+                if (dialog.ShowDialog() != true) return;
+            }
+            finally
+            {
+                Unloaded -= RetireOwner;
+                IsVisibleChanged -= RetireVisibility;
+            }
+            if (!owner()) return;
             if (dialog.ScopedForgetSelection is { } discard)
             {
-                var forget = SqlTrashForgetCommand.CreateOwnedSchema32(nonce, discard, Guid.NewGuid(), _scopedSession);
+                var forget = SqlTrashForgetCommand.CreateOwnedSchema32(nonce, discard, Guid.NewGuid(), session);
                 await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(forget.Intent, forget),
                     "Окончательное удаление из корзины", "trash_snapshot", discard.Entry.Title);
                 return;
             }
             if (dialog.ScopedStandaloneSelection is { } standalone)
             {
-                var restore = SqlStandaloneTrashRestoreCommand.CreateOwnedSchema32(nonce, standalone, Guid.NewGuid(), _scopedSession);
+                var restore = SqlStandaloneTrashRestoreCommand.CreateOwnedSchema32(nonce, standalone, Guid.NewGuid(), session);
                 await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(restore.Intent, restore),
                     "Восстановление из корзины", "trash_restored", standalone.Entry.Title);
                 return;
@@ -110,11 +156,11 @@ public partial class EstimateView
                     (_inlineStagesOn && (_inlineStagesData is not { } stages || !ScopedStageReady(stages) ||
                         !MatchesScopedStageMembers(stages, original.Group))))))
                 throw new SqlWriteDependencyException("Контекст КП или распределение изменились. Повторите выбор после обновления.");
-            var command = SqlStageRestoreCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), _scopedSession);
+            var command = SqlStageRestoreCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), session);
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
                 "Восстановление этапа", "stage_restored", original.Snapshot.Name);
         }
-        catch (Exception ex) { SetStatus("Корзина этапов: " + ex.Message, true); }
+        catch (Exception ex) { if (owner?.Invoke() != false) SetStatus("Корзина этапов: " + ex.Message, true); }
     }
 
     private bool CanReverseScopedStage(SqlWritePreparedCommand prepared, SqlWriteExecutionResult result)
@@ -180,8 +226,9 @@ public partial class EstimateView
     }
 
     private async Task SubmitScopedStageAsync(InlineStagesSnapshot snapshot, SqlWritePreparedCommand prepared,
-        string caption, string field, string input)
+        string caption, string field, string input, Func<bool>? current = null)
     {
+        if (current is not null && !current()) return;
         if (!ScopedStageReady(snapshot) || HasActiveEstimateEdit())
             throw new SqlWriteDependencyException("Распределение изменилось или редактор ещё открыт.");
         await SubmitScopedEstimateAsync(prepared, caption, field, input);
@@ -221,23 +268,34 @@ public partial class EstimateView
     private async Task InvokeScopedStageActionAsync(SqlServerStages.StageInfo stage, string action, InlineStagesSnapshot snapshot)
     {
         if (_scopedReadNonce is not { } nonce || !CanRunInlineStageCommand(snapshot)) return;
+        var owner = CaptureScopedStageOwner(snapshot, nonce);
+        var session = _scopedSession;
+        bool Current() => owner() && (ReferenceEquals(stage, snapshot.Rest) ||
+            snapshot.Stages.Any(item => ReferenceEquals(stage, item)));
+        if (!Current()) return;
         try
         {
             if (action == "rename")
             {
                 var original = await SqlStageRenameCommand.CaptureOwnedSchema32Async(_sqlConnectionString, nonce, _contractId, stage.Id);
-                if (!ScopedStageReady(snapshot) || original.Epoch != snapshot.ScopedCursor?.ProtocolEpoch ||
+                if (!Current()) return;
+                if (original.Epoch != snapshot.ScopedCursor?.ProtocolEpoch ||
                     original.Name != stage.Name) throw new SqlWriteDependencyException("Этап изменился.");
                 var dialog = new PromptDialog("Название этапа", "Название", original.Name) { Owner = Window.GetWindow(this) };
                 if (dialog.ShowDialog() != true || string.IsNullOrWhiteSpace(dialog.Value)) return;
-                var command = SqlStageRenameCommand.CreateOwnedSchema32(nonce, original, dialog.Value, Guid.NewGuid(), _scopedSession);
+                if (!Current()) return;
+                var command = SqlStageRenameCommand.CreateOwnedSchema32(nonce, original, dialog.Value, Guid.NewGuid(), session);
                 await SubmitScopedStageAsync(snapshot, SqlWriteExecutor.Prepare(command.Intent, command),
-                    "Название этапа", "name", dialog.Value);
+                    "Название этапа", "name", dialog.Value, current: Current);
             }
             else if (action is "money" or "systems")
             {
                 var data = await SqlStageTargetCommand.CaptureOwnedDialogAsync(_sqlConnectionString, nonce, _contractId, stage.Id);
-                if (!ScopedStageReady(snapshot) || !data.CanSubmit || data.Cursor.ProtocolEpoch != snapshot.ScopedCursor?.ProtocolEpoch ||
+                if (!Current()) return;
+                if (!data.CanSubmit || snapshot.ScopedCursor is not { } displayed ||
+                    !data.Cursor.IsCompletedContinuationOf(displayed) ||
+                    _scopedStageObservedCursor is { } observed && !data.Cursor.IsCompletedContinuationOf(observed) ||
+                    _scopedFeedCursor is { } feed && !data.Cursor.IsCompletedContinuationOf(feed) ||
                     data.Original.Identity.Name != stage.Name)
                     throw new SqlWriteDependencyException("Деньги этапа недоступны. Обновите распределение.");
                 SqlStageTargetCommand command;
@@ -245,8 +303,9 @@ public partial class EstimateView
                 {
                     var dialog = new StageMoneyDialog(data.Money) { Owner = Window.GetWindow(this) };
                     if (dialog.ShowDialog() != true) return;
+                    if (!Current()) return;
                     command = SqlStageTargetCommand.CreateMoneyOwnedSchema32(nonce, data.Original, dialog.Smr,
-                        dialog.Transport, dialog.ContractTarget, Guid.NewGuid(), _scopedSession);
+                        dialog.Transport, dialog.ContractTarget, Guid.NewGuid(), session);
                 }
                 else
                 {
@@ -254,57 +313,53 @@ public partial class EstimateView
                         throw new SqlWriteDependencyException("Для СМР по системам нужен подписанный этап и распределённые позиции.");
                     var dialog = new StageSystemsMoneyDialog(data.Money.Name, data.Systems) { Owner = Window.GetWindow(this) };
                     if (dialog.ShowDialog() != true) return;
+                    if (!Current()) return;
                     command = SqlStageTargetCommand.CreateSystemsOwnedSchema32(nonce, data.Original, dialog.Amounts,
-                        Guid.NewGuid(), _scopedSession);
+                        Guid.NewGuid(), session);
                 }
                 await SubmitScopedStageAsync(snapshot, SqlWriteExecutor.Prepare(command.Intent, command),
-                    "Деньги этапа", "stage_money", stage.Name);
+                    "Деньги этапа", "stage_money", stage.Name, current: Current);
             }
             else if (action == "delete")
             {
                 // Capture the exact restorable payload before confirmation.
                 var original = await SqlStageDeleteCommand.CaptureOwnedSchema32Async(
                     _sqlConnectionString, nonce, _contractId, stage.Id);
-                if (!ScopedStageReady(snapshot) || !MatchesScopedStageMembers(snapshot, original.Context.Group) ||
+                if (!Current()) return;
+                if (!MatchesScopedStageMembers(snapshot, original.Context.Group) ||
                     original.Context.Group.Epoch != snapshot.ScopedCursor?.ProtocolEpoch ||
                     original.Context.Financial.Identity.Name != stage.Name)
                     throw new SqlWriteDependencyException("Этап изменился.");
                 if (!ConfirmStageCommand($"Удалить «{stage.Name}»? Копия сохранится в корзине (30 дней).\n" +
                     $"Разделов: {original.Proof.Systems}; строк: {original.Proof.Positions}. " +
                     "Распределение количеств и денег полного КП будет пересчитано.")) return;
-                var command = SqlStageDeleteCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), _scopedSession);
+                if (!Current()) return;
+                var command = SqlStageDeleteCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), session);
                 await SubmitScopedStageAsync(snapshot, SqlWriteExecutor.Prepare(command.Intent, command),
-                    "Удаление этапа", "stage_exists", stage.Name);
+                    "Удаление этапа", "stage_exists", stage.Name, current: Current);
             }
             else if (action is "put" or "clear")
             {
-                if (!ScopedStageReady(snapshot)) return;
                 var original = await SqlStageAllocationCommand.CaptureOwnedSelectionAsync(
                     _sqlConnectionString, nonce, _contractId, [stage.Id], null, displayed: snapshot.ScopedCursor);
-                if (_scopedReadNonce != nonce || !ScopedStageReady(snapshot) ||
-                    original.Group.Epoch != snapshot.ScopedCursor?.ProtocolEpoch ||
+                if (!Current()) return;
+                if (original.Group.Epoch != snapshot.ScopedCursor?.ProtocolEpoch ||
                     !MatchesScopedAllocation(snapshot, original, null) || !MatchesScopedBatchSource(original))
                     throw new SqlWriteDependencyException("Распределение изменилось.");
-                var session = _scopedSession;
-                var estimate = _estimate;
                 var command = await PrepareScopedStageBatchAsync(() => action == "put"
                     ? SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce, original, StageBatchPlanner.Action.PutRemaining,
                         stage.Id, Guid.NewGuid(), session)
                     : SqlStageAllocationCommand.CreateClearOwnedSchema32(nonce, original, stage.Id, Guid.NewGuid(), session));
-                if (_scopedReadNonce != nonce || _scopedSession != session ||
-                    !ReferenceEquals(estimate, _estimate) || !CanRunInlineStageCommand(snapshot))
-                    throw new SqlWriteDependencyException("Распределение изменилось при подготовке.");
+                if (!Current()) return;
                 if (command is null) { RequestRefresh(); return; }
                 if (!ConfirmStageCommand(action == "put" ? "Перенести весь положительный остаток в этот этап?"
                     : "Убрать все распределённые строки из этапа?")) return;
-                if (_scopedReadNonce != nonce || _scopedSession != session ||
-                    !ReferenceEquals(estimate, _estimate) || !CanRunInlineStageCommand(snapshot))
-                    throw new SqlWriteDependencyException("Распределение изменилось.");
+                if (!Current()) return;
                 await SubmitScopedStageAsync(snapshot, command,
-                    "Распределение этапа", "stage_allocation", action);
+                    "Распределение этапа", "stage_allocation", action, current: Current);
             }
         }
-        catch (Exception ex) { SetStatus("Этапы: " + ex.Message, true); }
+        catch (Exception ex) { if (Current()) SetStatus("Этапы: " + ex.Message, true); }
     }
 
     private static bool MatchesFrozenStageSource(StageCellEdit edit, SqlStageAllocationCommand.Original original) =>
@@ -425,33 +480,28 @@ public partial class EstimateView
         long? stageId, IReadOnlyList<long> selected, Func<bool> confirm)
     {
         if (_scopedReadNonce is not { } nonce || !ScopedStageReady(snapshot)) return;
+        var owner = CaptureScopedStageOwner(snapshot, nonce);
+        var session = _scopedSession;
+        bool Current() => owner() && SelectedStageSourceIds().SequenceEqual(selected);
+        if (!Current()) return;
         try
         {
             var targets = stageId is long target ? new[] { target } : Array.Empty<long>();
             var original = await SqlStageAllocationCommand.CaptureOwnedSelectionAsync(
                 _sqlConnectionString, nonce, _contractId, targets, selected, displayed: snapshot.ScopedCursor);
-            if (_scopedReadNonce != nonce || !BulkStageAllowed || !ScopedStageReady(snapshot) ||
-                original.Group.Epoch != snapshot.ScopedCursor?.ProtocolEpoch ||
-                !MatchesScopedAllocation(snapshot, original, selected) || !MatchesScopedBatchSource(original) ||
-                !SelectedStageSourceIds().SequenceEqual(selected))
+            if (!Current()) return;
+            if (original.Group.Epoch != snapshot.ScopedCursor?.ProtocolEpoch ||
+                !MatchesScopedAllocation(snapshot, original, selected) || !MatchesScopedBatchSource(original))
                 throw new SqlWriteDependencyException("Выделение или распределение изменилось.");
-            var session = _scopedSession;
-            var estimate = _estimate;
-            bool Current() => _scopedReadNonce == nonce && _scopedSession == session &&
-                ReferenceEquals(estimate, _estimate) && CanRunInlineStageCommand(snapshot) &&
-                SelectedStageSourceIds().SequenceEqual(selected);
             var command = await PrepareScopedStageBatchAsync(() =>
                 SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce, original, action, stageId, Guid.NewGuid(), session));
-            if (!Current())
-                throw new SqlWriteDependencyException("Выделение или распределение изменилось при подготовке.");
+            if (!Current()) return;
             if (command is null) { RequestRefresh(); return; }
-            if (!confirm()) return;
-            if (!Current())
-                throw new SqlWriteDependencyException("Выделение или распределение изменилось.");
+            if (!confirm() || !Current()) return;
             await SubmitScopedStageAsync(snapshot, command,
-                "Массовое распределение", "stage_allocation", string.Join(", ", selected));
+                "Массовое распределение", "stage_allocation", string.Join(", ", selected), current: Current);
         }
-        catch (Exception ex) { SetStatus("Этапы: " + ex.Message, true); }
+        catch (Exception ex) { if (Current()) SetStatus("Этапы: " + ex.Message, true); }
     }
 
     // Hashing and scope preparation can cover thousands of native fields.

@@ -7,7 +7,26 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private sealed record ScopedMaterialsInvoiceFactBasis(SqlWriteFeedCursor Cursor,
-        IReadOnlyDictionary<long, SqlProcurementFieldOriginal> Originals);
+        IReadOnlyDictionary<long, SqlProcurementFieldOriginal> Originals)
+    {
+        internal IReadOnlyDictionary<long, SqlScopedNumericCell>? MarkupSales { get; init; }
+    }
+
+    private long[]? ScopedMaterialFactMarkupTarget(MaterialsRow row, SqlWriteFeedCursor cursor)
+    {
+        if (ScopedMaterialsInvoiceFactTarget(row, cursor) is not { } target ||
+            row.Source is not { Fact: decimal fact } displayed || fact == 0m ||
+            _scopedMaterialsInvoiceFact?.MarkupSales is not { } sales ||
+            !sales.TryGetValue(row.PositionId, out var sale)) return null;
+        return (sale.Value.Value switch
+            {
+                null => displayed.Price == 0m,
+                double raw when double.IsFinite(raw) => Money.FromDouble(raw) == displayed.Price,
+                _ => false
+            }) && row.Price == displayed.Price &&
+            string.Equals(row.PriceRaw, MaterialsSaleInput(displayed), StringComparison.Ordinal) &&
+            string.Equals(row.PriceText, MatMoney(displayed.Price), StringComparison.Ordinal) ? target : null;
+    }
     private ScopedMaterialsInvoiceFactBasis? _scopedMaterialsInvoiceFact;
 
     private long[]? ScopedMaterialsInvoiceFactTarget(MaterialsRow row, SqlWriteFeedCursor cursor)

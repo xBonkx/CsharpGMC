@@ -80,7 +80,7 @@ public partial class EstimateView
         IReadOnlySet<string>? EnabledKinds = null, bool FeedHistoryLost = false,
         IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? PositionInsertOriginals = null,
         long? CreatedPosition = null, SqlExcelAppendCommand.Original? ExcelAppendOriginal = null,
-        Guid? ContractHeaderReadbackOperation = null);
+        Guid? ContractHeaderReadbackOperation = null, Guid? MaterialFactMarkupReadbackOperation = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -221,10 +221,14 @@ public partial class EstimateView
                 }
                 catch (SqlWriteDependencyException) { /* revoked or superseded owner */ }
             }
+            Guid? materialMarkupReadback = null;
+            if (pendingReadback is { Command.Adapter: SqlPurchasePriceKeyCommand { HasMaterialFactMarkupDependency: true } markup } confirmedMarkup &&
+                markup.MatchesMaterialFactMarkupReadback(conn, tx, confirmedMarkup.Receipt, ct))
+                materialMarkupReadback = confirmedMarkup.Receipt.OperationId;
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, null, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
                 trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost,
-                PositionInsertOriginals: positionInserts,CreatedPosition: createdPosition,ExcelAppendOriginal: excelAppend, ContractHeaderReadbackOperation: headerReadback);
+                PositionInsertOriginals: positionInserts,CreatedPosition: createdPosition,ExcelAppendOriginal: excelAppend, ContractHeaderReadbackOperation: headerReadback, MaterialFactMarkupReadbackOperation: materialMarkupReadback);
         }, token);
     }
 
@@ -810,7 +814,9 @@ public partial class EstimateView
                 ? loaded.DiscountOriginal is { } discount && discount.ContractId == _contractId &&
                     discountCommand.MatchesReadback(discount, pending.Receipt)
                 : pending.Command.Adapter is SqlPurchasePriceKeyCommand number
-                    ? loaded.Cells is { } cells && number.MatchesOwnedReadback(pending.Receipt, cells.Numbers)
+                    ? number.HasMaterialFactMarkupDependency
+                        ? loaded.MaterialFactMarkupReadbackOperation == pending.Receipt.OperationId
+                        : loaded.Cells is { } cells && number.MatchesOwnedReadback(pending.Receipt, cells.Numbers)
                     : pending.Receipt.Changes.All(Matches)))
         {
             if (pending.Command.Adapter is SqlStageRestoreCommand or SqlStandaloneTrashRestoreCommand &&
