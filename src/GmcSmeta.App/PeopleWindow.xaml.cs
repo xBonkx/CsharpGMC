@@ -625,7 +625,7 @@ public partial class PeopleView : UserControl
         if (!IsAccess) return;
         var id = _objectId!.Value;
         var history = await Task.Run(() => _db.History(id, "list"));
-        if (_closed) return;
+        if (_closed || !LegacyAdmissionCurrent) return;
         if (!history.Any(h => h.Id == registeredId))
             throw new DBConcurrencyException("Созданный список отсутствует в обновлённой истории.");
         ApplyHistory(history, registeredId);
@@ -794,6 +794,7 @@ public partial class PeopleView : UserControl
             }
             registeredId = recoveredId.Value;
         }
+        if (_closed || !LegacyAdmissionCurrent) return;
         HintText.Text = "Список создан и зарегистрирован в SQL Server.";
         try { await RefreshHistoryAsync(registeredId); }
         catch (Exception ex)
@@ -802,7 +803,8 @@ public partial class PeopleView : UserControl
             MessageBox.Show(OwnerWindow, "Файл сохранён: " + path + "\n" + ex.Message,
                 Title, MessageBoxButton.OK, MessageBoxImage.Warning);
         }
-        Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        if (!_closed && LegacyAdmissionCurrent)
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
     });
     private void Close_Click(object sender, RoutedEventArgs e) => CloseRequested?.Invoke();
 }

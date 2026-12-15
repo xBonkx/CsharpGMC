@@ -545,7 +545,7 @@ public sealed partial class SqlServerPeopleAccess
     {
         var hints = tx is null ? "WITH (READCOMMITTEDLOCK)" : "WITH (UPDLOCK,HOLDLOCK)";
         using var cmd = Command(conn, tx, $$"""
-            SELECT id,object_id,kind,[file],[data] FROM dbo.access_lists {{hints}}
+            SELECT TOP (2) id,object_id,kind,[file],[data] FROM dbo.access_lists {{hints}}
             WHERE object_id=@oid AND kind=@kind AND
             JSON_VALUE(CASE WHEN ISJSON([data])=1 THEN [data] ELSE N'{}' END, '$.OperationId')=@operation
             """, ("@oid", objectId), ("@kind", kind), ("@operation", operationId.ToString()));
@@ -608,16 +608,10 @@ public sealed partial class SqlServerPeopleAccess
             ("@path", file), ("@json", payloadJson));
         var id = SqlInteger.RequireInt64(insert.ExecuteScalar());
         var rev = Bump(conn, tx);
-        // OUTPUT is not an authoritative persisted after-image. Verify the physical ID
-        // after the last write (including revision triggers), in the same transaction.
-        using (var proof = Command(conn, tx, """
-            SELECT id,object_id,kind,[file],[data] FROM dbo.access_lists WHERE id=@id
-            """, ("@id", id)))
-        using (var reader = proof.ExecuteReader())
-        {
-            if (ReadMatchingExportReceipt(reader, objectId, kind, file, payloadJson) != id)
-                throw new DBConcurrencyException("Не подтверждена точная запись экспорта.");
-        }
+        // OUTPUT precedes triggers. Confirm one exact receipt, including its physical ID,
+        // after the last write in the same transaction.
+        if (FindExportReceipt(conn, tx, objectId, kind, file, payloadJson, operationId) != id)
+            throw new DBConcurrencyException("Не подтверждена точная запись экспорта.");
         tx.Commit();
         return (id, rev);
     }

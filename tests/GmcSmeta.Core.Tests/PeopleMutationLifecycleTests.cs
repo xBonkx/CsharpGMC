@@ -160,14 +160,14 @@ public sealed class PeopleMutationLifecycleTests
         var receipt = register.IndexOf("FindExportReceipt(conn, tx, objectId, kind, file, payloadJson, operationId)", StringComparison.Ordinal);
         var insert = register.IndexOf("INSERT dbo.access_lists", StringComparison.Ordinal);
         var bump = register.IndexOf("var rev = Bump(conn, tx);", insert, StringComparison.Ordinal);
-        var proof = register.IndexOf("ReadMatchingExportReceipt(reader, objectId, kind, file, payloadJson) != id", StringComparison.Ordinal);
+        var proof = register.IndexOf("FindExportReceipt(conn, tx, objectId, kind, file, payloadJson, operationId) != id", bump, StringComparison.Ordinal);
         var commit = register.IndexOf("tx.Commit();", StringComparison.Ordinal);
         Assert.True(revision >= 0 && revision < receipt && receipt < insert && insert < bump && bump < proof && proof < commit);
         Assert.Contains("WITH (UPDLOCK,HOLDLOCK)", sql);
         Assert.Contains("WITH (READCOMMITTEDLOCK)", sql);
         Assert.Contains("WHERE object_id=@oid AND kind=@kind", sql);
         Assert.Contains("Обнаружены дубли записи экспорта", sql);
-        Assert.Contains("FROM dbo.access_lists WHERE id=@id", register);
+        Assert.Contains("SELECT TOP (2) id,object_id,kind,[file],[data]", sql);
         Assert.Contains("return FindExportReceipt(conn, null, objectId, kind, file, payloadJson, operationId);", register);
         Assert.Contains("System.Transactions.Transaction.Current is not null", register);
     }
@@ -213,6 +213,7 @@ public sealed class PeopleMutationLifecycleTests
         Assert.Contains("payload, operation, expected));", code);
         Assert.Contains("_db.FindRegisteredExport(objectId, \"list\", path, payload, operation)", code);
         Assert.Contains("registeredId = recoveredId.Value;", code);
+        Assert.Contains("if (_closed || !LegacyAdmissionCurrent) return;\n        HintText.Text = \"Список создан и зарегистрирован в SQL Server.\";", code.Replace("\r\n", "\n"));
         Assert.Contains("_registrationUncertain = true;",code);
         Assert.Contains("await RefreshHistoryAsync(registeredId);",code);
         Assert.Contains("registeredId = registered.Id;",code);
