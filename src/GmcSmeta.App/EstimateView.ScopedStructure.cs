@@ -7,6 +7,9 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
+    private static bool MatchesScopedStructuralChange(EstimateLoad loaded,SqlWriteAppliedChange change) =>
+        loaded.StructuralReadback is { } native && native.TryGetValue(change.Target,out var value) && change.After.Equals(value);
+
     // Do not open the legacy writer or enable unsupported structural actions.
     // The existing real-selection and document-order rules apply to both routes.
     private bool ScopedStructureReady(EstimateDocument snapshot, IReadOnlyList<EditableEstimateRow> selection, bool reorder)
@@ -172,9 +175,10 @@ public partial class EstimateView
     // Raw order values must not be inferred from the flattened WPF SortKey.
     private static IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadScopedStructureReceipt(
         SqlConnection conn, SqlTransaction tx, int contractId, SqlWritePreparedCommand pending, CancellationToken ct,
-        out (long ObjectId, long? DocumentId)? restoredIdentity)
+        out (long ObjectId, long? DocumentId)? restoredIdentity,out long? createdPosition)
     {
         restoredIdentity = null;
+        createdPosition = null;
         try
         {
             var lifecycle = SqlServerTrash.ReadScopedLifecycleReceipt(conn, tx, pending.Adapter, ct, out restoredIdentity);
@@ -205,7 +209,11 @@ public partial class EstimateView
                 return actual;
             }
             if (pending.Adapter is SqlRootPositionInsertCommand root)
-                return root.ReadReceiptValues(conn, tx, ct);
+            {
+                var values=root.ReadReceiptValues(conn, tx, ct,out var id);
+                if(!root.RemovesRoot) createdPosition=id;
+                return values;
+            }
             if (pending.Adapter is SqlPositionTransferCommand transfer)
                 return transfer.ReadReceiptValues(conn, tx, ct);
             if (pending.Adapter is SqlPositionOrderCommand or SqlPositionIndentCommand)
@@ -224,8 +232,5 @@ public partial class EstimateView
         catch (SqlWriteDependencyException) { /* changed membership cannot confirm readback */ }
         return null;
 
-        static IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> Orders(
-            IReadOnlyList<SqlSectionOrderOriginal.Entry> entries, SqlWriteEntity entity) =>
-            entries.ToDictionary(e => new SqlWriteTarget(entity, e.Id, "order"), e => SqlWriteValue.From(e.Order));
     }
 }

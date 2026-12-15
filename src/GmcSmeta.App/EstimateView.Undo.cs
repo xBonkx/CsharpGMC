@@ -338,8 +338,9 @@ public partial class EstimateView
                 if (_scopedReadNonce is not null)
                 {
                     var cell = ContextMenuTarget.KeyboardCell(EstimateGrid);
-                    if (modifiers != ModifierKeys.None || !cell.IsValid || cell.Item is not EditableEstimateRow anchor ||
-                        !ReferenceEquals(EstimateGrid.SelectedItem, anchor) || !CanStartScopedBlankRoot(anchor)) return;
+                    if (modifiers is not (ModifierKeys.None or ModifierKeys.Shift) || !cell.IsValid || cell.Item is not EditableEstimateRow anchor ||
+                        !ReferenceEquals(EstimateGrid.SelectedItem, anchor) ||
+                        !CanStartScopedPositionInsert(anchor,component:modifiers==ModifierKeys.Shift)) return;
                 }
                 else if (!CanRunStructuralKeyboardCommand(positionInsert, allowEmptyRoot: ctrlShift || modifiers == ModifierKeys.None)) return;
             }

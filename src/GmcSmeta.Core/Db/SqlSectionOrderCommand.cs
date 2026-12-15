@@ -49,11 +49,11 @@ internal sealed class SqlSectionOrderOriginal
         return original;
     }
 
-    internal static void RequireTree(IReadOnlyList<Entry> entries, int maxEntries = MaxSections)
+    internal static void RequireTree(IReadOnlyList<Entry> entries, int maxEntries = MaxSections, int minEntries = 2)
     {
-        if (entries.Count < 2 || entries.Count > maxEntries || entries.Any(e => e.Id <= 0) ||
+        if (entries.Count < minEntries || entries.Count > maxEntries || entries.Any(e => e.Id <= 0) ||
             entries.Select(e => e.Id).Distinct().Count() != entries.Count)
-            throw new SqlWriteDependencyException($"Exact complete section tree of 2–{maxEntries} entries required.");
+            throw new SqlWriteDependencyException($"Exact complete tree of {minEntries}–{maxEntries} entries required.");
         var roots = entries.Where(e => e.ParentId is null).Select(e => e.Id).ToHashSet();
         if (entries.Any(e => e.ParentId is long parent && !roots.Contains(parent)))
             throw new SqlWriteDependencyException("Only a two-level section tree is admitted.");
@@ -63,9 +63,9 @@ internal sealed class SqlSectionOrderOriginal
     // order value. Compare exact membership/parents and sibling ordering,
     // then retain the native values for the command's transaction CAS.
     internal static bool MatchesDisplayedTree(IReadOnlyList<Entry> entries,
-        IEnumerable<(long Id, long? ParentId)> displayed, int maxEntries = MaxSections)
+        IEnumerable<(long Id, long? ParentId)> displayed, int maxEntries = MaxSections, int minEntries = 2)
     {
-        RequireTree(entries, maxEntries);
+        RequireTree(entries, maxEntries, minEntries);
         var children = entries.ToLookup(e => e.ParentId);
         var expected = children[null].OrderBy(e => e.Order).ThenBy(e => e.Id)
             .SelectMany(root => new[] { root }.Concat(children[root.Id].OrderBy(e => e.Order).ThenBy(e => e.Id)))

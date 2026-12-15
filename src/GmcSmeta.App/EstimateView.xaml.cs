@@ -1192,7 +1192,7 @@ public partial class EstimateView : UserControl
                     _scopedDiscountOriginal = loaded.DiscountOriginal;
                     _scopedArticleOriginal = loaded.ArticlesAdmitted ? loaded.ArticleOriginal : null;
                     _scopedStructureIdentity = loaded.StructureIdentity;
-                    _scopedBlankRootOriginals = loaded.BlankRootOriginals;
+                    _scopedPositionInsertOriginals = loaded.PositionInsertOriginals;
                     _scopedModeOriginal = loaded.ModeOriginal;
                     _scopedCells = loaded.Cells;
                     ResetScopedQueue();
@@ -1223,6 +1223,7 @@ public partial class EstimateView : UserControl
                 if (identityChanged) IsEnabled = false;
                 var firstLoad = _estimate is null;
                 _publishedEstimateRevision = "";
+                if(loaded.ScopedCursor is not null) PrepareScopedInsertedPositionSelection(loaded,scopedContinuation);
                 StartupTrace.Mark("estimate_publish_begin");
                 using (StartupTrace.Measure("estimate_ui_publish"))
                     SetDocument(loaded.Estimate, metadata, loaded.StageParent, firstLoad ? initialRows : null);

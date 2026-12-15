@@ -316,7 +316,7 @@ public partial class EstimateView
     {
         if (_scopedReadNonce is not null)
         {
-            if (!component) await InsertScopedBlankRootAsync();
+            await InsertScopedPositionAsync(component);
             return;
         }
         if (_estimate is not { Locked: false } snapshot || !ActiveEstimateWriter() || _refreshing ||

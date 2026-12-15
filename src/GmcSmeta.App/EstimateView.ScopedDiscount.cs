@@ -77,7 +77,8 @@ public partial class EstimateView
         SqlSectionIdentity? StructureIdentity = null, Workspace.ScopedObjectNavigation? TrashNavigation = null,
         string? TrashNavigationError = null, bool? StageBurstReadback = null, bool ArticlesAdmitted = false,
         IReadOnlySet<string>? EnabledKinds = null, bool FeedHistoryLost = false,
-        IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? BlankRootOriginals = null);
+        IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? PositionInsertOriginals = null,
+        long? CreatedPosition = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -136,15 +137,13 @@ public partial class EstimateView
                 ? ReadScopedCells(conn, tx, nonce, _contractId, document, ct,
                     includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field is "cost_note" or "cost_color") == true,
                     expectedEpoch: cursor.ProtocolEpoch) : null;
-            IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? blankRoots = null;
+            IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? positionInserts = null;
             if (enabled.Contains(SqlRootPositionInsertCommand.FixtureKind) &&
                 structureIdentity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null, Form: "" } &&
-                document.NativePositionOrders is { } nativePositions)
+                document.NativePositionOrders is not null)
             {
-                var occupied = nativePositions.Values.Select(p => p.SystemId).ToHashSet();
-                if (document.Rows.Any(row => row.IsSystem && !occupied.Contains(row.SystemId)))
-                    try { blankRoots = SqlRootPositionInsertCommand.ReadEmptySections(conn, tx, _contractId, ct); }
-                    catch (SqlWriteDependencyException) { /* ineligible empty sections stay read-only */ }
+                try { positionInserts = SqlRootPositionInsertCommand.ReadDisplayedSections(conn, tx, document, ct); }
+                catch (SqlWriteDependencyException) { /* ineligible insertion sections stay read-only */ }
             }
             // Planning columns are not part of the ordinary KP projection.
             // Verify only the confirmed targets inside this same readback Snapshot.
@@ -162,8 +161,9 @@ public partial class EstimateView
                     };
             }
             (long ObjectId, long? DocumentId)? restoredIdentity = null;
+            long? createdPosition = null;
             var structural = pending is null ? null :
-                ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct, out restoredIdentity);
+                ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct, out restoredIdentity,out createdPosition);
             Workspace.ScopedObjectNavigation? trashNavigation = null;
             string? trashNavigationError = null;
             if (restoredIdentity is { } restored && structural is not null)
@@ -189,7 +189,7 @@ public partial class EstimateView
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, null, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
                 trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost,
-                BlankRootOriginals: blankRoots);
+                PositionInsertOriginals: positionInserts,CreatedPosition: createdPosition);
         }, token);
     }
 
@@ -597,8 +597,7 @@ public partial class EstimateView
             }
             if (pending.Command.Adapter is SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlSystemSmrTransferCommand ||
                 IsScopedStageCommand(pending.Command.Adapter))
-                return loaded.StructuralReadback is { } native &&
-                    native.TryGetValue(change.Target, out var value) && change.After.Equals(value);
+                return MatchesScopedStructuralChange(loaded,change);
             if (loaded.ArticleOriginal is not { } articles || articles.ContractId != _contractId ||
                 change.Target.Entity != SqlWriteEntity.Contract || change.Target.Id != articles.ContractId) return false;
             if (change.Target.Field == "smr_mode") return change.After.Equals(articles.SmrMode);

@@ -167,10 +167,10 @@ public partial class EstimateView
         }
         // Python kp_editor._context_menu: тот же порядок и те же подписи.
         bool RootInsertReady() => _scopedReadNonce is not null
-            ? CanStartScopedBlankRoot(selected)
+            ? CanStartScopedPositionInsert(selected)
             : CanWrite() && revision == _serverRevision;
         Add("Добавить строку", () => AddRow_Click(this, new RoutedEventArgs()),
-            _scopedReadNonce is not null ? CanStartScopedBlankRoot(selected) :
+            _scopedReadNonce is not null ? CanStartScopedPositionInsert(selected) :
             canWrite && (ordinaryAnchor || (singleReal && IsAreaStructuralAnchor(selected!)) || (emptyDocument && CanAutoCreateFirstSection())),
             "Insert", needsAnchor: !emptyDocument, glyph: "RowPlus", writeGuard: RootInsertReady);
         if (realSelected)
@@ -191,7 +191,9 @@ public partial class EstimateView
         if (realSelected && selected is { IsSystem: false })
             Add("Добавить комплектующее (без цены)",
                 () => AddComponent_Click(this, new RoutedEventArgs()),
-                canWrite && ordinaryAnchor && selected is { IsSystem: false }, "Shift+Insert", glyph: "Stage");
+                _scopedReadNonce is not null ? CanStartScopedPositionInsert(selected,component:true) :
+                    canWrite && ordinaryAnchor && selected is { IsSystem: false }, "Shift+Insert", glyph: "Stage",
+                writeGuard: _scopedReadNonce is null ? null : () => CanStartScopedPositionInsert(selected,component:true));
         Add("Из справочника…", () => AddFromCatalog_Click(this, new RoutedEventArgs()), canWrite && ordinaryAnchor, "Ctrl+K", glyph: "Book");
         Add("Добавить систему", () => AddSection_Click(this, new RoutedEventArgs()), canWrite && (ordinaryAnchor || emptyDocument),
             "Ctrl+Shift+Insert", needsAnchor: false, glyph: "Layers");
