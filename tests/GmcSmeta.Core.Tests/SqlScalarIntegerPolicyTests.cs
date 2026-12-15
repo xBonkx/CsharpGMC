@@ -21,6 +21,15 @@ public sealed class SqlScalarIntegerPolicyTests
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", name));
         Assert.DoesNotMatch(@"Convert\.ToInt(?:32|64)\(\w+\.ExecuteScalar\(\)", source);
+        if (name == "SqlServerSections.cs")
+        {
+            // Generated section IDs now use a single typed OUTPUT row.
+            Assert.DoesNotContain("ExecuteScalar()", source);
+            Assert.Contains("reader.GetFieldType(0) != typeof(long)", source);
+            Assert.Contains("id = SqlInteger.ReadInt64(reader, 0);", source);
+            Assert.Contains("id <= 0 || reader.Read() || reader.NextResult()", source);
+            return;
+        }
         Assert.Matches(@"SqlInteger\.RequireInt64\(\w+\.ExecuteScalar\(\)\)", source);
     }
 

@@ -62,6 +62,31 @@ public sealed class ScopedSummaryFeedSourceTests
     }
 
     [Fact]
+    public void ReentrantSummaryBindingCannotAdmitOrRevokeAnotherVisitsEvidence()
+    {
+        var summary = Source("EstimateView.ScopedSummaryFeed.cs");
+        var publication = summary[summary.IndexOf("private void PublishLoadedSummary(", StringComparison.Ordinal)..
+            summary.IndexOf("private void PublishSummaryEvidence(", StringComparison.Ordinal)];
+        Assert.Contains("_summaryFeedVisit == visit && _summaryLoadVersion == load", publication);
+        Assert.Contains("ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor)", publication);
+        Assert.Contains("ReferenceEquals(observed, _summaryFeedObserved) && ReferenceEquals(data, _costSummaryData)", publication);
+        var rebuild = publication.IndexOf("SummaryRebuild();", StringComparison.Ordinal);
+        var guard = publication.IndexOf("if (!PublicationCurrent()) return;", rebuild, StringComparison.Ordinal);
+        var evidence = publication.IndexOf("PublishSummaryEvidence(", StringComparison.Ordinal);
+        Assert.True(rebuild >= 0 && guard > rebuild && evidence > guard);
+        var failedBinding = publication.IndexOf("catch (Exception ex)", StringComparison.Ordinal);
+        Assert.True(failedBinding > evidence);
+        Assert.Contains("if (!PublicationCurrent()) return;", publication[failedBinding..]);
+
+        var snapshot = summary.IndexOf("else PublishLoadedSummary(data, prepared", StringComparison.Ordinal);
+        Assert.True(snapshot >= 0);
+        var unchanged = summary.IndexOf("_summaryFeedBasis = _scopedSummaryCursor;", snapshot, StringComparison.Ordinal);
+        Assert.True(unchanged > snapshot);
+        Assert.Contains("return;", summary[snapshot..unchanged]);
+        Assert.Contains("if (!result.Checkpoint.Unchanged) return;", summary[snapshot..unchanged]);
+    }
+
+    [Fact]
     public void TabSwitchCancelsOnlyTheRetiredScopedOwnerEvenIfTheTimerKeepsRunning()
     {
         var feed = Source("EstimateView.ScopedFeed.cs");

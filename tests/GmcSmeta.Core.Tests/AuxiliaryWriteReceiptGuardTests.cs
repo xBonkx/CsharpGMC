@@ -37,6 +37,29 @@ public sealed class AuxiliaryWriteReceiptGuardTests
     }
 
     [Fact]
+    public void LetterSaveVerifiesFinalLetterAndExactNewHistoryBeforePublishing()
+    {
+        var source = Source("SqlServerLetters.cs");
+        var save = source[source.IndexOf("private void SaveCore(", StringComparison.Ordinal)..
+            source.IndexOf("private static void VerifySendingAfterImage(", StringComparison.Ordinal)];
+        var legacy = save.IndexOf("SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, tx)", StringComparison.Ordinal);
+        var witness = save.IndexOf("OUTPUT INSERTED.id INTO @written", StringComparison.Ordinal);
+        var sending = save.IndexOf("VerifySendingAfterImage(conn, tx", StringComparison.Ordinal);
+        var verification = save.IndexOf("VerifySavedLetterAfterImage(conn, tx, document, day, rev, historyId, json);", StringComparison.Ordinal);
+        var commit = save.IndexOf("CommitPreservingArchive(tx);", StringComparison.Ordinal);
+        var accept = save.IndexOf("original.AcceptSaved(document);", commit, StringComparison.Ordinal);
+        Assert.True(legacy >= 0 && witness > legacy && sending > witness && verification > sending &&
+            commit > verification && accept > commit);
+        var check = save[save.IndexOf("private static void VerifySavedLetterAfterImage(", StringComparison.Ordinal)..];
+        Assert.Contains("FROM dbo.gmc_letters WHERE id=@id AND revision=@rev AND letter_date=@date", check);
+        Assert.Contains("FROM dbo.gmc_letter_history WHERE id=@history AND letter_id=@id AND revision=@rev", check);
+        Assert.Contains("DATALENGTH(payload_json)=DATALENGTH(@json)", check);
+        Assert.Contains("CONVERT(varbinary(max),payload_json)=CONVERT(varbinary(max),@json)", check);
+        Assert.DoesNotContain("BeginTransaction", check);
+        Assert.DoesNotContain("Commit(", check);
+    }
+
+    [Fact]
     public void PassportExportChecksExistingObjectBeforeReceipt()
     {
         var source = Source("SqlServerPassports.cs");

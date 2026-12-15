@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Globalization;
 using System.Text.Json;
 using GmcSmeta.Core.Domain;
@@ -416,15 +417,7 @@ END;
               WHERE id=@id AND revision=@previous
               """, conn, tx))
         {
-            cmd.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = document.Id;
-            cmd.Parameters.Add("@number", SqlDbType.NVarChar, 128).Value = document.Number.Trim();
-            cmd.Parameters.Add("@date", SqlDbType.Date).Value = day;
-            cmd.Parameters.Add("@subject", SqlDbType.NVarChar, 400).Value = document.Subject;
-            cmd.Parameters.Add("@object", SqlDbType.NVarChar, 400).Value = document.Object;
-            cmd.Parameters.Add("@recipient", SqlDbType.NVarChar, 4000).Value = document.Recipient;
-            cmd.Parameters.Add("@status", SqlDbType.NVarChar, 20).Value = document.Status;
-            cmd.Parameters.Add("@json", SqlDbType.NVarChar, -1).Value = json;
-            cmd.Parameters.Add("@rev", SqlDbType.BigInt).Value = rev;
+            BindLetterAfterImage(cmd, document, day, rev, json);
             if (existing is not null)
                 cmd.Parameters.Add("@previous", SqlDbType.BigInt).Value = existing.Revision;
             try
@@ -437,13 +430,24 @@ END;
                 throw new InvalidOperationException("Этот исходящий номер уже используется в выбранном году.", ex);
             }
         }
-        using (var history = new SqlCommand(
-            "INSERT INTO dbo.gmc_letter_history(letter_id,revision,payload_json) VALUES(@id,@rev,@json)", conn, tx))
+        long historyId;
+        using (var history = new SqlCommand("""
+            DECLARE @written table(id bigint NOT NULL);
+            INSERT INTO dbo.gmc_letter_history(letter_id,revision,payload_json)
+                OUTPUT INSERTED.id INTO @written VALUES(@id,@rev,@json);
+            SELECT id AS history_id FROM @written;
+            """, conn, tx))
         {
             history.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = document.Id;
             history.Parameters.Add("@rev", SqlDbType.BigInt).Value = rev;
             history.Parameters.Add("@json", SqlDbType.NVarChar, -1).Value = json;
-            history.ExecuteNonQuery();
+            using var reader = history.ExecuteReader();
+            if (reader.FieldCount != 1 || reader.GetName(0) != "history_id" ||
+                reader.GetFieldType(0) != typeof(long) || !reader.Read() || reader.IsDBNull(0))
+                throw new DBConcurrencyException("Не подтверждён ID новой записи истории письма.");
+            historyId = SqlInteger.ReadInt64(reader, 0);
+            if (historyId <= 0 || reader.Read() || reader.NextResult())
+                throw new DBConcurrencyException("Неоднозначная новая запись истории письма.");
         }
         using (var purge = new SqlCommand("DELETE FROM dbo.gmc_letter_files WHERE letter_id=@id", conn, tx))
         {
@@ -493,10 +497,63 @@ END;
             cmd.ExecuteNonQuery();
             VerifySendingAfterImage(conn, tx, document.Id, sent, sentDay);
         }
+        VerifySavedLetterAfterImage(conn, tx, document, day, rev, historyId, json);
         CommitPreservingArchive(tx);
         document.Revision = rev;
         original.AcceptSaved(document);
     }
+
+    private static void BindLetterAfterImage(SqlCommand cmd, LetterDocument document, DateTime day, long rev, string json)
+    {
+        cmd.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = document.Id;
+        cmd.Parameters.Add("@number", SqlDbType.NVarChar, 128).Value = document.Number.Trim();
+        cmd.Parameters.Add("@date", SqlDbType.Date).Value = day;
+        cmd.Parameters.Add("@subject", SqlDbType.NVarChar, 400).Value = document.Subject;
+        cmd.Parameters.Add("@object", SqlDbType.NVarChar, 400).Value = document.Object;
+        cmd.Parameters.Add("@recipient", SqlDbType.NVarChar, 4000).Value = document.Recipient;
+        cmd.Parameters.Add("@status", SqlDbType.NVarChar, 20).Value = document.Status;
+        cmd.Parameters.Add("@json", SqlDbType.NVarChar, -1).Value = json;
+        cmd.Parameters.Add("@rev", SqlDbType.BigInt).Value = rev;
+    }
+
+    private static void VerifySavedLetterAfterImage(SqlConnection conn, SqlTransaction tx,
+        LetterDocument document, DateTime day, long rev, long historyId, string json)
+    {
+        // The OUTPUT ID identifies only our insert. The physical letter and
+        // history row may have changed in any subsequent trigger. Verify both
+        // by primary key after all DML, before acknowledging the commit.
+        using var cmd = new SqlCommand("""
+            SELECT CONVERT(bit, CASE WHEN EXISTS (
+                SELECT 1 FROM dbo.gmc_letters WHERE id=@id AND revision=@rev AND letter_date=@date
+                  AND DATALENGTH(outgoing_number)=DATALENGTH(@number)
+                  AND CONVERT(varbinary(max),outgoing_number)=CONVERT(varbinary(max),@number)
+                  AND DATALENGTH(subject)=DATALENGTH(@subject)
+                  AND CONVERT(varbinary(max),subject)=CONVERT(varbinary(max),@subject)
+                  AND DATALENGTH(object_name)=DATALENGTH(@object)
+                  AND CONVERT(varbinary(max),object_name)=CONVERT(varbinary(max),@object)
+                  AND DATALENGTH(recipient)=DATALENGTH(@recipient)
+                  AND CONVERT(varbinary(max),recipient)=CONVERT(varbinary(max),@recipient)
+                  AND DATALENGTH(status)=DATALENGTH(@status)
+                  AND CONVERT(varbinary(max),status)=CONVERT(varbinary(max),@status)
+                  AND DATALENGTH(payload_json)=DATALENGTH(@json)
+                  AND CONVERT(varbinary(max),payload_json)=CONVERT(varbinary(max),@json)
+            ) AND EXISTS (
+                SELECT 1 FROM dbo.gmc_letter_history WHERE id=@history AND letter_id=@id AND revision=@rev
+                  AND DATALENGTH(payload_json)=DATALENGTH(@json)
+                  AND CONVERT(varbinary(max),payload_json)=CONVERT(varbinary(max),@json)
+            ) THEN 1 ELSE 0 END) AS letter_after_image;
+            """, conn, tx);
+        BindLetterAfterImage(cmd, document, day, rev, json);
+        cmd.Parameters.Add("@history", SqlDbType.BigInt).Value = historyId;
+        using var reader = cmd.ExecuteReader();
+        if (!HasExactLetterAfterImage(reader))
+            throw new DBConcurrencyException("Письмо или его история не совпали с внесёнными данными. Запись отменена.");
+    }
+
+    internal static bool HasExactLetterAfterImage(DbDataReader reader) =>
+        reader.FieldCount == 1 && reader.GetName(0) == "letter_after_image" &&
+        reader.GetFieldType(0) == typeof(bool) && reader.Read() && !reader.IsDBNull(0) &&
+        reader.GetBoolean(0) && !reader.Read() && !reader.NextResult();
 
     private static void VerifySendingAfterImage(SqlConnection conn, SqlTransaction tx, Guid id,
         LetterSending sent, DateTime sentDay)

@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -83,7 +84,7 @@ public static partial class SqlServerDatabase
         }
 
         WritePositionOrder(conn, tx, sectionId, ordered, insertAt, rows.Sum(r => 1 + (r.Children?.Count ?? 0)));
-        var insertedIds = InsertRowsAt(conn, tx, sectionId, insertAt, rows);
+        var insertedIds = InsertRowsAt(conn, tx, contractId, sectionId, insertAt, rows);
         var updated = BumpPositionRevision(conn, tx);
         var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, rev, updated, before)
             with { InsertedPositionIds = insertedIds };
@@ -98,15 +99,15 @@ public static partial class SqlServerDatabase
     /// Вызывается после WritePositionOrder с подготовленным промежутком от insertAt.
     /// </summary>
     private static IReadOnlyList<long> InsertRowsAt(SqlConnection conn, SqlTransaction tx,
-        long sectionId, int insertAt, IReadOnlyList<CopiedRow> rows)
+        long contractId, long sectionId, int insertAt, IReadOnlyList<CopiedRow> rows)
     {
         var total = rows.Sum(r => 1 + (r.Children?.Count ?? 0));
         using (var create = new SqlCommand(
             "CREATE TABLE #copy_rows (idx INT PRIMARY KEY, parent_idx INT NULL, [key] NVARCHAR(600) COLLATE DATABASE_DEFAULT NOT NULL, " +
             "name NVARCHAR(MAX) NOT NULL, unit NVARCHAR(32) NOT NULL, qty FLOAT NOT NULL, price FLOAT NOT NULL, " +
             "purchase_price FLOAT NULL, note NVARCHAR(MAX) NOT NULL, formulas NVARCHAR(MAX) NOT NULL, work_price FLOAT NULL); " +
-            "CREATE TABLE #made (idx INT PRIMARY KEY, id BIGINT NOT NULL); " +
-            "CREATE TABLE #made_kids (idx INT PRIMARY KEY, id BIGINT NOT NULL)", conn, tx))
+            "CREATE TABLE #made (idx INT PRIMARY KEY, id BIGINT NOT NULL, catalog_id BIGINT NOT NULL); " +
+            "CREATE TABLE #made_kids (idx INT PRIMARY KEY, id BIGINT NOT NULL, catalog_id BIGINT NOT NULL)", conn, tx))
             create.ExecuteNonQuery();
 
         var table = new DataTable();
@@ -165,7 +166,7 @@ public static partial class SqlServerDatabase
             "work_price,cost_note,cost_color,work_sell,work_cost) " +
             "VALUES (@section,NULL,source.catalog_id,N'',N'',source.name,source.unit,source.qty,source.price,source.purchase_price," +
             "source.note,N'',NULL,@at+source.idx,0,source.formulas,NULL,NULL,source.work_price,N'',N'',NULL,NULL) " +
-            "OUTPUT source.idx, INSERTED.id INTO #made (idx,id);", conn, tx))
+            "OUTPUT source.idx, INSERTED.id, INSERTED.catalog_item_id INTO #made (idx,id,catalog_id);", conn, tx))
         {
             insert.Parameters.Add("@section", SqlDbType.BigInt).Value = sectionId;
             insert.Parameters.Add("@at", SqlDbType.Int).Value = insertAt;
@@ -177,7 +178,7 @@ public static partial class SqlServerDatabase
             "INSERT INTO dbo.positions (system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price," +
             "purchase_price,note,extra_json,source_row,[order],out_of_kp,formulas,stage_src,area_manual," +
             "work_price,cost_note,cost_color,work_sell,work_cost) " +
-            "OUTPUT INSERTED.[order], INSERTED.id INTO #made_kids (idx,id) " +
+            "OUTPUT INSERTED.[order], INSERTED.id, INSERTED.catalog_item_id INTO #made_kids (idx,id,catalog_id) " +
             "SELECT @section,m.id,ci.id,N'',N'',p.name,p.unit,p.qty,0,NULL,p.note,N'',NULL,@at+p.idx,0,N'',NULL,NULL,NULL,N'',N'',NULL,NULL " +
             "FROM #copy_rows p JOIN #made m ON m.idx = p.parent_idx " +
             "JOIN dbo.catalog_items ci ON ci.[key]=p.[key]", conn, tx))
@@ -191,18 +192,22 @@ public static partial class SqlServerDatabase
         // edges using those IDs, not a reconstruction from names or row order.
         var insertedIds = ReadBatchInsertedIds(conn, tx, """
             WITH made AS (
-                SELECT idx,id FROM #made
-                UNION ALL SELECT idx-@at,id FROM #made_kids
+                SELECT idx,id,catalog_id FROM #made
+                UNION ALL SELECT idx-@at,id,catalog_id FROM #made_kids
             )
             SELECT m.idx,m.id
             FROM made m
             JOIN #copy_rows expected ON expected.idx=m.idx
             JOIN dbo.positions p ON p.id=m.id AND p.system_id=@section AND p.[order]=@at+m.idx
+                AND p.catalog_item_id=m.catalog_id
+            JOIN dbo.systems sy ON sy.id=p.system_id AND sy.contract_id=@contract
+            JOIN dbo.catalog_items ci ON ci.id=m.catalog_id AND ci.[key]=expected.[key]
             LEFT JOIN #made parent ON parent.idx=expected.parent_idx
-            WHERE (expected.parent_idx IS NULL AND p.parent_id IS NULL)
-               OR (expected.parent_idx IS NOT NULL AND p.parent_id=parent.id)
+            WHERE p.stage_src IS NULL AND p.source_row IS NULL AND p.out_of_kp=0
+              AND ((expected.parent_idx IS NULL AND p.parent_id IS NULL)
+                OR (expected.parent_idx IS NOT NULL AND p.parent_id=parent.id))
             ORDER BY m.idx
-            """, insertAt, total, sectionId);
+            """, insertAt, total, sectionId, contractId);
         using (var cleanup = new SqlCommand("DROP TABLE #copy_rows; DROP TABLE #made; DROP TABLE #made_kids;", conn, tx))
             cleanup.ExecuteNonQuery();
         return insertedIds;
@@ -211,23 +216,39 @@ public static partial class SqlServerDatabase
     // Never infer identity from names, identity allocation order or a later SQL
     // reload. Validate OUTPUT ordinals while the same transaction is still held.
     private static IReadOnlyList<long> ReadBatchInsertedIds(SqlConnection conn, SqlTransaction tx,
-        string sql, int insertAt, int expectedCount, long? sectionId = null)
+        string sql, int insertAt, int expectedCount, long? sectionId = null, long? contractId = null)
     {
         using var cmd = new SqlCommand(sql, conn, tx);
         cmd.Parameters.Add("@at", SqlDbType.Int).Value = insertAt;
         if (sectionId is long section)
             cmd.Parameters.Add("@section", SqlDbType.BigInt).Value = section;
+        if (contractId is long contract)
+            cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contract;
         using var reader = cmd.ExecuteReader();
+        return DecodeBatchInsertedIds(reader, expectedCount);
+    }
+
+    internal static IReadOnlyList<long> DecodeBatchInsertedIds(DbDataReader reader, int expectedCount)
+    {
+        if (reader.FieldCount != 2 || reader.GetName(0) != "idx" || reader.GetName(1) != "id" ||
+            reader.GetFieldType(0) != typeof(int) || reader.GetFieldType(1) != typeof(long))
+            throw new DBConcurrencyException("Не подтверждён формат карты вставленных строк.");
         var ids = new List<long>(expectedCount);
-        var unique = new HashSet<long>();
+        var unique = new HashSet<long>(expectedCount);
         while (reader.Read())
         {
-            var ordinal = Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture);
-            var id = SqlInteger.RequireInt64(reader.GetValue(1));
+            if (reader.IsDBNull(0) || reader.IsDBNull(1))
+                throw new DBConcurrencyException("Карта вставленных строк содержит пустой ID или индекс.");
+            var ordinal = reader.GetInt32(0);
+            var id = reader.GetInt64(1);
             if (ordinal != ids.Count || ordinal >= expectedCount || id <= 0 || !unique.Add(id))
                 throw new DBConcurrencyException("Не удалось сопоставить ID вставленных строк. Транзакция отменена.");
             ids.Add(id);
         }
+        // Drain the provider before accepting the map. A late server fault or
+        // unexpected result set must fail the caller's still-uncommitted write.
+        if (reader.NextResult())
+            throw new DBConcurrencyException("Неожиданный результат после карты вставленных строк. Транзакция отменена.");
         if (ids.Count != expectedCount)
             throw new DBConcurrencyException("Список ID вставленных строк неполный. Транзакция отменена.");
         return ids.AsReadOnly();
@@ -318,7 +339,7 @@ public static partial class SqlServerDatabase
         {
             var sections = targetSections.Values.Distinct().ToArray();
             WritePositionOrder(conn, tx, replaceSystemId, ordered, insertAt, insertRows.Sum(r => 1 + (r.Children?.Count ?? 0)));
-            insertedIds = InsertRowsAt(conn, tx, replaceSystemId, insertAt, insertRows);
+            insertedIds = InsertRowsAt(conn, tx, contractId, replaceSystemId, insertAt, insertRows);
             DeleteReplaced(conn, tx, contractId, deleteIds);
             foreach (var section in sections)
                 RenumberSection(conn, tx, section);
