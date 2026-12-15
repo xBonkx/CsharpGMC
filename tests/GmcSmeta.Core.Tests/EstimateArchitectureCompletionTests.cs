@@ -48,6 +48,19 @@ public sealed class EstimateArchitectureCompletionTests
         Assert.Contains("(_formulaWasScoped || _scopedReadNonce is not null)", formulas);
         Assert.Contains("if (!scoped) EndEstimateFormulaEdit();", formulas);
         Assert.Contains("pinned.Editor.SetCurrentValue(TextBox.TextProperty, pinned.DisplayInput)", formulas);
+        Assert.Contains("_formulaRevision = _formulaWasScoped ? null", formulas);
+        var scopedResolve = formulas.IndexOf("resolved = EstimateCellFormula.ResolveInput(editor.Text, values, stage: false)", StringComparison.Ordinal);
+        var legacyResolve = formulas.IndexOf("resolved = EstimateCellFormula.ResolveCommit(editor.Text, values", StringComparison.Ordinal);
+        var pinnedCursor = formulas.IndexOf("!ReferenceEquals(pinned.Cursor, _scopedCursor)", StringComparison.Ordinal);
+        Assert.True(pinnedCursor >= 0 && scopedResolve > pinnedCursor && legacyResolve > scopedResolve);
+        Assert.Contains("ReadEstimateFormulaValue(pick.Row, pick.Column) != pick.Value", formulas[pinnedCursor..scopedResolve]);
+        Assert.Contains("_scopedCellBurst is not null || pending != 0", formulas[pinnedCursor..scopedResolve]);
+        Assert.Contains("pick.Row.IsPendingInsert || !_rows.Contains(pick.Row)", formulas[pinnedCursor..scopedResolve]);
+        var refs = new Dictionary<int, decimal> { [1] = 3m };
+        Assert.Equal(EstimateCellFormula.ResolveCommit("=[1]+2", refs, "r", "r", false, 0, false),
+            EstimateCellFormula.ResolveInput("=[1]+2", refs, false));
+        Assert.Null(EstimateCellFormula.ResolveInput("=[2]", refs, false).Input);
+        Assert.Null(EstimateCellFormula.ResolveCommit("=[1]+2", refs, "old", "new", false, 0, false).Input);
         var resolve = cells.IndexOf("ResolveEstimateFormulaEdit(e, out var formulaUnchanged)", StringComparison.Ordinal);
         var noOp = cells.IndexOf("if (formulaUnchanged)", resolve, StringComparison.Ordinal);
         var submit = cells.IndexOf("TrySubmitScopedCell(row, field, input)", noOp, StringComparison.Ordinal);
