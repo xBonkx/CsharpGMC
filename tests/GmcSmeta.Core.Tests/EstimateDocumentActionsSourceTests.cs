@@ -160,6 +160,10 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("scopedContinuation && loaded.ScopedCursor?.ProtocolEpoch", scoped);
         Assert.Contains("pending.Receipt.Changes.All(Matches)", scoped);
         Assert.Contains("UndoManager.MaxSteps", scoped);
+        Assert.Contains("ReferenceEquals(previous.Command, (undo ? _scopedUndo : _scopedRedo)[^1].Command)", scoped);
+        Assert.Contains("PrepareInverse(palette.CreateInverse(session, previous.Result, paletteOperation))", scoped);
+        Assert.Contains("256L * step.Command.ExecutionScope.Requests.Count", scoped);
+        Assert.Contains("history.Count > 1 && history.Any", scoped);
         Assert.Contains("await ApplyScopedArticleAsync(_scopedArticleOriginal", Source("EstimateView.Header.cs"));
         var header = Source("EstimateView.Header.cs");
         Assert.Contains("await ApplyScopedModeAsync(snapshot, mode)", header);
