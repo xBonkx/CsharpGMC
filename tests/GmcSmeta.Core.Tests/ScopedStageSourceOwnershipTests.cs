@@ -24,6 +24,33 @@ public sealed class ScopedStageSourceOwnershipTests
         Assert.Contains("r.GetInt32(r.FieldCount - 1) != 1", source);
         Assert.Contains("new object?[r.FieldCount - 5]", source);
         Assert.Contains("var byStage = quantities.ToDictionary(q => q.Stage)", source);
+        var physical = source.IndexOf("VerifyScopedRemovedAllocationRows(conn, tx, removedPhysicalIds);",
+            postDml, StringComparison.Ordinal);
+        Assert.True(physical > postDml && receipt > physical);
+        Assert.Contains("VerifyScopedRemovedAllocationRows(conn, tx, removedPhysicalIds, token)", source);
+        Assert.Contains("batch.SelectMany(cell => cell.RemovedPhysicalIds).Distinct().ToArray()", source);
+        Assert.Contains("!MatchesReceiptIdentity(before[input.SourceId], row, input,", source);
+
+        var bulk = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db",
+            "SqlServerStages.ScopedAllocation.cs"));
+        var apply = bulk.IndexOf("DeleteScopedAllocationBatch(conn, tx, edits);", StringComparison.Ordinal);
+        var audit = bulk.IndexOf("SqlServerDatabase.LogPositionChanges", StringComparison.Ordinal);
+        var refresh = bulk.IndexOf("RefreshAllocationMoneyAndRest", StringComparison.Ordinal);
+        Assert.True(apply >= 0 && audit > apply && refresh > audit);
+        var proof = bulk.IndexOf("Stage deletion row ownership changed", StringComparison.Ordinal);
+        var deps = bulk.IndexOf("Stage deletion has dependent data", StringComparison.Ordinal);
+        var fk = bulk.IndexOf("Unexpected stage foreign-key cascade", StringComparison.Ordinal);
+        var children = bulk.IndexOf("DELETE p FROM dbo.positions p JOIN @members m", StringComparison.Ordinal);
+        var parents = bulk.IndexOf("DELETE p FROM dbo.positions p JOIN @members m", children + 1, StringComparison.Ordinal);
+        Assert.True(proof >= 0 && deps > proof && fk > deps && children > fk && parents > children);
+        Assert.Contains("IF @@ROWCOUNT<>@children", bulk);
+        Assert.Contains("IF @@ROWCOUNT<>(@expected-@children)", bulk);
+        Assert.Contains("SqlDbType.Xml", bulk);
+        Assert.Contains("d.id=p.id", bulk);
+        Assert.Contains("d.id=p.stage_src", bulk);
+        Assert.DoesNotContain("DELETE FROM dbo.procurement", bulk);
+        Assert.DoesNotContain("DELETE FROM dbo.movements", bulk);
+        Assert.DoesNotContain("DELETE FROM dbo.shipment_lines", bulk);
     }
 
     [Fact]
