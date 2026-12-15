@@ -50,6 +50,53 @@ public sealed class SqlStageAllocationBatchBudgetTests
                 StageBatchPlanner.Action.PutRemaining, stage, operation, session)!.Intent.RequestFingerprint;
         }
 
+        // A whole newly created path is owned; an existing ancestor is not.
+        const long ancestor = 20, targetAncestor = 21;
+        var sourceLeaf = new SqlStageAllocationCommand.Section(sourceSection, ancestor, "leaf")
+            { MetadataDigest = "source leaf", CopyDigest = "leaf" };
+        var sourceRoot = new SqlStageAllocationCommand.Section(ancestor, null, "root")
+            { MetadataDigest = "source root", CopyDigest = "root" };
+        var targetLeaf = new SqlStageAllocationCommand.Section(targetSection, targetAncestor, "target leaf")
+            { MetadataDigest = "target leaf", CopyDigest = "leaf", EmptySourceNumber = true, Smr = 3d };
+        var targetRoot = new SqlStageAllocationCommand.Section(targetAncestor, null, "target root")
+            { MetadataDigest = "target root", CopyDigest = "root", EmptySourceNumber = true };
+        var paths = new Dictionary<(long, long), SqlStageAllocationCommand.Section>
+        {
+            [(full, sourceSection)] = sourceLeaf, [(full, ancestor)] = sourceRoot
+        };
+        var beforePath = new SqlStageAllocationCommand.Original(group, [stage], [row], false, paths);
+        var afterPath = beforePath with
+        {
+            Sections = new Dictionary<(long, long), SqlStageAllocationCommand.Section>(paths)
+            {
+                [(stage, sourceSection)] = targetLeaf, [(stage, ancestor)] = targetRoot
+            }
+        };
+        var pathInput = new SqlStageAllocationCommand.Input(stage, source, 10m, Inline: false);
+        var prune = SqlStageAllocationCommand.PlanOwnedSectionUndo(beforePath, afterPath, [pathInput, pathInput]);
+        Assert.Equal(new[] { targetSection, targetAncestor }, prune.Select(s => s.Section.Id));
+        Assert.Equal(new[] { 1, 0 }, prune.Select(s => s.Depth));
+        Assert.Empty(SqlStageAllocationCommand.PlanOwnedSectionUndo(afterPath, beforePath, [pathInput]));
+        var retainedAncestor = beforePath with
+        {
+            Sections = new Dictionary<(long, long), SqlStageAllocationCommand.Section>(paths)
+                { [(stage, ancestor)] = targetRoot }
+        };
+        Assert.Equal(targetSection, Assert.Single(SqlStageAllocationCommand.PlanOwnedSectionUndo(
+            retainedAncestor, afterPath, [pathInput])).Section.Id);
+        var changed = new Dictionary<(long, long), SqlStageAllocationCommand.Section>(afterPath.Sections)
+        {
+            [(stage, sourceSection)] = targetLeaf with { CopyDigest = "customized" }
+        };
+        Assert.Throws<InvalidOperationException>(() => SqlStageAllocationCommand.PlanOwnedSectionUndo(
+            beforePath, afterPath with { Sections = changed }, [pathInput]));
+        changed[(stage, sourceSection)] = targetLeaf with { ParentId = 99 };
+        Assert.Throws<InvalidOperationException>(() => SqlStageAllocationCommand.PlanOwnedSectionUndo(
+            afterPath, afterPath with { Sections = changed }, [pathInput]));
+        changed[(stage, sourceSection)] = targetLeaf with { Digest = "derived money", Smr = 7d };
+        Assert.Empty(SqlStageAllocationCommand.PlanOwnedSectionUndo(
+            afterPath, afterPath with { Sections = changed }, [pathInput]));
+
         var baseline = Fingerprint(20, 21, "before", "before");
         Assert.NotEqual(baseline, Fingerprint(22, 21, "before", "before"));
         Assert.NotEqual(baseline, Fingerprint(20, 22, "before", "before"));
