@@ -715,14 +715,18 @@ internal static class SqlSchema32FinancialFieldsChecks
         SqlProcurementFieldCommand ClearMaterials(SqlProcurementFieldOriginal[] originals,Guid owner,bool group) =>
             SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,originals,Guid.NewGuid(),owner,null,Guid.NewGuid(),
                 group ? new[]{("S1 clear material","шт")} : []);
-        bool SameMaterials(SqlProcurementFieldOriginal[] before) =>
-            before.Zip(MaterialSuppliers(materialFixture.Document,materialFixture.Ids)).All(p=>p.First.SameEvidence(p.Second));
+        bool SameMaterials(SqlProcurementFieldOriginal[] before)
+        {
+            var current=MaterialSuppliers(materialFixture.Document,materialFixture.Ids);
+            return current.Length==before.Length && before.Zip(current).All(p=>p.First.SameEvidence(p.Second));
+        }
         var staleMaterialClear=ClearMaterials(materialBefore,session,true);
         var peerMaterialClear=ClearMaterials([materialChild],peer,false);
         var peerMaterialAck=SaveP(peerMaterialClear);
-        Check(Execute(staleMaterialClear.Intent,staleMaterialClear).State==SqlWriteExecutionState.Rejected &&
-            MaterialSuppliers(materialFixture.Document,materialFixture.Ids).Where(o=>o.NativeParentId is null)
-                .Zip(materialRoots).All(p=>p.First.SameEvidence(p.Second)),
+        Check(Execute(staleMaterialClear.Intent,staleMaterialClear).State==SqlWriteExecutionState.Rejected,
+            "Stale whole group accepted a peer component edit.");
+        var peerRoots=MaterialSuppliers(materialFixture.Document,materialFixture.Ids).Where(o=>o.NativeParentId is null).ToArray();
+        Check(peerRoots.Length==materialRoots.Length && peerRoots.Zip(materialRoots).All(p=>p.First.SameEvidence(p.Second)),
             "Stale whole group cleared an unaffected root after a peer component edit.");
         SaveP(peerMaterialClear.CreateInverse(peer,peerMaterialAck,Guid.NewGuid()));
         Check(SameMaterials(materialBefore),"Peer component inverse did not restore exact source and supplier.");
@@ -761,7 +765,7 @@ internal static class SqlSchema32FinancialFieldsChecks
             trigger.ExecuteNonQuery();
             var refused=false;
             try { _=componentFault.Apply(componentConn,componentTx,componentFault.Intent); }
-            catch(SqlWriteDependencyException ex) when(ex.Message=="Изменился исходный состав заявки.") { refused=true; }
+            catch(SqlWriteDependencyException ex) when(ex.Message=="Изменилась принадлежность поставщика материалов.") { refused=true; }
             finally { componentTx.Rollback(); }
             Check(refused,"Supplier clear accepted a post-audit component parent replacement.");
         }
