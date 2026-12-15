@@ -145,6 +145,7 @@ public partial class EstimateView
         stored.Remove(_contractId);
         _uiSettings.StageModeKp = stored;
         SaveEstimateUiSettings();
+        if (_scopedReadNonce is not null) UpdateUndoButtons();
     }
 
     private async Task<bool> RefreshInlineStagesAsync()
