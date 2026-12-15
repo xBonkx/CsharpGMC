@@ -1,4 +1,4 @@
-15.12.2026 — R11.05 **IN PROGRESS / ЗАНЯТО: s01-r11-05-markup-1709** — EstimateView.CostSummary.cs (markup dialog only), EstimateView.CostSummary.Markup.cs, CostSummaryCommandScopeSourceTests.cs (markup assertions only); no KS, transfer or generic writer changes.
+15.12.2026 — R11.05 PARTIAL / claim released s01-r11-05-markup-1709: [bulk markup owner/display guard](https://github.com/xBonkx/CsharpGMC/commit/9e2f4b95f31b711df92e185f540bd1a4557cb758), [regression](https://github.com/xBonkx/CsharpGMC/commit/ca193685dc136919aac2197a855e847f30ffdf22), [R-ID](docs/S1_REMAINING_STEPS_20261214.md). 12/12 static checks; other financial fields/linked forms and runtime remain open; no DB/release changes.
 
 15.12.2026 — R08.14 **IN PROGRESS / ЗАНЯТО: s01-r08-14-owner-1709** — ContractActsWorkspace.OwnedKs2.cs and ActsEditorView owned lifecycle only; no group financial projection, queue internals or PR93 formula files.
 
