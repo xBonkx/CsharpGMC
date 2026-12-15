@@ -12,7 +12,7 @@ public partial class MainWindow
 {
     private sealed record KpSnapshot(EstimateDocument Estimate, DocRow Header,
         IReadOnlyDictionary<int, decimal> SystemSmr, SqlServerKpRequisites.Values Requisites,
-        decimal SmrPercent, bool ManualNumbering);
+        decimal SmrPercent, bool ManualNumbering, SqlWriteFeedCursor? Cursor = null);
 
     private bool _kpExportInProgress;
 
@@ -92,8 +92,8 @@ public partial class MainWindow
             ? LoadKpPrintData(connectionString, expected.Id, expectedRevision)
             : SqlFeedSnapshot.RunOwnedSchema32OnWorker(connectionString, nonce, (conn, tx, token) =>
             {
-                _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, displayed);
-                return ReadKpPrintProjection(conn, expected.Id, tx, token);
+                var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, displayed);
+                return ReadKpPrintProjection(conn, expected.Id, tx, token) with { Cursor = cursor };
             }, CancellationToken.None);
         if (!Equals(DocumentMetadata(expected), DocumentMetadata(snapshot.Header)))
             throw new InvalidOperationException("Реквизиты документа изменились. Обновите список перед экспортом.");
@@ -120,6 +120,22 @@ public partial class MainWindow
         if (route is null || !DocumentFileRouteCurrent(route)) return;
         var nonce = route.Nonce;
         var displayed = route.Cursor;
+        var mode = CurrentMode;
+        var page = PageHost.Content;
+        SqlWriteFeedCursor? renderedCursor = null;
+        bool IsCurrent()
+        {
+            if (!DocumentFileRouteCurrent(route) || mode != CurrentMode ||
+                !ReferenceEquals(page, PageHost.Content) || !CanStartDocumentMutation(doc) ||
+                !DocumentLocallyCurrent(doc)) return false;
+            if (nonce is null) return true;
+            var live = ScopedShellCursor;
+            if (renderedCursor is not null)
+                return renderedCursor.IsCompletedContinuationOf(live);
+            if (live?.IsCompletedContinuationOf(displayed) != true) return false;
+            displayed = live;
+            return true;
+        }
         // Python kp_export._default_file: object-based name, number and date.
         var prefix = doc.Kind switch
         {
@@ -141,6 +157,7 @@ public partial class MainWindow
                 await ContractDocumentSave.PdfAsync(this, fileName, () =>
                 {
                     var snapshot = LoadKpPrintData(connectionString, doc, expectedRevision, nonce, displayed);
+                    renderedCursor = snapshot.Cursor;
                     var effectivePositional = positional ||
                         (!internalPrices && snapshot.Estimate.SmrMode == "pos");
                     if (positional && snapshot.Estimate.SmrMode != "pos")
@@ -149,13 +166,14 @@ public partial class MainWindow
                         internalPrices, effectivePositional, vatLine,
                         requisites: snapshot.Requisites, manualNumbering: snapshot.ManualNumbering,
                         smrBySystem: snapshot.SystemSmr);
-                });
+                }, IsCurrent);
             }
             else
             {
                 await ContractDocumentSave.XlsxAsync(this, fileName, () =>
                 {
                     var snapshot = LoadKpPrintData(connectionString, doc, expectedRevision, nonce, displayed);
+                    renderedCursor = snapshot.Cursor;
                     var effectivePositional = positional ||
                         (!internalPrices && snapshot.Estimate.SmrMode == "pos");
                     if (positional && snapshot.Estimate.SmrMode != "pos")
@@ -164,7 +182,7 @@ public partial class MainWindow
                         internalPrices, effectivePositional, snapshot.SystemSmr,
                         vatLine: vatLine, requisites: snapshot.Requisites,
                         smrPercent: snapshot.SmrPercent, manualNumbering: snapshot.ManualNumbering);
-                });
+                }, CancellationToken.None, IsCurrent);
             }
         }
         catch (Exception ex)
