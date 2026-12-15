@@ -96,7 +96,7 @@ public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
         var fields = new[] { SqlProcurementField.OrderRef, SqlProcurementField.Supplier,
             SqlProcurementField.InvoiceRef, SqlProcurementField.PaidDate };
         if (originals.Count != fields.Length || fields.Any(f => !originals.TryGetValue(f, out var r) ||
-            r.Length is < 1 or > SqlProcurementFieldCommand.MaxPositions ||
+            r.Length is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions ||
             r.Any(o => o is null || !o.Identity.Schema32Fixture || o.Field != f)))
             throw new ArgumentException("Exact displayed order fields required.");
         var first = originals[SqlProcurementField.OrderRef];

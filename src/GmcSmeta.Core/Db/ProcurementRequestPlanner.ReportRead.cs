@@ -140,8 +140,8 @@ public static partial class ProcurementRequestPlanner
         var candidates = report.Rows.Where(r => !r.Work && !r.OutOfKp &&
             !report.Children.Contains(r.PositionId) && !string.IsNullOrWhiteSpace(r.Supplier));
         return candidates.GroupBy(r => r.Supplier!, StringComparer.Ordinal).SelectMany(group =>
-            group.Count() <= SqlProcurementFieldCommand.MaxPositions ? group :
-                group.Count(r => r.Status == "none") <= SqlProcurementFieldCommand.MaxPositions
+            group.Count() <= SqlProcurementFieldCommand.MaxOwnedPositions ? group :
+                group.Count(r => r.Status == "none") <= SqlProcurementFieldCommand.MaxOwnedPositions
                     ? group.Where(r => r.Status == "none") : Enumerable.Empty<SqlServerProcurement.BuyRow>())
             .Where(r => r.PositionId > 0 && r.ProcurementId is > 0 && r.Qty > 0)
             .Select(r => r.PositionId).Distinct().ToArray();

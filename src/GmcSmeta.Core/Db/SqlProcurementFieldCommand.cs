@@ -3,11 +3,16 @@ using Microsoft.Data.SqlClient;
 namespace GmcSmeta.Core.Db;
 
 /// <summary>One field of an existing procurement row, or an explicitly atomic
-/// group of up to32 rows. Order edits own the derived stage transition as well.
+/// group within the admitted route and the common transaction scope budget.
+/// Order edits own the derived stage transition as well.
 /// Same executor, FIFO, journal, exact receipt and local history as numeric edits.</summary>
 public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
 {
     public const int MaxPositions = SqlNoteWriteBatchAdapter.MaxPositions;
+    // Owned procurement has a separate transport bound; the exact shared
+    // scope budget still governs each complete command before dispatch.
+    internal const int MaxOwnedPositions = SqlNoteWriteBaseline.MaxRefreshPositions;
+    internal static int PositionLimit(bool owned) => owned ? MaxOwnedPositions : MaxPositions;
     internal const string FixtureKind = "fixture32_procurement_fields";
     internal string? FixtureNonce { get; }
     public SqlWriteIntent Intent { get; }
@@ -43,6 +48,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
                 new(SqlWriteEntity.Supplier, o.Id, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared)))
             .Concat(intent.Expectations.Select(e => SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
             .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
+        SqlWriteScopeLocks.RequireDomainBudget(scope);
     }
 
     public static SqlProcurementFieldCommand Create(SqlProcurementFieldOriginal original,
@@ -91,7 +97,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         RequireNonce(nonce);
         ArgumentNullException.ThrowIfNull(originals);
         if (atomicGroupId == Guid.Empty) throw new ArgumentException("Explicit group identity required.", nameof(atomicGroupId));
-        return CreateCore(originals.Take(MaxPositions + 1).ToArray(), operation, session, inputs, inputDay,
+        return CreateCore(originals.Take(MaxOwnedPositions + 1).ToArray(), operation, session, inputs, inputDay,
             atomicGroupId, fixtureNonce: nonce);
     }
 
@@ -102,8 +108,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         RequireNonce(nonce);
         ArgumentNullException.ThrowIfNull(originals);
         if (atomicGroupId == Guid.Empty) throw new ArgumentException("Explicit group identity required.", nameof(atomicGroupId));
-        var rows = originals.Take(MaxPositions + 1).ToArray();
-        if (rows.Length is < 1 or > MaxPositions || rows.Any(o => o is null || o.Field != SqlProcurementField.Supplier))
+        var rows = originals.Take(MaxOwnedPositions + 1).ToArray();
+        if (rows.Length is < 1 or > MaxOwnedPositions || rows.Any(o => o is null || o.Field != SqlProcurementField.Supplier))
             throw new ArgumentException("Exact bounded supplier originals required.");
         return CreateCore(rows, operation, session, rows.ToDictionary(o => o.PositionId, _ => ""),
             default, atomicGroupId, supplierAssignment: true, desiredSupplier: desired, fixtureNonce: nonce);
@@ -117,7 +123,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         bool setSupplier, SqlSupplierChoice? supplier, string? source)
     {
         RequireNonce(nonce);
-        if (group == Guid.Empty || originals.Length is < 1 or > MaxPositions ||
+        if (group == Guid.Empty || originals.Length is < 1 or > MaxOwnedPositions ||
             originals.Any(o => o is null || o.Field != field) ||
             field is not (SqlProcurementField.OrderRef or SqlProcurementField.Supplier) ||
             source is not (null or "shop" or "buy"))
@@ -160,7 +166,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         Guid operation, Guid session, Guid group, string requestNumber)
     {
         RequireNonce(nonce);
-        if(group==Guid.Empty || rows.Count is <1 or >MaxPositions ||
+        if(group==Guid.Empty || rows.Count is <1 or >MaxOwnedPositions ||
             rows.Select(r=>r.PositionId).Distinct().Count()!=rows.Count || basis.Cursor.IsPartial)
             throw new SqlWriteDependencyException("Заявка требует точного допустимого пакета закупок.");
         var proof=rows.Select(SqlSupplierRequestProof.Capture).ToArray();
@@ -206,7 +212,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         SqlSupplierRequestProof[]? requestProof = null)
     {
         ArgumentNullException.ThrowIfNull(inputs);
-        if (rows.Length is < 1 or > MaxPositions || rows.Any(o => o is null || o.Identity.Schema32Fixture != (fixtureNonce is not null)) ||
+        if (rows.Length < 1 || rows.Length > PositionLimit(fixtureNonce is not null) ||
+            rows.Any(o => o is null || o.Identity.Schema32Fixture != (fixtureNonce is not null)) ||
             rows.Select(o => o.PositionId).Distinct().Count() != rows.Length ||
             rows.Select(o => o.ProcurementId).Distinct().Count() != rows.Length ||
             rows.Select(o => o.ProtocolEpoch).Distinct().Count() != 1 ||

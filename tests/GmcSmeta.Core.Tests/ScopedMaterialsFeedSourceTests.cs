@@ -80,10 +80,13 @@ public sealed class ScopedMaterialsFeedSourceTests
         var proof=route.IndexOf("RequireMarkedRequestRows",StringComparison.Ordinal);
         var prepare=route.IndexOf("CreateOwnedSupplierRequest",StringComparison.Ordinal);
         var submit=route.IndexOf("await SubmitScopedEstimateAsync",StringComparison.Ordinal);
-        Assert.True(saved>=0 && proof>saved && prepare>proof && submit>prepare);
+        Assert.True(proof>=0 && prepare>proof && saved>prepare && submit>saved);
+        Assert.Contains("PrepareMarking = (selectedSupplier, onlyNew, marked, number)",route);
+        Assert.Contains("return SqlWriteExecutor.Prepare(command.Intent, command);",route);
+        Assert.Contains("dialog.PreparedMarking is not { } prepared",route);
         Assert.Contains("if (!Current() || estimate.Locked",route);
         Assert.Contains("snapshot.RequestBasis",route);
-        Assert.Contains("recoveryPositions: rows.Select",route);
+        Assert.Contains("recoveryPositions: command.PositionIds.ToArray()",route);
         Assert.DoesNotContain("SetProc(",route);
         Assert.DoesNotContain("SqlServerDatabase.Revision",route);
         Assert.DoesNotContain("new ProcurementPane(",route);

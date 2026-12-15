@@ -88,14 +88,14 @@ internal static class SqlSchema32NoteWriterChecks
                 INSERT dbo.procurement(position_id,stage)
                   SELECT id,N'plan' FROM dbo.positions WHERE id BETWEEN @first AND @last
                   OR id IN (@linked,@signed);
-                IF @@ROWCOUNT<>34 THROW 51007,'Missing procurement fixture rows',1;
+                IF @@ROWCOUNT<>98 THROW 51007,'Missing procurement fixture rows',1;
                 """,conn,tx))
             {
                 financeSeed.Parameters.Add("@main",SqlDbType.BigInt).Value=contract;
                 financeSeed.Parameters.Add("@percent",SqlDbType.BigInt).Value=percentContract;
                 financeSeed.Parameters.Add("@structural",SqlDbType.BigInt).Value=structuralContract;
                 financeSeed.Parameters.Add("@first",SqlDbType.BigInt).Value=row+400;
-                financeSeed.Parameters.Add("@last",SqlDbType.BigInt).Value=row+431;
+                financeSeed.Parameters.Add("@last",SqlDbType.BigInt).Value=row+495;
                 financeSeed.Parameters.Add("@linked",SqlDbType.BigInt).Value=otherRow+400;
                 financeSeed.Parameters.Add("@signed",SqlDbType.BigInt).Value=signedRow+400;
                 financeSeed.ExecuteNonQuery();

@@ -71,7 +71,7 @@ internal static class SqlSchema32FinancialSnapshotChecks
         var snapshot=Capture(contract);
         var gate=new SqlNoteFeedPublicationGate(snapshot.View,snapshot.Cursor);
         Check(snapshot.Original.Schema32Fixture && snapshot.HasExactClientBasis &&
-            snapshot.Summary.Rows.Count==2499 && snapshot.View.FinancialProcurements?.Count==32 &&
+            snapshot.Summary.Rows.Count==2499 && snapshot.View.FinancialProcurements?.Count==96 &&
             snapshot.Totals.DiscountPercent==7.5m,
             "Full schema32 bootstrap lost roots, procurement map or discount.");
         CompareFull(snapshot);

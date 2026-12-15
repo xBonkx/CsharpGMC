@@ -98,7 +98,11 @@ public sealed class SqlProcurementFieldOriginal
     {
         ArgumentNullException.ThrowIfNull(targets);
         _ = SqlProcurementFieldPolicy.Column(field);
-        var ids = SqlNoteWriteBaseline.BoundedTargets(targets);
+        var ids = targets.Take(SqlProcurementFieldCommand.MaxOwnedPositions + 1).ToArray();
+        if (ids.Length is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions ||
+            ids.Any(t => t.ContractId <= 0 || t.PositionId <= 0) ||
+            ids.Select(t => t.PositionId).Distinct().Count() != ids.Length)
+            throw new ArgumentException("Exact bounded owned procurement targets required.", nameof(targets));
         using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
         using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
         SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);

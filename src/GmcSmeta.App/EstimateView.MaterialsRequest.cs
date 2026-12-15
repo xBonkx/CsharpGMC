@@ -58,7 +58,20 @@ public partial class EstimateView
                 captureRequestOriginals: true));
             if (!Current()) return;
             var dialog = new ProcurementRequestDialog(snapshot.Document, snapshot.Rows, snapshot.Children,
-                snapshot.Number, supplier) { Owner = Window.GetWindow(this) };
+                snapshot.Number, supplier)
+            {
+                Owner = Window.GetWindow(this),
+                PrepareMarking = (selectedSupplier, onlyNew, marked, number) =>
+                {
+                    if (!Current() || estimate.Locked || snapshot.RequestBasis is not { } basis ||
+                        basis.ContractId != contract || !basis.Cursor.IsCompletedContinuationOf(displayed))
+                        throw new SqlWriteDependencyException("Изменился контекст заявки или документ заблокирован.");
+                    var rows = ProcurementRequestPlanner.RequireMarkedRequestRows(snapshot, selectedSupplier, onlyNew, marked);
+                    var command = SqlProcurementFieldCommand.CreateOwnedSupplierRequest(nonce, basis, rows,
+                        Guid.NewGuid(), _scopedSession, Guid.NewGuid(), number);
+                    return SqlWriteExecutor.Prepare(command.Intent, command);
+                }
+            };
             if (dialog.ShowDialog() != true || !dialog.FileSaved) return;
             fileSaved = true;
             if (dialog.MarkedIds.Count == 0)
@@ -66,13 +79,9 @@ public partial class EstimateView
                 if (Current()) SetStatus("Заявка Excel сохранена без изменения статусов закупок.", false);
                 return;
             }
-            if (!Current() || estimate.Locked || snapshot.RequestBasis is not { } basis ||
-                basis.ContractId != contract || !basis.Cursor.IsCompletedContinuationOf(displayed))
+            if (!Current() || estimate.Locked || dialog.PreparedMarking is not { } prepared ||
+                prepared.Adapter is not SqlProcurementFieldCommand command)
                 throw new SqlWriteDependencyException("Изменился контекст заявки или документ заблокирован.");
-            var rows = ProcurementRequestPlanner.RequireMarkedRequestRows(snapshot, dialog.Supplier,
-                dialog.OnlyNew, dialog.MarkedIds);
-            var command = SqlProcurementFieldCommand.CreateOwnedSupplierRequest(nonce, basis, rows,
-                Guid.NewGuid(), _scopedSession, Guid.NewGuid(), dialog.RequestNumber);
             if (command.Intent.Changes.All(c => c.Expected.Equals(c.Desired)))
             {
                 SetStatus("Excel сохранён; реквизиты заказа уже совпадают.", false);
@@ -82,9 +91,9 @@ public partial class EstimateView
             // Reuse the estimate owner's FIFO, journal reconciliation, recovery,
             // readback and history. No detached procurement owner or legacy save.
             _materialsBusy = false;
-            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
+            await SubmitScopedEstimateAsync(prepared,
                 "Excel сохранён; отметка заявки", "order_ref", dialog.RequestNumber,
-                recoveryPositions: rows.Select(row => row.PositionId).ToArray());
+                recoveryPositions: command.PositionIds.ToArray());
         }
         catch (Exception ex)
         {
