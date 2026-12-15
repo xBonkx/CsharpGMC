@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Globalization;
 using System.Threading;
 using GmcSmeta.Core.Domain;
@@ -123,18 +124,25 @@ public static partial class SqlServerShipments
             cmd.Parameters.Add($"@p{i}", SqlDbType.BigInt).Value = ids[i];
     }
 
+    private const string ShipmentDocumentsSql =
+        "SELECT id,kind,number,[date],name FROM dbo.contracts " +
+        "WHERE object_id=@obj AND kind IN (N'main',N'dop') ORDER BY id";
+
     /// <summary>Все договоры/ДС объекта, в том числе без доступных позиций.</summary>
     public static List<ShipmentDocument> DocumentsOf(SqlConnection conn, long objectId,
         CancellationToken token = default, SqlTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
-        var list = new List<ShipmentDocument>();
-        using var cmd = new SqlCommand(
-            "SELECT id,kind,number,[date],name FROM dbo.contracts " +
-            "WHERE object_id=@obj AND kind IN (N'main',N'dop') ORDER BY id", conn, transaction);
+        using var cmd = new SqlCommand(ShipmentDocumentsSql, conn, transaction);
         cmd.Parameters.Add("@obj", SqlDbType.BigInt).Value = objectId;
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        return ReadShipmentDocuments(reader, token);
+    }
+
+    private static List<ShipmentDocument> ReadShipmentDocuments(DbDataReader reader, CancellationToken token)
+    {
+        var list = new List<ShipmentDocument>();
         while (reader.Read())
         {
             token.ThrowIfCancellationRequested();
@@ -233,11 +241,38 @@ public static partial class SqlServerShipments
         CancellationToken token = default, SqlTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
-        var list = new List<IssuableRow>();
         using var cmd = CreateIssuableReadCommand(conn, objectId, positionIds);
         cmd.Transaction = transaction;
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
+        return ReadIssuableRows(r, token);
+    }
+
+    // One provider command for the two object-wide result sets. Both SQL
+    // projections and decoders are shared with the existing standalone reads.
+    public static (List<ShipmentDocument> Documents, List<IssuableRow> Candidates) ReadObjectCandidates(
+        SqlConnection conn, long objectId, CancellationToken token = default, SqlTransaction? transaction = null)
+    {
+        token.ThrowIfCancellationRequested();
+        using var cmd = CreateIssuableReadCommand(conn, objectId);
+        cmd.CommandText = ShipmentDocumentsSql + ";\n" + cmd.CommandText;
+        cmd.Transaction = transaction;
+        using var registration = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        if (reader.FieldCount != 5) throw new InvalidDataException("Unexpected shipment document projection.");
+        var documents = ReadShipmentDocuments(reader, token);
+        if (!reader.NextResult() || reader.FieldCount != 13)
+            throw new InvalidDataException("Missing shipment candidate projection.");
+        token.ThrowIfCancellationRequested();
+        var candidates = ReadIssuableRows(reader, token);
+        if (reader.NextResult()) throw new InvalidDataException("Unexpected shipment projection result.");
+        token.ThrowIfCancellationRequested();
+        return (documents, candidates);
+    }
+
+    private static List<IssuableRow> ReadIssuableRows(DbDataReader r, CancellationToken token)
+    {
+        var list = new List<IssuableRow>();
         while (r.Read())
         {
             token.ThrowIfCancellationRequested();
