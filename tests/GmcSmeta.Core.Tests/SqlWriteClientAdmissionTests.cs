@@ -137,6 +137,32 @@ public sealed class SqlWriteClientAdmissionTests
     }
 
     [Fact]
+    public void LegacyCliProvesAdmissionBeforeProjectionOrWriteReadiness()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        var relative = Path.Combine("src", "GmcSmeta.Cli", "SqlLive.cs");
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        foreach (var (method, guard, next) in new[] {
+            ("Smoke", "SqlWriteClientAdmission.RequireLegacyWorkspace(conn);", "var ids = new List<long>();"),
+            ("Schema31Acceptance", "SqlWriteClientAdmission.RequireLegacyWorkspace(conn);", "Check(true, "),
+            ("TrashRoundtrip", "var revision = SqlServerDatabase.Revision(conn);", "var before = ContractShape("),
+            ("TrashObjectRoundtrip", "var revision = SqlServerDatabase.Revision(conn);", "var before = ObjectShape(") })
+        {
+            var start = source.IndexOf("private static int " + method + "(", StringComparison.Ordinal);
+            Assert.True(start >= 0);
+            var end = source.IndexOf("private static int ", start + 1, StringComparison.Ordinal);
+            Assert.True(end > start);
+            var body = source[start..end];
+            var open = body.IndexOf("SqlServerDatabase.Open(connectionString)", StringComparison.Ordinal);
+            var admission = body.IndexOf(guard, StringComparison.Ordinal);
+            var projection = body.IndexOf(next, StringComparison.Ordinal);
+            Assert.True(open >= 0 && admission > open && projection > admission, method);
+        }
+    }
+
+    [Fact]
     public void IndependentTechnicalWritersAndRuntimeSchemaInstallersUseCommonAdmission()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
