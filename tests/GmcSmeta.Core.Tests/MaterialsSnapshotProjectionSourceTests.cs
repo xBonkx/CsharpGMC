@@ -23,7 +23,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
     public void ExistingPublishedGuardAndTwoRevisionFenceSurroundProjectionAndFallback()
     {
         var code=Read("EstimateView.Materials.cs","GmcSmeta.App");
-        var capture=code.IndexOf("var publishedBaseline = CapturePublishedCostBaseline(expected, force);",StringComparison.Ordinal);
+        var capture=code.IndexOf("var publishedBaseline = readNonce is null ? CapturePublishedCostBaseline(expected, force) : null;",StringComparison.Ordinal);
         var worker=code.IndexOf("var snapshot = await Task.Run(",capture,StringComparison.Ordinal);
         var before=code.IndexOf("SqlServerDatabase.RevisionAsync(conn, token)",worker,StringComparison.Ordinal);
         var project=code.IndexOf("SqlServerCostSummary.TryMaterialsFromPublishedBaseline(publishedBaseline,",before,StringComparison.Ordinal);
@@ -39,7 +39,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
     {
         var code=Read("EstimateView.Materials.cs","GmcSmeta.App");
         var load=code.IndexOf("private async Task LoadMaterialsAsync(",StringComparison.Ordinal);
-        var scoped=code.IndexOf("if (_scopedReadNonce is { } nonce)",load,StringComparison.Ordinal);
+        var scoped=code.IndexOf("if (readNonce is { } nonce)",load,StringComparison.Ordinal);
         var legacy=code.IndexOf("var snapshot = await Task.Run(",scoped,StringComparison.Ordinal);
         Assert.True(load>=0 && scoped>load && legacy>scoped);
         var branch=code[scoped..legacy];
@@ -52,6 +52,10 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("!ReferenceEquals(owner, _scopedCursor)",branch);
         Assert.Contains("HasGridEdit(MaterialsGrid)",branch);
         Assert.Contains("PublishScopedMaterialsSnapshot(scoped, prepared, expected)",branch);
+        Assert.Contains("_scopedReadNonce != nonce || visit != _materialsFeedVisit",branch);
+        Assert.Contains("owner is not { IsPartial: false }",branch);
+        Assert.Contains("if (_scopedReadNonce is not null) return;",branch);
+        Assert.Contains("_scopedEstimatePollCancellation?.Cancel();",code[load..scoped]);
         Assert.Contains("_materialsCellBaseline = null",feed);
         Assert.DoesNotContain("RevisionAsync",branch);
         Assert.DoesNotContain("ReadCellWriteBaseline",branch);
