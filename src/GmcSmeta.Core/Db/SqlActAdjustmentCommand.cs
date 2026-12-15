@@ -109,8 +109,6 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
             FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
             JOIN dbo.objects o ON o.id=c.object_id
             LEFT JOIN dbo.tags t ON t.[key]=c.form
-              AND DATALENGTH(t.[key])=DATALENGTH(c.form)
-              AND t.[key] COLLATE Latin1_General_100_BIN2=c.form COLLATE Latin1_General_100_BIN2
             WHERE a.id=@act AND c.id=@cid AND o.id=@object
             """,conn,tx);
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=act;
@@ -121,6 +119,11 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         if(!reader.Read() || reader.FieldCount!=12 || reader.IsDBNull(0) ||
             reader.IsDBNull(1) || reader.IsDBNull(2) || !SupportsForm(identity,reader.GetString(0)))
             throw new SqlWriteDependencyException("Нет точных допустимых реквизитов формы КС.");
+        // Legacy ReadDetails/ReadSchema31Sections use the database collation.
+        // Fail closed on a padded or case-folded tag rather than disagreeing
+        // with that projection's rules.
+        if(!reader.IsDBNull(9) && (reader.IsDBNull(10) || reader.GetString(10)!=identity.Form))
+            throw new SqlWriteDependencyException("Неоднозначный тег формы КС.");
         var vat=reader.GetDouble(1);
         var rowsExact=reader.GetBoolean(2);
         if(!double.IsFinite(vat) || vat<0d || vat>100d ||
