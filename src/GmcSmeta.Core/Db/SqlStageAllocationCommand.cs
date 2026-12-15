@@ -162,7 +162,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         return already+2*nativeNodes;
     }
 
-    private static bool Removes(Input x) => x.Quantity <= (x.Inline ? 0.000001m : 0m);
+    internal static bool Removes(Input x) => x.Quantity <= (x.Inline ? 0.000001m : 0m);
     private static SqlWriteTarget Target(long stage, long source, string field) =>
         new(SqlWriteEntity.Position, source, "stage_" + stage.ToString(CultureInfo.InvariantCulture) + "_" + field);
 
