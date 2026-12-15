@@ -719,6 +719,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     private static IReadOnlyList<(long PositionId,decimal Qty,string Formula,bool FromEdit)> PlanQuantityGraph(
         Original original,long positionId,decimal qty,string formula)
     {
+        if(formula.Length>1024 || qty<0m || qty>NumberText.MaxNumber)
+            throw new SqlWriteDependencyException("Формула или объём вне допустимого диапазона.");
         var sources=original.QuantitySources?.ToHashSet()??
             throw new SqlWriteDependencyException("Не подтверждены источники формулы доппозиции.");
         // The zero route has its own protected-link evidence; do not reject
