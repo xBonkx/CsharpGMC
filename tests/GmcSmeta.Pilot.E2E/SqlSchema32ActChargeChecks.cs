@@ -1917,6 +1917,22 @@ internal static class SqlSchema32ActChargeChecks
             linkedPrivateAfter.LinkedExtraEvidence!.Positions.Single(p=>p.Id==extraId).Qty==3d &&
             linkedPrivateAck.Receipt!.Changes.Any(c=>c.Target.Field=="qty_formula" && c.Target.Id==privateLine.LineId),
             "Linked private extra formula or exact identity failed.");
+        var privateChanged=EditGraphExtra(linkedPrivateAfter,extraId,"@"+annexMissing+"+4.25",session);
+        var privateChangedAck=LinkedApply(privateChanged);
+        var privateChangedGraph=ExtraEditGraph(extraId);
+        Check(privateChangedGraph.FixedExtras.Single(l=>l.PositionId==extraId) is {Formula:var privateText,Quantity:var privateQty} &&
+            privateText=="@"+annexMissing+"+4.25" && privateQty.Equals(SqlWriteValue.From(4.25d)) &&
+            privateChangedGraph.FixedExtras.Where(l=>l.PositionId!=extraId).SequenceEqual(
+                linkedPrivateAfter.FixedExtras.Where(l=>l.PositionId!=extraId)),
+            "Direct linked formula change altered another extra.");
+        var privateCleared=Formula(privateChangedGraph,session,new SqlServerActs.ActQuantityEdit(extraId,4.25m,"",false));
+        var privateClearedAck=LinkedApply(privateCleared);
+        Check(ExtraEditGraph(extraId).FixedExtras.Single(l=>l.PositionId==extraId) is {Formula:"",Quantity:var privatePlain} &&
+            privatePlain.Equals(SqlWriteValue.From(4.25d)),"Clearing linked private formula lost its exact quantity.");
+        LinkedApply(privateCleared.CreateInverse(session,privateClearedAck,Guid.NewGuid()));
+        LinkedApply(privateChanged.CreateInverse(session,privateChangedAck,Guid.NewGuid()));
+        Check(ExtraGraphDigest(ExtraEditGraph(extraId))==ExtraGraphDigest(linkedPrivateAfter),
+            "Direct linked private change/clear inverse lost original evidence.");
         var linkedSourceEdit=Formula(ExtraGraph(),session,new SqlServerActs.ActQuantityEdit(annexMissing,1m,"",false));
         var linkedSourceEditAck=LinkedApply(linkedSourceEdit);
         var linkedPrivateRecalculated=ExtraEditGraph(extraId);
@@ -2380,6 +2396,22 @@ internal static class SqlSchema32ActChargeChecks
             linkedSharedAfter.FixedExtras.Single(l=>l.PositionId==sharedId).Quantity.Equals(SqlWriteValue.From(4.125d)) &&
             linkedSharedAfter.LinkedExtraEvidence.Peers.SequenceEqual(linkedSharedBefore.LinkedExtraEvidence!.Peers),
             "Linked shared formula changed the signed peer or aggregate.");
+        var sharedChanged=EditGraphExtra(linkedSharedAfter,sharedId,"@"+annexMissing+"+4.75",session);
+        var sharedChangedAck=LinkedApply(sharedChanged);
+        var sharedChangedGraph=ExtraEditGraph(sharedId);
+        Check(sharedChangedGraph.LinkedExtraEvidence!.Positions.Single(p=>p.Id==sharedId).Qty==7.75d &&
+            sharedChangedGraph.LinkedExtraEvidence.Peers.SequenceEqual(linkedSharedBefore.LinkedExtraEvidence!.Peers),
+            "Changing a linked shared formula changed signed peer evidence.");
+        var sharedCleared=Formula(sharedChangedGraph,session,new SqlServerActs.ActQuantityEdit(sharedId,4.75m,"",false));
+        var sharedClearedAck=LinkedApply(sharedCleared);
+        Check(ExtraEditGraph(sharedId).FixedExtras.Single(l=>l.PositionId==sharedId) is {Formula:"",Quantity:var sharedPlain} &&
+            sharedPlain.Equals(SqlWriteValue.From(4.75d)) &&
+            ExtraEditGraph(sharedId).LinkedExtraEvidence!.Peers.SequenceEqual(linkedSharedBefore.LinkedExtraEvidence.Peers),
+            "Clearing a linked shared formula lost native quantity or signed peer.");
+        LinkedApply(sharedCleared.CreateInverse(session,sharedClearedAck,Guid.NewGuid()));
+        LinkedApply(sharedChanged.CreateInverse(session,sharedChangedAck,Guid.NewGuid()));
+        Check(ExtraGraphDigest(ExtraEditGraph(sharedId))==ExtraGraphDigest(linkedSharedAfter),
+            "Direct linked shared change/clear inverse lost native evidence.");
         var sharedSourceEdit=Formula(ExtraGraph(),session,new SqlServerActs.ActQuantityEdit(annexMissing,1m,"",false));
         var sharedSourceAck=LinkedApply(sharedSourceEdit);
         var sharedSourceAfter=ExtraEditGraph(sharedId);
