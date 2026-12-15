@@ -19,7 +19,14 @@ public static partial class SqlServerDatabase
             new(false, null, error, revision);
     }
 
-    internal sealed record SectionEntry(long Id, long? ParentId, int Order, string Name);
+    internal sealed record SectionEntry(long Id, long? ParentId, int Order, string Name)
+    {
+        internal SectionNativeFields? Native { get; init; }
+    }
+
+    // Display/planning normalizes the name; transaction evidence must not.
+    internal sealed record SectionNativeFields(string? Name, long? SmrBits,
+        string? Heading, string? SourceNumber, long? StageSource);
 
     internal readonly record struct SectionOrderRow(long Id, long? ParentId);
 
@@ -137,22 +144,21 @@ public static partial class SqlServerDatabase
 
         var original = new List<SectionEntry>();
         using (var list = new SqlCommand(
-            "SELECT id,parent_id,[order],name FROM dbo.systems WITH (UPDLOCK,HOLDLOCK) " +
+            "SELECT id,parent_id,[order],name,smr_amount,heading,source_num,stage_sys_src " +
+            "FROM dbo.systems WITH (UPDLOCK,HOLDLOCK) " +
             "WHERE contract_id=@contract ORDER BY [order],id", conn, tx))
         {
             list.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             using var r = list.ExecuteReader();
-            while (r.Read()) original.Add(new SectionEntry(
-                SqlInteger.ReadInt64(r, 0),
-                r.IsDBNull(1) ? null : SqlInteger.ReadInt64(r, 1),
-                SqlInteger.ReadInt32(r, 2),
-                r.IsDBNull(3) ? "" : r.GetString(3)));
+            while (r.Read()) original.Add(ReadNativeSectionEntry(r));
+            if (r.NextResult()) throw new InvalidDataException("Unexpected section tree result.");
         }
 
         if (!TryPlanSectionInsertion(original, subsection, anchorSystemId, out var plan, out var error))
             return InsertSectionResult.Fail(error, currentRev);
 
-        var id = InsertSectionInTransaction(conn, tx, contractId, cleanName, plan).Id;
+        var inserted = InsertSectionInTransaction(conn, tx, contractId, cleanName, plan);
+        var id = inserted.Id;
 
         using (var log = new SqlCommand(
             "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id) " +
@@ -165,7 +171,8 @@ public static partial class SqlServerDatabase
                 ? $"{title}: {plan.ParentName} › {cleanName}" : $"{title}: {cleanName}";
             log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             log.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
-            log.ExecuteNonQuery();
+            if (SqlDmlCount.Execute(log) != 1)
+                throw new DBConcurrencyException("Не удалось записать аудит создания раздела.");
         }
 
         var identity = $"{Environment.UserName}@{Environment.MachineName}#{Environment.ProcessId}";
@@ -177,12 +184,71 @@ public static partial class SqlServerDatabase
             if (SqlDmlCount.Execute(update) != 1)
                 throw new DBConcurrencyException("Не удалось обновить meta.rev.");
         }
+        // Audit/revision triggers run after the insertion kernel's own checks.
+        // Confirm their final effect before making any receipt or COMMIT visible.
+        VerifySectionInsertion(conn, tx, contractId, objectId, cleanName, original, inserted);
         var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, currentRev, newRev, before);
         tx.Commit();
         return new InsertSectionResult(true, id, null, newRev) { WriteReceipt = receipt };
     }
 
     internal sealed record SectionInsertionEvidence(long Id, IReadOnlyList<SectionOrderRow> OrderedRows);
+
+    private static SectionEntry ReadNativeSectionEntry(SqlDataReader reader)
+    {
+        string? Text(int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
+        var native = new SectionNativeFields(Text(3),
+            reader.IsDBNull(4) ? null : BitConverter.DoubleToInt64Bits(reader.GetDouble(4)),
+            Text(5), Text(6), reader.IsDBNull(7) ? null : SqlInteger.ReadInt64(reader, 7));
+        return new SectionEntry(SqlInteger.ReadInt64(reader, 0),
+            reader.IsDBNull(1) ? null : SqlInteger.ReadInt64(reader, 1),
+            SqlInteger.ReadInt32(reader, 2), native.Name ?? "") { Native = native };
+    }
+
+    // The creation owns a new empty system and a complete renumber only.
+    // Reuse the locked originals and the kernel's exact ordered IDs; stream
+    // the final rows instead of retaining a second document snapshot.
+    internal static void VerifySectionInsertion(SqlConnection conn, SqlTransaction tx,
+        long contractId, long objectId, string cleanName, IReadOnlyList<SectionEntry> original,
+        SectionInsertionEvidence inserted)
+    {
+        if (inserted.OrderedRows.Count != original.Count + 1)
+            throw new DBConcurrencyException("Некорректная квитанция создания раздела.");
+        var byId = original.ToDictionary(row => row.Id);
+        var created = new SectionNativeFields(cleanName, null, "", "", null);
+        using var cmd = new SqlCommand("""
+            SELECT sy.id,sy.parent_id,sy.[order],sy.name,sy.smr_amount,sy.heading,sy.source_num,sy.stage_sys_src
+            FROM dbo.systems sy WITH (HOLDLOCK)
+            JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=sy.contract_id
+            JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id
+            WHERE sy.contract_id=@contract AND c.object_id=@object AND c.locked=0
+              AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0
+              AND NOT
+            """ + " " + SqlServerWorkspace.KpArchiveExistsForContractSql + " " + """
+              AND NOT EXISTS (SELECT 1 FROM dbo.positions p WITH (HOLDLOCK) WHERE p.system_id=@id)
+              AND NOT EXISTS (SELECT 1 FROM dbo.systems linked WITH (HOLDLOCK)
+                              WHERE linked.parent_id=@id OR linked.stage_sys_src=@id)
+            ORDER BY sy.[order],sy.id;
+            """, conn, tx);
+        cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+        cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = inserted.Id;
+        using var reader = cmd.ExecuteReader();
+        for (var order = 0; order < inserted.OrderedRows.Count; order++)
+        {
+            if (!reader.Read())
+                throw new DBConcurrencyException("SQL не подтвердил полный состав разделов после создания.");
+            var expected = inserted.OrderedRows[order];
+            var actual = ReadNativeSectionEntry(reader);
+            var expectedNative = expected.Id == inserted.Id ? created :
+                byId.GetValueOrDefault(expected.Id)?.Native;
+            if (expectedNative is null || actual.Id != expected.Id || actual.ParentId != expected.ParentId ||
+                actual.Order != order || actual.Native != expectedNative)
+                throw new DBConcurrencyException("SQL не подтвердил точный результат создания раздела.");
+        }
+        if (reader.Read() || reader.NextResult())
+            throw new DBConcurrencyException("SQL вернул лишние разделы или результаты при подтверждении создания.");
+    }
 
     // Caller owns admission, locked originals, audit and the transaction outcome.
     // The returned proof describes only this kernel's final section writes.
