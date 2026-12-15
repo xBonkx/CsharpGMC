@@ -37,6 +37,19 @@ public sealed class KsGroupReportTests
         Assert.Equal(new DateTime(2026,1,22),g.Date);
     }
 
+    [Theory]
+    [InlineData("2.2")] // double count in the current group
+    [InlineData("1.2")] // double count through a previous group
+    public void DuplicateLinkedActFailsBeforeProducingFinancialReport(string duplicateNumber)
+    {
+        var scope = Example();
+        var annexAct = scope.Acts.Single(a => a.Id == 3);
+        scope = scope with { Acts = scope.Acts.Append(annexAct with { Number = duplicateNumber }).ToArray() };
+
+        Assert.Throws<InvalidOperationException>(() => KsGroupReport.Calculate(scope, "2"));
+        Assert.Throws<InvalidOperationException>(() => KsGroupReport.CalculateSingle(scope, 2));
+    }
+
     [Fact]
     public void DocumentExportKeepsOnlyLocalCurrentActsButLegalAgreementHistory()
     {

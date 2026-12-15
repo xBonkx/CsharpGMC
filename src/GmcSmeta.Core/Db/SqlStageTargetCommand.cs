@@ -503,7 +503,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
                 value.Value is double native ? Money.FromDouble(native) : 0m;
             IEnumerable<SqlServerStages.ParentMoneyPart> parts =
                 current.Stages.Any(s => s.Mode.Value is "percent" or "pos" or "systems")
-                    ? SqlServerStages.ReadParentMoneyParts(conn, tx, h.FullId)
+                    ? SqlServerStages.ReadParentMoneyParts(conn, tx, h.FullId, token: token)
                         ?? throw new SqlWriteDependencyException("Нет расчётного состава этапов.")
                     : current.Stages.Select(s => new SqlServerStages.ParentMoneyPart(s.Id,
                         Amount(s.Smr), Amount(s.Transport)));

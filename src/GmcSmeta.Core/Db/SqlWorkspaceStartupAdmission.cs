@@ -52,10 +52,6 @@ internal static class SqlWorkspaceStartupAdmission
             case SqlWorkspaceStartupProtocol.OwnedSchema32 when ownedNonce is not null &&
                 IsCanonicalOwnedNonce(ownedNonce) && expectedEpoch is Guid epoch && epoch != Guid.Empty:
                 SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, ownedNonce);
-                // Admission is for the named local fixture only. Do not let a
-                // connection-string option select a second server on failure.
-                if (!string.IsNullOrEmpty(new SqlConnectionStringBuilder(connectionString).FailoverPartner))
-                    throw new InvalidOperationException("Owned startup does not admit a failover partner.");
                 return;
             default:
                 throw new InvalidOperationException("Explicit and consistent startup protocol evidence required.");

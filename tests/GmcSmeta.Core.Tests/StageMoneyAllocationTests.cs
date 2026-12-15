@@ -48,6 +48,33 @@ public sealed class StageMoneyAllocationTests
     }
 
     [Fact]
+    public void CancelledParentMoneyReadStopsBeforeOpeningSql()
+    {
+        using var connection = new Microsoft.Data.SqlClient.SqlConnection();
+        var token = new CancellationToken(canceled: true);
+        var exception = Assert.Throws<OperationCanceledException>(() =>
+            GmcSmeta.Core.Db.SqlServerStages.ReadParentMoneyParts(connection, null!, 1, token: token));
+        Assert.Equal(token, exception.CancellationToken);
+    }
+
+    [Fact]
+    public void StageReceiptCancellationReachesCalculatedParentReads()
+    {
+        var scoped = Source("SqlStageTargetCommand.cs");
+        Assert.Contains("ReadParentMoneyParts(conn, tx, h.FullId, token: token)", scoped);
+        var source = Source("SqlServerStages.MoneyRefresh.cs");
+        var parent = source[source.IndexOf("internal static IReadOnlyList<ParentMoneyPart>? ReadParentMoneyParts(", StringComparison.Ordinal)..
+            source.IndexOf("internal static ParentMoneyPart ProjectLifecycleRestPart(", StringComparison.Ordinal)];
+        Assert.Contains("SqlReadCancellation.ExecuteReader(stageQuery, token)", parent);
+        Assert.Contains("Select(s => s.Id), token)", parent);
+        Assert.Contains("Select(s => (s.Id, s.Mode)), token)", parent);
+        Assert.Contains("batch.ExecuteReaderAsync(token)", source);
+        Assert.Contains("reader.NextResultAsync(token)", source);
+        var materials = source[source.IndexOf("private static Dictionary<long, decimal> MaterialsOfMany", StringComparison.Ordinal)..];
+        Assert.Contains("SqlReadCancellation.ExecuteReader(command, token)", materials);
+    }
+
+    [Fact]
     public void StageMaterialReadUsesOneCommandAndPreservesBothScopedProjections()
     {
         var source = Source("SqlServerStages.MoneyRefresh.cs");
@@ -71,7 +98,7 @@ public sealed class StageMoneyAllocationTests
         Assert.Contains("return parts;", source);
         Assert.Contains("stages.Chunk(128)", source);
         Assert.Contains("StageMoneyAllocation.RoundParent(calculatedSmr[stage.Id])", source);
-        Assert.Contains("reader.NextResult() != (index + 1 < chunk.Length)", source);
+        Assert.Contains("NextResult() != (index + 1 < chunk.Length)", source);
         Assert.Contains("KsFinancialPolicy.HasRule(json, \"round_rows\")", source);
         Assert.Contains("ReadSystemMoneyForStages(conn, tx, fullId, eligible)", source);
         Assert.Contains("var plans = ReadStageMoneyRefresh(conn, tx, fullId, ids);", source);
@@ -113,7 +140,7 @@ public sealed class StageMoneyAllocationTests
         var receipt = scoped[receiptStart..receiptEnd];
         Assert.Contains("if (refreshParent)", receipt);
         Assert.Contains("current.Stages.Any(s => s.Mode.Value is \"percent\" or \"pos\" or \"systems\")", receipt);
-        Assert.Contains("SqlServerStages.ReadParentMoneyParts(conn, tx, h.FullId)", receipt);
+        Assert.Contains("SqlServerStages.ReadParentMoneyParts(conn, tx, h.FullId, token: token)", receipt);
         Assert.Contains("Amount(s.Smr), Amount(s.Transport)", receipt);
         Assert.Contains("SqlServerStages.TotalParentMoney(parts)", receipt);
         Assert.Contains("!current.Smr.Equals(SqlWriteValue.From((double)parent.Smr))", receipt);

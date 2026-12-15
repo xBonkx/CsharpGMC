@@ -285,6 +285,18 @@ public sealed class SqlWriteClientAdmissionTests
         Assert.Throws<InvalidOperationException>(() => SqlWorkspaceStartupAdmission.RequireEpoch(Guid.Empty, Guid.Empty));
     }
 
+    [Theory]
+    [InlineData("Failover Partner=other;")]
+    [InlineData("fAiLoVeR pArTnEr=other;")]
+    public void OwnedSnapshotReconnectRejectsAlternateServerBeforeTransport(string option)
+    {
+        const string nonce = "90abcdef1234567890abcdef12345678";
+        const string cs = @"Server=(localdb)\GmcSqlConcur_12345678;Database=GmcSmetaPilot_SqlConcur_90abcdef1234;Integrated Security=True;";
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce);
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs + option, nonce));
+    }
+
     [Fact]
     public void OwnedStartupRejectsIneligibleAndCancelledRequestsBeforeAnySqlOrProjection()
     {

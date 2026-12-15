@@ -533,9 +533,17 @@ public partial class ProcurementPane
             }
             else if (result.State is SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced)
             {
+                // A proven CAS conflict invalidates this exact inverse chain.
+                // Keep history on unrelated refusals; never rebase an inverse on peer data.
+                var inverseConflict = pending.Direction != 0 &&
+                    result.State == SqlWriteExecutionState.Rejected && result.HasConsistentEvidence &&
+                    result.Conflict?.MatchesIntent(pending.Command.Intent) == true;
+                if (inverseConflict) ClearScopedBuyHistory();
                 ClearScopedBuyPending();
                 await TryReloadAsync(preserveStatus: true);
-                SetStatus("Запись не выполнена: " + result.ErrorType + ". Повторите ввод после обновления.");
+                SetStatus(inverseConflict
+                    ? "Закупки изменены другим сотрудником. Отмена или повтор не выполнены, история сброшена."
+                    : "Запись не выполнена: " + result.ErrorType + ". Повторите ввод после обновления.");
             }
             else SetStatus("Исход записи неизвестен. Используйте «Сверить запись закупок»; повторная отправка запрещена.");
         }

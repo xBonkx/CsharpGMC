@@ -190,6 +190,21 @@ public sealed class ProcurementCommandScopeSourceTests
     }
 
     [Fact]
+    public void OwnedProcurementInverseConflictInvalidatesHistoryBeforeReload()
+    {
+        var owner = Source("GmcSmeta.App/ProcurementPane.ScopedCells.cs");
+        var rejected = owner.IndexOf("else if (result.State is SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced)", StringComparison.Ordinal);
+        Assert.True(rejected >= 0);
+        var reload = owner.IndexOf("await TryReloadAsync(preserveStatus: true);", rejected, StringComparison.Ordinal);
+        Assert.True(reload > rejected);
+        var branch = owner[rejected..reload];
+        Assert.Contains("pending.Direction != 0", branch);
+        Assert.Contains("result.State == SqlWriteExecutionState.Rejected", branch);
+        Assert.Contains("result.Conflict?.MatchesIntent(pending.Command.Intent) == true", branch);
+        Assert.Contains("if (inverseConflict) ClearScopedBuyHistory();", branch);
+    }
+
+    [Fact]
     public void OwnedRightClickSupplierReusesExactPickerAndFencesSelectionChanges()
     {
         var navigation = Source("GmcSmeta.App/ProcurementPane.Navigation.cs");

@@ -35,8 +35,9 @@ public static partial class SqlServerStages
          StageMoneyAllocation.RoundParent(parts.Sum(p => p.Transport)));
 
     internal static IReadOnlyList<ParentMoneyPart>? ReadParentMoneyParts(
-        SqlConnection conn, SqlTransaction tx, long fullId, bool force = false)
+        SqlConnection conn, SqlTransaction tx, long fullId, bool force = false, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         var childStages = new List<(long Id, string Mode, decimal Percent,
             decimal StoredSmr, decimal Transport)>();
         using (var stageQuery = new SqlCommand(
@@ -46,23 +47,28 @@ public static partial class SqlServerStages
         {
             stageQuery.Parameters.Add("@id", SqlDbType.BigInt).Value = fullId;
             stageQuery.Parameters.Add("@force", SqlDbType.Bit).Value = force;
-            using var reader = stageQuery.ExecuteReader();
+            using var cancellation = SqlReadCancellation.Register(stageQuery, token);
+            using var reader = SqlReadCancellation.ExecuteReader(stageQuery, token);
             decimal D(int col) => reader.IsDBNull(col) ? 0m :
                 Money.FromDouble(Convert.ToDouble(reader.GetValue(col), CultureInfo.InvariantCulture));
             while (reader.Read())
+            {
+                token.ThrowIfCancellationRequested();
                 childStages.Add((
                     Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture),
                     reader.IsDBNull(1) ? "" : reader.GetString(1),
                     D(2), D(3), D(4)));
+            }
         }
 
         if (childStages.Count == 0) return null;
-        var percentMaterials = MaterialsOfMany(conn, tx, childStages.Where(s => s.Mode == "percent").Select(s => s.Id));
+        var percentMaterials = MaterialsOfMany(conn, tx, childStages.Where(s => s.Mode == "percent").Select(s => s.Id), token);
         var calculatedSmr = ReadStageSmrMany(conn, tx, childStages
-            .Where(s => s.Mode is "systems" or "pos").Select(s => (s.Id, s.Mode)));
+            .Where(s => s.Mode is "systems" or "pos").Select(s => (s.Id, s.Mode)), token);
         var parts = new List<ParentMoneyPart>(childStages.Count);
         foreach (var stage in childStages)
         {
+            token.ThrowIfCancellationRequested();
             decimal contribution = stage.StoredSmr;
             if (stage.Mode == "percent")
             {
@@ -176,11 +182,12 @@ public static partial class SqlServerStages
     // independent reads, retaining native FLOAT SUM and distinct rounding at
     // the callers. No SQL SUM of different stages or rounded line rewrite.
     private static Dictionary<long, decimal> ReadStageSmrMany(SqlConnection conn, SqlTransaction tx,
-        IEnumerable<(long Id, string Mode)> stages)
+        IEnumerable<(long Id, string Mode)> stages, CancellationToken token = default)
     {
         var result = new Dictionary<long, decimal>();
         foreach (var chunk in stages.Chunk(128))
         {
+            token.ThrowIfCancellationRequested();
             using var batch = new SqlBatch(conn, tx);
             foreach (var stage in chunk)
             {
@@ -196,13 +203,21 @@ public static partial class SqlServerStages
                 command.Parameters.Add("@stage", SqlDbType.BigInt).Value = stage.Id;
                 batch.BatchCommands.Add(command);
             }
-            using var reader = batch.ExecuteReader();
+            using var reader = token.CanBeCanceled
+                ? batch.ExecuteReaderAsync(token).GetAwaiter().GetResult()
+                : batch.ExecuteReader();
+            bool Read() => token.CanBeCanceled
+                ? reader.ReadAsync(token).GetAwaiter().GetResult()
+                : reader.Read();
+            bool NextResult() => token.CanBeCanceled
+                ? reader.NextResultAsync(token).GetAwaiter().GetResult()
+                : reader.NextResult();
             for (var index = 0; index < chunk.Length; index++)
             {
-                if (reader.FieldCount != 1 || !reader.Read())
+                if (reader.FieldCount != 1 || !Read())
                     throw new InvalidDataException("Missing calculated stage SMR.");
                 result.Add(chunk[index].Id, Amount(reader, 0));
-                if (reader.Read() || reader.NextResult() != (index + 1 < chunk.Length))
+                if (Read() || NextResult() != (index + 1 < chunk.Length))
                     throw new InvalidDataException("Unexpected calculated stage SMR result.");
             }
         }
@@ -424,11 +439,12 @@ public static partial class SqlServerStages
         MaterialsOfMany(conn, tx, [contractId])[contractId];
 
     private static Dictionary<long, decimal> MaterialsOfMany(SqlConnection conn, SqlTransaction tx,
-        IEnumerable<long> contractIds)
+        IEnumerable<long> contractIds, CancellationToken token = default)
     {
         var result = new Dictionary<long, decimal>();
         foreach (var ids in contractIds.Distinct().Chunk(251))
         {
+            token.ThrowIfCancellationRequested();
             using var command = new SqlCommand { Connection = conn, Transaction = tx };
             var names = AddStageMoneyIds(command, ids);
             command.CommandText =
@@ -437,11 +453,13 @@ public static partial class SqlServerStages
                 "SELECT sy.contract_id,p.qty,p.price FROM dbo.positions p " +
                 "JOIN dbo.systems sy ON sy.id=p.system_id " +
                 "WHERE sy.contract_id IN (" + names + ") AND p.parent_id IS NULL AND p.out_of_kp=0";
-            using var reader = command.ExecuteReader();
+            using var cancellation = SqlReadCancellation.Register(command, token);
+            using var reader = SqlReadCancellation.ExecuteReader(command, token);
             var rules = new Dictionary<long, bool>();
             foreach (var id in ids) result.Add(id, 0m);
             while (reader.Read())
             {
+                token.ThrowIfCancellationRequested();
                 var id = SqlInteger.ReadInt64(reader, 0);
                 if (rules.ContainsKey(id)) continue; // same first rule row as the scalar reader
                 var json = reader.IsDBNull(1) ? null : Convert.ToString(reader.GetValue(1), CultureInfo.InvariantCulture);
@@ -451,6 +469,7 @@ public static partial class SqlServerStages
                 throw new InvalidOperationException("Не получены материалы этапа.");
             while (reader.Read())
             {
+                token.ThrowIfCancellationRequested();
                 var id = SqlInteger.ReadInt64(reader, 0);
                 var qty = Amount(reader, 1);
                 var price = Amount(reader, 2);

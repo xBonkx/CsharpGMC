@@ -159,6 +159,10 @@ public static class SqlWriteClientAdmission
             !string.Equals(builder.InitialCatalog, "GmcSmetaPilot_SqlConcur_" + nonce[..12], StringComparison.Ordinal) ||
             !builder.IntegratedSecurity)
             throw new InvalidOperationException("Owned SQL concurrency fixture required.");
+        // Startup and every subsequent owned transport must target only the
+        // named LocalDB fixture, even if the primary connection fails.
+        if (!string.IsNullOrEmpty(builder.FailoverPartner))
+            throw new InvalidOperationException("Owned fixture does not admit a failover partner.");
     }
 
     // Administrative/review entry only: verify provenance within the caller's
