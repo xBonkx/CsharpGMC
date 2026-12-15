@@ -348,14 +348,14 @@ internal static class SqlSchema32StructuralChecks
         }
         catch(InvalidOperationException) { }
         var delayedRenameUndo=stageRedo.CreateInverse(session,stageRedone,Guid.NewGuid());
-        var peerStageRename=StageRename(0,"Peer renamed",peer);
-        var peerStageRenameAck=Applied(peerStageRename.Intent,peerStageRename);
+        var historyPeerStageRename=StageRename(0,"Peer renamed",peer);
+        var historyPeerStageRenameAck=Applied(historyPeerStageRename.Intent,historyPeerStageRename);
         Check(Execute(delayedRenameUndo.Intent,delayedRenameUndo).State==SqlWriteExecutionState.Rejected &&
             Stage(0).Name=="S1 stage parent — Peer renamed" &&
             Stage(1).Name=="S1 stage parent — Second renamed",
             "Stale stage rename inverse overwrote the peer's name.");
-        var peerStageRenameUndo=peerStageRename.CreateInverse(peer,peerStageRenameAck,Guid.NewGuid());
-        Applied(peerStageRenameUndo.Intent,peerStageRenameUndo);
+        var historyPeerStageRenameUndo=historyPeerStageRename.CreateInverse(peer,historyPeerStageRenameAck,Guid.NewGuid());
+        Applied(historyPeerStageRenameUndo.Intent,historyPeerStageRenameUndo);
         Check(Stage(0).Name=="S1 stage parent — First renamed",
             "Peer rename inverse did not preserve the previous own rename.");
         foreach(var index in new[]{2,3})
