@@ -6,7 +6,8 @@ when an owner has no rule, when the compact registry is not the same run as inve
 when no arguments are given, so a new writer cannot disappear into an unnamed remainder.
 
 Kind: W  = SQL write evidence in this owner (ExecuteNonQuery, bulk copy, DML/DDL literal)
-      WR = no write SQL itself, but calls a W/WR owner of the same file or type by name
+      WR = no write SQL itself, but calls a W/WR owner of the same file/type by name
+           or a source-reviewed qualified Core writer from the external CLI
       U  = no write evidence resolved; NOT proof of read-only behavior. Cross-type calls,
            generic execution and runtime reachability still require review.
 Generic names are never used as sinks: Execute may run reads; Add and Register also belong to
@@ -218,9 +219,15 @@ def has_write_evidence(method):
     return any(item["Kind"] in WRITE_EVIDENCE for item in method["Evidence"])
 
 
+def has_reviewed_cli_delegation(method):
+    return (method["File"] in ("src/GmcSmeta.Cli/SqlLive.cs", "src/GmcSmeta.Cli/Bench.cs")
+            and any(item["Kind"] == "ReviewedCliWriterCall" for item in method["Evidence"]))
+
+
 def write_paths(methods):
-    """Indices of owners with write SQL or with a named call to such an owner of the same file/type."""
-    reached = {index for index, method in enumerate(methods) if has_write_evidence(method)}
+    """Direct write evidence, reviewed CLI delegation, and same-file/type wrappers."""
+    reached = {index for index, method in enumerate(methods)
+               if has_write_evidence(method) or has_reviewed_cli_delegation(method)}
     sinks = {}
     for index in reached:
         method = methods[index]

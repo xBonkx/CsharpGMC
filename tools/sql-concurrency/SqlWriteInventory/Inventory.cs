@@ -78,6 +78,10 @@ public static class Inventory
                      "ExecuteSqlCommand" or "ExecuteSqlCommandAsync" or "SaveChanges" or "SaveChangesAsync")
                 Add(call, "GenericExecutionCandidate", name);
             if (name == "CreateCommand") Add(call, "CommandFactoryCandidate", name);
+            // External CLI uses these source-reviewed static Core calls without owning SQL.
+            // Retain the owner even when it has no other evidence (e.g. RestoreOnly).
+            if (ReviewedCliWriterCall(file, call.Expression) is { } delegated)
+                Add(call, "ReviewedCliWriterCall", delegated);
         }
         foreach (var creation in root.DescendantNodes().OfType<ObjectCreationExpressionSyntax>())
         {
@@ -172,6 +176,28 @@ public static class Inventory
         LocalFunctionStatementSyntax => "local",
         _ => "review"
     };
+
+    private static string? ReviewedCliWriterCall(string file, ExpressionSyntax expression)
+    {
+        if (file is not ("src/GmcSmeta.Cli/SqlLive.cs" or "src/GmcSmeta.Cli/Bench.cs") ||
+            expression is not MemberAccessExpressionSyntax { Expression: IdentifierNameSyntax receiver } member)
+            return null;
+
+        var type = receiver.Identifier.ValueText;
+        var method = member.Name.Identifier.ValueText;
+        // Exact qualified names from the reviewed CLI source. This is intentionally not
+        // a generic name-based cross-type inference or a semantic call graph.
+        return (type, method) switch
+        {
+            ("SqlServerActs", "SaveContractDiscount" or "Create" or "SaveDiscount" or "SaveSections" or "ToggleSigned" or "Delete")
+                or ("SqlServerUndo", "Apply")
+                or ("SqlServerWorkspace", "DeleteContract" or "DeleteObject")
+                or ("SqlServerTrash", "Restore")
+                or ("SqlServerDatabase", "SaveCell" or "AddPosition" or "AddSection")
+                => type + "." + method,
+            _ => null
+        };
+    }
 
     private static string CallName(ExpressionSyntax expression) => expression switch
     {

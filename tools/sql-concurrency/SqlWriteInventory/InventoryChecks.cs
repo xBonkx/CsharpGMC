@@ -83,6 +83,32 @@ internal static class InventoryChecks
         Check(!System.Text.Json.JsonSerializer.Serialize(secrets).Contains("secret-value"), "Source values not emitted");
         var constructors = Inventory.Analyze("src/Constructor.cs", "class C { C() { using var cmd = new SqlCommand(sql, conn); cmd.CommandText = sql; } }");
         Check(constructors.Methods.Single().Evidence.Select(e => e.Kind).ToHashSet().SetEquals(["CommandConstruction", "CommandTextAssignment"]), "Constructor and assignment retained");
+        var cli = Inventory.Analyze("src/GmcSmeta.Cli/SqlLive.cs", """
+            class SqlLive {
+                void RestoreOnly() => SqlServerTrash.Restore(cs, id, revision);
+                void Schema31Acceptance() { SqlServerActs.SaveContractDiscount(cs, id, 1, revision); SqlServerUndo.Apply(cs, id, before, after, true); }
+                void TrashRoundtrip() { SqlServerWorkspace.DeleteContract(cs, id, revision); SqlServerTrash.Restore(cs, id, revision); }
+                void Read() { Other.Restore(cs); SqlServerTrash.List(cs); Restore(); }
+                void Text() { var x = "SqlServerTrash.Restore(cs, id, revision)"; }
+            }
+            """);
+        Check(cli.Diagnostics.Length == 0, "CLI writer fixture parses");
+        Check(cli.Methods.Single(m => m.Owner.Contains("/RestoreOnly(")).Evidence.Single() is
+            { Kind: "ReviewedCliWriterCall", Name: "SqlServerTrash.Restore" }, "Delegated CLI-only writer retained");
+        Check(cli.Methods.Single(m => m.Owner.Contains("/Schema31Acceptance(")).Evidence
+            .Select(e => e.Name).ToHashSet().SetEquals(["SqlServerActs.SaveContractDiscount", "SqlServerUndo.Apply"]),
+            "Reviewed qualified cross-type calls retained");
+        Check(cli.Methods.Single(m => m.Owner.Contains("/TrashRoundtrip(")).Evidence
+            .Select(e => e.Name).ToHashSet().SetEquals(["SqlServerWorkspace.DeleteContract", "SqlServerTrash.Restore"]),
+            "Multiple external writer calls retained");
+        Check(cli.Methods.Length == 3, "Unqualified, other type, read and literal do not become writers");
+        var nonCli = Inventory.Analyze("src/Other.cs", "class C { void M() => SqlServerTrash.Restore(cs, id, rev); }");
+        Check(nonCli.Methods.Length == 0, "Reviewed CLI classification does not expand beyond reviewed files");
+        var bench = Inventory.Analyze("src/GmcSmeta.Cli/Bench.cs",
+            "class Bench { void Run() { SqlServerDatabase.SaveCell(cs, id, field, value, rev); SqlServerDatabase.AddPosition(cs, id); SqlServerDatabase.AddSection(cs, id); } }");
+        Check(bench.Methods.Single().Evidence.Select(e => e.Name).ToHashSet().SetEquals(
+            ["SqlServerDatabase.SaveCell", "SqlServerDatabase.AddPosition", "SqlServerDatabase.AddSection"]),
+            "Reviewed bench writer delegation retained");
         Console.WriteLine($"PASS: {count} syntax inventory checks; no database connections.");
     }
 }

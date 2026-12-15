@@ -51,6 +51,26 @@ class CoverageChecks(unittest.TestCase):
         self.assertEqual(coverage.write_paths([method("Db/Store", "ExecuteNonQuery"),
                          method("Other/Read", calls=["Store"], file="other.cs")]), {0})
 
+    def test_reviewed_cli_delegation_is_wrapper_not_direct_sql(self):
+        for file, owner, assignment in (
+                ("src/GmcSmeta.Cli/SqlLive.cs", "SqlLive/RestoreOnly()", "21"),
+                ("src/GmcSmeta.Cli/Bench.cs", "Bench/Run()", "29")):
+            with self.subTest(file=file):
+                item = method(owner, "ReviewedCliWriterCall", file=file)
+                item["Evidence"][0]["Name"] = "SqlServerTrash.Restore"
+                self.assertFalse(coverage.has_write_evidence(item))
+                self.assertEqual(coverage.write_paths([item]), {0})
+                code, result = self.generate([item])
+                row = next(csv.DictReader(io.StringIO(result)))
+                self.assertEqual((code, row["Kind"], row["Assignment"]), (0, "WR", assignment))
+
+    def test_reviewed_cli_evidence_does_not_expand_other_files(self):
+        item = method("Other/Restore()", "ReviewedCliWriterCall", file="src/Other.cs")
+        self.assertEqual(coverage.write_paths([item]), set())
+        item = method("SqlLive/RestoreOnly()", "ReviewedCliWriterCall", file="src/GmcSmeta.Cli/SqlLive.cs")
+        self.assertEqual(self.generate([item], lambda rows: rows[0].update(Evidence="changed"),
+                                       existing="previous report"), (1, "previous report"))
+
     def test_generic_sinks_not_propagated_even_when_wrapper(self):
         for generic in coverage.GENERIC_SINKS:
             with self.subTest(generic=generic):
