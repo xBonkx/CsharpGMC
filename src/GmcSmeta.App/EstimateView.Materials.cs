@@ -1273,7 +1273,8 @@ public partial class EstimateView
                 clearIds = [];
             if (ScopedMaterialsSelection("cost_color", colorIds) is null) colorIds = [];
         }
-        if ((scoped || ids.Count == 0) && clearIds.Length == 0 && colorIds.Length == 0)
+        var scopedRequest = scoped && ids.Count > 0 && ScopedMaterialsRequestReady;
+        if ((scoped || ids.Count == 0) && clearIds.Length == 0 && colorIds.Length == 0 && !scopedRequest)
         {
             e.Handled = true;
             return;
@@ -1320,6 +1321,11 @@ public partial class EstimateView
             Add("Подставить закуп из справочника (где пусто)", MaterialsCatalog_Click, "Book");
             Add(ids.Count > 1 ? $"Поставщик для выделенных… ({ids.Count})" : "Поставщик для выделенных…",
                 MaterialsSupplier_Click, "Building");
+            Add("Заявка поставщику…", MaterialsRequest_Click, "File");
+        }
+        else if (scopedRequest)
+        {
+            if (menu.Items.Count > 0) menu.Items.Add(new Separator());
             Add("Заявка поставщику…", MaterialsRequest_Click, "File");
         }
         if (colorIds.Length > 0)
@@ -1612,6 +1618,11 @@ public partial class EstimateView
 
     private async void MaterialsRequest_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedReadNonce is not null)
+        {
+            await OpenScopedMaterialsRequestAsync();
+            return;
+        }
         if (!MaterialsSnapshotReady) return;
         var expectedRevision = _materialsRevision;
         var supplier = ((GridSelectionScope.ContainsCell(MaterialsGrid, MaterialsGrid.CurrentCell)
