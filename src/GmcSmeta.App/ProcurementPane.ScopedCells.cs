@@ -171,8 +171,7 @@ public partial class ProcurementPane
     {
         originals = [];
         if (!CanStartScopedBuyCell || _scopedBuySnapshot is not { } basis ||
-            _publishedBuyDetailInput is null || GridEditInteraction.HasPendingEdit(BuyGrid) ||
-            SelectedHistoryRow() is not { } row || !CurrentDetailTarget(row)) return false;
+            _publishedBuyDetailInput is null || SelectedHistoryRow() is not { } row || !CurrentDetailTarget(row)) return false;
         var found = new List<SqlProcurementFieldOriginal>(ScopedDetailFields.Length);
         foreach (var field in ScopedDetailFields)
         {
@@ -194,7 +193,7 @@ public partial class ProcurementPane
     private void SaveScopedBuyDetails()
     {
         if (_scopedBuySnapshot is not { } basis || _publishedBuyDetailInput is not { } published ||
-            !TryGetScopedBuyDetails(out var originals))
+            GridEditInteraction.HasPendingEdit(BuyGrid) || !TryGetScopedBuyDetails(out var originals))
         { SetStatus("Поля относятся к другой позиции или пока недоступны."); return; }
         try
         {
