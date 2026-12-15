@@ -288,8 +288,13 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
 
     internal long ReadRemovedId(SqlConnection conn,SqlTransaction tx,CancellationToken token=default)
     {
-        if(reverse is not { Delete:true }) throw new InvalidOperationException("Not a root removal receipt.");
-        return ReadRemovedId(conn,tx,Intent.OperationId,token);
+        if(reverse is not { Delete:true } removal) throw new InvalidOperationException("Not a root removal receipt.");
+        var id=ReadRemovedId(conn,tx,Intent.OperationId,token);
+        // Recovery must prove the same physical ID as the immutable removal
+        // intent, not just an absent row named by a surviving audit marker.
+        if(id!=removal.PositionId)
+            throw new SqlWriteDependencyException("Removed position identity differs from the confirmed intent.");
+        return id;
     }
 
     private long ReadRemovedId(SqlConnection conn,SqlTransaction tx,Guid operation,CancellationToken token=default)
