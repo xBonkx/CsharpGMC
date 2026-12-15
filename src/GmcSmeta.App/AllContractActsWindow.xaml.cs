@@ -259,12 +259,18 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         var launchCursor = OwnedLaunchCursor?.Invoke();
         SqlWriteFeedCursor? acceptedCursor = null;
         bool? completed = null;
+        var incompleteOwnedBind = false;
+        bool RequestCurrent() => !(token.IsCancellationRequested || _closed || version != _requestVersion) &&
+            ReferenceEquals(_readCancellation, cancellation) &&
+            ReferenceEquals(launchCursor, OwnedLaunchCursor?.Invoke());
         try
         {
             ReportRefreshStarting?.Invoke(this, EventArgs.Empty);
+            if (!RequestCurrent()) return;
             UpdateSelectedButtons();
-            if (token.IsCancellationRequested || _closed || version != _requestVersion) return;
+            if (!RequestCurrent()) return;
             OverviewStatus.Text = "Загружаю акты из SQL Server…";
+            if (!RequestCurrent()) return;
             var requiredCursor = RequiredOverviewCursor(displayedCursor,observedCursor,launchCursor);
             var loaded = prefetched ?? await Task.Run(async () =>
             {
@@ -286,8 +292,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
 
                 return new OverviewLoad(snapshot,grouped,rows,null,null,false,null);
             }, token);
-            if (token.IsCancellationRequested || _closed || version != _requestVersion ||
-                !ReferenceEquals(launchCursor,OwnedLaunchCursor?.Invoke())) return;
+            if (!RequestCurrent()) return;
             var (scope,groups,views,basis,cursor,editable,kinds) = loaded;
             if (_scopedNonce is not null)
             {
@@ -306,23 +311,35 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 OverviewStatus.Text = _acts.Count == 0 ? "Актов по договору и ДС пока нет."
                     : $"{_acts.Count} КС-2 · {_groups.Count} КС-3 по договору и ДС";
                 StartupTrace.Mark("ks_tree_revision_hit");
+                if (!RequestCurrent()) return;
                 completed = true;
                 return;
             }
-            _scope = scope;
-
-            _scopedBasis=basis; _scopedCursor=cursor; _scopedGroupEnabled=editable && !OwnedNavigationOnly;
-            _scopedOverviewFeedCursor=cursor; _scopedOverviewFeedKinds=kinds;
+            if (_scopedNonce is not null)
+            {
+                // Rebinding can synchronously re-enter the host. Do not make
+                // either the old or the new basis writable until it completes.
+                incompleteOwnedBind = true;
+                _scope = null;
+                _scopedBasis=null; _scopedCursor=null; _scopedGroupEnabled=false;
+                _scopedOverviewFeedKinds=null;
+            }
+            else _scope = scope;
             var acts = scope.Acts;
             _acts = acts;
             _groups = groups!;
             _rowViews = views!;
             _visibleGroups = null;
             PublishTreeRows();
-            if (token.IsCancellationRequested || _closed || version != _requestVersion) return;
+            if (!RequestCurrent() || incompleteOwnedBind && !ReferenceEquals(_visibleGroups, _groups)) return;
+            _scope = scope;
+            _scopedBasis=basis; _scopedCursor=cursor; _scopedGroupEnabled=editable && !OwnedNavigationOnly;
+            _scopedOverviewFeedCursor=cursor; _scopedOverviewFeedKinds=kinds;
+            incompleteOwnedBind = false;
             OverviewStatus.Text = CompleteConfirmedGroupReadback(basis,cursor) ?? (acts.Count == 0
                 ? "Актов по договору и ДС пока нет."
                 : $"{acts.Count} КС-2 · {_groups.Count} КС-3 по договору и ДС");
+            if (!RequestCurrent()) return;
             completed = true;
         }
         catch (Exception) when (token.IsCancellationRequested)
@@ -332,7 +349,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         }
         catch (Exception ex)
         {
-            if (!_closed && version == _requestVersion)
+            if (RequestCurrent())
             {
                 // A failed refresh can indicate a changed legal mapping. Never
                 // keep showing the previous scope as if it were still valid.
@@ -350,6 +367,8 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 _groupSelected = false;
                 _markedIds.Clear();
                 PublishTreeRows();
+                if (!RequestCurrent()) return;
+                incompleteOwnedBind = false;
                 OverviewStatus.Text = (_confirmedGroupReadback is not null
                     ? "Запись КС-3 подтверждена SQL. Обновите список, не повторяйте операцию: "
                     : "Ошибка чтения актов: ") + ex.Message;
@@ -361,14 +380,20 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             if (ReferenceEquals(_readCancellation, cancellation)) _readCancellation = null;
             if (!_closed && version == _requestVersion)
             {
+                if (incompleteOwnedBind)
+                {
+                    _refreshRequested = true;
+                    _forceRefreshRequested = true;
+                }
                 _loading = false;
                 UpdateSelectedButtons();
-                if (!_mutating && _refreshRequested)
+                if (!_closed && version == _requestVersion)
                 {
-                    ReplayRefreshRequest();
+                    if (!_mutating && _refreshRequested)
+                        ReplayRefreshRequest();
+                    else if (completed is bool success)
+                        OverviewReadCompleted?.Invoke(this, success);
                 }
-                else if (completed is bool success)
-                    OverviewReadCompleted?.Invoke(this, success);
             }
         }
     }
