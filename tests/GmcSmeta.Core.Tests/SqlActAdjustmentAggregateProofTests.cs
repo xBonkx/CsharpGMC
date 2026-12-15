@@ -88,6 +88,18 @@ public sealed class SqlActAdjustmentAggregateProofTests
             custom with { SpecialForm=tag with { VatRateBits=BitConverter.DoubleToInt64Bits(21d) } },
             custom with { SpecialForm=tag with { RowsExact=false } } })
             Assert.Throws<InvalidDataException>(()=>SqlActAdjustmentCommand.RequirePersistedIdentity(custom,native,changed));
+        foreach(var identity in new[] { ordinary,custom })
+        {
+            var original=new SqlActAdjustmentCommand.Original(identity,5,native,"projection",0,
+                "native-lines","native-header",tag.Id);
+            var command=SqlActAdjustmentCommand.Discount(Guid.NewGuid().ToString("N"),original,
+                "percent",3m,Guid.NewGuid(),Guid.NewGuid());
+            var scope=command.PrepareScope(command.Intent);
+            Assert.Contains(scope.Requests,r=>r.Key==new SqlWriteScopeKey(SqlWriteEntity.Object,
+                identity.ObjectId,SqlWriteScopeRole.Identity) && r.Mode==SqlWriteLockMode.Shared);
+            Assert.Contains(scope.Requests,r=>r.Key==new SqlWriteScopeKey(SqlWriteEntity.Tag,
+                tag.Id,SqlWriteScopeRole.Identity) && r.Mode==SqlWriteLockMode.Shared);
+        }
         SqlActAdjustmentCommand.RequirePersistedHeader("native-header","native-header");
         Assert.Throws<InvalidDataException>(()=>SqlActAdjustmentCommand.RequirePersistedHeader("native-header","different"));
     }
