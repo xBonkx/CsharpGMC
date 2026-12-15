@@ -56,12 +56,24 @@ public sealed class KsWorkspaceReuseSourceTests
 
         var scoped = Source("AllContractActsWindow.ScopedWrites.cs");
         var attach = scoped.IndexOf("owner.Closing+=ProtectGroupWrite;", StringComparison.Ordinal);
-        var prepare = scoped.IndexOf("var command=await Task.Run(()=>build(basis));", StringComparison.Ordinal);
+        var prepare = scoped.IndexOf("var (command,prepared)=await Task.Run(()=>", StringComparison.Ordinal);
         var dispatch = scoped.IndexOf("_pendingScopedGroup=prepared;", StringComparison.Ordinal);
         Assert.True(attach >= 0 && prepare > attach && dispatch > prepare);
         Assert.Contains("Window.GetWindow(this) is not { } owner", scoped[..attach]);
-        Assert.Contains("!IsLoaded || !_mutating || !ReferenceEquals(Window.GetWindow(this),owner)", scoped[prepare..dispatch]);
-        Assert.Contains("!ReferenceEquals(scope,_scope) || !HasGroupWriteSnapshot(scope)", scoped[prepare..dispatch]);
+        Assert.Contains("!IsLoaded || !CanRead || !_mutating || !ReferenceEquals(Window.GetWindow(this),owner)", scoped[prepare..dispatch]);
+        Assert.Contains("!ReferenceEquals(scope,_scope) || !ReferenceEquals(basis,_scopedBasis)", scoped[prepare..dispatch]);
+        Assert.Contains("!ReferenceEquals(displayed,_scopedCursor) || !ReferenceEquals(observed,_scopedOverviewFeedCursor)", scoped[prepare..dispatch]);
+        Assert.Contains("prepared.Intent.ClientSessionId!=_groupSession", scoped[prepare..dispatch]);
+        Assert.Contains("prepared.Intent.ProtocolEpoch!=displayed.ProtocolEpoch", scoped[prepare..dispatch]);
+        Assert.Contains("SqlWriteExecutor.Prepare(built.Intent,built)", scoped[prepare..dispatch]);
+        Assert.Contains("_scopedCursor is { IsPartial:false } displayed && displayed.ProtocolEpoch==basis.Epoch", scoped[..attach]);
+        Assert.Contains("_scopedOverviewFeedCursor.IsCompletedContinuationOf(displayed)", scoped[..attach]);
+        var reserve = scoped.IndexOf("reservation=_groupOrder.Reserve();", dispatch, StringComparison.Ordinal);
+        var enqueue = scoped.IndexOf("queue.EnqueueScoped(prepared,reservation)", reserve, StringComparison.Ordinal);
+        var drain = scoped.IndexOf("finally { await queue.SealScopedAndDrainAsync(); }", enqueue, StringComparison.Ordinal);
+        Assert.True(dispatch < reserve && reserve < enqueue && enqueue < drain);
+        Assert.Contains("if(reservation is null || !reservation.HasQueueAdmission)", scoped[enqueue..drain]);
+        Assert.Contains("reservation?.DiscardIfUnused();", scoped[enqueue..drain]);
         var refused = scoped.IndexOf("else if(!ack.Saved && result is null)", StringComparison.Ordinal);
         var reconcile = scoped.IndexOf("SqlWriteExecutor.ReconcileOwnedSchema32", StringComparison.Ordinal);
         Assert.True(refused >= 0 && reconcile > refused);
