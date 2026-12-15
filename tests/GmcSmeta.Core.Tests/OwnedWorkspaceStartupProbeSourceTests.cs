@@ -244,11 +244,60 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
             "_ownedProfileRoot = RequireUnredirectedProfilePath(", "ConfigureIsolatedProfile(lease.ConnectionString);");
         Assert.Contains("ProfileRoot => _ownedProfileRoot ?? DemoProfileRoot.Value;", demo);
         Assert.Contains("Active => OwnedShellActive || IsRequested", demo);
-        Assert.Contains("builder.ConnectionString, _ownedConnectionString, StringComparison.Ordinal", demo);
+        Assert.Contains("_ownedBinding = new OwnedSessionBinding(lease.ConnectionString, lease.Nonce, lease.Cursor);", demo);
+        Assert.Contains("RequireOwnedProcessTarget(builder);", demo);
+        Assert.Contains("!_target.EquivalentTo(ComparableTarget(candidate))", demo);
         var database = Source("SqlServerDatabase.cs", "GmcSmeta.Core", "Db");
         AssertOrdered(database, "private static SqlConnectionStringBuilder BuildGuardedConnectionString(",
             "if (GmcSmeta.Core.Demo.DemoMode.OwnedShellActive)",
             "throw new InvalidOperationException", "var builder = new SqlConnectionStringBuilder");
+    }
+
+    [Fact]
+    public void ReconnectUsesLaunchBindingAndLegacyRevisionsRejectBeforeSql()
+    {
+        var admission = Source("SqlWriteClientAdmission.cs", "GmcSmeta.Core", "Db");
+        AssertOrdered(admission, "private static void RequireScopedPilot(SqlConnectionStringBuilder builder)",
+            "DemoMode.RequireOwnedProcessTarget(builder);");
+        AssertOrdered(admission, "internal static void RequireScopedPilot(SqlConnection connection)",
+            "RequireScopedPilot(builder);", "DemoMode.OwnedShellActive && (builder.Pooling || builder.ConnectRetryCount != 0",
+            "builder.Enlist || builder.MultipleActiveResultSets", "connection.State != ConnectionState.Open");
+        AssertOrdered(admission, "internal static void RequireOwnedFixtureTarget(", "DemoMode.RequireOwnedProcessNonce(nonce);",
+            "RequireScopedPilot(builder);");
+        foreach (var method in new[] { "public static void RequireLegacyWriteAdmission(",
+            "internal static string? LockLegacyRevision(", "internal static string ReadLegacyRevision(",
+            "internal static async Task<string> ReadLegacyRevisionAsync(", "public static void RequireLegacyWorkspace(" })
+            AssertOrdered(admission, method, "RequireLegacyProcess();", "using var command");
+        var database = Source("SqlServerDatabase.cs", "GmcSmeta.Core", "Db");
+        AssertOrdered(database, "public static string Revision(DbConnection conn)", "RequireLegacyProcess();", "conn.CreateCommand()");
+        AssertOrdered(database, "public static async Task<string> RevisionAsync(", "RequireLegacyProcess();", "conn.CreateCommand()");
+        var startup = Source("SqlWorkspaceStartupAdmission.cs", "GmcSmeta.Core", "Db");
+        AssertOrdered(startup, "case SqlWorkspaceStartupProtocol.Legacy when", "RequireLegacyProcess();",
+            "case SqlWorkspaceStartupProtocol.OwnedSchema32 when", "RequireOwnedFixtureTarget(connectionString, ownedNonce);",
+            "DemoMode.RequireOwnedProcessEpoch(epoch);");
+    }
+
+    [Fact]
+    public void ReconnectGenerationGuardDoesNotDiscardPreviouslyConfirmedTerminalReceipts()
+    {
+        var admission = Source("SqlWriteClientAdmission.cs", "GmcSmeta.Core", "Db");
+        AssertOrdered(admission, "internal static void RequireOwnedFixture(", "RequireOwnedFixtureTarget(conn.ConnectionString, nonce);",
+            "tx.IsolationLevel == IsolationLevel.Snapshot", "SqlWriteProtocolAdmission.BindOwnedLaunchGeneration(identity)",
+            "identity.ExecuteScalar()");
+        var protocol = Source("SqlWriteProtocolAdmission.cs", "GmcSmeta.Core", "Db");
+        AssertOrdered(protocol, "internal static void AppendRequireEpoch(", "DemoMode.RequireOwnedProcessEpoch(epoch);",
+            "BindOwnedLaunchGeneration(command)", "command.Parameters.Add(\"@epoch\"");
+        AssertOrdered(protocol, "internal static void AppendEnter(", "if (schema32FixtureNonce is null) SqlWriteClientAdmission.RequireLegacyProcess();",
+            "else DemoMode.RequireOwnedProcessNonce(schema32FixtureNonce);", "AppendRequireEpoch(command, intent);");
+        var preparation = Source("SqlWritePreparation.cs", "GmcSmeta.Core", "Db");
+        AssertOrdered(preparation, "SqlWriteReceiptStore.AppendLookup(command, intent);",
+            "command.CommandText += \"IF @@ROWCOUNT=0 BEGIN \"", "SqlWriteProtocolAdmission.AppendEnter(command, intent",
+            "SqlWriteProtocolAdmission.AppendRequireEpoch(command, intent);", "command.CommandText += \" END; \"");
+        var feed = Source("SqlWriteNotificationFeed.cs", "GmcSmeta.Core", "Db");
+        AssertOrdered(feed, "private static SqlWriteFeedPage ReadCore(", "if (!DemoMode.OwnedProcessCursorAllowed(cursor))",
+            "reason: \"StartupGenerationChanged\"", "var metadata = ReadMetadata(");
+        AssertOrdered(feed, "private static Metadata ReadMetadata(", "reader.NextResult()", "DemoMode.OwnedShellActive",
+            "DemoMode.OwnedProcessCursorAllowed(", "return metadata with { Ready = false };", "return metadata;");
     }
 
     [Fact]

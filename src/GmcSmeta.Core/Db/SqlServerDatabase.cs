@@ -99,6 +99,7 @@ public static partial class SqlServerDatabase
 
     public static string Revision(DbConnection conn)
     {
+        SqlWriteClientAdmission.RequireLegacyProcess();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = SqlWriteClientAdmission.LegacyRevisionSql;
         return SqlWriteClientAdmission.DecodeLegacyRevision(cmd.ExecuteScalar());
@@ -109,6 +110,7 @@ public static partial class SqlServerDatabase
         DbTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
+        SqlWriteClientAdmission.RequireLegacyProcess();
         using var cmd = conn.CreateCommand();
         cmd.Transaction = transaction;
         cmd.CommandText = SqlWriteClientAdmission.LegacyRevisionSql;

@@ -1,5 +1,6 @@
 using System.Data;
 using System.Data.SqlTypes;
+using GmcSmeta.Core.Demo;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -154,6 +155,11 @@ public static class SqlWriteNotificationFeed
     {
         ArgumentNullException.ThrowIfNull(cursor);
         token.ThrowIfCancellationRequested();
+        if (!DemoMode.OwnedProcessCursorAllowed(cursor))
+        {
+            minimum = 0;
+            return new(cursor, [], reason: "StartupGenerationChanged");
+        }
         var metadata = ReadMetadata(connection, transaction, token, requireCompleteGuardCoverage);
         minimum = metadata.Minimum;
         if (!metadata.Ready) return new(cursor, [], reason: "TrackingOrJournalAdmissionUnavailable");
@@ -323,6 +329,9 @@ public static class SqlWriteNotificationFeed
         // on the empty-window/initial-bootstrap shortcut.
         if (reader.NextResult()) throw new InvalidDataException("Unexpected notification metadata result.");
         token.ThrowIfCancellationRequested();
+        if (metadata.Ready && DemoMode.OwnedShellActive && !DemoMode.OwnedProcessCursorAllowed(
+                new SqlWriteFeedCursor(metadata.Epoch, metadata.Current, metadata.Begin, metadata.Table)))
+            return metadata with { Ready = false };
         return metadata;
     }
 }

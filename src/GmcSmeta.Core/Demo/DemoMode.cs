@@ -14,8 +14,76 @@ public static class DemoMode
     public const string LocalServer = @"lpc:.";
     public const string Marker = "gmc_demo_ready";
     private static string? _ownedProfileRoot;
-    private static string? _ownedConnectionString;
+    private static OwnedSessionBinding? _ownedBinding;
     internal static bool OwnedShellActive => _ownedProfileRoot is not null;
+    // The binding is published only by ConfigureOwnedProcess, before WPF starts.
+    // No reconnect or configuration reload can replace it.
+    private static OwnedSessionBinding? CurrentOwnedBinding => OwnedShellActive
+        ? _ownedBinding ?? throw new InvalidOperationException("Owned shell binding is unavailable.")
+        : null;
+
+    internal static SqlWriteFeedCursor? OwnedLaunchCursor => CurrentOwnedBinding?.Cursor;
+    internal static void RequireOwnedProcessTarget(SqlConnectionStringBuilder builder) =>
+        CurrentOwnedBinding?.RequireTarget(builder);
+    internal static void RequireOwnedProcessNonce(string nonce) =>
+        CurrentOwnedBinding?.RequireNonce(nonce);
+    internal static void RequireOwnedProcessEpoch(Guid epoch) =>
+        CurrentOwnedBinding?.RequireEpoch(epoch);
+    internal static bool OwnedProcessCursorAllowed(SqlWriteFeedCursor cursor) =>
+        CurrentOwnedBinding?.AllowsCursor(cursor) ?? true;
+
+    internal sealed class OwnedSessionBinding
+    {
+        private readonly SqlConnectionStringBuilder _target;
+        private readonly string _nonce;
+
+        internal OwnedSessionBinding(string connectionString, string nonce, SqlWriteFeedCursor cursor)
+        {
+            if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || cursor.IsPartial)
+                throw new InvalidOperationException("Exact complete owned startup binding required.");
+            _target = ComparableTarget(new SqlConnectionStringBuilder(connectionString));
+            _nonce = nonce;
+            Cursor = cursor;
+        }
+
+        internal SqlWriteFeedCursor Cursor { get; }
+
+        // OpenOwnedFixtureTransport sets exactly these transport options on
+        // every physical open. Ignore only those overrides, not endpoint,
+        // security options or any other connection-string setting.
+        private static SqlConnectionStringBuilder ComparableTarget(SqlConnectionStringBuilder builder) =>
+            new(builder.ConnectionString)
+            {
+                ConnectTimeout = 5, ConnectRetryCount = 0, Pooling = false, Enlist = false,
+                ApplicationName = "GMC S1 owned fixture"
+            };
+
+        internal void RequireTarget(SqlConnectionStringBuilder candidate)
+        {
+            if (!string.Equals(candidate.DataSource, _target.DataSource, StringComparison.Ordinal) ||
+                !string.Equals(candidate.InitialCatalog, _target.InitialCatalog, StringComparison.Ordinal) ||
+                !_target.EquivalentTo(ComparableTarget(candidate)))
+                throw new InvalidOperationException("Owned shell target cannot be replaced.");
+        }
+
+        internal void RequireNonce(string nonce)
+        {
+            if (!string.Equals(nonce, _nonce, StringComparison.Ordinal))
+                throw new InvalidOperationException("Owned shell fixture nonce cannot be replaced.");
+        }
+
+        internal void RequireEpoch(Guid epoch) =>
+            SqlWorkspaceStartupAdmission.RequireEpoch(Cursor.ProtocolEpoch, epoch);
+
+        // A paged feed can remain partial, but it cannot originate before the
+        // admitted complete launch cursor or from a new tracking generation.
+        internal bool AllowsCursor(SqlWriteFeedCursor cursor) =>
+            cursor.ProtocolEpoch == Cursor.ProtocolEpoch &&
+            cursor.TrackingStartVersion == Cursor.TrackingStartVersion &&
+            cursor.JournalTableObjectId == Cursor.JournalTableObjectId &&
+            cursor.Version >= Cursor.Version;
+    }
+
     public static bool Active => OwnedShellActive || IsRequested(Environment.GetCommandLineArgs().Skip(1));
     public static bool SmokeTest => IsSmokeRequested(Environment.GetCommandLineArgs().Skip(1));
     public static bool IsSmokeRequested(IEnumerable<string> args)
@@ -253,7 +321,7 @@ public static class DemoMode
             SqlWorkspaceStartupProtocol.OwnedSchema32, lease.Nonce, lease.Cursor.ProtocolEpoch);
         var root = Path.Combine(localData, "GMC-Smeta-Demo", "CSharp", "owned-s01-profiles");
         _ = ProtectedExportRoots;
-        _ownedConnectionString = new SqlConnectionStringBuilder(lease.ConnectionString).ConnectionString;
+        _ownedBinding = new OwnedSessionBinding(lease.ConnectionString, lease.Nonce, lease.Cursor);
         _ownedProfileRoot = RequireUnredirectedProfilePath(root, Path.Combine(root, lease.Nonce));
         ConfigureIsolatedProfile(lease.ConnectionString);
     }
@@ -290,8 +358,7 @@ public static class DemoMode
     {
         if (OwnedShellActive)
         {
-            if (!string.Equals(builder.ConnectionString, _ownedConnectionString, StringComparison.Ordinal))
-                throw new InvalidOperationException("Owned shell target cannot be replaced.");
+            RequireOwnedProcessTarget(builder);
             return;
         }
         var items = args.ToArray();

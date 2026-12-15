@@ -1,5 +1,6 @@
 using System.Data;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Demo;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Tests;
@@ -439,6 +440,76 @@ public sealed class SqlWriteClientAdmissionTests
         Assert.Throws<InvalidOperationException>(() =>
             SqlWorkspaceStartupAdmission.RequireTarget(cs, SqlWorkspaceStartupProtocol.OwnedSchema32, nonce, Guid.NewGuid()));
         Assert.Throws<InvalidOperationException>(() => SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce));
+    }
+
+    [Fact]
+    public void OwnedProcessBindingRejectsAnotherValidFixtureBeforeTransport()
+    {
+        const string nonce = "90abcdef1234567890abcdef12345678";
+        const string cs = @"Server=(localdb)\GmcSqlConcur_12345678;Database=GmcSmetaPilot_SqlConcur_90abcdef1234;Integrated Security=True;";
+        var launch = new SqlWriteFeedCursor(Guid.NewGuid(), 20, 10, 12);
+        var binding = new DemoMode.OwnedSessionBinding(cs, nonce, launch);
+        binding.RequireTarget(new SqlConnectionStringBuilder(cs));
+        binding.RequireTarget(new SqlConnectionStringBuilder(cs)
+        {
+            ConnectTimeout = 5, ConnectRetryCount = 0, Pooling = false,
+            Enlist = false, ApplicationName = "GMC S1 schema review"
+        });
+        binding.RequireTarget(new SqlConnectionStringBuilder(@"Integrated Security=True;Initial Catalog=GmcSmetaPilot_SqlConcur_90abcdef1234;Data Source=(localdb)\GmcSqlConcur_12345678;"));
+        binding.RequireNonce(nonce);
+        Assert.Throws<InvalidOperationException>(() => binding.RequireNonce("90abcdef1234567890abcdef12345679"));
+        Assert.Throws<InvalidOperationException>(() => binding.RequireTarget(
+            new SqlConnectionStringBuilder(cs.Replace("12345678;", "87654321;"))));
+        Assert.Throws<InvalidOperationException>(() => binding.RequireTarget(
+            new SqlConnectionStringBuilder(cs.Replace("90abcdef1234;", "90abcdef1235;"))));
+        Assert.Throws<InvalidOperationException>(() => binding.RequireTarget(
+            new SqlConnectionStringBuilder(cs) { IntegratedSecurity = false }));
+        Assert.Throws<InvalidOperationException>(() => binding.RequireTarget(
+            new SqlConnectionStringBuilder(cs) { TrustServerCertificate = true }));
+        Assert.Throws<InvalidOperationException>(() => binding.RequireTarget(
+            new SqlConnectionStringBuilder(cs) { MultipleActiveResultSets = true }));
+    }
+
+    [Fact]
+    public void OwnedProcessBindingRejectsNewEpochTrackingGenerationAndRewoundFloor()
+    {
+        const string nonce = "90abcdef1234567890abcdef12345678";
+        const string cs = @"Server=(localdb)\GmcSqlConcur_12345678;Database=GmcSmetaPilot_SqlConcur_90abcdef1234;Integrated Security=True;";
+        var epoch = Guid.NewGuid();
+        var launch = new SqlWriteFeedCursor(epoch, 20, 10, 12);
+        var binding = new DemoMode.OwnedSessionBinding(cs, nonce, launch);
+        binding.RequireEpoch(epoch);
+        Assert.Throws<InvalidOperationException>(() => binding.RequireEpoch(Guid.NewGuid()));
+        Assert.True(binding.AllowsCursor(launch));
+        Assert.True(binding.AllowsCursor(new SqlWriteFeedCursor(epoch, 21, 10, 12)));
+        Assert.True(binding.AllowsCursor(new SqlWriteFeedCursor(epoch, 20, 10, 12, 22, 21, Guid.NewGuid())));
+        Assert.False(binding.AllowsCursor(new SqlWriteFeedCursor(epoch, 19, 10, 12)));
+        Assert.False(binding.AllowsCursor(new SqlWriteFeedCursor(Guid.NewGuid(), 21, 10, 12)));
+        Assert.False(binding.AllowsCursor(new SqlWriteFeedCursor(epoch, 21, 11, 12)));
+        Assert.False(binding.AllowsCursor(new SqlWriteFeedCursor(epoch, 21, 10, 13)));
+        Assert.Throws<InvalidOperationException>(() => new DemoMode.OwnedSessionBinding(cs, nonce,
+            new SqlWriteFeedCursor(epoch, 20, 10, 12, 22, 21, Guid.NewGuid())));
+    }
+
+    [Fact]
+    public void PinnedGenerationUsesOneParameterizedProofWithoutRetentionFloorOrStandaloneChanges()
+    {
+        using var unbound = new SqlCommand();
+        Assert.Equal("", SqlWriteProtocolAdmission.BindOwnedLaunchGeneration(unbound, null));
+        Assert.Empty(unbound.Parameters.Cast<SqlParameter>());
+        using var command = new SqlCommand();
+        var launch = new SqlWriteFeedCursor(Guid.NewGuid(), 20, 10, 12);
+        var guard = SqlWriteProtocolAdmission.BindOwnedLaunchGeneration(command, launch);
+        Assert.Contains("launchProtocol.epoch=@s01LaunchEpoch", guard);
+        Assert.Contains("launchTracking.begin_version=@s01LaunchBegin", guard);
+        Assert.Contains("launchTracking.object_id=@s01LaunchTable", guard);
+        Assert.Contains("CHANGE_TRACKING_CURRENT_VERSION()>=@s01LaunchFloor", guard);
+        Assert.DoesNotContain("CHANGE_TRACKING_MIN_VALID_VERSION", guard);
+        Assert.Equal(4, command.Parameters.Count);
+        Assert.Equal(launch.ProtocolEpoch, Assert.IsType<Guid>(command.Parameters["@s01LaunchEpoch"].Value));
+        Assert.Equal(launch.TrackingStartVersion, Assert.IsType<long>(command.Parameters["@s01LaunchBegin"].Value));
+        Assert.Equal(launch.JournalTableObjectId, Assert.IsType<int>(command.Parameters["@s01LaunchTable"].Value));
+        Assert.Equal(launch.Version, Assert.IsType<long>(command.Parameters["@s01LaunchFloor"].Value));
     }
 
     [Theory]

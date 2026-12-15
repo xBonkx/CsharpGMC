@@ -52,10 +52,12 @@ internal static class SqlWorkspaceStartupAdmission
         switch (protocol)
         {
             case SqlWorkspaceStartupProtocol.Legacy when ownedNonce is null && expectedEpoch is null:
+                SqlWriteClientAdmission.RequireLegacyProcess();
                 return; // Normal legacy storage/schema and footprint checks still run on the opened connection.
             case SqlWorkspaceStartupProtocol.OwnedSchema32 when ownedNonce is not null &&
                 expectedEpoch is Guid epoch && epoch != Guid.Empty:
                 SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, ownedNonce);
+                DemoMode.RequireOwnedProcessEpoch(epoch);
                 return;
             default:
                 throw new InvalidOperationException("Explicit and consistent startup protocol evidence required.");
