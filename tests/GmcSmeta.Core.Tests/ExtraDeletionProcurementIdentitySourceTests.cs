@@ -41,7 +41,7 @@ public sealed class ExtraDeletionProcurementIdentitySourceTests
         Assert.Contains("internal void VerifyTerminalDeletion(", deletion);
         var proof = deletion[deletion.IndexOf("internal void VerifyTerminalDeletion(", StringComparison.Ordinal)..
             deletion.IndexOf("internal bool CaptureConfirmedAbsence(", StringComparison.Ordinal)];
-        Assert.Contains("ReadExtraDeleteOwner(", proof);
+        Assert.Contains("ReadIndependentExtraDeleteOwner(", proof);
         Assert.Contains("SequenceEqual(expectedOrders)", proof);
         Assert.Contains("ExtraDeletionAbsent(conn, tx, ids, default, procurementIds)", proof);
         Assert.Contains("FROM dbo.systems sy", deletion);
@@ -49,5 +49,32 @@ public sealed class ExtraDeletionProcurementIdentitySourceTests
         Assert.Contains("seenSystems.SetEquals(systems)", deletion);
         Assert.Contains("bool allowIndependentStage = false", deletion);
         Assert.Contains("positions && !reader.IsDBNull(reader.GetOrdinal(\"stage_src\"))", deletion);
+        Assert.Contains("ReadIndependentExtraDeleteOwner(conn, tx, contract, default) != owner", proof);
+        var apply = deletion[deletion.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal)..
+            deletion.IndexOf("internal void VerifyTerminalDeletion(", StringComparison.Ordinal)];
+        Assert.Contains("ReadIndependentExtraDeleteOwner(conn, tx, contract, default) != owner", apply);
+        Assert.Contains("new(SqlWriteEntity.Contract, identity.ContractId, \"stage_sum\"), owner.StageTarget", deletion);
+    }
+
+    [Fact]
+    public void ExtraDeletionHasNarrowIndependentOwnerQueryWithoutWeakeningStructuralOrSignedKsGuards()
+    {
+        var general = GmcSmeta.Core.Db.SqlSectionOrderOriginal.OwnedIdentitySql;
+        var extra = GmcSmeta.Core.Db.SqlSectionOrderOriginal.IndependentExtraDeleteIdentitySql;
+        Assert.Contains("c.stage_of IS NULL OR c.stage_sum IS NULL", general);
+        Assert.Contains("a.signed<>0 OR c.kind=N'kp'", general);
+        Assert.DoesNotContain("c.stage_of IS NULL OR c.stage_sum IS NULL", extra);
+        Assert.DoesNotContain("a.signed<>0 OR c.kind=N'kp'", extra);
+        Assert.Contains(",c.stage_sum ", extra);
+        Assert.Contains("AND c.locked=0", extra);
+        Assert.Contains("WHERE a.contract_id=c.id AND a.signed<>0", extra);
+        Assert.Contains("al.position_id=p.id AND (a.contract_id<>c.id OR a.signed<>0)", extra);
+        Assert.Contains("c.stage_rest=0 AND o.archived=0", extra);
+        Assert.Contains("r.locked=0", extra);
+        // Every structure/ownership/manifest predicate after the isolated
+        // admission clause remains identical, including cross-owner act links.
+        const string graph = "AND NOT EXISTS(SELECT 1 FROM dbo.systems sy";
+        Assert.Equal(general[general.IndexOf(graph, StringComparison.Ordinal)..],
+            extra[extra.IndexOf(graph, StringComparison.Ordinal)..]);
     }
 }

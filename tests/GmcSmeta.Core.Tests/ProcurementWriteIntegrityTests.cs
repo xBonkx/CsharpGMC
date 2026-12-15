@@ -326,7 +326,19 @@ public sealed class ProcurementWriteIntegrityTests
             SqlServerProcurement.ExtraInspection[] inspected) =>
             new(nonce, cursor, owner, inspected, proof, orders, Guid.NewGuid(), Guid.NewGuid());
         var command = Create(stage, plan);
-        var domain = SqlWriteExecutor.Prepare(command.Intent, command).DomainScope;
+        var signedTarget = SqlWriteValue.From(12345.6789012345d);
+        var targetCommand = new SqlServerProcurement.OwnedExtraDelete(nonce, cursor, stage, plan, proof, orders,
+            command.Intent.OperationId, command.Intent.ClientSessionId, signedTarget);
+        var target = new SqlWriteTarget(SqlWriteEntity.Contract, 7, "stage_sum");
+        Assert.Equal(signedTarget, targetCommand.Intent.Expectations.Single(e => e.Target == target).Expected);
+        Assert.Equal(SqlWriteValue.From(null), command.Intent.Expectations.Single(e => e.Target == target).Expected);
+        Assert.NotEqual(command.Intent.RequestFingerprint, targetCommand.Intent.RequestFingerprint);
+        Assert.DoesNotContain(targetCommand.Intent.Changes, c => c.Target == target);
+        Assert.NotEqual(new SqlServerProcurement.ExtraDeleteOwner(stage, signedTarget),
+            new SqlServerProcurement.ExtraDeleteOwner(stage, SqlWriteValue.From(12345.6789012346d)));
+        Assert.NotEqual(new SqlServerProcurement.ExtraDeleteOwner(stage, SqlWriteValue.From(null)),
+            new SqlServerProcurement.ExtraDeleteOwner(stage, SqlWriteValue.From(0d)));
+        var domain = SqlWriteExecutor.Prepare(targetCommand.Intent, targetCommand).DomainScope;
         Assert.Contains(domain.Requests, r => r.Key == new SqlWriteScopeKey(
             SqlWriteEntity.Contract, 8, SqlWriteScopeRole.Structure) && r.Mode == SqlWriteLockMode.Shared);
         Assert.Contains(domain.Requests, r => r.Key == new SqlWriteScopeKey(
