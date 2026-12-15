@@ -203,7 +203,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Displayed source price or identical rows changed.");
         var input = plan.Price!.Value.ToString(CultureInfo.InvariantCulture);
         return BuildOwnedLogical(nonce, rows, operation, session, plan.TargetIds.ToDictionary(id => id, _ => input),
-            atomicGroupId, displayGroup: group, keepUnspecified: true);
+            atomicGroupId, displayGroup: group, keepUnspecified: true, requireInEstimate: true);
     }
 
     // A single logical cell may be part of an explicitly atomic mixed group.

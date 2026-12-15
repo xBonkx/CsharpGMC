@@ -317,7 +317,28 @@ internal static class SqlSchema32NumericChecks
         Check(Execute(stalePriceLike).State==SqlWriteExecutionState.Rejected,"Price-like used a stale source.");
         Value(kpIds[2],SqlPositionNumericField.PurchasePrice,11d,"10+1");
         Applied(peerSource.CreateInverse(peer,peerSourceAck,Guid.NewGuid()));
+        // The source is an exact no-op witness, but must still be in the
+        // displayed KP after audit. A purchase-price group also requires the
+        // contract to remain unsigned, unlike an individual purchase edit.
         var priceLike=MakePriceLike();
+        Check(priceLike.Intent.Expectations.Any(e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Contract,contract,"locked") &&
+            Equals(e.Expected.Value,false)), "Price-like unsigned permission is missing.");
+        Check(kpIds.All(position=>priceLike.Intent.Expectations.Any(e=>
+            e.Target==new SqlWriteTarget(SqlWriteEntity.Position,position,"out_of_kp") &&
+            Equals(e.Expected.Value,false))), "Price-like estimate membership is missing.");
+        foreach (var faultSql in new[] {
+            $"UPDATE dbo.positions SET out_of_kp=1 WHERE id={kpIds[0]};",
+            $"UPDATE dbo.contracts SET locked=1 WHERE id={contract};" })
+        {
+            RejectPostTrigger(priceLike.Intent,priceLike,
+                "CREATE TRIGGER dbo.s1_fixture_price_like_after_audit ON dbo.change_log AFTER INSERT AS " +
+                "BEGIN SET NOCOUNT ON; "+faultSql+" END;",
+                ex=>ex is InvalidDataException && ex.Message is
+                    ("Unexpected numeric evidence." or "Unexpected numeric row or order."));
+            Value(kpIds[0],SqlPositionNumericField.PurchasePrice,86d,"43*2");
+            Value(kpIds[1],SqlPositionNumericField.PurchasePrice,86d,"40+46");
+            Value(kpIds[2],SqlPositionNumericField.PurchasePrice,11d,"10+1");
+        }
         var priceAck=Applied(priceLike);
         Value(kpIds[0],SqlPositionNumericField.PurchasePrice,86d,"43*2");
         Value(kpIds[1],SqlPositionNumericField.PurchasePrice,86d,"40+46");

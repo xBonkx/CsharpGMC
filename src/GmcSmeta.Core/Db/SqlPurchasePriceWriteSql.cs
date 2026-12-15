@@ -161,8 +161,14 @@ internal static class SqlPurchasePriceWriteSql
             if (field == SqlPositionNumericField.Quantity)
                 sql.Append(',').Append(SqlPlainPositionRead.ComponentParentExtra);
         }
+        // A displayed price-like group requires an unsigned contract even
+        // for purchase prices (ordinary individual purchase edits do not).
+        // Reuse the intent's exact permission in the same post-audit SELECT.
+        var requireUnsigned = SqlPositionNumericPolicy.RequiresUnsigned(field) ||
+            intent.Expectations.Any(e => e.Target.Entity == SqlWriteEntity.Contract &&
+                e.Target.Field == "locked" && Equals(e.Expected.Value, false));
         sql.Append(" FROM @actual a ").Append(SqlPlainPositionWriteIdentity.FinalJoin(requireInEstimate,
-            SqlPositionNumericPolicy.RequiresUnsigned(field), edits[0].Original.Identity.Schema32Fixture));
+            requireUnsigned, edits[0].Original.Identity.Schema32Fixture));
         if (field == SqlPositionNumericField.ManualArea)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.ManualAreaReceiptEligibility);
         else if (componentNumeric)
