@@ -188,7 +188,7 @@ public sealed class ProcurementCommandScopeSourceTests
         var pane = Source("GmcSmeta.App/ProcurementPane.xaml.cs");
         Assert.Contains("PopulateScopedBulkStatusMenu(MovementMenu, selected, includeSupplier: true)", pane);
         Assert.Contains("PopulateScopedBulkStatusMenu(scopedMenu,", nav);
-        Assert.Contains("selected.Length is < 1 or > SqlProcurementFieldCommand.MaxPositions", nav);
+        Assert.Contains("selected.Length is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions", nav);
         Assert.Contains("original.ProtocolEpoch != basis.Cursor.ProtocolEpoch", nav);
         Assert.Contains("originals.SequenceEqual(current)", nav);
         Assert.Contains("ReferenceEquals(basis, _scopedBuySnapshot) && attachment == _attachmentGeneration", nav);
