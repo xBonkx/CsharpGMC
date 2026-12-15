@@ -79,13 +79,18 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         // and cell writes do not acquire a second financial dependency.
         var legal=includeAudit && !act.Signed && header.Identity.ExplicitGroup is not null
             ? SqlServerKsContractScope.Read(conn,contractId,32,token,tx,requireOverview:true) : null;
+        var original=new Original(header,digest,audit,act.Lines,legal,hasExtras);
+        if(!includeAudit) return original;
         // The display rounds quantities; bind the exact persisted rows to the same
         // Snapshot as the pre-sign audit (including already signed acts).
-        var native=includeAudit ? SqlActLifecycleCommand.ReadNativeDeletionLines(
-            conn,tx,actId,act.Lines,token) : null;
-        var original=new Original(header,digest,audit,act.Lines,legal,hasExtras,NativeLinesDigest:native);
-        return includeAudit && captureDeletion && !act.Signed
-            ? SqlActLifecycleCommand.CaptureDeletionEvidence(conn,tx,original,token) : original;
+        // If deletion evidence is requested here, reuse its native witness.
+        if(captureDeletion && !act.Signed)
+        {
+            var captured=SqlActLifecycleCommand.CaptureDeletionEvidence(conn,tx,original,token);
+            return captured with { NativeLinesDigest=captured.DeletionLinesDigest };
+        }
+        return original with { NativeLinesDigest=SqlActLifecycleCommand.ReadNativeDeletionLines(
+            conn,tx,actId,act.Lines,token) };
     }
 
     // The existing group reader returns all native charges in one SELECT,
