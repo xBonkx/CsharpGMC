@@ -1468,7 +1468,8 @@ public partial class MainWindow : Window
                 (contractId is null || target is not null && DocumentLocallyCurrent(target));
             if (route.Nonce is not null && !ContextCurrent()) return;
             new HistoryWindow(connection, contractId, route.Nonce, route.Cursor,
-                route.Nonce is null ? null : ContextCurrent) { Owner = this }.ShowDialog();
+                route.Nonce is null ? null : ContextCurrent,
+                route.Nonce is null ? null : () => ScopedShellCursor) { Owner = this }.ShowDialog();
         }
         catch (Exception ex)
         {
