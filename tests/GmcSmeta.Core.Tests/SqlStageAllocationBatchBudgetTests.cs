@@ -181,6 +181,60 @@ public sealed class SqlStageAllocationBatchBudgetTests
         Assert.True(SqlStageAllocationCommand.MatchesReceiptIdentity(row, absentRow, input with { Quantity = 0m }, null));
         Assert.False(SqlStageAllocationCommand.MatchesReceiptIdentity(row, replacement, input with { Quantity = 0m }, null));
 
+        // A recovered receipt does not carry a transaction-local postimage.
+        // An existing destination's known physical ID is still mandatory,
+        // and a logical absence cannot be proved by a live row with NULLs.
+        var readbackBasis = new SqlStageAllocationCommand.Original(group, [stage], [row], false,
+            new Dictionary<(long, long), SqlStageAllocationCommand.Section>
+            {
+                [(full, sourceSection)] = new(sourceSection, null, "source"),
+                [(stage, sourceSection)] = new(targetSection, null, "target")
+            });
+        SqlStageAllocationCommand Prepare(SqlStageAllocationCommand.Original basis, decimal quantity) =>
+            SqlStageAllocationCommand.CreateOwnedSchema32(nonce, basis,
+                [new(stage, source, quantity)], Guid.NewGuid(), session);
+        static SqlWriteReceipt Receipt(SqlStageAllocationCommand command) =>
+            new(command.Intent, command.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var journalOnly = Prepare(readbackBasis, 6m);
+        var receipt = Receipt(journalOnly);
+        var proof = journalOnly.DescribeSingleCellReadback(receipt);
+        var saved = allocated with
+        {
+            Quantity = receipt.Changes.Single(c => c.Target.Field == "stage_2_qty").After,
+            Formulas = receipt.Changes.Single(c => c.Target.Field == "stage_2_formulas").After
+        };
+        SqlStageAllocationCommand.Original Observe(SqlStageAllocationCommand.Node node) =>
+            readbackBasis with { Rows = [row with
+            {
+                Destinations = new Dictionary<long, IReadOnlyList<SqlStageAllocationCommand.Node>> { [stage] = [node] }
+            }] };
+        Assert.True(proof.Matches(Observe(saved)));
+        Assert.False(proof.Matches(Observe(saved), requireNativeIdentity: true));
+        Assert.False(proof.Matches(Observe(saved with { Id = 99 })));
+        Assert.False(proof.Matches(Observe(saved) with { Group = group with { Epoch = Guid.NewGuid() } }));
+        Assert.False(proof.Matches(Observe(saved) with { Group = group with { FullId = 99 } }));
+        Assert.False(proof.Matches(Observe(saved) with { Group = group with { ObjectId = 99 } }));
+        Assert.False(proof.Matches(Observe(saved) with { Group = group with { AgreementId = 99 } }));
+        Assert.False(proof.Matches(Observe(saved) with { TargetStages = [] }));
+        Assert.False(proof.Matches(Observe(saved with { Quantity = SqlWriteValue.From(7d) })));
+        Assert.Throws<InvalidOperationException>(() => journalOnly.DescribeSingleCellReadback(Receipt(Prepare(readbackBasis, 6m))));
+
+        var create = Prepare(readbackBasis with { Rows = [absentRow] }, 6m);
+        var createReceipt = Receipt(create);
+        var createProof = create.DescribeSingleCellReadback(createReceipt);
+        var created = saved with { Id = 99,
+            Quantity = createReceipt.Changes.Single(c => c.Target.Field == "stage_2_qty").After,
+            Formulas = createReceipt.Changes.Single(c => c.Target.Field == "stage_2_formulas").After };
+        Assert.True(createProof.Matches(Observe(created)));
+        Assert.False(createProof.Matches(Observe(created), requireNativeIdentity: true));
+
+        var removal = Prepare(readbackBasis, 0m);
+        var removalProof = removal.DescribeSingleCellReadback(Receipt(removal));
+        Assert.True(removalProof.Matches(readbackBasis with { Rows = [absentRow] }));
+        Assert.False(removalProof.Matches(Observe(allocated with
+            { Quantity = SqlWriteValue.From(null), Formulas = SqlWriteValue.From(null) })));
+
+
         // A structural transfer must also preserve physical sections; a
         // new mapping is allowed, and only inline removal may prune it.
         (long?, long?, long?, long?) existing = (sourceSection, 20, targetSection, 21);
