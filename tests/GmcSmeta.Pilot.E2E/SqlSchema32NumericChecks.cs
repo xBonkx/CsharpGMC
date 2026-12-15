@@ -281,6 +281,21 @@ internal static class SqlSchema32NumericChecks
             .Zip(materialOriginals).All(pair=>pair.First.Value.Equals(pair.Second.Value) &&
                 pair.First.FormulaEvidence.Equals(pair.Second.FormulaEvidence)), "Rejected material group changed a member.");
         SetIdentity(kpIds[2],tag+" Е","шт");
+
+        // A departure is a different failure from an extra entering member.
+        // Equal cardinality with an ID replacement must fail as well.
+        SetIdentity(kpIds[0],tag+" Е","шт");
+        Check(Execute(MakeMaterial("81")).State==SqlWriteExecutionState.Rejected,
+            "Material group accepted a missing displayed member.");
+        SetIdentity(kpIds[2],tag+" Ё","шт");
+        Check(Execute(MakeMaterial("81")).State==SqlWriteExecutionState.Rejected,
+            "Material group accepted an equal-count ID substitution.");
+        Check(logicalGroupRows.Select(position=>SqlScopedNumericCell.From(Read(position,SqlPositionNumericField.PurchasePrice)))
+            .Zip(materialOriginals).All(pair=>pair.First.Value.Equals(pair.Second.Value) &&
+                pair.First.FormulaEvidence.Equals(pair.Second.FormulaEvidence)),
+            "Departed or substituted group member caused a partial numeric write.");
+        SetIdentity(kpIds[0],tag+" Ё","шт");
+        SetIdentity(kpIds[2],tag+" Е","шт");
         // Summary planning values are native scalars, including NULL, and
         // use the same normalized full selector rather than a partial ID list.
         var summaryPlanning = logicalGroupRows.Select(position => SqlScopedNumericCell.From(
@@ -486,12 +501,36 @@ internal static class SqlSchema32NumericChecks
                 pair.First.FormulaEvidence.Equals(pair.Second.FormulaEvidence)),
             "Rejected multi-group write changed an original.");
         SetIdentity(id,tag+" explicit","шт");
+
+        // Both keys and the union of IDs are unchanged when members swap
+        // groups. The exact native per-target identities must still refuse it.
+        SetIdentity(kpIds[0],tag+" В","шт");
+        SetIdentity(kpIds[2],tag+" Ё","шт");
+        Check(Execute(MakeSelection()).State==SqlWriteExecutionState.Rejected,
+            "Multi-group write accepted members exchanged between selected groups.");
+        Check(selectedIds.Select(position=>SqlScopedNumericCell.From(Read(position,SqlPositionNumericField.PurchasePrice)))
+            .Zip(selectedOriginals).All(pair=>pair.First.Value.Equals(pair.Second.Value) &&
+                pair.First.FormulaEvidence.Equals(pair.Second.FormulaEvidence)),
+            "Same-union membership change caused a partial numeric write.");
+        SetIdentity(kpIds[0],tag+" Ё","шт");
+        SetIdentity(kpIds[2],tag+" В","шт");
+
         var mixedIds=selectedIds.Append(id).Order().ToArray();
         var mixedNotes=SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
             mixedIds.Select(position=>((long)contract,position)),field:"cost_note").ToArray();
         var mixedProof=SqlCostGroupOriginal.FromOwnedMaterialNotes(mixedNotes,selectedGroups);
         var mixedCommand=SqlSchema32NoteCommand.CreateGroup(nonce,mixedNotes,Guid.NewGuid(),session,
             mixedIds.ToDictionary(position=>position,_=>"Несколько групп"),Guid.NewGuid(),mixedProof);
+        // The extra explicit target is already in the selected ID set,
+        // but is not part of either frozen group. It must not join one silently.
+        var staleMixedCommand=SqlSchema32NoteCommand.CreateGroup(nonce,mixedNotes,Guid.NewGuid(),session,
+            mixedIds.ToDictionary(position=>position,_=>"Не должно сохраниться"),Guid.NewGuid(),mixedProof);
+        SetIdentity(id,tag+" В","шт");
+        Check(ExecuteNote(staleMixedCommand).State==SqlWriteExecutionState.Rejected &&
+            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,mixedIds.Select(position=>((long)contract,position)),field:"cost_note")
+                .Select(o=>o.OriginalNote).SequenceEqual(mixedNotes.Select(o=>o.OriginalNote)),
+            "An explicit selected row entering a group caused a partial note write.");
+        SetIdentity(id,tag+" explicit","шт");
         var mixedAck=ExecuteNote(mixedCommand);
         Check(SqlWriteReceipt.IsConfirmed(session,mixedCommand.Intent,mixedAck),
             "Two groups and explicit row did not commit atomically.");
