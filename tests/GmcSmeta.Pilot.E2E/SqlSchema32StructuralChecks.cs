@@ -1400,7 +1400,7 @@ internal static class SqlSchema32StructuralChecks
                 SELECT (SELECT c.id,c.smr_amount,c.transport_amount,c.pnr_amount
                     FROM dbo.contracts c WHERE c.id IN(@full,@stage,@rest)
                     ORDER BY c.id FOR JSON PATH, INCLUDE_NULL_VALUES) AS amounts,
-                    (SELECT p.id,p.qty,p.formulas,p.parent_id,p.stage_src,p.work_sell,p.work_cost
+                    (SELECT p.id,p.qty,p.formulas,p.parent_id,p.stage_src,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost
                     FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
                     WHERE sy.contract_id IN(@full,@stage,@rest)
                     ORDER BY p.id FOR JSON PATH, INCLUDE_NULL_VALUES) AS positions,
@@ -1418,7 +1418,7 @@ internal static class SqlSchema32StructuralChecks
         // Use the existing lifecycle callback to simulate late financial
         // drift after rest and parent money DML, in a rollback-only owned
         // transaction. A valid JSON formula is not enough: it must be exact.
-        foreach (var (field, child) in new[] { ("formulas", false), ("work_sell", false), ("work_cost", true) })
+        foreach (var (field, child) in new[] { ("formulas", false), ("purchase_price", false), ("work_sell", false), ("work_cost", true) })
         {
             var beforeFault = AllocationRollbackEvidence();
             var reached = false;
@@ -1450,7 +1450,7 @@ internal static class SqlSchema32StructuralChecks
                     }
                     catch (InvalidDataException ex) when (ex.Message ==
                         (child ? "Изменился исходный состав, формула или цена комплектующего остатка." :
-                            "Изменились исходные формулы или внутренние цены работ корня остатка."))
+                            "Изменились исходные формулы или расценки корня остатка."))
                     { refused=true; }
                     Check(reached && refused,"Rest final financial witness accepted late drift.");
                 }
@@ -1463,6 +1463,48 @@ internal static class SqlSchema32StructuralChecks
             Check(beforeFault==AllocationRollbackEvidence(),"Rest financial fault rollback changed owned stage group.");
         }
         Pass("s1_schema32_stage_rest_final_formula_and_internal_rate_fault_rollback");
+        // Preserve the established SQL NULL/zero no-op, but copy the exact
+        // native source price when another synchronized field selects UPDATE.
+        var beforeRateForecast = AllocationRollbackEvidence();
+        using (var rateConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using (var rateTx=rateConn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            try
+            {
+                AdmitFixtureDrift(rateConn,rateTx,SqlStageAllocationCommand.FixtureKind,creationParent);
+                using (var seedRate=new SqlCommand("""
+                    UPDATE dbo.positions SET purchase_price=0 WHERE id=@source;
+                    UPDATE dbo.positions SET purchase_price=NULL WHERE id=@rest;
+                    """,rateConn,rateTx))
+                {
+                    seedRate.Parameters.Add("@source",SqlDbType.BigInt).Value=allocationSource;
+                    seedRate.Parameters.Add("@rest",SqlDbType.BigInt).Value=restRootBefore.Id;
+                    seedRate.ExecuteNonQuery();
+                }
+                object? Rate()
+                {
+                    using var readRate=new SqlCommand("SELECT purchase_price FROM dbo.positions WHERE id=@id",rateConn,rateTx);
+                    readRate.Parameters.Add("@id",SqlDbType.BigInt).Value=restRootBefore.Id;
+                    return readRate.ExecuteScalar();
+                }
+                SqlServerStages.RefreshStageGroup(rateConn,rateTx,creationParent,verifyMoney:true);
+                Check(Rate() is DBNull,"Legacy NULL/zero no-op changed the native rest price.");
+                using (var selectCopy=new SqlCommand("UPDATE dbo.positions SET name=N'S1 forecast temporary drift' WHERE id=@id",rateConn,rateTx))
+                {
+                    selectCopy.Parameters.Add("@id",SqlDbType.BigInt).Value=restRootBefore.Id;
+                    Check(SqlDmlCount.Execute(selectCopy)==1,"Missing rest root for field-sync forecast.");
+                }
+                SqlServerStages.RefreshStageGroup(rateConn,rateTx,creationParent,verifyMoney:true);
+                Check(Equals(Rate(),0d),"Field synchronization did not copy the exact native source purchase price.");
+            }
+            finally
+            {
+                if(rateTx.Connection is not null) rateTx.Rollback();
+                SqlWriteProtocolAdmission.Clear(rateConn);
+            }
+        }
+        Check(beforeRateForecast==AllocationRollbackEvidence(),"Owned native forecast fixture was not rolled back.");
+        Pass("s1_schema32_stage_rest_native_rate_forecast_retains_or_copies_by_existing_predicate");
         var preservedRestFormula=ReplaceRestFormula("{");
         try
         {
