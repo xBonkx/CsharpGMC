@@ -926,7 +926,7 @@ internal static class SqlSchema32StructuralChecks
                 [allocationSource],displayed:broken));
             throw new InvalidOperationException("Stage capture accepted a replaced journal in the same epoch.");
         }
-        catch(SqlWriteDependencyException) { }
+        catch(InvalidOperationException ex) when(ex.Message=="S-01: недоступен согласованный снимок. Обновите данные.") { }
         Check(!allocate.PrepareScope(allocate.Intent).ConflictsWith(foreign.PrepareScope(foreign.Intent)),
             "Stage allocation scope is not parent-local.");
         var allocated=Applied(allocate.Intent,allocate);
