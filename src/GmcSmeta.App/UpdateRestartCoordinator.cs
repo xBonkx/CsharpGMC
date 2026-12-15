@@ -36,7 +36,8 @@ internal sealed class UpdateRestartCoordinator
 
     internal static void Attach(MainWindow window)
     {
-        if (Environment.GetEnvironmentVariable("GMC_SMETA_AUTO_RESTART") != "1" ||
+        if (!window.CanUseLegacyAutoRestart ||
+            Environment.GetEnvironmentVariable("GMC_SMETA_AUTO_RESTART") != "1" ||
             Environment.GetEnvironmentVariable("GMC_SMETA_NO_UPDATE") == "1" ||
             Environment.ProcessPath is not { } exe) return;
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -89,7 +90,7 @@ internal sealed class UpdateRestartCoordinator
         _timer.Stop();
         _timer.Tick -= Tick;
         _window.Closed -= Closed;
-        if (_pending is null) return; // Ordinary exit must not relaunch.
+        if (_pending is null || !_window.CanUseLegacyAutoRestart) return; // No legacy relaunch after owned admission.
         // Re-read the atomic pointer in case another worker published a newer
         // package. The old version is retained by the existing installer.
         var target = InstalledUpdateTarget.TryRead(_currentExe, _appsRoot);
