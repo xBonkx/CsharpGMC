@@ -74,6 +74,14 @@ public sealed class StageDistributionProjectionTests
         Assert.Contains("stages.AddRange(snapshotHeaders.Where(stage => !stage.Rest));", code);
         Assert.Contains("snapshotHeaders.Count(stage => stage.Rest) > 1", code);
         Assert.Contains("if (transaction?.IsolationLevel == IsolationLevel.Snapshot)", code);
+        var scoped = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerStages.ScopedRead.cs"));
+        Assert.Contains("var (name, problem) = ReadDistributionParent(conn, tx, fullId, ct);", scoped);
+        Assert.Contains("SELECT f.kind,f.stage_of,f.locked,o.archived,f.name", scoped);
+        Assert.Contains("FullMutationProblemFromRow(reader)", scoped);
+        Assert.DoesNotContain("FullMutationProblem(conn, tx, fullId, ct)", scoped);
+        var safety = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerStages.Safety.cs"));
+        Assert.Contains("FullMutationProblemFromRow(r.Read() ? r : null)", safety);
+        Assert.Contains("WITH (UPDLOCK,HOLDLOCK)", safety);
         Assert.Contains("if (!r.NextResult())", code);
         Assert.Contains("if (reader.NextResult())", code);
         Assert.Contains("if (stages.Count > 0) Read(allocationsSql, ReadAllocations);", code);

@@ -88,7 +88,14 @@ public static partial class SqlServerStages
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
         token.ThrowIfCancellationRequested();
-        if (!r.Read() || r.IsDBNull(0) ||
+        return FullMutationProblemFromRow(r.Read() ? r : null);
+    }
+
+    // Same four native columns in the already-admitted Snapshot header
+    // and in the transaction-local writer permission check.
+    private static string? FullMutationProblemFromRow(IDataRecord? r)
+    {
+        if (r is null || r.IsDBNull(0) ||
             !string.Equals(r.GetString(0), "kp", StringComparison.OrdinalIgnoreCase) ||
             !r.IsDBNull(1))
             return "Это не полное КП. Операция с остатком отменена.";
