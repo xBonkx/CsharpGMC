@@ -130,13 +130,19 @@ public static partial class EstimateReader
 
         // Суммы разделов: только верхние позиции без «вне КП», как в BuildDocument.
         var sumBySystem = new Dictionary<int, decimal>();
+        var inOrder = new List<EstimateRow>(current.PositionsInOrder.Count);
         foreach (var row in rows)
-            if (row.Kind == RowKind.Position && row.ParentPositionId is null && !row.OutOfKp)
+        {
+            token.ThrowIfCancellationRequested();
+            if (row.Kind != RowKind.Position) continue;
+            inOrder.Add(row);
+            if (row.ParentPositionId is null && !row.OutOfKp)
             {
                 var amount = row.Qty * row.Price;
                 sumBySystem[row.SystemId] = sumBySystem.GetValueOrDefault(row.SystemId) +
                     (roundRows ? Money.Round2(amount) : amount);
             }
+        }
         // GroupMaterial: сумма раздела плюс суммы его прямых подсистем.
         var childSums = new Dictionary<int, decimal>();
         foreach (var row in rows)
@@ -144,17 +150,20 @@ public static partial class EstimateReader
                 childSums[parentId] = childSums.GetValueOrDefault(parentId) +
                     sumBySystem.GetValueOrDefault(row.SystemId);
         for (var i = 0; i < rows.Count; i++)
-            if (rows[i].Kind == RowKind.System)
-                rows[i] = rows[i] with
-                {
-                    Amount = sumBySystem.GetValueOrDefault(rows[i].SystemId) +
-                        childSums.GetValueOrDefault(rows[i].SystemId)
-                };
+        {
+            token.ThrowIfCancellationRequested();
+            var row = rows[i];
+            if (row.Kind != RowKind.System) continue;
+            var amount = sumBySystem.GetValueOrDefault(row.SystemId) +
+                childSums.GetValueOrDefault(row.SystemId);
+            if (row.Amount != amount)
+                rows[i] = row with { Amount = amount };
+        }
 
         var statistics = new EstimateStatistics(totals.Materials, totals.Smr, 0m);
 
         token.ThrowIfCancellationRequested();
-        var inOrder = rows.Where(r => r.Kind == RowKind.Position).ToList();
+
         return current with { Rows = rows, PositionsInOrder = inOrder, Totals = totals, Statistics = statistics, RoundRows = roundRows };
     }
 }
