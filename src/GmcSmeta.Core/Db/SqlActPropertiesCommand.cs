@@ -185,14 +185,14 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         if(groupPlan is not null)
             SqlServerKsExplicitGroups.PersistDraftTransfer(conn,tx,h.ContractId,n.ActId,edit.GroupTransfer!,groupPlan,32);
         SqlServerActs.LogDraftEdit(conn,tx,n.ActId,h.ContractId,actualEdit);
-        var after=SqlServerActs.ReadDetails(conn,n.ActId,transaction:tx,rehearsalSchema:32);
-        if(after!= (before with { Number=edit.Number,Date=edit.Date,PeriodFrom=edit.PeriodFrom,PeriodTo=edit.PeriodTo,
-            DsNo=edit.DsNo,DsDate=edit.DsDate,DsExtra=edit.DsExtra }))
-            throw new InvalidDataException("Свойства или финансовые поля не совпали с подтверждённой операцией.");
         var readback=ReadNativeCore(conn,tx,h.ContractId,n.ActId,default,true,out var afterCharges);
         if(!afterCharges.Value.Equals(beforeCharges.Value) ||
             !afterCharges.UnselectedAmounts.SequenceEqual(beforeCharges.UnselectedAmounts))
             throw new SqlWriteDependencyException("Изменились точные финансовые суммы при сохранении реквизитов КС-2.");
+        var after=SqlServerActs.ReadDetails(conn,n.ActId,transaction:tx,rehearsalSchema:32);
+        if(after!= (before with { Number=edit.Number,Date=edit.Date,PeriodFrom=edit.PeriodFrom,PeriodTo=edit.PeriodTo,
+            DsNo=edit.DsNo,DsDate=edit.DsDate,DsExtra=edit.DsExtra }))
+            throw new InvalidDataException("Свойства или финансовые поля не совпали с подтверждённой операцией.");
         if(readback.DsNo!=edit.DsNo || readback.DsDate!=edit.DsDate || readback.DsExtra!=edit.DsExtra ||
             readback.Identity.ActNumber!=edit.Number || readback.Identity.Date!=edit.Date ||
             readback.Identity.From!=edit.PeriodFrom || readback.Identity.To!=edit.PeriodTo ||
@@ -200,9 +200,19 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
             readback.Identity.DiscountOverride!=h.DiscountOverride || readback.Identity.ManualTotalCents!=h.ManualTotalCents ||
             readback.Identity.SectionJson!=h.SectionJson || readback.Identity.SmrBySystem!=h.SmrBySystem)
             throw new InvalidDataException("Точные реквизиты КС-2 не подтверждены.");
-        if(legal is not null && groupPlan is null)
-            KsExplicitGroups.RequireSignedHistoryUnchanged(legal,
-                SqlServerKsContractScope.Read(conn,h.ContractId,32,transaction:tx,requireOverview:true));
+        if(legal is not null)
+        {
+            var legalAfter=SqlServerKsContractScope.Read(conn,h.ContractId,32,transaction:tx,requireOverview:true);
+            KsExplicitGroups.RequireSignedHistoryUnchanged(legal,legalAfter);
+            if(legalAfter.LegalAgreementId!=h.AgreementId ||
+                !legalAfter.Documents.SequenceEqual(legal.Documents) ||
+                !legalAfter.Acts.Select(a=>a.Id).ToHashSet().SetEquals(legal.Acts.Select(a=>a.Id)) ||
+                groupPlan is not null && (!legalAfter.Acts.Any(a=>a.Id==n.ActId && a.ContractId==h.ContractId &&
+                    KsWorkspaceProjection.GroupKey(a)==edit.GroupTransfer!.To) ||
+                    legalAfter.Storage?.Ledger!=proposedLedger) ||
+                groupPlan is null && legalAfter.Storage!=legal.Storage)
+                throw new SqlWriteDependencyException("Изменился юридический состав КС-3 после записи реквизитов.");
+        }
         var witnessed=actualEdit with { Number=readback.Identity.ActNumber,Date=readback.Identity.Date,
             PeriodFrom=readback.Identity.From,PeriodTo=readback.Identity.To,
             DsNo=readback.DsNo,DsDate=readback.DsDate,DsExtra=readback.DsExtra };
