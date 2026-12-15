@@ -102,11 +102,11 @@ public partial class ActsEditorView
                 if(!details.Signed && enabled.Contains(SqlActLifecycleCommand.FixtureKind))
                     try
                     {
-                        if(original.Header.Identity.ExplicitGroup is not null)
-                            _=SqlServerKsExplicitGroups.PlanDraftDeletion(original.LegalScope ??
+                        var captured=SqlActLifecycleCommand.CaptureDeletionEvidence(conn,tx,original,token);
+                        if(captured.Header.Identity.ExplicitGroup is not null || captured.LegalScope is not null)
+                            _=SqlServerKsExplicitGroups.PlanDraftDeletion(captured.LegalScope ??
                                 throw new SqlWriteDependencyException("Нет проверенного состава КС-3."),contractId,actId);
-                        deletion=original with { DeletionLinesDigest=SqlActLifecycleCommand.ReadNativeDeletionLines(
-                            conn,tx,actId,original.LineCount,token) };
+                        deletion=captured;
                     }
                     catch(InvalidOperationException) { /* unsupported deletion must not disable signing */ }
             }
