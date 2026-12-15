@@ -102,7 +102,7 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.True(start >= 0 && end > start);
         var scoped = summary[start..end];
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", scoped);
-        Assert.Contains("observed?.IsCompletedContinuationOf(displayed) == true ? observed : displayed", scoped);
+        Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(displayed, observed)", scoped);
         Assert.Contains("CaptureOwnedProjectionCheckpoint(conn, tx, ct, recoveryBasis)", scoped);
         Assert.Contains("!checkpoint.Cursor.IsCompletedContinuationOf(observed)", scoped);
         Assert.Contains("ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct)", scoped);
