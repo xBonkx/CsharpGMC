@@ -165,6 +165,16 @@ public partial class ContractActsWorkspace
         overview.CanNavigate = () => ReferenceEquals(_allActs, overview) && IsLoaded && IsVisible &&
             ActsPage.IsVisible && !_creatingAct && !_treeCommandPending && EmbeddedEditor.CanNavigateWorkspace;
         overview.CanMutate = () => false;
+        // The tree is read-only for group mutations; its current legal
+        // snapshot still supplies the existing editor's create button.
+        overview.OverviewReadCompleted += (_, _) =>
+        {
+            if (ReferenceEquals(_allActs, overview)) RefreshCreationSources(overview);
+        };
+        overview.StateChanged += (_, _) =>
+        {
+            if (ReferenceEquals(_allActs, overview)) UpdateTreeCommandState();
+        };
         overview.OpenOwnedReadOnlyAct = target => OpenOwnedLinkedKs2(overview, target);
         overview.ReportRequested += (_, report) =>
         {
