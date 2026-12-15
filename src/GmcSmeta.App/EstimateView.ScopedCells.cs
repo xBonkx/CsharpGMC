@@ -373,6 +373,7 @@ public partial class EstimateView
             if (!primaryAdmitted && (noteAdmitted || costAdmitted || colorAdmitted))
                 SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
             var pairedPalette = false;
+            HashSet<long>? pairedPaletteIds = null;
             // If strict projection misses a selectable color, retain a
             // uniform owner-aware color route for the entire palette. Fetch
             // the missing note values from those same native rows, sharing
@@ -405,6 +406,7 @@ public partial class EstimateView
                     foreach (var note in pairedNotes.Values) notes.Add(note.PositionId, note);
                     budget = pairedBudget;
                     pairedPalette = true;
+                    pairedPaletteIds = colorIds.ToHashSet();
                 }
                 catch (SqlWriteDependencyException) { /* retain strict originals; required notes still use their own reader */ }
             }
@@ -441,7 +443,7 @@ public partial class EstimateView
                         if (pair.Note.ProtocolEpoch != expectedEpoch || pair.Color.ProtocolEpoch != expectedEpoch)
                             throw new SqlWriteDependencyException("Изменилось поколение исходных пометок S-01.");
                         additionalText.Add((pair.Note.PositionId, pair.Note.Field), pair.Note);
-                        if (!pairedPalette || !colorIds.Contains(pair.Color.PositionId))
+                        if (pairedPaletteIds?.Contains(pair.Color.PositionId) != true)
                             additionalText.TryAdd((pair.Color.PositionId, pair.Color.Field), pair.Color);
                         if (componentIds.Contains(pair.Note.PositionId))
                             foreach (var number in SqlScopedNumericCell.FromProjection(pair.Numbers, token))

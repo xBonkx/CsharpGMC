@@ -1007,6 +1007,12 @@ internal static class SqlSchema32NoteWriterChecks
         catch(ArgumentException) { }
         var componentCostWrite=Make(originalFormatting.Note,session,"Внутренняя пометка комплектующего");
         var componentColorWrite=Make(originalFormatting.Color,peer,"#E8F0FE");
+        var parentMutationScope=new SqlWriteScopePlan([
+            new(new(SqlWriteEntity.Position,parentId,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive),
+            new(new(SqlWriteEntity.Position,parentId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive)]);
+        Check(componentCostWrite.PrepareScope(componentCostWrite.Intent).ConflictsWith(parentMutationScope) &&
+            componentColorWrite.PrepareScope(componentColorWrite.Intent).ConflictsWith(parentMutationScope),
+            "Narrow component formatting must conflict with a structural change of its parent.");
         Check(!componentCostWrite.PrepareScope(componentCostWrite.Intent).ConflictsWith(
             componentColorWrite.PrepareScope(componentColorWrite.Intent)),
             "Independent component text and color acquired conflicting scopes.");
