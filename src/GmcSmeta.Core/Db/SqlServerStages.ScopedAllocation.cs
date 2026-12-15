@@ -44,8 +44,18 @@ public static partial class SqlServerStages
                     throw new SqlWriteDependencyException("Состав удаляемой позиции этапа изменился.");
             }
             if (!bulkRemoval)
+            {
+                // A native FLOAT change must pass the commitment guard even
+                // if the displayed difference is <= the legacy epsilon.
+                // This graph was reread and matched under the same scopes.
+                var commitmentChecked = prior is not null && !removes &&
+                    ScopedRootQuantityChanges(prior.Quantity, input.Quantity);
+                if (commitmentChecked)
+                    RequireStageUncommitted(conn, tx, prior!.Id);
                 SetQtyCore(conn, tx, stageId, fullId, root.Id, root.SystemId, root.DisplayQuantity,
-                    input.Quantity, prior?.Id, input.Formula, input.Inline, removal);
+                    input.Quantity, prior?.Id, input.Formula, input.Inline, removal,
+                    scopedCommitmentChecked: commitmentChecked);
+            }
             audit.Add((root.Id, $"Распределение: {names[stageId]} / {prior?.DisplayQuantity ?? 0m:0.######} → {input.Quantity:0.######}"));
             if (audit.Count == 250)
             {
@@ -61,6 +71,9 @@ public static partial class SqlServerStages
             PruneOwnedAllocationSections(conn, tx, fullId, prune);
         RefreshAllocationMoneyAndRest(conn, tx, fullId, stages, verify: true);
     }
+
+    internal static bool ScopedRootQuantityChanges(SqlWriteValue before, decimal requested) =>
+        !before.Equals(SqlWriteValue.From((double)requested));
 
     // Only the confirmed inverse may supply this plan. Delete the exact
     // formerly absent canonical sections leaf-first, never sweep a stage.

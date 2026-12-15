@@ -530,8 +530,13 @@ public partial class EstimateView
             return false;
         }
         var previousFormula = source.StageFormulas.ElementAtOrDefault(index) ?? "";
-        if (Math.Abs(change.PreviousQuantity - change.Row.PerStage[index]) <= StageAllocationPresentation.Epsilon &&
-            previousFormula == (formula ?? "")) return true;
+        // Scoped input already uses the exact six-decimal projection. A
+        // change by one displayed unit (or explicit tiny-to-zero deletion)
+        // is not a no-op; retain the historic tolerance only for legacy.
+        var sameQuantity = _scopedReadNonce is not null
+            ? change.PreviousQuantity == change.Row.PerStage[index]
+            : Math.Abs(change.PreviousQuantity - change.Row.PerStage[index]) <= StageAllocationPresentation.Epsilon;
+        if (sameQuantity && previousFormula == (formula ?? "")) return true;
 
         if (StageAllocationPresentation.NeedsOverrunConfirmation(
             source.Qty, source.PerStage, index, change.Row.PerStage[index]))
