@@ -13,15 +13,18 @@ public partial class EstimateView
     private int _summaryFeedVisit;
 
     private sealed record OwnedSummarySnapshot(CostSummaryData Data, ScopedCells? Numbers,
-        SqlTotalsArticleOriginal? Articles, SqlSystemSmrTransferOriginal? Transfer, bool HistoryLost);
+        SqlTotalsArticleOriginal? Articles, SqlSystemSmrTransferOriginal? Transfer, bool HistoryLost,
+        IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? Suppliers);
 
     private static OwnedSummarySnapshot ReadScopedSummarySnapshot(SqlConnection conn, SqlTransaction tx,
         string nonce, int contract, bool locked, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken token)
     {
         var cursor = checkpoint.Cursor;
         var enabledKinds = checkpoint.EnabledKinds;
+        var suppliers = !locked && enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind)
+            ? new Dictionary<long, SqlServerCostSummary.SummarySupplierWitness>() : null;
         var summary = SqlServerCostSummary.Summary(conn, contract, out var document, out _, token,
-            transaction: tx, rehearsalSchema: 32);
+            transaction: tx, rehearsalSchema: 32, supplierWitnesses: suppliers);
         if (document is null || document.Id != contract)
             throw new SqlWriteDependencyException("Документ сводной недоступен.");
         // Only fields actually editable on this tab. The same Snapshot
@@ -50,7 +53,7 @@ public partial class EstimateView
         if (articles is not null && articles.ProtocolEpoch != cursor.ProtocolEpoch ||
             transfer is not null && transfer.ProtocolEpoch != cursor.ProtocolEpoch)
             throw new SqlWriteDependencyException("Summary financial originals belong to another protocol epoch.");
-        return new(summary, numbers, articles, transfer, checkpoint.HistoryLost);
+        return new(summary, numbers, articles, transfer, checkpoint.HistoryLost, suppliers);
     }
 
     private void PublishLoadedSummary(CostSummaryData data, PreparedSummaryProjection prepared, string revision,
@@ -110,6 +113,7 @@ public partial class EstimateView
         _scopedSummaryCursor = cursor;
         _scopedSummaryOwner = owner;
         _scopedSummaryNumbers = owned?.Numbers;
+        _scopedSummarySuppliers = owned?.Suppliers;
         _scopedSummaryArticles = owned?.Articles;
         _scopedSummaryTransfer = owned?.Transfer;
         _summaryFeedBasis = _summaryFeedObserved = cursor;
@@ -121,6 +125,7 @@ public partial class EstimateView
         _summaryRevision = "";
         _scopedSummaryCursor = _scopedSummaryOwner = null;
         _scopedSummaryNumbers = null;
+        _scopedSummarySuppliers = null;
         _scopedSummaryArticles = null;
         _scopedSummaryTransfer = null;
         // The last observed journal identity is retained for the next full read.
@@ -134,7 +139,7 @@ public partial class EstimateView
         Window.GetWindow(this) is { IsActive: true } && !_reloadAfterAttach &&
         !_reloadTimer.IsEnabled && CanTransferDocument && SummarySnapshotReady &&
         !_summarySearchProjection.IsPending && !_summaryProjection.IsPending &&
-        !_summaryCellWorkerActive && _summaryDeferredRows is null && !HasGridEdit(SummaryGrid) &&
+        !_summarySupplierReadPending && !_summaryCellWorkerActive && _summaryDeferredRows is null && !HasGridEdit(SummaryGrid) &&
         !System.Windows.Interop.ComponentDispatcher.IsThreadModal && Mouse.LeftButton == MouseButtonState.Released &&
         !(Keyboard.FocusedElement is TextBox input && IsInside(input, this));
 

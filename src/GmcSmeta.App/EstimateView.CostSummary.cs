@@ -1076,7 +1076,9 @@ public partial class EstimateView
                 row.MemberIds.Length, row.PositionId, estimate.Locked)) return false;
         return _scopedReadNonce is null ? SummaryWriteReady : row.IsTransport
             ? ScopedSummaryTransportReady(row, column, estimate) : ScopedSummaryIdentityTextField(column) is not null
-                ? ScopedSummaryIdentityTextOriginal(row) is not null : ScopedSummaryNumericReady(row, column, estimate);
+                ? ScopedSummaryIdentityTextOriginal(row) is not null : column == "supplier"
+                    ? !_summarySupplierReadPending && ScopedSummarySupplierOriginal(row) is not null
+                    : ScopedSummaryNumericReady(row, column, estimate);
     }
 
     // A row instance can be patched in place. Bind the editor to the displayed
@@ -1086,7 +1088,8 @@ public partial class EstimateView
         string Identity, long[] MemberIds, string? OriginalText, string Mode,
         SqlWriteFeedCursor Cursor, SqlWriteFeedCursor Owner, SqlWriteFeedCursor Observed,
         string Nonce, string Connection, int Contract, int Visit, int LoadVersion,
-        string? IdentityTextField, SqlNoteWriteBaseline? IdentityTextOriginal);
+        string? IdentityTextField, SqlNoteWriteBaseline? IdentityTextOriginal,
+        SqlServerCostSummary.SummarySupplierWitness? SupplierOriginal);
 
     private ScopedSummaryInlineEdit? _scopedSummaryInlineEdit;
 
@@ -1103,7 +1106,9 @@ public partial class EstimateView
         ReferenceEquals(edit.Observed, _summaryFeedObserved) &&
         edit.IdentityTextField == ScopedSummaryIdentityTextField(SummaryColumnKey(column)) &&
         (edit.IdentityTextField is null || edit.IdentityTextOriginal is not null &&
-            ReferenceEquals(edit.IdentityTextOriginal, ScopedSummaryIdentityTextOriginal(row)));
+            ReferenceEquals(edit.IdentityTextOriginal, ScopedSummaryIdentityTextOriginal(row))) &&
+        (SummaryColumnKey(column) != "supplier" || edit.SupplierOriginal is not null &&
+            ReferenceEquals(edit.SupplierOriginal, ScopedSummarySupplierOriginal(row)));
 
     private static string? SummaryInlineText(SummaryRow row, string column) => column switch
     {
@@ -1142,12 +1147,13 @@ public partial class EstimateView
         if (identityTextField is not null && identityTextOriginal is null) { e.Cancel = true; return; }
         _scopedSummaryInlineEdit = new(row, e.Column, SummaryRowSequence.Identity(row),
             row.MemberIds.ToArray(), SummaryInlineText(row, column), _summaryMode, cursor, owner, observed,
-            nonce, _sqlConnectionString, _contractId, _summaryFeedVisit, _summaryLoadVersion, identityTextField, identityTextOriginal);
+            nonce, _sqlConnectionString, _contractId, _summaryFeedVisit, _summaryLoadVersion, identityTextField, identityTextOriginal,
+            column == "supplier" ? ScopedSummarySupplierOriginal(row) : null);
     }
 
     internal void SummaryGrid_PreparingCellForEdit(object? sender, DataGridPreparingCellForEditEventArgs e)
     {
-        if (SummaryColumnKey(e.Column) == "supplier")
+        if (SummaryColumnKey(e.Column) == "supplier" && _scopedReadNonce is null)
             SupplierCompletion.Attach(e.EditingElement, SummaryRecs.Select(p => p.Supplier), _sqlConnectionString);
         if (sender is DataGrid grid) GridEditInteraction.FocusTextEditor(grid, e);
     }
@@ -1264,6 +1270,12 @@ public partial class EstimateView
         }
         if (_scopedReadNonce is not null)
         {
+            if (column == "supplier" && originalEdit is { SupplierOriginal: not null })
+            {
+                _scopedSummaryInlineEdit = null;
+                _ = SubmitScopedSummarySupplierAsync(originalEdit, text);
+                return;
+            }
             try
             {
                 var prepared = row.IsTransport ? PrepareScopedSummaryTransport(row, column, text) :

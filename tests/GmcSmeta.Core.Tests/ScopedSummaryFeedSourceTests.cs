@@ -59,7 +59,7 @@ public sealed class ScopedSummaryFeedSourceTests
         Assert.Contains("includeTransportNote: true", summary);
         Assert.Contains("checkpoint.EnabledKinds", summary);
         Assert.Contains("SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint", summary);
-        Assert.Contains("return new(summary, numbers, articles, transfer, checkpoint.HistoryLost);", summary);
+        Assert.Contains("return new(summary, numbers, articles, transfer, checkpoint.HistoryLost, suppliers);", summary);
         Assert.Contains("ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct)", summary);
         Assert.Contains("expectedEpoch: cursor.ProtocolEpoch", summary);
         Assert.Contains("SummaryUpdateTransferButton();", equalBranch);
