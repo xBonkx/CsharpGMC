@@ -218,7 +218,7 @@ public static class SqlWriteNotificationFeed
             var hash = (byte[])reader.GetValue(4);
             // Fences have no notification to decode, but must obey the same
             // terminal identity/version contract as recorded operations.
-            if (operation == Guid.Empty || session == Guid.Empty || hash.Length != 32 ||
+            if (session == Guid.Empty || hash.Length != 32 ||
                 reader.GetInt32(5) != SqlWriteReceiptCodec.Version)
                 return new(cursor, [], reason: "InvalidTerminalEvidence");
             var outcome = reader.GetByte(6);
