@@ -1,3 +1,5 @@
+16.12.2026 — R62.01 (№ 1149, бывший 043): реализация explicit owned startup закрыта статически, [код bcc907e6](https://github.com/xBonkx/CsharpGMC/commit/bcc907e64eed83a124fcc8caec5c8f5f3b797d78); R62/родительские статусы без повышения, приёмка открыта. [Доказательства и остаток](S1_REMAINING_STEPS_20261214.md).
+
 16.12.2026 — S-01 R59.06 PARTIAL: [PR #207](https://github.com/xBonkx/CsharpGMC/pull/207) — staged publication fence для закупочных отчётов; статус/счётчики без изменения. [Доказательства и остаток](S1_REMAINING_STEPS_20261214.md).
 
 16.12.2026 — R58.06 (№ 040) PARTIAL / RELEASED: [PR #206 / 218f552d](https://github.com/xBonkx/CsharpGMC/pull/206) — КС-2: отдельная retention basis отображённой истории при полном/фоновом восстановлении, без нового SQL-запроса и replay; 21/21 static, 2076/2076 независимых JS случаев (не xUnit). SDK/SQL/WPF недоступны; прочие owners и живая приёмка открыты. [Доказательства](S1_REMAINING_STEPS_20261214.md).

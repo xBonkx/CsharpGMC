@@ -1,3 +1,4 @@
+using System.Data;
 using GmcSmeta.Core.Demo;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -17,6 +18,7 @@ internal static class SqlWorkspaceStartupAdmission
     // spelling. A malformed or future S-01 switch must never launch legacy.
     private const string OwnedLaunchPrefix = "--s01";
     private const string OwnedProbeSwitch = OwnedLaunchPrefix + "-owned-startup-check";
+    private const string OwnedShellSwitch = OwnedLaunchPrefix + "-owned-startup";
 
     // Only classify the reserved namespace here. Quoted leading whitespace
     // must not send a malformed owned request to the ordinary launcher.
@@ -24,12 +26,18 @@ internal static class SqlWorkspaceStartupAdmission
     internal static bool IsOwnedLaunchRequested(string[] args) =>
         args.Any(arg => arg.AsSpan().TrimStart().StartsWith(OwnedLaunchPrefix, StringComparison.OrdinalIgnoreCase));
 
-    internal static bool TryParseOwnedProbe(string[] args, out string? nonce, out Guid epoch)
+    internal static bool TryParseOwnedProbe(string[] args, out string? nonce, out Guid epoch) =>
+        TryParse(args, OwnedProbeSwitch, out nonce, out epoch);
+
+    internal static bool TryParseOwnedLaunch(string[] args, out string? nonce, out Guid epoch) =>
+        TryParse(args, OwnedShellSwitch, out nonce, out epoch);
+
+    private static bool TryParse(string[] args, string requiredSwitch, out string? nonce, out Guid epoch)
     {
         nonce = null;
         epoch = Guid.Empty;
         if (args is not [var selector, var candidate, var expected] ||
-            !string.Equals(selector, OwnedProbeSwitch, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(selector, requiredSwitch, StringComparison.OrdinalIgnoreCase) ||
             !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(candidate) ||
             expected.Length != 32 || !Guid.TryParseExact(expected, "N", out var parsed) || parsed == Guid.Empty)
             return false;
@@ -60,13 +68,14 @@ internal static class SqlWorkspaceStartupAdmission
             throw new InvalidOperationException("The selected S-01 protocol epoch is no longer admitted.");
     }
 
-    // A detached, same-fixture startup snapshot, not an open transport.
-    // Keep creation private: a caller cannot supply a cursor or replace the
-    // target after admission. The probe must not become a shell launch token.
-    internal sealed class OwnedStartupLease
+    // Probes carry detached data only. Only the explicit launch can retain
+    // the admitted physical connection, and it can be transferred once.
+    internal sealed class OwnedStartupLease : IDisposable
     {
+        private SqlConnection? _connection;
         private OwnedStartupLease(string connectionString, string nonce, SqlWriteFeedCursor cursor,
-            IReadOnlyList<ObjectRow> objects, IReadOnlyList<DocRow> documents, string installDirectory)
+            IReadOnlyList<ObjectRow> objects, IReadOnlyList<DocRow> documents, string installDirectory,
+            SqlConnection? connection = null)
         {
             ConnectionString = connectionString;
             Nonce = nonce;
@@ -74,6 +83,7 @@ internal static class SqlWorkspaceStartupAdmission
             Objects = objects;
             Documents = documents;
             InstallDirectory = installDirectory;
+            _connection = connection;
         }
 
         internal string ConnectionString { get; }
@@ -82,6 +92,54 @@ internal static class SqlWorkspaceStartupAdmission
         internal IReadOnlyList<ObjectRow> Objects { get; }
         internal IReadOnlyList<DocRow> Documents { get; }
         internal string InstallDirectory { get; }
+
+        internal bool HasRetainedTransport => _connection is { State: ConnectionState.Open };
+
+        internal SqlConnection TakeConnection()
+        {
+            var conn = Interlocked.Exchange(ref _connection, null)
+                ?? throw new InvalidOperationException("Owned startup transport is absent or already transferred.");
+            try { SqlWriteClientAdmission.RequireScopedPilot(conn); return conn; }
+            catch { conn.Dispose(); throw; }
+        }
+
+        public void Dispose() => Interlocked.Exchange(ref _connection, null)?.Dispose();
+
+        internal static Task<OwnedStartupLease> ReadForLaunchAsync(string connectionString, string nonce,
+            Guid expectedEpoch, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var installDirectory = DemoMode.RequireOwnedShellInstallation(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                Environment.ProcessPath, AppContext.BaseDirectory);
+            RequireTarget(connectionString, SqlWorkspaceStartupProtocol.OwnedSchema32, nonce, expectedEpoch);
+            return Task.Run(() =>
+            {
+                token.ThrowIfCancellationRequested();
+                var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(connectionString, nonce);
+                try
+                {
+                    List<ObjectRow> objects;
+                    List<DocRow> documents;
+                    SqlWriteFeedCursor cursor;
+                    using (var tx = conn.BeginTransaction(IsolationLevel.Snapshot))
+                    {
+                        SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
+                        cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token);
+                        RequireEpoch(expectedEpoch, cursor.ProtocolEpoch);
+                        if (cursor.IsPartial)
+                            throw new InvalidDataException("A complete owned startup cursor is required.");
+                        (objects, documents) = Workspace.ReadOwnedNavigationProjection(conn, tx, token);
+                        token.ThrowIfCancellationRequested();
+                        tx.Commit();
+                    }
+                    token.ThrowIfCancellationRequested();
+                    return new OwnedStartupLease(connectionString, nonce, cursor,
+                        objects.AsReadOnly(), documents.AsReadOnly(), installDirectory, conn);
+                }
+                catch { conn.Dispose(); throw; }
+            }, token);
+        }
 
         internal static async Task ReadForProbeAsync(string connectionString, string nonce, Guid expectedEpoch,
             CancellationToken token) =>

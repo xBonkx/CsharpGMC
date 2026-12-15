@@ -326,6 +326,28 @@ public sealed class SqlWriteClientAdmissionTests
             [selector, nonce, epochText + " "], out _, out _));
     }
 
+    [Theory]
+    [InlineData("--s01-owned-startup", true)]
+    [InlineData("--S01-OWNED-STARTUP", true)]
+    [InlineData("--s01-owned-startup-check", false)]
+    [InlineData(" --s01-owned-startup", false)]
+    [InlineData("--s01-owned-startup=value", false)]
+    public void ExplicitOwnedLaunchAndHeadlessProbeHaveDistinctSelectors(string selector, bool valid)
+    {
+        const string nonce = "90abcdef1234567890abcdef12345678";
+        const string epochText = "00000000000000000000000000000001";
+        Assert.True(SqlWorkspaceStartupAdmission.IsOwnedLaunchRequested([selector]));
+        Assert.Equal(valid, SqlWorkspaceStartupAdmission.TryParseOwnedLaunch(
+            [selector, nonce, epochText], out var parsedNonce, out var epoch));
+        Assert.Equal(valid ? nonce : null, parsedNonce);
+        Assert.Equal(valid ? Guid.ParseExact(epochText, "N") : Guid.Empty, epoch);
+        if (valid)
+            Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedProbe([selector, nonce, epochText], out _, out _));
+        Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedLaunch([selector, nonce, epochText, "--demo"], out _, out _));
+        Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedLaunch([selector, nonce.ToUpperInvariant(), epochText], out _, out _));
+        Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedLaunch([selector, nonce, Guid.Empty.ToString("N")], out _, out _));
+    }
+
     [Fact]
     public void StartupAdmissionRequiresExplicitOwnedTargetAndNonemptyEpoch()
     {

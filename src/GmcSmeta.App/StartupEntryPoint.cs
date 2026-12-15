@@ -15,7 +15,11 @@ internal static class StartupEntryPoint
     {
         var args = Environment.GetCommandLineArgs().Skip(1).ToArray();
         if (SqlWorkspaceStartupAdmission.IsOwnedLaunchRequested(args))
+        {
+            if (SqlWorkspaceStartupAdmission.TryParseOwnedLaunch(args, out var nonce, out var epoch))
+                return RunOwnedApplication(nonce!, epoch);
             return OwnedWorkspaceStartupProbe.Run(args);
+        }
         var demo = DemoMode.IsRequested(args);
         var smoke = DemoMode.IsSmokeRequested(args);
         try
@@ -38,16 +42,38 @@ internal static class StartupEntryPoint
         return RunApplication();
     }
 
-    // Do not touch StartupTrace before DEMO has removed inherited trace paths.
+    private static int RunOwnedApplication(string nonce, Guid epoch)
+    {
+        try
+        {
+            var connectionString = Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")
+                ?? throw new InvalidOperationException("An explicit owned fixture connection is required.");
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var lease = SqlWorkspaceStartupAdmission.OwnedStartupLease
+                .ReadForLaunchAsync(connectionString, nonce, epoch, timeout.Token).GetAwaiter().GetResult();
+            DemoMode.ConfigureOwnedProcess(lease);
+            return RunApplication(lease);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Owned S-01 startup rejected: {ex.GetType().Name}");
+            return 1;
+        }
+    }
+
+    // Do not touch StartupTrace before the isolated profile has removed inherited trace paths.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static int RunApplication()
+    private static int RunApplication(SqlWorkspaceStartupAdmission.OwnedStartupLease? lease = null)
     {
         using var startupEvidence = WpfStartupEvidence.Begin();
         StartupTrace.Mark("app_process_entry");
         StartupTrace.Mark("app_application_ctor_begin");
         App app;
         using (StartupTrace.Measure("app_application_ctor"))
-            app = new App();
+        {
+            if (lease is null) app = new App();
+            else app = new App(lease);
+        }
         StartupTrace.Mark("app_application_ctor_end");
         StartupTrace.Mark("app_application_initialize_begin");
         using (StartupTrace.Measure("app_application_initialize"))

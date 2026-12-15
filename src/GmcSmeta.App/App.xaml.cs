@@ -5,6 +5,7 @@ using System.Windows.Media.Imaging;
 using System.Runtime.InteropServices;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
 
@@ -13,6 +14,11 @@ public partial class App : Application
     // Stable across versioned install paths, separate from the Python production app.
     internal const string ShellAppId = "GMC.Smeta.Next";
     private static ImageSource? _applicationIcon;
+    private readonly SqlWorkspaceStartupAdmission.OwnedStartupLease? _ownedStartupLease;
+
+    public App() { }
+
+    internal App(SqlWorkspaceStartupAdmission.OwnedStartupLease lease) => _ownedStartupLease = lease;
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
@@ -59,23 +65,33 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
-        // The owned selector is currently serviced only by the explicit
-        // admission probe before WPF startup. A direct Application.Run or
-        // alternate entry point must not start a legacy workspace for it.
-        if (GmcSmeta.Core.Db.SqlWorkspaceStartupAdmission.IsOwnedLaunchRequested(e.Args) ||
+        var owned = _ownedStartupLease is not null;
+        if (_ownedStartupLease is { } lease)
+        {
+            if (!DemoMode.OwnedShellActive || !lease.HasRetainedTransport ||
+                !SqlWorkspaceStartupAdmission.TryParseOwnedLaunch(e.Args, out var nonce, out var epoch) ||
+                nonce != lease.Nonce || epoch != lease.Cursor.ProtocolEpoch || lease.Cursor.IsPartial)
+            {
+                Shutdown(2);
+                return;
+            }
+        }
+        // Direct Application.Run cannot bypass the explicit admission.
+        else if (DemoMode.OwnedShellActive ||
+            GmcSmeta.Core.Db.SqlWorkspaceStartupAdmission.IsOwnedLaunchRequested(e.Args) ||
             DemoMode.IsOwnedShellInstallation(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 Environment.ProcessPath, AppContext.BaseDirectory))
         {
             Shutdown(2);
             return;
         }
-        var demo = GmcSmeta.Core.Demo.DemoMode.IsRequested(e.Args);
+        var demo = !owned && GmcSmeta.Core.Demo.DemoMode.IsRequested(e.Args);
         var demoSmoke = demo && e.Args.Contains("--smoke-test");
         // DEMO process isolation is already established by StartupEntryPoint.
         StartupTrace.Mark("app_startup_enter");
         StartupTrace.MarkBuild();
         StartupTrace.Mark("app_previous_process_wait_begin");
-        if (!demo && !UpdateRestartCoordinator.WaitForPreviousProcess(e.Args))
+        if (!demo && !owned && !UpdateRestartCoordinator.WaitForPreviousProcess(e.Args))
         {
             StartupTrace.Mark("app_previous_process_wait_failed");
             MessageBox.Show("Предыдущий процесс не завершился. Откройте программу с ярлыка после его закрытия.",
@@ -85,7 +101,7 @@ public partial class App : Application
         }
         StartupTrace.Mark("app_previous_process_wait_end");
         StartupTrace.Mark("app_branding_begin");
-        InstallWindowBranding(demo ? ShellAppId + ".Demo" : ShellAppId);
+        InstallWindowBranding(demo ? ShellAppId + ".Demo" : owned ? ShellAppId + ".OwnedS01" : ShellAppId);
         StartupTrace.Mark("app_branding_end");
         StartupTrace.Mark("app_interaction_setup_begin");
         VisualRenderingPolicy.Install();
@@ -121,7 +137,7 @@ public partial class App : Application
         }
         base.OnStartup(e);
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
-        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")))
+        if (!owned && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")))
         {
             StartupTrace.Mark("app_sql_connection_missing");
             // A legacy taskbar pin may start a versioned office EXE directly.
@@ -144,19 +160,20 @@ public partial class App : Application
         MainWindow window;
         try
         {
-            window = new MainWindow();
+            if (owned) window = new MainWindow(_ownedStartupLease!);
+            else window = new MainWindow();
             StartupTrace.Mark("app_main_window_ctor_end");
             window.InitializeWorkspaceNavigation();
             StartupTrace.Mark("app_workspace_navigation_attached");
         }
-        catch (Exception ex) when (demoSmoke)
+        catch (Exception ex) when (demoSmoke || owned)
         {
             GmcSmeta.Core.Demo.DemoMode.ReportSmokeFailure("main-window-construction", ex);
             Shutdown(1);
             return;
         }
         MainWindow = window;
-        if (!demo) OfficeTaskbarLaunch.Attach(window);
+        if (!demo && !owned) OfficeTaskbarLaunch.Attach(window);
         EventHandler? rendered = null;
         rendered = async (_, _) =>
         {
@@ -165,7 +182,8 @@ public partial class App : Application
             WpfStartupEvidence.Checkpoint("first_render");
             if (!demoSmoke)
             {
-                await window.InitializeWorkspaceAsync();
+                if (!await window.InitializeWorkspaceAsync(offerRetry: !owned) && owned)
+                    Shutdown(1);
                 return;
             }
 
@@ -185,7 +203,7 @@ public partial class App : Application
         };
         window.ContentRendered += rendered;
         try { window.Show(); }
-        catch (Exception ex) when (demoSmoke)
+        catch (Exception ex) when (demoSmoke || owned)
         {
             GmcSmeta.Core.Demo.DemoMode.ReportSmokeFailure("main-window-show", ex);
             Shutdown(1);
@@ -193,6 +211,6 @@ public partial class App : Application
         }
         StartupTrace.Mark("app_main_show_returned");
         ShutdownMode = ShutdownMode.OnMainWindowClose;
-        if (!demo) UpdateRestartCoordinator.Attach(window);
+        if (!demo && !owned) UpdateRestartCoordinator.Attach(window);
     }
 }
