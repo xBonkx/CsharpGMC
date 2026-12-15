@@ -224,10 +224,11 @@ public sealed class SqlCostGroupOriginal
     internal static SqlCostGroupOriginal FromOwnedMaterialSuppliers(
         IReadOnlyList<SqlProcurementFieldOriginal> rows, IEnumerable<(string Name, string Unit)> groups)
     {
-        if (rows.Any(row => row.Field != SqlProcurementField.Supplier ||
-            row.LegalParentId is not null || row.LegalOutOfKp == true))
-            throw new SqlWriteDependencyException("Material supplier group requires root originals.");
-        var identities = rows.Select(row => row.Identity).ToArray();
+        if (rows.Any(row => row.Field != SqlProcurementField.Supplier || row.LegalOutOfKp == true))
+            throw new SqlWriteDependencyException("Material supplier group requires in-estimate originals.");
+        // The displayed group contains roots only. Explicit components have
+        // their own native procurement CAS, never membership in a root group.
+        var identities = rows.Where(row => row.NativeParentId is null).Select(row => row.Identity).ToArray();
         var result = FromOwnedMaterialSelection(identities, groups, requiresUnsigned: true);
         result.RequireOwnedMaterialIdentities(identities);
         return result;
