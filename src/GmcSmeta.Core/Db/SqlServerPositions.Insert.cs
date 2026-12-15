@@ -131,7 +131,19 @@ public static partial class SqlServerDatabase
             insert.Parameters.Add("@parent", SqlDbType.BigInt).Value =
                 parentId is null ? DBNull.Value : (object)parentId.Value;
             insert.Parameters.Add("@at", SqlDbType.Int).Value = nextOrder;
-            id = SqlInteger.RequireInt64(insert.ExecuteScalar());
+            if (!owned) id = SqlInteger.RequireInt64(insert.ExecuteScalar());
+            else
+            {
+                // OUTPUT is only a generated ID, not an after-trigger receipt.
+                // Drain the exact named result and reject trigger result sets.
+                using var reader = insert.ExecuteReader();
+                if (reader.FieldCount != 1 || reader.GetName(0) != "id" ||
+                    reader.GetFieldType(0) != typeof(long) || !reader.Read() || reader.IsDBNull(0))
+                    throw new DBConcurrencyException("Не подтверждён ID новой позиции.");
+                id = SqlInteger.ReadInt64(reader, 0);
+                if (id <= 0 || reader.Read() || reader.NextResult())
+                    throw new DBConcurrencyException("Неоднозначный ID новой позиции.");
+            }
         }
 
         using (var log = new SqlCommand(
@@ -146,7 +158,9 @@ public static partial class SqlServerDatabase
                 (operation is Guid op ? SqlActLifecycleCommand.CreationMarker(op) : "");
             log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             log.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
-            log.ExecuteNonQuery();
+            if (!owned) log.ExecuteNonQuery();
+            else if (SqlDmlCount.Execute(log) != 1)
+                throw new DBConcurrencyException("Не подтверждена запись истории новой позиции.");
         }
 
         return (id, systemId, nextOrder, null);
