@@ -1,3 +1,5 @@
+15.12.2026 — R62.06 PARTIAL: [225bb33d](https://github.com/xBonkx/CsharpGMC/commit/225bb33d7353fd6a8dcda18f73cfb32f410c8152), [04ce0b1e](https://github.com/xBonkx/CsharpGMC/commit/04ce0b1edda9a39f4dc2f59dff63350e178b97ed): единый запрет Failover Partner для scoped Pilot, 8/8 статических сверок, SDK/xUnit/live SQL/WPF не выполнялись. [Профильный TODO](docs/S1_REMAINING_STEPS_20261214.md). Claim снят, рабочая БД/версия/релиз без изменений.
+
 15.12.2026 — **IN PROGRESS / ЗАНЯТО: R58.05 — s01-chat-reconnect-1215** (core SqlWriteFeedCheckpointCodec, SqlWriteFeedCursor; без navigation/owner/admission).
 
 15.12.2026 — S-01, проход 20:30 (UTC+10): [пакет 590fb26c](https://github.com/xBonkx/CsharpGMC/commit/590fb26c13c8755042abfb633b7ecd92be8b4508), R18.05/R32.01/R36.06/R42.06/R57.05/R62.04 остаются PARTIAL. Адресные Core xUnit 168/168, сборка App.Checks cross-target Release прошла. Реальные Windows/SQL отдельно. [Критерии и остаток](docs/S1_REMAINING_STEPS_20261214.md).
