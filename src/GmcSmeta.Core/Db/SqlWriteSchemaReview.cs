@@ -413,6 +413,18 @@ internal static class SqlWriteSchemaReview
             g.Any(f => f.Ordinal == 1 && f.Column == "agreement_id" && f.ReferencedColumn == "id") &&
             g.Any(f => f.Ordinal == 2 && f.Column == "object_id" && f.ReferencedColumn == "object_id")))
             blockers.Add("Missing trusted composite contract/agreement object FK.");
+        // File metadata must not become detached from its owning document.
+        // The restored-copy report retains delete/update actions for separate
+        // lifecycle review (synthetic and proposed DDL need not use the same cascade).
+        foreach (var link in new[] { (Table:"attachments", Column:"contract_id", Owner:"contracts"),
+            (Table:"agreement_files", Column:"agreement_id", Owner:"agreements") })
+        {
+            var keys = foreignKeys.Where(f => f.Table == link.Table && f.ReferencedSchema == "dbo" &&
+                f.ReferencedTable == link.Owner && !f.Disabled && !f.Untrusted).GroupBy(f => f.Name);
+            if (!keys.Any(g => g.Count() == 1 && g.Any(f => f.Ordinal == 1 &&
+                f.Column == link.Column && f.ReferencedColumn == "id")))
+                blockers.Add("Missing trusted file ownership FK: " + link.Table + "." + link.Column);
+        }
         foreach (var table in new[] { "objects", "contracts", "systems", "positions", "agreements", "procurement", "suppliers", "acts", "act_lines",
             "tags", "trash", "attachments", "agreement_files", "change_log" })
             if (!indexes.Where(i => i.Table == table && i.Primary && !i.Disabled && !i.Included)
