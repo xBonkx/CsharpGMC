@@ -39,6 +39,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
     private readonly SqlServerStages.StageMoneyRefresh? proportional;
     private readonly StageMoney expectedStage;
     private readonly (decimal Smr, decimal Transport) expectedParent;
+    private readonly IReadOnlyList<SqlServerStages.ParentMoneyPart> expectedParts;
     private readonly bool refreshParent;
     private readonly bool restoring;
     private readonly IReadOnlyDictionary<long, SqlWriteValue>? restoreSystems;
@@ -61,6 +62,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         var stage = money.Stages.Single(s => s.Id == h.StageId);
         expectedStage = stage with { Target = SqlWriteValue.From(sum is null ? null : (object)(double)sum.Value) };
         expectedParent = (original.ParentSmr, original.ParentTransport);
+        expectedParts = original.Parts;
         var changes = new List<SqlWriteChange>
         {
             new(Target(h.StageId, "stage_sum"), stage.Target, expectedStage.Target)
@@ -123,7 +125,10 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
                         SqlWriteValue.From((double)this.systemEdit[system.Id])));
             }
             if (refreshParent)
-                expectedParent = SqlServerStages.TotalParentMoney(original.Parts.Select(p => p.Id == part.Id ? part : p));
+            {
+                expectedParts = Array.AsReadOnly(original.Parts.Select(p => p.Id == part.Id ? part : p).ToArray());
+                expectedParent = SqlServerStages.TotalParentMoney(expectedParts);
+            }
             changes.Add(new(Target(h.StageId, "smr_mode"), stage.Mode, expectedStage.Mode));
             changes.Add(new(Target(h.StageId, "smr_amount"), stage.Smr, expectedStage.Smr));
             changes.Add(new(Target(h.StageId, "transport_amount"), stage.Transport, expectedStage.Transport));
@@ -168,6 +173,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         }
         restoring = refreshParent = true;
         expectedParent = (wanted.ParentSmr, wanted.ParentTransport);
+        expectedParts = wanted.Parts;
         Intent = new(inverse.OperationId, inverse.ClientSessionId, FixtureKind, inverse.Changes,
             [new(Target(h.FullId, "stage_target_snapshot"), SqlWriteValue.From(current.Digest))],
             inverse.AtomicGroupId, h.Epoch);
@@ -426,7 +432,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
                 SqlServerStages.WriteParentMoney(conn, tx, h.FullId, current.ParentSmr, current.ParentTransport);
         }
         if (current.Finance is not null && refreshParent && (actualParts is null ||
-            SqlServerStages.TotalParentMoney(actualParts) != expectedParent))
+            !actualParts.SequenceEqual(expectedParts)))
             throw new InvalidDataException("Расчёт денежных итогов полного КП не подтверждён.");
         var after = ReadNative(conn, tx, h, default);
         var expectedRows = current.Money.Stages.Select(s => s.Id == h.StageId ? expectedStage : s);
@@ -435,6 +441,17 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
             !after.Smr.Equals(refreshParent ? SqlWriteValue.From((double)expectedParent.Smr) : current.Money.Smr) ||
             !after.Transport.Equals(refreshParent ? SqlWriteValue.From((double)expectedParent.Transport) : current.Money.Transport))
             throw new InvalidDataException("Сумма этапа или пересчёт полного КП не подтверждены.");
+        // SyncParentMoney calculates the parts before UPDATE of the parent.
+        // A parent trigger can change calculated quantities/rates/system sums
+        // without changing any contract header. Reuse the canonical projection
+        // after that UPDATE, only when such calculated dependencies exist.
+        if (refreshParent && after.Stages.Any(s => s.Mode.Value is "percent" or "pos" or "systems"))
+        {
+            var finalParts = SqlServerStages.ReadParentMoneyParts(conn, tx, h.FullId);
+            if (finalParts is null || !finalParts.SequenceEqual(expectedParts))
+                throw new InvalidDataException("Зависимые суммы этапов изменились после пересчёта полного КП.");
+            if (actualParts is not null) actualParts = finalParts;
+        }
         var savedStage = after.Stages.Single(s => s.Id == h.StageId);
         IReadOnlyDictionary<long, SqlWriteValue>? savedSystems = null;
         FinancialOriginal? confirmed = null;
@@ -445,7 +462,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
             var expectedSystems = finance.Systems.Select(s => restoreSystems is not null
                 ? s with { Amount = restoreSystems[s.Id] }
                 : amounts is null ? s : s with { Amount = SqlWriteValue.From((double)amounts[s.Id]) });
-            if (!confirmed.Systems.SequenceEqual(expectedSystems))
+            if (confirmed.Display.Materials != finance.Display.Materials || !confirmed.Systems.SequenceEqual(expectedSystems))
                 throw new InvalidDataException("Не подтверждены суммы систем или зависимые документы этапа.");
             savedSystems = confirmed.Systems.ToDictionary(s => s.Id, s => s.Amount);
         }
