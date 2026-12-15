@@ -106,7 +106,21 @@ public partial class EstimateView
         }
         var recovery = _cellRecovery.Begin([(long)row.Id], field, input, row.Source.Name);
         var queue = GetOrCreateScopedQueue(burst.Connection, cursor.ProtocolEpoch);
-        var completion = queue.EnqueueScoped(prepared, _scopedOrder.Reserve());
+        OrderedWriteGate.Ticket? reservation = null;
+        Task<ContractCellSaveQueue.Receipt> completion;
+        try
+        {
+            reservation = _scopedOrder.Reserve();
+            completion = queue.EnqueueScoped(prepared, reservation);
+        }
+        catch (Exception ex)
+        {
+            reservation?.DiscardIfUnused();
+            if (reservation is null || !reservation.HasQueueAdmission) throw;
+            // A transferred input still needs its exact owner and journal check.
+            completion = Task.FromResult(ContractCellSaveQueue.Receipt.Reject(ex.Message, unknownCommit: true)
+                with { ScopedIntent = prepared.Intent });
+        }
         _scopedCellBurst = burst;
         burst.Accepted.Add(new(row.Id, field, prepared, recovery, completion));
         burst.Pending.Add((row.Id, field));
@@ -137,19 +151,18 @@ public partial class EstimateView
                     var item = burst.Accepted[burst.Next++];
                     var receipt = await item.Completion;
                     var confirmed = receipt.ScopedResult;
-                    var unknown = receipt.UnknownCommit || receipt.Saved &&
-                        (confirmed is null || !SqlWriteReceipt.IsConfirmed(_scopedSession, item.Command.Intent, confirmed));
+                    var unknown = receipt.RequiresScopedReconciliation(_scopedSession, item.Command.Intent);
                     if (unknown)
                     {
                         // Only the exact operation, after the accepted FIFO
                         // prefix has reached its fence. No replay.
                         _serverConflict = true;
-                        await queue.WhenIdleAsync();
+                        await queue.SealScopedAndDrainAsync();
                         try
                         {
                             confirmed = await Task.Run(() => SqlWriteExecutor.ReconcileOwnedSchema32(
                                 burst.Connection, burst.Nonce, item.Command.Intent));
-                            unknown = confirmed.State != SqlWriteExecutionState.ConfirmedFenced &&
+                            unknown = !SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession, item.Command.Intent, confirmed, journalOnly: true) &&
                                 !SqlWriteReceipt.IsConfirmed(_scopedSession, item.Command.Intent, confirmed);
                         }
                         catch (Exception ex) { _saveError = ex.Message; }
