@@ -34,12 +34,29 @@ public partial class EstimateView
     private void PublishScopedMaterialsSnapshot(ScopedMaterialsSnapshot scoped, MaterialsPreparedProjection prepared,
         string localRevision)
     {
+        // A refresh may raise synchronous WPF presentation/selection events.
+        // Neither the old nor the new SQL originals may authorize edits until
+        // the authoritative rows and the current filter have been published.
+        _materialsRevision = "";
         _materialsData = scoped.Data;
         _materialsPreparedProjection = prepared;
-        PublishScopedMaterialsEvidence(scoped);
-        MaterialsPrepareCache();
-        MaterialsRebuild(preserveRows: true);
-        _materialsRevision = localRevision;
+        try
+        {
+            MaterialsPrepareCache();
+            MaterialsRebuild(preserveRows: true);
+            PublishScopedMaterialsEvidence(scoped);
+            _materialsRevision = localRevision;
+        }
+        catch (Exception ex)
+        {
+            // Keep the last observed journal identity for the next explicit
+            // reload, but do not admit writes against a partially bound view.
+            _scopedMaterialsCells = null;
+            _scopedMaterialsArticles = null;
+            _scopedMaterialsCursor = null;
+            SetStatus("Материалы: ошибка публикации данных — " + ex.Message, true);
+            throw;
+        }
     }
 
     private void PublishScopedMaterialsEvidence(ScopedMaterialsSnapshot scoped)
