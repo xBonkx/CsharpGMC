@@ -46,6 +46,7 @@ public sealed class ProcurementRequestDialog : Window
     public IReadOnlyList<long> MarkedIds { get; private set; } = Array.Empty<long>();
     public string RequestNumber => _number.Text.Trim();
     public string Supplier => (_supplier.SelectedItem as SupplierChoice)?.Name ?? "";
+    internal bool OnlyNew => _onlyNew.IsChecked == true;
 
     public ProcurementRequestDialog(
         ProcurementRequestPlanner.DocumentInfo document,
