@@ -74,7 +74,7 @@ public partial class AllContractActsWindow
                 var ack=await queue.EnqueueScoped(prepared,reservation);
                 result=ack.ScopedResult;
                 failure=ack.Error;
-                if(ack.UnknownCommit) result=null;
+                if(ack.RequiresScopedReconciliation(_groupSession,command.Intent)) result=null;
                 else if(!ack.Saved && result is null)
                 {
                     // The fresh FIFO explicitly refused dispatch: no possible COMMIT.
@@ -94,10 +94,8 @@ public partial class AllContractActsWindow
                 throw;
             }
             finally { await queue.SealScopedAndDrainAsync(); }
-            var queriedJournal=result is not {HasConsistentEvidence:true} ||
-                result.State==SqlWriteExecutionState.Unconfirmed ||
-                result.State==SqlWriteExecutionState.ConfirmedApplied &&
-                    !SqlWriteReceipt.IsConfirmed(_groupSession,command.Intent,result);
+            var queriedJournal=!SqlWriteReceipt.IsConfirmed(_groupSession,command.Intent,result) &&
+                !SqlWriteReceipt.IsConfirmedNonApplication(_groupSession,command.Intent,result,journalOnly:false);
             if(queriedJournal)
                 result=await Task.Run(()=>SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString,nonce,command.Intent));
             if(SqlWriteReceipt.IsConfirmed(_groupSession,command.Intent,result))
@@ -107,9 +105,7 @@ public partial class AllContractActsWindow
             }
             // A rejected journal query does not prove that the earlier COMMIT failed.
             // Retain the pending owner/Closing guard until exact terminal evidence.
-            if(result is {HasConsistentEvidence:true} &&
-                (result.State==SqlWriteExecutionState.ConfirmedFenced ||
-                    !queriedJournal && result.State==SqlWriteExecutionState.Rejected))
+            if(SqlWriteReceipt.IsConfirmedNonApplication(_groupSession,command.Intent,result,journalOnly:queriedJournal))
                 _pendingScopedGroup=null;
             throw new InvalidOperationException(failure ?? "Операция КС-3 не подтверждена.");
         }
@@ -168,7 +164,7 @@ public partial class AllContractActsWindow
             {
                 RememberConfirmedGroup((SqlKsGroupCommand)pending.Adapter,result);
             }
-            else if(result is {HasConsistentEvidence:true,State:SqlWriteExecutionState.ConfirmedFenced})
+            else if(SqlWriteReceipt.IsConfirmedNonApplication(_groupSession,pending.Intent,result,journalOnly:true))
             {
                 _pendingScopedGroup=null;
                 status="Операция не была записана. Обновлён список КС.";
