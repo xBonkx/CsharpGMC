@@ -383,8 +383,20 @@ public partial class ProcurementPane
                     EditScopedBuyInvoice();
                 else SetStatus("Данные или выбор изменились. Откройте меню заново.");
             }, enabled: CanEditScopedBuyInvoice());
-            MenuAction(menu, "Отменить мою правку закупок", (_, _) => RunScopedBuyHistory(true), enabled: CanScopedBuyHistory(true));
-            MenuAction(menu, "Повторить мою правку закупок", (_, _) => RunScopedBuyHistory(false), enabled: CanScopedBuyHistory(false));
+            var undoStep = ScopedBuyHistoryTop(true);
+            var redoStep = ScopedBuyHistoryTop(false);
+            MenuAction(menu, "Отменить мою правку закупок", (_, _) =>
+            {
+                if (attachment == _attachmentGeneration && generation == _reloadGeneration)
+                    RunScopedBuyHistory(true, undoStep);
+                else SetStatus("История закупок изменилась. Откройте меню заново.");
+            }, enabled: CanScopedBuyHistory(true));
+            MenuAction(menu, "Повторить мою правку закупок", (_, _) =>
+            {
+                if (attachment == _attachmentGeneration && generation == _reloadGeneration)
+                    RunScopedBuyHistory(false, redoStep);
+                else SetStatus("История закупок изменилась. Откройте меню заново.");
+            }, enabled: CanScopedBuyHistory(false));
         }
         menu.Items.Add(new Separator());
         MenuChoice(menu, "Только незакрытые", _openOnly, () => { _openOnly = !_openOnly; RequestBuyFilter(); });
