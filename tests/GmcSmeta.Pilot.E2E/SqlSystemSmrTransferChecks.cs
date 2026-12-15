@@ -90,6 +90,33 @@ internal static class SqlSystemSmrTransferChecks
         var transferPlan = transfer.PrepareScope(transfer.Intent);
         if (!transferPlan.ConflictsWith(samePlan) || transferPlan.ConflictsWith(foreignPlan))
             throw new Exception("Transfer has wrong document scope.");
+        // Compare prepared domain plans of real financial and logical
+        // numeric commands, not just invented field keys. No extra DML.
+        SqlWriteScopePlan Article(SqlTotalsArticle article, decimal amount)
+        {
+            var command = SqlTotalsArticleCommand.Create(basis.Identity, Guid.NewGuid(), peer,
+                new Dictionary<SqlTotalsArticle, decimal?> { [article] = amount });
+            return command.PrepareScope(command.Intent);
+        }
+        SqlWriteScopePlan Number(long doc, long position, SqlPositionNumericField field, string input)
+        {
+            var command = SqlPurchasePriceKeyCommand.Create(
+                SqlPurchasePriceOriginal.ReadOriginal(cs, doc, position, field), Guid.NewGuid(), peer, input);
+            return command.PrepareScope(command.Intent);
+        }
+        var cost = Article(SqlTotalsArticle.PnrCost, 3m);
+        var otherCost = Article(SqlTotalsArticle.TransportCost, 4m);
+        var sameCost = Article(SqlTotalsArticle.PnrCost, 5m);
+        var amount = Article(SqlTotalsArticle.SmrAmount, 6m);
+        var work = Number(otherDocument, otherRow, SqlPositionNumericField.WorkSell, "13");
+        var quantity = Number(otherDocument, otherRow, SqlPositionNumericField.Quantity, "2+1");
+        var foreignQuantity = Number(document, row, SqlPositionNumericField.Quantity, "2+1");
+        if (cost.ConflictsWith(otherCost) || !cost.ConflictsWith(sameCost) ||
+            cost.ConflictsWith(work) || amount.ConflictsWith(quantity) ||
+            !transferPlan.ConflictsWith(cost) || !transferPlan.ConflictsWith(amount) ||
+            !transferPlan.ConflictsWith(work) || !transferPlan.ConflictsWith(quantity) ||
+            transferPlan.ConflictsWith(foreignQuantity))
+            throw new Exception("Financial field independence or transfer source fence is incorrect.");
         var rev = SqlServerDatabase.Revision(conn);
         var financial = SqlFinancialArticleSnapshot.CaptureAsync(cs, checked((int)otherDocument),
             includePlanningRows: true, includeClientAmounts: true).GetAwaiter().GetResult();
