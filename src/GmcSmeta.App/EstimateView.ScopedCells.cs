@@ -348,11 +348,47 @@ public partial class EstimateView
                 foreach (var number in SqlScopedNumericCell.FromProjection(projection.Numbers, token))
                     numbers.Add((number.PositionId, SqlPositionNumericPolicy.Column(number.Field)), number);
             }
-            // Only rows missing the strict combined projection need a
-            // note-only read, with the same snapshot and text budget.
+            if (noteAdmitted && !primaryAdmitted)
+                SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
+
+            // If strict projection misses a selectable color, retain a
+            // uniform owner-aware color route for the entire palette. Fetch
+            // the missing note values from those same native rows, sharing
+            // the decoded identity. Publish neither optional dictionary
+            // until the entire bounded scan completes.
+            if (includeEstimateColor && noteAdmitted &&
+                noteIds.Any(id => !additionalText.ContainsKey((id, "cost_color"))))
+            {
+                var colors = new Dictionary<long, SqlNoteWriteBaseline>();
+                var pairedNotes = new Dictionary<long, SqlNoteWriteBaseline>();
+                var missingNotes = noteIds.Where(id => !notes.ContainsKey(id)).ToHashSet();
+                var pairedBudget = budget.Fork();
+                try
+                {
+                    foreach (var chunk in noteIds.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                    {
+                        token.ThrowIfCancellationRequested();
+                        foreach (var pair in SqlPlainPositionRead.ReadSchema32EstimateColors(conn, tx,
+                            chunk.Select(id => ((long)contractId, id)).ToArray(), missingNotes, pairedBudget, token))
+                        {
+                            if (pair.Color.ProtocolEpoch != expectedEpoch ||
+                                pair.Note is { } paired && paired.ProtocolEpoch != expectedEpoch)
+                                throw new SqlWriteDependencyException("Изменилось поколение исходных цветов S-01.");
+                            colors.Add(pair.Color.PositionId, pair.Color);
+                            if (pair.Note is { } note) pairedNotes.Add(note.PositionId, note);
+                        }
+                    }
+                    foreach (var id in noteIds) additionalText.Remove((id, "cost_color"));
+                    foreach (var color in colors.Values) additionalText.Add((color.PositionId, color.Field), color);
+                    foreach (var note in pairedNotes.Values) notes.Add(note.PositionId, note);
+                    budget = pairedBudget;
+                }
+                catch (SqlWriteDependencyException) { /* retain strict originals; required notes still use their own reader */ }
+            }
+            // Direct stages, or optional color capture that could not
+            // complete, still use the independent original note-only path.
             if (noteAdmitted)
             {
-                if (!primaryAdmitted) SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
                 foreach (var chunk in noteIds.Where(id => !notes.ContainsKey(id)).Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
                 {
                     token.ThrowIfCancellationRequested();
@@ -368,34 +404,6 @@ public partial class EstimateView
             }
         }
         catch (SqlWriteDependencyException) { return null; } // no partial publication
-        // On a linked/legal KP or one containing components, the strict
-        // numeric projection cannot prove every selectable color target.
-        // Capture one uniform owner-aware color route for the entire palette,
-        // in the same Snapshot and remaining shared text budget. Do not mix
-        // narrow/expanded color originals in a single atomic selection.
-        if (includeEstimateColor && noteAdmitted &&
-            noteIds.Any(id => !additionalText.ContainsKey((id, "cost_color"))))
-        {
-            var colors = new Dictionary<long, SqlNoteWriteBaseline>();
-            try
-            {
-                foreach (var chunk in noteIds.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
-                {
-                    token.ThrowIfCancellationRequested();
-                    foreach (var color in SqlPlainPositionRead.ReadSchema32Notes(conn, tx,
-                        chunk.Select(id => ((long)contractId, id)).ToArray(), token, budget,
-                        field: "cost_color", estimateScalarOnly: true, allowIneligible: true))
-                    {
-                        if (color.ProtocolEpoch != expectedEpoch)
-                            throw new SqlWriteDependencyException("Изменилось поколение исходных цветов S-01.");
-                        colors.Add(color.PositionId, color);
-                    }
-                }
-                foreach (var id in noteIds) additionalText.Remove((id, "cost_color"));
-                foreach (var color in colors.Values) additionalText.Add((color.PositionId, color.Field), color);
-            }
-            catch (SqlWriteDependencyException) { /* retain the original narrow projection; no partial color publication */ }
-        }
         return new(notes, numbers, additionalText);
     }
 
@@ -502,7 +510,8 @@ public partial class EstimateView
     }
 
     private bool ScopedColorReady(EstimateDocument snapshot, IReadOnlyList<long> ids) =>
-        !snapshot.Locked && ScopedEstimateReady(snapshot) && _visibleEstimateMode == "estimate" &&
+        !snapshot.Locked && ScopedEstimateReady(snapshot) && _scopedCursor is { IsPartial: false } &&
+        _visibleEstimateMode == "estimate" &&
         ScopedInlineNoteReady && _scopedCells is { } originals &&
         ids.Count is >= 1 and <= SqlNoteWriteBatchAdapter.MaxEstimateColorPositions &&
         ids.All(id => originals.AdditionalText.ContainsKey((id, "cost_color")));

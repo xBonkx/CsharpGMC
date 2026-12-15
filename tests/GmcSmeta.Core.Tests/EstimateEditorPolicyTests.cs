@@ -143,15 +143,20 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("((row.IsSub || row.IsAreaSummary) && field != \"note\")", owner);
         // Additional note originals must enter only the note dictionary;
         // the wider customer-note scope cannot authorize a price or formula.
-        var noteOnly = owner.IndexOf("if (noteAdmitted)", StringComparison.Ordinal);
+        var noteOnly = owner.IndexOf("if (noteAdmitted)\n", StringComparison.Ordinal);
         var endNote = owner.IndexOf("catch (SqlWriteDependencyException)", noteOnly, StringComparison.Ordinal);
         Assert.True(noteOnly >= 0 && endNote > noteOnly);
         Assert.Contains("notes.Add(note.PositionId, note)", owner[noteOnly..endNote]);
         Assert.DoesNotContain("numbers.Add", owner[noteOnly..endNote]);
         Assert.DoesNotContain("additionalText.Add", owner[noteOnly..endNote]);
         Assert.Contains("noteOnly: metadata.Kind != \"kp\" || metadata.IsStage", financial);
-        Assert.Contains("includeEstimateColor: !metadata.IsStage", financial);
-        Assert.Contains("field: \"cost_color\", estimateScalarOnly: true, allowIneligible: true", owner);
+        Assert.Contains("includeEstimateColor: !metadata.IsStage && !cursor.IsPartial", financial);
+        Assert.Contains("ReadSchema32EstimateColors(conn, tx,", owner);
+        Assert.Contains("var pairedBudget = budget.Fork()", owner);
+        Assert.Contains("foreach (var note in pairedNotes.Values) notes.Add(note.PositionId, note)", owner);
+        Assert.Contains("budget = pairedBudget;", owner);
+        Assert.Contains("_scopedCursor is { IsPartial: false }", owner);
+        Assert.Contains("includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field == \"cost_note\")", financial);
         Assert.Contains("foreach (var id in noteIds) additionalText.Remove((id, \"cost_color\"));", owner);
         Assert.Contains("noteOnly ? Array.Empty<long>()", owner);
         Assert.Contains("noteOnly ? SqlPositionFeedFields.Note", owner);

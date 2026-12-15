@@ -142,9 +142,9 @@ public partial class EstimateView
                 catch (SqlWriteDependencyException) { /* wider import graphs remain unadmitted */ }
             var cells = (metadata.Kind is "kp" or "main" or "dop") && !metadata.StageRest
                 ? ReadScopedCells(conn, tx, nonce, _contractId, document, ct,
-                    includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field is "cost_note" or "cost_color") == true,
+                    includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field == "cost_note") == true,
                     expectedEpoch: cursor.ProtocolEpoch, noteOnly: metadata.Kind != "kp" || metadata.IsStage,
-                    includeEstimateColor: !metadata.IsStage) : null;
+                    includeEstimateColor: !metadata.IsStage && !cursor.IsPartial) : null;
             IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? positionInserts = null;
             if (enabled.Contains(SqlRootPositionInsertCommand.FixtureKind) &&
                 structureIdentity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null, Form: "" } &&

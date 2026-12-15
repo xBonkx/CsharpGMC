@@ -105,6 +105,33 @@ internal static class SqlPlainPositionRead
             stageSourceId: reader.IsDBNull(12) ? null : SqlInteger.ReadInt64(reader, 12));
     }
 
+    // Full unsigned documents: project color and only the still-missing
+    // customer notes in a single native row/owner layout. A mask rather
+    // than NULL decides whether the note column was requested.
+    internal static IReadOnlyList<(SqlNoteWriteBaseline Color, SqlNoteWriteBaseline? Note)> ReadSchema32EstimateColors(
+        SqlConnection conn, SqlTransaction tx, IReadOnlyList<(long ContractId, long PositionId)> targets,
+        IReadOnlySet<long> missingNotes, SqlFeedProjectionBudget budget, CancellationToken token)
+    {
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
+        if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot ||
+            targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
+            targets.Any(t => t.ContractId != targets[0].ContractId || t.ContractId <= 0 || t.PositionId <= 0) ||
+            targets.Select(t => t.PositionId).Distinct().Count() != targets.Count)
+            throw new ArgumentException("Exact displayed full-document color Snapshot required.");
+        var masks = targets.Select(t => missingNotes.Contains(t.PositionId) ? 1 : 0).ToArray();
+        const int noteOrdinal = EstimateScalarOwnerOrdinal + 15;
+        return ReadCore<(SqlNoteWriteBaseline Color, SqlNoteWriteBaseline? Note)>(conn, tx, targets,
+            EstimateScalarSql("(VALUES {{targets}}) requested(contract_id,position_id,ordinal,mask)", "cost_color",
+                ",CASE WHEN requested.mask=1 THEN p.note ELSE NULL END"),
+            (reader, contractId, positionId) =>
+            {
+                var color = ReadEstimateScalarOriginal(reader, contractId, positionId, budget, "cost_color");
+                if (!missingNotes.Contains(positionId)) return (color, null);
+                budget.Charge(reader, noteOrdinal);
+                return (color, color.WithPairedEstimateNote(reader, noteOrdinal));
+            }, masks, token, allowIneligible: true);
+    }
+
     private const string Schema32NoteEligibility = "AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ") " +
         "AND c.agreement_id IS NULL AND DATALENGTH(c.annex_number)=0 " + NoAgreementMapping;
 

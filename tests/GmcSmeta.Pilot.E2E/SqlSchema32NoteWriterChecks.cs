@@ -821,6 +821,19 @@ internal static class SqlSchema32NoteWriterChecks
         SqlNoteWriteBaseline[] ComponentColors() => SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
             [(reorderContract,parentId),(reorderContract,childId)],field:"cost_color",estimateScalarOnly:true).ToArray();
         var componentColorOriginals=ComponentColors();
+        // The paired projection preserves native originals and shares one
+        // decoded owner; an unrequested note is not a fabricated SQL NULL.
+        var pairedComponents=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (connection,transaction,token)=>SqlPlainPositionRead.ReadSchema32EstimateColors(
+                connection,transaction,[(reorderContract,parentId),(reorderContract,childId)],
+                new HashSet<long>{childId},new SqlFeedProjectionBudget(),token),default).GetAwaiter().GetResult();
+        Check(pairedComponents.Count==2 && pairedComponents[0].Note is null &&
+            pairedComponents[1].Note is { } pairedChild &&
+            ReferenceEquals(pairedChild.NoteOwner,pairedComponents[1].Color.NoteOwner) &&
+            SqlPlainPositionRead.SameIdentity(childOriginal,pairedChild) &&
+            pairedChild.OriginalNote.Equals(childOriginal.OriginalNote) &&
+            pairedComponents.Select(p=>p.Color.OriginalNote).SequenceEqual(componentColorOriginals.Select(o=>o.OriginalNote)),
+            "Paired palette projection altered native note/color evidence.");
         // Existing reorder fixture's other top-level sibling belongs to the
         // same system. A partial selection cannot masquerade as a full system.
         var incompleteSystem=SqlSchema32NoteCommand.CreateEstimateColor(nonce,componentColorOriginals,

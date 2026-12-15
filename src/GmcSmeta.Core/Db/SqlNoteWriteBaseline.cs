@@ -71,13 +71,16 @@ public sealed class SqlNoteWriteBaseline
             throw new SqlWriteDependencyException("Estimate scalar document identity is inconsistent.");
     }
 
-    private SqlNoteWriteBaseline(SqlNoteWriteBaseline original, SqlWriteValue after, string? projectedField = null)
+    private SqlNoteWriteBaseline(SqlNoteWriteBaseline original, SqlWriteValue after, string? projectedField = null,
+        bool pairedEstimateNote = false)
     {
         Schema32Fixture = original.Schema32Fixture;
         EstimateScalarOnly = original.EstimateScalarOnly;
         NoteOwner = original.NoteOwner; StageSourceId = original.StageSourceId;
         Field = projectedField is null ? original.Field : RequireTextField(projectedField, Schema32Fixture);
-        if (EstimateScalarOnly && Field != original.Field)
+        if (pairedEstimateNote && (!EstimateScalarOnly || original.Field != "cost_color" || Field != "note" ||
+            original.NoteOwner is not { StageOf: null } || original.StageSourceId is not null) ||
+            EstimateScalarOnly && Field != original.Field && !pairedEstimateNote)
             throw new ArgumentException("An estimate scalar original cannot authorize another field.");
         ProtocolEpoch = original.ProtocolEpoch; ContractId = original.ContractId; PositionId = original.PositionId;
         SystemId = original.SystemId; ObjectId = original.ObjectId; ParentId = original.ParentId;
@@ -185,6 +188,12 @@ public sealed class SqlNoteWriteBaseline
     // text value, retaining exact NULL, field policy and shared identity values.
     internal SqlNoteWriteBaseline WithProjectedText(SqlDataReader reader, string field, int ordinal) =>
         new(this, Value(reader, ordinal), field);
+
+    // Only the paired native Snapshot SELECT may decode the distinct note
+    // column alongside a full-document color. No value is inferred from the
+    // color or from a display string; the ordinary projection stays closed.
+    internal SqlNoteWriteBaseline WithPairedEstimateNote(SqlDataReader reader, int ordinal) =>
+        new(this, Value(reader, ordinal), "note", pairedEstimateNote: true);
 
     // Reuse already decoded native identity values; no duplicate strings or SQL columns.
     internal SqlNoteWriteBaseline WithProjectedIdentityText(string field) => field switch
