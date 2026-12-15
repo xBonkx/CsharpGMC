@@ -55,6 +55,17 @@ public partial class EstimateView
         var scoped = scopedNonce is not null;
         var scopedCursor = _scopedCursor;
         var scopedOriginals = _scopedCells;
+        var contractId = _contractId;
+        var connection = _sqlConnectionString;
+        var session = _scopedSession;
+        var mode = _visibleEstimateMode;
+        var inlineStages = _inlineStagesOn;
+        // A modal confirmation pumps the dispatcher. Do not send the old
+        // range through a different document/owner or through a new editor.
+        bool OwnerCurrent() => !_detached && IsLoaded && IsVisible && IsEnabled &&
+            contractId == _contractId && connection == _sqlConnectionString &&
+            session == _scopedSession && mode == _visibleEstimateMode &&
+            inlineStages == _inlineStagesOn && !HasActiveEstimateEdit();
         if (_estimate is not { } snapshot || !(scoped ? ScopedEstimateReady(snapshot) : CanAppendImport(revision)))
         {
             SetStatus("Дождитесь завершения сохранения или обновите смету после ошибки SQL.", true);
@@ -101,14 +112,16 @@ public partial class EstimateView
         var anchor = EstimateGrid.CurrentCell;
         bool TargetsCurrent()
         {
-            if (!EstimateGrid.CurrentCell.Equals(anchor)) return false;
+            if (!anchor.IsValid || !EstimateGrid.CurrentCell.Equals(anchor) ||
+                !ReferenceEquals(EstimateGrid.CurrentItem, current) ||
+                Field(EstimateGrid.CurrentColumn) != field) return false;
             var rows = (EstimateGrid.ItemsSource as IEnumerable<EditableEstimateRow>)?.ToList() ?? _rows;
             return PlanNumericPasteTargets(rows, rows.IndexOf(current), field, values.Count)
                 .SequenceEqual(targets, ReferenceEqualityComparer.Instance);
         }
         var edits = targets.Select((row, index) =>
             new NumericPasteEdit(row.Id, values[index])).ToArray();
-        if (SqlServerDatabase.ValidateNumericPaste(_contractId, field, edits) is { } invalid)
+        if (SqlServerDatabase.ValidateNumericPaste(contractId, field, edits) is { } invalid)
         {
             SetStatus(invalid, true);
             return;
@@ -126,7 +139,8 @@ public partial class EstimateView
                 MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
             if (confirm != MessageBoxResult.Yes) return;
         }
-        if (scopedNonce != _scopedReadNonce || !ReferenceEquals(snapshot, _estimate) || !TargetsCurrent() ||
+        if (scopedNonce != _scopedReadNonce || !OwnerCurrent() ||
+            !ReferenceEquals(snapshot, _estimate) || !TargetsCurrent() ||
             !(scoped ? ReferenceEquals(scopedCursor, _scopedCursor) &&
                 ReferenceEquals(scopedOriginals, _scopedCells) && ScopedEstimateReady(snapshot) &&
                 targets.All(row => CanPasteScopedNumber(row, field)) : CanAppendImport(revision)))
@@ -160,7 +174,7 @@ public partial class EstimateView
         {
             await _writeLock.WaitWithoutBaselineAsync();
             tookLock = true;
-            if (!CommandWriteCurrent(snapshot, revision) || !TargetsCurrent())
+            if (!OwnerCurrent() || !CommandWriteCurrent(snapshot, revision) || !TargetsCurrent())
             {
                 _saveError = "Данные или диапазон изменились во время ожидания. Обнови смету.";
                 _serverConflict = true;
@@ -168,11 +182,11 @@ public partial class EstimateView
             }
 
             var baseline = _cellWriteBaselineRevision == revision &&
-                _cellWriteBaseline?.ContractId == _contractId ? _cellWriteBaseline : null;
+                _cellWriteBaseline?.ContractId == contractId ? _cellWriteBaseline : null;
             if (baseline is null)
                 throw new DBConcurrencyException("Не подтверждён исходный снимок вставки. Обновите смету.");
             var result = await Task.Run(() => SqlServerDatabase.SaveNumericPasteAtomic(
-                _sqlConnectionString, _contractId, field, edits, revision, baseline));
+                connection, contractId, field, edits, revision, baseline));
             if (!result.Saved)
             {
                 _serverConflict = true;
@@ -192,7 +206,7 @@ public partial class EstimateView
         catch (Exception ex)
         {
             // The connection might drop AFTER SQL committed: reconciliation only.
-            MainWindow.Undo?.Forget(_contractId);
+            MainWindow.Undo?.Forget(contractId);
             _serverConflict = true;
             _saveAwaitingReadback = false;
             _saveError = "Исход COMMIT неизвестен: " + ex.Message +
