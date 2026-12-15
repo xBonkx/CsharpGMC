@@ -1,4 +1,4 @@
-15.12.2026 — **IN PROGRESS / ЗАНЯТО R52.05** — `main`, ChatGPT r52-05-format-dedup-1325: src/GmcSmeta.Core/Db/SqlWriteBinaryCodec*, SqlWriteValue*, SqlWriteReceipt* (только форматы/кодеки, без target/receipt business proof R56); соответствующие codec unit checks и строки R52 TODO. Не брать до освобождения.
+15.12.2026 — **IN PROGRESS / ЗАНЯТО R52.05** — `main`, ChatGPT r52-05-format-dedup-1325: src/GmcSmeta.Core/Db/SqlWriteBinaryCodec*, SqlWriteValue*, SqlWriteReceipt*, SqlWriteNotification.cs (только форматы/кодеки, без target/receipt business proof R56); соответствующие codec unit checks и строки R52 TODO. Не брать до освобождения.
 
 15.12.2026 — **IN PROGRESS / ЗАНЯТО R50.06/.07** — `main`, ChatGPT r50-external-inventory-1324: docs/S1_COVERAGE_MATRIX_20261213.md, docs/S1_REMAINING_STEPS_20261214.md (только строки R50), статическая сверка direct SQL/transitive/external и исключений; без изменения writers или чужих задач.
 
