@@ -431,7 +431,6 @@ public partial class ActsEditorView
     // fresh baseline: use the same inverse factory as the keyboard route.
     private bool CanRetainScopedActExtraHistory(SqlActExtraCommand extra,SqlWriteExecutionResult result)
     {
-        if(!result.Receipt!.Changes.Any(change=>!change.Before.Equals(change.After))) return true;
         try
         {
             _=extra.CreateInverse(_scopedSession,result,Guid.NewGuid());
@@ -555,7 +554,7 @@ public partial class ActsEditorView
                 else if(result.Receipt!.Changes.Any(change=>!change.Before.Equals(change.After)))
                 {
                     if(_scopedHistoryActId!=actId || previousHistory?.IsCompletedContinuationOf(pending.Cursor)!=true ||
-                        pending.Command.Adapter is SqlActExtraCommand extra && !CanRetainScopedActExtraHistory(extra,result))
+                        pending.Command.Adapter is SqlActExtraCommand candidateExtra && !CanRetainScopedActExtraHistory(candidateExtra,result))
                     {
                         _scopedUndo.Clear(); _scopedRedo.Clear();
                         historyUnavailable=true;
