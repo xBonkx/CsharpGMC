@@ -100,6 +100,14 @@ internal static class SqlActReceiptReadback
             positionOwners[createdPositionId]=extraOwner.ReceiptSystemId;
         if(lines.Keys.Any(id=>!lineOwners.ContainsKey(id)) || positions.Keys.Any(id=>!positionOwners.ContainsKey(id))) return false;
 
+        // Rates belong to the prepared postimage, not the current estimate.
+        // Confirm even unchanged historical rates before publishing the receipt.
+        var quantity=command.Adapter as SqlActQuantityCommand;
+        var ordinaryRates=quantity?.ReceiptOrdinaryRates().ToDictionary(r=>r.PositionId);
+        var extraRates=quantity?.ReceiptExtraRates().ToDictionary(r=>r.LineId);
+        if(ordinaryRates?.Keys.Any(id=>!positions.ContainsKey(id))==true ||
+            extraRates?.Keys.Any(id=>!lines.ContainsKey(id))==true) return false;
+
         // One bounded batch. Physical IDs are looked up without an owner
         // filter first; moving a row to another document is not deletion.
         using var sql = new SqlCommand("""
@@ -142,7 +150,7 @@ internal static class SqlActReceiptReadback
         {
             BindKeys(sql,"@lines",lines.Keys);
             sql.CommandText += """
-                SELECT k.id,al.id,al.act_id,sy.contract_id,al.position_id,al.qty,al.qty_formula,al.price,p.system_id
+                SELECT k.id,al.id,al.act_id,sy.contract_id,al.position_id,al.qty,al.qty_formula,al.price,p.system_id,al.work_price
                 FROM (SELECT x.n.value('@id','bigint') AS id FROM @lines.nodes('/ids/i') x(n)) k
                 LEFT JOIN dbo.act_lines al ON al.id=k.id LEFT JOIN dbo.positions p ON p.id=al.position_id
                 LEFT JOIN dbo.systems sy ON sy.id=p.system_id;
@@ -209,6 +217,10 @@ internal static class SqlActReceiptReadback
                 if (present && (reader.IsDBNull(2) || SqlInteger.ReadInt64(reader,2)!=contractId)) return false;
                 if(present && positionOwners.TryGetValue(id,out var expectedSystem) &&
                     (reader.IsDBNull(17) || SqlInteger.ReadInt64(reader,17)!=expectedSystem)) return false;
+                if(ordinaryRates?.TryGetValue(id,out var rates)==true &&
+                    (rates.Price is null ? hasLine :
+                        !hasLine || !witness.Matches(reader,14,rates.Price) ||
+                        !witness.Matches(reader,15,rates.WorkPrice!))) return false;
                 foreach(var (change,field) in changes)
                 {
                     if (field=="extra_exists")
@@ -239,7 +251,7 @@ internal static class SqlActReceiptReadback
                     {
                         var historical=field=="logical_historical_price" ? 14 : 15;
                         var source=historical==14 ? 8 : 16;
-                        if(hasLine && (reader.IsDBNull(historical) || reader.IsDBNull(source) ||
+                        if(hasLine && ordinaryRates?.ContainsKey(id)!=true && (reader.IsDBNull(historical) || reader.IsDBNull(source) ||
                             !SqlWriteValue.From(reader.GetDouble(source)).MatchesNative(reader.GetDouble(historical))))
                             return false;
                         continue;
@@ -273,6 +285,9 @@ internal static class SqlActReceiptReadback
                     reader.IsDBNull(4) || SqlInteger.ReadInt64(reader,4)!=expectedPosition ||
                     !positionOwners.TryGetValue(expectedPosition,out var systemId) || reader.IsDBNull(8) ||
                     SqlInteger.ReadInt64(reader,8)!=systemId)) return false;
+                if(extraRates?.TryGetValue(lineId,out var rates)==true &&
+                    (!present || !witness.Matches(reader,7,rates.Price) ||
+                        !witness.Matches(reader,9,rates.WorkPrice))) return false;
                 foreach(var change in changes)
                 {
                     var field=change.Target.Field;
