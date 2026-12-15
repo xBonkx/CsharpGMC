@@ -140,6 +140,17 @@ public sealed class SqlWriteFeedCheckpointTests
         Assert.True(SqlFeedSnapshot.CannotRetainHistory(current, new(epoch, 10, 3, 123), 3));
         Assert.True(SqlFeedSnapshot.CannotRetainHistory(current, new(epoch, 10, 2, 124), 2));
         Assert.True(SqlFeedSnapshot.CannotRetainHistory(current, new(Guid.NewGuid(), 10, 2, 123), 2));
+        var observed = new SqlWriteFeedCursor(epoch, 15, 2, 123);
+        Assert.Same(observed, SqlFeedSnapshot.RequireRecoveryBasis(previous, observed));
+        Assert.Same(observed, SqlFeedSnapshot.RequireRecoveryBasis(observed, previous));
+        Assert.Same(observed, SqlFeedSnapshot.RequireRecoveryBasis(null, observed));
+        Assert.Same(observed, SqlFeedSnapshot.RequireRecoveryBasis(observed, null));
+        Assert.Null(SqlFeedSnapshot.RequireRecoveryBasis(null, null));
+        Assert.False(SqlFeedSnapshot.CannotRetainHistory(current,
+            SqlFeedSnapshot.RequireRecoveryBasis(previous, observed), 11));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlFeedSnapshot.RequireRecoveryBasis(previous, partial));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlFeedSnapshot.RequireRecoveryBasis(previous, new(epoch, 10, 3, 123)));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlFeedSnapshot.RequireRecoveryBasis(previous, new(epoch, 10, 2, 124)));
 
         var next = new SqlWriteFeedCursor(epoch, 11, 2, 123);
         SqlWriteNotification Event(SqlWriteTarget target, long version = 11) =>
