@@ -1513,19 +1513,29 @@ public partial class ActsEditorView : UserControl
         var actId = _actId;
         var contractId = _contractId;
         var connectionString = _connectionString;
+        var generation = _actLoadGeneration + 1;
+        var search = SearchBox.Text;
+        var onlyAct = OnlyActToggle.IsChecked;
+        var onlyRest = OnlyRestToggle.IsChecked;
         static long Identity(KsRowVm row) => row.IsSection ? -row.SystemId : row.PositionId;
         var state = GridSelectionScope.CaptureState<KsRowVm>(ActGrid, Identity);
         var selectedCells = state.Cells.Where(cell => cell.Id != 0).ToArray();
         await ReloadAsync(actId, reuseList: false);
-        if (_actId != actId || _contractId != contractId || _connectionString != connectionString ||
-            _loadFailed || string.IsNullOrEmpty(_revision)) return;
-        if (selectedCells.Length > 0 && _rows is not null)
-        {
-            var restored = GridSelectionScope.RestoreCellsAndCurrent(ActGrid,
-                ActGrid.Items.OfType<KsRowVm>(), selectedCells, Identity,
-                state.CurrentId is 0 ? null : state.CurrentId, state.Column);
-            if (restored is not null) ActGrid.ScrollIntoView(restored);
-        }
+        var source = _rows;
+        var sheet = _sheet;
+        bool CurrentView() => IsLoaded && ActGrid.IsVisible && generation == _actLoadGeneration &&
+            _actId == actId && _publishedActId == actId && _contractId == contractId &&
+            _connectionString == connectionString && !_loadFailed && !string.IsNullOrEmpty(_revision) &&
+            _publishedActRevision == _revision && source is not null && ReferenceEquals(_rows, source) &&
+            ReferenceEquals(ActGrid.ItemsSource, source) && ReferenceEquals(_sheet, sheet) &&
+            SearchBox.Text == search && OnlyActToggle.IsChecked == onlyAct && OnlyRestToggle.IsChecked == onlyRest &&
+            !GridEditInteraction.HasPendingEdit(ActGrid) && GridEditInteraction.EditingCellContent(ActGrid) is null;
+        if (selectedCells.Length == 0 || !CurrentView()) return;
+        var restored = GridSelectionScope.RestoreKeyedCellsAndCurrent(ActGrid,
+            ActGrid.Items.OfType<KsRowVm>(), selectedCells, Identity,
+            state.CurrentId is { } id && id != 0 && state.Column is { } column ? (id, column) : null,
+            isCurrent: CurrentView);
+        if (restored is not null && CurrentView()) ActGrid.ScrollIntoView(restored);
     }
 
     // -------------------------------------------------------------- подписан / удаление / новый
