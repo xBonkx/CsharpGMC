@@ -122,6 +122,22 @@ public sealed class SharedGridSortMenuSourceTests
     }
 
     [Fact]
+    public void NativeSortResetKeepsAnOrderRestoredDuringRefresh()
+    {
+        var source = Read("GridSortInteraction.cs");
+        var reset = source.IndexOf("view.SortDescriptions.Clear();", StringComparison.Ordinal);
+        var arrows = source.IndexOf("column.SortDirection = null;", StringComparison.Ordinal);
+        Assert.True(reset >= 0 && arrows > reset);
+        var beforeArrows = source[reset..arrows];
+        Assert.Contains("generation.Value != requested", beforeArrows);
+        Assert.Contains("!ReferenceEquals(grid.ItemsSource, itemsSource)", beforeArrows);
+        Assert.Contains("!ReferenceEquals(CollectionViewSource.GetDefaultView(itemsSource), view)", beforeArrows);
+        Assert.Contains("view.SortDescriptions.Count != 0", beforeArrows);
+        Assert.Contains("view.CustomSort is not null", beforeArrows);
+        Assert.Contains("view.GroupDescriptions.Count != 0", beforeArrows);
+    }
+
+    [Fact]
     public void EstimateHeaderSortKeepsHierarchyAndGuardsDraftView()
     {
         var source = Read("EstimateView.Sorting.cs");

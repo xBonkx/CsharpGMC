@@ -73,8 +73,13 @@ internal static class GridSortInteraction
                 return;
 
             view.SortDescriptions.Clear();
-            // Refresh can synchronously rebind or initiate another sort.
-            if (generation.Value != requested || !ReferenceEquals(grid.ItemsSource, itemsSource)) return;
+            // Refresh can synchronously replace the view or restore an order
+            // on the same source, without raising another header Sorting event.
+            if (generation.Value != requested || !grid.IsLoaded || !grid.IsVisible || !grid.IsEnabled ||
+                !ReferenceEquals(grid.ItemsSource, itemsSource) ||
+                !ReferenceEquals(CollectionViewSource.GetDefaultView(itemsSource), view) ||
+                view.SortDescriptions.Count != 0 || view.CustomSort is not null || view.GroupDescriptions.Count != 0)
+                return;
             foreach (var column in grid.Columns) column.SortDirection = null;
         }));
     }
