@@ -74,6 +74,39 @@ internal static class SqlSchema32MixedCellChecks
         },default));
         SqlMixedCellWriteCommand Initial()=>SqlMixedCellWriteCommand.CreateOwnedSchema32(nonce,Guid.NewGuid(),session,Guid.NewGuid(),
             [new(basis.Note,"mixed schema32")],[new(basis.Price,"12*3")],[new(basis.Cost,"789.5")]);
+        // Read-only preparation probes: the first excess canonical payload
+        // must win over the deliberately invalid later input, before SQL.
+        // Each constituent is individually valid up to the shared outer cap.
+        var largeText=" "+new string('Ж',SqlWriteBinaryCodec.MaxTextLength)+" ";
+        var noteBudgetRows=SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
+            Enumerable.Range(0,10).Select(i=>((long)contract,id+i))).OrderBy(o=>o.PositionId).ToArray();
+        var procBudgetRows=SqlProcurementFieldOriginal.CaptureOwnedSchema32(cs,nonce,
+            Enumerable.Range(0,10).Select(i=>((long)contract,procurementRow+i)),SqlProcurementField.Note)
+            .OrderBy(o=>o.ProcurementId).ToArray();
+        void ExpectBudget(Action prepare)
+        {
+            try { prepare(); }
+            catch(ArgumentException error) when(error.Message.Contains("Submitted command payload budget exceeded",StringComparison.Ordinal))
+            { return; }
+            throw new InvalidOperationException("Preparation did not stop at the canonical payload budget.");
+        }
+        var noteBudgetOp=Guid.NewGuid();
+        var noteBudgetInputs=noteBudgetRows.ToDictionary(o=>o.PositionId,o=>
+            o.PositionId==noteBudgetRows[^1].PositionId?null!:largeText);
+        ExpectBudget(()=>SqlSchema32NoteCommand.CreateGroup(nonce,noteBudgetRows,noteBudgetOp,session,noteBudgetInputs,Guid.NewGuid()));
+        var procBudgetOp=Guid.NewGuid();
+        var procBudgetInputs=procBudgetRows.ToDictionary(o=>o.PositionId,o=>
+            o.PositionId==procBudgetRows[^1].PositionId?null!:largeText);
+        ExpectBudget(()=>SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce,procBudgetRows,procBudgetOp,session,
+            procBudgetInputs,DateTime.Today,Guid.NewGuid()));
+        var mixedBudgetOp=Guid.NewGuid();
+        ExpectBudget(()=>SqlMixedCellWriteCommand.CreateOwnedSchema32(nonce,mixedBudgetOp,session,Guid.NewGuid(),
+            notes:noteBudgetRows.Take(8).Select(o=>new SqlMixedCellWriteCommand.NoteEdit(o,largeText)),
+            procurements:[new(Procurement(SqlProcurementField.Note),largeText),
+                new(Procurement(SqlProcurementField.OrderRef),new string('x',129))]));
+        Check(Journal(noteBudgetOp)==0 && Journal(procBudgetOp)==0 && Journal(mixedBudgetOp)==0,
+            "Rejected preparation created a journal entry.");
+        Pass("s1_schema32_cell_preparation_stops_at_canonical_payload_budget");
         var disabled=Initial();
         Check(Execute(disabled).State==SqlWriteExecutionState.Rejected && Journal(disabled.Intent.OperationId)==0,
             "Disabled outer kind accepted mixed paste.");
