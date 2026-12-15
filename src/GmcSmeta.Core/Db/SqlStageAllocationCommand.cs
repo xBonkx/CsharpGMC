@@ -787,6 +787,9 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         edges.All(e => graph.SectionFor(e.Contract, e.Source) is { } section &&
             section.Id == e.Id && section.ParentId == e.ParentId);
 
+    private static (Guid Epoch, long FullId, long ObjectId, long? AgreementId) ReadbackOwner(Original graph) =>
+        (graph.Group.Epoch, graph.Group.FullId, graph.Group.ObjectId, graph.Group.AgreementId);
+
     // The full transaction receipt includes native root and component values.
     // Read the same selected graph after publication, not formatted grid text.
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(
@@ -794,6 +797,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     {
         var current = Read(conn, tx, original.Group.FullId, original.TargetStages,
             original.WholeDocument ? null : original.Rows.Select(r => r.Id).ToArray(), token);
+        if (ReadbackOwner(current) != ReadbackOwner(original))
+            throw new SqlWriteDependencyException("Принадлежность этапов изменилась после записи.");
         var rows = current.Rows.ToDictionary(r => r.Id);
         var before = original.Rows.ToDictionary(r => r.Id);
         var committed = confirmedReadback?.Rows.ToDictionary(r => r.Id);
@@ -852,22 +857,26 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
 
     internal sealed record ReadbackCell(long StageId, long SourceId, long SourceSystem, IReadOnlyList<long> NativeSourceIds,
         IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> Expected,
-        IReadOnlyDictionary<long, long>? DestinationIds,
+        IReadOnlyDictionary<long, long> DestinationIds,
         IReadOnlyList<long> RemovedPhysicalIds,
         IReadOnlyList<long> RemovedPhysicalSectionIds,
-        IReadOnlyList<ReadbackSection> SectionEdges)
+        IReadOnlyList<ReadbackSection> SectionEdges,
+        (Guid Epoch, long FullId, long ObjectId, long? AgreementId) Owner,
+        bool HasCompleteDestinationIdentity, bool Removed)
     {
         internal bool Matches(Original current, bool requireNativeIdentity = false)
         {
+            if (ReadbackOwner(current) != Owner || !current.TargetStages.Contains(StageId)) return false;
             var row = current.Rows.SingleOrDefault(r => r.Id == SourceId);
-            if (row is null || row.Source[0].SystemId != SourceSystem ||
+            if (row is null || row.Source.Count == 0 || row.Source[0].SystemId != SourceSystem ||
                 !row.Source.Select(n => n.Id).SequenceEqual(NativeSourceIds) ||
                 !MatchesReadbackSectionEdges(current, SectionEdges)) return false;
             var saved = row.Destination(StageId).ToDictionary(n => n.SourceId!.Value);
             if (saved.Keys.Any(id => !NativeSourceIds.Contains(id)) ||
-                (requireNativeIdentity && DestinationIds is null) ||
-                (DestinationIds is { } ids && (ids.Count != saved.Count ||
-                    ids.Any(p => !saved.TryGetValue(p.Key, out var node) || node.Id != p.Value)))) return false;
+                (Removed && saved.Count != 0) ||
+                (requireNativeIdentity && !HasCompleteDestinationIdentity) ||
+                (HasCompleteDestinationIdentity && DestinationIds.Count != saved.Count) ||
+                DestinationIds.Any(p => !saved.TryGetValue(p.Key, out var node) || node.Id != p.Value)) return false;
             var missing = SqlWriteValue.From(null);
             foreach (var id in NativeSourceIds)
             {
@@ -881,20 +890,27 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
 
     internal ReadbackCell DescribeSingleCellReadback(SqlWriteReceipt receipt)
     {
-        if (inputs.Length != 1 || receipt.RequestFingerprint != Intent.RequestFingerprint)
+        if (inputs.Length != 1 || receipt.OperationId != Intent.OperationId ||
+            receipt.ClientSessionId != Intent.ClientSessionId || receipt.RequestFingerprint != Intent.RequestFingerprint ||
+            receipt.Changes.Count != Intent.Changes.Count)
             throw new InvalidOperationException("Требуется точная квитанция одной ячейки этапа.");
         var input = inputs[0];
         // Normal COMMIT also retains the native post-DML identities. A
         // journal-only receipt without that image can confirm the logical
         // values, but cannot authorize a repeated edit against a new row ID.
-        var destinationIds = confirmedReadback?.Rows.Single(r => r.Id == input.SourceId)
-            .Destination(input.StageId).ToDictionary(n => n.SourceId!.Value, n => n.Id);
+        // Even journal-only recovery knows the IDs that existed before an
+        // in-place edit. Retain them; do not adopt a peer's replacement row.
+        var removed = Removes(input);
+        var destinationIds = removed ? new Dictionary<long, long>() :
+            (confirmedReadback ?? original).Rows.Single(r => r.Id == input.SourceId)
+                .Destination(input.StageId).ToDictionary(n => n.SourceId!.Value, n => n.Id);
         var source = original.Rows.Single(r => r.Id == input.SourceId).Source;
         return new(input.StageId, input.SourceId, source[0].SystemId,
             source.Select(n => n.Id).ToArray(),
             receipt.Changes.ToDictionary(c => c.Target, c => c.After), destinationIds,
             removedPhysicalIds, confirmedRemovedSections ?? pruneSections.Select(s => s.Section.Id).ToArray(),
-            DescribeSectionEdges(confirmedReadback ?? original, input.StageId, source[0].SystemId, !Removes(input)));
+            DescribeSectionEdges(confirmedReadback ?? original, input.StageId, source[0].SystemId, !removed),
+            ReadbackOwner(original), confirmedReadback is not null, removed);
     }
 
     internal static bool VerifyReadbackCells(SqlConnection conn, SqlTransaction tx, long fullId,
