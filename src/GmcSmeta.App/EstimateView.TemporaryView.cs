@@ -486,7 +486,7 @@ public partial class EstimateView
             if (!CanApply()) return;
             if (nonce is not null)
             {
-                await SaveScopedColorAsync(snapshot, ids, color, groupKeys, systemIds);
+                await SaveScopedColorAsync(snapshot, ids, color, groupKeys, systemIds, CanApply);
                 return;
             }
             var baseline = _cellWriteBaselineRevision == revision &&
@@ -515,9 +515,15 @@ public partial class EstimateView
             GridEditInteraction.HasActiveCellEditor(EstimateGrid)) return;
         var revision = _serverRevision;
         var selection = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
-        if (EstimateColorIds(snapshot, selection).Length == 0)
+        var selectedIds = EstimateColorIds(snapshot, selection);
+        if (selectedIds.Length == 0)
         {
             SetStatus("Выделите позиции, систему или группу для изменения цвета.", true);
+            return;
+        }
+        if (_scopedReadNonce is not null && selectedIds.Length > SqlNoteWriteBatchAdapter.MaxEstimateColorPositions)
+        {
+            SetStatus($"Выбрано {selectedIds.Length} строк; предел атомарной заливки S-01 — {SqlNoteWriteBatchAdapter.MaxEstimateColorPositions}.", true);
             return;
         }
         bool SelectionCurrent() => EstimateGrid.SelectedItems.OfType<EditableEstimateRow>()

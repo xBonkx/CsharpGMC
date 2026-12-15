@@ -508,19 +508,62 @@ public partial class EstimateView
         ids.All(id => originals.AdditionalText.ContainsKey((id, "cost_color")));
 
     private async Task SaveScopedColorAsync(EstimateDocument snapshot, IReadOnlyList<long> ids, string color,
-        IReadOnlyList<string> groupKeys, IReadOnlyList<long> systemIds)
+        IReadOnlyList<string> groupKeys, IReadOnlyList<long> systemIds, Func<bool> current)
     {
         try
         {
-            if (!ScopedColorReady(snapshot, ids) || _scopedReadNonce is not { } nonce || _scopedCells is not { } originals)
+            if (!current() || !ScopedColorReady(snapshot, ids) ||
+                _scopedReadNonce is not { } nonce || _scopedCells is not { } originals)
                 throw new SqlWriteDependencyException("Недоступен точный пакет цвета S-01.");
             var rows = ids.Select(id => originals.AdditionalText[(id, "cost_color")]).ToArray();
             var operation = Guid.NewGuid();
-            var command = SqlSchema32NoteCommand.CreateEstimateColor(nonce, rows, operation, _scopedSession,
-                color, Guid.NewGuid(), groupKeys, systemIds);
-            await SubmitScopedCellAsync(SqlWriteExecutor.Prepare(command.Intent, command), ids, "Цвет строк", "cost_color", color);
+            var group = Guid.NewGuid();
+            var session = _scopedSession;
+            await RunScopedPalettePreparationAsync(() =>
+            {
+                var command = SqlSchema32NoteCommand.CreateEstimateColor(nonce, rows, operation, session,
+                    color, group, groupKeys, systemIds);
+                return SqlWriteExecutor.Prepare(command.Intent, command);
+            }, current, prepared => SubmitScopedCellAsync(prepared, ids, "Цвет строк", "cost_color", color));
         }
-        catch (Exception ex) { SetStatus(ex.Message, true); }
+        catch (Exception ex)
+        {
+            // Preparation failure is not an unknown SQL COMMIT. Preserve
+            // the exact selected input, without dispatch or a journal fence.
+            if (ids.Count != 0)
+                _cellRecovery.RecordFailure(_cellRecovery.Begin(ids, "cost_color", color, "Цвет строк"), false, ex.Message);
+            SetStatus(ex.Message, true);
+            ScheduleCellRecoveryReport();
+        }
+    }
+
+    // Only immutable command preparation leaves the Dispatcher. Reuse the
+    // existing pending/close/cache guard; no worker queue or SQL reservation
+    // is started until the complete proof returns to its original owner.
+    private async Task RunScopedPalettePreparationAsync(Func<SqlWritePreparedCommand> prepare,
+        Func<bool> current, Func<SqlWritePreparedCommand, Task> submit)
+    {
+        if (!current()) throw new SqlWriteDependencyException("Исходный снимок цвета изменился.");
+        var resumeReload = _reloadTimer.IsEnabled;
+        _reloadTimer.Stop();
+        AttachSaveCloseGuard();
+        _scopedWritePending = true;
+        Interlocked.Increment(ref _pendingWrites);
+        SqlWritePreparedCommand prepared;
+        try
+        {
+            SetStatus("Подготовка пакета цвета…", false);
+            prepared = await Task.Run(prepare);
+        }
+        finally
+        {
+            _scopedWritePending = false;
+            Interlocked.Decrement(ref _pendingWrites);
+            if (resumeReload && !_detached && IsLoaded) _reloadTimer.Start();
+            if (!HasUnsettledCacheWrites) DetachSaveCloseGuard();
+        }
+        if (!current()) throw new SqlWriteDependencyException("Исходный снимок цвета изменился. Запись не отправлена.");
+        await submit(prepared);
     }
 
     private async Task SubmitScopedCellAsync(SqlWritePreparedCommand prepared, IReadOnlyList<long> ids, string name, string field, string input)

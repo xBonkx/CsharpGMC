@@ -100,12 +100,15 @@ public sealed class SqlCostGroupOriginal
                 // thousands of identity strings in a single JSON scalar.
                 writer.Write(ids.Length);
                 foreach (var id in ids) writer.Write(id);
-                writer.Write(materialGroupIds!.Count);
-                foreach (var id in materialGroupIds) writer.Write(id);
-                writer.Write(colorKeys.Length);
-                foreach (var key in colorKeys) SqlWriteBinaryCodec.Text(writer, key);
-                writer.Write(colorSystems!.Length);
-                foreach (var system in colorSystems) writer.Write(system);
+                var selectedGroups = materialGroupIds!;
+                var selectedKeys = colorKeys!;
+                var selectedSystems = colorSystems!;
+                writer.Write(selectedGroups.Count);
+                foreach (var id in selectedGroups) writer.Write(id);
+                writer.Write(selectedKeys.Length);
+                foreach (var key in selectedKeys) SqlWriteBinaryCodec.Text(writer, key);
+                writer.Write(selectedSystems.Length);
+                foreach (var system in selectedSystems) writer.Write(system);
             })
             : selectedMaterialKeys is null
             ? JsonSerializer.Serialize(new { Mode, SystemId, Name, Unit, Supplier, Ids = ids })
@@ -342,9 +345,9 @@ public sealed class SqlCostGroupOriginal
         foreach (var row in rows)
         {
             if (row.ParentId is not null) continue;
-            var keyMatched = keySet.Count != 0 &&
-                keySet.Contains(EstimateGroups.Key(row.Name.Value as string, row.Unit.Value as string));
-            if (keyMatched) matchedKeys.Add(EstimateGroups.Key(row.Name.Value as string, row.Unit.Value as string));
+            var key = keySet.Count == 0 ? null : EstimateGroups.Key(row.Name.Value as string, row.Unit.Value as string);
+            var keyMatched = key is not null && keySet.Contains(key);
+            if (keyMatched) matchedKeys.Add(key!);
             if (keyMatched || systemSet.Contains(row.SystemId)) groupedIds.Add(row.PositionId);
         }
         groupedIds.Sort();

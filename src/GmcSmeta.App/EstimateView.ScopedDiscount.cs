@@ -311,6 +311,26 @@ public partial class EstimateView
         var previous = (undo ? _scopedUndo : _scopedRedo)[^1];
         try
         {
+            if (previous.Command.Adapter is SqlSchema32NoteCommand { IsEstimateColorSelection: true } palette)
+            {
+                var snapshot = _estimate;
+                var cursor = _scopedCursor;
+                var nonce = _scopedReadNonce;
+                var connection = _sqlConnectionString;
+                var mode = _visibleEstimateMode;
+                var session = _scopedSession;
+                var paletteOperation = Guid.NewGuid();
+                bool Current() => ScopedHistoryReady(undo) && ReferenceEquals(snapshot, _estimate) &&
+                    ReferenceEquals(cursor, _scopedCursor) && nonce == _scopedReadNonce &&
+                    connection == _sqlConnectionString && mode == _visibleEstimateMode &&
+                    ReferenceEquals(previous.Command, (undo ? _scopedUndo : _scopedRedo)[^1].Command);
+                await RunScopedPalettePreparationAsync(
+                    () => PrepareInverse(palette.CreateInverse(session, previous.Result, paletteOperation)), Current,
+                    command => SubmitScopedEstimateAsync(command, undo ? "Отмена цвета" : "Повтор цвета",
+                        "cost_color", command.Intent.Changes[0].Desired.Value?.ToString() ?? "", undo ? -1 : 1,
+                        recoveryPositions: command.Intent.Changes.Select(change => change.Target.Id).ToArray()));
+                return;
+            }
             if (await TryRunScopedRootHistoryAsync(undo, previous)) return;
             var operation = Guid.NewGuid();
             var prepared = previous.Command.Adapter switch
@@ -398,6 +418,16 @@ public partial class EstimateView
         {
             history.Add((prepared, confirmed));
             if (history.Count > UndoManager.MaxSteps) history.RemoveAt(0);
+            // A large palette retains many immutable scope/intent objects.
+            // Keep at least the latest step and a contiguous suffix, not
+            // scattered history. Ordinary small history retains 30 steps.
+            // This is a conservative weight budget, not measured heap bytes.
+            while (history.Count > 1 && history.Any(step => step.Command.Adapter is
+                       SqlSchema32NoteCommand { IsEstimateColorSelection: true } &&
+                       step.Command.Intent.Changes.Count > SqlNoteWriteSql.InlineEstimateColorLimit) &&
+                   history.Sum(step => (long)step.Command.Intent.EncodedPayloadBytes +
+                       256L * step.Command.ExecutionScope.Requests.Count) > SqlWriteBinaryCodec.MaxPayloadBytes)
+                history.RemoveAt(0);
         }
     }
 

@@ -39,40 +39,40 @@ internal static class SqlNoteWriteSql
         }
         else
         {
-        sql.AppendLine("DECLARE @requested TABLE" + RequestedShape + ";");
-        sql.AppendLine("INSERT @requested(id,before_value,after_value,changed,details," +
-            SqlPlainPositionWriteIdentity.Columns + ") VALUES");
-        for (var index = 0; index < originals.Count; index++)
-        {
-            var original = originals[index];
-            var change = intent.Changes[index];
-            if (change.Target.Id != original.PositionId || change.Target.Entity != SqlWriteEntity.Position || change.Target.Field != field || original.Field != field)
-                throw new InvalidOperationException("Note group target order mismatch.");
-            var suffix = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            var id = "@id" + suffix;
-            var before = "@before" + suffix;
-            var after = "@after" + suffix;
-            var changed = !change.Expected.Equals(change.Desired);
-            if (index != 0) sql.Append(',');
-            sql.Append('(').Append(id).Append(',').Append(before).Append(',').Append(after)
-                .Append(changed ? ",1," : ",0,");
-            command.Parameters.Add(id, SqlDbType.BigInt).Value = original.PositionId;
-            command.Parameters.Add(before, SqlDbType.NVarChar, -1).Value = change.Expected.Value ?? DBNull.Value;
-            command.Parameters.Add(after, SqlDbType.NVarChar, -1).Value = change.Desired.Value ?? DBNull.Value;
-            if (changed)
+            sql.AppendLine("DECLARE @requested TABLE" + RequestedShape + ";");
+            sql.AppendLine("INSERT @requested(id,before_value,after_value,changed,details," +
+                SqlPlainPositionWriteIdentity.Columns + ") VALUES");
+            for (var index = 0; index < originals.Count; index++)
             {
-                changedCount++;
-                sql.Append("@details").Append(suffix);
-                command.Parameters.Add("@details" + suffix, SqlDbType.NVarChar, -1).Value =
-                    AuditDetails(original, change, field);
+                var original = originals[index];
+                var change = intent.Changes[index];
+                if (change.Target.Id != original.PositionId || change.Target.Entity != SqlWriteEntity.Position || change.Target.Field != field || original.Field != field)
+                    throw new InvalidOperationException("Note group target order mismatch.");
+                var suffix = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                var id = "@id" + suffix;
+                var before = "@before" + suffix;
+                var after = "@after" + suffix;
+                var changed = !change.Expected.Equals(change.Desired);
+                if (index != 0) sql.Append(',');
+                sql.Append('(').Append(id).Append(',').Append(before).Append(',').Append(after)
+                    .Append(changed ? ",1," : ",0,");
+                command.Parameters.Add(id, SqlDbType.BigInt).Value = original.PositionId;
+                command.Parameters.Add(before, SqlDbType.NVarChar, -1).Value = change.Expected.Value ?? DBNull.Value;
+                command.Parameters.Add(after, SqlDbType.NVarChar, -1).Value = change.Desired.Value ?? DBNull.Value;
+                if (changed)
+                {
+                    changedCount++;
+                    sql.Append("@details").Append(suffix);
+                    command.Parameters.Add("@details" + suffix, SqlDbType.NVarChar, -1).Value =
+                        AuditDetails(original, change, field);
+                }
+                else sql.Append("NULL");
+                var identityField = field is "name" or "unit" ? field : null;
+                SqlPlainPositionWriteIdentity.AppendValues(sql, command, original, suffix,
+                    identityField, identityField is null ? null : after);
+                sql.Append(')');
             }
-            else sql.Append("NULL");
-            var identityField = field is "name" or "unit" ? field : null;
-            SqlPlainPositionWriteIdentity.AppendValues(sql, command, original, suffix,
-                identityField, identityField is null ? null : after);
-            sql.Append(')');
-        }
-        sql.AppendLine(";");
+            sql.AppendLine(";");
         }
         // Skip empty business DML entirely: a statement with zero affected rows can still fire a trigger.
         if (changedCount > 0)

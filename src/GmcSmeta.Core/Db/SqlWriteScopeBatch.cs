@@ -1,5 +1,7 @@
 using System.Data;
-using System.Xml.Linq;
+using System.Globalization;
+using System.Text;
+using System.Xml;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -17,20 +19,29 @@ internal static class SqlWriteScopeBatch
         if (command.Parameters.Contains("@resourceBatch") ||
             command.Parameters.Contains("@resourceStart") || command.Parameters.Contains("@resourceEnd"))
             throw new ArgumentException("Compact scope range already bound.", nameof(command));
-        var payload = new XElement("locks");
-        for (var index = start; index < end; index++)
+        // Stream the same canonical XML instead of retaining one XElement
+        // and three XAttributes per scope in a large palette.
+        var payload = new StringBuilder();
+        using (var writer = XmlWriter.Create(payload, new XmlWriterSettings { OmitXmlDeclaration = true }))
         {
-            var request = plan.Requests[index];
-            payload.Add(new XElement("lock", new XAttribute("i", index),
-                new XAttribute("r", request.Key.Resource),
-                new XAttribute("m", request.Mode switch
+            writer.WriteStartElement("locks");
+            for (var index = start; index < end; index++)
+            {
+                var request = plan.Requests[index];
+                writer.WriteStartElement("lock");
+                writer.WriteAttributeString("i", index.ToString(CultureInfo.InvariantCulture));
+                writer.WriteAttributeString("r", request.Key.Resource);
+                writer.WriteAttributeString("m", request.Mode switch
                 {
-                    SqlWriteLockMode.Shared => 0,
-                    SqlWriteLockMode.Exclusive => 1,
+                    SqlWriteLockMode.Shared => "0",
+                    SqlWriteLockMode.Exclusive => "1",
                     _ => throw new ArgumentException("Invalid scope mode.", nameof(plan))
-                })));
+                });
+                writer.WriteEndElement();
+            }
+            writer.WriteEndElement();
         }
-        command.Parameters.Add("@resourceBatch", SqlDbType.Xml).Value = payload.ToString(SaveOptions.DisableFormatting);
+        command.Parameters.Add("@resourceBatch", SqlDbType.Xml).Value = payload.ToString();
         command.Parameters.Add("@resourceStart", SqlDbType.Int).Value = start;
         command.Parameters.Add("@resourceEnd", SqlDbType.Int).Value = end;
         // SQL Server 2012 compatible. Use the supplied ordinal rather than
