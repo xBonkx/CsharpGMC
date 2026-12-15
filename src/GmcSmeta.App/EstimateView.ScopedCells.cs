@@ -1,6 +1,7 @@
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
+using System.Windows.Controls;
 
 namespace GmcSmeta.App;
 
@@ -44,6 +45,7 @@ public partial class EstimateView
         internal HashSet<(long Id, string Field)> Pending { get; } = new();
         internal Dictionary<(long Id, string Field), SqlNoteWriteBaseline> Text { get; } = new();
         internal Dictionary<(long Id, string Field), SqlScopedNumericCell> Numbers { get; } = new();
+        internal CellEditRecoveryLedger.Attempt? UnfinishedRecovery { get; set; }
         internal int Next { get; set; }
         internal int Bytes { get; set; }
         internal bool Running { get; set; }
@@ -186,6 +188,74 @@ public partial class EstimateView
             // Retain this burst until authoritative publication so an edit
             // already started can still join the same exact context.
             if (_serverConflict) RunRequestedRefreshNow();
+        }
+    }
+
+    // WPF can retain a row transaction after CellEditEnding has already
+    // enqueued the exact cell input. That idle row must not starve readback.
+    private bool ScopedEstimateEditorReadbackPending =>
+        _scopedReadNonce is not null && _saveAwaitingReadback &&
+        _visibleEstimateMode == "estimate" && !_inlineStagesOn &&
+        _scopedCellBurst is not { Running: true } && !_scopedWritePending &&
+        Volatile.Read(ref _pendingWrites) == 0 && ScopedQueuePending == 0;
+
+    private bool TryFinishScopedEstimateEditorForReadback()
+    {
+        if (!ScopedEstimateEditorReadbackPending || _detached || !IsLoaded)
+            return !HasActiveEstimateEdit();
+
+        if (GridEditInteraction.EditingCellContent(EstimateGrid) is { } content)
+        {
+            // A successful burst leaves the next real editor alone. A failed
+            // burst cannot admit that input anymore: retain it before closing
+            // the editor, without dispatching or claiming an unknown COMMIT.
+            if (_scopedCellBurst is not { Running: false } burst ||
+                !ReferenceEquals(burst.Document, _estimate) ||
+                !ReferenceEquals(burst.Cursor, _scopedCursor) ||
+                burst.Nonce != _scopedReadNonce || burst.Connection != _sqlConnectionString ||
+                !(_serverConflict || _saveError is not null ||
+                  _scopedUnresolved is not null || _scopedQueue?.Blocked == true) ||
+                EstimateGrid.CurrentCell.Item is not EditableEstimateRow row ||
+                row.Id <= 0 || row.IsVirtual || row.IsGroup || row.IsSystem ||
+                EstimateGrid.CurrentCell.Column is not { } column ||
+                Field(column) is not { } field || !IsScopedBurstField(field) ||
+                GridEditInteraction.FindTextEditor(content) is not { } editor)
+                return false;
+            var rawInput = editor.Text;
+            var previous = burst.Accepted.LastOrDefault(item => item.Id == row.Id && item.Field == field);
+            // If WPF left the accepted cell editor open, its exact text is
+            // already owned by a confirmed receipt or the retained attempt.
+            var retained = burst.UnfinishedRecovery;
+            if (previous?.Recovery.Input != rawInput &&
+                !(retained is not null && retained.PositionIds[0] == row.Id &&
+                  retained.Field == field && retained.Input == rawInput))
+            {
+                var attempt = _cellRecovery.Begin([(long)row.Id], field, rawInput, row.Source.Name);
+                _cellRecovery.RecordFailure(attempt, false,
+                    "Правка не отправлена: предыдущая запись требует сверки. Сравните ввод с сервером.");
+                burst.UnfinishedRecovery = attempt;
+                AttachSaveCloseGuard();
+            }
+            // Preserve first, even if WPF cancellation fails or throws.
+            try
+            {
+                if (!EstimateGrid.CancelEdit(DataGridEditingUnit.Cell)) return false;
+            }
+            catch (InvalidOperationException ex)
+            {
+                SetStatus("Не удалось закрыть редактор: " + ex.Message, true);
+                return false;
+            }
+        }
+
+        // A virtual insertion has its own lifecycle; never finish it here.
+        if (EstimateGrid.CurrentCell.Item is EditableEstimateRow { IsPendingInsert: true })
+            return !HasActiveEstimateEdit();
+        try { return GridEditInteraction.FinishIdleRowEdit(EstimateGrid); }
+        catch (InvalidOperationException ex)
+        {
+            SetStatus("Не удалось завершить строку: " + ex.Message, true);
+            return false;
         }
     }
 
