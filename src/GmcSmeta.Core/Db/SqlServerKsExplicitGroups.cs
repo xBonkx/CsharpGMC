@@ -325,9 +325,9 @@ public static class SqlServerKsExplicitGroups
     }
 
     internal sealed record DraftDeletionPlan(long AgreementId, SqlServerKsContractScope.Scope Before,
-        KsExplicitGroups Proposed)
+        KsExplicitGroups Proposed,bool RemoveMembership=true)
     {
-        internal string LedgerJson=>JsonSerializer.Serialize(Proposed);
+        internal string? LedgerJson=>RemoveMembership ? JsonSerializer.Serialize(Proposed) : Before.Storage!.Ledger;
         internal (bool Changed,string? Json) OrderAfter(long actId)
         {
             var order=ParseOrder(Before.Storage?.Order);
@@ -349,7 +349,15 @@ public static class SqlServerKsExplicitGroups
         var agreementId=scope.LegalAgreementId ?? throw new InvalidOperationException("Нет действующего юридического договора.");
         if(scope.SelectedDocumentId!=contractId || scope.Storage is null)
             throw new InvalidOperationException("Нет точного исходного состава КС-3.");
-        return new(agreementId,scope,scope.ExplicitGroups.RemoveDraft(scope,actId,contractId));
+        if(scope.ExplicitGroups.Contains(actId))
+            return new(agreementId,scope,scope.ExplicitGroups.RemoveDraft(scope,actId,contractId));
+        // A natural group can have a saved display order without an explicit
+        // membership ledger. Remove just this ID from that existing order.
+        var orderOnly=new DraftDeletionPlan(agreementId,scope,scope.ExplicitGroups,RemoveMembership:false);
+        if(!scope.Acts.Any(a=>a.Id==actId && a.ContractId==contractId && !a.Signed) ||
+            !orderOnly.OrderAfter(actId).Changed)
+            throw new InvalidOperationException("Нет проверенного порядка удаляемой КС-2.");
+        return orderOnly;
     }
 
     internal static DraftDeletionPlan PrepareDraftDeletion(SqlConnection conn, SqlTransaction tx,
@@ -359,19 +367,21 @@ public static class SqlServerKsExplicitGroups
         if(original is not null && !SqlServerKsContractScope.MatchesGroupWrite(original,scope))
             throw new SqlWriteDependencyException("Состав или суммы КС-3 изменились после подтверждения удаления.");
         var agreementId=scope.LegalAgreementId ?? throw new InvalidOperationException("Нет действующего юридического договора.");
+        var plan=PlanDraftDeletion(scope,contractId,actId);
         var group = scope.ExplicitGroups.Groups.SingleOrDefault(g =>
-            g.Members.Any(m => m.ActId == actId && m.ContractId == contractId))
-            ?? throw new InvalidOperationException("Состав КС-3 изменился.");
-        var selected = scope.Acts.Where(a => group.Members.Any(m => m.ActId == a.Id)).ToArray();
+            g.Members.Any(m => m.ActId == actId && m.ContractId == contractId));
+        var selected = group is not null
+            ? scope.Acts.Where(a => group.Members.Any(m => m.ActId == a.Id)).ToArray()
+            : scope.Acts.Where(a=>a.Id==actId && a.ContractId==contractId).ToArray();
         if (ValidateMembers(conn, tx, agreementId, selected) is { } error)
             throw new InvalidOperationException(error);
-        return PlanDraftDeletion(scope,contractId,actId);
+        return plan;
     }
 
     internal static void PersistDraftDeletion(SqlConnection conn, SqlTransaction tx,
-        long contractId, long actId, DraftDeletionPlan plan,int rehearsalSchema=31)
+        long contractId, long actId, DraftDeletionPlan plan,int rehearsalSchema=31,bool verifyAfter=true)
     {
-        WriteMeta(conn,tx,Key(plan.AgreementId),plan.LedgerJson);
+        if(plan.RemoveMembership) WriteMeta(conn,tx,Key(plan.AgreementId),plan.LedgerJson);
         var order=plan.OrderAfter(actId);
         if(order.Changed) WriteMeta(conn,tx,OrderKey(plan.AgreementId),order.Json);
         var optional = ReadOptionalDeductionsActIds(conn, tx, plan.AgreementId);
@@ -382,13 +392,21 @@ public static class SqlServerKsExplicitGroups
             write.Parameters.Add("@value", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(optional.OrderBy(id => id).ToArray());
             write.ExecuteNonQuery();
         }
-        var after = SqlServerKsContractScope.Read(conn, contractId, rehearsalSchema: rehearsalSchema, transaction: tx,requireOverview:true);
-        if (after.Acts.Any(a => a.Id == actId) ||
-            !plan.Before.Acts.Where(a => a.Id != actId).Select(a => a.Id).ToHashSet().SetEquals(after.Acts.Select(a => a.Id)))
+        if(verifyAfter)
+            VerifyDraftDeletion(plan,actId,
+                SqlServerKsContractScope.Read(conn,contractId,rehearsalSchema:rehearsalSchema,transaction:tx,requireOverview:true));
+    }
+
+    // Scoped lifecycle calls this after its final audit write, so it need
+    // not reread the same legal overview before and after the audit.
+    internal static void VerifyDraftDeletion(DraftDeletionPlan plan,long actId,SqlServerKsContractScope.Scope after)
+    {
+        if(after.Acts.Any(a=>a.Id==actId) ||
+            !plan.Before.Acts.Where(a=>a.Id!=actId).Select(a=>a.Id).ToHashSet().SetEquals(after.Acts.Select(a=>a.Id)))
             throw new InvalidOperationException("Состав актов после удаления не подтверждён.");
-        if(after.Storage?.Ledger!=plan.LedgerJson || after.Storage?.Order!=order.Json)
+        if(after.Storage?.Ledger!=plan.LedgerJson || after.Storage?.Order!=plan.OrderAfter(actId).Json)
             throw new InvalidDataException("Состав и порядок КС-3 после удаления не подтверждены.");
-        KsExplicitGroups.RequireSignedHistoryUnchanged(plan.Before, after);
+        KsExplicitGroups.RequireSignedHistoryUnchanged(plan.Before,after);
     }
 
     internal sealed record DraftTransferPlan(long AgreementId, SqlServerKsContractScope.Scope Before,
