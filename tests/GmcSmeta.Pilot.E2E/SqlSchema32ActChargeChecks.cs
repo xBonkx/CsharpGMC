@@ -20,6 +20,14 @@ internal static class SqlSchema32ActChargeChecks
         void Check(bool ok,string message) { if(!ok) throw new InvalidOperationException(message); }
         void Pass(string name) { outcomes.Add(name); Console.WriteLine("PASS "+name); }
         T Await<T>(Task<T> t)=>t.WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        bool MatchesActReceipt(ISqlWriteAdapter adapter,SqlWriteIntent intent,SqlWriteExecutionResult result,
+            long document,long actId,long createdAct=0,long createdPosition=0)
+        {
+            var receipt=SqlWriteReceipt.RequireConfirmed(intent.ClientSessionId,intent,result);
+            var prepared=SqlWriteExecutor.Prepare(intent,adapter);
+            return Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+                SqlActReceiptReadback.Matches(conn,tx,document,actId,prepared,receipt,createdAct,createdPosition,ct),default));
+        }
         long Act(int doc,string number="1")=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             using var cmd=new SqlCommand("SELECT id FROM dbo.acts WHERE contract_id=@doc AND number=@number",conn,tx);
@@ -76,6 +84,9 @@ internal static class SqlSchema32ActChargeChecks
             "Independent act charge scopes overlap.");
         Applied(foreign);
         var ack=Applied(own);
+        Check(MatchesActReceipt(own,own.Intent,ack,contract,act) &&
+            !MatchesActReceipt(own,own.Intent,ack,contract,earlierSigned),
+            "Exact receipt must match its own current act, not another act.");
         var totals=Canonical();
         Check(ack.Receipt?.Changes.Count==1 && Execute(own).AlreadyRecorded &&
             totals.Pnr==12.5m && totals.Transport==23.75m && totals.Materials==baseline.Materials &&
@@ -227,6 +238,8 @@ internal static class SqlSchema32ActChargeChecks
         Check(Canonical()==totals,"Charge redo did not restore canonical act.");
         var stale=redo.CreateInverse(session,redone,Guid.NewGuid());
         Applied(Make(Capture(SqlActChargeField.Pnr),44m,peer));
+        Check(!MatchesActReceipt(redo,redo.Intent,redone,contract,act),
+            "Peer supersession was mistaken for own current readback.");
         Check(Execute(stale).State==SqlWriteExecutionState.Rejected && Canonical().Pnr==44m &&
             Canonical().Transport==23.75m &&
             SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,stale.Intent).State==SqlWriteExecutionState.ConfirmedFenced &&
@@ -556,6 +569,7 @@ internal static class SqlSchema32ActChargeChecks
         const decimal preciseHistoricalQty=0.500000123456m;
         var freshHistoricEdit=Quantity(HistoricQuantity(),preciseHistoricalQty,session);
         var historicEditAck=Queue(freshHistoricEdit);
+        Check(MatchesActReceipt(freshHistoricEdit,freshHistoricEdit.Intent,historicEditAck,contract,act),"Native quantity receipt mismatch: historicEditAck.");
         Check(HistoricQuantity().Rows.Single()==(historic.Rows.Single() with {Quantity=SqlWriteValue.From((double)preciseHistoricalQty)}),
             "Quantity edit changed native historical prices.");
         var preciseHistorical=HistoricQuantity();
@@ -567,6 +581,7 @@ internal static class SqlSchema32ActChargeChecks
         Check(HistoricQuantity().Rows.SequenceEqual(preciseHistorical.Rows),"Precise direct quantity redo lost native amount.");
         var preciseDelete=Quantity(HistoricQuantity(),0m,session);
         var preciseDeleteAck=Queue(preciseDelete);
+        Check(MatchesActReceipt(preciseDelete,preciseDelete.Intent,preciseDeleteAck,contract,act),"Native quantity receipt mismatch: preciseDeleteAck.");
         Queue(preciseDelete.CreateInverse(session,preciseDeleteAck,Guid.NewGuid()));
         Check(HistoricQuantity().Rows.SequenceEqual(preciseHistorical.Rows),"Precise historical deletion inverse lost quantity or prices.");
         Queue(Quantity(HistoricQuantity(),SqlActQuantityCommand.NativeAmount(historic.Rows.Single().Quantity),session));
@@ -579,6 +594,7 @@ internal static class SqlSchema32ActChargeChecks
             "Historic deletion missing exact price receipt.");
         var historicUndo=historicDelete.CreateInverse(session,historicDeleteAck,Guid.NewGuid());
         var historicUndoAck=Queue(historicUndo);
+        Check(MatchesActReceipt(historicUndo,historicUndo.Intent,historicUndoAck,contract,act),"Native quantity receipt mismatch: historicUndoAck.");
         Check(HistoricQuantity().Rows.SequenceEqual(historic.Rows),"Historic inverse lost native prices.");
         var historicRedo=historicUndo.CreateInverse(session,historicUndoAck,Guid.NewGuid());
         var historicRedoAck=Queue(historicRedo);
@@ -1175,6 +1191,7 @@ internal static class SqlSchema32ActChargeChecks
         Check(SqlWriteReceipt.IsConfirmed(session,otherSignature.Intent,independentSignAck),
             "Independent signature did not commit.");
         var signAck=ExecuteSignature(sign);
+        Check(MatchesActReceipt(sign,sign.Intent,signAck,contract,act),"Signature receipt readback mismatch.");
         Check(SqlWriteReceipt.IsConfirmed(session,sign.Intent,signAck) &&
             Canonical()==(signatureBefore with { Signed=true }) &&
             ExecuteSignature(sign).AlreadyRecorded,"Signature did not preserve the exact act or receipt.");
@@ -1270,6 +1287,9 @@ internal static class SqlSchema32ActChargeChecks
         Check(SqlWriteReceipt.IsConfirmed(peer,independentDelete.Intent,Lifecycle(independentDelete)),
             "Independent creation cleanup failed.");
         var createdId=Await(create.ReadConfirmedCreatedIdAsync(cs,session,created));
+        Check(MatchesActReceipt(create,create.Intent,created,linked[0],0,createdId) &&
+            !MatchesActReceipt(create,create.Intent,created,linked[0],0,linked[2]),
+            "Creation receipt accepted another same-document act instead of its marker.");
         var reconciled=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,create.Intent);
         Check(Lifecycle(create).AlreadyRecorded && Await(create.ReadConfirmedCreatedIdAsync(cs,session,reconciled))==createdId &&
             Lifecycle(staleCreate).State==SqlWriteExecutionState.Rejected,"Creation replay or stale numbering admitted.");
@@ -1576,6 +1596,8 @@ internal static class SqlSchema32ActChargeChecks
         var groupDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,
             Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],groupCreatedId)),Guid.NewGuid(),session);
         var groupDeleteAck=Lifecycle(groupDelete);
+        Check(MatchesActReceipt(groupDelete,groupDelete.Intent,groupDeleteAck,linked[0],groupCreatedId),
+            "Grouped deletion receipt mismatch.");
         var groupDeleted=GroupBasis(linked[0]);
         Check(SqlWriteReceipt.IsConfirmed(session,groupDelete.Intent,groupDeleteAck) && Lifecycle(groupDelete).AlreadyRecorded &&
             groupDeleteAck.Receipt!.Changes.Count==3 &&
@@ -1635,6 +1657,7 @@ internal static class SqlSchema32ActChargeChecks
             SqlServerKsContractScope.MatchesGroupWrite(propsBeforeFault.Scope,propsAfterFault.Scope),
             "Rejected property edit changed the legal scope.");
         var propsAck=PropsWrite(props);
+        Check(MatchesActReceipt(props,props.Intent,propsAck,linked[0],linked[2]),"Properties receipt mismatch.");
         Check(SqlWriteReceipt.IsConfirmed(session,props.Intent,propsAck) && PropsWrite(props).AlreadyRecorded &&
             PropertiesBasis().Native.DsExtra=="S-01 properties" &&
             GroupBasis(linked[0]).Scope.Acts.Single(a=>a.Id==linked[2]).Pnr==28m &&
@@ -1709,6 +1732,7 @@ internal static class SqlSchema32ActChargeChecks
         Applied(adjustPeer.CreateInverse(peer,adjustPeerAck,Guid.NewGuid()));
         var adjust=Adjustment(AdjustmentBasis(),"percent",10m);
         var adjustAck=Adjust(adjust);
+        Check(MatchesActReceipt(adjust,adjust.Intent,adjustAck,linked[1],linked[3]),"Discount receipt mismatch.");
         Check(SqlWriteReceipt.IsConfirmed(session,adjust.Intent,adjustAck) && Adjust(adjust).AlreadyRecorded &&
             AdjustmentBasis().Values is { Override:true,Percent:10d,Cents:-1 },"Discount receipt or readback failed.");
         // A new native header must carry the actual financial originals.
@@ -1829,6 +1853,7 @@ internal static class SqlSchema32ActChargeChecks
         var freshSectionBasis=Await(SqlActAdjustmentCommand.CaptureSectionsAsync(cs,nonce,linked[1],linked[3]));
         var sectionEdit=SqlActAdjustmentCommand.Sections(nonce,freshSectionBasis,sectionAmounts,Guid.NewGuid(),session);
         var sectionAck=Adjust(sectionEdit);
+        Check(MatchesActReceipt(sectionEdit,sectionEdit.Intent,sectionAck,linked[1],linked[3]),"Section receipt mismatch.");
         Check(SqlWriteReceipt.IsConfirmed(session,sectionEdit.Intent,sectionAck) &&
             AdjustmentBasis().Values is { Smr:1d,Transport:1d,BySystem:true } &&
             Adjust(sectionEdit).AlreadyRecorded,"Section allocation not atomic.");
@@ -1936,6 +1961,8 @@ internal static class SqlSchema32ActChargeChecks
         var addStale=AddExtra("Stale extra",peer);
         var addExtraAck=ExtraApplied(addExtra);
         var extraId=Await(addExtra.ReadConfirmedCreatedIdAsync(cs,session,addExtraAck));
+        Check(MatchesActReceipt(addExtra,addExtra.Intent,addExtraAck,linked[1],extraActId,createdPosition:extraId),
+            "Extra creation receipt mismatch.");
         Refuse(()=>Await(SqlActExtraCommand.CaptureForSheetAsync(cs,nonce,linked[1],extraActId,sectionId,
             displayedExtraSheet,emptyExtra.Header.Identity.Epoch)));
         var extraTotal=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
@@ -2448,6 +2475,8 @@ internal static class SqlSchema32ActChargeChecks
         var removeExtra=SqlActExtraCommand.Delete(nonce,privateDeleteBasis,extraId,Guid.NewGuid(),session);
         var removeStale=SqlActExtraCommand.Delete(nonce,privateDeleteBasis,extraId,Guid.NewGuid(),peer);
         var privateDeleteAck=ExtraApplied(removeExtra);
+        Check(MatchesActReceipt(removeExtra,removeExtra.Intent,privateDeleteAck,linked[1],extraActId),
+            "Private extra deletion receipt mismatch.");
         var privateDeleted=VerifyDeletedExtra(privateProof);
         Check(privateDeleted.Positions.All(p=>p.Id!=extraId) &&
             privateDeleted.Lines.All(l=>l.Id!=privateDeleteLine.Id) &&
@@ -2679,6 +2708,9 @@ internal static class SqlSchema32ActChargeChecks
         var sharedClone=SqlActExtraCommand.Edit(nonce,ExtraBasis(),sharedId,"S1 private extra","шт",14m,Guid.NewGuid(),session);
         var sharedCloneAck=ExtraApplied(sharedClone);
         var privateId=Await(sharedClone.ReadConfirmedCreatedIdAsync(cs,session,sharedCloneAck));
+        Check(MatchesActReceipt(sharedClone,sharedClone.Intent,sharedCloneAck,linked[1],extraActId,createdPosition:privateId) &&
+            !MatchesActReceipt(sharedClone,sharedClone.Intent,sharedCloneAck,linked[1],extraActId,createdPosition:sharedId),
+            "Extra clone receipt lost its exact created identity.");
         var privateAfter=ExtraBasis();
         Check(privateId!=sharedId && privateAfter.Positions.Single(p=>p.Id==sharedId).Qty==3d &&
             privateAfter.Positions.Single(p=>p.Id==privateId).Qty==2d &&
@@ -3011,6 +3043,8 @@ internal static class SqlSchema32ActChargeChecks
             "Whole-act deletion lost exact linked formula evidence.");
         wholeDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,wholeBasis,Guid.NewGuid(),session,wholeCascade);
         var wholeDeleteAck=Lifecycle(wholeDelete);
+        Check(MatchesActReceipt(wholeDelete,wholeDelete.Intent,wholeDeleteAck,linked[1],extraActId),
+            "Whole-act deletion receipt mismatch.");
         Check(SqlWriteReceipt.IsConfirmed(session,wholeDelete.Intent,wholeDeleteAck),"Whole extra draft deletion failed.");
         var wholeAfter=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
             SqlActExtraCommand.ReadDeletionCascade(conn,tx,linked[1],extraActId,wholeCascade.Ids,ct),default));
