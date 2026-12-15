@@ -47,6 +47,15 @@ internal sealed record SqlSupplierRequestProof(
     {
         if(originals.Count is <1 or >SqlProcurementFieldCommand.MaxOwnedPositions)
             throw new ArgumentException("Exact bounded supplier request required.");
+        // All application locks were acquired before validation. HOLDLOCK
+        // retains the physical evidence of every batch through the same tx.
+        foreach (var batch in originals.OrderBy(o => o.PositionId).Chunk(SqlServerProcurement.MaxIncrementalBuyRows))
+            RequireBatch(conn, tx, contractId, batch);
+    }
+
+    private static void RequireBatch(SqlConnection conn,SqlTransaction tx,int contractId,
+        IReadOnlyList<SqlSupplierRequestProof> originals)
+    {
         using var cmd=new SqlCommand(SqlServerProcurement.BuyRowsQuery(originals.Count,
             includeProcurementIdentity:true,includeRequestEvidence:true,holdRequestLocks:true),conn,tx);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;
