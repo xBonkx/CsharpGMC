@@ -48,7 +48,7 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("RequireDisplayedGraph(displayedGraph,current);",quantity);
         Assert.Contains("!displayed.OtherLines.SequenceEqual(current.OtherLines)",quantity);
         Assert.Contains("SqlActQuantityCommand.RequireDisplayedExtraLines(displayedGraph,sheet,basis)",scoped);
-        Assert.Contains("extra.NativeLine==line",quantity);
+        Assert.Contains("extra.MatchesNativeLine(line)",quantity);
         Assert.Contains("ordinary.HistoricalWorkPrice??",quantity);
         Assert.Contains("SqlActQuantityCommand.CreateFormulaOwnedSchema32(target.ScopedNonce!,graph", scoped);
         Assert.Contains("extra.ReadConfirmedCreatedIdAsync", scoped);
@@ -60,11 +60,47 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
     }
 
     [Fact]
+    public void PrivateExtraQuantityAndFormulaRouteKeepsDisplayedOriginalPeerAndOwnInverse()
+    {
+        var scoped = Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
+        var start = scoped.IndexOf("private async Task CommitScopedExtraQuantityAsync(", StringComparison.Ordinal);
+        var end = scoped.IndexOf("private SqlWritePreparedCommand PrepareScopedQuantities(", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var method = scoped[start..end];
+        Assert.Contains("ActQuantityInput.Parse(input,RefNumbers())", method);
+        Assert.Contains("sheet.Positions.Any(p=>p.LineFormula?.Contains('@')==true)", method);
+        Assert.Contains("SqlActQuantityCommand.CaptureForExtraSheetAsync", method);
+        Assert.Contains("[row.PositionId]", method);
+        Assert.Contains("SqlActQuantityCommand.CreateFormulaOwnedSchema32", method);
+        Assert.Contains("parsed.Quantity<=0.000001m ? row.PositionId : null", method);
+        Assert.Contains("captureFormulaEffects:parsed.Quantity<=0.000001m", method);
+        Assert.Contains("deletionInputFormula:parsed.Formula.Contains('@')?parsed.Formula:\"\"", method);
+        Assert.Contains("SqlActExtraCommand.SetQuantity(target.ScopedNonce!,basis,row.PositionId", method);
+        Assert.Contains("await SubmitScopedExtraAsync(command,row.Name+\": \"+input)", method);
+        var extra = Read("GmcSmeta.Core/Db/SqlActExtraCommand.cs");
+        Assert.Contains("if(formula.Contains('@'))", extra);
+        Assert.Contains("original.LinkedDeletionTarget!=positionId || original.DeletionInputFormula!=formula", extra);
+        Assert.Contains("ActQuantityInput.MatchesIndependentFormula(formula,(double)qty)", extra);
+        Assert.Contains("ActQuantityInput.MatchesIndependentFormula(line.Formula,line.Qty)", extra);
+        Assert.Contains("RequireExactDeletionQuantity(p,line,peers,linkedReferencesVerified:true)", extra);
+        Assert.Contains("expectedPositionQty=(double)newTotal", extra);
+        Assert.Contains("nativeInverseAggregate is double native && native!=expectedPositionQty", extra);
+        Assert.Contains("SqlServerActs.SetExtraQuantityCore(conn,tx,h.ActId,id,h.Identity.ContractId,requestedQty,quantityFormula,", extra);
+        Assert.Contains("oldLine with {Qty=qty,Formula=quantityFormula}", extra);
+        Assert.Contains("nativeInverseAggregate:original.Positions.Single(p=>p.Id==positionId).Qty", extra);
+        var quantity = Read("GmcSmeta.Core/Db/SqlActQuantityCommand.cs");
+        Assert.Contains("SqlActExtraCommand.BuildFormulaPlan(original.EvidenceExtras.Select(l=>l.NativeLine).ToArray()", quantity);
+        Assert.Contains("changes.AddRange(plannedExtras.Changes());", quantity);
+        Assert.Contains("ExpectedExtras(original,plannedExtras)", quantity);
+        Assert.Contains("edit.RestoredPrivateAggregate", quantity);
+    }
+
+    [Fact]
     public void ScopedExtraOriginalReadsUseOneOverflowRowAndRejectIncompleteEvidence()
     {
         var code = Read("GmcSmeta.Core/Db/SqlActExtraCommand.cs");
         Assert.Contains("private const int MaxOriginalRows=10000;", code);
-        Assert.Equal(5, code.Split("TOP(@maxOriginalRowsPlusOne)").Length - 1);
+        Assert.Equal(6, code.Split("TOP(@maxOriginalRowsPlusOne)").Length - 1);
         Assert.Equal(2, code.Split("Value=MaxOriginalRows+1;").Length - 1);
         Assert.Contains("positions.Count>=MaxOriginalRows", code);
         Assert.Contains("peerLines.Count>=MaxOriginalRows", code);

@@ -121,4 +121,70 @@ public sealed class SqlActExtraDeleteQuantityTests
         Assert.Throws<SqlWriteDependencyException>(() => SqlActExtraCommand.RequireExactDeletionQuantity(
             exact with { Shared = false, Qty = 0d, RemainingQty = 0d }, own with { Qty = 0d }, []));
     }
+
+    [Fact]
+    public void PrivateExtraPositiveFormulaPlanUpdatesExactAggregateAndRejectsStaleOrLinkedInput()
+    {
+        var position = Shared with
+        {
+            Id = 20, Order = 0, Qty = 2d, Price = 15d, Shared = false, RemainingQty = 0d, SystemId = 5
+        };
+        var line = Own with { Id = 21, PositionId = 20, Qty = 2d, Formula = "=1+1" };
+        var evidence = new SqlActExtraCommand.FormulaDeletionEvidence([position], [], [21], null);
+        var sources = new HashSet<long> { 12 };
+        var plan = SqlActExtraCommand.BuildFormulaPlan([line], sources,
+            [(20, 3.5m, "=1.5+2", true)], evidence);
+        var edit = Assert.Single(plan.Edits);
+        Assert.Equal(20, edit.Position.Id);
+        Assert.Equal(3.5m, edit.Quantity);
+        Assert.Equal("=1.5+2", edit.DesiredFormula);
+        var afterLine = Assert.IsType<SqlActExtraCommand.Line>(plan.ExpectedLine(line));
+        Assert.Equal(3.5d, afterLine.Qty);
+        Assert.Equal("=1.5+2", afterLine.Formula);
+        Assert.Equal(3.5d, plan.ExpectedPosition(position)!.Qty);
+        var changes = plan.Changes().ToArray();
+        Assert.Equal(3, changes.Length);
+        Assert.Contains(changes, c => c.Target.Entity == SqlWriteEntity.ActLine && c.Target.Id == 21 &&
+            c.Target.Field == "qty" && Equals(c.Desired.Value, 3.5d));
+        Assert.Contains(changes, c => c.Target.Entity == SqlWriteEntity.ActLine && c.Target.Id == 21 &&
+            c.Target.Field == "qty_formula" && Equals(c.Desired.Value, "=1.5+2"));
+        Assert.Contains(changes, c => c.Target.Entity == SqlWriteEntity.Position && c.Target.Id == 20 &&
+            c.Target.Field == "qty" && Equals(c.Desired.Value, 3.5d));
+        plan.RequireAfter(new SqlActExtraCommand.FormulaDeletionEvidence(
+            [position with { Qty = 3.5d }], [], [21], null));
+        Assert.Throws<InvalidDataException>(() => plan.RequireAfter(new SqlActExtraCommand.FormulaDeletionEvidence(
+            [position with { Qty = 3.6d }], [], [21], null)));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlActExtraCommand.BuildFormulaPlan(
+            [line], sources, [(20, 3.5m, "=1.5+2", true)],
+            evidence with { Positions = [position with { Qty = 2.1d }] }));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlActExtraCommand.BuildFormulaPlan(
+            [line], sources, [(20, 3.5m, "@99*1.5", true)], evidence));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlActExtraCommand.BuildFormulaPlan(
+            [line], sources, [(20, 3.5m, "=1.5+2", false)], evidence));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlActExtraCommand.BuildFormulaPlan(
+            [line], sources, [(20, 3.5m, "=1.5+2", true)],
+            evidence with { Positions = [position with { Shared = true }] }));
+    }
+
+    [Fact]
+    public void PrivateExtraOwnInversePlanRestoresUnroundedNativeAggregateAndFormula()
+    {
+        const double native = 4.0000001d;
+        var position = Shared with
+        {
+            Id = 30, Order = 0, Qty = native, Price = 15d, Shared = false, RemainingQty = 0d, SystemId = 5
+        };
+        var line = Own with { Id = 31, PositionId = 30, Qty = native, Formula = "=4.0000001" };
+        var evidence = new SqlActExtraCommand.FormulaDeletionEvidence([position], [], [31], null);
+        var plan = SqlActExtraCommand.BuildFormulaPlan([line], new HashSet<long>(),
+            [(30, 4.0000001m, "=2+2.0000001", true)], evidence,
+            restoredPrivateAggregates: new Dictionary<long, double> { [30] = native });
+        var edit = Assert.Single(plan.Edits);
+        Assert.Equal(native, edit.RestoredPrivateAggregate);
+        Assert.Equal(native, plan.ExpectedPosition(position)!.Qty);
+        Assert.Equal("=2+2.0000001", plan.ExpectedLine(line)!.Formula);
+        Assert.Contains(plan.Changes(), c => c.Target.Entity == SqlWriteEntity.ActLine &&
+            c.Target.Id == 31 && c.Target.Field == "qty_formula" &&
+            Equals(c.Desired.Value, "=2+2.0000001"));
+    }
 }
