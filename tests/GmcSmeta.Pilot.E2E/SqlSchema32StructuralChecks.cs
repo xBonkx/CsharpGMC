@@ -234,8 +234,8 @@ internal static class SqlSchema32StructuralChecks
             using var insert=new SqlCommand("""
                 SET NOCOUNT ON;
                 DECLARE @actual TABLE(id bigint PRIMARY KEY);
-                INSERT dbo.systems(contract_id,name,[order],smr_amount)
-                    OUTPUT inserted.id INTO @actual VALUES(@doc,N'S1 direct unpriced system',999,NULL);
+                INSERT dbo.systems(contract_id,name,[order],smr_amount,heading,source_num)
+                    OUTPUT inserted.id INTO @actual VALUES(@doc,N'S1 direct unpriced system',999,NULL,N'',N'');
                 SELECT id FROM @actual;
                 """,setup,tx);
             insert.Parameters.Add("@doc",SqlDbType.BigInt).Value=contract;
