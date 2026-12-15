@@ -554,7 +554,11 @@ public partial class EstimateView : UserControl
                 case "acts":
                     var ks = EnsureContractActsWorkspace(ContractActsPanel);
                     if (_scopedReadNonce is { } ksNonce)
-                        ks.BindOwnedKs2(_sqlConnectionString, ksNonce, _contractId, _estimate.Title);
+                    {
+                        if (_scopedCursor is not { IsPartial:false } ksCursor)
+                            throw new InvalidOperationException("Сначала обновите исходный снимок договора S-01.");
+                        ks.BindOwnedKs2(_sqlConnectionString, ksNonce, _contractId, _estimate.Title, ksCursor);
+                    }
                     else
                         ks.Bind(_sqlConnectionString, _contractId, _estimate.Title);
                     break;
