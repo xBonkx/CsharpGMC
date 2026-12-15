@@ -304,6 +304,70 @@ internal static class SqlSchema32SectionOrderChecks
             remove.ExecuteNonQuery();
             tx.Commit();
         }
+        // Malformed cross-section component links must not silently change
+        // financial grouping. Exercise both directions using the same two IDs.
+        long localRoot, foreignRoot;
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var seed=new SqlCommand("""
+                INSERT dbo.positions(system_id,name,[order]) VALUES(@sub,@tag,0);
+                DECLARE @local bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,[order],parent_id) VALUES(@target,@tag,0,@local);
+                SELECT @local,CONVERT(bigint,SCOPE_IDENTITY());
+                """,conn,tx);
+            seed.Parameters.Add("@sub",SqlDbType.BigInt).Value=linkedSub;
+            seed.Parameters.Add("@target",SqlDbType.BigInt).Value=linkedTarget;
+            seed.Parameters.Add("@tag",SqlDbType.NVarChar,64).Value=linkedTag;
+            using(var reader=seed.ExecuteReader())
+            {
+                Check(reader.Read(),"Missing cross-section component fixture.");
+                localRoot=SqlInteger.ReadInt64(reader,0);
+                foreignRoot=SqlInteger.ReadInt64(reader,1);
+                Check(!reader.Read()&&!reader.NextResult(),"Ambiguous cross-section fixture.");
+            }
+            tx.Commit();
+        }
+        var crossBasis=Capture(linkedContract);
+        var inbound=Reparent(crossBasis,session);
+        Check(Execute(inbound).State==SqlWriteExecutionState.Rejected &&
+            Capture(linkedContract).SameScope(crossBasis),
+            "Reparent admitted a component attached from another section.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var reverse=new SqlCommand("""
+                UPDATE dbo.positions SET parent_id=NULL WHERE id=@foreign AND parent_id=@local;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing inbound component',1;
+                UPDATE dbo.positions SET parent_id=@foreign WHERE id=@local AND parent_id IS NULL;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing outbound component',1;
+                """,conn,tx);
+            reverse.Parameters.Add("@local",SqlDbType.BigInt).Value=localRoot;
+            reverse.Parameters.Add("@foreign",SqlDbType.BigInt).Value=foreignRoot;
+            reverse.ExecuteNonQuery();
+            tx.Commit();
+        }
+        var outbound=Reparent(Capture(linkedContract),session);
+        Check(Execute(outbound).State==SqlWriteExecutionState.Rejected &&
+            Capture(linkedContract).SameScope(crossBasis),
+            "Reparent admitted a component attached to another section.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var remove=new SqlCommand("""
+                DELETE dbo.positions WHERE id=@local AND parent_id=@foreign;
+                IF @@ROWCOUNT<>1 THROW 51007,'Outbound component changed after rejection',1;
+                DELETE dbo.positions WHERE id=@foreign AND parent_id IS NULL;
+                IF @@ROWCOUNT<>1 THROW 51007,'Foreign root changed after rejection',1;
+                """,conn,tx);
+            remove.Parameters.Add("@local",SqlDbType.BigInt).Value=localRoot;
+            remove.Parameters.Add("@foreign",SqlDbType.BigInt).Value=foreignRoot;
+            remove.ExecuteNonQuery();
+            tx.Commit();
+        }
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
