@@ -237,7 +237,7 @@ public sealed class SqlActQuantityPeerEvidenceTests
             [row.Target]=SqlWriteValue.From(5d)
         };
         Assert.Equal((row.Price,row.WorkPrice),row.ReceiptRates(desired));
-        var historical=row with {HistoricalPrice=Math.BitIncrement(15d),HistoricalWorkPrice=-0d};
+        var historical=row with {HistoricalPrice=Math.BitIncrement(15d),HistoricalWorkPrice=BitConverter.Int64BitsToDouble(long.MinValue)};
         var expected=(SqlWriteValue.From(historical.HistoricalPrice),SqlWriteValue.From(historical.HistoricalWorkPrice));
         Assert.Equal(expected,historical.ReceiptRates(desired));
         Assert.False(expected.Item2.MatchesNative(0d));
