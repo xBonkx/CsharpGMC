@@ -1,3 +1,5 @@
+**IN PROGRESS / CLAIM: s01-r6001-bounded-intent-1612-b7e3 (main; common SqlWriteIntent/SqlWriteReceipt bounded input enumeration and existing focused Core.Tests only; no scope cap expansion, SQL, DDL, UI, release or other owners).** — R60.01
+
 16.12.2026, 07:00-HOLD — S-01 PARTIAL: R07.04, R11.06. Подтверждённая граница допуска исторических цен и связанных итогов. [Проверки](docs/S1_REMAINING_STEPS_20261214.md#s01-check-1612-07-00-hold).
 
 R63.01 — PARTIAL / RELEASED (s01-chat-r6301-shell-entry-8f29): sticky owned nonce, guards delayed/cached page, object/stage navigation and legacy updater; code +34/-9, tests +50/-0, 16/16 static checks. R62.01 owned startup lease → MainWindow remains blocked, SDK/checkout/CI/live SQL/WPF unavailable; no working DB, release or cutover. [Evidence](https://github.com/xBonkx/CsharpGMC/commit/37086da9e7b48a130084765946be01087320601a).
