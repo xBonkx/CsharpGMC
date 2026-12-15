@@ -139,6 +139,7 @@ public static class SqlWriteExecutor
         SqlConnection? conn = null;
         SqlTransaction? tx = null;
         var commitStarted = false;
+        var retire = false;
         // Until the locked journal lookup proves absence or a foreign identity,
         // even a successful rollback cannot exclude an earlier committed attempt.
         var priorOutcomeUnknown = true;
@@ -169,24 +170,57 @@ public static class SqlWriteExecutor
                 catch { rollbackConfirmed = false; }
             // Only proven absence/foreign identity plus rollback permits rejection.
             // Prefix lock, connection and journal read failures leave the prior outcome unknown.
-            var state = reconciling || priorOutcomeUnknown || commitStarted || !rollbackConfirmed
-                ? SqlWriteExecutionState.Unconfirmed : SqlWriteExecutionState.Rejected;
+            var (state, retireConnection) = ClassifyFailure(reconciling, priorOutcomeUnknown, commitStarted, rollbackConfirmed);
+            retire = retireConnection;
             return new(state, errorType: ex.GetType().Name, sqlErrorNumber: ex is SqlException sql ? sql.Number : null,
                 conflict: state == SqlWriteExecutionState.Rejected && ex is SqlWriteConflictException conflict ? conflict.Conflict : null);
         }
         finally
         {
             // Cleanup cannot turn a received COMMIT ACK into an apparent failed mutation.
-            try { tx?.Dispose(); } catch { Trace.TraceError("SQL write transaction cleanup incomplete."); }
-            if (conn?.State == ConnectionState.Open)
-                try { SqlWriteProtocolAdmission.Clear(conn); }
+            try { tx?.Dispose(); }
+            catch
+            {
+                retire = true;
+                TraceCleanupFailure("SQL write transaction cleanup incomplete.");
+            }
+            if (conn is not null)
+            {
+                try
+                {
+                    if (conn.State == ConnectionState.Open)
+                        SqlWriteProtocolAdmission.Clear(conn);
+                }
                 catch
                 {
-                    Trace.TraceError("SQL write protocol context cleanup incomplete; retiring pooled connection.");
-                    try { SqlConnection.ClearPool(conn); }
-                    catch { Trace.TraceError("SQL write connection pool retirement incomplete."); }
+                    retire = true;
+                    TraceCleanupFailure("SQL write protocol context cleanup incomplete; retiring pooled connection.");
                 }
-            try { conn?.Dispose(); } catch { Trace.TraceError("SQL write connection cleanup incomplete."); }
+                if (retire)
+                    try { SqlConnection.ClearPool(conn); }
+                    catch { TraceCleanupFailure("SQL write connection pool retirement incomplete."); }
+                try { conn.Dispose(); }
+                catch { TraceCleanupFailure("SQL write connection cleanup incomplete."); }
+            }
         }
+    }
+
+    // A failed COMMIT or rollback leaves the transaction/transport state uncertain.
+    // Retire that pool before disposal, even if later cleanup appears successful.
+    // An unknown prior outcome alone does not require retirement after a proven rollback.
+    internal static (SqlWriteExecutionState State, bool RetireConnection) ClassifyFailure(
+        bool reconciling, bool priorOutcomeUnknown, bool commitStarted, bool rollbackConfirmed)
+    {
+        var retire = commitStarted || !rollbackConfirmed;
+        return (reconciling || priorOutcomeUnknown || retire
+            ? SqlWriteExecutionState.Unconfirmed : SqlWriteExecutionState.Rejected, retire);
+    }
+
+    // A configured diagnostic listener may itself throw. Never let diagnostics
+    // interrupt cleanup or replace the already classified transaction outcome.
+    internal static void TraceCleanupFailure(string message)
+    {
+        try { Trace.TraceError(message); }
+        catch { }
     }
 }

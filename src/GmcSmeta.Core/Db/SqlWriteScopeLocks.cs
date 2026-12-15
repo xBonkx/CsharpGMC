@@ -90,6 +90,11 @@ public static class SqlWriteScopeLocks
         if (count < 1 || count > plan.Requests.Count ||
             plan.IsEstimateColorSelection && prefixCount is not null && count != ReservedExecutorRequests)
             throw new ArgumentOutOfRangeException(nameof(prefixCount));
+        // A caller may append non-scope parameters, but it must not bind
+        // another acquisition over an existing timeout/resource namespace.
+        foreach (SqlParameter parameter in command.Parameters)
+            if (IsTimeoutParameter(parameter.ParameterName) || IsResourceParameter(parameter.ParameterName))
+                throw new ArgumentException("Scope acquisition parameters already bound.", nameof(command));
         command.Parameters.Add("@timeout", SqlDbType.Int).Value = lockTimeoutMs;
         // The journal prefix remains individually bound and independently verifiable.
         command.CommandText = "DECLARE @result int;\n" +
@@ -112,16 +117,25 @@ public static class SqlWriteScopeLocks
         if (!command.CommandText.StartsWith(expectedPrefix, StringComparison.Ordinal))
             throw new ArgumentException("Scope continuation does not match the bound lock modes.", nameof(plan));
         var boundResourceCount = 0;
+        var boundTimeoutCount = 0;
         foreach (SqlParameter parameter in command.Parameters)
-            if (parameter.ParameterName.StartsWith("@resource", StringComparison.OrdinalIgnoreCase))
-                boundResourceCount++; // Reserved exclusively for numbered scope keys.
-        if (boundResourceCount != prefixCount)
+        {
+            if (IsResourceParameter(parameter.ParameterName)) boundResourceCount++;
+            if (!IsTimeoutParameter(parameter.ParameterName)) continue;
+            boundTimeoutCount++;
+            if (parameter.ParameterName != "@timeout" ||
+                parameter.SqlDbType != SqlDbType.Int || parameter.Direction != ParameterDirection.Input ||
+                parameter.Value is not int timeout || timeout is < 0 or > 15000)
+                throw new ArgumentException("Scope continuation has an invalid timeout parameter.", nameof(command));
+        }
+        if (boundResourceCount != prefixCount || boundTimeoutCount != 1)
             throw new ArgumentException("Scope continuation was already bound or its prefix is incomplete.", nameof(command));
         for (var index = 0; index < prefixCount; index++)
         {
             var parameterName = ResourceParameter(index);
             if (!command.Parameters.Contains(parameterName) || command.Parameters[parameterName] is not
-                { SqlDbType: SqlDbType.NVarChar, Size: 255, Value: string actual } ||
+                { SqlDbType: SqlDbType.NVarChar, Size: 255, Direction: ParameterDirection.Input, Value: string actual } ||
+                command.Parameters[parameterName].ParameterName != parameterName ||
                 !StringComparer.Ordinal.Equals(actual, plan.Requests[index].Key.Resource))
                 throw new ArgumentException("Scope continuation does not match the bound resource keys.", nameof(plan));
         }
@@ -129,6 +143,15 @@ public static class SqlWriteScopeLocks
             ? SqlWriteScopeBatch.Bind(command, plan, prefixCount, plan.Requests.Count)
             : BindRange(command, plan, prefixCount, plan.Requests.Count);
     }
+
+    // SqlClient accepts parameter names with or without the leading '@'.
+    // Reserve both spellings and case variants so an alias cannot shadow
+    // the canonical SQL binding.
+    private static bool IsResourceParameter(string name) =>
+        (name.StartsWith('@') ? name.AsSpan(1) : name.AsSpan()).StartsWith("resource", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsTimeoutParameter(string name) =>
+        (name.StartsWith('@') ? name.AsSpan(1) : name.AsSpan()).Equals("timeout", StringComparison.OrdinalIgnoreCase);
 
     private static string ResourceParameter(int index) => "@resource" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
