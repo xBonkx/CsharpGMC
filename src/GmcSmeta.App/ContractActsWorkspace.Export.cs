@@ -41,6 +41,9 @@ public partial class ContractActsWorkspace
         var version = _summaryVersion;
         var nonce = _ownedKs2Nonce;
         var cursor = _ownedProgressCursor;
+        var kinds = _ownedProgressKinds;
+        var connection = _connectionString;
+        var contract = _contractId;
         var owner = Window.GetWindow(this);
         using var cancellation = new CancellationTokenSource();
         _summaryExportCancellation = cancellation;
@@ -51,6 +54,8 @@ public partial class ContractActsWorkspace
         bool IsCurrent() => !token.IsCancellationRequested && version == _summaryVersion &&
             IsLoaded && IsVisible && SummaryPage.Visibility == Visibility.Visible &&
             ReferenceEquals(summary, _summary) && nonce == _ownedKs2Nonce &&
+            connection == _connectionString && contract == _contractId &&
+            ReferenceEquals(kinds, _ownedProgressKinds) &&
             ReferenceEquals(cursor, _ownedProgressCursor) &&
             (nonce is null || CanExportOwnedProgress(cursor));
         try
@@ -72,6 +77,21 @@ public partial class ContractActsWorkspace
             }), token);
             var renderMs = timer.ElapsedMilliseconds;
             if (!IsCurrent()) return;
+
+            // The owned refresh poll is suspended for this export. The
+            // displayed floor alone cannot detect another client's changes
+            // during the dialog or rendering. Reuse its bounded no-change
+            // checkpoint, without rereading the summary or holding SQL open
+            // while publishing the file.
+            if (nonce is not null)
+            {
+                var checkpoint = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+                    SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
+                        probeCursor: cursor, probeKinds: kinds), token);
+                if (!checkpoint.Unchanged || checkpoint.HistoryLost)
+                    throw new SqlWriteDependencyException("Данные сводной изменились. Обновите сводную и повторите экспорт.");
+                if (!IsCurrent()) return;
+            }
 
             // Commit point: after this check publication is allowed to finish.
             // Navigation cannot start another export until this one exits.

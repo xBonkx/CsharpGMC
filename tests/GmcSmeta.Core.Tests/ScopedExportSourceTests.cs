@@ -114,6 +114,22 @@ public sealed class ScopedExportSourceTests
         Assert.Contains("_summaryExcelCancellation?.Cancel();", Source("EstimateView.CostSummary.cs"));
     }
 
+    [Fact]
+    public void ContractKsSummaryMustProveRenderedSnapshotAgainstFreshSqlBeforePublishing()
+    {
+        var source = Source("ContractActsWorkspace.Export.cs");
+        var stage = source.IndexOf("await Task.Run(() => ExportFilePublication.Stage", StringComparison.Ordinal);
+        var probe = source.IndexOf("await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce", StringComparison.Ordinal);
+        var proof = source.IndexOf("if (!checkpoint.Unchanged || checkpoint.HistoryLost)", StringComparison.Ordinal);
+        var recheck = source.IndexOf("if (!IsCurrent()) return;", probe < 0 ? 0 : probe, StringComparison.Ordinal);
+        var publish = source.IndexOf("await Task.Run(prepared.Publish)", StringComparison.Ordinal);
+        Assert.True(stage >= 0 && probe > stage && proof > probe && recheck > proof && publish > recheck);
+        Assert.Contains("probeCursor: cursor, probeKinds: kinds", source);
+        Assert.Contains("connection == _connectionString && contract == _contractId", source);
+        Assert.Contains("nonce is not null", source[stage..probe]);
+        Assert.DoesNotContain("SqlServerDatabase.Revision", source);
+    }
+
     private static string Source(string file)
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
