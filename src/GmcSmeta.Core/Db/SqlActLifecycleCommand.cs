@@ -272,20 +272,23 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     }
 
     internal static string CreationMarker(Guid operation)=>" [S-01:"+operation.ToString("N")+"]";
-    private static long ReadCreatedId(SqlConnection conn,SqlTransaction tx,long contractId,Guid operation,bool requireAct)
+    private static long ReadCreatedId(SqlConnection conn,SqlTransaction tx,long contractId,Guid operation)
     {
         // The existing create audit row is written atomically with the new
         // act and journal. Never infer identity from MAX(id) or next number.
-        using var cmd=new SqlCommand("SELECT TOP(2) l.entity_id FROM dbo.change_log l WHERE l.contract_id=@cid AND l.entity=N'act' "+
-            "AND l.action=N'create' AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker"+
-            (requireAct?" AND EXISTS(SELECT 1 FROM dbo.acts a WHERE a.id=l.entity_id AND a.contract_id=@cid)":""),
+        using var cmd=new SqlCommand("SELECT TOP(2) l.entity_id,CONVERT(bit,CASE WHEN EXISTS("+
+            "SELECT 1 FROM dbo.acts a WHERE a.id=l.entity_id AND a.contract_id=@cid) THEN 1 ELSE 0 END) "+
+            "FROM dbo.change_log l WHERE l.contract_id=@cid AND l.entity=N'act' "+
+            "AND l.action=N'create' AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker",
             conn,tx);
         cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
         cmd.Parameters.Add("@marker",SqlDbType.NVarChar,64).Value=CreationMarker(operation);
         using var reader=cmd.ExecuteReader();
         if(!reader.Read()) throw new SqlWriteDependencyException("Не найден точный ID созданной КС.");
         var id=SqlInteger.ReadInt64(reader,0);
-        if(id<=0 || reader.Read() || reader.NextResult())
+        var exists=reader.GetBoolean(1);
+        // Detect duplicate markers even when one points to a missing act.
+        if(id<=0 || !exists || reader.Read() || reader.NextResult())
             throw new InvalidDataException("Неоднозначный журнал создания КС.");
         return id;
     }
@@ -299,7 +302,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
             if(cursor.ProtocolEpoch!=Intent.ProtocolEpoch)
                 throw new SqlWriteDependencyException("Изменилось поколение протокола создания КС.");
-            return ReadCreatedId(conn,tx,creation.ContractId,Intent.OperationId,requireAct:true);
+            return ReadCreatedId(conn,tx,creation.ContractId,Intent.OperationId);
         },default);
     }
 
@@ -344,7 +347,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 created.Transport!=0m || created.Pnr!=0m || created.GrossAdjustmentCents!=0 || created.RowsExact ||
                 created.DsNo!=(previous?.DsNo??"") || created.DsDate!=(previous?.DsDate??"") ||
                 created.DsExtra!=(previous?.DsExtra??"") ||
-                ReadCreatedId(conn,tx,creation.ContractId,intent.OperationId,requireAct:true)!=id)
+                ReadCreatedId(conn,tx,creation.ContractId,intent.OperationId)!=id)
                 throw new InvalidDataException("Новая КС не соответствует подтверждённой операции.");
             var createdHeader=SqlActChargeOriginal.ReadGroup(conn,tx,creation.ContractId,id,[SqlActChargeField.Pnr],
                 requireUnstaged:true,captureUnselected:true).Single();
