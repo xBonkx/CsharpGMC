@@ -337,8 +337,11 @@ public partial class ActsEditorView
     }
 
     internal bool HasPendingOwnedKs2Outcome =>
-        _scopedReadNonce is not null && (ActWritePending || _scopedPending is not null || _actLoadRequired);
+        _scopedReadNonce is not null && (ActWritePending || _scopedPending is not null || _actLoadRequired ||
+            ScopedChargeHasPendingInput() || GridEditInteraction.HasPendingEdit(ActGrid));
 
     internal void ReportPendingOwnedKs2Close() =>
-        SetStatus("Сначала завершите сверку записи КС-2.", true);
+        SetStatus(ActWritePending || _scopedPending is not null || _actLoadRequired
+            ? "Сначала завершите сверку записи КС-2."
+            : "Сначала завершите или отмените ввод в КС-2.", true);
 }
