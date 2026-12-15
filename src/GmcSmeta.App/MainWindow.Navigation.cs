@@ -507,11 +507,12 @@ public partial class MainWindow
     {
         if (_sqlConnectionString is not { } connection) return;
         var navigation = _estimateOpenGeneration;
-        bool Current() => WorkspaceNavigationPolicy.CanContinueCommand(navigation, _estimateOpenGeneration,
+        var nonce = ScopedShellNonce;
+        bool Current() => nonce == ScopedShellNonce && WorkspaceNavigationPolicy.CanContinueCommand(navigation, _estimateOpenGeneration,
             connection, _sqlConnectionString, _startupClosed, _ready);
         try
         {
-            await ReloadNavigationDataAsync();
+            await ReloadNavigationDataAsync(Current);
         }
         catch (Exception ex)
         {
