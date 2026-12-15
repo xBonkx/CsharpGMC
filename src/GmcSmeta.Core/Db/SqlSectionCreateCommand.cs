@@ -28,7 +28,7 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
         string name, long? anchor, bool subsection = false)
     {
         if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || !Supports(baseline.Identity) ||
-            baseline.Sections.Count > SqlSectionOrderOriginal.MaxSections)
+            baseline.Sections.Count >= SqlSectionOrderOriginal.MaxSections)
             throw new SqlWriteDependencyException("Недоступен точный исходный снимок систем.");
         FixtureNonce = nonce;
         original = baseline with { Sections = Array.AsReadOnly(baseline.Sections.ToArray()) };
@@ -131,6 +131,30 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
                 new SqlSectionOrderOriginal.Entry(row.Id, row.ParentId, row.Order)).ToArray(), displayed, minEntries: 0);
     }
 
+    // A SQL receipt is not a displayed tree. Check every section and its native rank
+    // without materializing another tree or accepting a matching ID alone.
+    internal bool MatchesCreatedProjection(EstimateDocument document, long id)
+    {
+        if (document.ContractId != original.Identity.ContractId || document.Locked ||
+            id is <= 0 or > int.MaxValue || original.Sections.Any(row => row.Id == id) ||
+            document.NativeSectionOrders is not { } native || native.Count != plan.ExistingRows.Count + 1)
+            return false;
+        using var displayed = document.Rows.Where(row => row.IsSystem).GetEnumerator();
+        for (var order = 0; order <= plan.ExistingRows.Count; order++)
+        {
+            var created = order == plan.InsertionIndex;
+            var existing = created ? null : plan.ExistingRows[order - (order > plan.InsertionIndex ? 1 : 0)];
+            var expectedId = created ? id : existing!.Id;
+            var expectedParent = created ? plan.ParentId : existing!.ParentId;
+            if (expectedId is <= 0 or > int.MaxValue ||
+                !native.TryGetValue((int)expectedId, out var rank) || rank != order ||
+                !displayed.MoveNext() || displayed.Current.SystemId != expectedId ||
+                displayed.Current.ParentSystemId != expectedParent)
+                return false;
+        }
+        return !displayed.MoveNext();
+    }
+
     SqlWriteReceipt ISqlWriteAdapter.Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
         throw new InvalidOperationException("System creation requires the executor's terminal journal proof.");
 
@@ -154,7 +178,7 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
             SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, contract) != original.Identity)
             throw new SqlWriteDependencyException("Не подтверждён собственный ID новой системы.");
         SqlServerDatabase.VerifySectionInsertion(conn, tx, contract, original.Identity.ObjectId, name,
-            original.Sections, inserted, audit, Details, titleBasis: original.Title);
+            original.Sections, inserted, audit, Details, titleBasis: original.Title, requireIndependentOwner: true);
         return receipt;
     }
 
@@ -203,7 +227,7 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
         var ordered = plan.ExistingRows.ToList();
         ordered.Insert(plan.InsertionIndex, new(id, plan.ParentId));
         SqlServerDatabase.VerifySectionInsertion(conn, tx, original.Identity.ContractId, original.Identity.ObjectId,
-            name, original.Sections, new(id, ordered), audit, Details, token, original.Title);
+            name, original.Sections, new(id, ordered), audit, Details, token, original.Title, requireIndependentOwner: true);
         return id;
     }
 }

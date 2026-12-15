@@ -130,6 +130,40 @@ internal static class SqlSchema32SystemCreateChecks
                 "Этаж 1 scoped native", anchor, subsection: true);
             var childStale = new SqlSectionCreateCommand(nonce, latest, Guid.NewGuid(), peer,
                 "Peer stale subsection", anchor, subsection: true);
+            // Change the parent only after the protected journal INSERT. This is a
+            // rollback-only fault on the disposable fixture, never a schema change.
+            var badChild = new SqlSectionCreateCommand(nonce, latest, Guid.NewGuid(), owner,
+                "Subsection parent fault", anchor, subsection: true);
+            var badPrepared = SqlWriteExecutor.Prepare(badChild.Intent, badChild);
+            using (var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
+                var prior = SqlWritePreparation.Read(conn, tx, badPrepared.ExecutionScope, badChild.Intent,
+                    admitMissing: true, schema32FixtureNonce: nonce);
+                Check(prior.State == SqlWriteJournalState.NotRecorded, "Fresh child fault intent had terminal evidence.");
+                using var fault = new SqlCommand($"""
+                    CREATE TRIGGER dbo.s1_fixture_subsection_parent_fault ON dbo.gmc_write_operations AFTER INSERT AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        UPDATE dbo.systems SET parent_id={physical.ToString(System.Globalization.CultureInfo.InvariantCulture)}
+                        WHERE contract_id={contract.ToString(System.Globalization.CultureInfo.InvariantCulture)}
+                          AND name=N'Subsection parent fault';
+                    END;
+                    """, conn, tx);
+                fault.ExecuteNonQuery();
+                try
+                {
+                    _ = badChild.ApplyAndRecord(conn, tx, badChild.Intent);
+                    throw new InvalidOperationException("Parent drift escaped terminal proof.");
+                }
+                catch (Exception ex) when (ex is DBConcurrencyException or SqlWriteDependencyException)
+                {
+                    Check(SqlWriteReceiptStore.Lookup(conn, tx, badChild.Intent).State == SqlWriteJournalState.Recorded,
+                        "Parent fault was detected before terminal proof of the recorded receipt.");
+                }
+                finally { tx.Rollback(); }
+            }
+            Check(Capture().Sections.SequenceEqual(latest.Sections), "Parent fault left partial changes.");
             var childReceipt = SqlWriteReceipt.RequireConfirmed(owner, child.Intent, Execute(child));
             var childId = Read(child, childReceipt);
             var childRecovery = SqlWriteReceipt.RequireConfirmed(owner, child.Intent,

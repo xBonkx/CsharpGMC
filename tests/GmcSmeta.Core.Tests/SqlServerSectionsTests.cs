@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -83,6 +84,64 @@ public sealed class SqlServerSectionsTests
         Assert.DoesNotContain(child.Intent.Changes, c => c.Target.Entity == SqlWriteEntity.System && c.Target.Id == 5);
         Assert.Throws<SqlWriteDependencyException>(() => Make(null, true));
         Assert.Throws<SqlWriteDependencyException>(() => Make(999, true));
+    }
+
+    [Theory]
+    [InlineData("exact", true)]
+    [InlineData("parent", false)]
+    [InlineData("native-order", false)]
+    [InlineData("display-order", false)]
+    [InlineData("extra", false)]
+    [InlineData("missing", false)]
+    [InlineData("contract", false)]
+    [InlineData("existing", false)]
+    public void ScopedCreatedSubsectionRequiresExactPublishedTree(string drift, bool expected)
+    {
+        const int contract = 18, root = 5, sibling = 7, created = 9;
+        var identity = new SqlSectionIdentity(contract, 12, Guid.NewGuid(), "", "kp", null,
+            null, null, "", null, "18", null, false, true);
+        var original = new SqlSectionCreateCommand.Original(identity, new("kp", null, "", "КП"),
+            [new(root, null, 0, "П1") { Native = new("П1", null, "", "", null) },
+             new(sibling, null, 1, "В1") { Native = new("В1", null, "", "", null) }]);
+        var command = new SqlSectionCreateCommand(Guid.NewGuid().ToString("N"), original,
+            Guid.NewGuid(), Guid.NewGuid(), "Этаж", root, subsection: true);
+        EstimateRow Row(int id, int? parent) =>
+            new(RowKind.System, parent.HasValue ? 1 : 0, 0, id, false, "", "Section", "", 0, 0, 0, null, false, "")
+            { SystemId = id, ParentSystemId = parent };
+        var rows = new List<EstimateRow> { Row(root, null), Row(created, drift == "parent" ? sibling : root), Row(sibling, null) };
+        if (drift == "display-order") (rows[1], rows[2]) = (rows[2], rows[1]);
+        if (drift == "extra") rows.Add(Row(99, null));
+        if (drift == "missing") rows.RemoveAt(2);
+        var native = new Dictionary<int, int?> { [root] = 0, [created] = drift == "native-order" ? 2 : 1, [sibling] = 2 };
+        if (drift == "extra") native[99] = 3;
+        if (drift == "missing") native.Remove(sibling);
+        var document = new EstimateDocument(drift == "contract" ? contract + 1 : contract, "", "", "", "", "", 22,
+            false, false, "", rows.Count, 0, rows, [], new(contract, "kp", "", 22, 0, 0, 0, 0, 0, 0))
+            { NativeSectionOrders = native };
+        Assert.Equal(expected, command.MatchesCreatedProjection(document, drift == "existing" ? root : created));
+    }
+
+    [Fact]
+    public void ScopedSubsectionRoutesUseOneWriterAndExactProjection()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        string App(string name) => File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", name));
+        string Db(string name) => File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", name));
+        Assert.Contains("await CreateScopedSystemAsync(subsection);", App("EstimateView.Sections.cs"));
+        Assert.Contains("scopedGuard: CanStartScopedSubsectionCreate", App("EstimateView.xaml.cs"));
+        Assert.Contains("writeGuard: _scopedReadNonce is null ? null : CanStartScopedSubsectionCreate", App("EstimateView.TemporaryView.cs"));
+        Assert.Contains("if (!CanStartScopedSubsectionCreate()) return;", App("EstimateView.Undo.cs"));
+        var route = App("EstimateView.ScopedSectionCreate.cs");
+        Assert.Contains("ReferenceEquals(anchorRow, selected ??", route);
+        Assert.Contains("owner, submittedName, anchor, subsection)", route);
+        Assert.Contains("!command.MatchesCreatedProjection(loaded.Estimate, proof.Id)", route);
+        Assert.Contains("createSystem.MatchesCreatedProjection(document, id)", App("EstimateView.ScopedDiscount.cs"));
+        var command = Db("SqlSectionCreateCommand.cs");
+        Assert.Contains("new(id, plan.ParentId)", command);
+        Assert.Equal(2, command.Split("requireIndependentOwner: true", StringSplitOptions.None).Length - 1);
+        Assert.Contains("d.stage_of=@contract OR d.base_contract_id=@contract", Db("SqlServerSections.cs"));
     }
 
     [Fact]

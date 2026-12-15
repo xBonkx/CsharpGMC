@@ -239,7 +239,7 @@ public static partial class SqlServerDatabase
     internal static void VerifySectionInsertion(SqlConnection conn, SqlTransaction tx,
         long contractId, long objectId, string cleanName, IReadOnlyList<SectionEntry> original,
         SectionInsertionEvidence inserted, long auditId, string details, CancellationToken token = default,
-        SectionAuditTitleBasis? titleBasis = null)
+        SectionAuditTitleBasis? titleBasis = null, bool requireIndependentOwner = false)
     {
         if (inserted.OrderedRows.Count != original.Count + 1)
             throw new DBConcurrencyException("Некорректная квитанция создания раздела.");
@@ -254,7 +254,8 @@ public static partial class SqlServerDatabase
             WHERE sy.contract_id=@contract AND c.object_id=@object AND c.locked=0
               AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0
               AND NOT
-            """ + " " + SqlServerWorkspace.KpArchiveExistsForContractSql + " " + $"""
+            """ + " " + SqlServerWorkspace.KpArchiveExistsForContractSql + " " +
+            (requireIndependentOwner ? $" AND NOT EXISTS (SELECT 1 FROM dbo.contracts d {lockHint} WHERE d.stage_of=@contract OR d.base_contract_id=@contract) " : "") + $"""
               AND NOT EXISTS (SELECT 1 FROM dbo.positions p {lockHint} WHERE p.system_id=@id)
               AND NOT EXISTS (SELECT 1 FROM dbo.systems linked {lockHint} WHERE linked.parent_id=@id)
               AND NOT EXISTS (SELECT 1 FROM dbo.systems linked {lockHint} WHERE linked.stage_sys_src=@id)

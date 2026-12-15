@@ -19,6 +19,7 @@ public partial class EstimateView
     {
         if (_scopedSystemCreatePrompt || _estimate is not { } snapshot ||
             _scopedSystemCreateOriginal is not { } original || original.Identity != _scopedStructureIdentity ||
+            original.Sections.Count >= SqlSectionOrderOriginal.MaxSections ||
             _scopedFeedKinds?.Contains(SqlSectionCreateCommand.FixtureKind) != true ||
             !ScopedStructureContextReady(snapshot) || !ScopedOrderViewReady || HasNestedCacheActivity)
             return false;
@@ -96,7 +97,7 @@ public partial class EstimateView
             pending.Receipt.OperationId != proof.Operation || pending.Command.Intent.ClientSessionId != _scopedSession ||
             command.FixtureNonce != _scopedReadNonce || loaded.ScopedCursor?.ProtocolEpoch != command.Intent.ProtocolEpoch ||
             loaded.Estimate?.ContractId != _contractId ||
-            loaded.Estimate.Rows.Count(row => row.IsSystem && row.SystemId == proof.Id && row.ParentSystemId == command.CreatedParentId) != 1)
+            !command.MatchesCreatedProjection(loaded.Estimate, proof.Id))
             return;
         _focusSystemAfterReload = (int)proof.Id;
         _focusAfterReload = null;

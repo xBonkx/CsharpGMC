@@ -241,7 +241,7 @@ public partial class EstimateView
                 try
                 {
                     var id = createSystem.ReadConfirmedSystem(conn, tx, structureIdentity, confirmedSystem.Receipt, ct);
-                    if (document.Rows.Count(row => row.IsSystem && row.ParentSystemId == createSystem.CreatedParentId && row.SystemId == id) == 1)
+                    if (createSystem.MatchesCreatedProjection(document, id))
                         createdSystem = (confirmedSystem.Receipt.OperationId, id);
                 }
                 catch (Exception ex) when (ex is SqlWriteDependencyException or System.Data.DBConcurrencyException or System.IO.InvalidDataException)
