@@ -73,6 +73,29 @@ public sealed class EstimateKeyboardRouteSourceTests
     }
 
     [Fact]
+    public void ScopedPositionOrderRetainsSelectedBlockAndNativeOwner()
+    {
+        var route = Source("EstimateView.ScopedStructure.cs");
+        Assert.Contains("SqlPositionOrderCommand.FixtureKind", route);
+        Assert.Contains("basis.Nonce == _scopedReadNonce", route);
+        Assert.Contains("basis.Owner == _scopedSession && basis.Connection == _sqlConnectionString", route);
+        Assert.Contains("basis.Identity == _scopedStructureIdentity", route);
+        Assert.Contains("_scopedCursor?.IsCompletedContinuationOf(basis.Cursor) == true", route);
+        Assert.Contains("ScopedStructureReady(basis.Snapshot, basis.Selection, reorder: true)", route);
+        var move = route.IndexOf("private async Task MoveScopedSelectionAsync", StringComparison.Ordinal);
+        var capture = route.IndexOf("CaptureScopedPositionOrderBasis(snapshot, selection)", move, StringComparison.Ordinal);
+        var commit = route.IndexOf("GridEditInteraction.TryCommitEditor(EstimateGrid)", move, StringComparison.Ordinal);
+        var verify = route.IndexOf("!ScopedPositionOrderBasisCurrent(positionBasis)", commit, StringComparison.Ordinal);
+        var plan = route.IndexOf("EstimateMovePreview.TryPlanArrowStep", verify, StringComparison.Ordinal);
+        Assert.True(move >= 0 && capture > move && commit > capture && verify > commit && plan > verify);
+        Assert.Contains("!order.MatchesReadbackScope(current)", route);
+        Assert.Contains("!ScopedPositionOrderBasisCurrent(basis)", Source("EstimateView.DragDrop.cs"));
+        Assert.Contains("CaptureScopedPositionOrderBasis(document, selection)", Source("EstimateView.TemporaryView.cs"));
+        Assert.Contains("ScopedPositionOrderBasisCurrent(positionOrderBasis)", Source("EstimateView.TemporaryView.cs"));
+        Assert.Contains("(anchor.IsSystem || ScopedPositionOrderAdmitted)", Source("EstimateView.Undo.cs"));
+    }
+
+    [Fact]
     public void SectionKeyboardCommandsUseExistingGuardedRoutes()
     {
         var source = Source("EstimateView.Undo.cs");

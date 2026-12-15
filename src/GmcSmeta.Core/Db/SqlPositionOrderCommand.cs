@@ -206,6 +206,24 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
             SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind));
     }
 
+    // Readback reuses the already loaded complete native tree. The receipt
+    // comparison proves every order; this proves all non-order dependencies,
+    // including membership added or removed after our confirmed COMMIT.
+    internal bool MatchesReadbackScope(SqlPositionOrderOriginal current)
+    {
+        if(current.Identity!=original.Identity || current.SystemId!=original.SystemId ||
+            current.SystemParent!=original.SystemParent || current.SystemStageSource!=original.SystemStageSource ||
+            current.Entries.Count!=original.Entries.Count) return false;
+        for(var i=0;i<original.Entries.Count;i++)
+        {
+            var before=original.Entries[i];
+            var after=current.Entries[i];
+            if(after.Id!=before.Id || after.ParentId!=before.ParentId ||
+                after.StageSource!=before.StageSource || after.Outside!=before.Outside) return false;
+        }
+        return true;
+    }
+
     private void RequireIntent(SqlWriteIntent intent)
     {
         if(intent.RequestFingerprint!=Intent.RequestFingerprint) throw new ArgumentException("Exact position order intent required.");

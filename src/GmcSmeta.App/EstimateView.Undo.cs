@@ -453,7 +453,8 @@ public partial class EstimateView
                 ReferenceEquals(EstimateGrid.SelectedItem, anchor) &&
                 ScopedStructureReady(renameDocument, selection, reorder: false);
         if (_scopedReadNonce is not null && reorder)
-            return _estimate is { } document && ScopedStructureReady(document, selection, reorder: true);
+            return _estimate is { } document && (anchor.IsSystem || ScopedPositionOrderAdmitted) &&
+                ScopedStructureReady(document, selection, reorder: true);
         if (_scopedReadNonce is not null && key == Key.M)
             return CanStartScopedPositionTransfer(selection);
         if (!CanAppendImport(_serverRevision)) return false;
