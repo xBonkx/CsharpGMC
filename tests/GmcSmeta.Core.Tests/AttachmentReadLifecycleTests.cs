@@ -49,9 +49,10 @@ public sealed class AttachmentReadLifecycleTests
         var recovery = source[submit..retained];
         var queried = recovery.IndexOf("var queriedJournal = ack.UnknownCommit", StringComparison.Ordinal);
         var reconcile = recovery.IndexOf("if (queriedJournal)", StringComparison.Ordinal);
-        var dispose = recovery.IndexOf("AttachmentFileRecovery.Disposition(result.State, queriedJournal)", StringComparison.Ordinal);
+        var dispose = recovery.IndexOf("AttachmentFileRecovery.Disposition(result, queriedJournal)", StringComparison.Ordinal);
         Assert.True(queried >= 0 && reconcile > queried && dispose > reconcile);
         Assert.Contains("throw new AttachmentFencedCopiesRetainedException", recovery[dispose..]);
+        Assert.Contains("AttachmentFileRecovery.Disposition(result, queriedJournal: true)", source);
         Assert.Contains("RegistrationUnconfirmedException or AttachmentFencedCopiesRetainedException", source);
         Assert.Contains("if (_pendingWrite is not null) e.Cancel = true;", source);
         Assert.Contains("ReferenceWindowOperation.ProtectOwnerCloseWhile(this,", source);

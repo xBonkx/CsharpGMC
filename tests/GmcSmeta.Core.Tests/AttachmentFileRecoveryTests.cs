@@ -13,7 +13,29 @@ public sealed class AttachmentFileRecoveryTests
     [InlineData(SqlWriteExecutionState.Unconfirmed,true,"Pending")]
     [InlineData(SqlWriteExecutionState.ConfirmedApplied,true,"Pending")]
     public void OnlyDirectDispatchRejectionCanPermitCleanup(SqlWriteExecutionState state,bool queriedJournal,string expected)
-        => Assert.Equal(expected,AttachmentFileRecovery.Disposition(state,queriedJournal).ToString());
+        => Assert.Equal(expected,AttachmentFileRecovery.Disposition(new SqlWriteExecutionResult(state),queriedJournal).ToString());
+
+    [Fact]
+    public void ContradictoryOrMissingEvidenceNeverPermitsCleanupOrReleasingPendingOwner()
+    {
+        var intent = new SqlWriteIntent(Guid.NewGuid(), Guid.NewGuid(), "file_probe",
+            [new(new(SqlWriteEntity.Position, 1, "note"), SqlWriteValue.From("old"), SqlWriteValue.From("new"))]);
+        var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c =>
+            new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+        foreach (var result in new SqlWriteExecutionResult?[]
+        {
+            null,
+            new(SqlWriteExecutionState.Rejected, receipt),
+            new(SqlWriteExecutionState.Rejected, alreadyRecorded: true),
+            new(SqlWriteExecutionState.ConfirmedFenced, errorType: "contradiction"),
+            new(SqlWriteExecutionState.ConfirmedFenced, receipt),
+            new(SqlWriteExecutionState.ConfirmedApplied, receipt)
+        })
+        {
+            Assert.Equal(AttachmentFileRecovery.Result.Pending, AttachmentFileRecovery.Disposition(result, false));
+            Assert.Equal(AttachmentFileRecovery.Result.Pending, AttachmentFileRecovery.Disposition(result, true));
+        }
+    }
 
     private sealed class Guard(Action close) : IDisposable
     {
@@ -49,7 +71,7 @@ public sealed class AttachmentFileRecoveryTests
         Assert.Equal(retain ? 2 : 3, aggregate.InnerExceptions.Count);
         if (!retain) Assert.Same(deleteFailure, aggregate.InnerExceptions[2].InnerException);
         Assert.Contains("owned-a", combined.Message);
-        if (retain) Assert.Contains("owned-b", combined.Message);
+        if (retain) Assert.Contains("owned-a\nowned-b", combined.Message);
     }
 
     [Fact]

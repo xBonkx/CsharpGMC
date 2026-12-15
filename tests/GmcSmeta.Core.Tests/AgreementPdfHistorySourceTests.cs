@@ -43,9 +43,10 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("SqlServerAgreementFiles.VerifySelectedOwnedSchema32Async",ui);
         Assert.Contains("queue.EnqueueScoped(prepared, _pdfOrder.Reserve())",ui);
         Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32",ui);
-        Assert.Contains("AttachmentFileRecovery.Disposition(result.State, queriedJournal)",ui);
+        Assert.Contains("AttachmentFileRecovery.Disposition(result, queriedJournal)",ui);
         Assert.Contains("case AttachmentFileRecovery.Result.BeforeCommitRejected:",ui);
         Assert.Contains("case AttachmentFileRecovery.Result.FencedKeepCopies:",ui);
+        Assert.Contains("AttachmentFileRecovery.Disposition(result, queriedJournal: true)",ui);
         Assert.Contains("throw new InvalidOperationException(\"Исход записи PDF не подтверждён.\");",ui);
         Assert.Contains("SqlWriteReceipt.IsConfirmed(_pdfSession",ui);
         Assert.Contains("RecoverPdf_Click",ui);
@@ -120,7 +121,7 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("OUTPUT INSERTED.id INTO @made",agreement);
         Assert.Contains("PublishOwnedSchema32",agreement);
         Assert.Contains("SqlWriteReceipt.IsConfirmed",agreement);
-        Assert.Contains("SqlWriteExecutionState.ConfirmedFenced",agreement);
+        Assert.Contains("AttachmentFileRecovery.Disposition(result, queriedJournal:false)",agreement);
         var scoped=ReadSource("src/GmcSmeta.Core/Db/SqlAgreementPdfRegisterCommand.cs");
         Assert.Contains("SqlServerAgreementFiles.ApplyRegistration",scoped);
         Assert.DoesNotContain("BumpPositionRevision",scoped);

@@ -182,7 +182,7 @@ public partial class AgreementCardView
             _pendingPdfResult = result; // keep exact receipt until readback
         else
         {
-            switch (AttachmentFileRecovery.Disposition(result.State, queriedJournal))
+            switch (AttachmentFileRecovery.Disposition(result, queriedJournal))
             {
                 case AttachmentFileRecovery.Result.BeforeCommitRejected:
                 case AttachmentFileRecovery.Result.FencedKeepCopies:
@@ -215,7 +215,8 @@ public partial class AgreementCardView
             var result = _pendingPdfResult ?? await Task.Run(() =>
                 SqlWriteExecutor.ReconcileOwnedSchema32(_connection, nonce, pending.Intent));
             var confirmed = SqlWriteReceipt.IsConfirmed(_pdfSession, pending.Intent, result);
-            if (!confirmed && result.State != SqlWriteExecutionState.ConfirmedFenced)
+            if (!confirmed && AttachmentFileRecovery.Disposition(result, queriedJournal: true) !=
+                AttachmentFileRecovery.Result.FencedKeepCopies)
                 throw new InvalidOperationException("Исход записи пока не подтверждён.");
             if (confirmed) _pendingPdfResult = result;
             else ClearPendingPdf(); // fenced; retain the published file
