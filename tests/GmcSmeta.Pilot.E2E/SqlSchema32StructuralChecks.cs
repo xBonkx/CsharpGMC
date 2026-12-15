@@ -1225,6 +1225,47 @@ internal static class SqlSchema32StructuralChecks
             fullAllocation.Rows.Single().Rest==0m,"Batch transfer did not use remaining quantity.");
         // A bulk return retains existing sections. Its exact own inverse may
         // recreate ordinary copies with new IDs, without restoring a snapshot.
+        var removalBasis=Selection([]);
+        var physicalIds=removalBasis.Rows.SelectMany(r=>r.Destinations.Values)
+            .SelectMany(nodes=>nodes).Select(n=>n.Id).OrderBy(id=>id).ToArray();
+        // A protected dependency on the last stage/component must block the
+        // entire two-stage return, before any earlier root can be removed.
+        var protectedId=removalBasis.Rows.Single().Destination(secondId).Last().Id;
+        var blockedReturn=SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce,removalBasis,
+            StageBatchPlanner.Action.ReturnSelected,null,Guid.NewGuid(),session)
+            ?? throw new InvalidOperationException("Missing protected return batch.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlStageAllocationCommand.FixtureKind,creationParent);
+            using var seed=new SqlCommand("INSERT dbo.procurement(position_id,cost_price,note) VALUES(@id,7,N'peer protected allocation');",conn,tx);
+            seed.Parameters.Add("@id",SqlDbType.BigInt).Value=protectedId;
+            seed.ExecuteNonQuery();
+            var refused=false;
+            try { _=blockedReturn.Apply(conn,tx,blockedReturn.Intent); }
+            catch(SqlException ex) when(ex.Number==51007 && ex.Message.Contains("Stage deletion has dependent data",StringComparison.Ordinal))
+            { refused=true; }
+            finally { tx.Rollback(); }
+            Check(refused,"Bulk stage return admitted protected auxiliary data.");
+        }
+        Check(Selection([]).Rows.SelectMany(r=>r.Destinations.Values).SelectMany(nodes=>nodes)
+            .Select(n=>n.Id).OrderBy(id=>id).SequenceEqual(physicalIds),
+            "Rejected bulk return changed the original physical allocation graph.");
+
+        // Logical absence of a stage link is not physical deletion.
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlStageAllocationCommand.FixtureKind,creationParent);
+            using var detach=new SqlCommand("UPDATE dbo.positions SET stage_src=NULL WHERE id=@id",conn,tx);
+            detach.Parameters.Add("@id",SqlDbType.BigInt).Value=protectedId;
+            Check(detach.ExecuteNonQuery()==1,"Missing synthetic allocation component.");
+            var refused=false;
+            try { SqlServerStages.VerifyScopedRemovedAllocationRows(conn,tx,[protectedId]); }
+            catch(SqlWriteDependencyException) { refused=true; }
+            finally { tx.Rollback(); }
+            Check(refused,"Physical readback accepted a detached but surviving stage component.");
+        }
         var returning=SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce,Selection([]),
             StageBatchPlanner.Action.ReturnSelected,null,Guid.NewGuid(),session)
             ?? throw new InvalidOperationException("Missing multi-stage return batch.");
@@ -1232,8 +1273,11 @@ internal static class SqlSchema32StructuralChecks
             StageBatchPlanner.Action.ReturnSelected,null,Guid.NewGuid(),peer)
             ?? throw new InvalidOperationException("Missing stale return batch.");
         var returnAck=Applied(returning.Intent,returning);
-        var returnReadback=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
-            (conn,tx,ct)=>returning.ReadReceiptValues(conn,tx,ct),default));
+        var returnReadback=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            SqlServerStages.VerifyScopedRemovedAllocationRows(conn,tx,physicalIds,ct);
+            return returning.ReadReceiptValues(conn,tx,ct);
+        },default));
         Check(returnAck.Receipt!.Changes.All(c=>returnReadback.TryGetValue(c.Target,out var value) && value.Equals(c.After)),
             "Native stage batch readback differs from confirmed receipt.");
         var returned=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
