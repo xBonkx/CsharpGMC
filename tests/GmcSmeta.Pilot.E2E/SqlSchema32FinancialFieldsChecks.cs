@@ -1034,6 +1034,57 @@ internal static class SqlSchema32FinancialFieldsChecks
         Check(largeOriginals.Zip(SqlProcurementFieldOriginal.CaptureOwnedSchema32(cs,nonce,
             largeTargets,SqlProcurementField.InvoiceRef)).All(pair=>pair.First.SameEvidence(pair.Second)),
             "Fault after staging left partially changed procurement.");
+        // The last target is a deliberate no-op: a journal trigger must not
+        // change it even though the bulk UPDATE did not touch that row.
+        var terminalGroup=SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce,largeOriginals,
+            Guid.NewGuid(),session,largeOriginals.ToDictionary(o=>o.PositionId,
+                o=>o.PositionId==largeTargets[^1].Item2 ? o.InputText : "terminal group invoice"),day,Guid.NewGuid());
+        var terminalLast=largeOriginals.Single(o=>o.PositionId==largeTargets[^1].Item2);
+        var unchanged=terminalGroup.Intent.Changes.Single(c=>c.Target.Id==terminalLast.ProcurementId);
+        Check(unchanged.Expected.Equals(unchanged.Desired),"Terminal fixture requires a no-op target.");
+        var terminalPrepared=SqlWriteExecutor.Prepare(terminalGroup.Intent,terminalGroup);
+        using(var terminalConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var terminalTx=terminalConn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(terminalConn,terminalTx,nonce);
+            var prior=SqlWritePreparation.Read(terminalConn,terminalTx,terminalPrepared.ExecutionScope,
+                terminalPrepared.Intent,admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Terminal fault requires fresh admission.");
+            terminalGroup.Validate(terminalConn,terminalTx,terminalGroup.Intent);
+            using var trigger=new SqlCommand(FormattableString.Invariant($"""
+                CREATE TRIGGER dbo.s1_fixture_large_procurement_journal ON dbo.gmc_write_operations AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE dbo.procurement SET invoice_ref=N'journal substitution' WHERE id={terminalLast.ProcurementId}
+                        AND EXISTS(SELECT 1 FROM inserted WHERE operation_id='{terminalGroup.Intent.OperationId:D}');
+                END;
+                """),terminalConn,terminalTx);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try
+            {
+                var provisional=terminalGroup.Apply(terminalConn,terminalTx,terminalGroup.Intent);
+                SqlWriteReceiptStore.Record(terminalConn,terminalTx,terminalGroup.Intent,provisional);
+                terminalGroup.VerifyTerminalOwnedFields(terminalConn,terminalTx);
+            }
+            catch(SqlWriteDependencyException ex) when(ex.Message=="Procurement terminal native evidence changed.")
+            {
+                refused=SqlWriteReceiptStore.Lookup(terminalConn,terminalTx,terminalGroup.Intent).State==
+                    SqlWriteJournalState.Recorded;
+            }
+            finally { terminalTx.Rollback(); }
+            Check(refused,"Staged procurement accepted a changed no-op after journal INSERT.");
+        }
+        Check(largeOriginals.Zip(SqlProcurementFieldOriginal.CaptureOwnedSchema32(cs,nonce,
+            largeTargets,SqlProcurementField.InvoiceRef)).All(pair=>pair.First.SameEvidence(pair.Second)),
+            "Journal fault left a partially changed procurement group.");
+        var terminalAck=SaveP(terminalGroup);
+        Check(!terminalAck.AlreadyRecorded,"Terminal fault left a durable operation.");
+        SaveP(terminalGroup.CreateInverse(session,terminalAck,Guid.NewGuid()));
+        Check(largeOriginals.Zip(SqlProcurementFieldOriginal.CaptureOwnedSchema32(cs,nonce,
+            largeTargets,SqlProcurementField.InvoiceRef)).All(pair=>pair.First.SameEvidence(pair.Second)),
+            "Terminal group inverse lost exact original evidence.");
+        Pass("s1_schema32_procurement_atomic64_journal_fault_noop_inverse");
         var largeAck=SaveP(large);
         Check(!largeAck.AlreadyRecorded,"Fault after staging left a durable operation.");
         Check(largeAck.Receipt?.Changes.Count==64 && Execute(large.Intent,large).AlreadyRecorded &&
