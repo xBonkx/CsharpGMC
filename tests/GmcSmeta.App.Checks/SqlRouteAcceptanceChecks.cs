@@ -133,7 +133,7 @@ internal static class SqlRouteAcceptanceChecks
             var incoming = new[] { new ExcelExistingSourceRow(0, null, "", "", "", "Строка приёмки",
                 "м", 1m, 10m, null, null, "", 1, null) };
             var plan = ExcelExistingUpdatePlan.Build(contractId, excel.Revision, sha,
-                excel.Rows, incoming, excel.UniqueSystems);
+                excel.Rows, incoming, excel.UniqueSystems, composition: excel.Composition);
             File.WriteAllBytes(previewPath, new byte[] { 0x50, 0x4B, 0x03, 0x04, 0xFF, 0x7F });
             var before = Rev(cs);
             try
