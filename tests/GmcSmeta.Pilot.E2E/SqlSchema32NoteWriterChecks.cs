@@ -89,6 +89,14 @@ internal static class SqlSchema32NoteWriterChecks
                   SELECT id,N'plan' FROM dbo.positions WHERE id BETWEEN @first AND @last
                   OR id IN (@linked,@signed);
                 IF @@ROWCOUNT<>98 THROW 51007,'Missing procurement fixture rows',1;
+                -- Reuse the independent percent document for a two-chunk
+                -- read-only procurement probe. Do not change its positions,
+                -- financial values or the main fixture's 96 procurement IDs.
+                INSERT dbo.procurement(position_id,stage)
+                  SELECT TOP(257) p.id,N'plan' FROM dbo.positions p
+                  JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=@percent
+                  ORDER BY p.id;
+                IF @@ROWCOUNT<>257 THROW 51007,'Missing multi-chunk procurement read fixture',1;
                 """,conn,tx))
             {
                 financeSeed.Parameters.Add("@main",SqlDbType.BigInt).Value=contract;

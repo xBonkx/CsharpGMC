@@ -327,7 +327,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             token.ThrowIfCancellationRequested();
             var before = originals[i];
             var now = current[i];
-            if (!before.WithConfirmed(now.Value, now.Companion).SameEvidence(now))
+            if (!before.SameOwnership(now))
                 throw new SqlWriteDependencyException("Изменился исходный состав заявки.");
             actual.Add(now.Target("order_ref"), now.Value);
             actual.Add(now.Target("stage"), now.Companion!);
@@ -368,10 +368,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         {
             var before = originals[i];
             var now = current[i];
-            if (before.ProcurementId != now.ProcurementId ||
-                !SqlPlainPositionRead.SameIdentity(before.Identity, now.Identity) ||
-                !Equals(before.LegalOwner, now.LegalOwner) || before.LegalParentId != now.LegalParentId ||
-                before.LegalOutOfKp != now.LegalOutOfKp)
+            if (!before.SameOwnership(now))
                 throw new SqlWriteDependencyException("Procurement identity or ownership changed.");
             if (before.Companion is not null && !before.Companion.Equals(now.Companion))
                 throw new SqlWriteDependencyException("Procurement dependent stage/source changed after display.");
