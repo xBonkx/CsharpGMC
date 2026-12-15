@@ -282,7 +282,7 @@ public partial class EstimateView
                         var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct, displayed);
                         if (observed is not null && !checkpoint.Cursor.IsCompletedContinuationOf(observed))
                             throw new SqlWriteDependencyException("Изменилось поколение истории сводной S-01.");
-                        var owned = ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint.Cursor, checkpoint.EnabledKinds, ct);
+                        var owned = ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct);
                         return (owned.Data, Owned: owned, Cursor: checkpoint.Cursor, Kinds: checkpoint.EnabledKinds);
                     }, token);
                     var scopedPrepared = PrepareSummaryProjection(scopedData.Data, options, token, cache);
