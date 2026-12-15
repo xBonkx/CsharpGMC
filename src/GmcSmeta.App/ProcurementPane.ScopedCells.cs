@@ -91,9 +91,9 @@ public partial class ProcurementPane
     private bool SubmitScopedBuyPrepared(SqlWritePreparedCommand command, SqlServerProcurement.ScopedBuySnapshot basis,
         int direction = 0, ScopedBuyHistory? historySource = null)
     {
-        var structural = command.Adapter is SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate;
+        var structural = command.Adapter is SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate or SqlServerProcurement.OwnedExtraEdit;
         if (!(structural ? CanStartScopedExtraDeletion : CanStartScopedBuyCell) || !ReferenceEquals(basis, _scopedBuySnapshot) ||
-            command.Adapter is not (SqlProcurementFieldCommand or SqlMixedCellWriteCommand or SqlServerProcurement.OwnedSheetInvoiceWrite or SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate) ||
+            command.Adapter is not (SqlProcurementFieldCommand or SqlMixedCellWriteCommand or SqlServerProcurement.OwnedSheetInvoiceWrite or SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate or SqlServerProcurement.OwnedExtraEdit) ||
             command.Intent.ClientSessionId != _scopedBuySession || command.Intent.ProtocolEpoch != basis.Cursor.ProtocolEpoch ||
             basis.Cursor.IsPartial || _scopedBuyHistoryCursor is not { IsPartial: false } observed ||
             !observed.IsCompletedContinuationOf(basis.Cursor) ||
@@ -313,7 +313,7 @@ public partial class ProcurementPane
     // history. A newly admitted writer defaults to a barrier, not a fake Undo.
     private static bool HasScopedBuyInverse(ISqlWriteAdapter adapter) =>
         adapter is SqlProcurementFieldCommand or SqlMixedCellWriteCommand or
-            SqlServerProcurement.OwnedSheetInvoiceWrite;
+            SqlServerProcurement.OwnedSheetInvoiceWrite or SqlServerProcurement.OwnedExtraEdit;
 
     private ScopedBuyHistory? ScopedBuyHistoryTop(bool undo)
     {
@@ -325,9 +325,10 @@ public partial class ProcurementPane
     {
         // Reuse the complete displayed/observed cursor and unsettled input
         // guard. In particular, Undo must not discard an unsubmitted detail.
-        if (!CanStartScopedBuyCell || !ScopedBuyReportReady ||
+        if (!ScopedBuyReportReady ||
             _scopedBuySnapshot is not { } basis || basis.ContractId != _contractId ||
-            _scopedBuyHistoryCursor is not { } observed || ScopedBuyHistoryTop(undo) is not { } step)
+            _scopedBuyHistoryCursor is not { } observed || ScopedBuyHistoryTop(undo) is not { } step ||
+            !(step.Command.Adapter is SqlServerProcurement.OwnedExtraEdit ? CanStartScopedExtraDeletion : CanStartScopedBuyCell))
             return false;
         return HasScopedBuyInverse(step.Command.Adapter) &&
             observed.IsCompletedContinuationOf(step.Cursor) &&
@@ -371,6 +372,11 @@ public partial class ProcurementPane
             else if (previous.Command.Adapter is SqlServerProcurement.OwnedSheetInvoiceWrite invoice)
             {
                 var scalar = invoice.CreateInverse(_scopedBuySession, previous.Result, Guid.NewGuid());
+                inverse = SqlWriteExecutor.Prepare(scalar.Intent, scalar);
+            }
+            else if (previous.Command.Adapter is SqlServerProcurement.OwnedExtraEdit edit)
+            {
+                var scalar = edit.CreateInverse(_scopedBuySession, previous.Result, Guid.NewGuid());
                 inverse = SqlWriteExecutor.Prepare(scalar.Intent, scalar);
             }
             else throw new InvalidOperationException("Операция закупок необратима.");
@@ -489,6 +495,8 @@ public partial class ProcurementPane
     private bool ScopedBuyFieldsMatch(SqlWritePreparedCommand prepared, SqlWriteExecutionResult result,
         SqlServerProcurement.ScopedBuySnapshot current, bool requireAll)
     {
+        if (prepared.Adapter is SqlServerProcurement.OwnedExtraEdit edit)
+            return edit.MatchesReadback(current, _scopedBuySession, result);
         var expected = prepared.Adapter switch
         {
             SqlProcurementFieldCommand command => command.AdvanceConfirmed(_scopedBuySession, result),
