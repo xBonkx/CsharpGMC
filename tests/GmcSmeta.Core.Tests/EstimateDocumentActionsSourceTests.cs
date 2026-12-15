@@ -184,7 +184,7 @@ public sealed class EstimateDocumentActionsSourceTests
         var structure = Source("EstimateView.ScopedStructure.cs");
         Assert.Contains("SqlSectionOrderOriginal.MatchesDisplayedTree", structure);
         Assert.Contains("captureNativeSectionOrders: true", scoped);
-        Assert.Contains("SqlSectionRenameOriginal.FromDisplayed(_scopedStructureIdentity!, snapshot", structure);
+        Assert.Contains("SqlSectionRenameOriginal.FromDisplayed(context.Identity, snapshot", structure);
         Assert.Contains("prompt.RawValue == original.Name", structure);
         Assert.Contains("SqlSectionOrderOriginal.FromDisplayed(_scopedStructureIdentity!, snapshot)", structure);
         Assert.Contains("structureIdentity = SqlSectionOrderOriginal.ReadOwnedIdentity", scoped);
@@ -212,7 +212,7 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("await RenameScopedSectionAsync()", Source("EstimateView.Sections.cs"));
         Assert.Contains("await MoveScopedSelectionAsync(direction)", Source("EstimateView.Sections.cs"));
         Assert.Contains("await MoveScopedSectionToAnchorAsync()", Source("EstimateView.SectionOrder.cs"));
-        Assert.Contains("ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct, out restoredIdentity)", scoped);
+        Assert.Contains("ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct, out restoredIdentity,out createdPosition)", scoped);
         Assert.Contains("positions.CreateInverse(_scopedSession", scoped);
         var stages = Source("EstimateView.ScopedStages.cs");
         Assert.Contains("CaptureOwnedStageDistributionAsync", stages);
