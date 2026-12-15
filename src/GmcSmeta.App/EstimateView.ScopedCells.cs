@@ -534,22 +534,27 @@ public partial class EstimateView
 
     private bool ScopedColorReady(EstimateDocument snapshot, IReadOnlyList<long> ids) =>
         !snapshot.Locked && ScopedEstimateReady(snapshot) && _visibleEstimateMode == "estimate" &&
-        !_inlineStagesOn && _scopedCells is { } originals &&
+        !_inlineStagesOn && _scopedCells is { } originals && _scopedCursor is { } cursor &&
+        _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) == true &&
         ids.Count is >= 1 and <= SqlNoteWriteBatchAdapter.MaxPositions &&
-        ids.All(id => originals.AdditionalText.ContainsKey((id, "cost_color")));
+        ids.All(id => originals.AdditionalText.TryGetValue((id, "cost_color"), out var original) &&
+            original.ContractId == _contractId && original.ProtocolEpoch == cursor.ProtocolEpoch);
 
-    private async Task SaveScopedColorAsync(EstimateDocument snapshot, IReadOnlyList<long> ids, string color)
+    private async Task SaveScopedColorAsync(EstimateDocument snapshot, IReadOnlyList<long> ids, string color,
+        IReadOnlyList<string> groupKeys, IReadOnlyList<long> systemIds)
     {
         try
         {
             if (!ScopedColorReady(snapshot, ids) || _scopedReadNonce is not { } nonce || _scopedCells is not { } originals)
                 throw new SqlWriteDependencyException("Недоступен точный пакет цвета S-01.");
             var rows = ids.Select(id => originals.AdditionalText[(id, "cost_color")]).ToArray();
+            var group = groupKeys.Count == 0 && systemIds.Count == 0 ? null :
+                SqlCostGroupOriginal.FromOwnedEstimateColors(rows, groupKeys, systemIds);
             var operation = Guid.NewGuid();
-            var command = rows.Length == 1
-                ? SqlSchema32NoteCommand.Create(nonce, rows[0], operation, _scopedSession, color)
+            var command = rows.Length == 1 && group is null
+                ? SqlSchema32NoteCommand.Create(nonce, rows[0], operation, _scopedSession, color, requireUnsignedColor: true)
                 : SqlSchema32NoteCommand.CreateGroup(nonce, rows, operation, _scopedSession,
-                    ids.ToDictionary(id => id, _ => color), Guid.NewGuid());
+                    ids.ToDictionary(id => id, _ => color), Guid.NewGuid(), group, requireUnsignedColor: true);
             await SubmitScopedCellAsync(SqlWriteExecutor.Prepare(command.Intent, command), ids, "Цвет строк", "cost_color", color);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
