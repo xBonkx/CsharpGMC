@@ -1,3 +1,5 @@
+16.12.2026 — IN PROGRESS / CLAIM: R08.12 — s01-r0812-parity-audit-1612-0815-b3e2 (main; static audit of saved KS-3 to linked KS-2 transitions and report/totals parity, checklist/CURRENT_TASK only; exclude other agents' owners, code changes, live SQL/WPF, release).
+
 16.12.2026 — IN PROGRESS / CLAIM: R11.05 — s01-r1105-markup-proof-1612-b4e8 (main; scoped bulk SMR markup core adapter and focused markup regression only; no Summary inline/UI owner, mode switch, stage/linked writers, schema or live SQL).
 
 16.12.2026 — R52.04 PARTIAL / RELEASED (s01-r5204-schema-constraints-1612-b821): [PR #193](https://github.com/xBonkx/CsharpGMC/pull/193), [PR #194](https://github.com/xBonkx/CsharpGMC/pull/194) merged; generated identities and native root/system/header storage review, SQL/DDL unchanged. Fixture DDL static 174/174 types, 133/133 lengths/nullability, 18/18 text widths. Real restored schema, SDK/xUnit/CI/live SQL/WPF unavailable. [Критерии и остаток](docs/S1_REMAINING_STEPS_20261214.md).
