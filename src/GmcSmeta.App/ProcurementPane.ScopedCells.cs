@@ -21,6 +21,7 @@ public partial class ProcurementPane
     private readonly List<ScopedBuyHistory> _scopedBuyUndo = new();
     private readonly List<ScopedBuyHistory> _scopedBuyRedo = new();
     private ScopedBuyPending? _pendingScopedBuy;
+    private IDisposable? _scopedBuyAncestorCloseGuard;
     internal bool HasPendingScopedBuyOutcome => _pendingScopedBuy is not null;
 
     private bool HasPublishedBuySnapshot => _scopedBuyNonce is null ? !string.IsNullOrEmpty(_revision) : _scopedBuySnapshot is not null;
@@ -119,6 +120,7 @@ public partial class ProcurementPane
         var pending = new ScopedBuyPending(command, basis.Cursor, owner, direction, HistorySource: historySource);
         _pendingScopedBuy = pending;
         owner.Closing += ScopedBuyOwnerClosing;
+        _scopedBuyAncestorCloseGuard = ReferenceWindowOperation.ProtectAncestorClose(owner, ScopedBuyOwnerClosing);
         OrderedWriteGate.Ticket? reservation = null;
         Task<ContractCellSaveQueue.Receipt> completion;
         try
@@ -480,6 +482,8 @@ public partial class ProcurementPane
     private void ClearScopedBuyPending()
     {
         if (_pendingScopedBuy is { } pending) pending.Owner.Closing -= ScopedBuyOwnerClosing;
+        _scopedBuyAncestorCloseGuard?.Dispose();
+        _scopedBuyAncestorCloseGuard = null;
         _pendingScopedBuy = null;
     }
 
