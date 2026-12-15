@@ -9,7 +9,13 @@ public sealed class SqlEmptyObjectAgreementCreateTests
     public void ScopeUsesExactObjectStateAndExclusiveMembership()
     {
         var scope=SqlEmptyObjectAgreementCreate.Scope(17);
-        Assert.Equal(2,scope.Requests.Count);
+        Assert.Equal(3,scope.Requests.Count);
+        Assert.Contains(scope.Requests,r=>r.Key==new SqlWriteScopeKey(SqlWriteEntity.Object,17,SqlWriteScopeRole.Identity) &&
+            r.Mode==SqlWriteLockMode.Shared);
+        SqlWriteScopePlan ObjectEdit(long id)=>new([
+            new(new(SqlWriteEntity.Object,id,SqlWriteScopeRole.Identity),SqlWriteLockMode.Exclusive)]);
+        Assert.True(scope.ConflictsWith(ObjectEdit(17)));
+        Assert.False(scope.ConflictsWith(ObjectEdit(18)));
         Assert.Contains(scope.Requests,r=>r.Key==new SqlWriteScopeKey(SqlWriteEntity.Object,17,SqlWriteScopeRole.State) &&
             r.Mode==SqlWriteLockMode.Shared);
         Assert.Contains(scope.Requests,r=>r.Key==new SqlWriteScopeKey(SqlWriteEntity.Object,17,SqlWriteScopeRole.Membership) &&
