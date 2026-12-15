@@ -143,7 +143,8 @@ public partial class ActsEditorView : UserControl
             if (prior is not null && scopedLaunchCursor is not null &&
                 !prior.IsCompletedContinuationOf(scopedLaunchCursor) && !scopedLaunchCursor.IsCompletedContinuationOf(prior))
                 throw new SqlWriteDependencyException("Изменилось поколение журнала КС-2.");
-            _scopedActLaunchCursor = scopedLaunchCursor ?? prior;
+            _scopedActLaunchCursor = scopedLaunchCursor is not null &&
+                (prior is null || scopedLaunchCursor.IsCompletedContinuationOf(prior)) ? scopedLaunchCursor : prior;
             ResetScopedActHistory();
         }
         else if (scopedLaunchCursor is not null)
@@ -152,7 +153,8 @@ public partial class ActsEditorView : UserControl
             if (prior is not null && !prior.IsCompletedContinuationOf(scopedLaunchCursor) &&
                 !scopedLaunchCursor.IsCompletedContinuationOf(prior))
                 throw new SqlWriteDependencyException("Изменилось поколение журнала КС-2.");
-            _scopedActLaunchCursor ??= scopedLaunchCursor;
+            if (prior is null || scopedLaunchCursor.IsCompletedContinuationOf(prior))
+                _scopedActLaunchCursor = scopedLaunchCursor;
         }
         _scopedReadNonce = scopedReadNonce;
         _scopedEditable = scopedEditable;
