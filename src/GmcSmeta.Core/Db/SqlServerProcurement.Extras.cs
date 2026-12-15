@@ -10,6 +10,7 @@ public static partial class SqlServerProcurement
 {
     public sealed record ExtraResult(bool Saved, long? Id, string? Error, string Revision)
     {
+        internal long? CreatedSystemId { get; init; }
         public static ExtraResult Fail(string message, string revision) => new(false, null, message, revision);
     }
 
@@ -87,7 +88,7 @@ public static partial class SqlServerProcurement
                     "(SELECT COALESCE(MAX([order]),-1)+1 FROM dbo.systems WHERE contract_id=@id)," +
                     "NULL,NULL,N'',N'',NULL); SELECT id FROM @created;", conn, tx);
                 create.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-                systemId = SqlInteger.RequireInt64(create.ExecuteScalar());
+                systemId = ReadExtraInsertedId(create);
             }
         }
         using (var scope = new SqlCommand(
@@ -112,7 +113,7 @@ public static partial class SqlServerProcurement
             insert.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = name.Trim();
             insert.Parameters.Add("@unit", SqlDbType.NVarChar, 32).Value = unit.Trim();
             insert.Parameters.Add("@qty", SqlDbType.Float).Value = (double)qty;
-            id = SqlInteger.RequireInt64(insert.ExecuteScalar());
+            id = ReadExtraInsertedId(insert);
         }
         if (purchaseCost is not null)
         {
@@ -140,7 +141,26 @@ public static partial class SqlServerProcurement
             if (SqlDmlCount.Execute(log) != 1)
                 throw new DBConcurrencyException("Запись журнала создания не подтверждена.");
         }
-        return new ExtraResult(true, id, null, "");
+        return new ExtraResult(true, id, null, "") { CreatedSystemId = systemId };
+    }
+
+    // OUTPUT INTO must yield exactly one positive bigint ID, not a scalar
+    // supplied by an earlier trigger result set.
+    internal static long ReadExtraInsertedId(System.Data.Common.DbDataReader reader)
+    {
+        if (reader.FieldCount != 1 || reader.GetName(0) != "id" ||
+            reader.GetFieldType(0) != typeof(long) || !reader.Read() || reader.IsDBNull(0))
+            throw new DBConcurrencyException("Не подтверждён ID дополнительной закупки.");
+        var id = reader.GetInt64(0);
+        if (id <= 0 || reader.Read() || reader.NextResult())
+            throw new DBConcurrencyException("Неоднозначный ID дополнительной закупки.");
+        return id;
+    }
+
+    private static long ReadExtraInsertedId(SqlCommand command)
+    {
+        using var reader = command.ExecuteReader();
+        return ReadExtraInsertedId(reader);
     }
 
     /// <summary>Change only an existing out-of-KP row, without changing client selling price.</summary>
