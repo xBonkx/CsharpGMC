@@ -62,22 +62,47 @@ public sealed class ExcelLargeImportTerminalSourceTests
     [Fact]
     public void LargeAppendStagesLastChildInTheSameNativeBatchAndRejectsLateInvalidInput()
     {
-        var block=new ExcelImportBlock { Sheet="Смета", FirstRow=2,LastRow=6002 };
+        var block=new ExcelImportBlock { Sheet="Смета", FirstRow=2,LastRow=6003 };
         var section=new ExcelImportSection { Name="Раздел" };
         block.Sections.Add(section);
         for(var i=0;i<6000;i++)
-            section.Positions.Add(new ExcelImportPosition { Name="Позиция",Unit="шт",SourceRow=i+2,Quantity=1 });
-        var child=new ExcelImportPosition { Name="Комплектующая",Unit="шт",SourceRow=6002,Quantity=1,PurchasePrice=0 };
+            section.Positions.Add(new ExcelImportPosition { Name="Позиция",Unit="шт",SourceRow=i+2+(i>=5000?1:0),Quantity=1 });
+        var child=new ExcelImportPosition { Name="Комплектующая",Unit="шт",SourceRow=6003,Quantity=1,PurchasePrice=0 };
         section.Positions[^1].Children.Add(child);
+        // Make a root the last row of the first full buffer and its child
+        // the first row of the next one.
+        section.Positions[SqlServerExcelPositionBatch.StagingBufferRows-1].Children.Add(
+            new ExcelImportPosition { Name="Граничное комплектующее",Unit="шт",SourceRow=5002,Quantity=1 });
         Assert.Single(SqlServerExcelAppend.ValidateInput("estimate.xlsx",[block],default));
         using var rows=SqlServerExcelPositionBatch.NewTable();
-        Assert.Equal(6000,SqlServerExcelPositionBatch.AddSectionRows(rows,42,section,default));
-        Assert.Equal(6001,rows.Rows.Count);
-        Assert.Equal(DBNull.Value,rows.Rows[5999]["purchase_price"]);
-        Assert.Equal(5999,rows.Rows[6000]["parent_idx"]);
-        Assert.Equal(6000,rows.Rows[6000]["row_order"]);
-        Assert.Equal(6002,rows.Rows[6000]["source_row"]);
-        Assert.Equal(0d,rows.Rows[6000]["purchase_price"]);
+        var nextIndex=0;
+        var staged=0;
+        void Stage(DataTable buffer)
+        {
+            Assert.Equal(SqlServerExcelPositionBatch.StagingBufferRows,buffer.Rows.Count);
+            Assert.Equal(staged,(int)buffer.Rows[0]["idx"]);
+            Assert.Equal(staged+buffer.Rows.Count-1,(int)buffer.Rows[^1]["idx"]);
+            Assert.Equal(DBNull.Value,buffer.Rows[^1]["parent_idx"]);
+            staged+=buffer.Rows.Count;
+        }
+        Assert.Equal(6000,SqlServerExcelPositionBatch.AddSectionRows(rows,42,section,ref nextIndex,Stage,default));
+        Assert.Equal(5000,staged);
+        Assert.Equal(6002,nextIndex);
+        Assert.Equal(nextIndex-staged,rows.Rows.Count);
+        Assert.Equal(5000,rows.Rows[0]["idx"]);
+        Assert.Equal(4999,rows.Rows[0]["parent_idx"]);
+        Assert.Equal(DBNull.Value,rows.Rows[^2]["purchase_price"]);
+        Assert.Equal(6000,rows.Rows[^1]["parent_idx"]);
+        Assert.Equal(6001,rows.Rows[^1]["row_order"]);
+        Assert.Equal(6003,rows.Rows[^1]["source_row"]);
+        Assert.Equal(0d,rows.Rows[^1]["purchase_price"]);
+        var second=new ExcelImportSection { Name="Другой раздел" };
+        second.Positions.Add(new ExcelImportPosition { Name="Другая позиция",Unit="шт",Quantity=1 });
+        Assert.Equal(1,SqlServerExcelPositionBatch.AddSectionRows(rows,43,second,ref nextIndex,Stage,default));
+        Assert.Equal(6003,nextIndex);
+        Assert.Equal(6002,rows.Rows[^1]["idx"]);
+        Assert.Equal(0,rows.Rows[^1]["row_order"]);
+        Assert.Equal(43L,rows.Rows[^1]["system_id"]);
         child.Quantity=-1;
         Assert.Throws<ArgumentException>(()=>SqlServerExcelAppend.ValidateInput("estimate.xlsx",[block],default));
     }

@@ -105,6 +105,7 @@ public static class SqlServerExcelAppend
         SqlServerExcelPositionBatch.CreateStaging(conn, tx);
         using var table = SqlServerExcelPositionBatch.NewTable();
         var addedRoots = 0;
+        var nextIndex = 0;
         var order = 0;
         using (var orderQuery = new SqlCommand(
             "SELECT COALESCE(MAX([order]),-1)+1 FROM dbo.systems WITH (UPDLOCK,HOLDLOCK) WHERE contract_id=@id", conn, tx))
@@ -116,8 +117,8 @@ public static class SqlServerExcelAppend
         // contract-level financial settings are never overwritten.
         foreach (var b in blocks)
             addedRoots = checked(addedRoots + SqlServerExcelPositionBatch.AddSections(
-                conn, tx, table, contractId, b, ref order, importSmr: false, cancellationToken));
-        SqlServerExcelPositionBatch.Write(conn, tx, table, addedRoots, cancellationToken);
+                conn, tx, table, contractId, b, ref order, ref nextIndex, importSmr: false, cancellationToken));
+        SqlServerExcelPositionBatch.Write(conn, tx, table, nextIndex, addedRoots, cancellationToken);
         for (var i = 0; i < keys.Count; i++)
         {
             using var log = new SqlCommand(

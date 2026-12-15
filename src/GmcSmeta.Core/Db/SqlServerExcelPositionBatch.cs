@@ -48,21 +48,41 @@ internal static class SqlServerExcelPositionBatch
             throw new ArgumentException($"Недопустимые данные строки Excel {p.SourceRow}.");
     }
 
-    internal static int AddSectionRows(DataTable data, long systemId, ExcelImportSection section, CancellationToken token)
+    // Bound the client-side row buffer independently of the provider's 500-row
+    // transport batches. The SQL staging table retains all rows until COMMIT.
+    internal const int StagingBufferRows = 5000;
+
+    internal static int AddSectionRows(DataTable data, long systemId, ExcelImportSection section,
+        ref int nextIndex, Action<DataTable> stage, CancellationToken token)
     {
         var order = 0;
-        foreach (var root in section.Positions)
+        var index = nextIndex;
+        void Add(int? parent, ExcelImportPosition position)
         {
             token.ThrowIfCancellationRequested();
-            var rootIndex = data.Rows.Count;
-            AddPosition(data, rootIndex, null, systemId, order++, root);
-            foreach (var child in root.Children)
-            {
-                token.ThrowIfCancellationRequested();
-                AddPosition(data, data.Rows.Count, rootIndex, systemId, order++, child);
-            }
+            AddPosition(data, index, parent, systemId, order++, position);
+            index = checked(index + 1);
+            if (data.Rows.Count == StagingBufferRows) FlushRows(data, stage, token);
         }
+        foreach (var root in section.Positions)
+        {
+            // A child can be in a later buffer than its root: use the global
+            // staging index, never the number of rows currently in memory.
+            var rootIndex = index;
+            Add(null, root);
+            foreach (var child in root.Children) Add(rootIndex, child);
+        }
+        nextIndex = index;
         return section.Positions.Count;
+    }
+
+    private static void FlushRows(DataTable data, Action<DataTable> stage, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (data.Rows.Count == 0) return;
+        stage(data);
+        data.Clear();
+        token.ThrowIfCancellationRequested();
     }
 
     internal static DataTable NewTable()
@@ -124,10 +144,12 @@ internal static class SqlServerExcelPositionBatch
     // One insertion shape for both routes. The only intentional business
     // difference is whether the new sections carry source SMR amounts.
     internal static int AddSections(SqlConnection conn, SqlTransaction tx, DataTable data,
-        long contractId, ExcelImportBlock block, ref int order, bool importSmr, CancellationToken token)
+        long contractId, ExcelImportBlock block, ref int order, ref int nextIndex,
+        bool importSmr, CancellationToken token)
     {
         var mapped = new Dictionary<string, long>(StringComparer.Ordinal);
         var roots = 0;
+        void Stage(DataTable rows) => StageRows(conn, tx, rows);
         using var insert = new SqlCommand("""
             INSERT dbo.systems(contract_id,parent_id,name,[order],smr_amount,heading,source_num,stage_sys_src)
             OUTPUT INSERTED.id,@contract,@parent,@name,@order,@smr,@heading,@source
@@ -169,26 +191,32 @@ internal static class SqlServerExcelPositionBatch
                     throw new DBConcurrencyException("Неоднозначный ID нового раздела Excel.");
             }
             if (section.Positions.Count == 0) mapped[section.Name] = systemId;
-            roots = checked(roots + AddSectionRows(data, systemId, section, token));
+            roots = checked(roots + AddSectionRows(data, systemId, section, ref nextIndex, Stage, token));
         }
         return roots;
     }
 
-    internal static void Write(SqlConnection conn, SqlTransaction tx, DataTable data, int expectedRoots,
-        CancellationToken token)
+    private static void StageRows(SqlConnection conn, SqlTransaction tx, DataTable data)
     {
-        if (!ReferenceEquals(tx.Connection, conn) || expectedRoots <= 0 || expectedRoots > data.Rows.Count)
+        if (!ReferenceEquals(tx.Connection, conn))
+            throw new InvalidOperationException("Excel import requires an active caller transaction.");
+        using var copy = new SqlBulkCopy(conn, SqlBulkCopyOptions.Default, tx);
+        copy.DestinationTableName = "#excel_rows";
+        copy.BatchSize = 500;
+        copy.BulkCopyTimeout = 180;
+        foreach (DataColumn col in data.Columns) copy.ColumnMappings.Add(col.ColumnName, col.ColumnName);
+        copy.WriteToServer(data);
+    }
+
+    internal static void Write(SqlConnection conn, SqlTransaction tx, DataTable data, int totalRows,
+        int expectedRoots, CancellationToken token)
+    {
+        if (!ReferenceEquals(tx.Connection, conn) || expectedRoots <= 0 ||
+            expectedRoots > totalRows || data.Rows.Count > totalRows)
             throw new InvalidOperationException("Excel import requires an active caller transaction and exact row counts.");
-        token.ThrowIfCancellationRequested();
-        using (var copy = new SqlBulkCopy(conn, SqlBulkCopyOptions.Default, tx))
-        {
-            copy.DestinationTableName = "#excel_rows";
-            copy.BatchSize = 500;
-            copy.BulkCopyTimeout = 180;
-            foreach (DataColumn col in data.Columns) copy.ColumnMappings.Add(col.ColumnName, col.ColumnName);
-            copy.WriteToServer(data);
-        }
-        token.ThrowIfCancellationRequested();
+        // Only transport is chunked. All catalog/root/child DML below still uses
+        // the complete staging set in the original caller-owned transaction.
+        FlushRows(data, rows => StageRows(conn, tx, rows), token);
         using (var catalog = new SqlCommand(
             @"WITH source AS (
                 SELECT catalog_key,MIN(name) AS name,MIN(unit) AS unit
@@ -237,7 +265,7 @@ internal static class SqlServerExcelPositionBatch
               OUTPUT src.idx,INSERTED.id,src.catalog_id INTO #excel_child_ids(idx,id,catalog_id);", conn, tx))
         {
             insertChildren.CommandTimeout = 180;
-            if (SqlDmlCount.Execute(insertChildren) != data.Rows.Count - expectedRoots)
+            if (SqlDmlCount.Execute(insertChildren) != totalRows - expectedRoots)
                 throw new DBConcurrencyException("Не все комплектующие записаны. Транзакция отменена.");
         }
         token.ThrowIfCancellationRequested();

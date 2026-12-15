@@ -306,7 +306,10 @@ public sealed class ExcelImportSqlSafetyTests
         section.Positions.Add(root);
         section.Positions.Add(new ExcelImportPosition { Name = "Other", SourceRow = 7 });
         using var rows = SqlServerExcelPositionBatch.NewTable();
-        Assert.Equal(2, SqlServerExcelPositionBatch.AddSectionRows(rows, 42, section, default));
+        var nextIndex = 0;
+        Assert.Equal(2, SqlServerExcelPositionBatch.AddSectionRows(rows, 42, section, ref nextIndex,
+            _ => throw new InvalidOperationException("Unexpected full buffer."), default));
+        Assert.Equal(3, nextIndex);
         Assert.Equal(3, rows.Rows.Count);
         Assert.Equal(0, (int)rows.Rows[0]["idx"]);
         Assert.Equal(DBNull.Value, rows.Rows[0]["parent_idx"]);

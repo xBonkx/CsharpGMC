@@ -185,6 +185,7 @@ public static partial class SqlServerExcelImport
         var created = new List<long>();
         var expectedHeaders = new List<ImportedHeader>(choices.Count);
         var addedRoots = 0;
+        var nextIndex = 0;
         var nextOrder = 0;
         using (var orderCommand = new SqlCommand(
             "SELECT COALESCE(MAX([order]),0) FROM dbo.contracts WHERE object_id=@obj", conn, tx))
@@ -218,11 +219,11 @@ public static partial class SqlServerExcelImport
             expectedHeaders.Add(header with { Id = contractId, AgreementId = attached });
             var sectionOrder = 0;
             addedRoots = checked(addedRoots + SqlServerExcelPositionBatch.AddSections(
-                conn, tx, data, contractId, b, ref sectionOrder, importSmr: true, cancellationToken));
+                conn, tx, data, contractId, b, ref sectionOrder, ref nextIndex, importSmr: true, cancellationToken));
             Log(conn, tx, "contract", contractId, "import",
                 $"{Path.GetFileName(fileName)} / {b.Sheet} / строки {b.FirstRow}–{b.LastRow}: {choice.Name}", contractId, objectId);
         }
-        SqlServerExcelPositionBatch.Write(conn, tx, data, addedRoots, cancellationToken);
+        SqlServerExcelPositionBatch.Write(conn, tx, data, nextIndex, addedRoots, cancellationToken);
         var hasArea = choices.Any(choice => choice.M2Mode.Length != 0);
         // Verify the exact original SQL-native graph before applying any area
         // transformations. A noncollapsed import needs only its final proof.
