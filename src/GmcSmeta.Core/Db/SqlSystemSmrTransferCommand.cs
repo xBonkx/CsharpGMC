@@ -2,9 +2,9 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-/// <summary>Exact transfer preview for an ordinary unsigned schema28 KP.
-/// Only systems with eligible work_sell rows are selected. This is not a
-/// general system amount editor or permission to change financial mode.</summary>
+/// <summary>Exact SMR system original for the existing transfer and owned
+/// direct scalar route. Transfer captures only systems with eligible work_sell;
+/// direct capture is one unsigned schema32 system in the systems mode.</summary>
 public sealed class SqlSystemSmrTransferOriginal
 {
     internal SqlTotalsArticleOriginal Identity { get; }
@@ -83,10 +83,9 @@ public sealed class SqlSystemSmrTransferOriginal
     }
 }
 
-/// <summary>Atomic transfer of calculated work_sell sums to systems and mode.
-/// Reuses the existing transfer arithmetic, common executor, FIFO and receipt
-/// inverse. Same-document input is excluded while the aggregate is rechecked;
-/// independent documents do not share an exclusive logical lock.</summary>
+/// <summary>Shared native system SMR writer. Aggregate transfer owns mode
+/// and calculated values with exclusive contract fences; owned direct edits
+/// own only one system field. Both use the same executor, receipt and inverse.</summary>
 public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
 {
     public const string CommandKind = "smr_system_transfer";
