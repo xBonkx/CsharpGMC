@@ -314,7 +314,9 @@ internal static class SqlSchema32NoteWriterChecks
                     source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
                     pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number,stage_of,stage_no,stage_sum)
                     VALUES(@obj,N'kp',N'S1 procurement linked stage',N'',N'',N'',22,0,0,N'',N'',1,
-                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@agreement,N'',@main,1,NULL);
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',NULL,N'',@main,1,NULL);
+                -- AGR10 mapped main/dop only; an old stage can retain NULL.
+                INSERT dbo.agreement_migration_links(document_id,agreement_id) VALUES(@main,@agreement);
                 DECLARE @stage bigint=CONVERT(bigint,SCOPE_IDENTITY());
                 INSERT dbo.systems(contract_id,name,[order],heading,source_num)
                     VALUES(@main,N'Procurement linked source system',0,N'',N'');

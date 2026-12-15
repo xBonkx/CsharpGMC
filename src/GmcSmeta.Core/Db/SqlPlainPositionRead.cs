@@ -306,7 +306,11 @@ internal static class SqlPlainPositionRead
                   AND d.stage_of=c.id AND d.object_id=c.object_id AND d.kind=N'kp'
                   AND d.base_contract_id IS NULL AND DATALENGTH(d.annex_number)=0
                   AND (d.company_id=c.company_id OR (d.company_id IS NULL AND c.company_id IS NULL))
-                  AND (d.agreement_id=c.agreement_id OR (d.agreement_id IS NULL AND c.agreement_id IS NULL))
+                  AND (d.agreement_id=c.agreement_id OR (d.agreement_id IS NULL AND EXISTS(
+                      SELECT 1 FROM dbo.agreement_migration_links ml
+                      WHERE ml.document_id=c.id AND ml.agreement_id=c.agreement_id)))
+                  AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
+                      WHERE ml.document_id=d.id AND (d.agreement_id IS NULL OR ml.agreement_id<>d.agreement_id))
                   AND ISNULL(linked.out_of_kp,0)=0 AND ISNULL(p.out_of_kp,0)=0
                   AND ((p.parent_id IS NULL AND linked.parent_id IS NULL) OR EXISTS(
                       SELECT 1 FROM dbo.positions parent

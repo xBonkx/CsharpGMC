@@ -56,7 +56,10 @@ public sealed class SqlProcurementFieldOriginal
             throw new InvalidDataException("Invalid legal procurement row ownership.");
         if (legalOwner is not null && (!identity.Schema32Fixture || legalOwner.ContractId != identity.ContractId ||
             legalOwner.ObjectId != identity.ObjectId || legalOwner.ProtocolEpoch != identity.ProtocolEpoch ||
-            legalOwner.Locked || legalOwner.Kind is not ("main" or "dop")))
+            legalOwner.Locked || legalOwner.Kind is not ("main" or "dop") ||
+            legalBase is not null && (legalBase.Kind is not ("main" or "kp") ||
+                legalBase.AgreementId != legalOwner.AgreementId &&
+                !(legalBase.Kind == "kp" && legalBase.AgreementId is null))))
             throw new InvalidDataException("Invalid legal procurement ownership.");
         LegalOwner = legalOwner; LegalParentId = legalParentId; LegalOutOfKp = legalOutOfKp; LegalBase = legalBase;
         if (SqlProcurementFieldPolicy.IsScreenDetail(field) && !identity.Schema32Fixture)

@@ -284,6 +284,8 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("dest.stage_sys_src=p.system_id", legal);
         Assert.Contains("root.stage_sys_src=sy.parent_id", legal);
         Assert.Contains("d.stage_of=c.id AND d.object_id=c.object_id AND d.kind=N'kp'", legal);
+        Assert.Contains("ml.document_id=c.id AND ml.agreement_id=c.agreement_id", legal);
+        Assert.Contains("ml.document_id=d.id AND (d.agreement_id IS NULL OR ml.agreement_id<>d.agreement_id)", legal);
         Assert.Contains("parent.stage_src=p.parent_id AND parent.parent_id IS NULL", legal);
         Assert.Contains("GROUP BY dest.contract_id HAVING COUNT(*)>1", legal);
         Assert.Contains("AND c.locked=0 AND p.stage_src IS NULL", legal);
