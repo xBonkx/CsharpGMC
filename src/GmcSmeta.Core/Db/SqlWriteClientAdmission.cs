@@ -169,6 +169,10 @@ public static class SqlWriteClientAdmission
     {
         if (!IsCanonicalOwnedFixtureNonce(nonce))
             throw new InvalidOperationException("Canonical nonzero owned SQL fixture nonce required.");
+        // Every owned read/write/recovery owns an explicit local SqlTransaction.
+        // Do not enlist in an outer transaction or commit independently of one.
+        if (System.Transactions.Transaction.Current is not null)
+            throw new InvalidOperationException("S-1 owned fixtures require an explicit local transaction, not an ambient transaction.");
         var builder = new SqlConnectionStringBuilder(connectionString);
         RequireScopedPilot(builder);
         if (!System.Text.RegularExpressions.Regex.IsMatch(builder.DataSource,
