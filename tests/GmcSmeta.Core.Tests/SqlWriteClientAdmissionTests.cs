@@ -188,6 +188,19 @@ public sealed class SqlWriteClientAdmissionTests
         Assert.True(transport.IndexOf("RequireOwnedFixtureTarget(connectionString, nonce)", StringComparison.Ordinal) <
             transport.IndexOf("conn.Open()", StringComparison.Ordinal));
         Assert.Contains("conn.Open(); RequireScopedPilot(conn);", transport);
+        Assert.Contains("ApplicationName = applicationName", transport);
+
+        var review = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlWriteSchemaReview.cs"));
+        var reviewStart = review.IndexOf("internal static Report CaptureOwned(", StringComparison.Ordinal);
+        var reviewEnd = review.IndexOf("internal static Report Capture(", reviewStart, StringComparison.Ordinal);
+        Assert.True(reviewStart >= 0 && reviewEnd > reviewStart);
+        var ownedReview = review[reviewStart..reviewEnd];
+        Assert.Contains("SqlWriteClientAdmission.OpenOwnedFixtureTransport(", ownedReview);
+        Assert.Contains("connectionString, nonce, \"GMC S1 schema review\"", ownedReview);
+        Assert.DoesNotContain("new SqlConnection(", ownedReview);
+        Assert.True(ownedReview.IndexOf("token.ThrowIfCancellationRequested()", StringComparison.Ordinal) <
+            ownedReview.IndexOf("OpenOwnedFixtureTransport(", StringComparison.Ordinal));
+        Assert.Contains("Capture(conn, tx, nonce, token)", ownedReview);
     }
 
     [Fact]

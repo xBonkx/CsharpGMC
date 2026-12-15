@@ -158,14 +158,11 @@ internal static class SqlWriteSchemaReview
 
     internal static Report CaptureOwned(string connectionString, string nonce, CancellationToken token = default)
     {
-        SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, nonce);
         token.ThrowIfCancellationRequested();
-        // Deliberately do not use ordinary Open: unsupported schema markers
-        // are exactly what this diagnostic must be able to describe.
-        using var conn = new SqlConnection(new SqlConnectionStringBuilder(connectionString)
-        { ConnectTimeout = 5, ApplicationName = "GMC S1 schema review" }.ConnectionString);
-        conn.Open();
-        SqlWriteClientAdmission.RequireScopedPilot(conn);
+        // Unsupported schema markers are precisely what this diagnostic must
+        // describe. Use the same nonpooled, no-retry owned transport.
+        using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(
+            connectionString, nonce, "GMC S1 schema review");
         using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
         var result = Capture(conn, tx, nonce, token);
         tx.Commit();

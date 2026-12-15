@@ -200,14 +200,15 @@ public static class SqlWriteClientAdmission
     // The ordinary opener intentionally refuses schema32 on synthetic catalogs.
     // This is a separate internal transport for the exact owned fixture only;
     // every caller must verify nonce provenance inside its transaction.
-    internal static SqlConnection OpenOwnedFixtureTransport(string connectionString, string nonce)
+    internal static SqlConnection OpenOwnedFixtureTransport(string connectionString, string nonce,
+        string applicationName = "GMC S1 owned fixture")
     {
         RequireOwnedFixtureTarget(connectionString, nonce);
         var conn = new SqlConnection(new SqlConnectionStringBuilder(connectionString)
         {
             // A lost owned transport must return to the explicit admission/recovery path.
             // Do not let idle connection resiliency obscure a physical reconnect in the Pilot.
-            ConnectTimeout = 5, ConnectRetryCount = 0, Pooling = false, ApplicationName = "GMC S1 owned fixture"
+            ConnectTimeout = 5, ConnectRetryCount = 0, Pooling = false, ApplicationName = applicationName
         }.ConnectionString);
         try { conn.Open(); RequireScopedPilot(conn); return conn; }
         catch { conn.Dispose(); throw; }
