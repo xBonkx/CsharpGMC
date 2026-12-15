@@ -3201,9 +3201,10 @@ internal static class SqlSchema32ActChargeChecks
         graphBasis=GraphDeleteBasis(graphExpression);
         var graphCommand=SqlActExtraCommand.SetQuantity(nonce,graphBasis,graphTarget,0m,Guid.NewGuid(),session,graphExpression);
         var graphPeer=SqlActExtraCommand.SetQuantity(nonce,graphBasis,graphTarget,0m,Guid.NewGuid(),peer,graphExpression);
-        // Rollback-only fault after the target DELETE and dependent UPDATE:
-        // the authoritative readback must reject even a same-count price change.
+        // Rollback-only faults after dependent UPDATE and terminal journal INSERT:
+        // the same native readback must reject both same-count price changes.
         var graphPrepared=SqlWriteExecutor.Prepare(graphCommand.Intent,graphCommand);
+        foreach(var journalFault in new[]{false,true})
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
@@ -3213,7 +3214,13 @@ internal static class SqlSchema32ActChargeChecks
             Check(prior.State==SqlWriteJournalState.NotRecorded,"Formula deletion fault requires exact admission.");
             var dependentId=graphBasis.Lines.Single(l=>l.PositionId==annexMissing).Id
                 .ToString(System.Globalization.CultureInfo.InvariantCulture);
-            using var trigger=new SqlCommand($"""
+            using var trigger=new SqlCommand(journalFault?$"""
+                CREATE TRIGGER dbo.s1_fixture_extra_delete_journal ON dbo.gmc_write_operations AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE dbo.act_lines SET price=price+1 WHERE id={dependentId};
+                END;
+                """:$"""
                 CREATE TRIGGER dbo.s1_fixture_extra_formula_collateral ON dbo.act_lines AFTER UPDATE AS
                 BEGIN
                     SET NOCOUNT ON;
@@ -3225,14 +3232,14 @@ internal static class SqlSchema32ActChargeChecks
                 """,conn,fault);
             trigger.ExecuteNonQuery();
             var refused=false;
-            try { _=graphCommand.Apply(conn,fault,graphPrepared.Intent); }
+            try { _=graphCommand.ApplyAndRecord(conn,fault,graphPrepared.Intent); }
             catch(InvalidDataException ex) when(ex.Message=="Изменены посторонние строки или финансовые реквизиты КС.")
             { refused=true; }
             finally { fault.Rollback(); }
-            Check(refused,"Formula deletion accepted unjournaled native price collateral.");
+            Check(refused,"Formula deletion accepted unjournaled native price collateral. Journal fault: "+journalFault);
+            Check(GraphDeleteBasis(graphExpression).Digest==graphBasis.Digest,
+                "Rollback of formula deletion did not restore all graph rows and protected links.");
         }
-        Check(GraphDeleteBasis(graphExpression).Digest==graphBasis.Digest,
-            "Rollback of formula deletion did not restore all graph rows and protected links.");
         var graphAck=ExtraApplied(graphCommand);
         var deleteGraphAfter=LinkedDeleteBasis(graphTarget);
         var otherAfter=Await(SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId,graphSection,

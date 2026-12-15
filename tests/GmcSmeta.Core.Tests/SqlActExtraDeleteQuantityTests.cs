@@ -12,6 +12,36 @@ public sealed class SqlActExtraDeleteQuantityTests
         new(10, 7, 6d, "", 15d, 0d));
 
     [Fact]
+    public void DeletionUsesExistingNativeCascadeProofAfterTheProvisionalJournal()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.Core")))
+            root=root.Parent;
+        Assert.NotNull(root);
+        string Read(string file)=>File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.Core","Db",file));
+        var command=Read("SqlActExtraCommand.cs");
+        Assert.Contains("if(!IsDeletion) throw new InvalidOperationException",command);
+        Assert.Contains("ApplyCore(conn,tx,intent,recordReceipt:false)",command);
+        Assert.Contains("ApplyCore(conn,tx,intent,recordReceipt:true)",command);
+        var apply=command[command.IndexOf("private SqlWriteReceipt ApplyCore(",StringComparison.Ordinal)..];
+        var delete=apply.IndexOf("SqlServerActs.DeleteExtraLineCore",StringComparison.Ordinal);
+        var audit=apply.IndexOf("SqlServerActs.LogQuantityBatch",StringComparison.Ordinal);
+        var journal=apply.IndexOf("SqlWriteReceiptStore.Record",StringComparison.Ordinal);
+        var read=apply.IndexOf("var after=Read(",StringComparison.Ordinal);
+        var graph=apply.IndexOf("formulaDeletion?.VerifyAfter",StringComparison.Ordinal);
+        var receipt=apply.IndexOf("var receipt=new SqlWriteReceipt",StringComparison.Ordinal);
+        Assert.True(delete>=0 && audit>delete && journal>audit && read>journal && graph>read && receipt>graph);
+        Assert.Contains("after.ProtectedDeletion!=current.ProtectedDeletion",apply);
+        Assert.Contains("!SameNativeSequence(after.PeerLines,current.PeerLines,SameNative)",apply);
+        Assert.Contains("!SameNative(saved,expected) || line is not null",apply);
+        var executor=Read("SqlWriteExecutor.cs");
+        var dispatch=executor.IndexOf("SqlActExtraCommand { IsDeletion: true } extraDeletion",StringComparison.Ordinal);
+        var terminal=executor.IndexOf("extraDeletion.ApplyAndRecord(conn, tx, intent)",StringComparison.Ordinal);
+        var ordinary=executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
+        Assert.True(dispatch>=0 && terminal>dispatch && ordinary>terminal);
+    }
+
+    [Fact]
     public void ExactSharedDeleteAllowsSignedPeerWithoutChangingItsLine()
     {
         SqlActExtraCommand.RequireExactDeletionQuantity(Shared, Own, [SignedPeer]);

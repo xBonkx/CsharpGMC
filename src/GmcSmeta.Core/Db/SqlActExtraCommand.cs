@@ -836,7 +836,16 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
     public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>RequireIntent(intent);
 
-    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>
+        ApplyCore(conn,tx,intent,recordReceipt:false);
+
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    {
+        if(!IsDeletion) throw new InvalidOperationException("Terminal deletion proof requires a deletion command.");
+        return ApplyCore(conn,tx,intent,recordReceipt:true);
+    }
+
+    private SqlWriteReceipt ApplyCore(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,bool recordReceipt)
     {
         RequireIntent(intent);
         var h=original.Header;
@@ -891,6 +900,13 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             ? new(positionId,current.Lines.Single(l=>l.PositionId==positionId).Id,shared||retainProtected,
                 current.PeerLines.Count(peer=>peer.Line.PositionId==positionId),retainProtected)
             : null;
+        // The journal is provisional in the same transaction. Verify the
+        // actual cascade after its INSERT as well as the business/audit DML.
+        // SqlWriteReceipt validates the final native values against this intent;
+        // a mismatch rolls back both the deletion and its journal record.
+        if(recordReceipt)
+            SqlWriteReceiptStore.Record(conn,tx,intent,new SqlWriteReceipt(intent,
+                intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
         var after=Read(conn,tx,h.Identity.ContractId,h.ActId,original.SystemId,deletionProof:deletionProof,
             linkedDeletionTarget:original.LinkedDeletionTarget);
         var formulaAfter=formulaDeletion?.VerifyAfter(conn,tx,h);
