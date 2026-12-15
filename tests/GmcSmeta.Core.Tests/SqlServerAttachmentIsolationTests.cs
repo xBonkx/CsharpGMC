@@ -76,6 +76,10 @@ public sealed class SqlServerAttachmentIsolationTests
         var firstScope = SqlWriteExecutor.Prepare(first.Intent, first).DomainScope;
         Assert.True(firstScope.ConflictsWith(SqlWriteExecutor.Prepare(same.Intent, same).DomainScope));
         Assert.False(firstScope.ConflictsWith(SqlWriteExecutor.Prepare(other.Intent, other).DomainScope));
+        SqlWriteScopePlan ObjectEdit(long id) => new([
+            new(new(SqlWriteEntity.Object,id,SqlWriteScopeRole.Identity),SqlWriteLockMode.Exclusive)]);
+        Assert.True(firstScope.ConflictsWith(ObjectEdit(basis.ObjectId)));
+        Assert.False(firstScope.ConflictsWith(ObjectEdit(basis.ObjectId + 1)));
         Assert.Throws<SqlWriteDependencyException>(() => Command(basis with { Archived = true }, 100));
         Assert.Throws<ArgumentException>(() => SqlAttachmentRegisterCommand.CreateOwnedSchema32(cs, nonce, basis,
             [new SqlServerAttachments.NewFile("scan.pdf", @"\\server\share\outside\scan.pdf", 100)],
@@ -119,6 +123,15 @@ public sealed class SqlServerAttachmentIsolationTests
         var peer = Mark(basis with { ContractId = 8 }, true);
         Assert.False(SqlWriteExecutor.Prepare(mark.Intent, mark).DomainScope.ConflictsWith(
             SqlWriteExecutor.Prepare(peer.Intent, peer).DomainScope));
+        // A metadata-only edit does not depend on the object folder.
+        var objectEdit = new SqlWriteScopePlan([
+            new(new(SqlWriteEntity.Object,basis.ObjectId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Exclusive)]);
+        var markScope=SqlWriteExecutor.Prepare(mark.Intent,mark).DomainScope;
+        Assert.False(markScope.ConflictsWith(objectEdit));
+        var registrationScope=SqlServerAttachments.MutationScope(basis.ObjectId,basis.ContractId,
+            new(SqlWriteEntity.Contract,basis.ContractId,"attachments_register"),readsFolder:true);
+        Assert.True(registrationScope.ConflictsWith(objectEdit));
+        Assert.True(registrationScope.ConflictsWith(markScope));
         Assert.Throws<SqlWriteDependencyException>(() => Mark(basis with { Archived = true }, true));
         Assert.Throws<ArgumentException>(() => SqlAttachmentMetadataCommand.CreateDelete(cs, nonce, basis, [11L, 11L], operation, session));
         Assert.Throws<SqlWriteDependencyException>(() => SqlAttachmentMetadataCommand.CreateDelete(cs, nonce, basis, [99L], operation, session));
