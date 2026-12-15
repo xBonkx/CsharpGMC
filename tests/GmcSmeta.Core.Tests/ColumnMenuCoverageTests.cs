@@ -89,9 +89,14 @@ public sealed class ColumnMenuCoverageTests
         var gateEnd = menu.IndexOf("internal static string Title", gateStart, StringComparison.Ordinal);
         var gate = menu[gateStart..gateEnd];
         Assert.Contains("grid.IsEnabled", gate);
-        Assert.Contains("!GridEditInteraction.HasPendingEdit(grid)", gate);
-        Assert.Contains("GridEditInteraction.EditingCellContent(grid) is null", gate);
-        Assert.DoesNotContain("IsKeyboardFocusWithin", gate);
+        Assert.Contains("!GridEditInteraction.HasLayoutBlockingEdit(grid)", gate);
+        var shared = File.ReadAllText(Path.Combine(app, "GridEditInteraction.cs"));
+        var sharedStart = shared.IndexOf("bool HasLayoutBlockingEdit", StringComparison.Ordinal);
+        Assert.True(sharedStart >= 0);
+        var sharedEnd = shared.IndexOf("internal static bool HasActiveCellEditor", sharedStart, StringComparison.Ordinal);
+        var guard = shared[sharedStart..sharedEnd];
+        Assert.Contains("HasPendingEdit(grid) || EditingCellContent(grid) is not null", guard);
+        Assert.DoesNotContain("IsKeyboardFocusWithin", guard);
         Assert.Contains("if (CanChange(grid)) open(grid);", menu);
         Assert.Contains("private bool Ready() => !_applying && CanChange(grid) && SameColumns();", menu);
 

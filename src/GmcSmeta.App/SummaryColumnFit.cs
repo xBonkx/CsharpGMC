@@ -107,7 +107,7 @@ internal sealed class SummaryColumnFit
     }
 
     private bool FitOwnerActive() => _active() && !Suspended && _grid.IsLoaded && _grid.IsVisible;
-    private bool CanFit() => FitOwnerActive() && !GridEditInteraction.HasPendingEdit(_grid);
+    private bool CanFit() => FitOwnerActive() && !GridEditInteraction.HasLayoutBlockingEdit(_grid);
 
     internal void Request()
     {

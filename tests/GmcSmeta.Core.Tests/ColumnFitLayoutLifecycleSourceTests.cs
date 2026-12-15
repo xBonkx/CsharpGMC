@@ -80,7 +80,7 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
         var code = Source("LegacyCostColumnFit.cs");
         var schedule = Source("GridColumnFitSchedule.cs");
         Assert.Contains("grid.LayoutUpdated += (_, _) => Request();", schedule);
-        Assert.Contains("if (!Ready() || _current()) return;", schedule);
+        Assert.Contains("if (!NeedsFit()) return;", schedule);
         Assert.Contains("new GridColumnFitSchedule(grid, active, Current,", code);
         Assert.Contains("if (columns.Length != 0 && grid.ItemsSource is { } source)", code);
     }
@@ -97,11 +97,27 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
         Assert.Contains("DocumentPreferred, OwnsDocumentFit", menu);
         var fit = Source("SummaryColumnFit.cs");
         Assert.Contains("private bool FitOwnerActive() => _active() && !Suspended && _grid.IsLoaded && _grid.IsVisible;", fit);
-        Assert.Contains("private bool CanFit() => FitOwnerActive() && !GridEditInteraction.HasPendingEdit(_grid);", fit);
+        Assert.Contains("private bool CanFit() => FitOwnerActive() && !GridEditInteraction.HasLayoutBlockingEdit(_grid);", fit);
         Assert.Contains("if (!CanFit()) { _requestAfterEdit = true; return; }", fit);
         Assert.Contains("if (_requestAfterEdit) return;", fit);
         Assert.Contains("if (retry || _requestDuringFit || (FitOwnerActive() && !CanFit())) Request();", fit);
         Assert.Contains("if (CanFit()) Apply(_minimums!);", fit);
+    }
+
+    [Fact]
+    public void SharedLayoutGuardProtectsARealizedEditorBeforeQueuedAndSlicedWidthChanges()
+    {
+        var editor = Source("GridEditInteraction.cs");
+        Assert.Contains("HasPendingEdit(grid) || EditingCellContent(grid) is not null", editor);
+        var schedule = Source("GridColumnFitSchedule.cs");
+        Assert.Contains("NeedsFit() => Ready() && !_current() && !GridEditInteraction.HasLayoutBlockingEdit(_grid)", schedule);
+        Assert.Contains("if (!NeedsFit()) return;", schedule);
+        Assert.Contains("if (NeedsFit()) _apply();", schedule);
+        var summary = Source("SummaryColumnFit.cs");
+        Assert.Contains("CanFit() => FitOwnerActive() && !GridEditInteraction.HasLayoutBlockingEdit(_grid)", summary);
+        Assert.Contains("bool Current() => CanFit() && version == _measurementVersion", summary);
+        Assert.Contains("if (CanFit()) Apply(_minimums!);", summary);
+        Assert.Contains("grid.IsEnabled && !GridEditInteraction.HasLayoutBlockingEdit(grid)", Source("TableColumnMenu.cs"));
     }
 
     [Theory]
@@ -115,7 +131,7 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
         Assert.Contains("Ready() => _active() && !Suspended && !_queued", schedule);
         Assert.Contains("_queued = false;", schedule);
         Assert.Contains("_active = active ?? (() => true);", schedule);
-        Assert.Contains("if (Ready() && !_current()) _apply();", schedule);
+        Assert.Contains("if (NeedsFit()) _apply();", schedule);
         Assert.Contains("!GridEditInteraction.HasPendingEdit(_grid)", schedule);
     }
 

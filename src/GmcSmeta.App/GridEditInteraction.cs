@@ -179,6 +179,11 @@ internal static class GridEditInteraction
         grid?.Items is System.ComponentModel.IEditableCollectionView { IsEditingItem: true }
             or System.ComponentModel.IEditableCollectionView { IsAddingNew: true };
 
+    // Layout actions must leave both a pending row transaction and a real
+    // current editor intact, including after keyboard focus has moved.
+    internal static bool HasLayoutBlockingEdit(DataGrid grid) =>
+        HasPendingEdit(grid) || EditingCellContent(grid) is not null;
+
     internal static bool HasActiveCellEditor(DataGrid grid) => ActiveEditorContent(grid) is not null;
 
     private static FrameworkElement? ActiveEditorContent(DataGrid grid) =>

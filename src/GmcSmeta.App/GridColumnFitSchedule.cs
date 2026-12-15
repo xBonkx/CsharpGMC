@@ -37,6 +37,9 @@ internal sealed class GridColumnFitSchedule
     private bool Ready() => _active() && !Suspended && !_queued && _grid.IsLoaded && _grid.IsVisible &&
         _grid.ActualWidth > 0 && !GridEditInteraction.HasPendingEdit(_grid);
 
+    // Do not inspect a realized cell on every LayoutUpdated when the cached fit is current.
+    private bool NeedsFit() => Ready() && !_current() && !GridEditInteraction.HasLayoutBlockingEdit(_grid);
+
     internal void Invalidate()
     {
         _invalidate();
@@ -45,12 +48,12 @@ internal sealed class GridColumnFitSchedule
 
     internal void Request()
     {
-        if (!Ready() || _current()) return;
+        if (!NeedsFit()) return;
         _queued = true;
         _grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
         {
             _queued = false;
-            if (Ready() && !_current()) _apply();
+            if (NeedsFit()) _apply();
         }));
     }
 }
