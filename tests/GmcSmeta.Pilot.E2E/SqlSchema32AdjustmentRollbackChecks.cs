@@ -115,6 +115,70 @@ internal static class SqlSchema32AdjustmentRollbackChecks
             restored.Money!=stableGroup.Money || !restored.Acts.SequenceEqual(stableGroup.Acts))
             throw new InvalidOperationException("Valid controls did not restore expected financial state.");
 
+        // Rehearse a supported nonempty tag on the same owned, disposable
+        // fixture. No schema mutation and no change is committed.
+        var beforeForm=Basis();
+        var beforeFormAudits=Audits();
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            var key="qa_adj_"+Guid.NewGuid().ToString("N")[..16];
+            using(var tag=new SqlCommand("""
+                INSERT dbo.tags([key],name,rules,note) VALUES(@key,@key,N'{"round_rows":true}',N'');
+                UPDATE dbo.contracts SET form=@key WHERE id=@contract;
+                """,conn,tx))
+            {
+                tag.Parameters.Add("@key",SqlDbType.NVarChar,32).Value=key;
+                tag.Parameters.Add("@contract",SqlDbType.BigInt).Value=contract;
+                tag.ExecuteNonQuery();
+            }
+            SqlActAdjustmentCommand.Original InTransaction()
+            {
+                var details=SqlServerActs.ReadDetails(conn,act,transaction:tx,rehearsalSchema:32);
+                var info=SqlServerActs.ActsOfVersion(conn,contract,tx,32).Single(a=>a.Id==act);
+                var sheet=SqlServerActs.ActSheet(conn,act,contract,transaction:tx);
+                return SqlActAdjustmentCommand.FromProjection(conn,tx,contract,act,info,details,sheet);
+            }
+            try
+            {
+                var special=InTransaction();
+                if(special.Identity.Form!=key || special.Identity.SpecialForm is not { Rules:"{\"round_rows\":true}" })
+                    throw new InvalidOperationException("Exact supported special adjustment form missing.");
+                var valid=SqlActAdjustmentCommand.Discount(nonce,special,"percent",10.25m,Guid.NewGuid(),session);
+                valid.Validate(conn,tx,valid.Intent);
+                var receipt=valid.Apply(conn,tx,valid.Intent);
+                var after=InTransaction();
+                if(receipt.Changes.Count!=3 || after.Values.Percent!=10.25d ||
+                    after.NativeLinesDigest!=special.NativeLinesDigest ||
+                    after.ProtectedHeaderDigest!=special.ProtectedHeaderDigest)
+                    throw new InvalidOperationException("Supported special adjustment changed protected content.");
+                // A permitted rule change still invalidates the displayed intent.
+                var stale=SqlActAdjustmentCommand.Discount(nonce,after,"percent",10.5m,Guid.NewGuid(),session);
+                using(var rules=new SqlCommand("UPDATE dbo.tags SET rules=N'{}' WHERE [key]=@key",conn,tx))
+                {
+                    rules.Parameters.Add("@key",SqlDbType.NVarChar,32).Value=key;
+                    rules.ExecuteNonQuery();
+                }
+                var refused=false;
+                try { _=stale.Apply(conn,tx,stale.Intent); }
+                catch(SqlWriteDependencyException) { refused=true; }
+                if(!refused) throw new InvalidOperationException("Stale special adjustment tag admitted.");
+                using(var rules=new SqlCommand("UPDATE dbo.tags SET rules=N'{\"vat_top\":true}' WHERE [key]=@key",conn,tx))
+                {
+                    rules.Parameters.Add("@key",SqlDbType.NVarChar,32).Value=key;
+                    rules.ExecuteNonQuery();
+                }
+                refused=false;
+                try { _=InTransaction(); }
+                catch(SqlWriteDependencyException) { refused=true; }
+                if(!refused) throw new InvalidOperationException("VAT-on-top adjustment admitted.");
+            }
+            finally { tx.Rollback(); }
+        }
+        if(Basis()!=beforeForm || Audits()!=beforeFormAudits)
+            throw new InvalidOperationException("Special adjustment rehearsal did not roll back.");
+
         void Confirm(SqlWriteIntent intent,ISqlWriteAdapter adapter)
         {
             var result=SqlWriteExecutor.Execute(cs,intent,adapter);
