@@ -171,16 +171,65 @@ public static class Inventory
         return new SourceInventory(methods, diagnostics.OrderBy(d => d.Line).ToArray(), owners);
     }
 
+    // Bind only the reviewed Core helper, with caller-supplied build reference metadata.
+    // The target is a method declaration, not evidence that a command ran or changed rows.
+    internal static TransitiveCallCandidate[] FindCoreHelperCandidates(
+        IEnumerable<(string File, string Text)> sources, IEnumerable<MetadataReference> references)
+    {
+        const string helperFile = "src/GmcSmeta.Core/Db/SqlDmlCount.cs";
+        var trees = sources.Select(x => CSharpSyntaxTree.ParseText(x.Text, path: x.File)).ToArray();
+        if (!trees.Any(t => t.FilePath == helperFile)) return [];
+        var compilation = CSharpCompilation.Create("GmcSmeta.Core", trees.Append(CSharpSyntaxTree.ParseText(
+            "global using System; global using System.IO; global using System.Linq; " +
+            "global using System.Collections.Generic; global using System.Net.Http; " +
+            "global using System.Threading; global using System.Threading.Tasks;")), references,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var helper = compilation.GetTypeByMetadataName("GmcSmeta.Core.Db.SqlDmlCount");
+        if (helper is null) return [];
+
+        var candidates = new List<TransitiveCallCandidate>();
+        foreach (var tree in trees)
+        {
+            var root = tree.GetRoot();
+            var model = compilation.GetSemanticModel(tree);
+            foreach (var call in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
+            {
+                var name = CallName(call.Expression);
+                if (name is not ("Execute" or "ExecuteBatch") ||
+                    Owner(call, root) is not (MethodDeclarationSyntax or LocalFunctionStatementSyntax) ||
+                    model.GetOperation(call) is not Microsoft.CodeAnalysis.Operations.IInvocationOperation ||
+                    model.GetSymbolInfo(call).Symbol is not IMethodSymbol { IsStatic: true } target ||
+                    !SymbolEqualityComparer.Default.Equals(target.ContainingType, helper) ||
+                    target.Parameters.Any(x => x.Type.TypeKind == TypeKind.Error) ||
+                    target.DeclaringSyntaxReferences.Length != 1 ||
+                    target.DeclaringSyntaxReferences[0].GetSyntax() is not MethodDeclarationSyntax callee ||
+                    callee.SyntaxTree.FilePath != helperFile)
+                    continue;
+
+                var caller = Owner(call, root);
+                var receiver = call.Expression is MemberAccessExpressionSyntax member
+                    ? CandidateReceiver(member.Expression) : null;
+                candidates.Add(new(tree.FilePath, OwnerName(caller), Line(caller.GetLocation()),
+                    Line(call.GetLocation()), receiver, name, helperFile, OwnerName(callee),
+                    Line(callee.GetLocation()), false));
+            }
+        }
+        return candidates.Distinct().OrderBy(c => c.File, StringComparer.Ordinal).ThenBy(c => c.CallLine).ToArray();
+    }
+
     // Reverse reachability over syntactic candidates, not a semantic graph. Preserve the
     // authoritative direct evidence/CSV: this separate list also finds owners absent from it.
     public static TransitiveCallCandidate[] FindTransitiveCandidates(
-        IEnumerable<MethodInventory> direct, IEnumerable<CallOwner> declarations)
+        IEnumerable<MethodInventory> direct, IEnumerable<CallOwner> declarations,
+        IEnumerable<TransitiveCallCandidate>? resolvedCoreHelpers = null)
     {
         var owners = declarations.OrderBy(o => o.File, StringComparer.Ordinal).ThenBy(o => o.Line).ToArray();
         var seeds = direct.Where(m => m.Evidence.Any(e => e.Kind is "ExecuteNonQuery" or "BulkWrite" or
             "SqlWriteLiteralCandidate" or "DynamicSqlWriteCandidate" or "SchemaLiteralCandidate" or
             "SqlExecutionCandidate" or "ReviewedCliWriterCall"))
             .Select(m => (m.File, m.Owner, m.Line)).ToHashSet();
+        if (resolvedCoreHelpers is not null)
+            seeds.UnionWith(resolvedCoreHelpers.Select(x => (x.File, x.Owner, x.Line)));
         var sameType = owners.Select((o, i) => (o, i)).ToLookup(x => (x.o.TypeKey, x.o.Name), x => x.i);
         var staticType = owners.Select((o, i) => (o, i)).Where(x => x.o.IsStatic)
             .ToLookup(x => (x.o.TypeName, x.o.Name), x => x.i);

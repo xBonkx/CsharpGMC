@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.CodeAnalysis;
 using SqlWriteInventory;
 
 if (args is ["--self-test"])
@@ -6,9 +7,9 @@ if (args is ["--self-test"])
     InventoryChecks.Run();
     return 0;
 }
-if (args.Length != 2)
+if (args.Length != 2 && !(args.Length >= 4 && args[2] == "--core-references"))
 {
-    Console.Error.WriteLine("Usage: SqlWriteInventory <checkout-root> <output.json> | --self-test");
+    Console.Error.WriteLine("Usage: SqlWriteInventory <checkout-root> <output.json> [--core-references <reference.dll> ...] | --self-test");
     return 2;
 }
 var root = Path.GetFullPath(args[0]);
@@ -22,6 +23,7 @@ var callOwners = new List<CallOwner>();
 var diagnostics = new List<FileDiagnostic>();
 var scripts = new List<object>();
 var csharpFiles = 0;
+var coreSources = new List<(string File, string Text)>();
 foreach (var file in files)
 {
     var relative = Path.GetRelativePath(root, file).Replace('\\', '/');
@@ -31,7 +33,10 @@ foreach (var file in files)
     if (extension == ".cs")
     {
         csharpFiles++;
-        var result = Inventory.Analyze(relative, File.ReadAllText(file));
+        var source = File.ReadAllText(file);
+        var result = Inventory.Analyze(relative, source);
+        if (args.Length > 2 && relative.StartsWith("src/GmcSmeta.Core/", StringComparison.Ordinal))
+            coreSources.Add((relative, source));
         methods.AddRange(result.Methods);
         callOwners.AddRange(result.CallOwners);
         diagnostics.AddRange(result.Diagnostics);
@@ -49,6 +54,24 @@ foreach (var file in files)
 }
 var transitive = Inventory.FindTransitiveCandidates(methods, callOwners);
 var output = Path.GetFullPath(args[1]);
+if (args.Length > 2)
+{
+    var bound = Inventory.FindCoreHelperCandidates(coreSources,
+        args.Skip(3).Select(reference => MetadataReference.CreateFromFile(Path.GetFullPath(reference))));
+    var previousOwners = transitive.Select(x => (x.File, x.Owner, x.Line)).ToHashSet();
+    var supplemental = new
+    {
+        Scope = "Opt-in source-only Core binding with supplied reference metadata and default preprocessing. Unresolved, dynamic or omitted calls are not covered; no actual write evidence.",
+        BoundHelperCalls = bound,
+        UpstreamSyntacticReview = Inventory.FindTransitiveCandidates(methods, callOwners, bound)
+            .Where(x => !previousOwners.Contains((x.File, x.Owner, x.Line))).ToArray()
+    };
+    var supplementalPath = output + ".core-review.json";
+    Directory.CreateDirectory(Path.GetDirectoryName(supplementalPath)!);
+    File.WriteAllText(supplementalPath,
+        JsonSerializer.Serialize(supplemental, new JsonSerializerOptions { WriteIndented = true }) + "\n");
+    Console.WriteLine($"Own Core DML-helper call candidates={bound.Length}; additional syntactic review candidates={supplemental.UpstreamSyntacticReview.Length}");
+}
 var report = new
 {
     FormatVersion = 1,

@@ -185,6 +185,39 @@ internal static class InventoryChecks
             "Dynamic DML and procedure evidence reach SQL-free callers; read-only wrappers remain excluded");
         Check(indirect.Methods.All(m => !m.Owner.Contains("Wrapper") && !m.Owner.Contains("/Outer(")),
             "Transitive review does not promote wrappers into the direct writer inventory");
+        (string File, string Text)[] helperSources =
+            [("src/GmcSmeta.Core/Db/SqlDmlCount.cs", """
+               namespace GmcSmeta.Core.Db;
+               internal static class SqlDmlCount {
+                   internal static void Execute(int x) { }
+                   internal static void ExecuteBatch(int x) { }
+               }
+               """), ("src/GmcSmeta.Core/Fixtures.cs", """
+               using Exact = GmcSmeta.Core.Db.SqlDmlCount;
+               namespace Fixture;
+               class SqlDmlCount { internal static void Execute(int x) { } }
+               class Fixture {
+                   void Own() => Exact.Execute(1);
+                   void Batch() => global::GmcSmeta.Core.Db.SqlDmlCount.ExecuteBatch(1);
+                   void Outer() => Own();
+                   void DoesNotCallLocal() { void Local() => Exact.Execute(1); }
+                   void Shadow() => SqlDmlCount.Execute(1);
+                   void BadOverload() => Exact.Execute("wrong");
+                   void Dynamic(dynamic data) => Exact.Execute(data);
+                   void Unknown() => Missing.Execute(1);
+               }
+               """)];
+        var helperCalls = Inventory.FindCoreHelperCandidates(helperSources,
+            [Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(typeof(object).Assembly.Location)]);
+        Check(helperCalls.Select(x => x.Owner).ToHashSet().SetEquals(["Fixture/Own()", "Fixture/Batch()", "Fixture/local:Local()"]),
+            "Only compiler-resolved source-owned DML helper calls enter review");
+        Check(helperCalls.All(x => !x.Ambiguous && x.TargetFile == "src/GmcSmeta.Core/Db/SqlDmlCount.cs"),
+            "Helper review retains its exact source declaration; spelling alone never qualifies");
+        var helperSyntax = helperSources.Select(x => Inventory.Analyze(x.File, x.Text)).ToArray();
+        Check(Inventory.FindTransitiveCandidates(
+            helperSyntax.SelectMany(x => x.Methods), helperSyntax.SelectMany(x => x.CallOwners), helperCalls)
+            .Select(x => x.Owner).SequenceEqual(["Fixture/Outer()"]),
+            "Only the new supplemental seeds expose their SQL-free upstream owner");
         Console.WriteLine($"PASS: {count} syntax inventory checks; no database connections.");
     }
 }

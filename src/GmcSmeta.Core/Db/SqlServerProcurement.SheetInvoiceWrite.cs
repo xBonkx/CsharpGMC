@@ -146,8 +146,10 @@ public static partial class SqlServerProcurement
             // also serves read-only preview and does not imply write admission.
             var originals=ReadInvoiceOriginals(conn,tx,displayed.ContractId,inputs.Keys);
             if(originals.Count!=inputs.Count || originals.Any(o=>o.ProtocolEpoch!=displayed.Cursor.ProtocolEpoch ||
-                o.Value.Value is not string { Length:0 }))
+                (o.Value.Value is not string rawInvoice || !string.IsNullOrWhiteSpace(rawInvoice))))
                 throw new SqlWriteDependencyException("Нужны существующие закупочные строки с пустым счётом.");
+            // Blank text may include whitespace, as in PlanSheet. Keep the
+            // exact SQL original for CAS, the receipt and inverse; NULL is not text.
             var command=SqlProcurementFieldCommand.CreateOwnedSchema32Group(
                 nonce,originals,operation,session,inputs,default,group);
             var prepared=new OwnedSheetInvoiceWrite(nonce,displayed,command,inputs);
@@ -200,7 +202,7 @@ public static partial class SqlServerProcurement
             // Own only an explicit existing row's invoice reference. Never
             // split the sheet, skip a warning, create rows or set other fields.
             if(row.PositionId is not long id || id<=0 || preview.RowNumber!=i+2 || preview.PositionId!=id || preview.State!="READY" ||
-                !targets.TryGetValue(id,out var target) || target.Linked || target.InvoiceRef.Length!=0 ||
+                !targets.TryGetValue(id,out var target) || target.Linked || !string.IsNullOrWhiteSpace(target.InvoiceRef) ||
                 invoice.Length is <1 or >128 || !string.IsNullOrWhiteSpace(row.Supplier) ||
                 !string.IsNullOrWhiteSpace(row.Stage) || !string.IsNullOrWhiteSpace(row.OrderRef) ||
                 row.CostPrice.HasValue || row.DueDate.HasValue || !string.IsNullOrWhiteSpace(row.Replacement) ||

@@ -10,7 +10,10 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    private sealed record EstimateFormulaPick(EditableEstimateRow Row, DataGridColumn Column, decimal Value);
+    private sealed record EstimateFormulaPick(EditableEstimateRow Row, DataGridColumn Column, decimal Value,
+        ScopedEstimateFormulaPickBasis? Basis);
+    private readonly record struct ScopedEstimateFormulaPickBasis(SqlWriteFeedCursor Cursor, SqlScopedNumericCell? Number,
+        InlineStagesSnapshot? StageSnapshot, SqlServerStages.StageTableRow? StageRow);
     // Keep only the bounded logical originals accepted when this editor opened.
     // Never use a later Snapshot (or a peer's newly published value) to clear a formula.
     private sealed record ScopedFormulaEdit(EditableEstimateRow Row, DataGridColumn Column, TextBox Editor,
@@ -136,13 +139,22 @@ public partial class EstimateView
             SetStatus("Для формулы выберите числовую ячейку позиции.", true);
             return;
         }
+        var basis = _formulaWasScoped ? CaptureScopedEstimateFormulaPick(row, cell.Column) : null;
+        if (_formulaWasScoped && basis is null)
+        {
+            SetStatus("Исходные значения формулы S-01 изменились. Отмените ввод и повторите после сверки.", true);
+            return;
+        }
+        // An explicit new click may create a fresh token, but must never
+        // change what an existing token in the editor refers to.
         var existing = _formulaPicks.FirstOrDefault(p =>
-            ReferenceEquals(p.Value.Row, row) && ReferenceEquals(p.Value.Column, cell.Column));
+            ReferenceEquals(p.Value.Row, row) && ReferenceEquals(p.Value.Column, cell.Column) &&
+            (!_formulaWasScoped || ScopedEstimateFormulaPickCurrent(p.Value)));
         var index = existing.Key;
         if (index == 0)
         {
             index = _formulaPicks.Count + 1;
-            _formulaPicks[index] = new(row, cell.Column, value);
+            _formulaPicks[index] = new(row, cell.Column, value, basis);
         }
         var token = $"[{index}]";
         editor.Focus();
@@ -153,6 +165,34 @@ public partial class EstimateView
         editor.SelectedText = token;
         editor.CaretIndex = start + token.Length;
         editor.SelectionLength = 0;
+    }
+
+    private ScopedEstimateFormulaPickBasis? CaptureScopedEstimateFormulaPick(EditableEstimateRow row, DataGridColumn column)
+    {
+        if (_scopedCursor is not { IsPartial: false } cursor) return null;
+        if (_inlineStageColumns.Contains(column))
+            return _inlineStagesData is { } stage && TryGetInlineStageDisplayRow(row.Id, out var stageRow)
+                ? new(cursor, null, stage, stageRow) : null;
+
+        SqlScopedNumericCell? number = null;
+        if (Field(column) is { } field && TryGetDisplayedFormulaNumber(row.Id, field, out var original))
+            number = original;
+        // The row instance owns its immutable source. Native scalar originals
+        // witness map/FLOAT changes; computed fields keep the published cursor.
+        return new(cursor, number, null, null);
+    }
+
+    private bool ScopedEstimateFormulaPickCurrent(EstimateFormulaPick pick)
+    {
+        if (pick.Row.IsPendingInsert || !_rows.Contains(pick.Row) ||
+            !EstimateGrid.Columns.Contains(pick.Column) || pick.Basis is not { } saved ||
+            CaptureScopedEstimateFormulaPick(pick.Row, pick.Column) is not { } current ||
+            !ReferenceEquals(saved.Cursor, current.Cursor) ||
+            !ReferenceEquals(saved.Number, current.Number) ||
+            !ReferenceEquals(saved.StageSnapshot, current.StageSnapshot) ||
+            !ReferenceEquals(saved.StageRow, current.StageRow))
+            return false;
+        return ReadEstimateFormulaValue(pick.Row, pick.Column) == pick.Value;
     }
 
     private decimal? ReadEstimateFormulaValue(EditableEstimateRow row, DataGridColumn column)
@@ -293,9 +333,7 @@ public partial class EstimateView
                 foreach (var index in references)
                 {
                     if (!_formulaPicks.TryGetValue(index, out var pick) ||
-                        pick.Row.IsPendingInsert || !_rows.Contains(pick.Row) ||
-                        !EstimateGrid.Columns.Contains(pick.Column) ||
-                        ReadEstimateFormulaValue(pick.Row, pick.Column) != pick.Value)
+                        !ScopedEstimateFormulaPickCurrent(pick))
                     {
                         SetStatus(staleFormula, true);
                         return false;

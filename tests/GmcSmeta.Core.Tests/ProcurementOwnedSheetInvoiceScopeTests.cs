@@ -29,6 +29,28 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
         Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
             plan with { Targets=[plan.Targets[0] with { Linked=true }] }));
     }
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("  \t", true)]
+    [InlineData("\u00a0", true)]
+    [InlineData(" IN-11 ", false)]
+    [InlineData("\u200b", false)]
+    public void InvoiceInputFillsOnlyNativeBlankTextAsInLegacy(string original, bool allowed)
+    {
+        var plan=Plan();
+        var targets=new[]{plan.Targets[0] with { InvoiceRef=original }};
+        var decisions=PlanSheet(plan.Rows,targets,false);
+        var candidate=plan with { Targets=targets, Decisions=decisions };
+        if(!allowed)
+        {
+            Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(candidate));
+            return;
+        }
+
+        Assert.Equal("READY",Assert.Single(decisions).State);
+        Assert.Equal(FillSheetText(original,plan.Rows[0].InvoiceRef),RequireOwnedInvoiceInputs(candidate)[11]);
+    }
+
     [Fact]
     public void ExplicitCandidateSelectionIsBoundedAndKeepsLinkedAndMissingGuards()
     {
@@ -134,6 +156,7 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
     [InlineData("exact", true)]
     [InlineData("unselected-peer", true)]
     [InlineData("inverse", true)]
+    [InlineData("inverse-collapsed-spaces", false)]
     [InlineData("missing-row", false)]
     [InlineData("wrong-invoice", false)]
     [InlineData("new-company", false)]
@@ -147,7 +170,7 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
         var company=new SqlWriteTarget(SqlWriteEntity.Contract,20,"company_id");
         var noteOwner=new SqlWriteTarget(SqlWriteEntity.Position,21,"name");
         var peer=new SqlWriteTarget(SqlWriteEntity.Position,22,"note");
-        var blank=SqlWriteValue.From("");
+        var blank=SqlWriteValue.From("  \t");
         var codeA=SqlWriteValue.From("IN-A");
         var codeB=SqlWriteValue.From("IN-B");
         var originalCompany=SqlWriteValue.From(null);
@@ -156,7 +179,7 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
         var intent=new SqlWriteIntent(Guid.NewGuid(),owner,SqlProcurementFieldCommand.FixtureKind,
             [new(invoiceA,blank,codeA),new(invoiceB,blank,codeB)],
             [new(company,originalCompany),new(noteOwner,originalName)],Guid.NewGuid(),Guid.NewGuid());
-        if(drift=="inverse")
+        if(drift.StartsWith("inverse",StringComparison.Ordinal))
         {
             var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
             intent=SqlWriteUndoStep.FromConfirmed(owner,intent,new(SqlWriteExecutionState.ConfirmedApplied,receipt))
@@ -166,7 +189,8 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
         // change outside that scope neither adds to nor replaces its evidence.
         var current=new Dictionary<SqlWriteTarget,SqlWriteValue>
         {
-            [invoiceA]=drift=="wrong-invoice"?blank:intent.Changes[0].Desired,
+            [invoiceA]=drift=="wrong-invoice"?blank:drift=="inverse-collapsed-spaces"?
+                SqlWriteValue.From(""):intent.Changes[0].Desired,
             [invoiceB]=intent.Changes[1].Desired,
             [company]=drift=="new-company"?SqlWriteValue.From(9L):originalCompany,
             [noteOwner]=drift=="case-drift"?SqlWriteValue.From("valve "):originalName,

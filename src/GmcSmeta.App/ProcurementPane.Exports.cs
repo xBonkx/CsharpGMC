@@ -127,9 +127,16 @@ public partial class ProcurementPane
                         documentBaseline: operation.WriteBaseline)
                     : ProcurementRequestPlanner.ReadOwnedReportOnWorker(_connectionString, nonce, _contractId,
                         ProcurementRequestPlanner.ReportKind.Shop, observed!);
-                if (nonce is not null && !selectedIds.IsSubsetOf(report.Rows.Select(row => row.PositionId)))
-                    throw new InvalidOperationException("Состав выбранных позиций изменился. Обновите закупки.");
                 var positions = ProcurementRequestPlanner.SelectShopRows(report.Rows, selectedIds);
+                if (nonce is not null && selectedIds.Count != 0)
+                {
+                    // Ignore rows already ineligible on screen, but do not let
+                    // a changed selection become a smaller or expanded request.
+                    var displayedSelection = ProcurementRequestPlanner.SelectShopRows(basis!.Snapshot.Rows, selectedIds)
+                        .Where(row => selectedIds.Contains(row.PositionId)).Select(row => row.PositionId).ToHashSet();
+                    if (displayedSelection.Count == 0 || !displayedSelection.SetEquals(positions.Select(row => row.PositionId)))
+                        throw new InvalidOperationException("Состав выбранных позиций изменился. Обновите закупки.");
+                }
                 var selectedOnly = positions.Any(p => selectedIds.Contains(p.PositionId));
                 return (info: report.Document, positions, selectedOnly);
             });

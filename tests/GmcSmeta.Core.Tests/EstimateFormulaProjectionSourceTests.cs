@@ -14,6 +14,25 @@ public sealed class EstimateFormulaProjectionSourceTests
     }
 
     [Fact]
+    public void ScopedNumberedReferencesCompareOriginalEvidenceNotJustDisplayedDecimal()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.Formulas.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var code = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.Formulas.cs"));
+        Assert.Contains("CaptureScopedEstimateFormulaPick(row, cell.Column)", code);
+        Assert.Contains("!ReferenceEquals(saved.Cursor, current.Cursor)", code);
+        Assert.Contains("!ReferenceEquals(saved.Number, current.Number)", code);
+        Assert.Contains("!ReferenceEquals(saved.StageSnapshot, current.StageSnapshot)", code);
+        Assert.Contains("!ReferenceEquals(saved.StageRow, current.StageRow)", code);
+        Assert.Contains("!ScopedEstimateFormulaPickCurrent(pick)", code);
+        Assert.Contains("(!_formulaWasScoped || ScopedEstimateFormulaPickCurrent(p.Value))", code);
+        Assert.Contains("index = _formulaPicks.Count + 1;", code);
+        Assert.Contains("foreach (var index in references)", code);
+    }
+
+    [Fact]
     public void FormulaAdornerReusesFrozenPaletteAndSkipsUnchangedReferences()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

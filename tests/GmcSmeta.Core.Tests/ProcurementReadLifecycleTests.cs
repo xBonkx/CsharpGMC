@@ -323,7 +323,9 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("private void InvalidateBuyReportVisit() => ++_controlExportVisibilityGeneration;", exports);
         Assert.Contains("var previewAccepted = preview.ShowDialog() == true;", exports);
         Assert.Contains("var fileAccepted = file.ShowDialog(Window.GetWindow(this)) == true;", exports);
-        Assert.Contains("!selectedIds.IsSubsetOf(report.Rows.Select(row => row.PositionId))", exports);
+        Assert.Contains("if (nonce is not null && selectedIds.Count != 0)", exports);
+        Assert.Contains("SelectShopRows(basis!.Snapshot.Rows, selectedIds)", exports);
+        Assert.Contains("displayedSelection.Count == 0 || !displayedSelection.SetEquals(positions.Select(row => row.PositionId))", exports);
         Assert.Contains("var selectionVersion = _scopedBuySelectionVersion;", exports);
         Assert.Contains("selectionVersion == _scopedBuySelectionVersion && selectedIds.SetEquals(SelectedBuyingIds())", exports);
         Assert.Contains("!HasUnsubmittedBuyDetails()", exports);

@@ -92,9 +92,14 @@ public sealed class EstimateArchitectureCompletionTests
         var legacyResolve = formulas.IndexOf("resolved = EstimateCellFormula.ResolveCommit(editor.Text, values", StringComparison.Ordinal);
         var pinnedCursor = formulas.IndexOf("!ReferenceEquals(pinned.Cursor, _scopedCursor)", StringComparison.Ordinal);
         Assert.True(pinnedCursor >= 0 && scopedResolve > pinnedCursor && legacyResolve > scopedResolve);
-        Assert.Contains("ReadEstimateFormulaValue(pick.Row, pick.Column) != pick.Value", formulas[pinnedCursor..scopedResolve]);
+        Assert.Contains("!ScopedEstimateFormulaPickCurrent(pick)", formulas[pinnedCursor..scopedResolve]);
+        var evidenceStart = formulas.IndexOf("private bool ScopedEstimateFormulaPickCurrent", StringComparison.Ordinal);
+        var evidenceEnd = formulas.IndexOf("private decimal? ReadEstimateFormulaValue", StringComparison.Ordinal);
+        Assert.True(evidenceStart >= 0 && evidenceEnd > evidenceStart);
+        var evidence = formulas[evidenceStart..evidenceEnd];
+        Assert.Contains("ReadEstimateFormulaValue(pick.Row, pick.Column) == pick.Value", evidence);
         Assert.Contains("_scopedCellBurst is not null || pending != 0", formulas[pinnedCursor..scopedResolve]);
-        Assert.Contains("pick.Row.IsPendingInsert || !_rows.Contains(pick.Row)", formulas[pinnedCursor..scopedResolve]);
+        Assert.Contains("pick.Row.IsPendingInsert || !_rows.Contains(pick.Row)", evidence);
         var refs = new Dictionary<int, decimal> { [1] = 3m };
         Assert.Equal(EstimateCellFormula.ResolveCommit("=[1]+2", refs, "r", "r", false, 0, false),
             EstimateCellFormula.ResolveInput("=[1]+2", refs, false));
