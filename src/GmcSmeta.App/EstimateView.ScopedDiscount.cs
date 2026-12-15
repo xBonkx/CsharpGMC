@@ -1,3 +1,4 @@
+using ContractHeaderCommand = GmcSmeta.Core.Db.SqlServerWorkspace.SqlContractHeaderCommand;
 using System.Windows;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
@@ -78,7 +79,8 @@ public partial class EstimateView
         string? TrashNavigationError = null, bool? StageBurstReadback = null, bool ArticlesAdmitted = false,
         IReadOnlySet<string>? EnabledKinds = null, bool FeedHistoryLost = false,
         IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? PositionInsertOriginals = null,
-        long? CreatedPosition = null, SqlExcelAppendCommand.Original? ExcelAppendOriginal = null);
+        long? CreatedPosition = null, SqlExcelAppendCommand.Original? ExcelAppendOriginal = null,
+        Guid? ContractHeaderReadbackOperation = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -86,7 +88,8 @@ public partial class EstimateView
         SqlWriteFeedCursor? probeCursor = null, IReadOnlySet<string>? probeKinds = null, string publishedRevision = "",
         SqlWriteFeedCursor? requiredDisplayed = null, SqlWriteFeedCursor? requiredObserved = null)
     {
-        var pending = _scopedConfirmedReadback?.Command;
+        var pendingReadback = _scopedConfirmedReadback;
+        var pending = pendingReadback?.Command;
         var stageReadbacks = _scopedStageReadbacks.Values.ToArray();
         var hasCellReadbacks = _scopedCellReadbacks.Count != 0;
         return SqlFeedSnapshot.RunOwnedSchema32Async(_sqlConnectionString, nonce, (conn, tx, ct) =>
@@ -206,10 +209,22 @@ public partial class EstimateView
                 try { stageBurstReadback = SqlStageAllocationCommand.VerifyReadbackCells(conn, tx, _contractId, stageReadbacks, ct); }
                 catch (SqlWriteDependencyException) { stageBurstReadback = false; }
             }
+            Guid? headerReadback = null;
+            if (pendingReadback is { Command.Adapter: ContractHeaderCommand header } confirmedHeader)
+            {
+                try
+                {
+                    var basis = ContractHeaderCommand.ReadInSnapshot(conn, tx, _contractId, header.ObjectId,
+                        cursor.ProtocolEpoch, ct);
+                    if (header.MatchesReadback(basis, confirmedHeader.Receipt))
+                        headerReadback = confirmedHeader.Receipt.OperationId;
+                }
+                catch (SqlWriteDependencyException) { /* revoked or superseded owner */ }
+            }
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, null, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
                 trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost,
-                PositionInsertOriginals: positionInserts,CreatedPosition: createdPosition,ExcelAppendOriginal: excelAppend);
+                PositionInsertOriginals: positionInserts,CreatedPosition: createdPosition,ExcelAppendOriginal: excelAppend, ContractHeaderReadbackOperation: headerReadback);
         }, token);
     }
 
@@ -384,6 +399,7 @@ public partial class EstimateView
                 SqlTotalsArticleCommand article => PrepareInverse(article.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlSmrModeCommand mode => PrepareInverse(mode.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlSystemSmrTransferCommand transfer => PrepareInverse(transfer.CreateInverse(_scopedSession, previous.Result, operation)),
+                ContractHeaderCommand header => PrepareInverse(header.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlSectionRenameCommand rename => PrepareInverse(rename.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlSectionOrderCommand sections => PrepareInverse(sections.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlPositionOrderCommand positions => PrepareInverse(positions.CreateInverse(_scopedSession, previous.Result, operation)),
@@ -408,6 +424,7 @@ public partial class EstimateView
             SqlTotalsArticleCommand article => SqlWriteExecutor.Prepare(article.Intent, article),
             SqlSmrModeCommand mode => SqlWriteExecutor.Prepare(mode.Intent, mode),
             SqlSystemSmrTransferCommand transfer => SqlWriteExecutor.Prepare(transfer.Intent, transfer),
+            ContractHeaderCommand header => SqlWriteExecutor.Prepare(header.Intent, header),
             SqlSectionRenameCommand rename => SqlWriteExecutor.Prepare(rename.Intent, rename),
             SqlSectionOrderCommand sections => SqlWriteExecutor.Prepare(sections.Intent, sections),
             SqlPositionOrderCommand positions => SqlWriteExecutor.Prepare(positions.Intent, positions),
@@ -424,6 +441,7 @@ public partial class EstimateView
         int direction, bool stageBurst = false, bool cellBurst = false)
     {
         var receipt = SqlWriteReceipt.RequireConfirmed(_scopedSession, prepared.Intent, confirmed);
+        if (direction == 0 && prepared.Adapter is ContractHeaderCommand) _scopedContractHeaderDraft = null;
         if (cellBurst)
         {
             _scopedCellReadbackEpoch = prepared.Intent.ProtocolEpoch;
@@ -451,7 +469,7 @@ public partial class EstimateView
         // reconciliation. Test the inverse factory in BOTH directions before
         // moving a step to another stack; an acknowledged write is still saved.
         if (!(prepared.Adapter is SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or SqlProcurementFieldCommand or SqlTotalsArticleCommand or SqlSmrModeCommand or SqlSystemSmrTransferCommand or
-                SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlStageRenameCommand ||
+                ContractHeaderCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlStageRenameCommand ||
                 CanReverseScopedStage(prepared, confirmed)))
         {
             ClearScopedEstimateHistory();
@@ -754,6 +772,8 @@ public partial class EstimateView
         {
             if (pending.Command.Adapter is SqlSchema32NoteCommand)
                 return loaded.Cells?.Matches(change) == true;
+            if (pending.Command.Adapter is ContractHeaderCommand)
+                return loaded.ContractHeaderReadbackOperation == pending.Command.Intent.OperationId;
             if (pending.Command.Adapter is SqlServerWorkspace.SqlContractLockCommand)
                 return MatchesScopedStructuralChange(loaded, change);
             if (pending.Command.Adapter is SqlProcurementFieldCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlExcelAppendCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlSystemSmrTransferCommand ||

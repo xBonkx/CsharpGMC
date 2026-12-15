@@ -38,7 +38,7 @@ public sealed class SqlFixtureAdapterManifestTests
     }
 
     [Fact]
-    public void RuntimeBindsPreviousKeysPlusExactlyOneVersionedBinaryExtension()
+    public void RuntimeBindsPreviousKeysAndOnlyTwoReviewedSuccessorSets()
     {
         using var command = new SqlCommand();
         var sql = SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(command);
@@ -51,7 +51,7 @@ public sealed class SqlFixtureAdapterManifestTests
         var sortedPrior = System.Text.Encoding.UTF8.GetBytes(string.Join("\n", prior.Order(StringComparer.Ordinal)));
         Assert.Equal("c4342f9785a6ffaaa49f20b0a1531b17c720273adf9572f7c06f70f6db37255d",
             Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(sortedPrior)));
-        Assert.Equal(45, command.Parameters.Count); // 43 keys, one count, one extension
+        Assert.Equal(46, command.Parameters.Count); // 43 keys, one count, two named extensions
         var extensionParameter = command.Parameters["@manifestLinkedNoteKind"];
         Assert.Equal(System.Data.SqlDbType.NVarChar, extensionParameter.SqlDbType);
         Assert.Equal(64, extensionParameter.Size);
@@ -60,7 +60,9 @@ public sealed class SqlFixtureAdapterManifestTests
         Assert.Contains("=(@manifestKindCount + CASE WHEN EXISTS", sql);
         Assert.Contains("WHERE protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(@manifestLinkedNoteKind)", sql);
         Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestLinkedNoteKind)", sql);
-        Assert.Contains("THEN 1 ELSE 0 END)", sql);
+        Assert.Equal(SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind, command.Parameters["@manifestContractHeaderKind"].Value);
+        Assert.Contains("THEN CASE WHEN EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(@manifestContractHeaderKind)", sql);
+        Assert.Contains("THEN 2 ELSE 1 END ELSE 0 END)", sql);
         Assert.Contains("expected(kind) EXCEPT SELECT DATALENGTH(kind),CONVERT(varbinary(128),kind)", sql);
         Assert.DoesNotContain("enabled=0", sql);
     }

@@ -1,0 +1,93 @@
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Xunit;
+using Command = GmcSmeta.Core.Db.SqlServerWorkspace.SqlContractHeaderCommand;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class SqlContractHeaderCommandTests
+{
+    private static Command.Basis Original(string? name = "КП", string? note = null)
+    {
+        var info = new ContractInfo(10, 4, "kp", "", "", name ?? "", null, null, 20, note ?? "", "",
+            false, null, "", 0, 0, 0, "", 0, null, "", "");
+        return new(Guid.NewGuid(), 10, new(4, "", "", null, 20, null, null), new(info, name, note, null));
+    }
+    private static Command? Create(Command.Basis basis, ContractProperties properties) =>
+        Command.Create(Guid.NewGuid().ToString("N"), basis, properties, Guid.NewGuid(), Guid.NewGuid());
+
+    [Fact]
+    public void Normalized_round_trip_of_name_and_null_note_is_not_a_write() =>
+        Assert.Null(Create(Original(" КП "), new(Name: "КП")));
+
+    [Fact]
+    public void Note_only_uses_exact_null_as_original_and_has_only_its_own_target()
+    {
+        var command = Create(Original(" КП "), new(Name: "КП", Note: "новое"))!;
+        var change = Assert.Single(command.Intent.Changes);
+        Assert.Equal("note", change.Target.Field);
+        Assert.Equal(SqlWriteValue.From((string?)null), change.Expected);
+        Assert.Equal(SqlWriteValue.From("новое"), change.Desired);
+    }
+
+    [Fact]
+    public void Name_case_change_and_note_clear_keep_exact_originals()
+    {
+        var command = Create(Original("кп ", " заметка "), new(Name: "КП", Note: ""))!;
+        Assert.Collection(command.Intent.Changes,
+            change => { Assert.Equal("name", change.Target.Field); Assert.Equal("кп ", change.Expected.Value); },
+            change => { Assert.Equal("note", change.Target.Field); Assert.Equal(" заметка ", change.Expected.Value); });
+    }
+
+    [Fact]
+    public void Readback_does_not_attest_a_different_owner_and_own_inverse_restores_null()
+    {
+        var before = Original();
+        var command = Create(before, new(Name: "КП", Note: "свой"))!;
+        var change = Assert.Single(command.Intent.Changes);
+        var receipt = new SqlWriteReceipt(command.Intent, [new(change.Target, change.Expected, change.Desired)]);
+        var owner = command.Intent.ClientSessionId;
+        var result = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, receipt);
+        var after = before with { Row = before.Row with { Note = "свой", Name = "чужое имя" } };
+        Assert.True(command.MatchesReadback(after, receipt));
+        Assert.False(Create(before, new(Name: "КП", Note: "свой"))!.MatchesReadback(after, receipt));
+        Assert.False(command.MatchesReadback(after with { Identity = after.Identity with { AnnexNumber = "" } }, receipt));
+        Assert.False(command.MatchesReadback(after with { Epoch = Guid.NewGuid() }, receipt));
+        Assert.False(command.MatchesReadback(before, receipt));
+        Assert.Throws<InvalidOperationException>(() => command.CreateInverse(Guid.NewGuid(), result, Guid.NewGuid()));
+        var undo = Assert.Single(command.CreateInverse(owner, result, Guid.NewGuid()).Intent.Changes);
+        Assert.Equal("свой", undo.Expected.Value);
+        Assert.Null(undo.Desired.Value);
+    }
+
+    [Fact]
+    public void Header_requires_explicit_fixture_nonce_and_nonowned_installer_target_fails_before_transport()
+    {
+        var command = Create(Original(), new(Name: "другое"))!;
+        Assert.DoesNotContain(Command.FixtureKind, SqlWriteProtocolAdmission.Fixture32Kinds);
+        Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(Command.FixtureKind));
+        Assert.Equal(command.FixtureNonce, SqlWriteProtocolAdmission.RequireFixtureNonce(Command.FixtureKind, command));
+        using var rejected = new Microsoft.Data.SqlClient.SqlCommand();
+        Assert.Throws<InvalidOperationException>(() => SqlWriteProtocolAdmission.AppendEnter(rejected, command.Intent));
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32ContractHeaderFixture(
+                "Server=(localdb)\\Unowned;Database=GmcSmetaPilot_Cutover_Unowned;Integrated Security=true",
+                command.FixtureNonce));
+        Assert.Contains("S-1 is not admitted on Cutover or attached databases.", error.Message);
+    }
+
+    [Theory]
+    [InlineData("main", null, null, null, "", "", "", null)]
+    [InlineData("kp", 5L, null, null, "", "", "", null)]
+    [InlineData("kp", null, null, 5L, "", "", "", null)]
+    [InlineData("kp", null, null, null, "А", "", "", null)]
+    [InlineData("kp", null, null, null, "", "001", "", null)]
+    [InlineData("kp", null, null, null, "", "", "tenant", null)]
+    [InlineData("kp", null, 5L, null, "", "", "", null)]
+    [InlineData("kp", null, null, null, "", "", "", 10)]
+    public void Compound_change_is_never_reclassified_as_ordinary(string kind, long? agreement, long? company,
+        long? parent, string annex, string number, string form, int? vat) =>
+        Assert.Throws<SqlWriteDependencyException>(() => Create(Original(), new(Kind: kind, Name: "другое",
+            CompanyId: company, BaseContractId: parent, Number: number, Form: form, VatRate: vat)
+            { AgreementId = agreement, AnnexNumber = annex }));
+}

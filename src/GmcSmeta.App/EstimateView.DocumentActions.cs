@@ -61,7 +61,9 @@ public partial class EstimateView
         }
 
         Group("Документ");
-        Add("Свойства: номер, дата, организация, НДС…", EditTitle_Click, "Edit", () => ordinary && Write(false), ordinary);
+        Add(_scopedReadNonce is null ? "Свойства: номер, дата, организация, НДС…" : "Свойства: название и примечание…",
+            EditTitle_Click, "Edit", () => ordinary && (_scopedReadNonce is null
+                ? Write(false) : Current() && CanStartScopedContractHeader(snapshot)), ordinary);
         Add("Название этапа…", EditTitle_Click, "Edit", () => Write(false), _doc.IsStage && !_doc.StageRest);
         Add(snapshot.Locked ? "Снять блокировку сметы" : "Заблокировать — смета подписана",
             LockToggle_Click, "Check", () => Current() && (_scopedReadNonce is null

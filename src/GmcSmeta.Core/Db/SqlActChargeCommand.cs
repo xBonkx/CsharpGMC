@@ -186,15 +186,18 @@ internal sealed class SqlActChargeOriginal
     internal static SqlActChargeOriginal[] ReadGroup(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
         IEnumerable<SqlActChargeField> fields,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false,
         SqlActChargeOriginal? currentInTransaction=null,bool allowExtras=false,bool captureUnselected=false,
-        bool allowSpecialForms=false,bool captureNativeLineCount=false,long expectedGrossAdjustmentCents=0) =>
+        bool allowSpecialForms=false,bool captureNativeLineCount=false,long expectedGrossAdjustmentCents=0,
+        bool allowAdjustedSpecialForms=false) =>
         ReadGroupCore(conn,tx,contractId,actId,fields,token,requireUnstaged,expectedSigned,currentInTransaction,
             allowExtras,captureUnselected,independentEditors:false,allowSpecialForms:allowSpecialForms,
-            captureNativeLineCount:captureNativeLineCount,expectedGrossAdjustmentCents:expectedGrossAdjustmentCents);
+            captureNativeLineCount:captureNativeLineCount,expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
+            allowAdjustedSpecialForms:allowAdjustedSpecialForms);
 
     private static SqlActChargeOriginal[] ReadGroupCore(SqlConnection conn,SqlTransaction tx,long contractId,
         long actId,IEnumerable<SqlActChargeField> fields,CancellationToken token,bool requireUnstaged,
         bool expectedSigned,SqlActChargeOriginal? currentInTransaction,bool allowExtras,bool captureUnselected,
-        bool independentEditors,bool allowSpecialForms,bool captureNativeLineCount=false,long expectedGrossAdjustmentCents=0)
+        bool independentEditors,bool allowSpecialForms,bool captureNativeLineCount=false,long expectedGrossAdjustmentCents=0,
+        bool allowAdjustedSpecialForms=false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         if(actId<=0) throw new ArgumentOutOfRangeException(nameof(actId));
@@ -235,7 +238,7 @@ internal sealed class SqlActChargeOriginal
               AND a.[date] IS NOT NULL AND a.period_from IS NOT NULL AND a.period_to IS NOT NULL
               AND a.period_from<=a.period_to AND a.period_to<=a.[date] AND DATALENGTH(a.number)>0
               AND a.gross_adjustment_cents=@grossAdjustment
-              AND (@grossAdjustment=0 OR DATALENGTH(c.form)=0)
+              AND (@grossAdjustment=0 OR DATALENGTH(c.form)=0 OR @adjustedSpecialForm=1)
               AND a.discount_percent BETWEEN 0 AND 100
               AND a.manual_total_cents BETWEEN -1 AND 100000000000000
               AND a.discount_override IS NOT NULL AND a.section_amounts_json IS NOT NULL
@@ -252,6 +255,10 @@ internal sealed class SqlActChargeOriginal
         cmd.Parameters.Add("@signed",SqlDbType.Bit).Value=expectedSigned;
         cmd.Parameters.Add("@extras",SqlDbType.Bit).Value=allowExtras;
         cmd.Parameters.Add("@grossAdjustment",SqlDbType.BigInt).Value=expectedGrossAdjustmentCents;
+        // Only the paired unstaged lifecycle/adjustment paths opt in; the exact
+        // form join and native gross predicate remain mandatory.
+        cmd.Parameters.Add("@adjustedSpecialForm",SqlDbType.Bit).Value=
+            allowAdjustedSpecialForms && allowSpecialForms && requireUnstaged;
         cmd.Parameters.Add("@maxTextBytes",SqlDbType.Int).Value=SqlWriteBinaryCodec.MaxTextLength * sizeof(char);
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         var result=new SqlActChargeOriginal[selection.Length];

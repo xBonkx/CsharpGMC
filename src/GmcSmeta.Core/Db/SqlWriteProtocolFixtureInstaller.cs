@@ -17,7 +17,10 @@ internal static class SqlWriteProtocolFixtureInstaller
     internal static Guid InstallOwnedSchema32Fixture(string connectionString, string nonce) =>
         InstallCore(connectionString, nonce, schema32: true);
 
-    private static Guid InstallCore(string connectionString, string nonce, bool schema32)
+    internal static Guid InstallOwnedSchema32ContractHeaderFixture(string connectionString, string nonce) =>
+        InstallCore(connectionString, nonce, schema32: true, includeContractHeader: true);
+
+    private static Guid InstallCore(string connectionString, string nonce, bool schema32, bool includeContractHeader = false)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, nonce);
         using var conn = schema32 ? SqlWriteClientAdmission.OpenOwnedFixtureTransport(connectionString, nonce) :
@@ -70,7 +73,10 @@ internal static class SqlWriteProtocolFixtureInstaller
 
         var epoch = Guid.NewGuid();
         using (var ddl = new SqlCommand(SqlWriteProtocolSchema.MetadataDdl, conn, tx)) ddl.ExecuteNonQuery();
-        var kinds = schema32 ? SqlWriteProtocolAdmission.Fixture32Kinds.ToArray() : new[] { "note_probe", "purchase_probe" };
+        var kinds = schema32
+            ? (includeContractHeader ? SqlWriteProtocolAdmission.Fixture32Kinds.Append(
+                SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind) : SqlWriteProtocolAdmission.Fixture32Kinds).ToArray()
+            : new[] { "note_probe", "purchase_probe" };
         using (var marker = new SqlCommand("""
             INSERT dbo.gmc_write_protocol SELECT 1,2,@epoch,object_id,begin_version
                 FROM sys.change_tracking_tables WHERE object_id=OBJECT_ID(N'dbo.gmc_write_operations');

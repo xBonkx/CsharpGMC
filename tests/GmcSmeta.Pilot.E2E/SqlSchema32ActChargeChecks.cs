@@ -1888,6 +1888,77 @@ internal static class SqlSchema32ActChargeChecks
         var allocatedUnsign=Signature(Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3])),false);
         Check(SqlWriteReceipt.IsConfirmed(session,allocatedUnsign.Intent,ExecuteSignature(allocatedUnsign)),
             "Allocated act could not be reopened.");
+        // A real sign -> unsign -> edit -> re-sign sequence on the same
+        // owned SQL form. The dedicated setup and all writes roll back.
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            void Enter(SqlWriteIntent intent,ISqlWriteAdapter adapter)
+            {
+                var prepared=SqlWriteExecutor.Prepare(intent,adapter);
+                var state=SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,prepared.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce).State;
+                Check(state==SqlWriteJournalState.NotRecorded,"Special signature rehearsal requires exact admission.");
+            }
+
+            // The owned rollback setup needs the same protected-table guard
+            // as its subsequent rehearsal writes, not a bypass or trigger change.
+            var setup=Signature(SqlActSignatureCommand.Read(conn,tx,linked[1],linked[3]),true);
+            Enter(setup.Intent,setup);
+            var custom="qa_sign_"+Guid.NewGuid().ToString("N")[..16];
+            const long gross=137;
+            using(var tag=new SqlCommand("""
+                INSERT dbo.tags([key],name,rules,note) VALUES(@key,@key,N'{"round_rows":true}',N'');
+                UPDATE dbo.contracts SET form=@key WHERE id=@contract;
+                UPDATE dbo.acts SET gross_adjustment_cents=@gross WHERE id=@act AND contract_id=@contract;
+                """,conn,tx))
+            {
+                tag.Parameters.Add("@key",SqlDbType.NVarChar,32).Value=custom;
+                tag.Parameters.Add("@contract",SqlDbType.BigInt).Value=linked[1];
+                tag.Parameters.Add("@act",SqlDbType.BigInt).Value=linked[3];
+                tag.Parameters.Add("@gross",SqlDbType.BigInt).Value=gross;
+                tag.ExecuteNonQuery();
+            }
+            SqlActSignatureCommand.Original Special()=>SqlActSignatureCommand.Read(conn,tx,linked[1],linked[3]);
+            SqlActSignatureCommand.Original ToggleSpecial(bool signed)
+            {
+                var before=Special();
+                var cmd=Signature(before,signed);
+                Enter(cmd.Intent,cmd);
+                cmd.Validate(conn,tx,cmd.Intent);
+                var ack=cmd.Apply(conn,tx,cmd.Intent);
+                var after=Special();
+                Check(after.Header.Identity.Signed==signed && after.GrossAdjustmentCents==gross &&
+                    after.Header.Identity.SpecialForm==before.Header.Identity.SpecialForm &&
+                    after.NativeLinesDigest==before.NativeLinesDigest &&
+                    ack.Changes.Any(c=>c.Target.Field=="signed" && c.After.Equals(SqlWriteValue.From(signed))),
+                    "Adjusted special signature failed exact form, native gross, lines or receipt.");
+                return after;
+            }
+
+            var signedSpecial=ToggleSpecial(true);
+            Check(signedSpecial.Header.Identity.SpecialForm is { Rules:"{\"round_rows\":true}" },
+                "Adjusted special fixture lost exact rules.");
+            var reopened=ToggleSpecial(false);
+            var details=SqlServerActs.ReadDetails(conn,linked[3],transaction:tx,rehearsalSchema:32);
+            var info=SqlServerActs.ActsOfVersion(conn,linked[1],tx,32).Single(a=>a.Id==linked[3]);
+            var sheet=SqlServerActs.ActSheet(conn,linked[3],linked[1],transaction:tx);
+            var basis=SqlActAdjustmentCommand.FromProjection(conn,tx,linked[1],linked[3],info,details,sheet);
+            var editSpecial=Adjustment(basis,"percent",10.25m);
+            Enter(editSpecial.Intent,editSpecial);
+            editSpecial.Validate(conn,tx,editSpecial.Intent);
+            _=editSpecial.Apply(conn,tx,editSpecial.Intent);
+            var resigned=ToggleSpecial(true);
+            Check(resigned.Header.Identity.Discount==10.25d &&
+                resigned.Header.Identity.SpecialForm==reopened.Header.Identity.SpecialForm &&
+                resigned.NativeLinesDigest==reopened.NativeLinesDigest,
+                "Legal edit and re-sign lost the special gross or edited discount.");
+            tx.Rollback();
+        }
+        Check(AdjustmentBasis().GrossAdjustmentCents==0 && AdjustmentBasis().Identity.Form=="",
+            "Adjusted special form rehearsal escaped rollback.");
+        Pass("s1_schema32_act_adjusted_special_form_unsign_edit_resign");
         var extraAct=Create(Creation(linked[1]),session);
         var extraActAck=Lifecycle(extraAct);
         Check(SqlWriteReceipt.IsConfirmed(session,extraAct.Intent,extraActAck),"Extra draft creation failed.");

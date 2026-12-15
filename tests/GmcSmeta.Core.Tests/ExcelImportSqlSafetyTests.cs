@@ -91,6 +91,48 @@ public sealed class ExcelImportSqlSafetyTests
     }
 
     [Fact]
+    public void ProtectedAppendRejectsReplacedMarkerEvenWhenItsGraphAndDigestAgree()
+    {
+        var identity = new SqlSectionIdentity(42, 8, Guid.NewGuid(), "", "kp", null,
+            null, null, "", null, "", null, false, true);
+        var original = new SqlExcelAppendCommand.Original(identity, new string('A', 64));
+        var block = new ExcelImportBlock { Sheet = "Лист", FirstRow = 2, LastRow = 4 };
+        foreach (var row in new[] { 3, 4 })
+        {
+            var section = new ExcelImportSection { Name = $"Раздел {row}" };
+            section.Positions.Add(new ExcelImportPosition { Name = "Строка", Quantity = 1m, SourceRow = row });
+            block.Sections.Add(section);
+        }
+        var nonce = Guid.NewGuid().ToString("N");
+        var operation = Guid.NewGuid();
+        var owner = Guid.NewGuid();
+        SqlExcelAppendCommand Command(SqlExcelAppendCommand.Original basis, string fixture, Guid op, Guid session) =>
+            SqlExcelAppendCommand.CreateOwnedSchema32(fixture, basis, "book.xlsx", [block], op, session);
+        var protectedBasis = original with { RequiresProtectedGraph = true };
+        var current = Command(protectedBasis, nonce, operation, owner);
+        Assert.NotEqual(Command(original, nonce, operation, owner).Intent.RequestFingerprint,
+            current.Intent.RequestFingerprint);
+        var hash = new string('A', 64);
+        var saved = current.EncodeProtectedGraph([18, 19], hash);
+        current.VerifyProtectedGraph(saved, [18, 19], hash);
+        Assert.Throws<InvalidDataException>(() => current.VerifyProtectedGraph(saved, [18, 20], new string('B', 64)));
+        Assert.Throws<InvalidDataException>(() => current.VerifyProtectedGraph(saved, [19, 18], hash));
+        Assert.Throws<InvalidDataException>(() => current.VerifyProtectedGraph(saved, [18, 19], hash.ToLowerInvariant()));
+        Assert.Throws<InvalidDataException>(() => current.VerifyProtectedGraph(saved, [18, 19], new string('B', 64)));
+        Assert.Throws<InvalidDataException>(() => current.VerifyProtectedGraph(null, [18, 19], hash));
+        Assert.Throws<InvalidDataException>(() => current.VerifyProtectedGraph(saved[..^1], [18, 19], hash));
+        Assert.Throws<InvalidDataException>(() => Command(protectedBasis, Guid.NewGuid().ToString("N"), operation, owner)
+            .VerifyProtectedGraph(saved, [18, 19], hash));
+        Assert.Throws<InvalidDataException>(() => Command(protectedBasis, nonce, Guid.NewGuid(), owner)
+            .VerifyProtectedGraph(saved, [18, 19], hash));
+        Assert.Throws<InvalidDataException>(() => Command(protectedBasis, nonce, operation, Guid.NewGuid())
+            .VerifyProtectedGraph(saved, [18, 19], hash));
+        Assert.Throws<InvalidDataException>(() => Command(protectedBasis with
+            { Identity = identity with { ProtocolEpoch = Guid.NewGuid() } }, nonce, operation, owner)
+            .VerifyProtectedGraph(saved, [18, 19], hash));
+    }
+
+    [Fact]
     public void ScopedAppendUsesDisplayedOriginalAndCommonFifoWithoutLegacyFallback()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
@@ -108,12 +150,12 @@ public sealed class ExcelImportSqlSafetyTests
         var adapter = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlExcelAppendCommand.cs"));
         var apply = adapter.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal);
         var writeMarker = adapter.IndexOf("WriteMarker(conn, tx, sectionIds, digest);", apply, StringComparison.Ordinal);
-        var proof = adapter.IndexOf("ReadMarker(conn, tx, default)", writeMarker, StringComparison.Ordinal);
+        var proof = adapter.IndexOf("ReadMarker(conn, tx, default, readProtectedProof: false)", writeMarker, StringComparison.Ordinal);
         var receipt = adapter.IndexOf("return new(intent,", proof, StringComparison.Ordinal);
         Assert.True(apply >= 0 && writeMarker > apply && proof > writeMarker && receipt > proof);
-        var owner = adapter.IndexOf("ReadIndependentIdentity(conn, tx, id, default) != original.Identity", writeMarker, StringComparison.Ordinal);
+        var owner = adapter.IndexOf("ReadIndependentIdentity(conn, tx, id, default, out _, probe: false) != original.Identity", writeMarker, StringComparison.Ordinal);
         Assert.True(owner > writeMarker && owner < receipt, "Marker-side owner or admission drift must abort the receipt.");
-        Assert.Contains("ReadIndependentIdentity(conn, tx, contractId, token)", adapter[..apply]);
+        Assert.Contains("ReadIndependentIdentity(conn, tx, contractId, token, out var protectedGraph)", adapter[..apply]);
         var ownerReader = adapter[adapter.IndexOf("private static SqlSectionIdentity ReadIndependentIdentity", StringComparison.Ordinal)..
             adapter.IndexOf("private static string ExistingDigest", StringComparison.Ordinal)];
         Assert.Contains("SqlSectionOrderOriginal.OwnedIdentitySql", ownerReader);
@@ -126,8 +168,9 @@ public sealed class ExcelImportSqlSafetyTests
         Assert.Contains("!string.Equals(detail, key, StringComparison.Ordinal) || !seen.Add(key)", marker);
         Assert.Contains("SqlInteger.ReadInt64(reader, 1) != original.Identity.ContractId", marker);
         Assert.Contains("SqlInteger.ReadInt64(reader, 2) != original.Identity.ObjectId", marker);
-        Assert.Contains("seen.Count != expected.Count || reader.NextResult()", marker);
-        Assert.Contains("var marker = ReadMarker(conn, tx, token);", marker);
+        Assert.Contains("seen.Count != expected.Count", marker);
+        Assert.Contains("if (reader.NextResult()) throw", marker);
+        Assert.Contains("var marker = ReadMarker(conn, tx, token, readProtectedProof: original.RequiresProtectedGraph);", marker);
         var limit = marker.IndexOf("reader.GetChars(0, 0, null, 0, 0) > MaxSections * 22 + 256", StringComparison.Ordinal);
         Assert.True(limit >= 0 && limit < marker.IndexOf("var details = reader.GetString(0);", StringComparison.Ordinal));
         var route = Read("EstimateView.Import.Structured.cs");

@@ -59,19 +59,24 @@ internal static class SqlWriteGeneratedIds
 
     private const string FixtureColumnLookup = """
         FROM sys.columns
-        WHERE object_id=OBJECT_ID(N'dbo.gmc_write_operations',N'U') AND name=N'generated_identity'
+        WHERE object_id=OBJECT_ID(N'dbo.gmc_write_operations',N'U') AND name COLLATE Latin1_General_100_CI_AS=N'generated_identity'
         """;
     private const string FixtureColumnExists = "EXISTS(SELECT 1 " + FixtureColumnLookup + """
+         AND name COLLATE Latin1_General_100_BIN2=N'generated_identity'
+         AND DATALENGTH(name)=DATALENGTH(N'generated_identity')
          AND system_type_id=TYPE_ID(N'varbinary') AND user_type_id=system_type_id
          AND max_length=-1 AND is_nullable=1 AND is_computed=0)
         """;
     internal const string RequireFixtureColumnSql = "IF NOT " + FixtureColumnExists +
         " THROW 51006,'Generated identity slot is not installed for this fixture',1; ";
 
+    internal const string FixtureColumnProbeSql =
+        "SELECT CASE WHEN " + FixtureColumnExists + " THEN 1 WHEN EXISTS(SELECT 1 " +
+            FixtureColumnLookup + ") THEN -1 ELSE 0 END;";
+
     internal static bool IsFixtureColumnInstalled(SqlConnection conn, SqlTransaction tx, CancellationToken token)
     {
-        using var cmd = new SqlCommand("SELECT CASE WHEN " + FixtureColumnExists + " THEN 1 WHEN EXISTS(SELECT 1 " +
-            FixtureColumnLookup + ") THEN -1 ELSE 0 END;", conn, tx);
+        using var cmd = new SqlCommand(FixtureColumnProbeSql, conn, tx);
         using var cancel = SqlReadCancellation.Register(cmd, token);
         return DecodeFixtureColumnState(SqlReadCancellation.Scalar(cmd, token));
     }
@@ -89,10 +94,17 @@ internal static class SqlWriteGeneratedIds
     internal static byte[]? ReadPayload(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent,
         int payloadBytes, CancellationToken token)
     {
-        if (payloadBytes is <= 0 or > SqlWriteBinaryCodec.MaxPayloadBytes)
-            throw new InvalidDataException("Invalid generated identity payload size.");
         token.ThrowIfCancellationRequested();
-        using var cmd = new SqlCommand("IF NOT " + FixtureColumnExists + " " + """
+        using var cmd = new SqlCommand(ReadPayloadSql, conn, tx);
+        BindPayloadRead(cmd, intent, payloadBytes);
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        var payload = DecodePayloadRow(reader);
+        if (reader.NextResult()) throw new InvalidDataException("Unexpected generated identity result.");
+        return payload;
+    }
+
+    internal const string ReadPayloadSql = "IF NOT " + FixtureColumnExists + " " + """
                 SELECT CONVERT(varbinary(max),NULL) AS generated_identity;
             ELSE
                 EXEC sys.sp_executesql N'SELECT CASE WHEN DATALENGTH(generated_identity)=@size
@@ -101,17 +113,24 @@ internal static class SqlWriteGeneratedIds
                       AND request_hash=@hash AND receipt_version=1 AND outcome=1;',
                     N'@operation uniqueidentifier,@session uniqueidentifier,@hash binary(32),@size int',
                     @operation=@op,@session=@owner,@hash=@fingerprint,@size=@length;
-            """, conn, tx);
+            """;
+
+    internal static void BindPayloadRead(SqlCommand cmd, SqlWriteIntent intent, int payloadBytes)
+    {
+        if (payloadBytes is <= 0 or > SqlWriteBinaryCodec.MaxPayloadBytes)
+            throw new InvalidDataException("Invalid generated identity payload size.");
         cmd.Parameters.Add("@op", SqlDbType.UniqueIdentifier).Value = intent.OperationId;
         cmd.Parameters.Add("@owner", SqlDbType.UniqueIdentifier).Value = intent.ClientSessionId;
         cmd.Parameters.Add("@fingerprint", SqlDbType.Binary, 32).Value = Convert.FromHexString(intent.RequestFingerprint);
         cmd.Parameters.Add("@length", SqlDbType.Int).Value = payloadBytes;
-        using var cancel = SqlReadCancellation.Register(cmd, token);
-        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+    }
+
+    internal static byte[]? DecodePayloadRow(System.Data.Common.DbDataReader reader)
+    {
         if (reader.FieldCount != 1 || reader.GetName(0) != "generated_identity" || reader.GetFieldType(0) != typeof(byte[]))
             throw new InvalidDataException("Invalid generated identity result shape.");
         var payload = reader.Read() && !reader.IsDBNull(0) ? (byte[])reader.GetValue(0) : null;
-        if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Unexpected generated identity result.");
+        if (reader.Read()) throw new InvalidDataException("Unexpected generated identity result.");
         return payload;
     }
 

@@ -532,7 +532,10 @@ internal static class SqlSchema32NoteWriterChecks
             tx.Commit();
         }
         var rev = SqlServerDatabase.Revision(conn);
-        var epoch = SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32Fixture(cs, nonce);
+        var contractHeaderFixture = SqlSchema32ContractHeaderChecks.Enabled;
+        var epoch = contractHeaderFixture
+            ? SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32ContractHeaderFixture(cs, nonce)
+            : SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32Fixture(cs, nonce);
         Check(Equals(Scalar("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE enabled=1"),0),
             "Fixture installer must leave note admission disabled.");
         using (var installed = new SqlCommand("SELECT kind FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND enabled=0", conn))
@@ -540,7 +543,10 @@ internal static class SqlSchema32NoteWriterChecks
         {
             var actual = new HashSet<string>(StringComparer.Ordinal);
             while (reader.Read()) Check(actual.Add(reader.GetString(0)), "Duplicate installed fixture kind.");
-            Check(actual.SetEquals(SqlWriteProtocolAdmission.Fixture32Kinds), "Installed fixture kind set does not match executor admission.");
+            var expected = SqlWriteProtocolAdmission.Fixture32Kinds;
+            if (contractHeaderFixture)
+                expected = expected.Append(SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind);
+            Check(actual.SetEquals(expected), "Installed fixture kind set does not match executor admission.");
         }
         var legacyRefused = false;
         try { SqlWriteClientAdmission.RequireLegacyWorkspace(conn); }
@@ -1941,6 +1947,8 @@ internal static class SqlSchema32NoteWriterChecks
             Pass("s1_schema32_r31_first_linked_note_protected_receipt_recovery_and_rollback");
         }
         results.Add(SqlSchema32ObjectHeaderChecks.Run(cs,nonce,session,peer,contract));
+        if (contractHeaderFixture)
+            results.Add(SqlSchema32ContractHeaderChecks.Run(cs,nonce,session,peer,contract));
         results.Add(SqlSchema32EmptyAgreementCreateChecks.Run(cs,nonce,session,peer));
         var wpf = Environment.GetEnvironmentVariable("GMC_S1_WPF_CHECK_EXE");
         if (!string.IsNullOrWhiteSpace(wpf))

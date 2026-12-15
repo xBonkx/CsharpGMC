@@ -18,6 +18,11 @@ public partial class EstimateView
 
     private async void EditTitle_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedReadNonce is not null && !_doc.IsStage)
+        {
+            if (_estimate is { } owned) await EditScopedContractHeaderAsync(owned);
+            return;
+        }
         if (_estimate is not { } snapshot || !CanChangeHeader(snapshot, _serverRevision, false))
         {
             SetStatus("Документ заблокирован, изменился или занят сохранением.", true);

@@ -839,6 +839,18 @@ public static partial class SqlServerWorkspace
         }
         if (changes.Count == 0) return false;
 
+        WriteContractHeaderFields(conn, tx, id, changes);
+        if (legalEnabled && (linkChanged || legalChanged))
+            SqlServerAgreements.AttachNewDocument(conn, tx, id, requestedLegal,
+                validateNewAnnex: old.Kind != "main" && value.Kind == "main" ||
+                    linkChanged && value.Kind == "dop");
+        Log(conn, tx, "contract", id, "update", string.Join("; ", details), id, old.ObjectId);
+        return true;
+    }
+
+    private static void WriteContractHeaderFields(SqlConnection conn, SqlTransaction tx, long id,
+        IReadOnlyDictionary<string, object?> changes)
+    {
         var set = string.Join(", ", changes.Keys.Select(c => $"[{c}]=@{c}"));
         using var update = new SqlCommand($"UPDATE dbo.contracts SET {set} WHERE id=@id", conn, tx);
         update.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
@@ -849,13 +861,7 @@ public static partial class SqlServerWorkspace
             else if (after is long l) update.Parameters.AddWithValue($"@{field}", l);
             else update.Parameters.AddWithValue($"@{field}", after);
         }
-        if (update.ExecuteNonQuery() != 1) throw new DBConcurrencyException("Документ был удалён.");
-        if (legalEnabled && (linkChanged || legalChanged))
-            SqlServerAgreements.AttachNewDocument(conn, tx, id, requestedLegal,
-                validateNewAnnex: old.Kind != "main" && value.Kind == "main" ||
-                    linkChanged && value.Kind == "dop");
-        Log(conn, tx, "contract", id, "update", string.Join("; ", details), id, old.ObjectId);
-        return true;
+        if (SqlDmlCount.Execute(update) != 1) throw new DBConcurrencyException("Документ был удалён.");
     }
 
     /// <summary>

@@ -18,7 +18,11 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
 
     internal sealed record Original(SqlActChargeOriginal Header,string Digest,string AuditText,int LineCount,
         SqlServerKsContractScope.Scope? LegalScope=null,bool HasExtras=false,string? DeletionLinesDigest=null,
-        string? NativeLinesDigest=null,string? ReviewedContentDigest=null,long GrossAdjustmentCents=0);
+        string? NativeLinesDigest=null,string? ReviewedContentDigest=null,long GrossAdjustmentCents=0)
+    {
+        internal bool RequiresEditableSpecialDraft =>
+            GrossAdjustmentCents!=0 && Header.Identity.SpecialForm is not null;
+    }
     internal long ReceiptGrossAdjustmentCents => original.GrossAdjustmentCents;
     private readonly Original original;
     private readonly SqlWriteScopePlan scope;
@@ -50,7 +54,11 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
                     SqlWriteValue.From(original.ReviewedContentDigest))),protocolEpoch:h.Identity.Epoch);
         // Signature reads the entire displayed act and its current audit
         // dependencies. Other document edits keep the usual shared fences.
-        scope=new(SqlActChargeCommand.SharedScopeRequests(h)
+        var shared=SqlActChargeCommand.SharedScopeRequests(h);
+        // Draft discount policy also depends on the native object name.
+        if(original.RequiresEditableSpecialDraft)
+            shared=shared.Append(new(new(SqlWriteEntity.Object,h.Identity.ObjectId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared));
+        scope=new(shared
             .Append(new(new(SqlWriteEntity.Contract,h.Identity.ContractId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive))
             .Append(new(new(SqlWriteEntity.Act,h.ActId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive))
             .Concat(Intent.Expectations.Select(e=>SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared)))
@@ -86,6 +94,9 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
             ? SqlServerKsContractScope.Read(conn,contractId,32,token,tx,requireOverview:true) : null;
         var original=new Original(header,digest,audit,act.Lines,legal,hasExtras,
             ReviewedContentDigest:ReviewedContentDigest(details,sheet),GrossAdjustmentCents:act.GrossAdjustmentCents);
+        if(original.RequiresEditableSpecialDraft && (!details.SupportsAdjustment ||
+            header.Identity.SpecialForm!.Key=="dns"))
+            throw new SqlWriteDependencyException("Нет допустимой корректировки черновика особой формы КС-2.");
         if(!includeAudit) return original;
         // The display rounds quantities; bind the exact persisted rows to the same
         // Snapshot as the pre-sign audit (including already signed acts).
@@ -105,7 +116,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         long actId,bool signed,bool hasExtras,long grossAdjustmentCents,CancellationToken token=default)=>
         SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,[SqlActChargeField.Pnr],token,
             requireUnstaged:true,expectedSigned:signed,allowExtras:hasExtras,captureUnselected:true,
-            allowSpecialForms:true,expectedGrossAdjustmentCents:grossAdjustmentCents).Single();
+            allowSpecialForms:true,expectedGrossAdjustmentCents:grossAdjustmentCents,allowAdjustedSpecialForms:true).Single();
 
     internal static string ProjectionDigest(SqlServerActs.ActInfo act,SqlServerActs.ActDetails details,
         SqlServerActs.ActSheetData sheet)
@@ -198,6 +209,21 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
             original.NativeLinesDigest!=SqlActLifecycleCommand.ReadNativeDeletionLines(
                 conn,tx,h.ActId,original.LineCount))
             throw new SqlWriteDependencyException("КС-2 изменилась после проверки. Обновите акт и подтвердите подпись заново.");
+        if(original.RequiresEditableSpecialDraft)
+        {
+            // Both transitions need an admitted editor; a newly signed act
+            // must also have a legal path back to an editable draft.
+            using var admission=new SqlCommand("""
+                SELECT CONVERT(bit,CASE WHEN EXISTS(
+                    SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2 AND enabled=1
+                ) THEN 1 ELSE 0 END);
+                """,conn,tx);
+            admission.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlActAdjustmentCommand.FixtureKind;
+            if(admission.ExecuteScalar() is not true)
+                throw new SqlWriteDependencyException("Корректировка черновика особой формы КС-2 не допущена.");
+            if(desired)
+                RequireEditableDraft(SqlActAdjustmentCommand.Read(conn,tx,h.Identity.ContractId,h.ActId),h.Identity);
+        }
         var financialSettings=ReadNativeFinancialSettings(conn,tx,h.Identity.ContractId,h.ActId);
         if(SqlServerActs.ApplySignature(conn,tx,h.ActId,h.Identity.ContractId,h.Identity.ActNumber,
             h.Identity.Signed,desired,schema31:true,verifyNativeAudit:true) is { } error)
@@ -220,7 +246,25 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
             throw new InvalidDataException("Signature changed reviewed content outside the intended fields.");
         if(ReadNativeFinancialSettings(conn,tx,h.Identity.ContractId,h.ActId)!=financialSettings)
             throw new InvalidDataException("Signature changed the native VAT rate or act rounding.");
+        if(!desired && original.RequiresEditableSpecialDraft)
+        {
+            // Prove the reopened act can enter the existing adjustment path
+            // under this transaction. Failure must roll back signature and audit.
+            var draftInfo=SqlServerActs.ActsOfVersion(conn,h.Identity.ContractId,tx,32)
+                .SingleOrDefault(a=>a.Id==h.ActId)
+                ?? throw new SqlWriteDependencyException("Не найден черновик особой формы КС-2.");
+            var draft=SqlActAdjustmentCommand.FromProjection(conn,tx,h.Identity.ContractId,h.ActId,
+                draftInfo,afterDetails,afterSheet);
+            RequireEditableDraft(draft,after.Identity);
+        }
         return new(intent,intent.Changes.Select(change=>new SqlWriteAppliedChange(change.Target,change.Expected,
             change.Target==Target(h.ActId)?SqlWriteValue.From(after.Identity.Signed):SqlWriteValue.From(after.Identity.Discount))));
+    }
+
+    private void RequireEditableDraft(SqlActAdjustmentCommand.Original draft,SqlActChargeOriginal.Scope expected)
+    {
+        if(!draft.Identity.SameNative(expected) || draft.GrossAdjustmentCents!=original.GrossAdjustmentCents ||
+            draft.NativeLinesDigest!=original.NativeLinesDigest)
+            throw new SqlWriteDependencyException("Изменились исходные данные для корректировки черновика КС-2.");
     }
 }

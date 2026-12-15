@@ -85,7 +85,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     {
         var header=SqlActChargeOriginal.ReadGroup(conn,tx,contract,act,[SqlActChargeField.Pnr],token,
             requireUnstaged:true,captureUnselected:true,allowSpecialForms:true,
-            expectedGrossAdjustmentCents:grossAdjustmentCents).Single();
+            expectedGrossAdjustmentCents:grossAdjustmentCents,allowAdjustedSpecialForms:true).Single();
         var h=header.Identity;
         var fields=SqlActChargeOriginal.UnselectedFields([SqlActChargeField.Pnr]);
         double Amount(SqlActChargeField field)
@@ -206,7 +206,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
             protectedHeader,tagId,info.GrossAdjustmentCents);
     }
 
-    private static Original Read(SqlConnection conn,SqlTransaction tx,long contract,long act,CancellationToken token=default)=>
+    internal static Original Read(SqlConnection conn,SqlTransaction tx,long contract,long act,CancellationToken token=default)=>
         Read(conn,tx,contract,act,out _,token);
 
     private static Original Read(SqlConnection conn,SqlTransaction tx,long contract,long act,

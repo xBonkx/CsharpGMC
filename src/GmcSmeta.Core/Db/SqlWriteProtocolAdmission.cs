@@ -138,10 +138,12 @@ internal static class SqlWriteProtocolAdmission
         { SqlServerWorkspace.SqlObjectHeaderCommand.FixtureKind, adapter => adapter is SqlServerWorkspace.SqlObjectHeaderCommand h && !h.IsEmptyMode ? h.FixtureNonce : null },
         { SqlServerWorkspace.SqlObjectHeaderCommand.EmptyModeFixtureKind, adapter => adapter is SqlServerWorkspace.SqlObjectHeaderCommand h && h.IsEmptyMode ? h.FixtureNonce : null },
         { SqlOwnedEmptyAgreementCreate.FixtureKind, adapter => (adapter as SqlOwnedEmptyAgreementCreate)?.FixtureNonce },
+        { SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind, adapter => (adapter as SqlServerWorkspace.SqlContractHeaderCommand)?.FixtureNonce },
         { SqlServerWorkspace.SqlContractLockCommand.FixtureKind, adapter => (adapter as SqlServerWorkspace.SqlContractLockCommand)?.FixtureNonce },
     };
 
-    internal static IEnumerable<string> Fixture32Kinds => Fixture32.Keys;
+    internal static IEnumerable<string> Fixture32Kinds => Fixture32.Keys.Where(kind =>
+        kind != SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind);
     internal static bool IsFixture32Kind(string kind) => Fixture32.ContainsKey(kind);
 
     // Row equality alone accepts converted protocol values or a nullable /
@@ -159,14 +161,14 @@ internal static class SqlWriteProtocolAdmission
     internal static string BindAdapterManifest(SqlCommand command, IReadOnlyList<string> kinds, bool requireDisabled) =>
         BindAdapterManifest(command, kinds, requireDisabled, allowLinkedNoteExtension: false);
 
-    private static readonly string[] Schema32PreviousKinds = Fixture32.Keys
+    private static readonly string[] Schema32PreviousKinds = Fixture32Kinds
         .Where(kind => kind != SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind).ToArray();
 
-    // Exactly the previous 43 keys or those same keys plus the one reviewed
-    // extension. Do not silently widen this compatibility rule on later additions.
+    // Exactly the historical 43, ordinary 44, or an explicitly installed
+    // 45 with both reviewed extensions. A header may never replace linked note.
     internal static string BindSchema32RuntimeManifest(SqlCommand command)
     {
-        if (Schema32PreviousKinds.Length != 43 || Fixture32.Count != 44 ||
+        if (Schema32PreviousKinds.Length != 43 || Fixture32.Count != 45 ||
             !Fixture32.ContainsKey(SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind))
             throw new InvalidOperationException("Re-review the exact schema32 runtime manifest versions.");
         return BindAdapterManifest(command, Schema32PreviousKinds, requireDisabled: false, allowLinkedNoteExtension: true);
@@ -191,14 +193,18 @@ internal static class SqlWriteProtocolAdmission
         var exactCount = "@manifestKindCount";
         if (allowLinkedNoteExtension)
         {
-            // Complete binary coverage of the prior set plus total cardinality
-            // excludes extra/duplicate rows, even if they do not have version 2.
-            // Only a binary-exact version-2 extension may increase the count.
-            command.Parameters.Add("@manifestLinkedNoteKind", SqlDbType.NVarChar, 64).Value =
-                SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind;
-            exactCount = "(@manifestKindCount + CASE WHEN EXISTS(SELECT 1 FROM dbo.gmc_write_adapters " +
-                "WHERE protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(@manifestLinkedNoteKind) " +
-                "AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestLinkedNoteKind)) THEN 1 ELSE 0 END)";
+            // Prior binary coverage and total cardinality reject surplus and
+            // aliases. The second extension only counts when the first exists.
+            string BindExtension(string parameter, string kind)
+            {
+                command.Parameters.Add(parameter, SqlDbType.NVarChar, 64).Value = kind;
+                return "EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(" +
+                    parameter + ") AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128)," + parameter + "))";
+            }
+            var linkedNote = BindExtension("@manifestLinkedNoteKind", SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind);
+            var contractHeader = BindExtension("@manifestContractHeaderKind", SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind);
+            exactCount = "(@manifestKindCount + CASE WHEN " + linkedNote + " THEN CASE WHEN " + contractHeader +
+                " THEN 2 ELSE 1 END ELSE 0 END)";
         }
         return NativeAdapterRegistryPredicate + " AND (SELECT COUNT(*) FROM dbo.gmc_write_adapters)=" + exactCount + " AND " +
             "NOT EXISTS(SELECT DATALENGTH(expected.kind),CONVERT(varbinary(128),expected.kind) FROM (VALUES " +

@@ -13,7 +13,9 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
     internal const string FixtureKind = "fixture32_excel_append";
     private const int MaxRows = 100_000;
     private const int MaxSections = 10_000;
-    internal sealed record Original(SqlSectionIdentity Identity, string Digest);
+    private const int Sha256Bytes = 32;
+    private static readonly System.Text.UTF8Encoding StrictUtf8 = new(false, true);
+    internal sealed record Original(SqlSectionIdentity Identity, string Digest, bool RequiresProtectedGraph = false);
     internal string FixtureNonce { get; }
     internal SqlWriteIntent Intent { get; }
     public string Kind => FixtureKind;
@@ -21,6 +23,7 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
     private readonly IReadOnlyList<ExcelImportBlock> blocks;
     private readonly IReadOnlyList<string> keys;
     private readonly string payloadDigest;
+    private readonly int sectionCount;
     private readonly SqlWriteScopePlan scope;
 
     private SqlExcelAppendCommand(string nonce, Original original, string sourceFile,
@@ -37,6 +40,7 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
         _ = SqlServerExcelAppend.ValidateInput(sourceFile, submitted, default);
         // Preview DTOs are mutable. Detach exactly the fields used by append.
         blocks = Array.AsReadOnly(submitted.Select(CopyBlock).ToArray());
+        sectionCount = blocks.Sum(b => b.Sections.Count);
         keys = SqlServerExcelAppend.ValidateInput(sourceFile, blocks, default);
         payloadDigest = SqlActSignatureCommand.Digest(new { Keys = keys, Blocks = blocks });
         var id = original.Identity.ContractId;
@@ -46,7 +50,9 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
             original.Identity.Dependencies().Concat([
                 new(new(SqlWriteEntity.Contract, id, "excel_append_original"), SqlWriteValue.From(original.Digest)),
                 new(new(SqlWriteEntity.Contract, id, "excel_append_payload"), SqlWriteValue.From(payloadDigest))
-            ]), protocolEpoch: original.Identity.ProtocolEpoch);
+            ]).Concat(original.RequiresProtectedGraph
+                ? [new(new(SqlWriteEntity.Contract, id, "excel_append_protected_graph"), SqlWriteValue.From(true))]
+                : Array.Empty<SqlWriteExpectation>()), protocolEpoch: original.Identity.ProtocolEpoch);
         scope = new(original.Identity.IdentityScopes().Concat([
             new(new(SqlWriteEntity.Contract, id, SqlWriteScopeRole.Aggregate), SqlWriteLockMode.Exclusive)
         ]));
@@ -93,13 +99,14 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
     internal static Original ReadOriginal(SqlConnection conn, SqlTransaction tx, long contractId,
         CancellationToken token = default)
     {
-        var identity = ReadIndependentIdentity(conn, tx, contractId, token);
-        return new(identity, ExistingDigest(conn, tx, contractId, excludeAdded: false, token));
+        var identity = ReadIndependentIdentity(conn, tx, contractId, token, out var protectedGraph);
+        return new(identity, ExistingDigest(conn, tx, contractId, excludeAdded: false, token), protectedGraph);
     }
 
     private static SqlSectionIdentity ReadIndependentIdentity(SqlConnection conn, SqlTransaction tx, long id,
-        CancellationToken token)
+        CancellationToken token, out bool protectedGraph, bool probe = true)
     {
+        protectedGraph = false;
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, id, token);
         // Keep the shared typed admission first, then drain the existing
         // append-specific dependency guard in the same command.
@@ -117,13 +124,22 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
                     EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id) OR
                     EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)))
               THROW 51007,'Excel append requires an independent unlinked draft',1;
-            """, conn, tx);
+            """ + (probe ? "\n" + SqlWriteGeneratedIds.FixtureColumnProbeSql : ""), conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
         try
         {
             using var cancel = SqlReadCancellation.Register(cmd, token);
             using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
             var identity = SqlSectionIdentity.ReadOwned(reader, id, token);
+            if (probe)
+            {
+                if (!reader.NextResult() || reader.FieldCount != 1 || !reader.Read())
+                    throw new SqlWriteDependencyException("Не подтверждён формат защищённой квитанции добавления Excel.");
+                try { protectedGraph = SqlWriteGeneratedIds.DecodeFixtureColumnState(reader.GetValue(0)); }
+                catch (InvalidDataException)
+                { throw new SqlWriteDependencyException("Повреждён формат защищённой квитанции добавления Excel."); }
+                if (reader.Read()) throw new SqlWriteDependencyException("Неоднозначный формат защищённой квитанции добавления Excel.");
+            }
             if (reader.NextResult() || !Eligible(identity))
                 throw new SqlWriteDependencyException("Добавление Excel пока доступно только для независимого черновика КП.");
             token.ThrowIfCancellationRequested();
@@ -149,7 +165,7 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
     }
 
     private static string ImportedDigest(SqlConnection conn, SqlTransaction tx, long id,
-        string sectionIds, CancellationToken token)
+        string sectionIds, CancellationToken token, bool exactText)
     {
         using var cmd = new SqlCommand("""
             SELECT s.* FROM dbo.systems s JOIN OPENJSON(@sections) WITH (id bigint '$') n ON n.id=s.id
@@ -160,12 +176,12 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
             """, conn, tx) { CommandTimeout = 180 };
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
         cmd.Parameters.Add("@sections", SqlDbType.NVarChar, -1).Value = sectionIds;
-        return DigestRows(cmd, token);
+        return DigestRows(cmd, token, exactText);
     }
 
     // Same streaming row framing as the existing stage-rest digest, without
     // retaining a second full Undo snapshot or workbook-sized JSON string.
-    private static string DigestRows(SqlCommand cmd, CancellationToken token)
+    private static string DigestRows(SqlCommand cmd, CancellationToken token, bool exactText = false)
     {
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
@@ -183,7 +199,17 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
                     throw new SqlWriteDependencyException("Исходный состав КП превышает проверенный предел импорта.");
                 reader.GetValues(fields);
                 for (var i = 0; i < fields.Length; i++)
+                {
                     if (fields[i] is DBNull) fields[i] = null!;
+                    // JSON replaces unpaired surrogates. Reject them rather than let two
+                    // distinct SQL UTF-16 values justify the same protected digest.
+                    else if (exactText && fields[i] is string value)
+                    {
+                        try { _ = StrictUtf8.GetByteCount(value); }
+                        catch (System.Text.EncoderFallbackException)
+                        { throw new SqlWriteDependencyException("Защищённая квитанция Excel требует корректных строк UTF-16."); }
+                    }
+                }
                 JsonSerializer.Serialize(stream, fields);
                 stream.WriteByte(0x0a);
             }
@@ -208,17 +234,21 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
         if (ReadOriginal(conn, tx, id) != original)
             throw new SqlWriteDependencyException("Исходное КП изменилось; повторите импорт после обновления.");
         SqlServerExcelAppend.ApplyInTransaction(conn, tx, id, blocks, keys, default);
-        var sectionIds = JsonSerializer.Serialize(ReadAddedIds(conn, tx));
-        var digest = ImportedDigest(conn, tx, id, sectionIds, default);
+        var addedIds = ReadAddedIds(conn, tx);
+        var sectionIds = JsonSerializer.Serialize(addedIds);
+        var digest = ImportedDigest(conn, tx, id, sectionIds, default, original.RequiresProtectedGraph);
         WriteMarker(conn, tx, sectionIds, digest);
         SqlServerExcelPositionBatch.Verify(conn, tx, default);
-        if (ReadIndependentIdentity(conn, tx, id, default) != original.Identity ||
+        if (ReadIndependentIdentity(conn, tx, id, default, out _, probe: false) != original.Identity ||
             ExistingDigest(conn, tx, id, excludeAdded: true, default) != original.Digest ||
-            ReadMarker(conn, tx, default) != (sectionIds, digest) ||
-            ImportedDigest(conn, tx, id, sectionIds, default) != digest)
+            ReadMarker(conn, tx, default, readProtectedProof: false) != (sectionIds, digest) ||
+            ImportedDigest(conn, tx, id, sectionIds, default, original.RequiresProtectedGraph) != digest)
             throw new DBConcurrencyException("Добавление Excel изменило исходный документ или квитанцию.");
         var change = intent.Changes.Single();
-        return new(intent, [new(change.Target, SqlWriteValue.From(null), SqlWriteValue.From(intent.OperationId.ToString("N")))]);
+        return new(intent, [new(change.Target, SqlWriteValue.From(null), SqlWriteValue.From(intent.OperationId.ToString("N")))])
+        {
+            GeneratedIdentity = original.RequiresProtectedGraph ? EncodeProtectedGraph(addedIds, digest) : null
+        };
     }
 
     private long[] ReadAddedIds(SqlConnection conn, SqlTransaction tx)
@@ -232,7 +262,7 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
             if (ids.Count >= MaxSections) throw new DBConcurrencyException("Слишком много новых разделов.");
             ids.Add(SqlInteger.ReadInt64(reader, 0));
         }
-        if (ids.Count != blocks.Sum(b => b.Sections.Count) || ids.Any(id => id <= 0) || reader.NextResult())
+        if (ids.Count != sectionCount || ids.Any(id => id <= 0) || reader.NextResult())
             throw new DBConcurrencyException("Неполная карта новых разделов Excel.");
         return ids.ToArray();
     }
@@ -253,20 +283,25 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
         if (SqlDmlCount.Execute(cmd) != 1) throw new DBConcurrencyException("Не записана квитанция добавления Excel.");
     }
 
-    private (string Sections, string Digest) ReadMarker(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    private (string Sections, string Digest) ReadMarker(SqlConnection conn, SqlTransaction tx, CancellationToken token,
+        bool readProtectedProof)
     {
         using var cmd = new SqlCommand("""
-            SELECT TOP(2) details FROM dbo.change_log
+            SELECT TOP(2) details
+            """ + (original.RequiresProtectedGraph ? ",entity,action" : "") + """
+             FROM dbo.change_log
             WHERE entity=N'contract' AND action=N'excel_append_operation'
               AND entity_id=@id AND contract_id=@id AND object_id=@object
               AND LEFT(details,LEN(@prefix)) COLLATE Latin1_General_100_BIN2=@prefix
             ORDER BY id;
             SELECT details,entity_id,object_id,entity,action FROM dbo.change_log
             WHERE contract_id=@id AND entity=N'contract' AND action=N'excel_append';
-            """, conn, tx);
+            """ + (readProtectedProof ? "\n" + SqlWriteGeneratedIds.ReadPayloadSql : ""), conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = original.Identity.ContractId;
         cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = original.Identity.ObjectId;
         cmd.Parameters.Add("@prefix", SqlDbType.NVarChar, 128).Value = MarkerPrefix;
+        if (readProtectedProof)
+            SqlWriteGeneratedIds.BindPayloadRead(cmd, Intent, ProtectedGraphBytes);
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         if (!reader.Read() || reader.IsDBNull(0))
@@ -274,6 +309,9 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
         if (reader.GetChars(0, 0, null, 0, 0) > MaxSections * 22 + 256)
             throw new SqlWriteDependencyException("Слишком большая квитанция добавления Excel.");
         var details = reader.GetString(0);
+        if (original.RequiresProtectedGraph &&
+            (reader.GetString(1) != "contract" || reader.GetString(2) != "excel_append_operation"))
+            throw new SqlWriteDependencyException("Изменён тип квитанции добавления Excel.");
         if (reader.Read() || !reader.NextResult() || !details.StartsWith(MarkerPrefix, StringComparison.Ordinal))
             throw new SqlWriteDependencyException("Неоднозначная квитанция добавления Excel.");
         var tail = details[MarkerPrefix.Length..];
@@ -284,7 +322,7 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
         long[]? ids;
         try { ids = JsonSerializer.Deserialize<long[]>(sections); }
         catch (JsonException) { throw new SqlWriteDependencyException("Некорректная карта новых разделов Excel."); }
-        if (ids is null || ids.Length != blocks.Sum(b => b.Sections.Count) || ids.Length > MaxSections ||
+        if (ids is null || ids.Length != sectionCount || ids.Length > MaxSections ||
             ids.Any(id => id <= 0) || !ids.SequenceEqual(ids.Distinct().OrderBy(id => id)))
             throw new SqlWriteDependencyException("Неполная карта новых разделов Excel.");
         // The operation marker and the ordinary duplicate-import audit keys
@@ -306,16 +344,50 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
                 reader.IsDBNull(4) || reader.GetString(4) != "excel_append")
                 throw new SqlWriteDependencyException("Изменена или задвоена история добавления Excel.");
         }
-        if (seen.Count != expected.Count || reader.NextResult())
+        if (seen.Count != expected.Count)
             throw new SqlWriteDependencyException("Неполная история добавления Excel.");
-        return (sections, tail[..separator]);
+        var digest = tail[..separator];
+        if (readProtectedProof)
+        {
+            try
+            {
+                if (!reader.NextResult()) throw new InvalidDataException("Missing protected Excel append proof.");
+                VerifyProtectedGraph(SqlWriteGeneratedIds.DecodePayloadRow(reader), ids, digest);
+            }
+            catch (InvalidDataException)
+            { throw new SqlWriteDependencyException("Не подтверждён исходный состав добавления Excel."); }
+        }
+        if (reader.NextResult()) throw new InvalidDataException("Unexpected Excel append receipt results.");
+        return (sections, digest);
+    }
+
+    private int ProtectedGraphBytes => SqlWriteGeneratedIds.PayloadBytes(sectionCount) + Sha256Bytes;
+
+    internal byte[] EncodeProtectedGraph(long[] ids, string digest)
+    {
+        if (ids.Length != sectionCount || digest.Length != 2 * Sha256Bytes)
+            throw new InvalidDataException("Invalid protected Excel append graph shape.");
+        var payload = SqlWriteGeneratedIds.Encode(Intent, FixtureNonce, ids);
+        Array.Resize(ref payload, ProtectedGraphBytes);
+        Convert.FromHexString(digest).CopyTo(payload, payload.Length - Sha256Bytes);
+        return payload;
+    }
+
+    internal void VerifyProtectedGraph(byte[]? payload, long[] ids, string digest)
+    {
+        if (payload?.Length != ProtectedGraphBytes)
+            throw new InvalidDataException("Missing or malformed protected Excel append graph.");
+        var savedIds = SqlWriteGeneratedIds.Decode(payload[..^Sha256Bytes], Intent, FixtureNonce, sectionCount);
+        if (!ids.AsSpan().SequenceEqual(savedIds) ||
+            !string.Equals(digest, Convert.ToHexString(payload.AsSpan()[^Sha256Bytes..]), StringComparison.Ordinal))
+            throw new InvalidDataException("Excel append marker differs from the original protected graph.");
     }
 
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(
         SqlConnection conn, SqlTransaction tx, CancellationToken token)
     {
-        var marker = ReadMarker(conn, tx, token);
-        if (ImportedDigest(conn, tx, original.Identity.ContractId, marker.Sections, token) != marker.Digest)
+        var marker = ReadMarker(conn, tx, token, readProtectedProof: original.RequiresProtectedGraph);
+        if (ImportedDigest(conn, tx, original.Identity.ContractId, marker.Sections, token, original.RequiresProtectedGraph) != marker.Digest)
             throw new SqlWriteDependencyException("Записанные разделы Excel уже изменились.");
         return new Dictionary<SqlWriteTarget, SqlWriteValue>
         {

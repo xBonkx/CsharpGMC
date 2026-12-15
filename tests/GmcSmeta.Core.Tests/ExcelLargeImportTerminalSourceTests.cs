@@ -74,6 +74,23 @@ public sealed class ExcelLargeImportTerminalSourceTests
     }
 
     [Fact]
+    public void ScopedAppendBatchesProtectedEvidenceWithoutAnExtraProviderRead()
+    {
+        var append = Source("SqlExcelAppendCommand.cs");
+        Assert.Contains("""probe ? "\n" + SqlWriteGeneratedIds.FixtureColumnProbeSql""", append);
+        Assert.Contains("""readProtectedProof ? "\n" + SqlWriteGeneratedIds.ReadPayloadSql""", append);
+        Assert.Contains("readProtectedProof: original.RequiresProtectedGraph", append);
+        var recovery = append[append.IndexOf("private (string Sections, string Digest) ReadMarker", StringComparison.Ordinal)..];
+        Assert.Equal(2, recovery.Split("SqlReadCancellation.ExecuteReader(", StringSplitOptions.None).Length);
+        Assert.True(recovery.IndexOf("VerifyProtectedGraph(SqlWriteGeneratedIds.DecodePayloadRow", StringComparison.Ordinal) <
+            recovery.IndexOf("ImportedDigest(conn, tx", StringComparison.Ordinal));
+        var probe = Source("SqlWriteGeneratedIds.cs");
+        Assert.Contains("name COLLATE Latin1_General_100_BIN2=N'generated_identity'", probe);
+        Assert.Contains("DATALENGTH(name)=DATALENGTH(N'generated_identity')", probe);
+        Assert.Contains("DATALENGTH(generated_identity)=@size", probe);
+    }
+
+    [Fact]
     public void LargeAppendStagesLastChildInTheSameNativeBatchAndRejectsLateInvalidInput()
     {
         var block=new ExcelImportBlock { Sheet="Смета", FirstRow=2,LastRow=6003 };
