@@ -154,7 +154,12 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("token, includeCostNote: true, expectedEpoch: cursor.ProtocolEpoch",scoped);
         Assert.Contains("requireInEstimate: true",scoped);
         Assert.Contains("allowSignedPurchase: (fields & ~(SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost)) == 0 && !includeEstimateFields",shared);
-        Assert.Contains("includeSignedPurchase: pending?.Adapter is SqlPurchasePriceKeyCommand",Read("EstimateView.ScopedDiscount.cs","GmcSmeta.App"));
+        Assert.Contains("document.Locked ? SqlPositionFeedFields.PurchasePrice",shared);
+        Assert.Contains("includeEstimateFields: !document.Locked",shared);
+        var readback=Read("EstimateView.ScopedDiscount.cs","GmcSmeta.App");
+        Assert.Contains("ReadScopedCells(conn, tx, nonce, _contractId, document, ct,",readback);
+        Assert.Contains("planning.Field is SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell",readback);
+        Assert.Contains("pending.Intent.Changes.Select(change => change.Target.Id), field, ct, expectedEpoch: cursor.ProtocolEpoch",readback);
         Assert.Contains("requireInEstimate: RequiresInEstimate",Read("Db/SqlPurchasePriceKeyCommand.cs"));
         Assert.Contains("!TrySubmitScopedMaterialsCell(scopedRow",code);
         Assert.Contains("ActiveEstimateDeleteWriter() => _scopedReadNonce is null",

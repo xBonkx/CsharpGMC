@@ -13,7 +13,7 @@ public sealed class MaterialsSnapshotProjectionTests
     };
     private static string Context(string suppliers) => JsonSerializer.Serialize(
         Enumerable.Range(0,13).Select(i=>i==3?suppliers:"[]").ToArray());
-    private static CellWriteBaseline Image(bool sql=true, string? context=null)
+    private static CellWriteBaseline Image(bool sql=true, string? context=null, bool duplicateProcurement=false)
     {
         var tables=new Dictionary<string,List<Dictionary<string,object?>>>
         {
@@ -24,6 +24,8 @@ public sealed class MaterialsSnapshotProjectionTests
             ["procurement"]=[new(){["position_id"]=8L,["cost_price"]=7.5d,["supplier_id"]=42L}]
         };
         tables["positions"][1]["parent_id"]=7L;
+        if (duplicateProcurement)
+            tables["procurement"].Add(new(tables["procurement"][0]));
         return new CellWriteBaseline(new UndoSnapshot(1,tables,sql),context??Context("[{\"id\":42,\"name\":\"Поставщик\"}]"));
     }
     private static CostMaterialsData? Project(CellWriteBaseline image) =>
@@ -87,8 +89,7 @@ public sealed class MaterialsSnapshotProjectionTests
     [Fact]
     public void AmbiguousProcurementOrSupplierFallsBack()
     {
-        var duplicate=Image();((List<Dictionary<string,object?>>)duplicate.Snapshot.Rows("procurement")).Add(new(duplicate.Snapshot.Rows("procurement")[0]));
-        Assert.Null(Project(duplicate));
+        Assert.Null(Project(Image(duplicateProcurement:true)));
         Assert.Null(Project(Image(context:Context("[{\"id\":42,\"name\":\"a\"},{\"id\":42,\"name\":\"b\"}]"))));
     }
     [Fact]
