@@ -257,10 +257,14 @@ public static partial class SqlServerStages
     // One transaction-local plan for both the legacy refresh and the scoped
     // confirmation. It is never cached across a change of quantities.
     private static void RefreshMoneyForStages(SqlConnection conn, SqlTransaction tx, long fullId,
-        IEnumerable<long> stageIds, bool verify = false)
+        IEnumerable<long> stageIds, bool verify = false, List<StageMoneyRefresh>? deferred = null)
     {
         foreach (var ids in stageIds.Distinct().Chunk(250))
-            ApplyStageMoneyRefresh(conn, tx, fullId, ReadStageMoneyRefresh(conn, tx, fullId, ids), verify);
+        {
+            var plans = ReadStageMoneyRefresh(conn, tx, fullId, ids);
+            ApplyStageMoneyRefresh(conn, tx, fullId, plans, verify && deferred is null);
+            if (verify) deferred?.AddRange(plans);
+        }
     }
 
     private static IReadOnlyList<StageMoneyRefresh> ReadStageMoneyRefresh(SqlConnection conn, SqlTransaction tx,
@@ -281,7 +285,7 @@ public static partial class SqlServerStages
             {
                 var id = SqlInteger.ReadInt64(reader, 0);
                 var header = ReadStageMoneyRefreshHeader(reader, 1);
-                fullMode = header.FullMode.Value as string ?? "";
+                fullMode = reader.IsDBNull(7) ? "" : reader.GetString(7);
                 fullSmr = Amount(reader, 8);
                 fullTransport = Amount(reader, 9);
                 fullPnr = Amount(reader, 10);
@@ -327,19 +331,14 @@ public static partial class SqlServerStages
     {
         if (plans.Count == 0) return;
         var pending = new List<SqlBatchCommand>(128);
-        var expected = verify ? new Dictionary<long, StageMoneyRefresh>() : null;
-        var systemAmounts = verify && plans.Any(p => p.Systems is not null)
-            ? new Dictionary<long, IReadOnlyDictionary<long, decimal>>() : null;
         foreach (var amounts in plans)
         {
             var stageId = amounts.StageId;
-            expected?.Add(stageId, amounts);
             // Preserve the original ordering of system and contract writes.
             if (amounts.Systems is { } systems)
             {
                 FlushWrites();
                 WriteStageSystemAmounts(conn, tx, stageId, systems);
-                systemAmounts?.Add(stageId, systems);
             }
             var update = new SqlBatchCommand(
                 "UPDATE dbo.contracts SET " + (amounts.Smr is not null ? "smr_amount=@smr, " : "") +
@@ -354,8 +353,8 @@ public static partial class SqlServerStages
             if (pending.Count == 128) FlushWrites();
         }
         FlushWrites();
-        if (expected is not null)
-            VerifyRefreshedStageMoney(conn, tx, fullId, expected, systemAmounts);
+        if (verify)
+            VerifyRefreshedStageMoney(conn, tx, fullId, plans);
 
         void FlushWrites()
         {
@@ -369,9 +368,13 @@ public static partial class SqlServerStages
     // Reuse the exact amounts already calculated for DML; no second money
     // formula or material scan. Scoped creation requests this native readback.
     private static void VerifyRefreshedStageMoney(SqlConnection conn, SqlTransaction tx, long fullId,
-        Dictionary<long, StageMoneyRefresh> expected,
-        Dictionary<long, IReadOnlyDictionary<long, decimal>>? systems)
+        IReadOnlyList<StageMoneyRefresh> plans)
     {
+        if (plans.Count == 0) return;
+        var expected = plans.ToDictionary(p => p.StageId);
+        var systems = plans.Any(p => p.Systems is not null)
+            ? plans.Where(p => p.Systems is not null).ToDictionary(p => p.StageId, p => p.Systems!)
+            : null;
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
         var names = AddStageMoneyIds(cmd, expected.Keys.ToArray());
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
