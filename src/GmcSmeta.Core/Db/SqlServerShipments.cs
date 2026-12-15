@@ -613,6 +613,7 @@ public static partial class SqlServerShipments
     {
         if (rows is null || rows.Count == 0)
             return SqlServerDatabase.SaveResult.Fail("Нет строк для добавления.", expectedRevision);
+        rows = rows.ToArray(); // Freeze the complete input before validation/DML/readback.
         if (rows.Any(r => r.PositionId <= 0 || r.Qty <= Eps) ||
             rows.Select(r => r.PositionId).Distinct().Count() != rows.Count)
             return SqlServerDatabase.SaveResult.Fail("Список содержит неверные или повторные позиции.", expectedRevision);
