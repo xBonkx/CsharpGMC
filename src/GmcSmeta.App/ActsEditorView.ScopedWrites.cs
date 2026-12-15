@@ -547,12 +547,15 @@ public partial class ActsEditorView
         SetStatus("Дождитесь подтверждения операции S-01.",true);
     }
 
+    private bool ScopedPendingOwnerCurrent(ScopedPending pending) =>
+        pending.ConnectionString==_connectionString && pending.Nonce==_scopedReadNonce &&
+        pending.ContractId==_contractId && pending.ActId==_actId &&
+        IsLoaded && pending.Owner.IsLoaded && ReferenceEquals(pending.Owner,Window.GetWindow(this));
+
     private async Task RunScopedActWriteAsync(ScopedPending pending,bool reconcileOnly)
     {
         if(!ReferenceEquals(_scopedPending,pending) || _inSave) return;
-        if(pending.ConnectionString!=_connectionString || pending.Nonce!=_scopedReadNonce ||
-            pending.ContractId!=_contractId || pending.ActId!=_actId ||
-            !pending.Owner.IsLoaded || !ReferenceEquals(pending.Owner,Window.GetWindow(this)))
+        if(!ScopedPendingOwnerCurrent(pending))
         {
             SetStatus("Изменился исходный владелец операции S-01. Не повторяйте ввод.",true);
             return;
@@ -570,6 +573,7 @@ public partial class ActsEditorView
         var unknown=reconcileOnly;
         var applied=false;
         var historyUnavailable=false;
+        ContractCellSaveQueue? queue=null;
         try
         {
             // The input action owns the reservation synchronously. SQL runs
@@ -583,10 +587,10 @@ public partial class ActsEditorView
                 try
                 {
                     var epoch=pending.Cursor.ProtocolEpoch;
-                    _scopedQueue ??=new ContractCellSaveQueue(new SqlWriteQueueMode(_scopedSession,epoch,
+                    queue=_scopedQueue ??=new ContractCellSaveQueue(new SqlWriteQueueMode(_scopedSession,epoch,
                         command=>Task.FromResult(SqlWriteExecutor.ExecutePrepared(cs,command))));
                     reservation=_scopedOrder.Reserve();
-                    completion=_scopedQueue.EnqueueScoped(pending.Command,reservation);
+                    completion=queue.EnqueueScoped(pending.Command,reservation);
                     unknown=reservation.HasQueueAdmission;
                     // A synchronous refusal without a SQL result never crossed
                     // the transport, even if the FIFO already owns the ticket.
@@ -620,11 +624,11 @@ public partial class ActsEditorView
                     receipt.Saved && !applied;
                 if(!receipt.Saved || unknown)
                 {
-                    await _scopedQueue.SealScopedAndDrainAsync();
-                    _scopedQueue=null;
+                    await queue!.SealScopedAndDrainAsync();
+                    if(ReferenceEquals(_scopedQueue,queue)) _scopedQueue=null;
                     failure=receipt.Error;
                 }
-                else await _scopedQueue.WhenIdleAsync();
+                else await queue!.WhenIdleAsync();
             }
             if(reconcileOnly || unknown)
             {
@@ -721,17 +725,28 @@ public partial class ActsEditorView
                 if(!unknown) _scopedPending=null;
                 failure=ex.Message;
             }
-            if(_scopedQueue is { } queue) await queue.SealScopedAndDrainAsync();
-            _scopedQueue=null;
+            if(queue is not null) await queue.SealScopedAndDrainAsync();
+            if(ReferenceEquals(_scopedQueue,queue)) _scopedQueue=null;
         }
         finally
         {
             _inSave=false;
             owner.Closing-=ScopedWriteClosing;
         }
-        // The authoritative Snapshot replaces the display only after the
-        // physical queue drains. Unknown outcomes keep the editor locked.
-        await ReloadAsync(reloadId,reuseList:false,requiredReadback:true);
+        // Do not publish a new selection for an unresolved creation or
+        // deletion: the original pending owner must remain recoverable.
+        // RetryAct_Click uses the same journal-only RefreshFromServer path.
+        if(!ScopedPendingOwnerCurrent(pending)) return;
+        if(unknown)
+        {
+            _loadFailed=true;
+            _contractLocked=true;
+            ScopedReadCursor=null;
+            _scopedInputs=null;
+            _scopedCreationEnabled=false;
+            ShowActUnavailable(failure ?? "Исход COMMIT не подтверждён. Повторите сверку SQL.");
+        }
+        else await ReloadAsync(reloadId,reuseList:false,requiredReadback:true);
         var readbackContinuous=ScopedReadCursor is { } current && current.IsCompletedContinuationOf(pending.Cursor) &&
             current.IsCompletedContinuationOf(previousHistory);
         if(failure is null && !_loadFailed && !readbackContinuous)
