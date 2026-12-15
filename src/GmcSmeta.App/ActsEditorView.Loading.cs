@@ -163,9 +163,10 @@ public partial class ActsEditorView
             CancellationToken token, SqlTransaction? transaction = null, int? rehearsalSchema = null)
     {
         if(id==0) return (null,null,new());
-        var sheet=SqlServerActs.ActSheet(conn,id,contractId,token,rules,totals?.Form,transaction);
-        var details=SqlServerActs.ReadDetails(conn,id,token,transaction,rehearsalSchema);
+        var details=SqlServerActs.ReadDetails(conn,id,token,transaction,rehearsalSchema,
+            expectedContractId:rehearsalSchema==32 ? contractId : null);
         if(details.ContractId!=contractId) throw new InvalidOperationException("Акт относится к другому договору.");
+        var sheet=SqlServerActs.ActSheet(conn,id,contractId,token,rules,totals?.Form,transaction);
         var shared=sheet.Positions.Any(p=>p.OutOfKp)
             ? ReadSharedExtras(conn,id,token,transaction) : new HashSet<long>();
         return (sheet,details,shared);
