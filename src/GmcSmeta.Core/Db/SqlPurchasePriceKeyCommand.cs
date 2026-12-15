@@ -235,6 +235,38 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     }
 
     internal IEnumerable<long> PositionIds => originals.Select(o => o.Identity.PositionId);
+    internal bool HasMarkupCostDependency => markup;
+
+    // A native readback must still describe the same physical position,
+    // not merely a coincidentally equal scalar on a renamed/moved row.
+    // The supplied cells are from the owner's one authoritative Snapshot.
+    internal bool MatchesOwnedReadback(SqlWriteReceipt receipt,
+        IReadOnlyDictionary<(long Id, string Field), SqlScopedNumericCell> numbers)
+    {
+        if (FixtureNonce is null || receipt.OperationId != Intent.OperationId ||
+            receipt.ClientSessionId != Intent.ClientSessionId ||
+            receipt.RequestFingerprint != Intent.RequestFingerprint ||
+            receipt.Changes.Count != Intent.Changes.Count) return false;
+        var column = SqlPositionNumericPolicy.Column(Field);
+        var hasFormula = SqlPositionNumericPolicy.HasFormula(Field);
+        for (var i = 0; i < originals.Length; i++)
+        {
+            var original = originals[i];
+            var id = original.Identity.PositionId;
+            var price = receipt.Changes[hasFormula ? i * 2 + 1 : i];
+            if (!numbers.TryGetValue((id, column), out var actual) || actual.Field != Field ||
+                !SqlPlainPositionRead.SameIdentity(original.Identity, actual.Identity) ||
+                !price.After.Equals(actual.Value) ||
+                hasFormula && !receipt.Changes[i * 2].After.Equals(actual.FormulaEvidence))
+                return false;
+            if (markup && (!numbers.TryGetValue((id, "work_cost"), out var cost) ||
+                cost.Field != SqlPositionNumericField.WorkCost ||
+                !SqlPlainPositionRead.SameIdentity(original.Identity, cost.Identity) ||
+                !original.MarkupCost!.Equals(cost.Value)))
+                return false;
+        }
+        return true;
+    }
 
     internal SqlScopedNumericCell AdvanceOwnedLogical(Guid ownerSession, SqlWriteExecutionResult result)
     {

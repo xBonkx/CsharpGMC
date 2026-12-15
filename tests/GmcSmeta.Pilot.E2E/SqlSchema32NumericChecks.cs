@@ -447,14 +447,28 @@ internal static class SqlSchema32NumericChecks
         var summaryMarkup=SqlPurchasePriceKeyCommand.CreateOwnedLogicalMarkup(nonce,markupPairs,Guid.NewGuid(),
             session,markupPercent,Guid.NewGuid(),markupSelector);
         var summaryMarkupAck=Applied(summaryMarkup);
+        IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> MarkupReadback() =>
+            logicalGroupRows.SelectMany(position => new[] { SqlPositionNumericField.WorkSell, SqlPositionNumericField.WorkCost }
+                .Select(field => SqlScopedNumericCell.From(Read(position,field))))
+                .ToDictionary(cell => (cell.PositionId,SqlPositionNumericPolicy.Column(cell.Field)));
+        Check(summaryMarkup.MatchesOwnedReadback(summaryMarkupAck.Receipt!,MarkupReadback()),
+            "Summary markup native readback rejected its own exact values.");
         Value(logicalGroupRows[0],SqlPositionNumericField.WorkSell,(double)(100m+markupPercent));
         Check(Read(logicalGroupRows[1],SqlPositionNumericField.WorkSell).Price.Equals(markupPairs[1].Sell.Value),
             "Markup modified a NULL-cost target.");
         var summaryMarkupUndo=summaryMarkup.CreateInverse(session,summaryMarkupAck,Guid.NewGuid());
         var nextMarkupPeer=Make(Read(logicalGroupRows[0],SqlPositionNumericField.WorkCost),"102",peer);
         var nextMarkupPeerAck=Applied(nextMarkupPeer);
+        Check(!summaryMarkup.MatchesOwnedReadback(summaryMarkupAck.Receipt!,MarkupReadback()),
+            "Summary markup readback accepted a changed source cost.");
         Check(Execute(summaryMarkupUndo).State==SqlWriteExecutionState.Rejected,"Markup inverse ignored changed cost.");
         Applied(nextMarkupPeer.CreateInverse(peer,nextMarkupPeerAck,Guid.NewGuid()));
+        Check(summaryMarkup.MatchesOwnedReadback(summaryMarkupAck.Receipt!,MarkupReadback()),
+            "Summary markup native readback rejected restored source cost.");
+        SetIdentity(logicalGroupRows[0],tag+" renamed","шт");
+        Check(!summaryMarkup.MatchesOwnedReadback(summaryMarkupAck.Receipt!,MarkupReadback()),
+            "Summary markup readback accepted a renamed native owner.");
+        SetIdentity(logicalGroupRows[0],tag+" Ё","шт");
         Applied(summaryMarkup.CreateInverse(session,summaryMarkupAck,Guid.NewGuid()));
         Check(logicalGroupRows.Select(position=>Read(position,SqlPositionNumericField.WorkSell).Price)
             .SequenceEqual(markupPairs.Select(pair=>pair.Sell.Value)), "Markup inverse lost native sell values.");

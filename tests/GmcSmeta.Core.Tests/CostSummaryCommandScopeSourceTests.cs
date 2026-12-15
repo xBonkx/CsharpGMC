@@ -56,6 +56,8 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.Contains("return;", source[owned..legacy]);
         var readback = Source("EstimateView.ScopedDiscount.cs");
         Assert.Contains("pending?.Adapter is SqlPurchasePriceKeyCommand planning", readback);
+        Assert.Contains("if (planning.HasMarkupCostDependency) field |= SqlPositionFeedFields.WorkCost;", readback);
+        Assert.Contains("number.MatchesOwnedReadback(pending.Receipt, cells.Numbers)", readback);
         Assert.Contains("pending.Intent.Changes.Select(change => change.Target.Id)", readback);
         Assert.Contains("includeTransportNote: transportReadback", readback);
         Assert.Contains("change.After.Equals(articles.TransportNote)", readback);

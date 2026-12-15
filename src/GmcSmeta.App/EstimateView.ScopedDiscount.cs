@@ -164,6 +164,7 @@ public partial class EstimateView
             {
                 var field = planning.Field == SqlPositionNumericField.WorkCost
                     ? SqlPositionFeedFields.WorkCost : SqlPositionFeedFields.WorkSell;
+                if (planning.HasMarkupCostDependency) field |= SqlPositionFeedFields.WorkCost;
                 var verified = ReadScopedCellsForIds(conn, tx, nonce, _contractId,
                     pending.Intent.Changes.Select(change => change.Target.Id), field, ct, expectedEpoch: cursor.ProtocolEpoch);
                 if (verified is not null)
@@ -680,7 +681,7 @@ public partial class EstimateView
         if (_scopedConfirmedReadback is not { } pending) return true;
         bool Matches(SqlWriteAppliedChange change)
         {
-            if (pending.Command.Adapter is SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand)
+            if (pending.Command.Adapter is SqlSchema32NoteCommand)
                 return loaded.Cells?.Matches(change) == true;
             if (pending.Command.Adapter is SqlProcurementFieldCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlExcelAppendCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlSystemSmrTransferCommand ||
                 IsScopedStageCommand(pending.Command.Adapter))
@@ -702,7 +703,9 @@ public partial class EstimateView
             (pending.Command.Adapter is SqlContractDiscountCommand discountCommand
                 ? loaded.DiscountOriginal is { } discount && discount.ContractId == _contractId &&
                     discountCommand.MatchesReadback(discount, pending.Receipt)
-                : pending.Receipt.Changes.All(Matches)))
+                : pending.Command.Adapter is SqlPurchasePriceKeyCommand number
+                    ? loaded.Cells is { } cells && number.MatchesOwnedReadback(pending.Receipt, cells.Numbers)
+                    : pending.Receipt.Changes.All(Matches)))
         {
             if (pending.Command.Adapter is SqlStageRestoreCommand or SqlStandaloneTrashRestoreCommand &&
                 Window.GetWindow(this) is MainWindow shell)
