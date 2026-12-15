@@ -107,18 +107,25 @@ public static partial class SqlServerActs
         AND (c.stage_of IS NULL OR (
             EXISTS (SELECT 1 FROM dbo.contracts parent
                 WHERE parent.id=c.stage_of AND parent.id<>c.id AND parent.object_id=c.object_id
+                    AND parent.stage_of IS NULL AND ISNULL(parent.stage_rest,0)=0
                     AND (parent.agreement_id=c.agreement_id OR
                         (parent.agreement_id IS NULL AND c.agreement_id IS NULL)))
             AND NOT EXISTS (
                 SELECT 1 FROM dbo.act_lines al
                 JOIN dbo.positions p ON p.id=al.position_id
                 JOIN dbo.systems sy ON sy.id=p.system_id
-                WHERE al.act_id=@act AND p.stage_src IS NOT NULL AND NOT EXISTS (
-                    SELECT 1 FROM dbo.positions src
-                    JOIN dbo.systems ss ON ss.id=src.system_id
-                    WHERE src.id=p.stage_src AND src.parent_id IS NULL
-                        AND ss.contract_id=c.stage_of AND sy.stage_sys_src=ss.id
-                        AND ISNULL(src.out_of_kp,0)=0
+                WHERE al.act_id=@act AND (
+                    (p.stage_src IS NOT NULL AND NOT EXISTS (
+                        SELECT 1 FROM dbo.positions src
+                        JOIN dbo.systems ss ON ss.id=src.system_id
+                        WHERE src.id=p.stage_src AND src.parent_id IS NULL
+                            AND ss.contract_id=c.stage_of AND sy.stage_sys_src=ss.id
+                            AND ISNULL(src.out_of_kp,0)=0
+                    ))
+                    OR (p.stage_src IS NULL AND sy.stage_sys_src IS NOT NULL AND NOT EXISTS (
+                        SELECT 1 FROM dbo.systems ss
+                        WHERE ss.id=sy.stage_sys_src AND ss.contract_id=c.stage_of
+                    ))
                 )
             )
         ))
