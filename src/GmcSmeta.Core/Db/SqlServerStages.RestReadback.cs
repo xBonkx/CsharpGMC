@@ -16,7 +16,15 @@ public static partial class SqlServerStages
     {
         var sourceRows = rows.Where(r => actual.ContainsKey(r.SrcId)).ToDictionary(r => r.SrcId);
         var roots = new Dictionary<long, RestMoneyInputs>();
+        var components = new Dictionary<long, RestComponentRefresh>();
         var repairs = Scan(confirm: false);
+        if (repairs.Count != 0)
+            foreach (var source in components.Keys.ToArray())
+            {
+                var component = components[source];
+                if (repairs.ContainsKey(component.RootSource))
+                    components[source] = component with { Formula = StageQtyFormulas(component.Formula, null) };
+            }
         foreach (var (source, system) in repairs)
         {
             var root = actual[source];
@@ -25,7 +33,14 @@ public static partial class SqlServerStages
                 throw new SqlWriteDependencyException("Комплектующие остатка связаны с КС-2.");
             var row = sourceRows[source];
             SyncStageChildren(conn, tx, restId, source, root.Id, system, row.Qty,
-                StageAllocationCommandPolicy.ComputedRest(row.Rest), commitmentChecked: true, exactNativeQuantity: true);
+                StageAllocationCommandPolicy.ComputedRest(row.Rest), commitmentChecked: true, exactNativeQuantity: true,
+                onCreated: (sourceId, destinationId) =>
+                {
+                    var component = components[sourceId];
+                    if (component.DestinationId is not null)
+                        throw new InvalidDataException("Повторное создание комплектующего остатка.");
+                    components[sourceId] = component with { DestinationId = destinationId };
+                });
         }
         // Keep the original write order: component repair, rest money,
         // then (for lifecycle only) parent money. Prove the rest graph
@@ -42,7 +57,7 @@ public static partial class SqlServerStages
                 SELECT p.stage_src,p.id,p.system_id,s.id,s.qty,d.id,d.qty,d.formulas,
                     CASE WHEN ss.contract_id=@full AND
                         NOT EXISTS(SELECT 1 FROM dbo.positions nested WHERE nested.parent_id=s.id)
-                        THEN 1 ELSE 0 END,p.qty,p.price,p.work_price,p.formulas
+                        THEN 1 ELSE 0 END,p.qty,p.price,p.work_price,p.formulas,s.formulas
                 FROM dbo.positions p JOIN dbo.systems ps ON ps.id=p.system_id
                 LEFT JOIN dbo.positions s ON s.parent_id=p.stage_src AND s.out_of_kp=0
                 LEFT JOIN dbo.systems ss ON ss.id=s.system_id
@@ -95,10 +110,23 @@ public static partial class SqlServerStages
                     else roots.Add(source, inputs);
                 }
                 if (reader.IsDBNull(3)) continue; // roots with no components still carry money
-                if (!seenChildren.Add(SqlInteger.ReadInt64(reader, 3)) || reader.GetInt32(8) != 1)
+                var childSource = SqlInteger.ReadInt64(reader, 3);
+                if (!seenChildren.Add(childSource) || reader.GetInt32(8) != 1)
                     throw new SqlWriteDependencyException("Неоднозначный состав комплектующих остатка.");
-                var want = StageAllocationCommandPolicy.ScaleChild(reader.IsDBNull(4) ? 0d : reader.GetDouble(4),
+                double? sourceQuantity = reader.IsDBNull(4) ? null : reader.GetDouble(4);
+                var want = StageAllocationCommandPolicy.ScaleChild(sourceQuantity ?? 0d,
                     row.Qty, StageAllocationCommandPolicy.ComputedRest(row.Rest));
+                long? destinationId = reader.IsDBNull(5) ? null : SqlInteger.ReadInt64(reader, 5);
+                var formula = reader.IsDBNull(7) ? null : reader.GetString(7);
+                if (confirm)
+                {
+                    if (!components.TryGetValue(childSource, out var expected) ||
+                        !expected.Matches(source, sourceQuantity, destinationId, formula))
+                        throw new InvalidDataException("Изменился исходный состав или формула комплектующего остатка.");
+                }
+                else
+                    components.Add(childSource, new(source, sourceQuantity, destinationId,
+                        destinationId is null && !reader.IsDBNull(13) ? reader.GetString(13) : formula));
                 // Same native FLOAT as both component DML paths; a decimal
                 // round-trip would hide drift below the displayed precision.
                 if (reader.IsDBNull(5) || reader.IsDBNull(6) ||
@@ -109,11 +137,21 @@ public static partial class SqlServerStages
             if (!reader.NextResult() || reader.Read() || reader.NextResult())
                 throw new SqlWriteDependencyException("Неверная связь или расценка позиции/комплектующего остатка.");
             if (confirm)
-                RequireFinalRestVerification(needsRepair.Count, rootsUnchanged && seenRoots.Count == actual.Count);
+                RequireFinalRestVerification(needsRepair.Count, rootsUnchanged && seenRoots.Count == actual.Count &&
+                    seenChildren.Count == components.Count);
             else if (seenRoots.Count != actual.Count)
                 throw new InvalidDataException("Не подтверждён состав остатка.");
             return needsRepair;
         }
+    }
+
+    internal readonly record struct RestComponentRefresh(long RootSource, double? SourceQuantity,
+        long? DestinationId, string? Formula)
+    {
+        internal bool Matches(long rootSource, double? sourceQuantity, long? destinationId, string? formula) =>
+            RootSource == rootSource && DestinationId is not null && DestinationId == destinationId &&
+            (SourceQuantity is double value ? MatchesNativeStageChildQuantity(sourceQuantity, value) : sourceQuantity is null) &&
+            string.Equals(Formula, formula, StringComparison.Ordinal);
     }
 
     internal readonly record struct RestMoneyInputs(double Quantity, double? Price, double? WorkPrice)
