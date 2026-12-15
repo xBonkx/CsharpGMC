@@ -25,6 +25,7 @@ public static class SqlServerKsContractScope
     internal sealed record GroupStorage(string? Ledger,string? Order,string? Initial)
     {
         internal string? Opening { get; init; }
+        internal string? OptionalDeductions { get; init; }
     }
 
     public sealed record Scope(long SelectedDocumentId, string AgreementNumber,
@@ -193,11 +194,14 @@ public static class SqlServerKsContractScope
             if(requireOverview) throw new SqlWriteDependencyException("Нет действующего юридического договора КС.");
             return scope;
         }
-        var storage=ReadGroupStorage(conn,transaction,id,token) with { Opening=openingJson };
+        var r4=scopeDocs.Any(d => d.Form.Trim().Equals("r4", StringComparison.OrdinalIgnoreCase));
+        var optionalRaw=r4 ? SqlServerKsExplicitGroups.ReadMeta(conn,transaction,
+            SqlServerKsExplicitGroups.OptionalDeductionsKey(id),token) : null;
+        var storage=ReadGroupStorage(conn,transaction,id,token) with
+        { Opening=openingJson, OptionalDeductions=optionalRaw };
         var initialCosts=SqlServerKsInitialCosts.Parse(storage.Initial);
         scope = scope with { LegalAgreementId = id, InitialCosts = initialCosts,Storage=storage,
-            OptionalDeductionsActIds = scopeDocs.Any(d => d.Form.Trim().Equals("r4", StringComparison.OrdinalIgnoreCase))
-                ? SqlServerKsExplicitGroups.ReadOptionalDeductionsActIds(conn, transaction, id, token)
+            OptionalDeductionsActIds = r4 ? SqlServerKsExplicitGroups.ParseOptionalDeductions(optionalRaw)
                 : new HashSet<long>() };
         var groups=SqlServerKsExplicitGroups.ParseLedger(storage.Ledger);
         var storedOrder=SqlServerKsExplicitGroups.ParseOrder(storage.Order);

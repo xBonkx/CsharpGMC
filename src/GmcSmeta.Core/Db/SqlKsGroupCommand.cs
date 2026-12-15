@@ -81,7 +81,8 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
         var (ledger,order,initial)=storage;
         var digest=SqlActSignatureCommand.Digest(new { agreement,version,legal.SelectedDocumentId,
             legal.AgreementNumber,legal.Documents,legal.Acts,legal.Opening,legal.InitialCosts,
-            Optional=legal.OptionalDeductionsActIds.OrderBy(x=>x),ledger,order,initial,OpeningStorage=storage.Opening });
+            Optional=legal.OptionalDeductionsActIds.OrderBy(x=>x),ledger,order,initial,OpeningStorage=storage.Opening,
+            OptionalStorage=storage.OptionalDeductions });
         return new(epoch,agreement,version,legal,ledger,order,initial,digest);
     }
 
@@ -201,6 +202,7 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
         if(after.LegalAgreementId!=current.AgreementId || after.AgreementNumber!=current.Scope.AgreementNumber ||
             after.Opening!=current.Scope.Opening ||
             !string.Equals(storage.Opening,current.Scope.Storage?.Opening,StringComparison.Ordinal) ||
+            !string.Equals(storage.OptionalDeductions,current.Scope.Storage?.OptionalDeductions,StringComparison.Ordinal) ||
             !after.OptionalDeductionsActIds.SetEquals(current.Scope.OptionalDeductionsActIds) ||
             !current.Scope.Acts.Select(Raw).OrderBy(a=>a.Id).SequenceEqual(after.Acts.Select(Raw).OrderBy(a=>a.Id)) ||
             !current.Scope.Documents.SequenceEqual(after.Documents))

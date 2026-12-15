@@ -67,13 +67,15 @@ public static class SqlServerKsExplicitGroups
     // Only acts created with the new policy default to no deductions on R4.
     // The marker is independent of group membership and never renumbers an act.
     internal static HashSet<long> ReadOptionalDeductionsActIds(SqlConnection conn, SqlTransaction? tx,
-        long agreementId, CancellationToken token = default)
+        long agreementId, CancellationToken token = default) =>
+        ParseOptionalDeductions(ReadMeta(conn, tx, OptionalDeductionsKey(agreementId), token));
+
+    // The caller may already hold the exact raw meta value; parse it without
+    // a second query and keep the original text for the storage witness.
+    internal static HashSet<long> ParseOptionalDeductions(string? raw)
     {
-        using var cmd = new SqlCommand("SELECT [value] FROM dbo.meta WHERE [key]=@key", conn, tx);
-        cmd.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = OptionalDeductionsKey(agreementId);
-        var raw = SqlReadCancellation.Scalar(cmd, token);
-        if (raw is null or DBNull) return new HashSet<long>();
-        var ids = JsonSerializer.Deserialize<HashSet<long>>(Convert.ToString(raw, CultureInfo.InvariantCulture)!)
+        if (raw is null) return new HashSet<long>();
+        var ids = JsonSerializer.Deserialize<HashSet<long>>(raw)
             ?? throw new InvalidOperationException("Не удалось прочитать настройки удержаний КС-3.");
         if (ids.Any(id => id <= 0))
             throw new InvalidOperationException("Повреждены настройки удержаний КС-3.");
