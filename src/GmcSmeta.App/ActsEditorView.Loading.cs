@@ -264,7 +264,7 @@ public partial class ActsEditorView
     private void ResumeActReadIfNeeded()
     {
         if (!IsLoaded || !IsVisible || _loadingAct || _building || ActWritePending ||
-            _resumeActId is not long id) return;
+            ScopedActReadBlocked || _resumeActId is not long id) return;
         _ = ReloadAsync(id, reuseList: true, requiredReadback: false);
     }
 
@@ -296,7 +296,8 @@ public partial class ActsEditorView
     private async Task ReloadAsync(long? requestedActId, bool reuseList, bool requiredReadback = true,
         ActLoadSnapshot? prefetched = null)
     {
-        if (_contractId == 0 || ActWritePending || _actLoadRequired) return;
+        if (_contractId == 0 || ActWritePending || _actLoadRequired ||
+            (!requiredReadback && ScopedActReadBlocked)) return;
         if (prefetched is null) _scopedActPollCancellation?.Cancel();
         else if (!CanPollScopedAct() || prefetched.ReusePublished) return;
         var requested = requestedActId ?? SelectedActId;
