@@ -165,7 +165,21 @@ public sealed class SqlSmrModeCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
     public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
 
-    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    // Changed modes must survive the final journal INSERT as well as the
+    // business update and audit. A genuine no-op retains the original path.
+    internal bool RequiresTerminalProof => !Intent.Changes[0].Expected.Equals(Intent.Changes[0].Desired);
+
+    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+        ApplyCore(conn, tx, intent, recordTerminal: false);
+
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    {
+        if (!RequiresTerminalProof)
+            throw new InvalidOperationException("Terminal mode proof requires a changed mode.");
+        return ApplyCore(conn, tx, intent, recordTerminal: true);
+    }
+
+    private SqlWriteReceipt ApplyCore(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent, bool recordTerminal)
     {
         RequireIntent(intent);
         var change = intent.Changes.Single();
@@ -180,17 +194,23 @@ public sealed class SqlSmrModeCommand : ISqlWriteAdapter
         var actual = ApplyModeAndAudit(conn, tx, original.Identity, change,
             "SAFE metadata-only SMR: " + plan.CurrentMode + " → " + plan.TargetMode +
             "; work_price/work_sell/formulas/smr_amount untouched; op=" + intent.OperationId.ToString("N"));
+        // Record only the exact OUTPUT receipt. It remains provisional until
+        // the same bounded postimage reader proves the final business state.
+        if (!actual.Before.Equals(change.Expected) || !actual.After.Equals(change.Desired))
+            throw new SqlWriteDependencyException("SAFE SMR verification changed native mode or protected financial evidence.");
+        var receipt = new SqlWriteReceipt(intent, [actual]);
+        if (recordTerminal) SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
         // OUTPUT is pre-trigger. Reuse the same bounded original reader once
-        // after mode UPDATE and audit, in the same still-protected transaction.
+        // after mode UPDATE, audit and (on the executor route) journal INSERT.
         // Compare with the transaction-local preimage, not the older UI article
         // values, so unrelated committed article changes remain admissible.
         var final = SqlSmrModeOriginal.Read(conn, tx, original.ContractId, schema32Fixture: FixtureNonce is not null,
             captureCollateral: true);
         if (!current.WithConfirmedMode(mode).SameEvidence(final) || !current.SameCollateral(final) ||
-            !actual.Before.Equals(change.Expected) || !actual.After.Equals(change.Desired) ||
+            current.Identity.TransportNote is not { } noteBefore || !noteBefore.Equals(final.Identity.TransportNote) ||
             SqlTotalsArticlePolicy.Articles.Any(article => !current.Identity.Value(article).Equals(final.Identity.Value(article))))
             throw new SqlWriteDependencyException("SAFE SMR verification changed native mode or protected financial evidence.");
-        return new(intent, [actual]);
+        return receipt;
     }
 
     // Shared scalar DML only: caller has already checked its own distinct

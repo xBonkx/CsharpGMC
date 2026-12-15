@@ -196,8 +196,9 @@ public static class SqlServerSmrMode
         var snapshotRead = tx.IsolationLevel == IsolationLevel.Snapshot;
         var hold = snapshotRead ? "" : " WITH (HOLDLOCK)";
         var update = snapshotRead ? "" : " WITH (UPDLOCK,HOLDLOCK)";
-        var identitySql = schema32Fixture ? SqlPlainPositionRead.WithSchema32Eligibility(SqlTotalsArticleOriginal.OriginalSql)
-            : SqlTotalsArticleOriginal.OriginalSql;
+        // Only a changed mode needs transaction-local native transport-note
+        // evidence; ordinary preview and no-op retain the original shape.
+        var identitySql = SqlTotalsArticleOriginal.ReadSql(schema32Fixture, includeTransportNote: captureCollateral);
         using var cmd = new SqlCommand(
             (proveCanonical ? identitySql + "\n" : "") +
             "SELECT c.smr_mode,c.locked,c.stage_of,c.smr_amount,c.object_id," +
@@ -243,7 +244,8 @@ public static class SqlServerSmrMode
         SqlTotalsArticleOriginal? identity = null;
         if (proveCanonical)
         {
-            identity = SqlTotalsArticleOriginal.ReadCurrentResult(r, contractId, token, schema32Fixture);
+            identity = SqlTotalsArticleOriginal.ReadCurrentResult(r, contractId, token, schema32Fixture,
+                includeTransportNote: captureCollateral);
             revision = identity.ProtocolEpoch.ToString("N");
             Next();
         }
