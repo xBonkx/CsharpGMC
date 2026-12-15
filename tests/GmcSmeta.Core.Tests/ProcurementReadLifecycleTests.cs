@@ -262,6 +262,8 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("var previewAccepted = preview.ShowDialog() == true;", exports);
         Assert.Contains("var fileAccepted = file.ShowDialog(Window.GetWindow(this)) == true;", exports);
         Assert.Contains("!selectedIds.IsSubsetOf(report.Rows.Select(row => row.PositionId))", exports);
+        Assert.Contains("var selectionVersion = _scopedBuySelectionVersion;", exports);
+        Assert.Contains("selectionVersion == _scopedBuySelectionVersion && selectedIds.SetEquals(SelectedBuyingIds())", exports);
         Assert.Contains("!HasUnsubmittedBuyDetails()", exports);
         Assert.Contains("!_batchBusy && !_controlExportBusy", Read("ProcurementPane.Loading.cs"));
         Assert.Contains("enabled: !_controlExportBusy && (_scopedBuyNonce is null || ScopedBuyReportReady)", Read("ProcurementPane.Navigation.cs"));
