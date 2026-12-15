@@ -250,6 +250,10 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         var token = cancellation.Token;
         _loading = true;
         var cachedScope = allowRevisionHit && !_mutating ? _scope : null;
+        var displayedCursor = _scopedCursor;
+        var observedCursor = _scopedOverviewFeedCursor;
+        var requiredCursor = observedCursor ?? displayedCursor;
+        SqlWriteFeedCursor? acceptedCursor = null;
         ReportRefreshStarting?.Invoke(this, EventArgs.Empty);
         UpdateSelectedButtons();
         bool? completed = null;
@@ -260,7 +264,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             var loaded = prefetched ?? await Task.Run(async () =>
             {
                 if(_scopedNonce is { } nonce)
-                    return await ReadScopedOverviewAsync(nonce,token).ConfigureAwait(false);
+                    return await ReadScopedOverviewAsync(nonce,token,requiredCursor:requiredCursor).ConfigureAwait(false);
                 if (cachedScope is not null && !string.IsNullOrWhiteSpace(cachedScope.Revision))
                 {
                     using var conn = SqlServerDatabase.OpenAsync(_connectionString, token).GetAwaiter().GetResult();
@@ -279,6 +283,16 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             }, token);
             if (token.IsCancellationRequested || _closed || version != _requestVersion) return;
             var (scope,groups,views,basis,cursor,editable,kinds) = loaded;
+            if (_scopedNonce is not null)
+            {
+                if (cursor is not { IsPartial:false } next ||
+                    displayedCursor is not null && !next.IsCompletedContinuationOf(displayedCursor) ||
+                    observedCursor is not null && !next.IsCompletedContinuationOf(observedCursor) ||
+                    !ReferenceEquals(displayedCursor,_scopedCursor) ||
+                    !ReferenceEquals(observedCursor,_scopedOverviewFeedCursor))
+                    throw new SqlWriteDependencyException("Изменилось поколение журнала КС-3. Откройте рабочее пространство заново.");
+                acceptedCursor = next;
+            }
             if (ReferenceEquals(scope, cachedScope) && groups is null)
             {
                 // The exact scoped snapshot and all existing view models remain valid.
@@ -317,7 +331,8 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 _scope = null;
 
                 _scopedBasis=null; _scopedCursor=null; _scopedGroupEnabled=false;
-                _scopedOverviewFeedCursor=null; _scopedOverviewFeedKinds=null;
+                _scopedOverviewFeedCursor=acceptedCursor ?? observedCursor ?? displayedCursor;
+                _scopedOverviewFeedKinds=null;
                 _acts = Array.Empty<SqlServerActs.ActInfo>();
                 _groups = Array.Empty<KsWorkspaceProjection.Ks3Group>();
                 _rowViews.Clear();
