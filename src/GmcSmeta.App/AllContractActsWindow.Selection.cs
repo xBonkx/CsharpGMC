@@ -71,14 +71,16 @@ public partial class AllContractActsWindow
             : target.Cursor is null && !string.IsNullOrWhiteSpace(target.Scope.Revision));
 
     internal sealed record OwnedReadOnlyActTarget(string Connection, string Nonce, long AgreementId,
-        int OverviewDocumentId, SqlWriteFeedCursor Cursor, SqlServerActs.ActInfo Act);
+        int OverviewDocumentId, SqlWriteFeedCursor Cursor, SqlServerActs.ActInfo Act,
+        IReadOnlyList<SqlServerKsPrintData.Line>? ReportLines = null);
 
     // Keep an owned navigation consumer separate from the legacy event. It
     // must re-admit the exact agreement/act in its own authoritative Snapshot.
     internal Func<OwnedReadOnlyActTarget, bool>? OpenOwnedReadOnlyAct { get; set; }
 
     private bool TryOpenOwnedAct(SqlServerActs.ActInfo requested,
-        SqlWriteFeedCursor? shownReportCursor = null, string? shownGroup = null)
+        SqlWriteFeedCursor? shownReportCursor = null, string? shownGroup = null,
+        IReadOnlyList<SqlServerKsPrintData.Line>? shownReportLines = null)
     {
         if (!CanUseTree || _scopedNonce is not { } nonce ||
             _scopedCursor is not { IsPartial: false } cursor ||
@@ -91,14 +93,14 @@ public partial class AllContractActsWindow
             // A report and the overview can come from different SQL snapshots
             // under the same continuation floor. Both saved-group paths use
             // the same ActInfo projection; the report preserves these rows.
-            shownReportCursor is not null && act != requested ||
+            shownReportCursor is not null && (act != requested || shownReportLines is null) ||
             shownGroup is not null &&
                 !_groups.Any(g => g.Key == shownGroup && g.Acts.Any(a => a.Id == act.Id && a.ContractId == act.ContractId)) ||
             OpenOwnedReadOnlyAct is not { } open)
             return false;
         try
         {
-            if (!open(new(_connectionString, nonce, agreement, _contractId, cursor, act))) return false;
+            if (!open(new(_connectionString, nonce, agreement, _contractId, cursor, act, shownReportLines))) return false;
         }
         catch (Exception ex)
         {
