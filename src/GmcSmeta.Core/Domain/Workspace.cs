@@ -556,14 +556,34 @@ public static class Workspace
     private static IReadOnlyList<DocRow> OrderDocumentCards(IReadOnlyList<DocRow> documents,
         IReadOnlyDictionary<int, DocRow> byId)
     {
-        bool Supplement(DocRow d) => d.BaseContractId is int id && byId.TryGetValue(id, out var parent)
-            && AgreementPresentation.IsSupplementOf(d, parent);
-        var ordered = documents.Where(d => !Supplement(d)).ToList();
-        foreach (var doc in documents.Where(Supplement))
+        var roots = new List<DocRow>();
+        var supplements = new Dictionary<int, List<DocRow>>();
+        foreach (var doc in documents)
         {
-            var index = ordered.FindIndex(d => d.Id == doc.BaseContractId) + 1;
-            while (index < ordered.Count && ordered[index].Kind == "dop" && ordered[index].BaseContractId == doc.BaseContractId) index++;
-            ordered.Insert(index, doc);
+            if (doc.BaseContractId is int id && byId.TryGetValue(id, out var parent)
+                && AgreementPresentation.IsSupplementOf(doc, parent))
+            {
+                if (!supplements.TryGetValue(id, out var children))
+                    supplements.Add(id, children = new List<DocRow>());
+                children.Add(doc);
+            }
+            else roots.Add(doc);
+        }
+        if (supplements.Count == 0) return roots;
+
+        // A valid supplement always belongs to a root main document.
+        // Match the old insert-after-siblings rule, even when an invalid
+        // legal link left a consecutive dop with the same base among roots.
+        var ordered = new List<DocRow>(documents.Count);
+        for (var i = 0; i < roots.Count; i++)
+        {
+            var doc = roots[i];
+            ordered.Add(doc);
+            if (!supplements.TryGetValue(doc.Id, out var children)) continue;
+            while (i + 1 < roots.Count && roots[i + 1].Kind == "dop" &&
+                roots[i + 1].BaseContractId == doc.Id)
+                ordered.Add(roots[++i]);
+            ordered.AddRange(children);
         }
         return ordered;
     }
