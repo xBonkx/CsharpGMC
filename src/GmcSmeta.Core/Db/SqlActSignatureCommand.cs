@@ -37,6 +37,9 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
                 SqlWriteValue.From(h.Identity.Discount),SqlWriteValue.From(rate)));
         Intent=new(operation,session,FixtureKind,changes,
             h.Dependencies().Append(new(SqlActChargeCommand.Target(h),h.Value))
+                .Concat(SqlActChargeOriginal.UnselectedFields([h.Field]).Select((field,index)=>
+                    new SqlWriteExpectation(new(SqlWriteEntity.Act,h.ActId,SqlActChargeOriginal.Column(field)),
+                        h.UnselectedAmounts[index])))
                 .Append(new(new(SqlWriteEntity.Act,h.ActId,"signature_snapshot"),
                     SqlWriteValue.From(original.Digest))),protocolEpoch:h.Identity.Epoch);
         // Signature reads the entire displayed act and its current audit
@@ -63,8 +66,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         if(lines.Length!=act.Lines || lines.Select(p=>p.LineId).Distinct().Count()!=lines.Length)
             throw new SqlWriteDependencyException("Отображён не весь состав строк КС-2.");
         var hasExtras=lines.Any(p=>p.OutOfKp);
-        var header=SqlActChargeOriginal.Read(conn,tx,contractId,actId,SqlActChargeField.Pnr,token,
-            requireUnstaged:true,expectedSigned:act.Signed,allowExtras:hasExtras);
+        var header=ReadHeader(conn,tx,contractId,actId,act.Signed,hasExtras,token);
         if(header.Identity.ActNumber!=act.Number || header.Identity.Date!=act.Date ||
             header.Identity.Form!=sheet.Form)
             throw new SqlWriteDependencyException("Signature projection identity changed.");
@@ -78,6 +80,13 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
             ? SqlServerKsContractScope.Read(conn,contractId,32,token,tx,requireOverview:true) : null;
         return new(header,digest,audit,act.Lines,legal,hasExtras);
     }
+
+    // The existing group reader returns all native charges in one SELECT,
+    // including NULL and derived amounts that must not change on signing.
+    private static SqlActChargeOriginal ReadHeader(SqlConnection conn,SqlTransaction tx,long contractId,
+        long actId,bool signed,bool hasExtras,CancellationToken token=default)=>
+        SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,[SqlActChargeField.Pnr],token,
+            requireUnstaged:true,expectedSigned:signed,allowExtras:hasExtras,captureUnselected:true).Single();
 
     internal static string ProjectionDigest(SqlServerActs.ActInfo act,SqlServerActs.ActDetails details,
         SqlServerActs.ActSheetData sheet)
@@ -133,6 +142,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         var h=original.Header;
         var current=Read(conn,tx,h.Identity.ContractId,h.ActId,includeAudit:false);
         if(current.Header.Identity!=h.Identity || !current.Header.Value.Equals(h.Value) ||
+            !current.Header.UnselectedAmounts.SequenceEqual(h.UnselectedAmounts) ||
             current.Digest!=original.Digest || current.HasExtras!=original.HasExtras)
             throw new SqlWriteDependencyException("КС-2 изменилась после проверки. Обновите акт и подтвердите подпись заново.");
         if(SqlServerActs.ApplySignature(conn,tx,h.ActId,h.Identity.ContractId,h.Identity.ActNumber,
@@ -140,10 +150,9 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException(error);
         // Reopening an inherited-rate act deliberately refreshes its
         // discount. Signed history and explicit/manual rates stay immutable.
-        var after=SqlActChargeOriginal.Read(conn,tx,h.Identity.ContractId,h.ActId,SqlActChargeField.Pnr,
-            requireUnstaged:true,expectedSigned:desired,allowExtras:original.HasExtras);
+        var after=ReadHeader(conn,tx,h.Identity.ContractId,h.ActId,desired,original.HasExtras);
         if(after.Identity!=(h.Identity with { Signed=desired,Discount=ResultRate(h.Identity,desired) }) ||
-            !after.Value.Equals(h.Value))
+            !after.Value.Equals(h.Value) || !after.UnselectedAmounts.SequenceEqual(h.UnselectedAmounts))
             throw new InvalidDataException("Signature changed an unjournaled dependency.");
         return new(intent,intent.Changes.Select(change=>new SqlWriteAppliedChange(change.Target,change.Expected,
             change.Target==Target(h.ActId)?SqlWriteValue.From(after.Identity.Signed):SqlWriteValue.From(after.Identity.Discount))));
