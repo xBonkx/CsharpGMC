@@ -304,6 +304,43 @@ internal static class SqlSchema32MixedCellChecks
             shopBasis.Values.SelectMany(o=>o).All(o=>o.SameEvidence(P(o.PositionId,o.Field))),
             "Workshop dispatch inverse did not restore original stage/source.");
         Pass("s1_schema32_procurement_explicit_order_payment_atomic_inverse");
+        // Request preview uses the same native owned projection and existing
+        // scalar order writer; a peer change to the request source must refuse.
+        var requestSupplier=SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(nonce,
+            OrderBasis()[SqlProcurementField.Supplier],Guid.NewGuid(),session,choice,Guid.NewGuid());
+        var supplierAck=Applied(requestSupplier.Intent,requestSupplier);
+        var requestBasis=Await(SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs,nonce,contract));
+        var requestReport=ProcurementRequestPlanner.ReadOwnedReportOnWorker(cs,nonce,contract,
+            ProcurementRequestPlanner.ReportKind.Supplier,requestBasis.Cursor);
+        var requestRows=requestReport.Rows.Where(r=>orderRows.Contains(r.PositionId)).ToArray();
+        Check(requestRows.Length==2 && requestRows.All(r=>r.RequestValues?.SupplierId==choice.Id),
+            "Supplier request preview lost native source identity.");
+        SqlProcurementFieldCommand Request()=>SqlProcurementFieldCommand.CreateOwnedSupplierRequest(nonce,
+            requestBasis,requestRows,Guid.NewGuid(),session,Guid.NewGuid(),"fixture request");
+        var requestCommand=Request();
+        var requestAck=Applied(requestCommand.Intent,requestCommand);
+        Check(orderRows.All(p=>Equals(P(p,SqlProcurementField.OrderRef).Value.Value,"Заявка №fixture request") &&
+            Equals(P(p,SqlProcurementField.OrderRef).Stage?.Value,"ordered")),
+            "Supplier request did not mark the exact rows.");
+        var requestInverse=requestCommand.CreateInverse(session,requestAck,Guid.NewGuid());
+        Applied(requestInverse.Intent,requestInverse);
+        Check(requestBasis.Originals.Where(x=>orderRows.Contains(x.Key.PositionId) &&
+            x.Key.Field==SqlProcurementField.OrderRef).All(x=>x.Value.SameEvidence(P(x.Key.PositionId,x.Key.Field))),
+            "Supplier request inverse lost the original order/status.");
+        var staleRequest=Request();
+        var requestNote=P(procurementRow,SqlProcurementField.Note);
+        PeerProc(procurementRow,SqlProcurementField.Note,"changed request source note");
+        Check(SqlWriteExecutor.Execute(cs,staleRequest.Intent,staleRequest).State==SqlWriteExecutionState.Rejected &&
+            requestBasis.Originals.Where(x=>orderRows.Contains(x.Key.PositionId) &&
+                x.Key.Field==SqlProcurementField.OrderRef).All(x=>x.Value.SameEvidence(P(x.Key.PositionId,x.Key.Field))),
+            "Stale request source was marked or partially changed.");
+        PeerProc(procurementRow,SqlProcurementField.Note,(string)requestNote.Value.Value!);
+        if(requestSupplier.Intent.Changes.Any(c=>!c.Expected.Equals(c.Desired)))
+        {
+            var supplierInverse=requestSupplier.CreateInverse(session,supplierAck,Guid.NewGuid());
+            Applied(supplierInverse.Intent,supplierInverse);
+        }
+        Pass("s1_schema32_supplier_request_native_source_and_inverse");
         return new(outcomes.ToArray(),redo,Two("delayed note","77"));
     }
 }

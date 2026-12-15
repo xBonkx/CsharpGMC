@@ -291,4 +291,37 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("rows != keys.Count || expected.Count != 0 || reader.NextResult()", sql);
     }
 
+
+    [Fact]
+    public void SupplierRequestReusesOwnedOrderWriterAndRejectsChangedSource()
+    {
+        var requests=Source("GmcSmeta.App/ProcurementPane.Requests.cs");
+        var start=requests.IndexOf("private async Task OpenScopedSupplierRequestAsync",StringComparison.Ordinal);
+        var end=requests.IndexOf("private async void ProcurementToShop_Click",start,StringComparison.Ordinal);
+        var route=requests[start..end];
+        var read=route.IndexOf("ReadOwnedReportOnWorker",StringComparison.Ordinal);
+        var save=route.IndexOf("dialog.ShowDialog()",StringComparison.Ordinal);
+        var verify=route.IndexOf("RequireMarkedRequestRows",StringComparison.Ordinal);
+        var prepare=route.IndexOf("CreateOwnedSupplierRequest",StringComparison.Ordinal);
+        var enqueue=route.IndexOf("SubmitScopedBuyCommand",StringComparison.Ordinal);
+        Assert.True(read>=0 && save>read && verify>save && prepare>verify && enqueue>prepare);
+        Assert.Contains("if (!IsCurrent())",route);
+        Assert.Contains("ReferenceEquals(observed, _scopedBuyHistoryCursor)",route);
+        Assert.DoesNotContain("SetProc(",route);
+        Assert.DoesNotContain("Revision",route);
+        var command=Source("GmcSmeta.Core/Db/SqlProcurementFieldCommand.cs");
+        Assert.Contains("requestProof:proof",command);
+        Assert.Contains("supplierChoices, FixtureNonce,requestProof",command);
+        Assert.Equal(2,command.Split("SqlSupplierRequestProof.RequireCurrent(connection,transaction").Length-1);
+        var proof=Source("GmcSmeta.Core/Db/SqlSupplierRequestProof.cs");
+        Assert.Contains("holdRequestLocks:true",proof);
+        Assert.Contains("SequenceEqual(actual)",proof);
+        Assert.Contains("Native.Qty",proof);
+        Assert.Contains("Native.SupplierId",proof);
+        var sql=Source("GmcSmeta.Core/Db/SqlServerProcurement.cs");
+        Assert.Contains("var hold = holdRequestLocks ? \" WITH(HOLDLOCK)\" : \"\";",sql);
+        Assert.Contains("positionCount == 0",sql);
+        Assert.Contains("FROM dbo.movements m\" + hold",sql);
+    }
+
 }
