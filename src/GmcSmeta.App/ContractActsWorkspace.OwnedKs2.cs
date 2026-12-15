@@ -14,6 +14,8 @@ public partial class ContractActsWorkspace
     private Window? _ownedKs2Host;
     private DispatcherTimer? _ownedProgressTimer;
     private SqlWriteFeedCursor? _ownedProgressCursor;
+    // Observation survives an invalidated/failed UI publication; it is not export admission.
+    private SqlWriteFeedCursor? _ownedProgressObserved;
     private IReadOnlySet<string>? _ownedProgressKinds;
     private Guid? _ownedProgressEpoch;
     private readonly SemaphoreSlim _ownedProgressReadGate = new(1, 1);
@@ -52,16 +54,23 @@ public partial class ContractActsWorkspace
         var connection = _connectionString;
         var contract = _contractId;
         var displayed = _ownedProgressCursor;
+        var observed = _ownedProgressObserved;
+        var launch = _ownedKs2LaunchCursor;
+        var editor = EmbeddedEditor.ScopedReadCursor;
         var kinds = _ownedProgressKinds;
         var epoch = _ownedProgressEpoch;
         var previous = _summary;
         using var cancellation = new CancellationTokenSource();
         _summaryCancellation = cancellation;
         var token = cancellation.Token;
-        bool Current() => !token.IsCancellationRequested && version == _summaryVersion &&
+        bool SameRequest() => !token.IsCancellationRequested && version == _summaryVersion &&
             OwnedProgressVisible && nonce == _ownedKs2Nonce && connection == _connectionString &&
-            contract == _contractId && ReferenceEquals(previous, _summary) &&
-            ReferenceEquals(displayed, _ownedProgressCursor);
+            contract == _contractId && ReferenceEquals(launch, _ownedKs2LaunchCursor) &&
+            ReferenceEquals(editor, EmbeddedEditor.ScopedReadCursor);
+        bool Current() => SameRequest() && ReferenceEquals(previous, _summary) &&
+            ReferenceEquals(displayed, _ownedProgressCursor) &&
+            ReferenceEquals(observed, _ownedProgressObserved);
+        var publishing = false;
         try
         {
             await _ownedProgressReadGate.WaitAsync(token);
@@ -76,6 +85,12 @@ public partial class ContractActsWorkspace
                         probeCursor: previous is not null ? displayed : null, probeKinds: kinds);
                     if (epoch is Guid expected)
                         SqlWorkspaceStartupAdmission.RequireEpoch(expected, checkpoint.Cursor.ProtocolEpoch);
+                    var cursor = checkpoint.Cursor;
+                    if (launch is null || !cursor.IsCompletedContinuationOf(launch) ||
+                        displayed is not null && !cursor.IsCompletedContinuationOf(displayed) ||
+                        observed is not null && !cursor.IsCompletedContinuationOf(observed) ||
+                        editor is not null && !cursor.IsCompletedContinuationOf(editor))
+                        throw new SqlWriteDependencyException("Изменилось поколение журнала сводной КС-2.");
                     if (checkpoint.Unchanged)
                         return (Checkpoint: checkpoint, Summary: (SqlServerActs.SummaryData?)null,
                             Extras: (IReadOnlyList<SqlServerActs.ExtraRow>?)null, Totals: (ContractTotals?)null);
@@ -92,6 +107,8 @@ public partial class ContractActsWorkspace
             if (!Current() || Window.GetWindow(this) is not { IsActive: true } ||
                 Mouse.LeftButton != MouseButtonState.Released ||
                 SummaryGrid.IsMouseCaptureWithin || System.Windows.Interop.ComponentDispatcher.IsThreadModal) return;
+            publishing = true;
+            _ownedProgressObserved = result.Checkpoint.Cursor;
             if (result.Summary is { } summary)
                 PublishProgress(summary, result.Extras!, result.Totals, "");
             _ownedProgressCursor = result.Checkpoint.Cursor;
@@ -102,7 +119,9 @@ public partial class ContractActsWorkspace
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            if (!Current()) return;
+            // PublishProgress clears the old references before binding. A failed
+            // bind is still this request, not a stale result that can be ignored.
+            if (publishing ? !SameRequest() : !Current()) return;
             _ownedProgressCursor = null;
             _ownedProgressKinds = null;
             SummarySourceText.Text = "Сводная: ошибка чтения — " + ex.Message;
@@ -126,6 +145,16 @@ public partial class ContractActsWorkspace
                 _ownedKs2LaunchCursor is not { } prior ||
                 !prior.IsCompletedContinuationOf(launchCursor) && !launchCursor.IsCompletedContinuationOf(prior))
                 throw new InvalidOperationException("Контекст КС-2 изменился. Откройте договор заново.");
+            if (launchCursor.Version > prior.Version)
+            {
+                _ownedKs2LaunchCursor = launchCursor;
+                if (_ownedProgressCursor is not { } current || !current.IsCompletedContinuationOf(launchCursor))
+                {
+                    CancelSummaryRead();
+                    _ownedProgressCursor = null;
+                    _ownedProgressKinds = null;
+                }
+            }
             if (ActsPage.IsVisible) EmbeddedEditor.RefreshOnTabReturn();
             else ResumeSummaryIfNeeded();
             return;
