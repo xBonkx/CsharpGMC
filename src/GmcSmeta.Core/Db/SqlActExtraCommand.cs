@@ -246,6 +246,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
 
     internal bool IsCreation => action==Action.Add || clone;
     internal bool IsDeletion => action==Action.Delete;
+    internal bool RequiresTerminalEditMove => action==Action.Move || action==Action.Edit && !clone;
     internal bool IsStructural => action is Action.Add or Action.Delete || clone;
     internal long SelectionId => action==Action.Delete ? 0 : positionId;
 
@@ -890,8 +891,19 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
     public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>RequireIntent(intent);
 
-    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>
-        ApplyCore(conn,tx,intent,recordReceipt:false);
+    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    {
+        if(RequiresTerminalEditMove)
+            throw new InvalidOperationException("Reversible extra edit/move requires terminal journal proof.");
+        return ApplyCore(conn,tx,intent,recordReceipt:false);
+    }
+
+    internal SqlWriteReceipt ApplyAndRecordEditMove(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    {
+        if(!RequiresTerminalEditMove)
+            throw new InvalidOperationException("Terminal edit/move proof requires a reversible extra command.");
+        return ApplyCore(conn,tx,intent,recordReceipt:true);
+    }
 
     internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
@@ -954,10 +966,9 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             ? new(positionId,current.Lines.Single(l=>l.PositionId==positionId).Id,shared||retainProtected,
                 current.PeerLines.Count(peer=>peer.Line.PositionId==positionId),retainProtected)
             : null;
-        // The journal is provisional in the same transaction. Verify the
-        // actual cascade after its INSERT as well as the business/audit DML.
-        // SqlWriteReceipt validates the final native values against this intent;
-        // a mismatch rolls back both the deletion and its journal record.
+        // The journal is provisional in this transaction. Verify the native
+        // result after both business/audit DML and the journal INSERT. A
+        // mismatch rolls back them all; only the checked postimage seeds Undo.
         if(recordReceipt)
             SqlWriteReceiptStore.Record(conn,tx,intent,new SqlWriteReceipt(intent,
                 intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
@@ -1006,8 +1017,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 Qty=oldLine.Qty,Shared=false,RemainingQty=0d,Number="",CanonicalNew=old.CanonicalClone,
                 Unsafe=false,RetainOnDelete=false} :
                 shared ? old : old with {Name=name,Unit=unit,Price=price};
-            if(!SameNative(saved,expected) || !SameNative(line,oldLine with {PositionId=id,Price=linePrice}))
-                throw new InvalidDataException("Изменение доппозиции не подтверждено.");
+            RequireEditedPostimage(saved,expected,line,oldLine with {PositionId=id,Price=linePrice});
         }
         else if(action==Action.Quantity)
         {
@@ -1044,6 +1054,12 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             })));
         confirmedReadback=after;
         return receipt;
+    }
+
+    internal static void RequireEditedPostimage(Position? saved,Position expected,Line? line,Line expectedLine)
+    {
+        if(!SameNative(saved,expected) || !SameNative(line,expectedLine))
+            throw new InvalidDataException("Изменение доппозиции не подтверждено.");
     }
 
     internal SqlActExtraCommand CreateInverse(Guid owner,SqlWriteExecutionResult result,Guid operation)

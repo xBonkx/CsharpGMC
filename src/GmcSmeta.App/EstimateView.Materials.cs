@@ -388,7 +388,7 @@ public partial class EstimateView
             return null;
         var rows = (column is null ? GridSelectionScope.Rows(MaterialsGrid) :
             GridSelectionScope.Rows(MaterialsGrid, column)).OfType<MaterialsRow>().ToArray();
-        if (rows.Length == 0) return null;
+        if (rows.Length == 0 || field == "cost_price" && (ids.Length != 1 || rows.Length != 1)) return null;
         var targets = new HashSet<long>();
         foreach (var row in rows)
         {
@@ -1499,7 +1499,7 @@ public partial class EstimateView
         if (scoped)
         {
             if (clearField is not { } scopedClear || cell.Column is not { } clearColumn ||
-                scopedClear.Field is not ("price" or "purchase_price" or "cost_note" or "supplier") ||
+                scopedClear.Field is not ("price" or "purchase_price" or "cost_note" or "supplier" or "cost_price") ||
                 ScopedMaterialsSelection(scopedClear.Field, clearIds, clearColumn) is null)
                 clearIds = [];
             if (ScopedMaterialsSelection("cost_color", colorIds) is null) colorIds = [];
@@ -1524,6 +1524,8 @@ public partial class EstimateView
         var connection = _sqlConnectionString;
         var originalCells = _scopedMaterialsCells;
         var supplierBasis = _scopedMaterialsSupplier;
+        var invoiceClearCurrent = scoped && clearField?.Field == "cost_price"
+            ? CaptureScopedMaterialsInvoiceClearContext() : null;
         bool CanExecute() => (scoped ? _scopedReadNonce is not null && ReferenceEquals(originalCells, _scopedMaterialsCells) &&
             ReferenceEquals(supplierBasis, _scopedMaterialsSupplier) :
             _scopedReadNonce is null && MaterialsSnapshotReady) && !_detached && contractId == _contractId && revision == _materialsRevision &&
@@ -1548,7 +1550,8 @@ public partial class EstimateView
             item.Click += async (_, _) =>
             {
                 if (CanExecute() && GridSelectionScope.ContainsCell(MaterialsGrid, cell) && MaterialsClearIds(clear.Field, cell.Column).SequenceEqual(clearIds) &&
-                    (clear.Field != "supplier" || supplierCurrent?.Invoke() != false))
+                    (clear.Field != "supplier" || supplierCurrent?.Invoke() != false) &&
+                    invoiceClearCurrent?.Invoke() != false)
                     await ClearMaterialsAsync(clear.Field, clear.Label, clearIds, revision, cell.Column);
                 else SetStatus("Выбор или данные изменились. Откройте меню снова.", true);
             };
@@ -1612,6 +1615,15 @@ public partial class EstimateView
             MaterialsClearIds(field.Value.Field, column), _materialsRevision, column);
     }
 
+    private Func<bool> CaptureScopedMaterialsInvoiceClearContext()
+    {
+        var current = CaptureScopedMaterialsSupplierContext();
+        var basis = _scopedMaterialsInvoiceFact;
+        var session = _scopedSession;
+        return () => current() && basis is not null && ReferenceEquals(basis, _scopedMaterialsInvoiceFact) &&
+            ReferenceEquals(basis.Cursor, _scopedMaterialsCursor) && session == _scopedSession;
+    }
+
     private async Task ClearMaterialsAsync(string field, string label, long[] ids, string revision,
         DataGridColumn? column)
     {
@@ -1619,7 +1631,7 @@ public partial class EstimateView
         var connectionString = _sqlConnectionString;
         if (_scopedReadNonce is not null)
         {
-            if (field is not ("price" or "purchase_price" or "cost_note" or "supplier") ||
+            if (field is not ("price" or "purchase_price" or "cost_note" or "supplier" or "cost_price") ||
                 revision != _materialsRevision || !MaterialsClearIds(field, column).SequenceEqual(ids) ||
                 ScopedMaterialsSelection(field, ids, column) is not { } selection)
             {
@@ -1628,6 +1640,7 @@ public partial class EstimateView
             }
             var originals = _scopedMaterialsCells;
             var supplierContextCurrent = field == "supplier" ? CaptureScopedMaterialsSupplierContext() : null;
+            var invoiceContextCurrent = field == "cost_price" ? CaptureScopedMaterialsInvoiceClearContext() : null;
             // Confirmation pumps the dispatcher. Do not clear an identical-looking
             // selection from a later Materials visit or a replacement feed owner.
             var noteClear = field == "cost_note";
@@ -1641,13 +1654,13 @@ public partial class EstimateView
                     MessageBoxResult.No) != MessageBoxResult.Yes) return;
             if (contractId != _contractId || connectionString != _sqlConnectionString ||
                 revision != _materialsRevision || !ReferenceEquals(originals, _scopedMaterialsCells) ||
-                supplierContextCurrent?.Invoke() == false ||
+                supplierContextCurrent?.Invoke() == false || invoiceContextCurrent?.Invoke() == false ||
                 noteClear && (noteVisit != _materialsFeedVisit ||
                     !ReferenceEquals(noteCursor, _scopedMaterialsCursor) || noteNonce != _scopedReadNonce ||
                     noteSession != _scopedSession || !ReferenceEquals(noteSnapshot, _materialsData)) ||
                 !MaterialsClearIds(field, column).SequenceEqual(ids) ||
                 ScopedMaterialsSelection(field, ids, column) is not { } current ||
-                (supplierContextCurrent is not null || noteClear
+                (supplierContextCurrent is not null || invoiceContextCurrent is not null || noteClear
                     ? !current.SequenceEqual(selection, ReferenceEqualityComparer.Instance)
                     : !current.SequenceEqual(selection)))
             {
