@@ -30,7 +30,8 @@ public partial class ActsEditorView
     private sealed record ScopedHistory(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result);
     private readonly List<ScopedHistory> _scopedUndo=new(), _scopedRedo=new();
     private sealed record ScopedPending(SqlWritePreparedCommand Command,string Input,int Direction,SqlWriteFeedCursor Cursor,
-        string ConnectionString,string Nonce,int ContractId,long ActId,Window Owner);
+        string ConnectionString,string Nonce,int ContractId,long ActId,Window Owner,
+        ScopedHistory? HistorySource,SqlWriteFeedCursor? HistoryCursor);
     private ScopedPending? _scopedPending;
     internal Task? ScopedWriteCompletion { get; private set; }
 
@@ -493,7 +494,7 @@ public partial class ActsEditorView
             SqlActExtraCommand extra => PrepareInverse(extra.CreateInverse(_scopedSession,step.Result,operation)),
             _ => throw new InvalidOperationException("Unsupported KS history command.")
         };
-        return BeginScopedActWrite(prepared,redo ? "Повтор своей правки" : "Отмена своей правки",redo ? 1 : -1);
+        return BeginScopedActWrite(prepared,redo ? "Повтор своей правки" : "Отмена своей правки",redo ? 1 : -1,step);
 
         static SqlWritePreparedCommand PrepareInverse(ISqlWriteAdapter adapter) =>
             SqlWriteExecutor.Prepare(adapter switch
@@ -520,7 +521,16 @@ public partial class ActsEditorView
         catch(OverflowException) { return false; }
     }
 
-    private Task BeginScopedActWrite(SqlWritePreparedCommand command,string input,int direction=0)
+    private bool ScopedHistorySourceCurrent(int direction,ScopedHistory? source) =>
+        direction switch
+        {
+            0 => source is null,
+            -1 => source is not null && _scopedUndo.Count!=0 && ReferenceEquals(_scopedUndo[^1],source),
+            1 => source is not null && _scopedRedo.Count!=0 && ReferenceEquals(_scopedRedo[^1],source),
+            _ => false
+        };
+
+    private Task BeginScopedActWrite(SqlWritePreparedCommand command,string input,int direction=0,ScopedHistory? historySource=null)
     {
         var ready=command.Adapter switch
         {
@@ -532,13 +542,15 @@ public partial class ActsEditorView
             SqlActLifecycleCommand lifecycle=>lifecycle.IsCreation ? ScopedCreateCanSubmit : ScopedDeleteCanSubmit,
             _=>ScopedCanSubmit
         };
-        if(!ready || ScopedReadCursor is not { IsPartial:false } cursor ||
+        if(!ready || !ScopedHistorySourceCurrent(direction,historySource) ||
+            ScopedReadCursor is not { IsPartial:false } cursor ||
             _scopedReadNonce is not { } nonce || _contractId<=0 ||
             command.Intent.ProtocolEpoch!=cursor.ProtocolEpoch ||
             command.Intent.ClientSessionId!=_scopedSession ||
             Window.GetWindow(this) is not { IsLoaded:true } owner)
             throw new InvalidOperationException("Контекст S-01 изменился. Обновите КС.");
-        var pending=new ScopedPending(command,input,direction,cursor,_connectionString,nonce,_contractId,_actId,owner);
+        var pending=new ScopedPending(command,input,direction,cursor,_connectionString,nonce,_contractId,_actId,owner,
+            historySource,_scopedHistoryCursor);
         _scopedPending=pending;
         return ScopedWriteCompletion=RunScopedActWriteAsync(pending,reconcileOnly:false);
     }
@@ -566,7 +578,8 @@ public partial class ActsEditorView
         var cs=pending.ConnectionString;
         var nonce=pending.Nonce;
         var actId=pending.ActId;
-        var previousHistory=_scopedHistoryCursor;
+        // Freeze the source history at dispatch, not at a later journal-only retry.
+        var previousHistory=pending.HistoryCursor;
         var reloadId=actId;
         long selectPosition=0;
         var owner=pending.Owner;
@@ -678,7 +691,7 @@ public partial class ActsEditorView
                 {
                     // A confirmed no-op inverse or a lost source stack cannot become a new history step.
                     if(!result.Receipt!.Changes.Any(change=>!change.Before.Equals(change.After)) ||
-                        (pending.Direction<0 && _scopedUndo.Count==0) || (pending.Direction>0 && _scopedRedo.Count==0) ||
+                        !ScopedHistorySourceCurrent(pending.Direction,pending.HistorySource) ||
                         _scopedHistoryActId!=actId || !pending.Cursor.IsCompletedContinuationOf(previousHistory) ||
                         !ReferenceEquals(previousHistory,_scopedHistoryCursor) ||
                         pending.Command.Adapter is not (SqlActChargeCommand or SqlActQuantityCommand or SqlActPropertiesCommand or SqlActExtraCommand) ||
