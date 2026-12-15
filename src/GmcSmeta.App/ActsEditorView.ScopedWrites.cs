@@ -131,7 +131,8 @@ public partial class ActsEditorView
         {
             var ids=sheet.Positions.Where(row=>!row.OutOfKp).Select(row=>row.PositionId).ToArray();
             var hasFormula=sheet.Positions.Any(row=>!string.IsNullOrEmpty(row.LineFormula));
-            if(ids.Length is >0 and <=SqlActQuantityCommand.MaxFormulaRows)
+            if(ids.Length<=SqlActQuantityCommand.MaxFormulaRows &&
+                (ids.Length!=0 || sheet.Positions.Any(row=>row.OutOfKp && row.LineQty>0)))
                 try
                 {
                     graph=SqlActQuantityCommand.Read(conn,tx,contractId,actId,ids,token,fullFormulaScope:true);
@@ -159,7 +160,7 @@ public partial class ActsEditorView
                 catch(SqlWriteDependencyException) { /* unsupported header stays read-only */ }
         }
         SqlActQuantityCommand.FullRestOriginal? fullRest=null;
-        if(graph is not null && charges.Count>0)
+        if(graph is {Rows.Length:>0} && charges.Count>0)
             try { fullRest=SqlActQuantityCommand.CaptureFullRest(graph,totals,acts,charges.Values); }
             catch(SqlWriteDependencyException) { /* incomplete balance: do not enable full-rest */ }
         SqlActPropertiesCommand.Native? properties=null;
@@ -177,7 +178,8 @@ public partial class ActsEditorView
             sheet.Form.Length==0 && string.IsNullOrEmpty(details.SectionAmountsJson);
         // Linked extras no longer disable name/price/order. Their native
         // formulas are validated on the same captured extra original.
-        var extras=extraDeletion;
+        var extras=extraDeletion && (graph is not null ||
+            !sheet.Positions.Any(row=>row.OutOfKp && row.LineFormula?.Contains('@')==true));
         return new(charges,quantities,graph,fullRest,signature,deletion,properties,adjustment,extras,extraDeletion);
     }
 
@@ -286,15 +288,17 @@ public partial class ActsEditorView
                 parsed.Formula==(sheet.Positions.Single(p=>p.PositionId==row.PositionId).LineFormula??"")) return;
             // Finish WPF's current edit before the asynchronous capture. Do
             // not retain an editor that may belong to a newer cell afterward.
+            var displayedGraph=_scopedInputs?.FormulaGraph;
             await Task.Yield();
             // A linked input (or any existing linked extra) needs the same
             // complete graph as an ordinary source edit. Capture only the
             // explicit extra witness not already present in the ordinary load.
             var linked=parsed.Formula.Contains('@') ||
                 sheet.Positions.Any(p=>p.LineFormula?.Contains('@')==true);
-            if(linked && _scopedInputs?.FormulaGraph is { } displayedGraph)
+            if(linked && displayedGraph is not null)
             {
-                if(!ScopedExtraRowAvailable(row) || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet))
+                if(!ScopedExtraRowAvailable(row) || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet) ||
+                    !ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph))
                     throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
                 var graph=await SqlActQuantityCommand.CaptureForExtraSheetAsync(target.ConnectionString,target.ScopedNonce!,
                     target.ContractId,target.ActId,sheet,displayedGraph,target.ScopedCursor!.ProtocolEpoch,[row.PositionId]);
