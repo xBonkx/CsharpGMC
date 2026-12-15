@@ -41,6 +41,30 @@ public sealed class SqlActExtraDeleteQuantityTests
         Assert.True(dispatch>=0 && terminal>dispatch && ordinary>terminal);
     }
 
+    [Theory]
+    [InlineData("", "", null, null, true)]
+    [InlineData(" { } ", "{ }", null, null, true)]
+    [InlineData("{}", "{\"qty\":null,\"price\":\"\"}", null, null, true)]
+    [InlineData("{}", "{\"purchase_price\":\"=3*2\",\"work_price\":\"=2+3\"}", 6d, 5d, true)]
+    [InlineData("{}", "{\"purchase_price\":\"=3*2\"}", 7d, null, false)]
+    [InlineData("{}", "{\"purchase_price\":\"=3*2\"}", null, null, false)]
+    [InlineData("{}", "{\"qty\":\"=2+3\"}", null, null, false)]
+    [InlineData("{}", "{\"price\":\"=2+3\"}", null, null, false)]
+    [InlineData("{}", "{\"work_price\":\"@10\"}", null, 10d, false)]
+    [InlineData("{}", "{\"work_price\":\"5\",\"work_price\":\"5\"}", null, 5d, false)]
+    [InlineData("{}", "{\"Work_price\":\"5\"}", null, 5d, false)]
+    [InlineData("{}", "{\"unknown\":null}", null, null, false)]
+    [InlineData("{}", "{\"work_price\":5}", null, 5d, false)]
+    [InlineData("{\"m2_sys\":10}", "{}", null, null, false)]
+    [InlineData("[]", "{}", null, null, false)]
+    [InlineData("{}", "{", null, null, false)]
+    [InlineData(null, "{}", null, null, false)]
+    public void SharedCloneOnlyAcceptsUnambiguousCopyableMetadata(string? extra,string? formulas,
+        double? purchase,double? work,bool expected)
+    {
+        Assert.Equal(expected,SqlActExtraCommand.CopyableMetadata(extra,formulas,purchase,work));
+    }
+
     [Fact]
     public void ExactSharedDeleteAllowsSignedPeerWithoutChangingItsLine()
     {

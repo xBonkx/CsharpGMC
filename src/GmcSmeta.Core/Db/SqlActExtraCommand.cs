@@ -1,5 +1,6 @@
 using System.Data;
 using System.Data.Common;
+using System.Text.Json;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -348,6 +349,43 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         return SqlActSignatureCommand.Digest(fields);
     }
 
+    // Clone changes qty/price, but copies purchase/work price and both raw
+    // metadata maps verbatim. Admit only maps with no hidden references and
+    // formulas proven against the unchanged native operands.
+    internal static bool CopyableMetadata(string? extraJson,string? formulas,double? purchasePrice,double? workPrice)
+    {
+        if(extraJson is null || formulas is null ||
+            extraJson.Length>SqlWriteBinaryCodec.MaxTextLength || formulas.Length>SqlWriteBinaryCodec.MaxTextLength)
+            return false;
+        try
+        {
+            if(!string.IsNullOrWhiteSpace(extraJson))
+            {
+                using var extra=JsonDocument.Parse(extraJson);
+                if(extra.RootElement.ValueKind!=JsonValueKind.Object || extra.RootElement.EnumerateObject().MoveNext())
+                    return false;
+            }
+            if(string.IsNullOrWhiteSpace(formulas)) return true;
+            using var map=JsonDocument.Parse(formulas);
+            if(map.RootElement.ValueKind!=JsonValueKind.Object) return false;
+            var keys=new HashSet<string>(StringComparer.Ordinal);
+            foreach(var field in map.RootElement.EnumerateObject())
+            {
+                if(!keys.Add(field.Name) || field.Name is not ("qty" or "price" or "purchase_price" or "work_price"))
+                    return false;
+                if(field.Value.ValueKind==JsonValueKind.Null) continue;
+                if(field.Value.ValueKind!=JsonValueKind.String) return false;
+                var text=field.Value.GetString();
+                if(string.IsNullOrEmpty(text)) continue;
+                var native=field.Name switch { "purchase_price"=>purchasePrice,"work_price"=>workPrice,_=>null };
+                if(native is not double value || NumberText.Parse(text) is not decimal parsed ||
+                    !SameFloat(value,(double)parsed)) return false;
+            }
+            return true;
+        }
+        catch(JsonException) { return false; }
+    }
+
     private static IReadOnlyList<Position> ReadPositions(DbDataReader r,CancellationToken token)
     {
         var positions=new List<Position>();
@@ -361,6 +399,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         var canonical=r.GetOrdinal("canonical_extra");
         var number=r.GetOrdinal("num"); var copyable=r.GetOrdinal("copyable_extra");
         var shared=r.GetOrdinal("shared_extra"); var remaining=r.GetOrdinal("remaining_qty");
+        var metadata=r.GetOrdinal("extra_json"); var formulas=r.GetOrdinal("formulas");
+        var purchase=r.GetOrdinal("purchase_price"); var work=r.GetOrdinal("work_price");
         var digestOrdinals=Enumerable.Range(0,r.FieldCount).Where(i=>r.GetName(i) is not
             ("id" or "order" or "name" or "unit" or "qty" or "price" or "num" or "unsafe_extra" or "retained_extra" or
              "canonical_extra" or "copyable_extra" or "shared_extra" or "remaining_qty")).ToArray();
@@ -368,11 +408,15 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         {
             token.ThrowIfCancellationRequested();
             if(positions.Count>=MaxOriginalRows) throw new SqlWriteDependencyException("Состав раздела превышает проверенный пакет.");
+            var isExtra=SqlFlag.Read(r,extra);
+            var canCopy=r.GetInt32(copyable)==1 || isExtra && CopyableMetadata(
+                r.IsDBNull(metadata)?null:r.GetString(metadata),r.IsDBNull(formulas)?null:r.GetString(formulas),
+                r.IsDBNull(purchase)?null:r.GetDouble(purchase),r.IsDBNull(work)?null:r.GetDouble(work));
             positions.Add(new(SqlInteger.ReadInt64(r,id),SqlInteger.ReadInt32(r,order),
                 r.GetString(name),r.GetString(unit),r.GetDouble(qty),r.GetDouble(price),
-                SqlFlag.Read(r,extra),r.IsDBNull(parent),r.GetInt32(unsafeExtra)!=0 || r.GetInt32(retainedExtra)!=0,
+                isExtra,r.IsDBNull(parent),r.GetInt32(unsafeExtra)!=0 || r.GetInt32(retainedExtra)!=0,
                 r.GetInt32(canonical)==1 && !r.IsDBNull(number) && r.GetString(number).Length==0,
-                r.GetInt32(copyable)==1,
+                canCopy,
                 DigestFields(r,digestOrdinals),
                 r.GetInt32(shared)==1,r.GetDouble(remaining),
                 r.IsDBNull(number)?null:r.GetString(number),

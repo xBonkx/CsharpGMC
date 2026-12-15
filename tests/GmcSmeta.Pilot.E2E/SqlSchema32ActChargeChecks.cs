@@ -2787,7 +2787,8 @@ internal static class SqlSchema32ActChargeChecks
             using var seed=new SqlCommand("""
                 INSERT dbo.act_lines(act_id,position_id,qty,qty_formula,price,work_price)
                 VALUES(@signed,@pos,3,N'',8.5,0);
-                UPDATE dbo.positions SET qty=5,note=N'Historical note',basis=N'Historical basis',cost_note=N'Historic cost' WHERE id=@pos;
+                UPDATE dbo.positions SET qty=5,note=N'Historical note',basis=N'Historical basis',cost_note=N'Historic cost',
+                    purchase_price=6,extra_json=N' { } ',formulas=N'{ "purchase_price" : "=3*2" }' WHERE id=@pos;
                 """,conn,tx);
             seed.Parameters.Add("@signed",SqlDbType.BigInt).Value=linked[4];
             seed.Parameters.Add("@pos",SqlDbType.BigInt).Value=sharedId;
