@@ -202,4 +202,41 @@ public sealed class SpecUpdatePlanTests
                 new[] { N("Клапан\u001fшт", 2) }) }));
     }
 
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SameNameInRetainedSystemDoesNotAffectUniqueMove(bool reverse)
+    {
+        var systems = new[] { new SpecExistingSystem(1, "А", 0, null),
+            new SpecExistingSystem(2, "Б", 1, null), new SpecExistingSystem(3, "В", 2, null) };
+        var old = new[] { P(1, 1, "Клапан", 1, price: 100), P(2, 2, "Клапан", 2, price: 200) };
+        var latest = new[] { new SpecIncomingSystem("А", new[] { N("Клапан", 1) }),
+            new SpecIncomingSystem("Б", Array.Empty<SpecIncomingPosition>()),
+            new SpecIncomingSystem("В", new[] { N("Клапан", 2) }) };
+        if (reverse) Array.Reverse(latest);
+        var diff = SpecUpdatePlan.Compare(systems, old, latest);
+        var move = Assert.Single(diff.Changes.Where(c => c.Kind == "move_in"));
+        var leave = Assert.Single(diff.Changes.Where(c => c.Kind == "move_out"));
+        Assert.Equal("Б", move.OldSystem);
+        Assert.Equal("В", leave.OldSystem);
+        Assert.Equal(new long[] { 2 }, move.MatchingIds);
+        Assert.Equal(200m, move.Price);
+        Assert.Equal(2, diff.Changes.Count);
+    }
+
+    [Fact]
+    public void MultipleUnpairedAddsAndDeletesRemainIndependentChanges()
+    {
+        var systems = new[] { new SpecExistingSystem(1, "А", 0, null),
+            new SpecExistingSystem(2, "Б", 1, null) };
+        var diff = SpecUpdatePlan.Compare(systems, new[] { P(1, 1, "Старый", 1),
+            P(2, 2, "Старый", 2) }, new[] {
+            new SpecIncomingSystem("А", new[] { N("Новый", 1) }),
+            new SpecIncomingSystem("Б", new[] { N("Новый", 2) }) });
+        Assert.Equal(2, diff.Count("add"));
+        Assert.Equal(2, diff.Count("del"));
+        Assert.Equal(0, diff.Count("move_in", "move_out"));
+    }
+
 }
