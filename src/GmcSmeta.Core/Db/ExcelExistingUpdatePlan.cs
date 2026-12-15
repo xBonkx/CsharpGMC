@@ -21,6 +21,51 @@ public sealed record ExcelExistingDbRow(
     public bool AreaMember { get; init; }
 }
 
+// Preserve native identity even for empty or ambiguous sections, which have no projected rows.
+internal readonly record struct ExcelExistingSectionIdentity(long Id, long? ParentId, string Name, string? ParentName);
+
+public sealed class ExcelExistingComposition
+{
+    internal long ContractId { get; }
+    private long ObjectId { get; }
+    private string AreaMode { get; }
+    private readonly Dictionary<long, ExcelExistingSectionIdentity> _sections;
+
+    internal ExcelExistingComposition(long contractId, long objectId, string areaMode,
+        IEnumerable<ExcelExistingSectionIdentity> sections)
+    {
+        ContractId = contractId;
+        ObjectId = objectId;
+        AreaMode = areaMode;
+        _sections = sections.ToDictionary(section => section.Id);
+    }
+
+    internal bool Matches(ExcelExistingComposition? current, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (current is null || ContractId != current.ContractId || ObjectId != current.ObjectId ||
+            AreaMode != current.AreaMode || _sections.Count != current._sections.Count)
+            return false;
+        foreach (var (id, original) in _sections)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!current._sections.TryGetValue(id, out var actual) || actual != original)
+                return false;
+        }
+        return true;
+    }
+
+    internal void AppendFingerprint(StringBuilder serial, CancellationToken token)
+    {
+        serial.Append("|native-composition-v1:").Append(JsonSerializer.Serialize(new { ContractId, ObjectId, AreaMode }));
+        foreach (var section in _sections.Values.OrderBy(section => section.Id))
+        {
+            token.ThrowIfCancellationRequested();
+            serial.Append('|').Append(JsonSerializer.Serialize(section));
+        }
+    }
+}
+
 public sealed record ExcelExistingSourceRow(
     int Ordinal, int? ParentOrdinal, string SectionPath, string ParentName,
     string Number, string Name, string Unit, decimal Quantity, decimal Price,
@@ -86,6 +131,7 @@ public sealed class ExcelExistingUpdatePlan
     private IReadOnlyList<ExcelExistingDbRow> _originalRows = Array.Empty<ExcelExistingDbRow>();
     private IReadOnlyList<ExcelExistingSourceRow> _sourceRows = Array.Empty<ExcelExistingSourceRow>();
     private IReadOnlyCollection<string> _availableSystems = Array.Empty<string>();
+    private ExcelExistingComposition? _composition;
     private IReadOnlyDictionary<int, long> _manualMappings = new Dictionary<int, long>();
     private bool _contractLocked;
     private string _originalScope = "";
@@ -103,9 +149,13 @@ public sealed class ExcelExistingUpdatePlan
     }
 
     internal bool MatchesSourceComposition(IReadOnlyList<ExcelExistingDbRow> rows,
-        IReadOnlyCollection<string> insertionSystems, CancellationToken token)
+        IReadOnlyCollection<string> insertionSystems, CancellationToken token,
+        ExcelExistingComposition? composition = null)
     {
         token.ThrowIfCancellationRequested();
+        if ((_composition is null) != (composition is null) ||
+            _composition is not null && !_composition.Matches(composition, token))
+            return false;
         if (_originalRows.Count != rows.Count || _availableSystems.Count != insertionSystems.Count ||
             !_availableSystems.ToHashSet(StringComparer.Ordinal).SetEquals(insertionSystems))
             return false;
@@ -242,7 +292,7 @@ public sealed class ExcelExistingUpdatePlan
             throw new InvalidOperationException("ID не является безопасным кандидатом этого договора.");
         var mappings = new Dictionary<int, long>(_manualMappings) { [sourceOrdinal] = existingId };
         return Build(ContractId, Revision, FileSha256, _originalRows,
-            _sourceRows, _availableSystems, _contractLocked, _originalScope, mappings, token, _additionBlocker, DocumentBaseline);
+            _sourceRows, _availableSystems, _contractLocked, _originalScope, mappings, token, _additionBlocker, DocumentBaseline, _composition);
     }
 
     public static IReadOnlyList<ExcelExistingSourceRow> Flatten(IReadOnlyList<ExcelImportBlock> blocks,
@@ -296,7 +346,7 @@ public sealed class ExcelExistingUpdatePlan
         IReadOnlyCollection<string> availableSystems, bool contractLocked = false,
         string scopeKey = "", IReadOnlyDictionary<int, long>? explicitMappings = null,
         CancellationToken token = default, Func<ExcelExistingSourceRow, string?>? additionBlocker = null,
-        CellWriteBaseline? documentBaseline = null)
+        CellWriteBaseline? documentBaseline = null, ExcelExistingComposition? composition = null)
     {
         token.ThrowIfCancellationRequested();
         if (contractId <= 0 || string.IsNullOrWhiteSpace(revision) ||
@@ -304,6 +354,8 @@ public sealed class ExcelExistingUpdatePlan
             throw new ArgumentException("Нет корректного договора, ревизии или SHA-256 Excel.");
         if (documentBaseline is not null && documentBaseline.ContractId != contractId)
             throw new ArgumentException("Снимок относится к другому договору.", nameof(documentBaseline));
+        if (composition is not null && composition.ContractId != contractId)
+            throw new ArgumentException("Состав относится к другому договору.", nameof(composition));
         if (incoming.Count > 100_000 || incoming.Count == 0)
             throw new ArgumentException("Выбери непустой Excel до 100 000 позиций.");
         var sourceByOrdinal = new Dictionary<int, ExcelExistingSourceRow>(incoming.Count);
@@ -494,6 +546,7 @@ public sealed class ExcelExistingUpdatePlan
         var scopeHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(scopeKey))).ToLowerInvariant();
         serial.Append(contractId).Append('|').Append(revision).Append('|')
             .Append(fileSha256.ToLowerInvariant()).Append('|').Append(scopeHash);
+        composition?.AppendFingerprint(serial, token);
         foreach (var old in existing.OrderBy(x => x.Id))
         {
             token.ThrowIfCancellationRequested();
@@ -518,6 +571,7 @@ public sealed class ExcelExistingUpdatePlan
             _originalRows = existing.ToArray(),
             _sourceRows = incoming.ToArray(),
             _availableSystems = availableSystems.ToArray(),
+            _composition = composition,
             _contractLocked = contractLocked,
             _originalScope = scopeKey,
             _additionBlocker = additionBlocker,

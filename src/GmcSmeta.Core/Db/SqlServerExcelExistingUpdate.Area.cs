@@ -21,8 +21,9 @@ public static partial class SqlServerExcelExistingUpdate
         CancellationToken token)
     {
         var systems = new Dictionary<long, string>();
+        var nativeSections = new List<ExcelExistingSectionIdentity>();
         using (var cmd = new SqlCommand(
-            @"SELECT s.name,ISNULL(parent.name,N''),s.id FROM dbo.systems s
+            @"SELECT s.name,parent.name,s.id,s.parent_id FROM dbo.systems s
               LEFT JOIN dbo.systems parent ON parent.id=s.parent_id
               WHERE s.contract_id=@contract", conn, tx))
         {
@@ -33,8 +34,11 @@ public static partial class SqlServerExcelExistingUpdate
             {
                 token.ThrowIfCancellationRequested();
                 var name = r.GetString(0);
-                var parent = r.GetString(1);
-                systems.Add(SqlInteger.ReadInt64(r, 2), parent.Length == 0 ? name : parent + " / " + name);
+                var parent = r.IsDBNull(1) ? null : r.GetString(1);
+                var id = SqlInteger.ReadInt64(r, 2);
+                var parentId = r.IsDBNull(3) ? (long?)null : SqlInteger.ReadInt64(r, 3);
+                nativeSections.Add(new ExcelExistingSectionIdentity(id, parentId, name, parent));
+                systems.Add(id, string.IsNullOrEmpty(parent) ? name : parent + " / " + name);
             }
         }
         // A duplicate section name is not a safe insertion target.
@@ -105,7 +109,7 @@ public static partial class SqlServerExcelExistingUpdate
                     SqlFlag.Read(r, 18), imported) { HasChildren = SqlFlag.Read(r, 19) });
             }
         }
-        return new ExcelExistingAreaProjection(areaMode, rows, systems, unique);
+        return new ExcelExistingAreaProjection(areaMode, rows, systems, unique) { NativeSections = nativeSections };
     }
 
     private static int AreaRole(string areaMode, ExcelExistingQuantityUndoRow row) =>

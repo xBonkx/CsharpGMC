@@ -33,7 +33,7 @@ internal static class PilotSpecificationSupplierAcceptance
                 return ExcelExistingUpdatePlan.Build(contract, snapshot.Revision,
                     SqlServerExcelExistingUpdate.FileFingerprint(file), snapshot.Rows,
                     new[] { incoming }, snapshot.UniqueSystems, snapshot.Protected, "supplier-test",
-                    documentBaseline: snapshot.DocumentBaseline);
+                    documentBaseline: snapshot.DocumentBaseline, composition: snapshot.Composition);
             }
 
             void Verify(decimal quantity, string stage)
@@ -250,7 +250,8 @@ internal static class PilotSpecificationSupplierAcceptance
                 var plan = ExcelExistingUpdatePlan.Build(contract, snapshot.Revision,
                     SqlServerExcelExistingUpdate.FileFingerprint(file), snapshot.Rows,
                     new[] { incoming, missing, differentGroup },
-                    snapshot.UniqueSystems, snapshot.Protected, "collapsed", additionBlocker: snapshot.AdditionBlocker);
+                    snapshot.UniqueSystems, snapshot.Protected, "collapsed", additionBlocker: snapshot.AdditionBlocker,
+                    composition: snapshot.Composition);
                 return plan;
             }
             var plan = Plan(10);
