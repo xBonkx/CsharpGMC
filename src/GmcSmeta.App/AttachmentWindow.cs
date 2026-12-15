@@ -581,12 +581,10 @@ public sealed class AttachmentWindow : Window
                 GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder);
                 var files = new List<SqlServerAttachments.NewFile>();
                 var ownedPaths = new List<string>();
-                var publishedGuards = new List<FileStream>(selected.Length);
-                void ReleaseGuards()
-                {
-                    foreach (var guard in publishedGuards) guard.Dispose();
-                    publishedGuards.Clear();
-                }
+                var publishedGuards = new List<(string Path, IDisposable Guard)>(selected.Length);
+                bool retainCopies = false;
+                Exception? failure = null;
+                string? unconfirmedPath = null;
                 try
                 {
                     foreach (var src in selected)
@@ -600,21 +598,28 @@ public sealed class AttachmentWindow : Window
                         GmcSmeta.Core.Demo.DemoMode.ProfilePath(temp);
                         long copiedSize;
                         using (var input = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.Read))
-                        using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                         {
-                            // Only a successfully created path belongs to this copy attempt.
+                            // On a network error CreateNew may have an uncertain outcome.
+                            // The candidate is never added to ownedPaths without a handle.
+                            unconfirmedPath = temp;
+                            using var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                             ownedPaths.Add(temp);
+                            unconfirmedPath = null;
                             input.CopyTo(output);
                             output.Flush(flushToDisk: true);
                             copiedSize = output.Length;
                         }
                         GmcSmeta.Core.Demo.DemoMode.ProfilePath(temp);
                         GmcSmeta.Core.Demo.DemoMode.ProfilePath(dst);
+                        // A failed remote rename is not proof that dst was not created.
+                        // Never delete an unconfirmed destination (including a collision).
+                        unconfirmedPath = dst;
                         File.Move(temp, dst);
                         ownedPaths.Remove(temp);
                         ownedPaths.Add(dst);
+                        unconfirmedPath = null;
                         var guard = OpenAttachmentGuard(dst, _signedOnly);
-                        publishedGuards.Add(guard);
+                        publishedGuards.Add((dst, guard));
                         if (guard.Length != copiedSize)
                             throw new IOException("Размер опубликованного вложения изменился: " + dst);
                         files.Add(new SqlServerAttachments.NewFile(name, dst, copiedSize));
@@ -623,31 +628,22 @@ public sealed class AttachmentWindow : Window
                         SqlServerAttachments.Register(_connectionString, _contractId, files, _signedOnly, revision);
                     else
                         await RegisterScopedAsync(original!, files);
+                    retainCopies = true;
                 }
-                catch (Exception error) when (error is not (SqlServerAttachments.RegistrationUnconfirmedException or AttachmentFencedCopiesRetainedException))
+                catch (Exception error)
                 {
-                    // SQL never attempted COMMIT, or copying/validation failed before registration.
-                    // Never remove a colliding destination or an unowned temporary file.
-                    // Windows does not permit deleting our own read-shared files while held.
-                    ReleaseGuards();
-                    var cleanupErrors = new List<Exception>();
-                    foreach (var path in ownedPaths)
-                    {
-                        try { File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(path)); }
-                        catch (Exception cleanup)
-                        {
-                            cleanupErrors.Add(new IOException("Не удалось удалить незарегистрированную копию: " + path, cleanup));
-                        }
-                    }
-                    if (cleanupErrors.Count != 0)
-                    {
-                        cleanupErrors.Insert(0, error);
-                        throw new IOException("Добавление отменено, но очистка копий не завершена:\n" +
-                            string.Join("\n", cleanupErrors.Select(item => item.Message)), new AggregateException(cleanupErrors));
-                    }
-                    throw;
+                    retainCopies = error is SqlServerAttachments.RegistrationUnconfirmedException or AttachmentFencedCopiesRetainedException;
+                    failure = unconfirmedPath is null ? error : new IOException(
+                        "Файловая операция не подтверждена. Путь не удалялся; проверьте его состояние: " +
+                        unconfirmedPath + "\n" + error.Message, error);
                 }
-                finally { ReleaseGuards(); }
+                finally
+                {
+                    failure = AttachmentFileRecovery.FinishCopies(publishedGuards, ownedPaths, retainCopies, failure,
+                        path => File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(path)));
+                }
+                if (failure is not null)
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
             });
         }
         catch (Exception ex)
