@@ -31,8 +31,8 @@ internal static class SqlProcurementFieldSql
         var sql = new StringBuilder("SET NOCOUNT ON; DECLARE @requested TABLE(id bigint PRIMARY KEY,position_id bigint NOT NULL,b ")
             .Append(storage.SqlType).Append(",a ").Append(storage.SqlType)
             .Append(",bs nvarchar(16),as_ nvarchar(16),changed bit NOT NULL,details nvarchar(max)); ")
-            .Append("DECLARE @actual TABLE(id bigint PRIMARY KEY,b ").Append(storage.SqlType).Append(",a ")
-            .Append(storage.SqlType).Append(",bs nvarchar(16),as_ nvarchar(16)); ")
+            .Append("DECLARE @actual TABLE(id bigint PRIMARY KEY,b ").Append(storage.SqlType)
+            .Append(",bs nvarchar(16)); ")
             .Append("INSERT @requested(id,position_id,b,a,bs,as_,changed,details) VALUES ");
         var changedCount = 0;
         for (var i = 0; i < originals.Count; i++)
@@ -74,16 +74,16 @@ internal static class SqlProcurementFieldSql
             cmd.Parameters.Add("@changed_count", SqlDbType.Int).Value = changedCount;
             sql.Append("UPDATE p SET [").Append(column).Append("]=r.a")
                 .Append(stage ? ",[" + companion + "]=r.as_" : "").Append(",updated_at=SYSDATETIME(),updated_by=@user ")
-                .Append("OUTPUT inserted.id,deleted.[").Append(column).Append("],inserted.[").Append(column)
-                .Append(stage ? "],deleted.[" + companion + "],inserted.[" + companion + "]" : "],NULL,NULL")
+                .Append("OUTPUT inserted.id,deleted.[").Append(column)
+                .Append(stage ? "],deleted.[" + companion + "]" : "],NULL")
                 .Append(" INTO @actual FROM dbo.procurement p JOIN @requested r ON r.id=p.id WHERE r.changed=1 AND ")
                 .Append(guard).AppendLine(";");
             sql.AppendLine("IF @@ROWCOUNT<>@changed_count THROW 51007,'Guarded procurement changed',1;");
         }
         if (changedCount < originals.Count)
         {
-            sql.Append("INSERT @actual SELECT p.id,p.[").Append(column).Append("],p.[").Append(column)
-                .Append(stage ? "],p.[" + companion + "],p.[" + companion + "]" : "],NULL,NULL")
+            sql.Append("INSERT @actual SELECT p.id,p.[").Append(column)
+                .Append(stage ? "],p.[" + companion + "]" : "],NULL")
                 .Append(" FROM dbo.procurement p JOIN @requested r ON r.id=p.id WHERE r.changed=0 AND ")
                 .Append(guard).AppendLine(";");
         }
@@ -123,7 +123,7 @@ internal static class SqlProcurementFieldSql
     // A later order part (or its audit trigger) may modify a target already
     // checked by an earlier part. Recheck the outer intent in one bounded read,
     // before its receipt can reach the journal. Only explicit order columns
-    // are admitted; unrelated fields are not read or asserted.
+    // are admitted; omitted fields are not asserted as part of this intent.
     internal static void RequireOrderReadback(SqlConnection connection, SqlTransaction transaction,
         SqlWriteIntent intent, IReadOnlyList<(long ProcurementId, long PositionId)> keys)
     {
