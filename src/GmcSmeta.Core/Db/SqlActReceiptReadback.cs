@@ -17,6 +17,7 @@ internal static class SqlActReceiptReadback
         if (receipt.OperationId != command.Intent.OperationId ||
             receipt.ClientSessionId != command.Intent.ClientSessionId ||
             receipt.RequestFingerprint != command.Intent.RequestFingerprint ||
+            receipt.Changes.Count != command.Intent.Changes.Count ||
             !command.DomainScope.TryGetMode(new(SqlWriteEntity.Contract,contractId,SqlWriteScopeRole.State),out _))
             return false;
         var positions = new Dictionary<long,List<(SqlWriteAppliedChange Change,string Field)>>();
@@ -59,6 +60,34 @@ internal static class SqlActReceiptReadback
                 default: return false;
             }
         }
+        // Reuse the journal marker in this very Snapshot, not merely an
+        // earlier candidate ID belonging to the same act or document.
+        try
+        {
+            if (creation && (command.Adapter is not SqlActLifecycleCommand lifecycle ||
+                lifecycle.ReadReceiptCreatedId(conn,tx,token)!=createdActId)) return false;
+            if (createdPositionId>0 && (command.Adapter is not SqlActExtraCommand extra ||
+                !extra.IsCreation || extra.CreatedId(conn,tx,token)!=createdPositionId)) return false;
+        }
+        catch(SqlWriteDependencyException) { return false; }
+        catch(InvalidDataException) { return false; }
+
+        var lineOwners=(command.Adapter switch
+        {
+            SqlActQuantityCommand q=>q.ReceiptLineOwners,
+            SqlActExtraCommand e=>e.ReceiptLineOwners,
+            _=>Enumerable.Empty<(long LineId,long PositionId)>()
+        }).Where(x=>lines.ContainsKey(x.LineId)).Distinct().ToDictionary(x=>x.LineId,x=>x.PositionId);
+        var positionOwners=(command.Adapter switch
+        {
+            SqlActQuantityCommand q=>q.ReceiptPositionOwners,
+            SqlActExtraCommand e=>e.ReceiptPositionOwners,
+            _=>Enumerable.Empty<(long PositionId,long SystemId)>()
+        }).Where(x=>positions.ContainsKey(x.PositionId)).Distinct().ToDictionary(x=>x.PositionId,x=>x.SystemId);
+        if(createdPositionId>0 && command.Adapter is SqlActExtraCommand extraOwner)
+            positionOwners[createdPositionId]=extraOwner.ReceiptSystemId;
+        if(lines.Keys.Any(id=>!lineOwners.ContainsKey(id))) return false;
+
         // One bounded batch. Physical IDs are looked up without an owner
         // filter first; moving a row to another document is not deletion.
         using var sql = new SqlCommand("""
@@ -67,20 +96,22 @@ internal static class SqlActReceiptReadback
             JOIN dbo.agreements g ON g.id=c.agreement_id AND g.object_id=c.object_id
             WHERE c.id=@contract;
             SELECT a.id,a.contract_id,a.signed,a.number,a.[date],a.period_from,a.period_to,
-                a.ds_no,a.ds_date,a.ds_extra,a.smr_amount,a.transport_amount,a.pnr_amount,
+                a.ds_no,a.ds_date,CASE WHEN @dsExtra=1 THEN a.ds_extra END,a.smr_amount,a.transport_amount,a.pnr_amount,
                 a.discount_override,CONVERT(bigint,a.manual_total_cents),a.discount_percent,
-                a.smr_by_system,a.section_amounts_json,
+                a.smr_by_system,CASE WHEN @sections=1 THEN a.section_amounts_json END,
                 CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.act_id=@act) THEN 1 ELSE 0 END)
             FROM (VALUES(1)) k(n) LEFT JOIN dbo.acts a ON a.id=@act;
             """,conn,tx);
         sql.Parameters.Add("@contract",SqlDbType.BigInt).Value=contractId;
         sql.Parameters.Add("@act",SqlDbType.BigInt).Value=effectiveAct;
+        sql.Parameters.Add("@dsExtra",SqlDbType.Bit).Value=header.Any(c=>c.Target.Field=="ds_extra");
+        sql.Parameters.Add("@sections",SqlDbType.Bit).Value=header.Any(c=>c.Target.Field=="section_amounts_json");
         if (positions.Count != 0)
         {
             BindKeys(sql,"@positions",positions.Keys);
             sql.CommandText += """
                 SELECT k.id,p.id,sy.contract_id,p.parent_id,p.out_of_kp,p.name,p.unit,p.qty,p.price,
-                    CONVERT(int,p.[order]),p.num,al.id,al.qty,al.qty_formula,al.price,al.work_price,ISNULL(p.work_price,0)
+                    CONVERT(int,p.[order]),p.num,al.id,al.qty,al.qty_formula,al.price,al.work_price,ISNULL(p.work_price,0),p.system_id
                 FROM (SELECT x.n.value('@id','bigint') AS id FROM @positions.nodes('/ids/i') x(n)) k
                 LEFT JOIN dbo.positions p ON p.id=k.id LEFT JOIN dbo.systems sy ON sy.id=p.system_id
                 LEFT JOIN dbo.act_lines al ON al.position_id=p.id AND al.act_id=@act;
@@ -146,6 +177,8 @@ internal static class SqlActReceiptReadback
                 var present=!reader.IsDBNull(1);
                 var hasLine=!reader.IsDBNull(11);
                 if (present && (reader.IsDBNull(2) || SqlInteger.ReadInt64(reader,2)!=contractId)) return false;
+                if(present && positionOwners.TryGetValue(id,out var expectedSystem) &&
+                    (reader.IsDBNull(17) || SqlInteger.ReadInt64(reader,17)!=expectedSystem)) return false;
                 foreach(var (change,field) in changes)
                 {
                     if (field=="extra_exists")
@@ -169,7 +202,7 @@ internal static class SqlActReceiptReadback
                     // Historical values are optional only when there is no
                     // line or the native rate is equal to the current source.
                     // Preserve the writer's logical NULL convention.
-                    if (field is "logical_historical_price" or "logical_historical_work_price" &&
+                    if ((field is "logical_historical_price" or "logical_historical_work_price") &&
                         change.After.Value is null)
                     {
                         var historical=field=="logical_historical_price" ? 14 : 15;
@@ -199,10 +232,13 @@ internal static class SqlActReceiptReadback
             while (reader.Read())
             {
                 token.ThrowIfCancellationRequested();
-                if(!lines.Remove(SqlInteger.ReadInt64(reader,0),out var changes)) return false;
+                var lineId=SqlInteger.ReadInt64(reader,0);
+                if(!lines.Remove(lineId,out var changes)) return false;
+                var expectedPosition=changes.Any(c=>c.Target.Field=="extra_clone") ? createdPositionId : lineOwners[lineId];
                 var present=!reader.IsDBNull(1);
                 if(present && (reader.IsDBNull(2) || SqlInteger.ReadInt64(reader,2)!=effectiveAct ||
-                    reader.IsDBNull(3) || SqlInteger.ReadInt64(reader,3)!=contractId)) return false;
+                    reader.IsDBNull(3) || SqlInteger.ReadInt64(reader,3)!=contractId ||
+                    reader.IsDBNull(4) || SqlInteger.ReadInt64(reader,4)!=expectedPosition)) return false;
                 foreach(var change in changes)
                 {
                     var field=change.Target.Field;
@@ -232,7 +268,8 @@ internal static class SqlActReceiptReadback
             {
                 var key=change.Target.Field=="ks3_explicit" ? SqlServerKsExplicitGroups.Key(agreementId) :
                     SqlServerKsExplicitGroups.OrderKey(agreementId);
-                if(!change.After.MatchesNative(values.GetValueOrDefault(key))) return false;
+                if(values.Keys.Any(k=>StringComparer.OrdinalIgnoreCase.Equals(k,key) && !StringComparer.Ordinal.Equals(k,key)) ||
+                    !change.After.MatchesNative(values.GetValueOrDefault(key))) return false;
             }
         }
         return !reader.NextResult();
