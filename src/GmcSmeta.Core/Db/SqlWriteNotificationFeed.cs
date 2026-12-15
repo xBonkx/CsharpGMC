@@ -40,9 +40,12 @@ public sealed class SqlWriteFeedCursor
     }
 
     internal static bool IsAfter(SqlWriteFeedCursor cursor, long version, Guid operation) =>
-        version > cursor.AfterVersion || (version == cursor.AfterVersion &&
-            cursor.AfterOperation is Guid previous &&
-            new SqlGuid(operation).CompareTo(new SqlGuid(previous)) > 0);
+        IsAfter(cursor.AfterVersion, cursor.AfterOperation, version, operation);
+
+    internal static bool IsAfter(long afterVersion, Guid? afterOperation, long version, Guid operation) =>
+        operation != Guid.Empty && (version > afterVersion || (version == afterVersion &&
+            afterOperation is Guid previous &&
+            new SqlGuid(operation).CompareTo(new SqlGuid(previous)) > 0));
 
     public SqlWriteFeedCursor(Guid protocolEpoch, long version, long trackingStartVersion, int journalTableObjectId)
         : this(protocolEpoch, version, trackingStartVersion, journalTableObjectId, null, version, null) { }
@@ -206,6 +209,10 @@ public static class SqlWriteNotificationFeed
             if (processed == pageSize) { more = true; break; }
             var version = reader.GetInt64(0);
             var operation = reader.GetGuid(1);
+            // Validate every consumed journal key, including fenced/no-op rows
+            // that will not appear in the published notification collection.
+            if (version > upper || !SqlWriteFeedCursor.IsAfter(afterVersion, afterOperation, version, operation))
+                return new(cursor, [], reason: "InvalidFeedContinuation");
             if (reader.GetString(2) != "I" || reader.IsDBNull(3)) return new(cursor, [], reason: "JournalHistoryChanged");
             var session = reader.GetGuid(3);
             var hash = (byte[])reader.GetValue(4);
