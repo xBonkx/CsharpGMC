@@ -543,7 +543,13 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
     public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
 
-    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+        ApplyCore(conn, tx, intent, recordTerminal: false);
+
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+        ApplyCore(conn, tx, intent, recordTerminal: true);
+
+    private SqlWriteReceipt ApplyCore(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent, bool recordTerminal)
     {
         RequireIntent(intent);
         var h = original.Identity;
@@ -570,6 +576,19 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         if (current.Finance is not null && refreshParent && (actualParts is null ||
             !actualParts.SequenceEqual(expectedParts)))
             throw new InvalidDataException("Расчёт денежных итогов полного КП не подтверждён.");
+        // A journal trigger is a write too. Record an exact provisional receipt
+        // inside the same transaction, then use the original native validators
+        // once after the INSERT. Constructing the actual receipt below proves
+        // every submitted value; neither receipt escapes if any proof fails.
+        if (recordTerminal)
+        {
+            var provisional = new SqlWriteReceipt(intent, intent.Changes.Select(c =>
+                new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+            SqlWriteReceiptStore.Record(conn, tx, intent, provisional);
+        }
+        if (proportional is not null)
+            SqlServerStages.VerifyProportionalStageMoney(conn, tx, h.FullId, current.Proportional!);
+
         var after = ReadNative(conn, tx, h.FullId, h.StageId, default, expectedOwner: h,
             captureMaterialTags: true, includeMoney: current.Finance is not null,
             includeFullMaterials: current.Proportional is not null);

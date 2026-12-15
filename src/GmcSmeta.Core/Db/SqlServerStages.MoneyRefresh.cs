@@ -355,8 +355,13 @@ public static partial class SqlServerStages
         RequireEditableStage(conn, tx, fullId, plan.StageId, StageMutationPolicy.Operation.Target);
         if (HasSignedStage(conn, tx, fullId))
             throw new SqlWriteDependencyException("Денежный режим этапа изменился.");
-        ApplyStageMoneyRefresh(conn, tx, fullId, [plan], verify: true);
+        // The adapter verifies this same plan after its terminal journal
+        // write. Other stage refresh callers retain their existing timing.
+        ApplyStageMoneyRefresh(conn, tx, fullId, [plan], verify: false);
     }
+
+    internal static void VerifyProportionalStageMoney(SqlConnection conn, SqlTransaction tx, long fullId,
+        StageMoneyRefresh plan) => VerifyRefreshedStageMoney(conn, tx, fullId, [plan]);
 
     private static void ApplyStageMoneyRefresh(SqlConnection conn, SqlTransaction tx, long fullId,
         IReadOnlyList<StageMoneyRefresh> plans, bool verify)

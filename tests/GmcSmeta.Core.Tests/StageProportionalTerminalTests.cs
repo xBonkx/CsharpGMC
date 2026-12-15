@@ -115,4 +115,31 @@ public sealed class StageProportionalTerminalTests
         Assert.Equal(0m, result[43L].Amount);
         return result[42L];
     }
+
+    [Fact]
+    public void ExecutorUsesSingleStagePostimageAfterProvisionalJournal()
+    {
+        const string relative = "src/GmcSmeta.Core/Db/SqlStageTargetCommand.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var apply = source[source.IndexOf("private SqlWriteReceipt ApplyCore(", StringComparison.Ordinal)..
+            source.IndexOf("internal static void RequireCanonicalParentMoney(", StringComparison.Ordinal)];
+        var dml = apply.IndexOf("SqlServerStages.ApplyProportionalStageMoney(", StringComparison.Ordinal);
+        var record = apply.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, provisional);", StringComparison.Ordinal);
+        var basis = apply.IndexOf("SqlServerStages.VerifyProportionalStageMoney(", StringComparison.Ordinal);
+        var native = apply.IndexOf("var after = ReadNative(", StringComparison.Ordinal);
+        var history = apply.IndexOf("confirmedReadback = BuildOriginal(", StringComparison.Ordinal);
+        Assert.True(dml >= 0 && record > dml && basis > record && native > basis && history > native);
+        Assert.Single(apply.Split("VerifyProportionalStageMoney(", StringSplitOptions.None).Skip(1));
+        Assert.Single(apply.Split("var after = ReadNative(", StringSplitOptions.None).Skip(1));
+        Assert.Contains("new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)", apply);
+        var db = Path.GetDirectoryName(Path.Combine(root.FullName, relative))!;
+        var money = File.ReadAllText(Path.Combine(db, "SqlServerStages.MoneyRefresh.cs"));
+        Assert.Contains("ApplyStageMoneyRefresh(conn, tx, fullId, [plan], verify: false);", money);
+        var executor = File.ReadAllText(Path.Combine(db, "SqlWriteExecutor.cs"));
+        Assert.Contains("if (adapter is SqlStageTargetCommand stageTarget)", executor);
+        Assert.Contains("Recorded(stageTarget.ApplyAndRecord(conn, tx, intent))", executor);
+    }
 }

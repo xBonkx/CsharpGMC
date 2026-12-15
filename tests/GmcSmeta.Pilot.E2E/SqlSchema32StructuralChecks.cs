@@ -1356,6 +1356,39 @@ internal static class SqlSchema32StructuralChecks
             proportionalAfter.Money.Smr.Equals(SqlWriteValue.From(100d)),
             "Unsigned proportional refresh used manual values or changed parent.");
         Pass("s1_schema32_stage_unsigned_proportional_exact_receipt");
+        // The journal trigger changes two native inputs while retaining their
+        // displayed material product; only the terminal exact basis sees it.
+        var stageJournalCommand=Proportional(session);
+        var stageJournalPrepared=SqlWriteExecutor.Prepare(stageJournalCommand.Intent,stageJournalCommand);
+        using(var stageJournalConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var stageJournalTx=stageJournalConn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(stageJournalConn,stageJournalTx,nonce);
+            var priorStageJournal=SqlWritePreparation.Read(stageJournalConn,stageJournalTx,
+                stageJournalPrepared.ExecutionScope,stageJournalPrepared.Intent,admitMissing:true,schema32FixtureNonce:nonce);
+            Check(priorStageJournal.State==SqlWriteJournalState.NotRecorded,"Stage journal fault needs a fresh intent.");
+            using var stageJournalTrigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_stage_material_after_journal ON dbo.gmc_write_operations AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE dbo.positions SET qty=qty*2,price=price/2
+                    WHERE id={allocationSource.ToString(System.Globalization.CultureInfo.InvariantCulture)};
+                END;
+                """,stageJournalConn,stageJournalTx);
+            stageJournalTrigger.ExecuteNonQuery();
+            var refusedStageJournal=false;
+            try { _=stageJournalCommand.ApplyAndRecord(stageJournalConn,stageJournalTx,stageJournalCommand.Intent); }
+            catch(InvalidDataException ex) when(ex.Message=="Материальная база этапа или полного КП изменилась после пересчёта.")
+            {
+                refusedStageJournal=SqlWriteReceiptStore.Lookup(stageJournalConn,stageJournalTx,stageJournalCommand.Intent)
+                    .State==SqlWriteJournalState.Recorded;
+            }
+            finally { stageJournalTx.Rollback(); }
+            Check(refusedStageJournal,"Proportional stage accepted equal-total raw material drift after the journal INSERT.");
+        }
+        Check(Await(SqlStageTargetCommand.CaptureOwnedMoneyAsync(cs,nonce,creationParent,createdId))
+            .Digest==proportionalAfter.Digest,"Faulted stage journal verification left partial effects.");
+        Pass("s1_schema32_stage_proportional_post_journal_material_rollback");
         // Owned fixture only: simulate a drifted derived component whose
         // parent quantity remains correct. The one-ULP drift is invisible
         // at displayed precision. A formula-only edit must repair

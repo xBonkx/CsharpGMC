@@ -16,9 +16,7 @@ public partial class App : Application
     private static ImageSource? _applicationIcon;
     private readonly SqlWorkspaceStartupAdmission.OwnedStartupLease? _ownedStartupLease;
 
-    public App() { }
-
-    internal App(SqlWorkspaceStartupAdmission.OwnedStartupLease lease) => _ownedStartupLease = lease;
+    internal App(SqlWorkspaceStartupAdmission.OwnedStartupLease lease) : this() => _ownedStartupLease = lease;
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int SetCurrentProcessExplicitAppUserModelID(string appId);

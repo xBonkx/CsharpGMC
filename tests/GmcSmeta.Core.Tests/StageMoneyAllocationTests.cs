@@ -197,7 +197,8 @@ public sealed class StageMoneyAllocationTests
         var after = allocation.IndexOf("allocationMoney: afterMoney", apply, StringComparison.Ordinal);
         var groupProof = allocation.IndexOf("SqlServerStages.RequireAllocationMoney(", after, StringComparison.Ordinal);
         Assert.True(before >= 0 && apply > before && after > apply && groupProof > after);
-        Assert.Contains("ApplyStageMoneyRefresh(conn, tx, fullId, [plan], verify: true)", source);
+        Assert.Contains("ApplyStageMoneyRefresh(conn, tx, fullId, [plan], verify: false)", source);
+        Assert.Contains("StageMoneyRefresh plan) => VerifyRefreshedStageMoney(conn, tx, fullId, [plan])", source);
         var money = Source("SqlServerStages.Money.cs");
         Assert.Contains("ReadStageSmrMany(conn, tx, [(stageId, mode)])", money);
         Assert.Contains("if (mode == \"pos\") smr = Money.Round2(smr)", money);
