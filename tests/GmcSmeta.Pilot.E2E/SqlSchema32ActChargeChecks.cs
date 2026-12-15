@@ -1897,6 +1897,17 @@ internal static class SqlSchema32ActChargeChecks
             positionalAct,posRow.SystemId,linkedDeletionTarget:positionalExtraId,captureFormulaEffects:true));
         Check(positionalDeletionBasis.Smr==15d && positionalDeletionBasis.FormulaDeletion is {Edits.Count:1},
             "Numeric zero omitted the positional formula dependent.");
+        // Verify the wide parameter route against the exact existing
+        // witness. Absent IDs model the post-delete readback shape.
+        var existingDependent=positionalDeletionBasis.FormulaDeletion!.Edits.Single().Before;
+        var wideDeletionLines=new[]{existingDependent}.Concat(Enumerable.Range(0,256).Select(i=>
+            existingDependent with {Id=long.MaxValue-i,PositionId=long.MaxValue-i})).ToArray();
+        var wideDeletionWitness=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            SqlActExtraCommand.ReadFormulaEvidence(conn,tx,positionalDeletionBasis.Header,
+                wideDeletionLines,null,ct,posIds.ToHashSet()),default));
+        Check(SqlActSignatureCommand.Digest(wideDeletionWitness)==
+            SqlActSignatureCommand.Digest(positionalDeletionBasis.FormulaDeletion.Evidence),
+            "Wide deletion evidence differed from exact inline witness.");
         var positionalDeleteAck=ExtraApplied(SqlActExtraCommand.SetQuantity(nonce,positionalDeletionBasis,
             positionalExtraId,0m,Guid.NewGuid(),session));
         Check(positionalDeleteAck.Receipt!.Changes.Any(c=>c.Target.Field=="smr_amount" &&
