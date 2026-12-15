@@ -61,7 +61,7 @@ public sealed class StageMoneyAllocationTests
     public void StageReceiptCancellationReachesCalculatedParentReads()
     {
         var scoped = Source("SqlStageTargetCommand.cs");
-        Assert.Contains("ReadParentMoneyParts(conn, tx, h.FullId, token: token)", scoped);
+        Assert.Contains("ReadParentMoneyParts(conn, tx, fullId, token: token)", scoped);
         var source = Source("SqlServerStages.MoneyRefresh.cs");
         var parent = source[source.IndexOf("internal static IReadOnlyList<ParentMoneyPart>? ReadParentMoneyParts(", StringComparison.Ordinal)..
             source.IndexOf("internal static ParentMoneyPart ProjectLifecycleRestPart(", StringComparison.Ordinal)];
@@ -139,15 +139,27 @@ public sealed class StageMoneyAllocationTests
         Assert.True(receiptEnd > receiptStart);
         var receipt = scoped[receiptStart..receiptEnd];
         Assert.Contains("if (refreshParent)", receipt);
-        Assert.Contains("current.Stages.Any(s => s.Mode.Value is \"percent\" or \"pos\" or \"systems\")", receipt);
-        Assert.Contains("SqlServerStages.ReadParentMoneyParts(conn, tx, h.FullId, token: token)", receipt);
-        Assert.Contains("Amount(s.Smr), Amount(s.Transport)", receipt);
-        Assert.Contains("SqlServerStages.TotalParentMoney(parts)", receipt);
-        Assert.Contains("!current.Smr.Equals(SqlWriteValue.From((double)parent.Smr))", receipt);
-        Assert.Contains("!current.Transport.Equals(SqlWriteValue.From((double)parent.Transport))", receipt);
-        Assert.DoesNotContain("expectedParts", receipt); // do not reject legitimate later independent peer values
-        Assert.True(receipt.IndexOf("SqlServerStages.TotalParentMoney(parts)", StringComparison.Ordinal) <
+        Assert.Contains("RequireCanonicalParentMoney(conn, tx, h.FullId, current, token)", receipt);
+        var proofStart = scoped.IndexOf("internal static void RequireCanonicalParentMoney(", StringComparison.Ordinal);
+        Assert.True(proofStart >= 0 && proofStart < receiptStart);
+        var proof = scoped[proofStart..receiptStart];
+        Assert.Contains("current.Stages.Any(s => s.Mode.Value is \"percent\" or \"pos\" or \"systems\")", proof);
+        Assert.Contains("SqlServerStages.ReadParentMoneyParts(conn, tx, fullId, token: token)", proof);
+        Assert.Contains("Amount(s.Smr), Amount(s.Transport)", proof);
+        Assert.Contains("SqlServerStages.TotalParentMoney(parts)", proof);
+        Assert.Contains("!current.Smr.Equals(SqlWriteValue.From((double)parent.Smr))", proof);
+        Assert.Contains("!current.Transport.Equals(SqlWriteValue.From((double)parent.Transport))", proof);
+        Assert.DoesNotContain("expectedParts", proof);
+        Assert.True(receipt.IndexOf("RequireCanonicalParentMoney(", StringComparison.Ordinal) <
             receipt.IndexOf("return Intent.Changes.ToDictionary", StringComparison.Ordinal));
+        foreach (var lifecycle in new[] { "SqlStageDeleteCommand.cs", "SqlStageRestoreCommand.cs" })
+        {
+            var sourceLifecycle = Source(lifecycle);
+            var applyStart = sourceLifecycle.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal);
+            Assert.True(applyStart >= 0);
+            Assert.Contains("RequireCanonicalParentMoney(", sourceLifecycle[..applyStart]);
+            Assert.Contains("RequireCanonicalParentMoney(", sourceLifecycle[applyStart..]);
+        }
         Assert.Contains("WriteNativeStageSystemAmounts(conn, tx, stageId", money);
         Assert.Contains("return SyncParentMoney(conn, tx, fullId)", money);
         Assert.Contains("FROM dbo.act_lines al", scoped);
