@@ -98,6 +98,10 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("CanPasteScopedNumber", Source("EstimateView.Undo.cs"));
         Assert.Contains("ScopedPasteReady()", Source("EstimateView.TemporaryView.cs"));
         var paste = Source("EstimateView.Work.cs");
+        Assert.Contains("var scopedNonce = _scopedReadNonce;", paste);
+        Assert.Contains("var scopedCursor = _scopedCursor;", paste);
+        Assert.Contains("scopedNonce != _scopedReadNonce", paste);
+        Assert.Contains("ReferenceEquals(scopedCursor, _scopedCursor)", paste);
         Assert.Contains("ReferenceEquals(scopedOriginals, _scopedCells)", paste);
         Assert.Contains("await SubmitScopedCellAsync(prepared", paste);
         Assert.True(paste.IndexOf("var prepared = PrepareScopedNumeric(field, inputs)", StringComparison.Ordinal) <
