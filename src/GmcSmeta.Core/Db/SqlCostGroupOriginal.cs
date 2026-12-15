@@ -32,13 +32,14 @@ public sealed class SqlCostGroupOriginal
     private readonly bool ownedSummaryUnsigned;
     private readonly HashSet<(string Name, string Unit)>? materialKeys;
     private readonly IReadOnlyList<long>? materialGroupIds;
+    private readonly IReadOnlyList<long>? summaryFullGroupIds;
     internal bool RequiresUnsigned => Mode == SqlCostGroupMode.EstimateCatalog || ownedMaterials && ownedMaterialsUnsigned ||
         IsOwnedSummary && ownedSummaryUnsigned;
 
     private SqlCostGroupOriginal(long contractId, SqlCostGroupMode mode, long? systemId,
         string? name, string? unit, string? supplier, IEnumerable<long> displayedIds, bool ownedMaterials = false, bool ownedMaterialsUnsigned = true,
         (string Name, string Unit)[]? selectedMaterialKeys = null, long[]? selectedGroupIds = null,
-        bool ownedSummary = false, bool summaryUnsigned = true)
+        bool ownedSummary = false, bool summaryUnsigned = true, IEnumerable<long>? fullSummaryIds = null)
     {
         this.ownedMaterials = ownedMaterials;
         this.ownedMaterialsUnsigned = ownedMaterialsUnsigned;
@@ -72,6 +73,18 @@ public sealed class SqlCostGroupOriginal
         };
         Supplier = supplier ?? "";
         PositionIds = Array.AsReadOnly(ids);
+        if (fullSummaryIds is not null)
+        {
+            if (!ownedSummary || mode == SqlCostGroupMode.SummaryAll)
+                throw new ArgumentException("Only a filtered Summary selector can carry separate full membership.");
+            var full = fullSummaryIds.Take(MaxScannedRows + 1).Order().ToArray();
+            if (full.Length is < 1 or > MaxScannedRows ||
+                full.Any(id => id <= 0) || full.Distinct().Count() != full.Length ||
+                ids.Any(id => Array.BinarySearch(full, id) < 0))
+                throw new SqlWriteDependencyException("Displayed Summary targets are not an exact subset of the full group.");
+            // Preserve the established evidence encoding for a complete group.
+            if (!full.SequenceEqual(ids)) summaryFullGroupIds = Array.AsReadOnly(full);
+        }
         // Bind the exact group selector and membership to the operation identity.
         // This is a logical dependency, never used as a dynamic SQL identifier.
         if (selectedMaterialKeys is not null)
@@ -85,6 +98,12 @@ public sealed class SqlCostGroupOriginal
             {
                 Mode, Ids = ids, GroupIds = materialGroupIds,
                 Keys = selectedMaterialKeys.Select(key => new { key.Name, key.Unit })
+            });
+        if (summaryFullGroupIds is not null)
+            evidence = JsonSerializer.Serialize(new
+            {
+                Mode, SystemId, Name, Unit, Supplier, Ids = ids, FullIds = summaryFullGroupIds,
+                Keys = selectedMaterialKeys?.Select(key => new { key.Name, key.Unit })
             });
         Evidence = new(new(SqlWriteEntity.Contract, contractId, "display_group"), SqlWriteValue.From(evidence));
     }
@@ -206,10 +225,13 @@ public sealed class SqlCostGroupOriginal
     }
 
     // Reuse the full-group selector and transactional membership scan.
+    // Filtered Summary edits retain only displayed targets and carry the
+    // complete original membership separately; no hidden row becomes a write target.
     // Plain numeric originals exclude procurement, hence only the empty
     // supplier group can be admitted by this existing narrow writer.
     internal static SqlCostGroupOriginal FromOwnedSummary(IReadOnlyList<SqlScopedNumericCell> rows,
-        SqlCostGroupMode mode, long? systemId = null, string? name = null, string? unit = null, string? supplier = null)
+        SqlCostGroupMode mode, long? systemId = null, string? name = null, string? unit = null, string? supplier = null,
+        IEnumerable<long>? fullGroupIds = null)
     {
         if (rows.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
             mode is not (SqlCostGroupMode.System or SqlCostGroupMode.Same or SqlCostGroupMode.Supplier or SqlCostGroupMode.SummaryAll))
@@ -217,7 +239,7 @@ public sealed class SqlCostGroupOriginal
         var first = rows[0].Identity;
         var result = new SqlCostGroupOriginal(first.ContractId, mode, systemId, name, unit, supplier,
             rows.Select(row => row.PositionId), ownedSummary: true,
-            summaryUnsigned: rows.Any(row => SqlPositionNumericPolicy.RequiresUnsigned(row.Field)))
+            summaryUnsigned: rows.Any(row => SqlPositionNumericPolicy.RequiresUnsigned(row.Field)), fullSummaryIds: fullGroupIds)
         { ProtocolEpoch = first.ProtocolEpoch };
         result.RequireOwnedTargets(rows);
         return result;
@@ -226,7 +248,7 @@ public sealed class SqlCostGroupOriginal
     // The toolbar may select several full "same" groups, including singleton
     // groups. Reuse the same key-set evidence and single membership scan.
     internal static SqlCostGroupOriginal FromOwnedSummarySameSelection(IReadOnlyList<SqlScopedNumericCell> rows,
-        IEnumerable<(string Name, string Unit)> groups)
+        IEnumerable<(string Name, string Unit)> groups, IEnumerable<long>? fullGroupIds = null)
     {
         if (rows.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
             rows.Any(row => row.Field != SqlPositionNumericField.WorkSell))
@@ -238,10 +260,12 @@ public sealed class SqlCostGroupOriginal
             !keys.ToHashSet().SetEquals(rows.Select(row =>
                 MaterialsMerge.IdentityKey(row.Identity.Name.Value as string, row.Identity.Unit.Value as string))))
             throw new SqlWriteDependencyException("Displayed Summary group keys changed.");
-        if (keys.Length == 1) return FromOwnedSummary(rows, SqlCostGroupMode.Same, name: keys[0].Name, unit: keys[0].Unit);
+        if (keys.Length == 1) return FromOwnedSummary(rows, SqlCostGroupMode.Same, name: keys[0].Name,
+            unit: keys[0].Unit, fullGroupIds: fullGroupIds);
         var ids = rows.Select(row => row.PositionId).Order().ToArray();
         var result = new SqlCostGroupOriginal(rows[0].ContractId, SqlCostGroupMode.Same, null,
-            null, null, null, ids, selectedMaterialKeys: keys, selectedGroupIds: ids, ownedSummary: true)
+            null, null, null, ids, selectedMaterialKeys: keys, selectedGroupIds: ids, ownedSummary: true,
+            fullSummaryIds: fullGroupIds)
         { ProtocolEpoch = rows[0].Identity.ProtocolEpoch };
         result.RequireOwnedTargets(rows);
         return result;
@@ -340,7 +364,7 @@ public sealed class SqlCostGroupOriginal
         cmd.Parameters.Add("@supplierDependent", SqlDbType.Bit).Value =
             Mode is SqlCostGroupMode.Supplier or SqlCostGroupMode.SupplierSame;
         using var reader = cmd.ExecuteReader();
-        var expectedIds = materialGroupIds ?? PositionIds;
+        var expectedIds = summaryFullGroupIds ?? materialGroupIds ?? PositionIds;
         var index = 0;
         var scanned = 0;
         long previous = 0;

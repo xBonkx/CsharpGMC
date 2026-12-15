@@ -944,13 +944,21 @@ public partial class EstimateView
             !row.MemberIds.All(id => ScopedSummaryHasNumber(id, field, summary, originals) &&
                 (column != "markup" || ScopedSummaryHasNumber(id, "work_cost", summary, originals)))) return false;
         // A merged row, even a singleton in "same" mode, represents a selector.
-        // Do not mistake a filtered subset for the full group.
+        // A filtered selector writes only displayed IDs, with separate evidence
+        // for its complete original membership from the same SQL Snapshot.
         if (row.Kind == "system" || _summaryMode == "same")
-            return ScopedSummaryUnfiltered &&
-                (row.Kind == "pos" ? _summaryMode == "same" :
-                    row.SupplierGroupKey is not null ? _summaryMode == "sup" :
-                    _summaryMode == "kp" && row.SystemId > 0);
+            return row.Kind == "pos" ? _summaryMode == "same" :
+                row.SupplierGroupKey is not null ? _summaryMode == "sup" :
+                _summaryMode == "kp" && row.SystemId > 0;
         return row.MemberIds.Length == 1 && row.MemberIds[0] == row.PositionId;
+    }
+
+    private IEnumerable<long>? ScopedSummaryFullSameIds(IEnumerable<(string Name, string Unit)> groups)
+    {
+        if (ScopedSummaryUnfiltered) return null;
+        var keys = groups.Select(key => MaterialsMerge.IdentityKey(key.Name, key.Unit)).ToHashSet();
+        return SummaryRecs.Where(row => keys.Contains(MaterialsMerge.IdentityKey(row.Name, row.Unit)))
+            .Select(row => row.Id);
     }
 
     private SqlWritePreparedCommand PrepareScopedSummaryNumeric(SummaryRow row, string column, string input)
@@ -963,10 +971,13 @@ public partial class EstimateView
         var operation = Guid.NewGuid();
         SqlCostGroupOriginal? group = row.Kind == "system"
             ? row.SupplierGroupKey is { } supplier
-                ? SqlCostGroupOriginal.FromOwnedSummary(rows, SqlCostGroupMode.Supplier, supplier: supplier)
-                : SqlCostGroupOriginal.FromOwnedSummary(rows, SqlCostGroupMode.System, systemId: row.SystemId)
+                ? SqlCostGroupOriginal.FromOwnedSummary(rows, SqlCostGroupMode.Supplier, supplier: supplier,
+                    fullGroupIds: ScopedSummaryUnfiltered ? null : SummaryRecs.Where(r => r.Supplier == supplier).Select(r => r.Id))
+                : SqlCostGroupOriginal.FromOwnedSummary(rows, SqlCostGroupMode.System, systemId: row.SystemId,
+                    fullGroupIds: ScopedSummaryUnfiltered ? null : SummaryRecs.Where(r => r.SystemId == row.SystemId).Select(r => r.Id))
             : _summaryMode == "same"
-                ? SqlCostGroupOriginal.FromOwnedSummary(rows, SqlCostGroupMode.Same, name: row.Name, unit: row.Unit)
+                ? SqlCostGroupOriginal.FromOwnedSummary(rows, SqlCostGroupMode.Same, name: row.Name, unit: row.Unit,
+                    fullGroupIds: ScopedSummaryFullSameIds([(row.Name, row.Unit)]))
                 : null;
         if (column == "markup")
             return PrepareScopedSummaryMarkup(row.MemberIds, SummaryMarkupInput.Parse(input)
@@ -1485,8 +1496,7 @@ public partial class EstimateView
             ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Count ||
             !ids.All(id => ScopedSummaryHasNumber(id, "work_sell", cursor, originals) &&
                 ScopedSummaryHasNumber(id, "work_cost", cursor, originals))) return false;
-        return new HashSet<long>(ids).SetEquals(allRows ? SummaryRecs.Select(row => row.Id) : SummarySelectedIds()) &&
-            (allRows || _summaryMode != "same" || ScopedSummaryUnfiltered);
+        return new HashSet<long>(ids).SetEquals(allRows ? SummaryRecs.Select(row => row.Id) : SummarySelectedIds());
     }
 
     private SqlWritePreparedCommand PrepareScopedSummaryMarkup(IReadOnlyList<long> ids, decimal percent,
@@ -1516,8 +1526,10 @@ public partial class EstimateView
         try
         {
             var rows = ids.Select(id => originals.Numbers[(id, "work_sell")]).ToArray();
+            var keys = selection.Select(row => (row.Name, row.Unit)).ToArray();
             group = allRows ? SqlCostGroupOriginal.FromOwnedSummary(rows, SqlCostGroupMode.SummaryAll) :
-                mode == "same" ? SqlCostGroupOriginal.FromOwnedSummarySameSelection(rows, selection.Select(row => (row.Name, row.Unit))) : null;
+                mode == "same" ? SqlCostGroupOriginal.FromOwnedSummarySameSelection(rows, keys,
+                    fullGroupIds: ScopedSummaryFullSameIds(keys)) : null;
         }
         catch (Exception ex) { SetStatus(ex.Message, true); return; }
         var caption = allRows ? "Наценка на все позиции" : "Наценка на выбранные позиции";

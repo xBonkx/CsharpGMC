@@ -347,6 +347,36 @@ internal static class SqlSchema32NumericChecks
         Applied(summaryPlanningCommand.CreateInverse(session,summaryPlanningAck,Guid.NewGuid()));
         Check(logicalGroupRows.Select(position=>Read(position,SqlPositionNumericField.WorkCost).Price)
             .SequenceEqual(summaryPlanning.Select(cell=>cell.Value)),"Summary planning inverse lost a native original.");
+        // A filtered Summary row describes only the visible subset. Freeze
+        // the complete membership but neither update nor undo hidden targets.
+        var filteredOriginal=summaryPlanning[0];
+        var hiddenOriginal=summaryPlanning[1];
+        var fullIds=logicalGroupRows;
+        Refuse<SqlWriteDependencyException>(()=>SqlCostGroupOriginal.FromOwnedSummary([filteredOriginal],
+            SqlCostGroupMode.Same,name:tag+" Ё",unit:"шт",fullGroupIds:[hiddenOriginal.PositionId]));
+        var filteredProof=SqlCostGroupOriginal.FromOwnedSummary([filteredOriginal],SqlCostGroupMode.Same,
+            name:tag+" Ё",unit:"шт",fullGroupIds:fullIds);
+        Check(filteredProof.PositionIds.SequenceEqual([filteredOriginal.PositionId]),"Filtered Summary widened write targets.");
+        SqlPurchasePriceKeyCommand MakeFiltered()=>SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(
+            nonce,[filteredOriginal],Guid.NewGuid(),session,
+            new Dictionary<long,string>{{filteredOriginal.PositionId,"-62.75"}},Guid.NewGuid(),filteredProof,requireInEstimate:true);
+        var filteredStale=MakeFiltered();
+        SetIdentity(kpIds[2],tag+" Ё","шт");
+        Check(Execute(filteredStale).State==SqlWriteExecutionState.Rejected,
+            "Filtered Summary accepted an entering group member.");
+        SetIdentity(kpIds[2],tag+" Е","шт");
+        var filteredCommand=MakeFiltered();
+        var filteredAck=Applied(filteredCommand);
+        Value(filteredOriginal.PositionId,SqlPositionNumericField.WorkCost,-62.75);
+        Check(Read(hiddenOriginal.PositionId,SqlPositionNumericField.WorkCost).Price.Equals(hiddenOriginal.Value),
+            "Filtered Summary changed a hidden target.");
+        var hiddenPeer=Make(Read(hiddenOriginal.PositionId,SqlPositionNumericField.WorkCost),"93.5",peer);
+        var hiddenAck=Applied(hiddenPeer);
+        Applied(filteredCommand.CreateInverse(session,filteredAck,Guid.NewGuid()));
+        Check(Read(filteredOriginal.PositionId,SqlPositionNumericField.WorkCost).Price.Equals(filteredOriginal.Value),
+            "Filtered Summary inverse lost original.");
+        Value(hiddenOriginal.PositionId,SqlPositionNumericField.WorkCost,93.5);
+        Applied(hiddenPeer.CreateInverse(peer,hiddenAck,Guid.NewGuid()));
         var singleton=SqlScopedNumericCell.From(Read(kpIds[2],SqlPositionNumericField.Quantity));
         var singletonSelector=SqlCostGroupOriginal.FromOwnedSummary([singleton],SqlCostGroupMode.Same,name:tag+" Е",unit:"шт");
         SqlPurchasePriceKeyCommand MakeSingleton()=>SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(

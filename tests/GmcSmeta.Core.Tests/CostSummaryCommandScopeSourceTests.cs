@@ -31,6 +31,12 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.Contains("SqlCostGroupMode.System", eligibility);
         Assert.Contains("SqlCostGroupMode.Same", eligibility);
         Assert.Contains("SqlCostGroupMode.Supplier", eligibility);
+        Assert.Contains("ScopedSummaryFullSameIds", eligibility);
+        Assert.Contains("SummaryRecs.Where(r => r.Supplier == supplier).Select(r => r.Id)", eligibility);
+        Assert.Contains("SummaryRecs.Where(r => r.SystemId == row.SystemId).Select(r => r.Id)", eligibility);
+        Assert.Contains("SummaryRecs.Where(row => keys.Contains(MaterialsMerge.IdentityKey(row.Name, row.Unit)))", eligibility);
+        Assert.Contains("row.MemberIds.Select(id => originals.Numbers[(id, field)])", eligibility);
+        Assert.DoesNotContain("return ScopedSummaryUnfiltered &&", eligibility);
         Assert.Contains("CreateOwnedLogicalGroup", eligibility);
         Assert.Contains("CreateOwnedSummaryTransportCost", eligibility);
         Assert.Contains("original.TransportNote is not null", eligibility);
@@ -57,6 +63,7 @@ public sealed class CostSummaryCommandScopeSourceTests
             source.IndexOf("private string? _summaryTransferredSystemsRevision", StringComparison.Ordinal)];
         Assert.Contains("SqlCostGroupMode.SummaryAll", markup);
         Assert.Contains("FromOwnedSummarySameSelection", markup);
+        Assert.Contains("fullGroupIds: ScopedSummaryFullSameIds(keys)", markup);
         Assert.Contains("CreateOwnedLogicalMarkup", markup);
         Assert.Contains("ReferenceEquals(originals, _scopedSummaryNumbers)", markup);
         Assert.Contains("ReferenceEquals(cursor, _scopedSummaryCursor)", markup);
