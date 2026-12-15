@@ -45,7 +45,30 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.DoesNotContain("SetSupplierBatch", owned);
         Assert.Contains("await AssignScopedMaterialsSupplierAsync()", capture);
         Assert.Contains("editor.Field == \"supplier\" && !ReferenceEquals(editor.SupplierBasis", source);
-        Assert.Contains("field == \"supplier\" && !ReferenceEquals(supplierBasis", source);
+        var clearStart = source.IndexOf("private async Task ClearMaterialsAsync", StringComparison.Ordinal);
+        var clearCapture = source.IndexOf("var supplierContextCurrent = field == \"supplier\" ? CaptureScopedMaterialsSupplierContext() : null", clearStart, StringComparison.Ordinal);
+        var clearConfirm = source.IndexOf("MessageBox.Show", clearStart, StringComparison.Ordinal);
+        var clearGuard = source.IndexOf("supplierContextCurrent?.Invoke() == false", clearConfirm, StringComparison.Ordinal);
+        var clearDispatch = source.IndexOf("await SubmitScopedMaterialsSelectionAsync", clearConfirm, StringComparison.Ordinal);
+        Assert.True(clearStart >= 0 && clearStart < clearCapture && clearCapture < clearConfirm &&
+            clearConfirm < clearGuard && clearGuard < clearDispatch);
+        Assert.Contains("!current.SequenceEqual(selection, ReferenceEqualityComparer.Instance)", source[clearGuard..clearDispatch]);
+        Assert.Contains("MessageBoxResult.No", source[clearConfirm..clearGuard]);
+        Assert.Contains("var contextCurrent = CaptureScopedMaterialsSupplierContext()", owned);
+        Assert.Contains("if (!contextCurrent()", owned);
+        Assert.Contains("ReferenceEquals(owner, Window.GetWindow(this))", owned);
+        Assert.Contains("ReferenceEquals(basis, _scopedMaterialsSupplier)", owned);
+        Assert.Contains("ReferenceEquals(data, _materialsData)", owned);
+        Assert.Contains("ReferenceEquals(visible, _materialsVisibleRows)", owned);
+        Assert.Contains("ReferenceEquals(grid, MaterialsGrid)", owned);
+        Assert.Contains("nonce == _scopedReadNonce", owned);
+        Assert.Contains("revision == _materialsRevision", owned);
+        Assert.Contains("mode == _materialsMode", owned);
+        Assert.Contains("order == _materialsOrderVersion", owned);
+        Assert.Contains("visit == _materialsFeedVisit", owned);
+        Assert.Contains("generation == _materialsLoadVersion", owned);
+        Assert.Contains("contract == _contractId", owned);
+        Assert.Contains("connection == _sqlConnectionString", owned);
         Assert.Contains("!current.SequenceEqual(selection, ReferenceEqualityComparer.Instance)", owned);
         Assert.Contains("await SubmitScopedMaterialsSelectionAsync(\"supplier\"", owned);
     }
