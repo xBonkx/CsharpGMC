@@ -172,6 +172,7 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("!articleCommand.MatchesReadbackOwner(articles)", scoped);
         Assert.Contains("change.Target.Field == \"smr_mode\" && modeCommand.MatchesReadbackOwner(articles)", scoped);
         Assert.Contains("discountCommand.MatchesReadback(discount, pending.Receipt)", scoped);
+        Assert.Contains("if (pending.Command.Adapter is not SqlTotalsArticleCommand) return false;", scoped);
         Assert.DoesNotContain("discount.Acts.Any(act => act.Id == change.Target.Id", scoped);
         Assert.Contains("loaded.ArticlesAdmitted ? loaded.ArticleOriginal : null", Source("EstimateView.xaml.cs"));
         var totals = Source("EstimateView.CostTotals.cs");
