@@ -1934,7 +1934,15 @@ internal static class SqlSchema32ActChargeChecks
         SeedExtraFormula(extraActId,extraId,"@"+secondExtraId+"*0+2");
         Refuse(()=>LinkedDeleteBasis(extraId)); // Extras cannot be formula sources.
         SeedExtraFormula(extraActId,extraId,"@"+annexMissing+"*0+2");
-        Refuse(()=>ExtraBasis()); // Linked deletion cannot admit another mutation.
+        var linkedMetadataBefore=ExtraBasis();
+        var linkedMetadata=SqlActExtraCommand.Edit(nonce,linkedMetadataBefore,extraId,"Linked metadata","шт",23m,Guid.NewGuid(),session);
+        var linkedMetadataAck=ExtraApplied(linkedMetadata);
+        Check(ExtraBasis().Lines.Single(l=>l.PositionId==extraId).Formula==
+            linkedMetadataBefore.Lines.Single(l=>l.PositionId==extraId).Formula,
+            "Linked formula was lost during a metadata edit.");
+        ExtraApplied(linkedMetadata.CreateInverse(session,linkedMetadataAck,Guid.NewGuid()));
+        Check(ExtraBasis().Digest==linkedMetadataBefore.Digest,"Linked metadata inverse changed native evidence.");
+        Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,ExtraBasis(),extraId,3m,Guid.NewGuid(),session));
         var privateDeleteBasis=LinkedDeleteBasis(extraId);
         Refuse(()=>SqlActExtraCommand.Edit(nonce,privateDeleteBasis,extraId,"wrong","шт",10m,Guid.NewGuid(),session));
         var privateDeleteLine=privateDeleteBasis.Lines.Single(l=>l.PositionId==extraId);
