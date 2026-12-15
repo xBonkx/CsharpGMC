@@ -506,9 +506,9 @@
   - [x] R51.04 — Матрица readback/feed/refresh. 15.12: 8 фактических readback owners, own journal receipt отдельно от authoritative Snapshot/continuation, требования sparse/full refresh, peer supersession и остатки R58/R59. [Матрица](S1_TARGET_READBACK_CHECK_MATRIX_20261215.md), [PR #134](https://github.com/xBonkx/CsharpGMC/pull/134), merge `6d4ba150`; CLAIM `51ab60d7` снят по завершении. 9 статических сверок, SDK/xUnit/SQL/WPF не запускались.
   - [x] R51.05 — Матрица адресных проверок и соответствие R50. 15.12: 842/842 сохранённых записей CSV в 25/25 assignment/family groups; 40/40 adapters и остальные штатные families сопоставлены адресным существующим/требуемым сценариям, пробелы помечены, R50.06/.07 отдельно. [Матрица](S1_TARGET_READBACK_CHECK_MATRIX_20261215.md), [PR #134](https://github.com/xBonkx/CsharpGMC/pull/134), merge `6d4ba150`; CLAIM `51ab60d7` снят по завершении. 9 статических сверок, SDK/xUnit/SQL/WPF не запускались.
 - [ ] R52 (S-1.06/.07) — Сверить новые adapters с единым контрактом и реальной схемой; убрать альтернативные форматы и дубли только при доказанной эквивалентности.
-  - [ ] R52.01 — Сверка контракта adapters ячеек и финансов.
-  - [ ] R52.02 — Сверка adapters КС и этапов.
-  - [ ] R52.03 — Сверка adapters закупок и выдачи.
+  - [ ] R52.01 — Сверка контракта adapters ячеек и финансов. **IN PROGRESS / ЗАНЯТО: s01/r52-01-03-adapter-contract-audit-1215; read-only audit of adapter registry, intents/scopes/receipts, fixture schema and existing tests for cells/financial, KS/stages and procurement/issue; docs/S1_ADAPTER_CONTRACT_AUDIT_20261215.md. Не брать до освобождения.**
+  - [ ] R52.02 — Сверка adapters КС и этапов. **IN PROGRESS / ЗАНЯТО: s01/r52-01-03-adapter-contract-audit-1215; read-only audit of adapter registry, intents/scopes/receipts, fixture schema and existing tests for cells/financial, KS/stages and procurement/issue; docs/S1_ADAPTER_CONTRACT_AUDIT_20261215.md. Не брать до освобождения.**
+  - [ ] R52.03 — Сверка adapters закупок и выдачи. **IN PROGRESS / ЗАНЯТО: s01/r52-01-03-adapter-contract-audit-1215; read-only audit of adapter registry, intents/scopes/receipts, fixture schema and existing tests for cells/financial, KS/stages and procurement/issue; docs/S1_ADAPTER_CONTRACT_AUDIT_20261215.md. Не брать до освобождения.**
   - [ ] R52.04 — Сверка структурных и служебных adapters с реальной схемой.
   - [ ] R52.05 — Устранение доказанных дублей форматов без изменения гарантий.
 
