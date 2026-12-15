@@ -166,8 +166,9 @@ public sealed class ReferenceWriteSafetyTests
         Assert.Contains("queue.EnqueueScoped(prepared, reservation)", ui);
         Assert.Contains("reservation?.DiscardIfUnused();", ui);
         Assert.Contains("if (reservation is null || !reservation.HasQueueAdmission) _pendingTag = null;", ui);
-        Assert.Contains("HasConsistentEvidence: true", ui);
-        Assert.Contains("HasConsistentEvidence: true, State: SqlWriteExecutionState.ConfirmedFenced", ui);
+        Assert.Contains("ack.RequiresScopedReconciliation(_tagSession, command.Intent)", ui);
+        Assert.Contains("if (!unknown && !ack.Saved)", ui);
+        Assert.Contains("SqlWriteReceipt.IsConfirmedNonApplication(_tagSession, pending.Command.Intent, result, journalOnly: true)", ui);
         Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32",ui);
         Assert.Contains("pending.Command.AssessReadback(fresh, result)",ui);
         Assert.Contains("_pendingTag is not null) { e.Cancel = true; return; }",ui);
