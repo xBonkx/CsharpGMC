@@ -637,10 +637,22 @@ public sealed class SqlCostGroupOriginal
 
     internal Guid RequireCurrent(SqlConnection connection, SqlTransaction transaction)
     {
-        SqlServerWorkspace.RequirePilotDatabase(connection.ConnectionString);
-        if (!ReferenceEquals(transaction.Connection, connection) ||
+        using var cmd = new SqlCommand { Connection = connection, Transaction = transaction };
+        cmd.CommandText = BindCurrent(cmd);
+        using var reader = cmd.ExecuteReader();
+        return ReadCurrentResult(reader);
+    }
+
+    // Reuse the same native membership query for pre-DML admission and the
+    // terminal result of a grouped markup, under the caller's transaction.
+    internal string BindCurrent(SqlCommand cmd)
+    {
+        var connection = cmd.Connection;
+        var transaction = cmd.Transaction;
+        if (connection is null || transaction is null || !ReferenceEquals(transaction.Connection, connection) ||
             transaction.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted))
             throw new InvalidOperationException("Active group evidence transaction required.");
+        SqlServerWorkspace.RequirePilotDatabase(connection.ConnectionString);
         // The UI's invariant .NET comparison is intentional. SQL collations
         // cannot be assumed equivalent (case, trailing spaces, Unicode).
         // A system-only palette does not depend on names or units of any
@@ -651,8 +663,8 @@ public sealed class SqlCostGroupOriginal
         // scan still needs protocol evidence from the containing document.
         var scanSystem = colorSystemsOnly && estimateColorSystems!.Count == 1 && estimateColorGroupIds!.Count != 0
             ? estimateColorSystems!.Single() : SystemId;
-        using var cmd = new SqlCommand("""
-            SELECT p.id,p.system_id,
+        const string query = """
+            SELECT TOP (@groupScanLimit) p.id,p.system_id,
                 CASE WHEN @readNames=1 THEN p.name END,CASE WHEN @readNames=1 THEN p.unit END,sup.name,pm.epoch
             FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
             LEFT JOIN dbo.procurement pr ON @supplierDependent=1 AND pr.position_id=p.id
@@ -662,14 +674,24 @@ public sealed class SqlCostGroupOriginal
               AND (@system IS NULL OR sy.id=@system)
               AND (@unsigned=0 OR EXISTS(SELECT 1 FROM dbo.contracts c WHERE c.id=sy.contract_id AND c.locked=0))
             ORDER BY p.id;
-            """, connection, transaction);
+            """;
+        // SummaryAll needs only IDs/epoch and can reject the first extra
+        // member; other selectors retain the existing bounded identity scan.
+        var allSummary = Mode == SqlCostGroupMode.SummaryAll;
+        cmd.Parameters.Add("@groupScanLimit", SqlDbType.Int).Value = allSummary ? PositionIds.Count + 1 : MaxScannedRows + 1;
         cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = ContractId;
         cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = (object?)scanSystem ?? DBNull.Value;
-        cmd.Parameters.Add("@readNames", SqlDbType.Bit).Value = !colorSystemsOnly;
+        cmd.Parameters.Add("@readNames", SqlDbType.Bit).Value = !colorSystemsOnly && !allSummary;
         cmd.Parameters.Add("@unsigned", SqlDbType.Bit).Value = RequiresUnsigned;
         cmd.Parameters.Add("@supplierDependent", SqlDbType.Bit).Value =
             Mode is SqlCostGroupMode.Supplier or SqlCostGroupMode.SupplierSame;
-        using var reader = cmd.ExecuteReader();
+        return query;
+    }
+
+    internal Guid ReadCurrentResult(SqlDataReader reader)
+    {
+        if (reader.FieldCount != 6) throw new InvalidDataException("Unexpected cost group result shape.");
+        var colorSystemsOnly = IsOwnedEstimateColor && estimateColorKeys!.Count == 0;
         var expectedIds = estimateColorGroupIds ?? summaryFullGroupIds ?? materialGroupIds ?? PositionIds;
         var index = 0;
         var scanned = 0;
