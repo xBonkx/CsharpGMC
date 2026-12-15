@@ -61,6 +61,15 @@ internal static class PilotAgreementEstimateCases
                     cost.Totals.Lines.Single(x => x.Key == "mat").Cost == plan &&
                     cost.Totals.Lines.Single(x => x.Key == "mat").Sell == material &&
                     cost.Totals.Total == payable, "Cost scope or independent amount mismatch");
+                var amounts = cost.Summary.Amounts;
+                var gridTotal = CostSummaryPresentation.Build(cost.Summary).Single(row => row.IsTotal);
+                PilotRunner.Check(amounts.TotalCost == cost.Totals.Lines.Sum(line => line.Cost ?? 0m) &&
+                    amounts.DocumentSell == cost.Totals.Lines.Sum(line => line.Sell ?? 0m) &&
+                    amounts.DocumentSell == totals!.Net && gridTotal.TotalCost == amounts.TotalCost &&
+                    gridTotal.TotalSell == amounts.PositionSell &&
+                    amounts.Margin == cost.Totals.Lines.Sum(line => line.Sell ?? 0m) -
+                        cost.Totals.Lines.Sum(line => line.Cost ?? 0m),
+                    "Linked document Summary/Totals article parity mismatch");
             }
             var rev = p.Revision();
             PilotRunner.Check(oldA == Totals.ReadOne(conn, a) && oldB == Totals.ReadOne(conn, b),
