@@ -45,7 +45,7 @@ internal sealed record SqlSupplierRequestProof(
     internal static void RequireCurrent(SqlConnection conn,SqlTransaction tx,int contractId,
         IReadOnlyList<SqlSupplierRequestProof> originals)
     {
-        if(originals.Count is <1 or >SqlProcurementFieldCommand.MaxPositions)
+        if(originals.Count is <1 or >SqlProcurementFieldCommand.MaxOwnedPositions)
             throw new ArgumentException("Exact bounded supplier request required.");
         using var cmd=new SqlCommand(SqlServerProcurement.BuyRowsQuery(originals.Count,
             includeProcurementIdentity:true,includeRequestEvidence:true,holdRequestLocks:true),conn,tx);
