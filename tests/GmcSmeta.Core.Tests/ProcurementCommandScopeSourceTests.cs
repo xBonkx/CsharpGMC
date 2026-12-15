@@ -77,7 +77,7 @@ public sealed class ProcurementCommandScopeSourceTests
         var load = Source("GmcSmeta.App/ProcurementPane.Loading.cs");
         var owner = Source("GmcSmeta.App/ProcurementPane.ScopedCells.cs");
         Assert.Contains("SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, scopedNonce)", pane);
-        Assert.Contains("CanStartReadOperation => _scopedBuyNonce is null", pane);
+        Assert.Contains("CanStartReadOperation => LegacyBuyAdmissionCurrent", pane);
         Assert.Contains("TrySubmitScopedBuyCell(exact, rawInput)", pane);
         Assert.Contains("await RecoverScopedBuyAsync()", pane);
         Assert.Contains("SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async", load);
