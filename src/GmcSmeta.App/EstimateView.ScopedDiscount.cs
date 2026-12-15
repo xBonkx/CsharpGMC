@@ -292,6 +292,14 @@ public partial class EstimateView
             _scopedCursor is not { IsPartial: false } cursor) return false;
         var steps = undo ? _scopedUndo : _scopedRedo;
         if (steps.Count == 0) return false;
+        // A stage inverse can change the whole allocation or parent money.
+        // Do not start it while any local editor owns unsubmitted input or
+        // while a stage readback/command still owns the displayed snapshot.
+        var adapter = steps[^1].Command.Adapter;
+        if (IsScopedStageCommand(adapter) &&
+            (!CanTransferDocument || _inlineStageCommandBusy || _stageEditSession is not null ||
+             _scopedFeedKinds?.Contains(adapter.Kind) != true))
+            return false;
         if (estimate.Locked && (steps[^1].Command.Adapter switch
         {
             SqlPurchasePriceKeyCommand number => SqlPositionNumericPolicy.RequiresUnsigned(number.Field),
