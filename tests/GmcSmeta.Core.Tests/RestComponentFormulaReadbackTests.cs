@@ -72,13 +72,18 @@ public sealed class RestComponentFormulaReadbackTests
         Assert.Contains("items[source] = component with { DestinationId = destination };", proof);
         Assert.Contains("componentPlan.Matches(childSource, source, sourceQuantity, destinationId, formula, sourceFormula, confirm)", proof);
         Assert.Contains("seenChildren.Count == componentPlan.Count", proof);
+        Assert.Contains("var inputs = new RestMoneyInputs(SqlInteger.ReadInt64(reader, 2), reader.GetDouble(9)", proof);
+        Assert.Contains("reader.IsDBNull(12) ? null : reader.GetString(12));", proof);
+        Assert.Contains("SystemId == other.SystemId", proof);
+        Assert.Contains("string.Equals(Formula, other.Formula, StringComparison.Ordinal)", proof);
+
         Assert.Contains("onCreated?.Invoke(child.Id, created);", stages);
     }
 
     [Fact]
     public void RootInputProofUsesNativeQuantityAndRatesRatherThanDisplayedAmounts()
     {
-        var original = new SqlServerStages.RestMoneyInputs(7d, 12d, null);
+        var original = new SqlServerStages.RestMoneyInputs(20, 7d, 12d, null, null);
         Assert.NotEqual(original, original with { Quantity = Math.BitIncrement(7d) });
         Assert.NotEqual(original, original with { Price = Math.BitIncrement(12d) });
         Assert.NotEqual(original, original with { WorkPrice = 0d });
@@ -87,6 +92,17 @@ public sealed class RestComponentFormulaReadbackTests
         Assert.False(original.MatchesNative(original with { Price = Math.BitIncrement(12d) }));
         Assert.False(original.MatchesNative(original with { WorkPrice = 0d }));
         Assert.False((original with { Price = -0d }).MatchesNative(original with { Price = 0d }));
+        Assert.False(original.MatchesNative(original with { SystemId = 21 }));
+        Assert.False(original.MatchesNative(original with { Formula = "" }));
+        var priced = original with { Formula = "{\"price\":\"=2*3\"}" };
+        Assert.True(priced.MatchesNative(priced));
+        Assert.False(priced.MatchesNative(priced with { Formula = priced.Formula + " " }));
+        // A substituted property still passes the generic derived-formula
+        // rule. The terminal pre-COMMIT witness must reject the exact drift.
+        var rewritten = priced with { Formula = "{\"Price\":\"=2*3\"}" };
+        Assert.True(SqlServerStages.RestComponentFormulaIsDerived(rewritten.Formula));
+        Assert.Throws<InvalidDataException>(() =>
+            SqlServerStages.RequireFinalRestVerification(0, priced.MatchesNative(rewritten)));
         Assert.False(SqlServerStages.MatchesNativeStageChildQuantity(Math.BitIncrement(7d), 7d));
         Assert.False(SqlServerStages.MatchesNativeStageChildQuantity(null, 0d));
 

@@ -221,14 +221,12 @@ public static partial class SqlServerDatabase
     // Never infer identity from names, identity allocation order or a later SQL
     // reload. Validate OUTPUT ordinals while the same transaction is still held.
     private static IReadOnlyList<long> ReadBatchInsertedIds(SqlConnection conn, SqlTransaction tx,
-        string sql, int insertAt, int expectedCount, long? sectionId = null, long? contractId = null)
+        string sql, int insertAt, int expectedCount, long sectionId, long contractId)
     {
         using var cmd = new SqlCommand(sql, conn, tx);
         cmd.Parameters.Add("@at", SqlDbType.Int).Value = insertAt;
-        if (sectionId is long section)
-            cmd.Parameters.Add("@section", SqlDbType.BigInt).Value = section;
-        if (contractId is long contract)
-            cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contract;
+        cmd.Parameters.Add("@section", SqlDbType.BigInt).Value = sectionId;
+        cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
         using var reader = cmd.ExecuteReader();
         return DecodeBatchInsertedIds(reader, expectedCount);
     }
@@ -694,7 +692,7 @@ public static partial class SqlServerDatabase
             "CREATE TABLE #paste_rows (idx INT PRIMARY KEY, [key] NVARCHAR(600) COLLATE DATABASE_DEFAULT NOT NULL, " +
             "name NVARCHAR(MAX) NOT NULL, unit NVARCHAR(32) NOT NULL, " +
             "qty FLOAT NOT NULL, price FLOAT NOT NULL, purchase_price FLOAT NULL, note NVARCHAR(MAX) NOT NULL); " +
-            "CREATE TABLE #paste_made (idx INT PRIMARY KEY, id BIGINT NOT NULL)", conn, tx))
+            "CREATE TABLE #paste_made (idx INT PRIMARY KEY, id BIGINT NOT NULL, catalog_id BIGINT NOT NULL)", conn, tx))
             create.ExecuteNonQuery();
         var table = new DataTable();
         table.Columns.Add("idx", typeof(int));
@@ -735,7 +733,7 @@ public static partial class SqlServerDatabase
             "INSERT INTO dbo.positions (system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price," +
             "purchase_price,note,extra_json,source_row,[order],out_of_kp,formulas,stage_src,area_manual," +
             "work_price,cost_note,cost_color,work_sell,work_cost) " +
-            "OUTPUT INSERTED.[order], INSERTED.id INTO #paste_made (idx,id) " +
+            "OUTPUT INSERTED.[order], INSERTED.id, INSERTED.catalog_item_id INTO #paste_made (idx,id,catalog_id) " +
             "SELECT @section,NULL,ci.id,N'',N'',p.name,p.unit,p.qty,p.price,p.purchase_price," +
             "p.note,N'',NULL,@at+p.idx,0,N'',NULL,NULL,NULL,N'',N'',NULL,NULL " +
             "FROM #paste_rows p JOIN dbo.catalog_items ci ON ci.[key]=p.[key]", conn, tx))
@@ -745,14 +743,36 @@ public static partial class SqlServerDatabase
             if (SqlDmlCount.Execute(insert) != rows.Count)
                 throw new DBConcurrencyException("Импорт позиций неполный. Транзакция отменена.");
         }
-        var insertedIds = ReadBatchInsertedIds(conn, tx,
-            "SELECT idx-@at AS idx,id FROM #paste_made ORDER BY idx", insertAt, rows.Count);
         LogSectionChange(conn, tx, sectionId, contractId, contract.Value.ObjectId, "paste",
             $"{contract.Value.DocumentName}: вставлено из Excel {rows.Count} позиций в раздел {sectionId}");
         var updated = BumpPositionRevision(conn, tx);
         var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, rev, updated, before)
-            with { InsertedPositionIds = insertedIds };
+            with { InsertedPositionIds = ReadPastedRowsAtBoundary(conn, tx, contractId, sectionId, insertAt, rows.Count) };
         tx.Commit();
         return receipt;
     }
+
+    private static IReadOnlyList<long> ReadPastedRowsAtBoundary(SqlConnection conn, SqlTransaction tx,
+        long contractId, long sectionId, int insertAt, int total)
+    {
+        // OUTPUT names the allocated rows; it cannot prove the section or
+        // catalogue links after all write/audit triggers have executed.
+        return ReadBatchInsertedIds(conn, tx, """
+            SELECT expected.idx,m.id
+            FROM #paste_rows expected
+            JOIN #paste_made m ON m.idx=@at+expected.idx
+            JOIN dbo.positions p ON p.id=m.id AND p.system_id=@section
+                AND p.[order]=m.idx AND p.catalog_item_id=m.catalog_id
+            JOIN dbo.systems sy ON sy.id=p.system_id AND sy.contract_id=@contract
+            JOIN dbo.catalog_items ci ON ci.id=m.catalog_id AND ci.[key]=expected.[key]
+            WHERE p.parent_id IS NULL AND p.stage_src IS NULL AND p.source_row IS NULL AND p.out_of_kp=0
+              AND NOT EXISTS (
+                SELECT 1 FROM #paste_made own
+                JOIN dbo.positions stray ON stray.[order]=own.idx
+                WHERE stray.system_id=@section AND stray.id<>own.id)
+            ORDER BY expected.idx;
+            DROP TABLE #paste_rows; DROP TABLE #paste_made;
+            """, insertAt, total, sectionId, contractId);
+    }
+
 }

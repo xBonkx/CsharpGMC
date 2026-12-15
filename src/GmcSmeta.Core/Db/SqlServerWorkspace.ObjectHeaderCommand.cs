@@ -14,6 +14,9 @@ public static partial class SqlServerWorkspace
         private static readonly string[] Fields = ["name","customer","address","folder","note","form"];
         private static readonly int[] Widths = [255,255,255,500,-1,32];
         internal sealed record TagEvidence(string Key,string? Name,string? Rules,long? Id=null);
+        internal sealed class TagEvidenceChangedException(Exception? inner=null)
+            : InvalidOperationException("Изменился выбранный тип объекта.",inner);
+
         internal sealed record Basis(Guid Epoch,long Id, IReadOnlyList<string?> Values,
             TagEvidence OldTag,TagEvidence NewTag);
         internal string FixtureNonce { get; }
@@ -196,6 +199,12 @@ public static partial class SqlServerWorkspace
                 Dependencies(reversed),inverse.AtomicGroupId,original.Epoch));
         }
 
+        internal bool IsRejectedHistoryEvidence(SqlWriteExecutionResult result) =>
+            result.State==SqlWriteExecutionState.Rejected && result.HasConsistentEvidence &&
+            (result.Conflict?.MatchesIntent(Intent)==true ||
+             original is not null && result.Conflict is null && result.SqlErrorNumber is null &&
+             result.ErrorType==nameof(TagEvidenceChangedException));
+
         private static bool ValidTag(TagEvidence tag) =>
             tag.Key.Length==0 ? tag.Id is null && tag.Name is null && tag.Rules is null : tag.Id is >0;
 
@@ -269,10 +278,17 @@ public static partial class SqlServerWorkspace
         private void RequireTags(SqlConnection conn,SqlTransaction tx)
         {
             var header=original ?? throw new InvalidOperationException("Full object header evidence required.");
-            var old=ReadTag(conn,tx,header.OldTag.Key,true);
-            var proposed=header.OldTag.Key==header.NewTag.Key ? old : ReadTag(conn,tx,header.NewTag.Key,true);
+            TagEvidence old,proposed;
+            try
+            {
+                old=ReadTag(conn,tx,header.OldTag.Key,true);
+                proposed=header.OldTag.Key==header.NewTag.Key ? old : ReadTag(conn,tx,header.NewTag.Key,true);
+            }
+            // ReadTag uses this dependency error only for a proven absent or
+            // different exact key. Provider and ambiguous-result errors escape.
+            catch(SqlWriteDependencyException ex) { throw new TagEvidenceChangedException(ex); }
             if(old!=header.OldTag || proposed!=header.NewTag)
-                throw new SqlWriteDependencyException("Изменился выбранный тип объекта.");
+                throw new TagEvidenceChangedException();
         }
 
         private static string? ReadName(SqlConnection conn,SqlTransaction tx,long id,CancellationToken token)

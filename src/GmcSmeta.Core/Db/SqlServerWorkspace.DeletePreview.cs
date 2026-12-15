@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Globalization;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -10,6 +11,7 @@ public static partial class SqlServerWorkspace
     public sealed record ContractDeleteInfo(string Title, string ObjectName, int Acts, int Movements,
         IReadOnlyList<string> Details)
     {
+        internal long ObjectId { get; init; }
         public IReadOnlyList<string> DiscardLosses { get; init; } = Array.Empty<string>();
         public string? DiscardToken { get; init; }
     }
@@ -20,8 +22,9 @@ public static partial class SqlServerWorkspace
     public static ContractDeleteInfo DescribeContractForDelete(SqlConnection conn, SqlTransaction? tx, long id)
     {
         string title, objectName;
+        long objectId;
         using (var cmd = new SqlCommand(
-            "SELECT c.kind,c.number,c.[date],c.name,o.name FROM dbo.contracts c " +
+            "SELECT c.kind,c.number,c.[date],c.name,o.name,c.object_id FROM dbo.contracts c " +
             "JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id", conn, tx))
         {
             cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
@@ -30,6 +33,7 @@ public static partial class SqlServerWorkspace
             string Text(int i) => r.IsDBNull(i) ? "" : Convert.ToString(r.GetValue(i), CultureInfo.InvariantCulture) ?? "";
             title = Documents.ContractTitleText(Text(0), Text(1), Text(2), Text(3));
             objectName = Text(4);
+            objectId = SqlInteger.ReadInt64(r, 5);
         }
         int acts;
         using (var cmd = new SqlCommand(
@@ -47,7 +51,7 @@ public static partial class SqlServerWorkspace
             movements = checked((int)SqlInteger.RequireInt64(cmd.ExecuteScalar()));
         }
         var details = WorkspaceDeletePresentation.ContractDetails(acts, movements);
-        return new ContractDeleteInfo(title, objectName, acts, movements, details);
+        return new ContractDeleteInfo(title, objectName, acts, movements, details) { ObjectId = objectId };
     }
 
     /// <summary>Что удаляется вместе с объектом — текст первого подтверждения (main_window.delete_object).</summary>
@@ -199,6 +203,44 @@ public static partial class SqlServerWorkspace
             if (checked((int)SqlInteger.RequireInt64(cmd.ExecuteScalar())) != 0)
                 throw new InvalidOperationException("Есть ссылки из других документов. Удаление без потери связей невозможно.");
         }
+    }
+
+    private static void VerifyContractDeletion(SqlConnection conn, SqlTransaction tx, long contractId,
+        long trashId, ContractDeleteInfo original)
+    {
+        // This terminal probe covers the deleted root and remaining direct
+        // references. It does not infer former descendant IDs after deletion.
+        using var proof = new SqlCommand("""
+            SELECT t.id,t.kind,t.title,t.object_name,DATALENGTH(t.data),
+                CASE WHEN EXISTS(SELECT 1 FROM dbo.objects o WHERE o.id=@object AND o.archived=0)
+                  AND NOT EXISTS(SELECT 1 FROM dbo.contracts c WHERE c.id=@id)
+                  AND NOT EXISTS(SELECT 1 FROM dbo.contracts c WHERE c.stage_of=@id)
+                  AND NOT EXISTS(SELECT 1 FROM dbo.contracts c WHERE c.base_contract_id=@id)
+                  AND NOT EXISTS(SELECT 1 FROM dbo.systems WHERE contract_id=@id)
+                  AND NOT EXISTS(SELECT 1 FROM dbo.acts WHERE contract_id=@id)
+                  AND NOT EXISTS(SELECT 1 FROM dbo.smr_costs WHERE contract_id=@id)
+                  AND NOT EXISTS(SELECT 1 FROM dbo.attachments WHERE contract_id=@id)
+                  AND NOT EXISTS(SELECT 1 FROM dbo.spec_revisions WHERE contract_id=@id)
+                  AND NOT EXISTS(SELECT 1 FROM dbo.price_history WHERE contract_id=@id)
+                  THEN CONVERT(bit,1) ELSE CONVERT(bit,0) END
+            FROM dbo.trash t WHERE t.id=@trash;
+            """, conn, tx);
+        proof.Parameters.Add("@trash", SqlDbType.BigInt).Value = trashId;
+        proof.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+        proof.Parameters.Add("@object", SqlDbType.BigInt).Value = original.ObjectId;
+        using var reader = proof.ExecuteReader();
+        RequireContractDeletionProof(reader, trashId, original.Title, original.ObjectName);
+    }
+
+    internal static void RequireContractDeletionProof(DbDataReader row, long trashId, string title, string objectName)
+    {
+        string? Text(int i) => row.IsDBNull(i) ? null : row.GetString(i);
+        if (row.FieldCount != 6 || !row.Read() || trashId <= 0 ||
+            SqlInteger.ReadInt64(row,0) != trashId || Text(1) != "contract" ||
+            Text(2) != title || Text(3) != objectName || row.IsDBNull(4) ||
+            SqlInteger.ReadInt64(row,4) <= 0 || !SqlFlag.Read(row,5) ||
+            row.Read() || row.NextResult())
+            throw new DBConcurrencyException("Удаление документа или его запись в корзине не подтверждены.");
     }
 
     private static void RequireSingleDeletion(SqlConnection conn, SqlTransaction tx, string table, long id)

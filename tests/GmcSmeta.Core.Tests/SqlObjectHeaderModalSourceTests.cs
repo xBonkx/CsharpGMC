@@ -88,7 +88,7 @@ public sealed class SqlObjectHeaderModalSourceTests
         Assert.Contains("Direction:direction,HistorySource:historySource",file);
         Assert.Contains("!ReferenceEquals(source[index],pending.HistorySource)",file);
         Assert.Contains("if (target.Count>100) target.RemoveAt(0);",file);
-        Assert.Contains("result.Conflict?.MatchesIntent(command.Intent)==true",file);
+        Assert.Contains("command.IsRejectedHistoryEvidence(result)",file);
         Assert.Contains("SettleOwnedObjectHeaderHistory(pending,result,read.Cursor,current)",file);
         Assert.Contains("SettleOwnedObjectHeaderHistory(pending,result,ScopedShellCursor,current)",file);
         var settle=file.IndexOf("private void SettleOwnedObjectHeaderHistory",StringComparison.Ordinal);
@@ -103,6 +103,23 @@ public sealed class SqlObjectHeaderModalSourceTests
         Assert.Equal(1,file.Split("new ContractCellSaveQueue").Length-1);
         var core=Source("../GmcSmeta.Core/Db/SqlServerWorkspace.ObjectHeaderCommand.cs");
         Assert.Contains("new SqlWriteConflictException(new(change.Target,change.Expected,before,change.Desired,Isolated:false))",core);
+    }
+
+    [Fact]
+    public void OnlyDirectRejectedOwnedInverseCanInvalidateItsHeaderHistory()
+    {
+        var file=Source("MainWindow.OwnedObjectHeader.cs");
+        var start=file.IndexOf("private async Task ResolveOwnedObjectHeaderAsync(",StringComparison.Ordinal);
+        Assert.True(start>=0);
+        var settled=file[start..];
+        var direct=settled.IndexOf("!queriedJournal && result.State==SqlWriteExecutionState.Rejected",StringComparison.Ordinal);
+        var proof=settled.IndexOf("command.IsRejectedHistoryEvidence(result)",StringComparison.Ordinal);
+        var clear=settled.IndexOf("ClearOwnedObjectHeaderHistory(pending);",StringComparison.Ordinal);
+        var confirm=settled.IndexOf("_objectHeaderPending=pending with {Confirmed=result};",StringComparison.Ordinal);
+        Assert.True(direct>=0 && proof>direct && clear>proof && confirm>clear);
+        Assert.Contains("!ReferenceEquals(_objectHeaderPending,pending)",settled[..direct]);
+        Assert.Contains("HeaderHistoryOwner(history,pending.Connection,pending.Nonce,pending.ObjectId)",settled[direct..proof]);
+        Assert.Contains("pending.Cursor.IsCompletedContinuationOf(history.Cursor)",settled[direct..proof]);
     }
 
     [Fact]

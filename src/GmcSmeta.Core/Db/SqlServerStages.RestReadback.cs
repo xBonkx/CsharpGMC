@@ -160,12 +160,16 @@ public static partial class SqlServerStages
                     throw new SqlWriteDependencyException("Неоднозначная исходная позиция остатка.");
                 if (seenRoots.Add(source))
                 {
-                    var inputs = new RestMoneyInputs(reader.GetDouble(9),
+                    // Initial scan follows the intended root placement and
+                    // quantity writes. Later repair/money writes own neither
+                    // root system assignment nor its non-quantity formulas.
+                    var inputs = new RestMoneyInputs(SqlInteger.ReadInt64(reader, 2), reader.GetDouble(9),
                         reader.IsDBNull(10) ? null : reader.GetDouble(10),
-                        reader.IsDBNull(11) ? null : reader.GetDouble(11));
+                        reader.IsDBNull(11) ? null : reader.GetDouble(11),
+                        reader.IsDBNull(12) ? null : reader.GetString(12));
                     if (!MatchesNativeStageChildQuantity(inputs.Quantity,
                         (double)StageAllocationCommandPolicy.ComputedRest(row.Rest)) ||
-                        !RestComponentFormulaIsDerived(reader.IsDBNull(12) ? null : reader.GetString(12)))
+                        !RestComponentFormulaIsDerived(inputs.Formula))
                         throw new InvalidDataException("Не подтверждены точное количество или формулы остатка.");
                     if (confirm)
                         rootsUnchanged &= roots.TryGetValue(source, out var original) && inputs.MatchesNative(original);
@@ -216,11 +220,13 @@ public static partial class SqlServerStages
             string.Equals(Formula, destinationId is null ? sourceFormula : formula, StringComparison.Ordinal);
     }
 
-    internal readonly record struct RestMoneyInputs(double Quantity, double? Price, double? WorkPrice)
+    internal readonly record struct RestMoneyInputs(long SystemId, double Quantity, double? Price,
+        double? WorkPrice, string? Formula)
     {
         internal bool MatchesNative(RestMoneyInputs other) =>
-            MatchesNativeStageChildQuantity(Quantity, other.Quantity) &&
-            SameNullable(Price, other.Price) && SameNullable(WorkPrice, other.WorkPrice);
+            SystemId == other.SystemId && MatchesNativeStageChildQuantity(Quantity, other.Quantity) &&
+            SameNullable(Price, other.Price) && SameNullable(WorkPrice, other.WorkPrice) &&
+            string.Equals(Formula, other.Formula, StringComparison.Ordinal);
 
         private static bool SameNullable(double? left, double? right) =>
             right is double value ? MatchesNativeStageChildQuantity(left, value) : left is null;

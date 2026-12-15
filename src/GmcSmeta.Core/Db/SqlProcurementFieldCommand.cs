@@ -425,18 +425,23 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         if (first is not null) throw new SqlWriteConflictException(first with { Isolated = conflicts == 1 });
     }
 
+    internal static bool RequiresOwnedSupplierReadback(SqlProcurementField field, string? fixtureNonce,
+        SqlWriteReceipt receipt, int capturedChoiceCount) =>
+        field == SqlProcurementField.Supplier && fixtureNonce is not null && capturedChoiceCount > 0 &&
+        receipt.Changes.Any(change => !change.Before.Equals(change.After));
+
     public SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
         RequireIntent(intent);
         var receipt=SqlProcurementFieldSql.Apply(connection, transaction, intent, originals);
         if(requestProof.Length!=0) SqlSupplierRequestProof.RequireCurrent(connection,transaction,checked((int)ContractId),requestProof);
-        if (materialSupplier)
-        {
-            // Supplier/name evidence and same-group membership must survive
-            // DML and audit triggers within the same transaction.
+        // The supplier ID can survive an audit trigger while its selected or
+        // restorative name changes. Validate the same captured directory
+        // evidence for ordinary owned assignments and inverses as for Materials.
+        if (materialSupplier || RequiresOwnedSupplierReadback(Field, FixtureNonce, receipt, supplierChoices.Length))
             SqlSupplierChoice.RequireCurrent(connection, transaction, supplierChoices);
-            if (materialGroup is not null) materialGroup.RequireCurrent(connection, transaction);
-        }
+        if (materialSupplier && materialGroup is not null)
+            materialGroup.RequireCurrent(connection, transaction);
         return receipt;
     }
 }

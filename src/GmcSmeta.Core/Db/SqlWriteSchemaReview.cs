@@ -253,10 +253,15 @@ internal static class SqlWriteSchemaReview
             JOIN sys.columns c ON c.object_id=t.object_id AND c.column_id=ic.column_id
             WHERE t.is_ms_shipped=0 AND SCHEMA_NAME(t.schema_id)=N'dbo' AND i.name IS NOT NULL
             ORDER BY t.name,i.name,ic.index_column_id;
-            SELECT TOP(16385) t.name,tr.name,tr.is_disabled,tr.is_instead_of_trigger,
+            -- Database-scoped DDL triggers can affect fixture installation.
+            -- Unlike table DML triggers they have no parent row in sys.tables.
+            SELECT TOP(16385) CASE WHEN tr.parent_class=0 THEN N'(database)' ELSE t.name END,
+                tr.name,tr.is_disabled,tr.is_instead_of_trigger,
                 CONVERT(bit,CASE WHEN OBJECT_DEFINITION(tr.object_id) IS NULL THEN 0 ELSE 1 END)
-            FROM sys.triggers tr JOIN sys.tables t ON t.object_id=tr.parent_id
-            WHERE tr.is_ms_shipped=0 AND SCHEMA_NAME(t.schema_id)=N'dbo' ORDER BY t.name,tr.name;
+            FROM sys.triggers tr LEFT JOIN sys.tables t ON tr.parent_class=1 AND t.object_id=tr.parent_id
+            WHERE tr.is_ms_shipped=0
+              AND (tr.parent_class=0 OR (tr.parent_class=1 AND SCHEMA_NAME(t.schema_id)=N'dbo'))
+            ORDER BY tr.parent_class,t.name,tr.name;
             """, conn, tx) { CommandTimeout = 30 };
         using var cancel = SqlReadCancellation.Register(command, token);
         using var reader = command.ExecuteReader();

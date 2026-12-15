@@ -270,6 +270,27 @@ public sealed class SqlWriteSchemaReviewTests
     }
 
     [Fact]
+    public void CapturedDatabaseDdlTriggersReachTheExistingStructuralBlocker()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        var relative = Path.Combine("src", "GmcSmeta.Core", "Db", "SqlWriteSchemaReview.cs");
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root.FullName, relative));
+        Assert.Contains("CASE WHEN tr.parent_class=0 THEN N'(database)' ELSE t.name END", source);
+        Assert.Contains("FROM sys.triggers tr LEFT JOIN sys.tables t ON tr.parent_class=1 AND t.object_id=tr.parent_id", source);
+        Assert.Contains("AND (tr.parent_class=0 OR (tr.parent_class=1 AND SCHEMA_NAME(t.schema_id)=N'dbo'))", source);
+
+        var ddl = new Trigger("(database)", "ddl_review_fixture", false, false, false);
+        var header = Healthy();
+        var report = new Report(header, Columns(), Composite(), Keys(), [ddl], []);
+        Assert.Contains("Enabled trigger requires individual review: (database).ddl_review_fixture",
+            Assess(header, report.Columns, report.ForeignKeys, report.Indexes, report.Triggers));
+        Assert.Throws<InvalidOperationException>(() => RequireSyntheticInstallShape(report));
+        RequireSyntheticInstallShape(report with { Triggers = [ddl with { Disabled = true }] });
+    }
+
+    [Fact]
     public void SyntheticInstallerChecksStructureWithoutTrustingDiagnosticText()
     {
         var header = Healthy() with { ProtocolFootprint = true };
