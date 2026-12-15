@@ -122,13 +122,50 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.Contains("Any(count => count != 1)", method);
         Assert.True(method.IndexOf("ReadMovementTargets(conn, tx", StringComparison.Ordinal) <
             method.IndexOf("pending.Add(insert)", StringComparison.Ordinal));
-        Assert.True(method.LastIndexOf("FlushWrites();", StringComparison.Ordinal) <
+        Assert.True(method.IndexOf("ApplyIndependentMovementBatch(conn, tx", StringComparison.Ordinal) <
             method.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal));
+        Assert.True(method.LastIndexOf("FlushWrites();", StringComparison.Ordinal) <
+            method.IndexOf("Independent movement batch readback mismatch", StringComparison.Ordinal));
+        Assert.Contains("OUTPUT INSERTED.id,@position,@qty INTO #gmc_independent_movements", method);
+        Assert.Contains("COUNT_BIG(*) FROM #gmc_independent_movements", method);
+        Assert.Contains("LEFT JOIN dbo.movements m ON m.id=e.id", method);
+        Assert.Contains("EXCEPT", method);
+        Assert.Contains("DATALENGTH(m.note)", method);
+        Assert.Contains("m.shipment_id IS NOT NULL", method);
         Assert.Contains("rows.Chunk(256)", source);
         Assert.Contains("chunk.Any(row => !names.ContainsKey(row.PositionId))", source);
         Assert.Contains("EstimateStatistics.IsWorkName(name) || !names.TryAdd(id, name)", source);
         Assert.Contains("ReadMovementTargets(conn, tx, contractId, rows, requireIssueHierarchy: true)", source);
         Assert.Contains("parent.id IS NOT NULL AND parent.parent_id IS NULL", source);
+    }
+
+    [Fact]
+    public void IndependentMovementCoresDoNotOwnRevisionOrCommitAndVerifyActualRows()
+    {
+        var source = Source("SqlServerProcurement.Movements.cs");
+        var add = source[source.IndexOf("private static string? ApplyIndependentMovementBatch(", StringComparison.Ordinal)..
+            source.IndexOf("// Same exact contract/lock/archive/work-name guards", StringComparison.Ordinal)];
+        var edit = source[source.IndexOf("private static string? ApplyIndependentMovementEdit(", StringComparison.Ordinal)..
+            source.IndexOf("// SQL-native originals", StringComparison.Ordinal)];
+        var deletion = Source("SqlServerProcurement.cs");
+        var remove = deletion[deletion.IndexOf("private static string? ApplyIndependentMovementDeletion(", StringComparison.Ordinal)..
+            deletion.IndexOf("private static string PositionName(", StringComparison.Ordinal)];
+        foreach (var core in new[] { add, edit, remove })
+        {
+            Assert.DoesNotContain("BeginTransaction", core);
+            Assert.DoesNotContain("LockRevision", core);
+            Assert.DoesNotContain("BumpPositionRevision", core);
+            Assert.DoesNotContain("tx.Commit()", core);
+        }
+        Assert.Contains("SqlDmlCount.Execute(update)", edit);
+        Assert.Contains("SqlDmlCount.Execute(log)", edit);
+        Assert.Contains("ReadMovementMutationOriginal(conn, tx, contractId, positionId, movementId) != expected", edit);
+        Assert.Contains("m.doc,m.note,m.[user]", source);
+        Assert.Contains("m.shipment_id,p.name,p.system_id,c.object_id", source);
+        Assert.Contains("SqlDmlCount.Execute(delete)", remove);
+        Assert.Contains("SqlDmlCount.Execute(log)", remove);
+        Assert.True(remove.IndexOf("SqlDmlCount.Execute(log)", StringComparison.Ordinal) <
+            remove.IndexOf("SELECT COUNT_BIG(*) FROM dbo.movements WITH (HOLDLOCK) WHERE id=@mid", StringComparison.Ordinal));
     }
 
     [Fact]
