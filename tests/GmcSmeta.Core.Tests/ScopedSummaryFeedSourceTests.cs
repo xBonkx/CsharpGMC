@@ -23,6 +23,26 @@ public sealed class ScopedSummaryFeedSourceTests
         Assert.Contains("!_summaryProjection.IsPending", summary);
         Assert.Contains("!_summaryCellWorkerActive && _summaryDeferredRows is null", summary);
         Assert.Contains("ReferenceEquals(previous, _costSummaryData)", summary);
+        Assert.Contains("ReferenceEquals(retained, _summaryFeedObserved)", summary);
+        Assert.Contains("checkpoint.Cursor.IsCompletedContinuationOf(observed)", summary);
+        Assert.Contains("!result.Checkpoint.Cursor.IsCompletedContinuationOf(observed)", summary);
+        Assert.Contains("!System.Windows.Interop.ComponentDispatcher.IsThreadModal", summary);
+        Assert.Contains("Mouse.LeftButton == MouseButtonState.Released", summary);
+        var revoke = summary[summary.IndexOf("private void RevokeScopedSummaryRead()", StringComparison.Ordinal)..
+            summary.IndexOf("private bool CanPollScopedSummary()", StringComparison.Ordinal)];
+        Assert.Contains("_summaryRevision = \"\";", revoke);
+        Assert.Contains("_scopedSummaryCursor = _scopedSummaryOwner = null;", revoke);
+        Assert.Contains("_scopedSummaryNumbers = null;", revoke);
+        Assert.Contains("_scopedSummaryArticles = null;", revoke);
+        Assert.Contains("_scopedSummaryTransfer = null;", revoke);
+        Assert.DoesNotContain("_summaryFeedObserved = null", revoke);
+        var publication = summary[summary.IndexOf("private void PublishLoadedSummary(", StringComparison.Ordinal)..
+            summary.IndexOf("private void PublishSummaryEvidence(", StringComparison.Ordinal)];
+        var fence = publication.IndexOf("_summaryRevision = \"\";", StringComparison.Ordinal);
+        var rebuild = publication.IndexOf("SummaryRebuild();", StringComparison.Ordinal);
+        var evidence = publication.IndexOf("PublishSummaryEvidence(", StringComparison.Ordinal);
+        var admit = publication.IndexOf("_summaryRevision = revision;", StringComparison.Ordinal);
+        Assert.True(fence >= 0 && rebuild > fence && evidence > rebuild && admit > evidence);
         Assert.Contains("ReferenceEquals(_summaryIndexedData, previous)", summary);
         Assert.Contains("ReferenceEquals(_summaryPublishedAmounts?.Data, previous)", summary);
         Assert.Contains("SqlServerCostSummary.TryReuseEqualReadback(previous, data, token)", summary);
