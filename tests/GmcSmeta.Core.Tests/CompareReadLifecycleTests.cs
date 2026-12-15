@@ -32,7 +32,10 @@ public sealed class CompareReadLifecycleTests
         Assert.Contains("await Task.Run", source);
         Assert.Contains("SqlServerCompare.Compare(_connectionString, a.Id, b.Id, token)", source);
         Assert.Contains("SqlServerCompare.CompareOwnedSchema32(_connectionString, nonce, _objectId,", source);
-        Assert.Contains("a.Id, b.Id, _displayedCursor, token)", source);
+        Assert.Contains("a.Id, b.Id, displayed, token)", source);
+        Assert.Contains("live?.IsCompletedContinuationOf(displayed) == true", source);
+        Assert.Contains("!snapshot.Cursor.IsCompletedContinuationOf(_scopedCursor?.Invoke())", source);
+        Assert.Contains("_displayedCursor = snapshot.Cursor;", source);
         Assert.Equal(2, source.Split("_scopedSelectionCurrent?.Invoke(a.Id, b.Id) == false").Length - 1);
         Assert.Contains("!ReferenceEquals(_loadCancellation, cancellation)", source);
         Assert.Contains("_result = null;", source);
@@ -59,9 +62,11 @@ public sealed class CompareReadLifecycleTests
         Assert.Contains("var revision = Revision();", sql);
         Assert.Contains("if (revision != Revision())", sql);
         Assert.Contains("string Revision() => SqlReadCancellation.Revision(conn, token);", sql);
-        var scoped = sql[sql.IndexOf("internal static CompareResult CompareOwnedSchema32", StringComparison.Ordinal)..];
+        var scoped = sql[sql.IndexOf("CompareOwnedSchema32(string connectionString", StringComparison.Ordinal)..];
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", scoped);
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", scoped);
+        Assert.Contains("return (A: a, B: b, Cursor: cursor);", scoped);
+        Assert.Contains("return (result, documents.Cursor);", scoped);
         Assert.Contains("WHERE object_id=@object AND id IN (@a,@b)", scoped);
         Assert.Contains("LoadSqlAsync(conn, idA, ct, tx, includeDiscount: true)", scoped);
         Assert.Contains("LoadSqlAsync(conn, idB, ct, tx, includeDiscount: true)", scoped);
@@ -71,6 +76,7 @@ public sealed class CompareReadLifecycleTests
         var shell = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MainWindow.SqlServer.cs"));
         Assert.Contains("var route = CaptureDocumentFileRoute(connection);", shell);
         Assert.Contains("route.Cursor, route.Nonce is null ? null : SelectionCurrent", shell);
+        Assert.Contains("route.Nonce is null ? null : () => ScopedShellCursor", shell);
         var ui = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "CompareDialog.xaml.cs"));
         Assert.Contains("await _readGate.WaitAsync(token)", ui);
         Assert.Contains("finally { _readGate.Release(); }", ui);
