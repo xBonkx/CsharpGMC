@@ -34,8 +34,11 @@ public sealed class SqlContractHeaderCommandTests
         var publish = source.IndexOf("return receipt;", StringComparison.Ordinal);
         Assert.True(audit >= 0 && audit < journal && journal < proof && proof < publish);
         Assert.DoesNotContain("Read(conn, tx,", source[audit..journal]);
-        Assert.Contains("after.Identity != before.Identity || after.Controls != before.Controls", source[proof..publish]);
+        Assert.Contains("!after.Identity.SameNative(before.Identity) || after.Controls != before.Controls", source[proof..publish]);
+        Assert.Contains("!SameUnchangedDisplay(before.Row.Display, after.Row.Display)", source[proof..publish]);
         Assert.Contains("ReadField(before, field)", source[proof..publish]);
+        Assert.Contains("discount_percent,declared_material,declared_total,stage_sum,pnr_cost,consumables_cost,other_cost,reserve_cost", source);
+        Assert.Contains("SqlWriteValue.From(reader.IsDBNull(i) ? null : reader.GetValue(i))", source);
     }
 
     [Fact]
@@ -77,9 +80,46 @@ public sealed class SqlContractHeaderCommandTests
         Assert.False(command.MatchesReadback(after with { Epoch = Guid.NewGuid() }, receipt));
         Assert.False(command.MatchesReadback(before, receipt));
         Assert.Throws<InvalidOperationException>(() => command.CreateInverse(Guid.NewGuid(), result, Guid.NewGuid()));
+        Assert.Throws<ArgumentException>(() => command.CreateInverse(owner, result, command.Intent.OperationId));
         var undo = Assert.Single(command.CreateInverse(owner, result, Guid.NewGuid()).Intent.Changes);
         Assert.Equal("свой", undo.Expected.Value);
         Assert.Null(undo.Desired.Value);
+    }
+
+    [Fact]
+    public void Financial_collateral_compares_native_float_bits_and_nullable_amounts()
+    {
+        var before = Original().Row.Display with { VatRate = 0d, TransportCost = 0d };
+        var negativeZero = BitConverter.Int64BitsToDouble(long.MinValue);
+        Assert.True(Command.SameUnchangedDisplay(before, before with { Name = "своё имя", Note = "своё примечание" }));
+        foreach (var changed in new[]
+        {
+            before with { VatRate = negativeZero },
+            before with { SmrPercent = negativeZero },
+            before with { SmrAmount = negativeZero },
+            before with { TransportAmount = negativeZero },
+            before with { PnrAmount = negativeZero },
+            before with { TransportCost = negativeZero },
+            before with { TransportCost = null }
+        })
+            Assert.False(Command.SameUnchangedDisplay(before, changed));
+        var owner = Original().Identity with { VatRate = 0d };
+        Assert.False(owner.SameNative(owner with { VatRate = negativeZero }));
+        Assert.False(owner.SameNative(owner with { NativeDate = "" }));
+    }
+
+    [Fact]
+    public void Native_controls_distinguish_null_zero_and_unedited_financial_values()
+    {
+        var n = SqlWriteValue.From(null);
+        var controls = new Command.NativeControls(null, null, null, null,
+            n, n, n, n, n, n, n, n, null, null, null, n, n, n, null, n);
+        Assert.NotEqual(controls, controls with { DeclaredTotal = SqlWriteValue.From(0d) });
+        Assert.NotEqual(controls, controls with { Discount = SqlWriteValue.From(1d) });
+        Assert.NotEqual(controls, controls with { ReserveCost = SqlWriteValue.From(1d) });
+        Assert.NotEqual(controls, controls with { KpPhase = "" });
+        var zero = controls with { StageSum = SqlWriteValue.From(0d) };
+        Assert.NotEqual(zero, zero with { StageSum = SqlWriteValue.From(BitConverter.Int64BitsToDouble(long.MinValue)) });
     }
 
     [Fact]

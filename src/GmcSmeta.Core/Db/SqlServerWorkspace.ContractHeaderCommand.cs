@@ -15,22 +15,35 @@ public static partial class SqlServerWorkspace
         internal SqlWriteIntent Intent { get; }
         public string Kind => FixtureKind;
         internal sealed record Owner(long ObjectId, string Number, string Date, long? CompanyId,
-            double VatRate, string? Form, string? AnnexNumber, string? NativeNumber = null, string? NativeDate = null);
-        internal sealed record NativeControls(string? SmrMode, string? M2Mode, string? TransportNote, string? KsSitePart);
+            double VatRate, string? Form, string? AnnexNumber, string? NativeNumber = null, string? NativeDate = null)
+        {
+            internal bool SameNative(Owner other) => this == other &&
+                BitConverter.DoubleToInt64Bits(VatRate) == BitConverter.DoubleToInt64Bits(other.VatRate);
+        }
+        // Transaction-local collateral, not a stale displayed CAS on another
+        // user's financial edits. Keep native NULLs, exact FLOAT and datetime2.
+        internal sealed record NativeControls(string? SmrMode, string? M2Mode, string? TransportNote, string? KsSitePart,
+            SqlWriteValue Discount, SqlWriteValue DeclaredMaterial, SqlWriteValue DeclaredTotal, SqlWriteValue StageSum,
+            SqlWriteValue PnrCost, SqlWriteValue ConsumablesCost, SqlWriteValue OtherCost, SqlWriteValue ReserveCost,
+            string? KpPhase, string? SourceFile, string? SourceSheet, SqlWriteValue Order, SqlWriteValue CreatedAt,
+            SqlWriteValue StageNo, string? LockedBy, SqlWriteValue LockedAt);
         internal sealed record Basis(Guid Epoch, long Id, Owner Identity, ContractPropertiesRow Row,
             NativeControls? Controls = null);
         private readonly Basis original;
 
         private SqlContractHeaderCommand(string nonce, Basis basis, Guid operation, Guid session,
-            IEnumerable<SqlWriteChange> changes)
+            IEnumerable<SqlWriteChange> changes) : this(nonce, basis,
+                new SqlWriteIntent(operation, session, FixtureKind, changes,
+                    [new(Target(basis.Id, "header_owner"), SqlWriteValue.From(SqlActSignatureCommand.Digest(basis.Identity)))],
+                    protocolEpoch: basis.Epoch)) { }
+
+        private SqlContractHeaderCommand(string nonce, Basis basis, SqlWriteIntent intent)
         {
             if (!Guid.TryParseExact(nonce, "N", out _) || basis.Epoch == Guid.Empty)
                 throw new SqlWriteDependencyException("Снимок свойств КП не допущен.");
             FixtureNonce = nonce;
             original = basis;
-            Intent = new(operation, session, Kind, changes,
-                [new(Target(basis.Id, "header_owner"), SqlWriteValue.From(SqlActSignatureCommand.Digest(basis.Identity)))],
-                protocolEpoch: basis.Epoch);
+            Intent = intent;
         }
 
         private static SqlWriteTarget Target(long id, string field) => new(SqlWriteEntity.Contract, id, field);
@@ -58,12 +71,9 @@ public static partial class SqlServerWorkspace
             return changes.Count == 0 ? null : new(nonce, basis, operation, session, changes);
         }
 
-        internal SqlContractHeaderCommand CreateInverse(Guid session, SqlWriteExecutionResult result, Guid operation)
-        {
-            var receipt = SqlWriteReceipt.RequireConfirmed(session, Intent, result);
-            return new(FixtureNonce, original, operation, session,
-                receipt.Changes.Select(c => new SqlWriteChange(c.Target, c.After, c.Before)));
-        }
+        internal SqlContractHeaderCommand CreateInverse(Guid session, SqlWriteExecutionResult result, Guid operation) =>
+            new(FixtureNonce, original, SqlWriteUndoStep.FromConfirmed(session, Intent, result)
+                .CreateInverse(operation, FixtureKind));
 
         internal static Basis ReadInSnapshot(SqlConnection conn, SqlTransaction tx, long id, long objectId,
             Guid epoch, CancellationToken token) =>
@@ -75,7 +85,10 @@ public static partial class SqlServerWorkspace
             using var cmd = new SqlCommand(
                 "SELECT id FROM dbo.objects" + (write ? " WITH(HOLDLOCK)" : "") +
                 " WHERE id=@object AND archived=0;" +
-                "SELECT annex_number,number,[date],smr_mode,m2_mode,transport_note,ks_site_part FROM dbo.contracts" + (write ? " WITH(UPDLOCK,HOLDLOCK)" : "") +
+                "SELECT annex_number,number,[date],smr_mode,m2_mode,transport_note,ks_site_part," +
+                "discount_percent,declared_material,declared_total,stage_sum,pnr_cost,consumables_cost,other_cost,reserve_cost," +
+                "kp_phase,source_file,source_sheet,[order],created_at,stage_no,locked_by,locked_at FROM dbo.contracts" +
+                (write ? " WITH(UPDLOCK,HOLDLOCK)" : "") +
                 " WHERE id=@id AND object_id=@object AND kind=N'kp' AND locked=0 AND stage_rest=0 " +
                 "AND stage_of IS NULL AND base_contract_id IS NULL AND agreement_id IS NULL " +
                 "AND (annex_number IS NULL OR DATALENGTH(annex_number)=0) " +
@@ -97,7 +110,10 @@ public static partial class SqlServerWorkspace
                 annex = Text(0);
                 number = Text(1);
                 date = Text(2);
-                controls = new(Text(3), Text(4), Text(5), Text(6));
+                SqlWriteValue Scalar(int i) => SqlWriteValue.From(reader.IsDBNull(i) ? null : reader.GetValue(i));
+                controls = new(Text(3), Text(4), Text(5), Text(6),
+                    Scalar(7), Scalar(8), Scalar(9), Scalar(10), Scalar(11), Scalar(12), Scalar(13), Scalar(14),
+                    Text(15), Text(16), Text(17), Scalar(18), Scalar(19), Scalar(20), Text(21), Scalar(22));
                 if (reader.Read() || reader.NextResult())
                     throw new InvalidDataException("Unexpected contract header ownership result.");
             }
@@ -131,8 +147,9 @@ public static partial class SqlServerWorkspace
         public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireExact(intent);
 
         internal bool MatchesReadback(Basis basis, SqlWriteReceipt receipt) =>
-            receipt.OperationId == Intent.OperationId && receipt.RequestFingerprint == Intent.RequestFingerprint &&
-            basis.Epoch == original.Epoch && basis.Id == original.Id && basis.Identity == original.Identity &&
+            receipt.OperationId == Intent.OperationId && receipt.ClientSessionId == Intent.ClientSessionId &&
+            receipt.RequestFingerprint == Intent.RequestFingerprint &&
+            basis.Epoch == original.Epoch && basis.Id == original.Id && basis.Identity.SameNative(original.Identity) &&
             receipt.Changes.All(c => c.After.Equals(ReadField(basis, c.Target.Field)));
 
         internal long ObjectId => original.Identity.ObjectId;
@@ -144,6 +161,19 @@ public static partial class SqlServerWorkspace
             _ => throw new ArgumentException("Unexpected contract header field.", nameof(field))
         });
 
+        internal static bool SameUnchangedDisplay(ContractInfo before, ContractInfo after)
+        {
+            static long Bits(double value) => BitConverter.DoubleToInt64Bits(value);
+            static long? NullableBits(double? value) => value.HasValue ? Bits(value.Value) : null;
+            return (after with { Name = before.Name, Note = before.Note }) == before &&
+                Bits(before.VatRate) == Bits(after.VatRate) &&
+                Bits(before.SmrPercent) == Bits(after.SmrPercent) &&
+                Bits(before.SmrAmount) == Bits(after.SmrAmount) &&
+                Bits(before.TransportAmount) == Bits(after.TransportAmount) &&
+                Bits(before.PnrAmount) == Bits(after.PnrAmount) &&
+                NullableBits(before.TransportCost) == NullableBits(after.TransportCost);
+        }
+
         public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
             ApplyCore(conn, tx, intent, record: false);
 
@@ -154,7 +184,7 @@ public static partial class SqlServerWorkspace
         {
             RequireExact(intent);
             var before = Read(conn, tx, original.Id, original.Identity.ObjectId, original.Epoch, true, default);
-            if (before.Identity != original.Identity)
+            if (!before.Identity.SameNative(original.Identity))
                 throw new SqlWriteDependencyException("Исходные реквизиты КП изменились.");
             foreach (var change in intent.Changes)
             {
@@ -175,8 +205,8 @@ public static partial class SqlServerWorkspace
             if (record)
                 SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
             var after = Read(conn, tx, original.Id, original.Identity.ObjectId, original.Epoch, true, default);
-            if (after.Identity != before.Identity || after.Controls != before.Controls ||
-                (after.Row.Display with { Name = before.Row.Display.Name, Note = before.Row.Display.Note }) != before.Row.Display ||
+            if (!after.Identity.SameNative(before.Identity) || after.Controls != before.Controls ||
+                !SameUnchangedDisplay(before.Row.Display, after.Row.Display) ||
                 new[] { "name", "note" }.Any(field =>
                 !ReadField(after, field).Equals(intent.Changes.SingleOrDefault(c => c.Target.Field == field)?.Desired ??
                     ReadField(before, field))))
