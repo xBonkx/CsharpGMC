@@ -691,16 +691,18 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         var verifyStorage = changesClientMoney && current.LegalOwner is { Kind: "main" or "dop", AgreementId: not null };
         var verifyActs = changesClientMoney && current.LegalOwner is not null &&
             (current.LegalHasActs || verifyStorage);
+        var verifyActDetails = verifyActs && current.Form.Value is string { Length: > 0 };
         (double Rate, SqlContractDiscountCommand.ActRate[] Acts, SqlContractDiscountCommand.DependentMoney Money) dependentBefore = default;
         Dictionary<string, string?>? storageBefore = null;
         if (verifyActs)
         {
-            using var dependent = new SqlCommand(SqlContractDiscountCommand.RatesSql(lockForArticle: true) +
+            using var dependent = new SqlCommand(SqlContractDiscountCommand.RatesSql(lockForArticle: true, includeArticleDetails: verifyActDetails) +
                 (verifyStorage ? LegalStorageSql(lockForWrite: true) : ""), conn, tx);
             dependent.Parameters.Add("@id", SqlDbType.BigInt).Value = original.ContractId;
             if (verifyStorage) BindLegalStorage(dependent, current.LegalOwner!);
             using var proof = dependent.ExecuteReader();
-            dependentBefore = SqlContractDiscountCommand.ReadRatesResult(proof, default, expectAdditionalResult: verifyStorage);
+            dependentBefore = SqlContractDiscountCommand.ReadRatesResult(proof, default, expectAdditionalResult: verifyStorage,
+                includeArticleDetails: verifyActDetails);
             if ((dependentBefore.Acts.Length != 0) != current.LegalHasActs)
                 throw new SqlWriteDependencyException("Dependent act membership changed.");
             if (verifyStorage)
@@ -772,7 +774,7 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
             " THROW 51007,'Totals audit incomplete',1; SELECT " + string.Join(",", actualColumns) + ",locked_before,mode_before" + noteSelect + " FROM @actual;" +
             SqlTotalsArticleOriginal.ReadSql(FixtureNonce is not null, note is not null,
                 original.LegalOwner is not null && !original.ExtendedOwner, original.ExtendedOwner) +
-            (verifyActs ? SqlContractDiscountCommand.RatesSql() : "") +
+            (verifyActs ? SqlContractDiscountCommand.RatesSql(includeArticleDetails: verifyActDetails) : "") +
             (verifyStorage ? LegalStorageSql(lockForWrite: false) : "");
         using var reader = cmd.ExecuteReader();
         if (!reader.Read()) throw new InvalidDataException("Missing totals article receipt.");
@@ -796,7 +798,8 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         {
             if (!reader.NextResult())
                 throw new InvalidDataException("Missing dependent act financial verification.");
-            var dependentAfter = SqlContractDiscountCommand.ReadRatesResult(reader, default, expectAdditionalResult: verifyStorage);
+            var dependentAfter = SqlContractDiscountCommand.ReadRatesResult(reader, default, expectAdditionalResult: verifyStorage,
+                includeArticleDetails: verifyActDetails);
             if (dependentAfter.Rate != dependentBefore.Rate ||
                 !dependentAfter.Acts.SequenceEqual(dependentBefore.Acts))
                 throw new SqlWriteDependencyException("Dependent act amounts or discount changed during direct article write.");
