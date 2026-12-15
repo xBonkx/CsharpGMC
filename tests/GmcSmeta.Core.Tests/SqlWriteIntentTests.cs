@@ -118,4 +118,65 @@ public sealed class SqlWriteIntentTests
         Assert.Equal(SqlWriteBinaryCodec.MaxItems + 1, count);
     }
 
+    [Fact]
+    public void OversizedChangeSequenceStopsAtFirstExcessBeforeReadingTail()
+    {
+        var large = SqlWriteValue.From(new string('Ж', SqlWriteBinaryCodec.MaxTextLength));
+        var seen = 0;
+        IEnumerable<SqlWriteChange> Changes()
+        {
+            for (var id = 1; id <= 3; id++)
+            {
+                seen++;
+                yield return new(Target(id), large, large);
+            }
+            throw new InvalidOperationException("The oversized tail must not be read.");
+        }
+        Assert.Throws<ArgumentException>(() => new SqlWriteIntent(Guid.NewGuid(), Session, "cell", Changes()));
+        Assert.Equal(3, seen);
+    }
+
+    [Fact]
+    public void OversizedUniqueDependenciesStopBeforeReadingTail()
+    {
+        var large = SqlWriteValue.From(new string('Ж', SqlWriteBinaryCodec.MaxTextLength));
+        var seen = 0;
+        IEnumerable<SqlWriteExpectation> Dependencies()
+        {
+            for (var id = 2; id <= 10; id++)
+            {
+                seen++;
+                yield return new(Target(id), large);
+            }
+            throw new InvalidOperationException("The oversized tail must not be read.");
+        }
+        Assert.Throws<ArgumentException>(() => new SqlWriteIntent(Guid.NewGuid(), Session, "cell",
+            [Change()], Dependencies()));
+        Assert.Equal(9, seen);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ExactWireBudgetPreservesCanonicalDuplicatesAndOptionalIdentities(bool epoch, bool group)
+    {
+        var operation = Guid.NewGuid();
+        Guid? protocolEpoch = epoch ? Guid.NewGuid() : null;
+        Guid? atomicGroup = group ? Guid.NewGuid() : null;
+        var large = SqlWriteValue.From(new string('Ж', SqlWriteBinaryCodec.MaxTextLength));
+        var dependencies = Enumerable.Range(2, 8).Select(id => new SqlWriteExpectation(Target(id), large)).ToList();
+        dependencies.Add(new(Target(10), SqlWriteValue.From("")));
+        SqlWriteIntent Build() => new(operation, Session, "cell", [Change()], dependencies, atomicGroup, protocolEpoch);
+        var baseline = Build();
+        var units = (SqlWriteBinaryCodec.MaxPayloadBytes - baseline.EncodedPayloadBytes) / 2;
+        dependencies[^1] = new(Target(10), SqlWriteValue.From(new string('x', units)));
+        var full = Build();
+        Assert.InRange(full.EncodedPayloadBytes, SqlWriteBinaryCodec.MaxPayloadBytes - 1, SqlWriteBinaryCodec.MaxPayloadBytes);
+        dependencies.Add(dependencies[0]);
+        Assert.Equal(full.RequestFingerprint, Build().RequestFingerprint);
+        dependencies[8] = new(Target(10), SqlWriteValue.From(new string('x', units + 1)));
+        Assert.Throws<ArgumentException>(() => Build());
+    }
 }

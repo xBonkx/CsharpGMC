@@ -67,17 +67,27 @@ public sealed class SqlWriteIntent
         ProtocolEpoch = protocolEpoch;
         AtomicGroupId = atomicGroupId;
         Kind = SqlWriteTarget.Identifier(kind);
-        var submitted = changes.Take(SqlWriteBinaryCodec.MaxItems + 1).ToArray();
-        if (submitted.Length == 0) throw new ArgumentException("At least one exact target required.", nameof(changes));
-        if (submitted.Length > SqlWriteBinaryCodec.MaxItems) throw new ArgumentException("Command target budget exceeded.", nameof(changes));
+        // Match the existing v1/v2 fingerprint header and charge each canonical
+        // change plus its original before retaining it. The streaming hash still
+        // independently enforces the same wire budget.
+        var payloadBytes = 1 + 16 + 16 + (ProtocolEpoch.HasValue ? 16 : 0) +
+            1 + (AtomicGroupId.HasValue ? 16 : 0) + SqlWriteBinaryCodec.TextSize(Kind) + 4 + 4;
+        var submitted = new List<SqlWriteChange>();
         var originals = new Dictionary<SqlWriteTarget, SqlWriteValue>();
-        foreach (var change in submitted)
+        foreach (var change in changes)
         {
+            if (submitted.Count == SqlWriteBinaryCodec.MaxItems)
+                throw new ArgumentException("Command target budget exceeded.", nameof(changes));
             if (change is null || change.Target is null || change.Expected is null || change.Desired is null)
                 throw new ArgumentException("Incomplete field change.", nameof(changes));
-            if (!originals.TryAdd(change.Target, change.Expected))
+            if (originals.ContainsKey(change.Target))
                 throw new ArgumentException("Duplicate write target; preserve sequential commands separately.", nameof(changes));
+            var originalSize = SqlWriteBinaryCodec.TargetSize(change.Target) + SqlWriteBinaryCodec.ScalarSize(change.Expected);
+            Charge(2 * originalSize + SqlWriteBinaryCodec.ScalarSize(change.Desired));
+            originals.Add(change.Target, change.Expected);
+            submitted.Add(change);
         }
+        if (submitted.Count == 0) throw new ArgumentException("At least one exact target required.", nameof(changes));
         var suppliedDependencies = 0;
         foreach (var dependency in dependencies ?? [])
         {
@@ -88,10 +98,18 @@ public sealed class SqlWriteIntent
                 throw new ArgumentException("Supplied dependency budget exceeded.", nameof(dependencies));
             if (dependency is null || dependency.Target is null || dependency.Expected is null)
                 throw new ArgumentException("Incomplete dependency.", nameof(dependencies));
-            if (originals.TryGetValue(dependency.Target, out var original) && !original.Equals(dependency.Expected))
-                throw new ArgumentException("Contradictory original values for one target.", nameof(dependencies));
+            if (originals.TryGetValue(dependency.Target, out var original))
+            {
+                if (!original.Equals(dependency.Expected))
+                    throw new ArgumentException("Contradictory original values for one target.", nameof(dependencies));
+            }
+            else
+            {
+                if (originals.Count == SqlWriteBinaryCodec.MaxItems)
+                    throw new ArgumentException("Dependency budget exceeded.", nameof(dependencies));
+                Charge(SqlWriteBinaryCodec.TargetSize(dependency.Target) + SqlWriteBinaryCodec.ScalarSize(dependency.Expected));
+            }
             originals[dependency.Target] = dependency.Expected;
-            if (originals.Count > SqlWriteBinaryCodec.MaxItems) throw new ArgumentException("Dependency budget exceeded.", nameof(dependencies));
         }
         Changes = Array.AsReadOnly(submitted.OrderBy(c => c.Target.Entity).ThenBy(c => c.Target.Id)
             .ThenBy(c => c.Target.Field, StringComparer.Ordinal).ToArray());
@@ -99,5 +117,12 @@ public sealed class SqlWriteIntent
             .ThenBy(p => p.Key.Field, StringComparer.Ordinal).Select(p => new SqlWriteExpectation(p.Key, p.Value)).ToArray());
         RequestFingerprint = SqlWriteFingerprint.Compute(this, out var encodedBytes);
         EncodedPayloadBytes = encodedBytes;
+
+        void Charge(int bytes)
+        {
+            if (bytes > SqlWriteBinaryCodec.MaxPayloadBytes - payloadBytes)
+                throw new ArgumentException("Submitted command payload budget exceeded; prepare a bounded operation before SQL.");
+            payloadBytes += bytes;
+        }
     }
 }
