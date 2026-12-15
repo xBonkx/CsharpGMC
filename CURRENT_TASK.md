@@ -1,3 +1,5 @@
+16.12.2026 — IN PROGRESS / CLAIM: R08.02 — s01-r0802-create-audit-1612-0820-d7f4 (main; static audit of owned ordinary KS-2 creation, generated ID marker, peer/header witness and legal annex creation, checklist/CURRENT_TASK only; exclude special/stage forms R06/R07, code changes, live SQL/WPF, release).
+
 16.12.2026, 07:00-WAIT — S-01 PARTIAL: R16.04, R22.06, R25.02, R27.02, R36.06, R44.05. Семь независимых доработок зафиксированы, ждут сверки поверх новой версии main. [Проверки](docs/S1_REMAINING_STEPS_20261214.md#s01-check-1612-07-00-wait).
 
 16.12.2026 — R08.12 CODE DONE (статическая сверка, без сборки/тестов): переход сохранённой КС-3 → связанная КС-2 в owned Snapshot сверяет точный ActInfo, группу/дату и строки (печатную и редактируемую проекции); общий KsWorkspaceProjection/KsGroupReport отклоняет дубли и согласует дату/НДС. Живой стенд, Python parity и подписанные формы остаются в R65–R76; сборка/xUnit/SQL/WPF не выполнялись; рабочая БД/версия/релиз без изменений.
