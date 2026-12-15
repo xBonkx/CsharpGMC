@@ -30,15 +30,16 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         var scoped = Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
         Assert.Contains("SqlActExtraCommand=>ScopedExtraCanSubmit", scoped);
         Assert.Contains("SqlActExtraCommand { IsDeletion:true }=>ScopedExtraDeleteCanSubmit",scoped);
-        Assert.Contains("SqlActExtraCommand { IsQuantity:true }=>ScopedExtraDeleteCanSubmit",scoped);
         Assert.Contains("var extras=extraDeletion &&",scoped);
-        Assert.Contains("linkedDeletionTarget.HasValue || quantityGraphTarget.HasValue",scoped);
-        Assert.Contains("quantityGraphTarget:graph?row.PositionId:null",scoped);
+        Assert.Contains("linkedDeletionTarget.HasValue?ScopedExtraDeleteCanSubmit:ScopedExtraCanSubmit",scoped);
         Assert.Contains("CanExtraDelete()",code);
         Assert.Contains("DeleteScopedExtraAsync(hit,menuTarget,CanExtraDelete)",code);
         Assert.Contains("captureFormulaEffects:true",code);
         Assert.Contains("SqlActExtraCommand.SetQuantity(scopedTarget.ScopedNonce!",code);
         Assert.Contains("SqlActExtraCommand { IsStructural:true }", scoped);
+        Assert.Contains("SqlActQuantityCommand { IsStructural:true }", scoped);
+        Assert.Contains("SqlActQuantityCommand.CaptureForExtraSheetAsync", scoped);
+        Assert.Contains("SqlActQuantityCommand.CreateFormulaOwnedSchema32(target.ScopedNonce!,graph", scoped);
         Assert.Contains("extra.ReadConfirmedCreatedIdAsync", scoped);
         Assert.Contains("SqlActExtraCommand extra => PrepareInverse(extra.CreateInverse", scoped);
         Assert.Contains("SubmitScopedExtraAsync(SqlActExtraCommand.Add",
