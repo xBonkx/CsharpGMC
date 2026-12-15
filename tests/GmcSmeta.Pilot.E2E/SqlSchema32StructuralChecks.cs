@@ -2443,6 +2443,47 @@ internal static class SqlSchema32StructuralChecks
             Applied(calcUndo.Intent,calcUndo);
             Check(Await(SqlStageTargetCommand.CaptureOwnedMoneyAsync(cs,nonce,legalParent,calculatedRestored)).Digest==calcGroup.Digest,
                 "Calculated stage article inverse lost exact mode or percent.");
+            // The parent UPDATE happens after the first canonical calculation.
+            // A trigger can invalidate a different calculated stage without
+            // changing any header or the edited stage's system list.
+            var faultEdit=SqlStageTargetCommand.CreateDirectArticleOwnedSchema32(nonce,calcGroup,calcStage,
+                calcArticle,calcAmount,Guid.NewGuid(),session);
+            var faultPrepared=SqlWriteExecutor.Prepare(faultEdit.Intent,faultEdit);
+            using(var faultConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+            using(var fault=faultConn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(faultConn,fault,nonce);
+                var prior=SqlWritePreparation.Read(faultConn,fault,faultPrepared.ExecutionScope,faultPrepared.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce);
+                Check(prior.State==SqlWriteJournalState.NotRecorded,"Stage money fault required admitted operation.");
+                var parentId=legalParent.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                var restId=legalRest.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                var mutation=lifecycleMode=="systems"
+                    ? $"UPDATE dbo.systems SET smr_amount=ISNULL(smr_amount,0)+10 WHERE contract_id={restId};"
+                    : $"UPDATE p SET qty=ISNULL(p.qty,0)+10 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id={restId} AND p.parent_id IS NULL;";
+                using var trigger=new SqlCommand($"""
+                    CREATE TRIGGER dbo.s1_fixture_stage_parent_money_fault ON dbo.contracts AFTER UPDATE AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        IF NOT UPDATE(smr_amount) RETURN;
+                        IF EXISTS(SELECT 1 FROM inserted WHERE id={parentId})
+                        BEGIN
+                            {mutation}
+                        END;
+                    END;
+                    """,faultConn,fault);
+                trigger.ExecuteNonQuery();
+                try
+                {
+                    faultEdit.Validate(faultConn,fault,faultPrepared.Intent);
+                    _=faultEdit.Apply(faultConn,fault,faultPrepared.Intent);
+                    throw new InvalidOperationException("Parent stage money receipt ignored a changed calculated sibling.");
+                }
+                catch(InvalidDataException ex) when(ex.Message=="Зависимые суммы этапов изменились после пересчёта полного КП.") { }
+                finally { fault.Rollback(); }
+            }
+            Check(Await(SqlStageTargetCommand.CaptureOwnedMoneyAsync(cs,nonce,legalParent,calculatedRestored)).Digest==calcGroup.Digest,
+                "Rejected parent stage money fault leaked changes.");
             lifecycleStage=calculatedRestored;
         }
         Pass("s1_schema32_signed_sibling_calculated_rest_stage_delete_restore");
