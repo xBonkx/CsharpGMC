@@ -8,10 +8,8 @@ internal static class SqlWriteFingerprint
 {
     internal static string Compute(SqlWriteIntent intent) => Compute(intent, out _);
 
-    internal static string Compute(SqlWriteIntent intent, out int encodedBytes)
-    {
-        using var buffer = new BoundedHashStream();
-        using (var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true))
+    internal static string Compute(SqlWriteIntent intent, out int encodedBytes) =>
+        Convert.ToHexString(ComputeEvidenceBytes(intent, static (writer, intent) =>
         {
             // Existing v1 intents retain their encoding; admitted execution requires the epoch-bound v2 form.
             writer.Write(intent.ProtocolEpoch.HasValue ? (byte)2 : (byte)1);
@@ -34,10 +32,7 @@ internal static class SqlWriteFingerprint
                 SqlWriteBinaryCodec.Target(writer, expected.Target);
                 SqlWriteBinaryCodec.Scalar(writer, expected.Expected);
             }
-        }
-        encodedBytes = checked((int)buffer.Length);
-        return buffer.Finish();
-    }
+        }, out encodedBytes));
 
     // The existing default UTF-8 JSON domain evidence format is distinct
     // from the bounded native request protocol. Hash it directly without
@@ -61,9 +56,16 @@ internal static class SqlWriteFingerprint
     internal static byte[] ComputeEvidenceBytes(Action<BinaryWriter> encode, out int encodedBytes)
     {
         ArgumentNullException.ThrowIfNull(encode);
+        return ComputeEvidenceBytes(encode, static (writer, callback) => callback(writer), out encodedBytes);
+    }
+
+    // One bounded binary hash pipeline; static callbacks avoid capturing a
+    // request on the hot path. Each format still owns its exact byte layout.
+    private static byte[] ComputeEvidenceBytes<T>(T state, Action<BinaryWriter, T> encode, out int encodedBytes)
+    {
         using var buffer = new BoundedHashStream();
         using (var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true))
-            encode(writer);
+            encode(writer, state);
         encodedBytes = checked((int)buffer.Length);
         return buffer.FinishBytes();
     }
@@ -98,7 +100,6 @@ internal static class SqlWriteFingerprint
             Write(one);
         }
         internal byte[] FinishBytes() => _hash.GetHashAndReset();
-        internal string Finish() => Convert.ToHexString(FinishBytes());
         protected override void Dispose(bool disposing)
         {
             if (disposing) _hash.Dispose();
