@@ -1428,18 +1428,20 @@ public partial class MainWindow : Window
             _ = OpenOwnedShellTrashAsync(nonce);
             return;
         }
-        if (!SqlWritesEnabled || _serverConn is null || _sqlConnectionString is null) return;
+        if (!SqlWritesEnabled || _serverConn is not { } server || _sqlConnectionString is not { } connection || _startupClosed) return;
+        bool LegacyTrashCurrent() => !_startupClosed && SqlWritesEnabled &&
+            connection == _sqlConnectionString && ReferenceEquals(server, _serverConn);
         try
         {
-            var dialog = new TrashWindow(_sqlConnectionString) { Owner = this };
-            if (dialog.ShowDialog() != true || dialog.Restored is not { } restored) return;
+            var dialog = new TrashWindow(connection, LegacyTrashCurrent) { Owner = this };
+            if (dialog.ShowDialog() != true || dialog.Restored is not { } restored || !LegacyTrashCurrent()) return;
             if (restored.Kind == "object")
             {
                 ReloadAndSelect(checked((int)restored.Id));
             }
             else
             {
-                var objectId = SqlServerWorkspace.ReadContract(_serverConn, restored.Id).ObjectId;
+                var objectId = SqlServerWorkspace.ReadContract(server, restored.Id).ObjectId;
                 ReloadAndSelect(checked((int)objectId));
                 OpenEstimate(checked((int)restored.Id));
             }
