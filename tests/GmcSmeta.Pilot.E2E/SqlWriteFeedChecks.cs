@@ -195,13 +195,29 @@ internal static class SqlWriteFeedChecks
             new SqlWriteFeedCursor(Guid.NewGuid(), cursor.Version, cursor.TrackingStartVersion, cursor.JournalTableObjectId),
             new SqlWriteFeedCursor(epoch, cursor.Version, cursor.TrackingStartVersion + 1, cursor.JournalTableObjectId),
             new SqlWriteFeedCursor(epoch, cursor.Version, cursor.TrackingStartVersion, cursor.JournalTableObjectId == 1 ? 2 : 1),
-            new SqlWriteFeedCursor(epoch, long.MaxValue, cursor.TrackingStartVersion, cursor.JournalTableObjectId)
+            new SqlWriteFeedCursor(epoch, long.MaxValue, cursor.TrackingStartVersion, cursor.JournalTableObjectId),
+            // A valid persisted partial key may still identify a frozen upper
+            // watermark beyond the reconnected database's current version.
+            new SqlWriteFeedCursor(epoch, cursor.Version, cursor.TrackingStartVersion,
+                cursor.JournalTableObjectId, long.MaxValue, cursor.Version + 1, Guid.NewGuid())
         })
         {
             var refused = Poll(invalid, reconnect: true);
             if (!refused.RequiresResync || refused.MoreInWindow || refused.Notifications.Count != 0 ||
                 !ReferenceEquals(refused.Cursor, invalid))
                 throw new Exception("Invalid journal identity or watermark advanced on reconnect.");
+        }
+        // A complete-only aggregate refresh must not accept a checkpoint
+        // from the middle of a previously published partial page.
+        using (var partialTx = conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            var partialCheckpoint = SqlWriteFeedCheckpointCodec.Decode(SqlWriteFeedCheckpointCodec.Encode(page1.Cursor));
+            var refused = SqlWriteNotificationFeed.ReadCompleteWindow(conn, partialTx, partialCheckpoint);
+            if (!refused.RequiresResync || refused.Reason != "CompleteWindowRequiresCompletedCursor" ||
+                refused.MoreInWindow || refused.Notifications.Count != 0 ||
+                !ReferenceEquals(refused.Cursor, partialCheckpoint))
+                throw new Exception("Complete-only refresh accepted an incomplete checkpoint.");
+            partialTx.Commit();
         }
         using (var wrongTx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
