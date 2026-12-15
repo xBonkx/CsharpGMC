@@ -55,7 +55,8 @@ public sealed class SqlWriteSchemaReviewTests
     {
         return Required32.Select(c =>
         {
-            var shape = (c.Table,c.Column) switch
+            var generatedId = c.Column=="id" && c.Type=="bigint";
+            var shape = generatedId ? (8,false) : (c.Table,c.Column) switch
             {
                 ("meta","key") => (128,false),
                 ("objects","archived") or ("contracts","stage_rest") or ("agreements","archived") => (1,false),
@@ -118,7 +119,7 @@ public sealed class SqlWriteSchemaReviewTests
                 _ when c.Type == "float" => (8,true),
                 _ => (-1,false)
             };
-            return new Column(c.Table,c.Column,c.Type,shape.Item1,c.Type=="float"?53:0,c.Type=="datetime2" ? 7 : 0,shape.Item2,false,false,null,false);
+            return new Column(c.Table,c.Column,c.Type,shape.Item1,c.Type=="float"?53:0,c.Type=="datetime2" ? 7 : 0,shape.Item2,generatedId,false,null,false);
         }).ToArray();
     }
 
@@ -239,6 +240,43 @@ public sealed class SqlWriteSchemaReviewTests
             Indexes=report.Indexes.Append(target with { Column="included", Ordinal=0, Included=true }).ToArray(),
             Columns=report.Columns.Select(c => (c.Table,c.Name)==("meta","key") ? c with { Length=512 } : c).ToArray()
         });
+    }
+
+    [Fact]
+    public void NativeGeneratedIdsAndExplicitMigrationLinksAreSeparateFromUniqueKeys()
+    {
+        var report = new Report(Healthy(), Columns(), Composite(), Keys(), [], []);
+        RequireSyntheticInstallShape(report);
+        // Keep the entire reviewed generated-ID surface covered, including
+        // audit rows and attachments as well as root/structural inserts.
+        var generated = report.Indexes.Where(i => i.Primary && i.Column=="id").ToArray();
+        Assert.Equal(15, generated.Length);
+        foreach (var key in generated)
+        {
+            var id = Assert.Single(report.Columns.Where(c => c.Table==key.Table && c.Name=="id"));
+            Assert.True(id.Identity);
+            foreach (var invalidId in new[]
+            {
+                id with { Identity=false },
+                id with { Identity=false, HasDefault=true },
+                id with { Length=4 },
+                id with { Nullable=true }
+            })
+            {
+                var invalid = report.Columns.Select(c => c==id ? invalidId : c).ToArray();
+                Assert.Contains("Unreviewed generated identity: " + key.Table + ".id",
+                    Assess(report.Environment, invalid, report.ForeignKeys, report.Indexes, report.Triggers));
+                Assert.Throws<InvalidOperationException>(() => RequireSyntheticInstallShape(report with { Columns=invalid }));
+            }
+        }
+        foreach (var name in new[] { "document_id", "agreement_id" })
+        {
+            var link = Assert.Single(report.Columns.Where(c => c.Table=="agreement_migration_links" && c.Name==name));
+            var invalid = report.Columns.Select(c => c==link ? c with { Identity=true } : c).ToArray();
+            Assert.Contains("Unreviewed generated migration link: agreement_migration_links." + name,
+                Assess(report.Environment, invalid, report.ForeignKeys, report.Indexes, report.Triggers));
+            Assert.Throws<InvalidOperationException>(() => RequireSyntheticInstallShape(report with { Columns=invalid }));
+        }
     }
 
     [Fact]
