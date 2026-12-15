@@ -291,14 +291,17 @@ public partial class EstimateView
                 .Where(r => !r.IsSystem && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id),
             costTextIds: includeCostNote && !noteOnly ? document.Rows
                 .Where(r => !r.IsSystem && r.IsSub && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id) : null,
-            componentNumericIds: noteOnly ? null : componentNumericIds);
+            componentNumericIds: noteOnly ? null : componentNumericIds,
+            estimateColorIds: noteOnly || document.Locked ? null : document.Rows
+                .Where(r => !r.IsSystem && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id));
     }
 
     private static ScopedCells? ReadScopedCellsForIds(SqlConnection conn, SqlTransaction tx, string nonce,
         int contractId, IEnumerable<long> candidates, SqlPositionFeedFields fields, CancellationToken token,
         bool includeEstimateFields = false, bool includeCostNote = false, Guid? expectedEpoch = null,
         int maxRows = SqlFeedSnapshot.MaxLargeRows, IEnumerable<long>? estimateNoteIds = null,
-        IEnumerable<long>? costTextIds = null, IEnumerable<long>? componentNumericIds = null)
+        IEnumerable<long>? costTextIds = null, IEnumerable<long>? componentNumericIds = null,
+        IEnumerable<long>? estimateColorIds = null)
     {
         if (maxRows is < 1 or > EstimateDragPlan.MaxPositions) throw new ArgumentOutOfRangeException(nameof(maxRows));
         if (estimateNoteIds is not null && (!includeEstimateFields || expectedEpoch is null))
@@ -306,7 +309,10 @@ public partial class EstimateView
         if (costTextIds is not null && (!includeCostNote || expectedEpoch is null) ||
             componentNumericIds is not null && expectedEpoch is null)
             throw new ArgumentException("Component originals require the displayed owned Snapshot.");
+        if (estimateColorIds is not null && (!includeEstimateFields || expectedEpoch is null))
+            throw new ArgumentException("Estimate color originals require the displayed unsigned Snapshot.");
         var ids = candidates.Distinct().Take(maxRows + 1).ToArray();
+        var colorIds = estimateColorIds?.Distinct().Take(maxRows + 1).ToArray() ?? Array.Empty<long>();
         var noteIds = estimateNoteIds?.Distinct().Take(maxRows + 1).ToArray() ?? Array.Empty<long>();
         var componentIds = componentNumericIds?.Distinct().Take(maxRows + 1).ToHashSet() ?? new HashSet<long>();
         var costIds = (costTextIds ?? []).Concat(componentIds).Distinct().Take(maxRows + 1).ToArray();
@@ -322,7 +328,10 @@ public partial class EstimateView
         var costAdmitted = costIds.Length > 0 && costIds.Length <= maxRows &&
             (primaryAdmitted || noteAdmitted ||
              SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Note, token));
-        if (!primaryAdmitted && !noteAdmitted && !costAdmitted) return null;
+        var colorAdmitted = colorIds.Length > 0 && colorIds.Length <= maxRows &&
+            (noteAdmitted || costAdmitted || primaryAdmitted && (fields & SqlPositionFeedFields.Note) != 0 ||
+             SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Note, token));
+        if (!primaryAdmitted && !noteAdmitted && !costAdmitted && !colorAdmitted) return null;
         var notes = new Dictionary<long, SqlNoteWriteBaseline>();
         var numbers = new Dictionary<(long, string), SqlScopedNumericCell>();
         var additionalText = new Dictionary<(long, string), SqlNoteWriteBaseline>();
@@ -360,7 +369,7 @@ public partial class EstimateView
             }
             // Only rows missing the strict combined projection need a
             // note-only read, with the same snapshot and text budget.
-            if (!primaryAdmitted && (noteAdmitted || costAdmitted))
+            if (!primaryAdmitted && (noteAdmitted || costAdmitted || colorAdmitted))
                 SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
             if (noteAdmitted)
             {
@@ -397,6 +406,23 @@ public partial class EstimateView
                         if (componentIds.Contains(pair.Note.PositionId))
                             foreach (var number in SqlScopedNumericCell.FromProjection(pair.Numbers, token))
                                 numbers.Add((number.PositionId, SqlPositionNumericPolicy.Column(number.Field)), number);
+                    }
+                }
+            // The combined plain projection already carries root colors. Read
+            // only missing eligible colors (including direct components), in
+            // this same Snapshot, without fetching unrelated cost-note text.
+            if (colorAdmitted)
+                foreach (var chunk in colorIds.Where(id => !additionalText.ContainsKey((id, "cost_color")))
+                    .Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                {
+                    token.ThrowIfCancellationRequested();
+                    foreach (var color in SqlPlainPositionRead.ReadSchema32Notes(conn, tx,
+                        chunk.Select(id => ((long)contractId, id)).ToArray(), token, budget,
+                        field: "cost_color", allowIneligible: true))
+                    {
+                        if (color.ProtocolEpoch != expectedEpoch)
+                            throw new SqlWriteDependencyException("Изменилось поколение исходных цветов S-01.");
+                        additionalText.Add((color.PositionId, color.Field), color);
                     }
                 }
         }
