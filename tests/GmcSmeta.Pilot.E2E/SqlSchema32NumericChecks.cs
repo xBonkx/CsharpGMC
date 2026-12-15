@@ -138,9 +138,9 @@ internal static class SqlSchema32NumericChecks
                 " FROM dbo.positions p JOIN inserted i ON i.entity_id=p.id "+
                 "WHERE i.entity=N'position' AND p.purchase_price=35; END;",
                 ex=>ex is InvalidDataException && ex.Message=="Unexpected numeric evidence.");
-            var restored=Read(id,SqlPositionNumericField.PurchasePrice);
-            Check(restored.Identity.Unit.Equals(original.Identity.Unit) &&
-                restored.Price.Equals(original.Price) && restored.Formulas.Equals(original.Formulas),
+            var restoredIdentity=Read(id,SqlPositionNumericField.PurchasePrice);
+            Check(restoredIdentity.Identity.Unit.Equals(original.Identity.Unit) &&
+                restoredIdentity.Price.Equals(original.Price) && restoredIdentity.Formulas.Equals(original.Formulas),
                 "Numeric identity fault did not roll back.");
             using var ownershipConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
             using var ownershipTx=ownershipConn.BeginTransaction(IsolationLevel.Snapshot);
