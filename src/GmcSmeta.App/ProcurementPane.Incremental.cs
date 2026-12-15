@@ -255,7 +255,7 @@ public partial class ProcurementPane
         // Structural removal also changes the remaining order, filters and
         // category counts. Publish a coherent full projection instead.
         if (pending.Command.Adapter is SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate) return false;
-        if (_scopedBuyNonce is not { } nonce || _scopedBuySnapshot is not { } basis ||
+        if (_applyingBuySnapshot || _scopedBuyNonce is not { } nonce || _scopedBuySnapshot is not { } basis ||
             _scopedBuyHistoryCursor is not { } observed || !IsLoaded || _needsReloadAfterAttach || _snapshotDay != DateTime.Today ||
             BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false }) return false;
         var ids = (pending.Command.Adapter switch
@@ -268,11 +268,12 @@ public partial class ProcurementPane
         }).Distinct().ToArray();
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
+        bool Superseded() => attachment != _attachmentGeneration || generation != _reloadGeneration ||
+            !ReferenceEquals(basis, _scopedBuySnapshot) || !ReferenceEquals(pending, _pendingScopedBuy) ||
+            !ReferenceEquals(observed, _scopedBuyHistoryCursor);
         var delta = await SqlServerProcurement.ReadBuyDeltaOwnedSchema32Async(_connectionString, nonce,
             _contractId, ids, observed, _snapshotDay);
-        if (!IsLoaded || attachment != _attachmentGeneration || generation != _reloadGeneration ||
-            !ReferenceEquals(basis, _scopedBuySnapshot) || !ReferenceEquals(pending, _pendingScopedBuy) ||
-            !ReferenceEquals(observed, _scopedBuyHistoryCursor) ||
+        if (!IsLoaded || Superseded() ||
             _snapshotDay != DateTime.Today || delta is null ||
             BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false }) return false;
         if (delta.HistoryDiscontinuity || !delta.ObservedCursor.IsCompletedContinuationOf(pending.Cursor))
@@ -292,21 +293,26 @@ public partial class ProcurementPane
         if (merged is null) return false;
         var matches = RequireScopedBuyReadback(pending, merged);
         _applyingBuySnapshot = true;
+        var published = false;
         try
         {
             PublishBuyReplacements(replacements);
+            if (!IsLoaded || Superseded() || _snapshotDay != DateTime.Today) return false;
             _scopedBuySnapshot = merged;
             _scopedBuyHistoryCursor = delta.ObservedCursor;
+            published = true;
         }
-        catch
+        finally
         {
-            // Publication might have partially changed the visible view.
-            // Retain the receipt but force authoritative recovery.
-            _scopedBuySnapshot = null;
-            _needsReloadAfterAttach = true;
-            throw;
+            _applyingBuySnapshot = false;
+            // Partial rebind must not authorize the old snapshot, but a
+            // superseded visit must not revoke a newer owner's evidence.
+            if (!published && !Superseded())
+            {
+                _scopedBuySnapshot = null;
+                _needsReloadAfterAttach = true;
+            }
         }
-        finally { _applyingBuySnapshot = false; }
         CompleteScopedBuyReadback(pending, continuation: true, matches: matches);
         StartupTrace.Sample("procurement_scoped_delta_rows", ids.Length, _allRows.Count);
         if (MovementHistoryExpander?.IsExpanded == true) _ = LoadSelectedMovementHistoryAsync();
