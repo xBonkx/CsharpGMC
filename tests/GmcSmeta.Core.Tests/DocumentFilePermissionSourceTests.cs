@@ -61,6 +61,15 @@ public sealed class DocumentFilePermissionSourceTests
         Assert.Contains("Workspace.ReadOwnedDocumentLinkMetadataAsync", scoped);
         Assert.Contains("DocumentMetadata(actual)", scoped);
         Assert.Contains("cursor = snapshot.Cursor", scoped);
+        Assert.Contains("if (liveCursor.IsCompletedContinuationOf(cursor)) cursor = liveCursor;", scoped);
+        Assert.Contains("else if (!cursor.IsCompletedContinuationOf(liveCursor)) return false;", scoped);
+        Assert.Contains("!snapshot.Cursor.IsCompletedContinuationOf(cursor)", scoped);
+        Assert.Contains("!snapshot.Cursor.IsCompletedContinuationOf(ScopedShellCursor)", scoped);
+        Assert.DoesNotContain("ScopedCursor?.ProtocolEpoch", scoped);
+        Assert.True(scoped.IndexOf("cursor = liveCursor", StringComparison.Ordinal) <
+            scoped.IndexOf("Workspace.ReadOwnedDocumentLinkMetadataAsync", StringComparison.Ordinal));
+        Assert.True(scoped.IndexOf("!snapshot.Cursor.IsCompletedContinuationOf(ScopedShellCursor)", StringComparison.Ordinal) <
+            scoped.IndexOf("cursor = snapshot.Cursor", StringComparison.Ordinal));
         Assert.Equal(2, scoped.Split("if (!await ReadMatchesAsync())").Length - 1);
         Assert.DoesNotContain("SqlServerDatabase.Revision", scoped);
         var workspace = Read("GmcSmeta.Core", "Domain/Workspace.cs");
