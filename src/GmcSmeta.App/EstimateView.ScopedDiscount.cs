@@ -88,9 +88,12 @@ public partial class EstimateView
     {
         var pending = _scopedConfirmedReadback?.Command;
         var stageReadbacks = _scopedStageReadbacks.Values.ToArray();
+        var hasCellReadbacks = _scopedCellReadbacks.Count != 0;
         return SqlFeedSnapshot.RunOwnedSchema32Async(_sqlConnectionString, nonce, (conn, tx, ct) =>
         {
-            var mayReuse = pending is null && stageReadbacks.Length == 0 &&
+            // Even a confirmed no-op cell has native evidence to reconcile.
+            // Never replace that mandatory projection with a cursor-only hit.
+            var mayReuse = pending is null && stageReadbacks.Length == 0 && !hasCellReadbacks &&
                 !string.IsNullOrEmpty(publishedRevision);
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
                 probeCursor: mayReuse ? probeCursor : null, probeKinds: probeKinds);

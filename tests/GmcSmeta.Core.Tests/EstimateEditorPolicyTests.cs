@@ -118,6 +118,24 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("GetOrCreateScopedQueue", financial);
         Assert.Contains("TryGetConfirmedBurstNumber", Source("EstimateView.Formulas.cs"));
         Assert.Contains("loaded.Cells?.Matches(change)", Source("EstimateView.ScopedDiscount.cs"));
+        // A cell-only WPF commit can retain an idle row transaction.
+        // Mandatory scoped readback must settle it, not poll forever.
+        Assert.Contains("TryFinishScopedEstimateEditorForReadback()", owner);
+        Assert.Contains("GridEditInteraction.FinishIdleRowEdit(EstimateGrid)", owner);
+        Assert.Contains("GridEditInteraction.EditingCellContent(EstimateGrid)", owner);
+        var recovery = owner.IndexOf("private bool TryFinishScopedEstimateEditorForReadback()", StringComparison.Ordinal);
+        var capture = owner.IndexOf("var rawInput = editor.Text;", recovery, StringComparison.Ordinal);
+        var retain = owner.IndexOf("_cellRecovery.RecordFailure(attempt, false", capture, StringComparison.Ordinal);
+        var cancel = owner.IndexOf("EstimateGrid.CancelEdit(DataGridEditingUnit.Cell)", retain, StringComparison.Ordinal);
+        Assert.True(recovery >= 0 && capture > recovery && retain > capture && cancel > retain);
+        Assert.Contains("burst.Accepted.LastOrDefault", owner[recovery..retain]);
+        Assert.Contains("burst.UnfinishedRecovery", owner[recovery..cancel]);
+        Assert.Contains("ReferenceEquals(burst.Document, _estimate)", owner[recovery..capture]);
+        Assert.Contains("_scopedCellBurst is not { Running: false } burst", owner[recovery..capture]);
+        Assert.DoesNotContain("EnqueueScoped", owner[recovery..cancel]);
+        var reload = Source("EstimateView.xaml.cs");
+        Assert.Contains("ScopedEstimateEditorReadbackPending", reload);
+        Assert.Contains("!TryFinishScopedEstimateEditorForReadback()", reload);
     }
 
     private static string Source(string name)
