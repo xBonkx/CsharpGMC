@@ -96,7 +96,9 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     internal bool IsMutating => _mutating || HasUnsettledScopedGroup;
     internal bool OwnedNavigationOnly { private get; set; }
     private bool CanUseTree => !_closed && !_loading && !IsMutating && _confirmedGroupReadback is null &&
-        _scope is not null && CanNavigate?.Invoke() == true;
+        _scope is not null && (_scopedNonce is null ||
+            _scopedCursor is { IsPartial:false } && ReferenceEquals(_scope,_scopedBasis?.Scope)) &&
+        CanNavigate?.Invoke() == true;
 
     public AllContractActsWindow(string connectionString, int contractId, string title)
         : this(connectionString,contractId,title,null) { }
@@ -254,13 +256,13 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         var observedCursor = _scopedOverviewFeedCursor;
         var requiredCursor = observedCursor ?? displayedCursor;
         SqlWriteFeedCursor? acceptedCursor = null;
-        ReportRefreshStarting?.Invoke(this, EventArgs.Empty);
-        UpdateSelectedButtons();
         bool? completed = null;
-        OverviewStatus.Text = "Загружаю акты из SQL Server…";
         try
         {
-
+            ReportRefreshStarting?.Invoke(this, EventArgs.Empty);
+            UpdateSelectedButtons();
+            if (token.IsCancellationRequested || _closed || version != _requestVersion) return;
+            OverviewStatus.Text = "Загружаю акты из SQL Server…";
             var loaded = prefetched ?? await Task.Run(async () =>
             {
                 if(_scopedNonce is { } nonce)
@@ -312,6 +314,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             _rowViews = views!;
             _visibleGroups = null;
             PublishTreeRows();
+            if (token.IsCancellationRequested || _closed || version != _requestVersion) return;
             OverviewStatus.Text = CompleteConfirmedGroupReadback(basis,cursor) ?? (acts.Count == 0
                 ? "Актов по договору и ДС пока нет."
                 : $"{acts.Count} КС-2 · {_groups.Count} КС-3 по договору и ДС");
