@@ -1,3 +1,7 @@
+## 15.12.2026 — S-01 R33.02/.03: точное подтверждение редактирования и удаления движения
+
+15.12.2026 — R33.02/.03 PARTIAL: exact native created_at/FLOAT при Edit, global ID absence и исходный position/system/object/name при Delete после DML/audit, без дополнительных SQL round trips. [Доказательства](S1_MOVEMENT_BATCH_20261213.md), [R-ID и снятие claim](S1_REMAINING_STEPS_20261214.md). 23/23 статических сверок, SDK/xUnit/live SQL/WPF не выполнялись; scoped adapter/receipt/FIFO/Undo остаются. Рабочая БД/версия/релиз без изменений.
+
 ## 15.12.2026 — S-01 R22.01: названия и единицы через общий текстовый writer
 
 Код `9c6e7113`, **PARTIAL / Не опубликовано**. Раньше owned-редактор КП не подключал name/unit к имеющемуся текстовому writer. Теперь одиночные допустимые независимые корневые строки используют тот же SqlSchema32NoteCommand/SqlNoteWriteBatchAdapter, SQL CAS/аудит, очередь EstimateView, readback и own Undo/Redo. Применяется прежний ValidateCellInput: trim и ограничение единицы 32 символами. Оригиналы name/unit переиспользуют уже декодированные SQL identity-значения в Snapshot, без новых SELECT-колонок/запросов или копирования строк; полнота проекции проверяется перед публикацией. Связанные/особые документы, компоненты, root с компонентами и групповой ввод по-прежнему вне текущей plain eligibility, остальные поля R22 остаются открыты.
