@@ -60,6 +60,20 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("if (!EmbeddedEditor.HasPendingOwnedKs2Outcome) DetachOwnedKs2CloseGuard();", ownedWorkspace);
         Assert.Contains("ActWritePending || _scopedPending is not null || _actLoadRequired", ownedWorkspace);
         Assert.Contains("args.Cancel = true;", ownedWorkspace);
+        Assert.Contains("ScopedChargeHasPendingInput() || GridEditInteraction.HasPendingEdit(ActGrid)", ownedWorkspace);
+        var editor = Source("ActsEditorView.xaml.cs");
+        Assert.Contains("private bool ScopedActReadBlocked", editor);
+        Assert.Contains("(_scopedPending is not null || ScopedChargeHasPendingInput())", editor);
+        var refresh = editor[editor.IndexOf("public void RefreshFromServer()", StringComparison.Ordinal)..editor.IndexOf("internal static bool CanReuseActOnReturn", StringComparison.Ordinal)];
+        Assert.True(refresh.IndexOf("reconcileOnly:true", StringComparison.Ordinal) < refresh.IndexOf("TryCommitEditor(ActGrid)", StringComparison.Ordinal));
+        Assert.Contains("if (ActWritePending || ScopedActReadBlocked) return;", refresh);
+        var tab = editor[editor.IndexOf("internal async void RefreshOnTabReturn()", StringComparison.Ordinal)..];
+        Assert.True(tab.IndexOf("|| ScopedActReadBlocked) return;", StringComparison.Ordinal) < tab.IndexOf("if (_resumeActId.HasValue)", StringComparison.Ordinal));
+        var selection = editor[editor.IndexOf("public void SelectAct(long actId)", StringComparison.Ordinal)..editor.IndexOf("private void SyncActSelector()", StringComparison.Ordinal)];
+        Assert.True(selection.IndexOf("TryCommitEditor(ActGrid)", StringComparison.Ordinal) < selection.IndexOf("ActWritePending || ScopedActReadBlocked)", StringComparison.Ordinal));
+        var loader = Source("ActsEditorView.Loading.cs");
+        Assert.Contains("ScopedActReadBlocked || _resumeActId is not long id", loader);
+        Assert.Contains("(!requiredReadback && ScopedActReadBlocked)", loader);
     }
 
     [Fact]
