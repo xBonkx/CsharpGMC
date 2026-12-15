@@ -2589,8 +2589,17 @@ internal static class SqlSchema32ActChargeChecks
         Check(Lifecycle(wholeDelete).State==SqlWriteExecutionState.Rejected && ExtraBasis().Positions.Any(p=>p.Id==wholeId),
             "Stale whole-act extra cascade deleted the draft.");
         SeedWholePeerPrice(8.5d);
+        // Full-act removal drops own formulas but preserves the signed peer's
+        // exact ordinary-source formula and all protected linked rows.
+        var wholeOwnFormula="@"+linked[5]+"*0+2";
+        var wholePeerFormula="@"+linked[5]+"*0+3";
+        SeedExtraFormula(extraActId,wholeProtectedId,wholeOwnFormula);
+        SeedExtraFormula(linked[4],sharedId,wholePeerFormula);
         wholeBasis=Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId));
         wholeCascade=Await(SqlActLifecycleCommand.CaptureDeletionExtrasAsync(cs,nonce,wholeBasis));
+        Check(wholeCascade.OwnDeletedLines!.Single(l=>l.PositionId==wholeProtectedId).Formula==wholeOwnFormula &&
+            wholeCascade.PeerLines.Single(p=>p.Line.PositionId==sharedId).Line.Formula==wholePeerFormula,
+            "Whole-act deletion lost exact linked formula evidence.");
         wholeDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,wholeBasis,Guid.NewGuid(),session,wholeCascade);
         var wholeDeleteAck=Lifecycle(wholeDelete);
         Check(SqlWriteReceipt.IsConfirmed(session,wholeDelete.Intent,wholeDeleteAck),"Whole extra draft deletion failed.");
@@ -2600,7 +2609,7 @@ internal static class SqlSchema32ActChargeChecks
         Check(wholeAfter.Positions.Count==2 && wholeAfter.Positions.Single(p=>p.Id==sharedId).Qty==3d &&
             wholeAfter.Positions.Single(p=>p.Id==wholeProtectedId) is { Qty:0d,RetainOnDelete:true } &&
             wholeAfter.Positions.All(p=>p.Id!=wholeId) &&
-            wholeAfter.PeerLines.SequenceEqual(sharedBasis.PeerLines) &&
+            wholeAfter.PeerLines.SequenceEqual(wholeCascade.PeerLines) &&
             wholeAfter.ProtectedLinks==wholeCascade.ProtectedLinks &&
             wholeDeleteAck.Receipt!.Changes.Any(ch=>ch.Target.Id==wholeProtectedId &&
                 ch.Target.Entity==SqlWriteEntity.Position && ch.Target.Field=="qty" && Equals(ch.After.Value,0d)),
