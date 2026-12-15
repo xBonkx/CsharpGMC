@@ -16,16 +16,39 @@ public sealed record CostTotalsData(
 {
     public decimal DiscountPercent { get; init; }
 
+    // Match CostSummaryAmounts: combine material and work with the already
+    // accumulated non-position articles, whose order is CostArticleProjection
+    // (PNR, consumables, other, reserve, transport). Never round a line before
+    // the subtotal. Both UI owners and the pending preview use this one path.
+    public (decimal Cost, decimal Sell) ArticleSubtotals()
+    {
+        decimal mc = 0m, ms = 0m, wc = 0m, ws = 0m, oc = 0m, os = 0m, tc = 0m, ts = 0m;
+        foreach (var line in Lines)
+        {
+            var cost = line.Cost ?? 0m;
+            var sell = line.Sell ?? 0m;
+            switch (line.Key)
+            {
+                case "mat": mc += cost; ms += sell; break;
+                case "smr": wc += cost; ws += sell; break;
+                case "trans": tc += cost; ts += sell; break;
+                default: oc += cost; os += sell; break;
+            }
+        }
+        return (mc + wc + (oc + tc), ms + ws + (os + ts));
+    }
+
     public CostTotalsData PreviewLine(string key, string column, decimal? value)
     {
         var lines = Lines.Select(line => line.Key != key ? line : column == "cost"
             ? line with { Cost = value is 0m ? null : value }
             : line with { Sell = value ?? 0m }).ToArray();
-        if (column == "cost") return this with { Lines = lines };
-        var net = lines.Sum(line => line.Sell ?? 0m);
+        var next = this with { Lines = lines };
+        if (column == "cost") return next;
+        var net = next.ArticleSubtotals().Sell;
         var vat = VatTop ? Money.Round2(net * VatRate / 100m) : 0m;
         var gross = VatTop ? Money.Round2(net + vat) : net;
-        return this with { Lines = lines, Vat = vat, Total = DiscountPolicy.Payable(gross, DiscountPercent) };
+        return next with { Vat = vat, Total = DiscountPolicy.Payable(gross, DiscountPercent) };
     }
 }
 
