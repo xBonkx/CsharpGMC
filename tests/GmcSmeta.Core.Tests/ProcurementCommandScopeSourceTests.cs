@@ -519,6 +519,37 @@ public sealed class ProcurementCommandScopeSourceTests
     }
 
     [Fact]
+    public void OwnedProcurementTerminalProofRunsAfterTheOuterJournal()
+    {
+        var executor = Source("GmcSmeta.Core/Db/SqlWriteExecutor.cs");
+        var apply = executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent);", StringComparison.Ordinal);
+        var record = executor.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt);", apply, StringComparison.Ordinal);
+        var scalar = executor.IndexOf("procurement.VerifyTerminalOwnedFields(conn, tx);", record, StringComparison.Ordinal);
+        var mixed = executor.IndexOf("mixedProcurement.VerifyTerminalOwnedProcurement(conn, tx);", record, StringComparison.Ordinal);
+        var result = executor.IndexOf("return (SqlWriteJournalResult.Recorded(receipt), false);", record, StringComparison.Ordinal);
+        Assert.True(apply >= 0 && record > apply && scalar > record && mixed > scalar && result > mixed);
+        var command = Source("GmcSmeta.Core/Db/SqlProcurementFieldCommand.cs");
+        var start = command.IndexOf("internal void VerifyTerminalOwnedFields(", StringComparison.Ordinal);
+        var end = command.IndexOf("private SqlWriteReceipt ApplyCore(", start, StringComparison.Ordinal);
+        var proof = command[start..end];
+        Assert.Contains("FixtureNonce is null || materialSupplier || materialInvoiceFact", proof);
+        Assert.Contains("SqlProcurementFieldOriginal.ReadCurrent(connection, transaction,", proof);
+        Assert.Contains("current.Count != originals.Length", proof);
+        Assert.Contains("i < originals.Length", proof);
+        Assert.Contains("!before.SameOwnership(now)", proof);
+        Assert.Contains("!change.Desired.Equals(now.Value)", proof);
+        Assert.Contains("!companion.Desired.Equals(now.Companion)", proof);
+        Assert.Contains("SqlSupplierChoice.RequireCurrent(connection, transaction, supplierChoices)", proof);
+        Assert.Contains("SqlSupplierRequestProof.RequireCurrent(connection,transaction", proof);
+        Assert.DoesNotContain("ApplyCore(", proof);
+        var composer = Source("GmcSmeta.Core/Db/SqlMixedCellWriteCommand.cs");
+        var begin = composer.IndexOf("internal void VerifyTerminalOwnedProcurement(", StringComparison.Ordinal);
+        var finish = composer.IndexOf("public SqlMixedCellWriteCommand CreateInverse(", begin, StringComparison.Ordinal);
+        Assert.Contains("foreach (var part in parts)", composer[begin..finish]);
+        Assert.Contains("procurement.VerifyTerminalOwnedFields(connection, transaction);", composer[begin..finish]);
+    }
+
+    [Fact]
     public void ProcurementReceiptUsesFinalNativeValuesAfterAllOrderParts()
     {
         var sql = Source("GmcSmeta.Core/Db/SqlProcurementFieldSql.cs");
@@ -574,7 +605,7 @@ public sealed class ProcurementCommandScopeSourceTests
         var command=Source("GmcSmeta.Core/Db/SqlProcurementFieldCommand.cs");
         Assert.Contains("requestProof:proof",command);
         Assert.Contains("supplierChoices, FixtureNonce, requestProof, materialSupplier, materialGroup",command);
-        Assert.Equal(2,command.Split("SqlSupplierRequestProof.RequireCurrent(connection,transaction").Length-1);
+        Assert.Equal(3,command.Split("SqlSupplierRequestProof.RequireCurrent(connection,transaction").Length-1);
         var proof=Source("GmcSmeta.Core/Db/SqlSupplierRequestProof.cs");
         Assert.Contains("holdRequestLocks:true",proof);
         Assert.Contains("SequenceEqual(actual)",proof);
