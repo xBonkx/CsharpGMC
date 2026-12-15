@@ -240,8 +240,13 @@ public static partial class SqlServerWorkspace
             if(original is not null) RequireTags(conn,tx);
             var count=original is null ? 1 : Fields.Length;
             var changes=Fields.Take(count).Select(f=>Intent.Changes.Single(c=>c.Target.Field==f)).ToArray();
-            if (changes.Where((c,i)=>!c.Expected.Equals(SqlWriteValue.From(current[i]))).Any())
-                throw new SqlWriteDependencyException("Изменились свойства объекта.");
+            for (var i=0;i<count;i++)
+            {
+                var change=changes[i];
+                var before=SqlWriteValue.From(current[i]);
+                if (!change.Expected.Equals(before))
+                    throw new SqlWriteConflictException(new(change.Target,change.Expected,before,change.Desired,Isolated:false));
+            }
             if (changes.Any(c=>!c.Expected.Equals(c.Desired)))
             {
                 using var cmd=new SqlCommand(original is null ? "UPDATE dbo.objects SET name=@name WHERE id=@id" : UpdateSql,conn,tx);
