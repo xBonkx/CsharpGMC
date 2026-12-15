@@ -275,7 +275,7 @@ public partial class MainWindow
             if (pending.Direction!=0 && pending.HistorySource is { } history &&
                 HeaderHistoryOwner(history,pending.Connection,pending.Nonce,pending.ObjectId) &&
                 pending.Cursor.IsCompletedContinuationOf(history.Cursor) &&
-                command.IsRejectedHistoryEvidence(result!))
+                command.IsRejectedHistoryEvidence(result))
             {
                 ClearOwnedObjectHeaderHistory(pending);
                 _objectHeaderPending=null;
