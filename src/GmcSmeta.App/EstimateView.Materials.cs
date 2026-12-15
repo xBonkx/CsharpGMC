@@ -184,11 +184,16 @@ public partial class EstimateView
                 if (!originals.Numbers.TryGetValue((id, field), out var number) ||
                     number.Identity.ComponentNumeric != source.ParentId.HasValue)
                     return false;
-                if (field is not ("qty" or "purchase_price")) return source.ParentId is null;
-                // The editor changes the plan, not the effective invoice cost.
-                // Compare the same display conversion as MaterialsDataCore,
-                // retaining native FLOAT/NULL and formula evidence for SQL CAS.
-                return number.Field == (field == "qty" ? SqlPositionNumericField.Quantity : SqlPositionNumericField.PurchasePrice) &&
+                var expectedField = field switch
+                {
+                    "qty" => SqlPositionNumericField.Quantity,
+                    "price" when source.ParentId is null => SqlPositionNumericField.SalePrice,
+                    "purchase_price" => SqlPositionNumericField.PurchasePrice,
+                    _ => (SqlPositionNumericField?)null
+                };
+                // Use the display conversion only for admission, never as the
+                // SQL CAS baseline. A purchase edit changes plan, not fact.
+                return number.Field == expectedField &&
                     number.Identity.ProtocolEpoch == cursor.ProtocolEpoch &&
                     number.ContractId == _contractId && number.PositionId == id &&
                     number.Identity.SystemId == source.SystemId &&
@@ -197,8 +202,13 @@ public partial class EstimateView
                     string.Equals(number.Identity.Unit.Value as string ?? "", source.Unit, StringComparison.Ordinal) &&
                     (number.Value.Value switch
                     {
-                        null => field == "qty" ? source.Qty == 0m : source.Plan is null,
-                        double native => field == "qty" ? source.Qty == Money.FromDouble(native) : source.Plan == Money.FromDouble(native),
+                        null => field switch { "qty" => source.Qty == 0m, "price" => source.Price == 0m, _ => source.Plan is null },
+                        double native => field switch
+                        {
+                            "qty" => source.Qty == Money.FromDouble(native),
+                            "price" => source.Price == Money.FromDouble(native),
+                            _ => source.Plan == Money.FromDouble(native)
+                        },
                         _ => false
                     });
             }
@@ -220,6 +230,9 @@ public partial class EstimateView
                 (field != "cost_note" || string.Equals(row.NoteText, _materialsById[row.PositionId].CostNote, StringComparison.Ordinal)) &&
                 (field != "qty" || string.Equals(row.QtyRaw,
                     _materialsById[row.PositionId].Qty.ToString("0.############################", Ru), StringComparison.Ordinal)) &&
+                (field != "price" || row.Price == _materialsById[row.PositionId].Price &&
+                    string.Equals(row.PriceRaw, MaterialsSaleInput(_materialsById[row.PositionId]), StringComparison.Ordinal) &&
+                    string.Equals(row.PriceText, MatMoney(_materialsById[row.PositionId].Price), StringComparison.Ordinal)) &&
                 (field != "purchase_price" || row.Plan == _materialsById[row.PositionId].Plan &&
                     row.HasFact == (_materialsById[row.PositionId].Fact is not null) &&
                     row.UnitCost == _materialsById[row.PositionId].UnitCost &&
@@ -244,6 +257,12 @@ public partial class EstimateView
             var shown = ids.Any(id => !string.Equals(_materialsById[id].CostNote, first, StringComparison.Ordinal))
                 ? "разные" : first;
             if (!string.Equals(row.NoteText, shown, StringComparison.Ordinal)) return null;
+        }
+        if (field == "price")
+        {
+            var prices = ids.Select(id => Money.Round2(_materialsById[id].Price)).ToHashSet();
+            if (row.PriceRaw.Length != 0 ||
+                !string.Equals(row.PriceText, MaterialsMergedPriceText(prices), StringComparison.Ordinal)) return null;
         }
         if (field == "purchase_price")
         {
@@ -707,7 +726,7 @@ public partial class EstimateView
             QtyText = NumberText.QtyText(p.Qty),
             QtyRaw = p.Qty.ToString("0.############################", Ru),
             PriceText = priceText,
-            PriceRaw = !sub && p.Price != 0m ? NumberText.QtyText(p.Price) : "",
+            PriceRaw = MaterialsSaleInput(p),
             AmountText = sub ? "" : MatMoney(amount),
             CostText = costText,
             CostRaw = MaterialsPlanInput(p),
@@ -855,6 +874,12 @@ public partial class EstimateView
         };
     }
 
+    private static string MaterialsSaleInput(CostMaterialsPosition position) =>
+        position.ParentId is null && position.Price != 0m ? NumberText.QtyText(position.Price) : "";
+
+    private static string MaterialsMergedPriceText(IReadOnlySet<decimal> prices) =>
+        prices.Count == 1 ? MatMoney(prices.First()) : "разные";
+
     private static string MaterialsPlanInput(CostMaterialsPosition position) =>
         position.Plan is decimal plan ? NumberText.QtyText(plan) : "";
 
@@ -876,7 +901,7 @@ public partial class EstimateView
             Name = p0.Name,
             Unit = p0.Unit,
             QtyText = NumberText.QtyText(qty),
-            PriceText = prices.Count == 1 ? MatMoney(prices.First()) : "разные",
+            PriceText = MaterialsMergedPriceText(prices),
             PriceRaw = "",
             AmountText = MatMoney(sum),
             CostText = MaterialsMergedCostText(costs),
