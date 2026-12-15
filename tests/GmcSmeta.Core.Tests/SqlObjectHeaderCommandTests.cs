@@ -123,4 +123,35 @@ public sealed class SqlObjectHeaderCommandTests
         var rename=Header.CreateRename(nonce,new(cursor,42,"old"),"new",Guid.NewGuid(),owner);
         Assert.False(rename.IsRejectedHistoryEvidence(new(SqlWriteExecutionState.Rejected,errorType:tagError)));
     }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("contracts ")]
+    public void EmptyModeUsesExactDisplayedValueAndOwnInverse(string? previous)
+    {
+        var nonce=Guid.NewGuid().ToString("N");
+        var cursor=new SqlWriteFeedCursor(Guid.NewGuid(),10,2,123);
+        var owner=Guid.NewGuid();
+        var row=new ObjectRow(42,"object","","",false,"")
+            { EmptyModeOriginalKnown=true,EmptyModeOriginal=previous };
+        var cmd=Header.CreateEmptyMode(nonce,cursor,row,NavigationMode.Contracts,Guid.NewGuid(),owner);
+        Assert.Equal(Header.EmptyModeFixtureKind,cmd.Kind);
+        var change=Assert.Single(cmd.Intent.Changes);
+        Assert.Equal(previous,change.Expected.Value);
+        Assert.Equal("contracts",change.Desired.Value);
+        Assert.Contains(cmd.PrepareScope(cmd.Intent).Requests,r=>
+            r.Key==new SqlWriteScopeKey(SqlWriteEntity.Object,42,SqlWriteScopeRole.Membership) &&
+            r.Mode==SqlWriteLockMode.Exclusive);
+        var result=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(cmd.Intent,[new(change.Target,change.Expected,change.Desired)]));
+        var undo=cmd.CreateInverse(owner,result,Guid.NewGuid());
+        Assert.Equal(cmd.Kind,undo.Kind);
+        Assert.Equal(previous,Assert.Single(undo.Intent.Changes).Desired.Value);
+        Assert.Throws<SqlWriteDependencyException>(()=>Header.CreateEmptyMode(nonce,cursor,
+            row with {EmptyModeOriginalKnown=false},NavigationMode.Contracts,Guid.NewGuid(),owner));
+        Assert.Throws<SqlWriteDependencyException>(()=>Header.CreateEmptyMode(nonce,cursor,
+            row with {Archived=true},NavigationMode.Contracts,Guid.NewGuid(),owner));
+    }
+
 }

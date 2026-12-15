@@ -132,7 +132,8 @@ internal static class SqlWriteProtocolAdmission
         { SqlAttachmentMetadataCommand.FixtureKind, adapter => (adapter as SqlAttachmentMetadataCommand)?.FixtureNonce },
         { SqlAgreementPdfRegisterCommand.FixtureKind, adapter => (adapter as SqlAgreementPdfRegisterCommand)?.FixtureNonce },
         { SqlTagUpdateCommand.FixtureKind, adapter => (adapter as SqlTagUpdateCommand)?.FixtureNonce },
-        { SqlServerWorkspace.SqlObjectHeaderCommand.FixtureKind, adapter => (adapter as SqlServerWorkspace.SqlObjectHeaderCommand)?.FixtureNonce },
+        { SqlServerWorkspace.SqlObjectHeaderCommand.FixtureKind, adapter => adapter is SqlServerWorkspace.SqlObjectHeaderCommand h && !h.IsEmptyMode ? h.FixtureNonce : null },
+        { SqlServerWorkspace.SqlObjectHeaderCommand.EmptyModeFixtureKind, adapter => adapter is SqlServerWorkspace.SqlObjectHeaderCommand h && h.IsEmptyMode ? h.FixtureNonce : null },
         { SqlOwnedEmptyAgreementCreate.FixtureKind, adapter => (adapter as SqlOwnedEmptyAgreementCreate)?.FixtureNonce },
     };
 

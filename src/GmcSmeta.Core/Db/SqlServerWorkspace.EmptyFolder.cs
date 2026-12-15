@@ -17,6 +17,101 @@ public static partial class SqlServerWorkspace
         cmd.ExecuteNonQuery();
     }
 
+    // The displayed native value distinguishes missing keys, empty strings,
+    // case and trailing spaces. A collation alias is never a writable key.
+    private static string? ReadEmptyMode(SqlConnection conn,SqlTransaction tx,long id,bool write,
+        CancellationToken token=default)
+    {
+        var hint=write ? " WITH(UPDLOCK,HOLDLOCK)" : "";
+        using var cmd=new SqlCommand(
+            "SELECT em.[key],CASE WHEN DATALENGTH(em.[value])<=2000000 THEN em.[value] END "+
+            "FROM dbo.objects o"+hint+" OUTER APPLY (SELECT [key],[value] FROM dbo.meta"+hint+
+            " WHERE [key]=@key) em WHERE o.id=@id AND o.archived=0 "+
+            "AND NOT EXISTS(SELECT 1 FROM dbo.contracts"+hint+" WHERE object_id=@id) "+
+            "AND NOT EXISTS(SELECT 1 FROM dbo.agreements"+hint+" WHERE object_id=@id)",conn,tx);
+        cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
+        cmd.Parameters.Add("@key",SqlDbType.NVarChar,64).Value=EmptyObjectModeKey(id);
+        using var registration=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        if(!reader.Read())
+            throw new SqlWriteDependencyException("Папка не найдена, архивирована или уже содержит документы.");
+        string? value=null;
+        if(!reader.IsDBNull(0))
+        {
+            if(!StringComparer.Ordinal.Equals(reader.GetString(0),EmptyObjectModeKey(id)) || reader.IsDBNull(1))
+                throw new SqlWriteDependencyException("Исходный ключ режима папки не подтверждён.");
+            value=reader.GetString(1);
+        }
+        if(reader.Read() || reader.NextResult()) throw new InvalidDataException("Unexpected empty folder result.");
+        token.ThrowIfCancellationRequested();
+        return value;
+    }
+
+    internal sealed partial class SqlObjectHeaderCommand
+    {
+        internal const string EmptyModeFixtureKind="fixture32_empty_object_mode";
+        internal bool IsEmptyMode=>Kind==EmptyModeFixtureKind;
+        internal NavigationMode EmptyModeDestination=>
+            Equals(Intent.Changes.Single().Desired.Value,"contracts") ? NavigationMode.Contracts : NavigationMode.Kp;
+
+        internal static SqlObjectHeaderCommand CreateEmptyMode(string nonce,SqlWriteFeedCursor cursor,
+            ObjectRow displayed,NavigationMode destination,Guid operation,Guid owner)
+        {
+            if(cursor.IsPartial || displayed.Id<=0 || displayed.Archived || !displayed.EmptyModeOriginalKnown ||
+                destination is not (NavigationMode.Kp or NavigationMode.Contracts))
+                throw new SqlWriteDependencyException("Нужен подтверждённый исходный режим пустой папки.");
+            return new(nonce,null,new(operation,owner,EmptyModeFixtureKind,
+                [new(Target(displayed.Id,"empty_object_mode"),SqlWriteValue.From(displayed.EmptyModeOriginal),
+                    SqlWriteValue.From(destination==NavigationMode.Contracts ? "contracts" : null))],
+                [new(Target(displayed.Id,"archived"),SqlWriteValue.From(false)),
+                 new(Target(displayed.Id,"empty_membership"),SqlWriteValue.From(true))],
+                protocolEpoch:cursor.ProtocolEpoch));
+        }
+
+        private SqlWriteScopePlan PrepareEmptyModeScope(SqlWriteIntent intent) => new(
+            new SqlWriteScopeRequest[]
+            {
+                new(new(SqlWriteEntity.Object,ObjectId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
+                new(new(SqlWriteEntity.Object,ObjectId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
+                new(new(SqlWriteEntity.Object,ObjectId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive)
+            }.Concat(intent.Changes.Select(c=>SqlPlainPositionRead.FieldScope(c.Target,SqlWriteLockMode.Exclusive))));
+
+        private SqlWriteReceipt ApplyEmptyMode(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+        {
+            var change=intent.Changes.Single();
+            var before=ReadEmptyMode(conn,tx,ObjectId,true);
+            var expected=SqlWriteValue.From(before);
+            if(!change.Expected.Equals(expected))
+                throw new SqlWriteConflictException(new(change.Target,change.Expected,expected,change.Desired,Isolated:false));
+            if(!change.Expected.Equals(change.Desired))
+            {
+                var desired=(string?)change.Desired.Value;
+                using var cmd=new SqlCommand(desired is null ? "DELETE dbo.meta WHERE [key]=@key" :
+                    before is null ? "INSERT dbo.meta ([key],[value]) VALUES (@key,@value)" :
+                    "UPDATE dbo.meta SET [value]=@value WHERE [key]=@key",conn,tx);
+                cmd.Parameters.Add("@key",SqlDbType.NVarChar,64).Value=EmptyObjectModeKey(ObjectId);
+                if(desired is not null) cmd.Parameters.Add("@value",SqlDbType.NVarChar,-1).Value=desired;
+                if(SqlDmlCount.Execute(cmd)!=1) throw new DBConcurrencyException("Режим папки изменился.");
+                Log(conn,tx,"object",ObjectId,"empty_object_mode",
+                    desired=="contracts" ? "Пустая папка → Договоры" : "Пустая папка → КП",null,ObjectId);
+            }
+            // Read after DML and audit: the receipt constructor rejects any
+            // different value; the same read rechecks active/empty membership.
+            var after=ReadEmptyMode(conn,tx,ObjectId,true);
+            return new(intent,[new(change.Target,expected,SqlWriteValue.From(after))]);
+        }
+
+        private bool IsConfirmedEmptyMode(SqlConnection conn,SqlTransaction tx,SqlWriteReceipt receipt,
+            CancellationToken token)
+        {
+            try
+            {
+                return receipt.Changes.Single().After.Equals(SqlWriteValue.From(ReadEmptyMode(conn,tx,ObjectId,false,token)));
+            }
+            catch(SqlWriteDependencyException) { return false; }
+        }
+    }
+
     /// <summary>Shared navigation preference for an empty object, not a document conversion.</summary>
     public static void SetEmptyObjectMode(string connectionString, long objectId,
         NavigationMode mode, string expectedRevision)

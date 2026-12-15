@@ -576,7 +576,7 @@ public partial class MainWindow : Window
                 (conn, target) => new PassportsWindow(conn, target.Id, target.Name, target.Address)));
             menu.Items.Add(passports);
         }
-        AppendEmptyFolderMove(menu, obj, action => Run(action));
+        AppendEmptyFolderMove(menu, obj, action => Run(action,writes:ScopedShellNonce is null));
         menu.Items.Add(new Separator());
         var finish = ContextMenuIcons.Create(obj.Archived ? "Вернуть в работу" : "Архивировать папку…", "Check", SqlWritesEnabled);
         finish.Click += (_, _) => Run(FinishSqlServerObject);
@@ -1228,7 +1228,8 @@ public partial class MainWindow : Window
             menu.Items.Add(new Separator());
             AppendEmptyFolderMove(menu, selected, action =>
             {
-                if (CanWriteMenu() && _objectNodes.TryGetValue(selected.Id, out var currentNode) &&
+                if ((CanWriteMenu() || menuNonce is not null && MenuCurrent() && menuMode!=NavigationMode.Archive) &&
+                    _objectNodes.TryGetValue(selected.Id, out var currentNode) &&
                     ReferenceEquals(currentNode, target) &&
                     _objects.FirstOrDefault(obj => obj.Id == selected.Id) is { } fresh && Equals(fresh, selected))
                     action(fresh);

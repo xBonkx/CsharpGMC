@@ -9,7 +9,7 @@ namespace GmcSmeta.App;
 public partial class MainWindow
 {
     private sealed record PendingObjectHeader(string Connection,string Nonce,int ObjectId,long NavigationGeneration,
-        SqlWriteFeedCursor Cursor,HeaderCommand Command,SqlWriteExecutionResult? Confirmed=null,
+        SqlWriteFeedCursor Cursor,HeaderCommand Command,NavigationMode StartMode,SqlWriteExecutionResult? Confirmed=null,
         int Direction=0,ObjectHeaderHistory? HistorySource=null);
     private sealed record ObjectHeaderHistory(string Connection,string Nonce,int ObjectId,
         SqlWriteFeedCursor Cursor,HeaderCommand Command,SqlWriteExecutionResult Result);
@@ -223,7 +223,7 @@ public partial class MainWindow
         var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
         var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(_objectHeaderSession,cursor.ProtocolEpoch,
             submitted=>Task.FromResult(SqlWriteExecutor.ExecutePrepared(connection,submitted))));
-        var pending=new PendingObjectHeader(connection,nonce,context.Object.Id,context.Route.NavigationGeneration,cursor,command,
+        var pending=new PendingObjectHeader(connection,nonce,context.Object.Id,context.Route.NavigationGeneration,cursor,command,context.Mode,
             Direction:direction,HistorySource:historySource);
         _objectHeaderPending=pending; // before dispatch, retained across shell navigation/errors
         ContractCellSaveQueue.Receipt ack;
@@ -299,7 +299,9 @@ public partial class MainWindow
         bool SamePage()=>SameShell() && pending.NavigationGeneration==_estimateOpenGeneration && !_objectCardTransitionPending &&
             ReferenceEquals(PageHost.Content,ObjectPage) && _selectedObject?.Id==pending.ObjectId &&
             _openDocumentId is null && CurrentMode!=NavigationMode.Archive;
-        var samePage=SamePage();
+        bool SameMoveTarget()=>command.IsEmptyMode && SameShell() && pending.NavigationGeneration==_estimateOpenGeneration &&
+            !_objectCardTransitionPending && CurrentMode==pending.StartMode;
+        var samePage=SamePage() || SameMoveTarget();
         var current=false;
         SqlWriteFeedCursor? proofCursor=null;
         if(samePage)
@@ -312,10 +314,10 @@ public partial class MainWindow
             {
                 var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
                 var matches=command.IsConfirmedCurrent(conn,tx,pending.Cursor,cursor,_objectHeaderSession,result,ct);
-                var navigation=matches ? Workspace.ReadScopedObjectNavigation(conn,tx,pending.ObjectId,null,cursor,ct,mode) : null;
+                var navigation=matches ? Workspace.ReadScopedObjectNavigation(conn,tx,pending.ObjectId,null,cursor,ct,command.IsEmptyMode ? command.EmptyModeDestination : mode) : null;
                 return (Cursor:cursor,Current:matches,Navigation:navigation);
             },default);
-            if(!SamePage() || CurrentMode!=mode || !read.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
+            if((!SamePage() && !SameMoveTarget()) || CurrentMode!=mode || !read.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
                 throw new SqlWriteDependencyException("Карточка изменилась во время чтения результата.");
             current=read.Current;
             if(read.Navigation is { } fresh)
@@ -324,7 +326,8 @@ public partial class MainWindow
                 RefreshNavigation();
                 SettleOwnedObjectHeaderHistory(pending,result,read.Cursor,current);
                 _objectHeaderPending=null;
-                if(SamePage()) ShowObject(fresh.Object,fresh); // existing owned snapshot path, without a second SQL card read
+                if(SameMoveTarget()) SelectObjectFromNavigation(fresh.Object,scopedNavigation:fresh);
+                else if(SamePage()) ShowObject(fresh.Object,fresh); // existing owned snapshot path, without a second SQL card read
                 StatusText.Text="Запись подтверждена и сверена с SQL.";
                 return;
             }
