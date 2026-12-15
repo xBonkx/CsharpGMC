@@ -692,6 +692,7 @@ public partial class EstimateView
             if (pending.Command.Adapter is SqlSmrModeCommand modeCommand)
                 return change.Target.Field == "smr_mode" && modeCommand.MatchesReadbackOwner(articles) &&
                     change.After.Equals(articles.SmrMode);
+            if (pending.Command.Adapter is not SqlTotalsArticleCommand) return false;
             if (change.Target == articles.TransportNoteTarget) return change.After.Equals(articles.TransportNote);
             return SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var article) &&
                 change.After.Equals(articles.Value(article));
