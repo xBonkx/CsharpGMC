@@ -43,7 +43,7 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.Contains("SqlServerCostOperations.ReadSupplierCosts(conn, tx, contract, false, ct)", scoped);
         Assert.Contains("SqlTotalsArticleCommand.CreateOwnedTransport(nonce, original", scoped);
         Assert.Contains("await SubmitScopedEstimateAsync", scoped);
-        Assert.Contains("original.LegalHasActs ?", scoped);
+        Assert.Contains("new CostTransportDialog(current, suppliers, original.Locked.Value is true)", scoped);
         Assert.Contains("dialog.PreserveCalculationNote", scoped);
         var dialog = Source("CostTransportDialog.cs");
         Assert.Contains("_customer.Text == initialCustomerText", dialog);

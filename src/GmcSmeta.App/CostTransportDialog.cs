@@ -33,10 +33,8 @@ public sealed class CostTransportDialog : Window
     private static string Number(decimal value) => NumberText.QtyText(value);
 
     public CostTransportDialog((decimal? Cost, decimal Customer, string Note) current,
-        IReadOnlyList<SqlServerCostOperations.SupplierCost> suppliers, bool locked,
-        string? customerReadOnlyReason = null)
+        IReadOnlyList<SqlServerCostOperations.SupplierCost> suppliers, bool locked)
     {
-        var customerReadOnly = locked || customerReadOnlyReason is not null;
         Title = "Транспорт — клиенту и нам";
         Width = 660;
         SizeToContent = SizeToContent.Height;
@@ -67,7 +65,7 @@ public sealed class CostTransportDialog : Window
             return row;
         }
         _customer = new TextBox {
-            Text = current.Customer == 0m ? "" : Number(current.Customer), IsReadOnly = customerReadOnly,
+            Text = current.Customer == 0m ? "" : Number(current.Customer), IsReadOnly = locked,
             HorizontalContentAlignment = HorizontalAlignment.Right
         };
         AddField("Клиенту (в смете), ₽:", _customer);
@@ -80,7 +78,7 @@ public sealed class CostTransportDialog : Window
         var initialCostText = _cost.Text;
         root.Children.Add(DynamicFormLayout.Secondary(locked
             ? "Смета подписана: сумму клиенту менять нельзя, наш расход разрешено уточнить."
-            : customerReadOnlyReason ?? "Сумма «Клиенту» совпадает с транспортом в итогах договора.", "LayoutDialogIntroGap"));
+            : "Сумма «Клиенту» совпадает с транспортом в итогах договора.", "LayoutDialogIntroGap"));
         var supplierHeading = WorkspaceWindowUi.Heading("Посчитать от закупа у поставщика");
         supplierHeading.TextWrapping = TextWrapping.Wrap;
         supplierHeading.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogIntroGap");
@@ -166,7 +164,7 @@ public sealed class CostTransportDialog : Window
             // The editor formats amounts to fewer fractional digits than the
             // native original. Merely opening/saving is not a new amount.
             var unchangedCost = !_explicitCalculationApplied && _cost.Text == initialCostText;
-            var sell = customerReadOnly || _customer.Text == initialCustomerText
+            var sell = locked || _customer.Text == initialCustomerText
                 ? current.Customer : NumberText.Parse(_customer.Text);
             var cost = unchangedCost ? current.Cost : NumberText.Parse(_cost.Text);
             if ((_customer.Text.Trim().Length != 0 && sell is null) ||

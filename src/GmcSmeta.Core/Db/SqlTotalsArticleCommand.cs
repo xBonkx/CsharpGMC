@@ -167,8 +167,6 @@ public sealed class SqlTotalsArticleOriginal
         {
             if (SqlTotalsArticlePolicy.IsClient(article) && !Locked.Equals(SqlWriteValue.From(false)))
                 throw new SqlWriteDependencyException("Signed contract cannot change customer amounts.");
-            if (SqlTotalsArticlePolicy.IsClient(article) && LegalOwner is not null && LegalHasActs)
-                throw new SqlWriteDependencyException("Суммы клиента связаны с КС; требуется отдельная проверка зависимых сумм.");
             if (SqlTotalsArticlePolicy.RequiredMode(article) is string mode &&
                 !string.Equals(SmrMode.Value as string ?? "sum", mode, StringComparison.Ordinal))
                 throw new SqlWriteDependencyException("Current SMR mode does not permit this direct amount.");
@@ -569,8 +567,21 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         var supplierBasis = intent.Expectations.SingleOrDefault(e => e.Target == original.TransportSupplierBasisTarget);
         if (supplierBasis is not null && !transportGroup)
             throw new InvalidOperationException("Unexpected transport supplier proof.");
+        var noChange = intent.Changes.All(c => c.Expected.Equals(c.Desired));
+        // Direct contract articles do not reprice saved acts. Their remaining
+        // charges are derived at read time. For a real client change, pin the
+        // native act amounts in this transaction, not in the old UI snapshot.
+        // This permits already confirmed peer act edits and preserves them.
+        var verifyActs = current.LegalOwner is not null && current.LegalHasActs &&
+            articleChanges.Where((change, index) => SqlTotalsArticlePolicy.IsClient(articles[index]))
+                .Any(change => !change.Expected.Equals(change.Desired));
+        var dependentBefore = verifyActs
+            ? SqlContractDiscountCommand.ReadRates(conn, tx, original.ContractId, default, lockForArticle: true)
+            : default;
+        if (verifyActs && dependentBefore.Acts.Length == 0)
+            throw new SqlWriteDependencyException("Dependent act membership changed.");
         RequireSupplierBasis();
-        if (intent.Changes.All(c => c.Expected.Equals(c.Desired)))
+        if (noChange)
             return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
 
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx, CommandTimeout = 30 };
@@ -632,7 +643,8 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
             "INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id) VALUES " +
             string.Join(",", audit) + "; IF @@ROWCOUNT<>" + audit.Count.ToString(CultureInfo.InvariantCulture) +
             " THROW 51007,'Totals audit incomplete',1; SELECT " + string.Join(",", actualColumns) + ",locked_before,mode_before" + noteSelect + " FROM @actual;" +
-            SqlTotalsArticleOriginal.ReadSql(FixtureNonce is not null, note is not null, original.LegalOwner is not null);
+            SqlTotalsArticleOriginal.ReadSql(FixtureNonce is not null, note is not null, original.LegalOwner is not null) +
+            (verifyActs ? SqlContractDiscountCommand.RatesSql() : "");
         using var reader = cmd.ExecuteReader();
         if (!reader.Read()) throw new InvalidDataException("Missing totals article receipt.");
         var actual = new SqlWriteAppliedChange[articles.Length];
@@ -651,7 +663,16 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         var final = SqlTotalsArticleOriginal.ReadCurrentResult(reader, original.ContractId, default,
             schema32Fixture: FixtureNonce is not null, includeTransportNote: note is not null,
             legalDocument: original.LegalOwner is not null);
-        if (reader.NextResult()) throw new InvalidDataException("Unexpected totals article verification result.");
+        if (verifyActs)
+        {
+            if (!reader.NextResult())
+                throw new InvalidDataException("Missing dependent act financial verification.");
+            var dependentAfter = SqlContractDiscountCommand.ReadRatesResult(reader, default);
+            if (dependentAfter.Rate != dependentBefore.Rate ||
+                !dependentAfter.Acts.SequenceEqual(dependentBefore.Acts))
+                throw new SqlWriteDependencyException("Dependent act amounts or discount changed during direct article write.");
+        }
+        else if (reader.NextResult()) throw new InvalidDataException("Unexpected totals article verification result.");
         if (!current.SameIdentity(final) || !lockedBefore.Equals(final.Locked) || !modeBefore.Equals(final.SmrMode) ||
             articles.Any(SqlTotalsArticlePolicy.IsClient) && current.LegalHasActs != final.LegalHasActs)
             throw new SqlWriteDependencyException("Totals document dependencies changed during the write.");
