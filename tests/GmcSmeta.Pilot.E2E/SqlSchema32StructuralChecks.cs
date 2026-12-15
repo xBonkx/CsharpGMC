@@ -1939,6 +1939,57 @@ internal static class SqlSchema32StructuralChecks
             "Stage restore consumed more than the available remainder.");
         var releaseRest=Allocation(0m,null,peer);
         Applied(releaseRest.Intent,releaseRest);
+        // The last audit INSERT used to run after the remainder proof.
+        // Reuse the admitted restore scenario and roll back both fault DDL
+        // and all business rows, then run the ordinary restore below.
+        var restoreFaultBasis=Await(SqlStageTargetCommand.CaptureOwnedMoneyAsync(cs,nonce,creationParent,createdId));
+        string RestoreRestEvidence()=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>SqlStageCreationCommand.ReadRestDigest(conn,tx,creationParent,ct,includeExistingRest:true),default));
+        var restoreRestEvidence=RestoreRestEvidence();
+        var faultRestKey=restId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        foreach(var restoreFaultCase in new (string Mutation,string Error)[]
+        {
+            ($"UPDATE p SET qty=qty+1 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id={faultRestKey} AND p.parent_id IS NULL;",
+                "Не подтверждены точное количество или формулы остатка."),
+            ($"UPDATE dbo.contracts SET pnr_amount=ISNULL(pnr_amount,0)+1 WHERE id={faultRestKey};",
+                "Суммы этапа не подтверждены после пересчёта.")
+        })
+        {
+            var restoreFault=RestoreStage(session);
+            var restoreFaultPrepared=SqlWriteExecutor.Prepare(restoreFault.Intent,restoreFault);
+            using(var faultConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+            using(var faultTx=faultConn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(faultConn,faultTx,nonce);
+                var restoreFaultPrior=SqlWritePreparation.Read(faultConn,faultTx,restoreFaultPrepared.ExecutionScope,
+                    restoreFaultPrepared.Intent,admitMissing:true,schema32FixtureNonce:nonce);
+                Check(restoreFaultPrior.State==SqlWriteJournalState.NotRecorded,"Restore fault requires admitted operation.");
+                using var faultTrigger=new SqlCommand($"""
+                    CREATE TRIGGER dbo.s1_fixture_stage_restore_after_audit ON dbo.change_log AFTER INSERT AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        IF EXISTS(SELECT 1 FROM inserted WHERE action=N'restore' AND entity=N'contract')
+                        BEGIN
+                            {restoreFaultCase.Mutation}
+                        END;
+                    END;
+                    """,faultConn,faultTx);
+                faultTrigger.ExecuteNonQuery();
+                try
+                {
+                    restoreFault.Validate(faultConn,faultTx,restoreFaultPrepared.Intent);
+                    _=restoreFault.Apply(faultConn,faultTx,restoreFaultPrepared.Intent);
+                    throw new InvalidOperationException("Stage restore accepted drift after its audit.");
+                }
+                catch(InvalidDataException ex) when(ex.Message==restoreFaultCase.Error) { }
+                finally { faultTx.Rollback(); }
+            }
+            var restoredFaultMoney=Await(SqlStageTargetCommand.CaptureOwnedMoneyAsync(cs,nonce,creationParent,createdId));
+            Check(restoredFaultMoney.Digest==restoreFaultBasis.Digest &&
+                RestoreRestEvidence()==restoreRestEvidence &&
+                Await(SqlServerTrash.ReadOwnedStageEntriesAsync(cs,nonce,creationParent,epoch)).Any(e=>e.Id==trash.Id),
+                "Rejected restore leaked changed remainder, money or consumed trash.");
+        }
         // Existing isolated lifecycle scenario also covers the former 16 Mi
         // character ceiling. Whitespace changes native evidence, not the
         // decoded business rows; create it server-side without a client copy.
