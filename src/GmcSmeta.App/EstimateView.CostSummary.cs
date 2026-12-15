@@ -200,6 +200,9 @@ public partial class EstimateView
     {
         _summaryExcelCancellation?.Cancel();
         CancelSummaryRead();
+        // A deferred structural projection belongs to the superseded snapshot.
+        // CellEditEnding can run later, before the next authoritative summary is ready.
+        _summaryDeferredRows = null;
         _summaryRevision = "";
         _scopedSummaryCursor = _scopedSummaryOwner = null;
         _scopedSummaryNumbers = null;
