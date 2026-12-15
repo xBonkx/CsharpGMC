@@ -337,6 +337,32 @@ public sealed class SqlStageAllocationBatchBudgetTests
         Assert.InRange(clearIntent.EncodedPayloadBytes, 1, SqlWriteBinaryCodec.MaxPayloadBytes);
         Assert.InRange(returnIntent.EncodedPayloadBytes, 1, SqlWriteBinaryCodec.MaxPayloadBytes);
 
+        // Clear membership includes independent positions and empty sections;
+        // equal row counts do not prove that the correct rows survived.
+        var retained = new SqlStageAllocationCommand.ClearPosition(1, targetSection, null, null, true);
+        var section = new SqlStageAllocationCommand.ClearSection(targetSection, null, sourceSection);
+        var emptySection = new SqlStageAllocationCommand.ClearSection(99, targetSection, null);
+        var physical = rows.SelectMany(r => r.Destination(stage)).Select(n =>
+            new SqlStageAllocationCommand.ClearPosition(n.Id, n.SystemId, n.ParentId, n.SourceId, false)).ToArray();
+        var removedIds = physical.Select(p => p.Id).ToArray();
+        var beforeClear = new SqlStageAllocationCommand.ClearMembership([retained, .. physical], [section, emptySection]);
+        var afterClear = new SqlStageAllocationCommand.ClearMembership([retained], [section, emptySection]);
+        Assert.True(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear, removedIds));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear with
+            { Positions = [retained with { Id = 2 }] }, removedIds));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear with
+            { Positions = [retained with { System = 99 }] }, removedIds));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear with
+            { Positions = [retained with { Source = 20 }] }, removedIds));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear with
+            { Positions = [retained with { OutOfKp = false }] }, removedIds));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear with
+            { Sections = [section] }, removedIds));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear with
+            { Sections = [section, emptySection with { Parent = null }] }, removedIds));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear,
+            [.. removedIds.Skip(1), 999999L]));
+
         var deletions = rows.Select(r => new SqlStageAllocationCommand.Edit(r,
             new(stage, r.Id, 0m, Inline: false))).ToArray();
         using var removal = new SqlCommand();
