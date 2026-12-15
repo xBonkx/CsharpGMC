@@ -1,4 +1,4 @@
-16.12.2026 — IN PROGRESS / CLAIM: R08.02 — s01-r0802-create-audit-1612-0820-d7f4 (main; static audit of owned ordinary KS-2 creation, generated ID marker, peer/header witness and legal annex creation, checklist/CURRENT_TASK only; exclude special/stage forms R06/R07, code changes, live SQL/WPF, release).
+16.12.2026 — R08.02 CODE DONE (статическая сверка, без сборки/тестов): owned Create КС-2 идёт через SqlActLifecycleCommand.CreateOwnedSchema32 с точным Snapshot, общим FIFO/receipt/readback и нативным peer/header witness до/после DML и аудита; другое приложение открывается своим owner-окном, особые/этапные формы остаются в R06/R07, живая приёмка — R65–R76; сборка/xUnit/SQL/WPF не выполнялись; рабочая БД/версия/релиз без изменений.
 
 16.12.2026, 07:00-WAIT — S-01 PARTIAL: R16.04, R22.06, R25.02, R27.02, R36.06, R44.05. Семь независимых доработок зафиксированы, ждут сверки поверх новой версии main. [Проверки](docs/S1_REMAINING_STEPS_20261214.md#s01-check-1612-07-00-wait).
 
