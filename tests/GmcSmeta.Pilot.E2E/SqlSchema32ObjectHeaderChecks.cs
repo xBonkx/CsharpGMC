@@ -1,5 +1,6 @@
 using System.Data;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 using Command = GmcSmeta.Core.Db.SqlServerWorkspace.SqlObjectHeaderCommand;
 
@@ -147,9 +148,62 @@ internal static class SqlSchema32ObjectHeaderChecks
             SetEnabled(false);
         }
         Check(!applied,"Own object mutation was not undone.");
+        CheckEmptyMode();
         return "s1_schema32_object_header_disabled_owned_cas_rollback_own_undo";
 
-        void SetEnabled(bool value)
+        void CheckEmptyMode()
+        {
+            // The synthetic schema32 replay seeds empty legal-object probes
+            // before installing the guards. Choose a still-empty object.
+            var basis=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            {
+                using var pick=new SqlCommand("SELECT TOP(1) o.id FROM dbo.objects o WHERE o.archived=0 "+
+                    "AND NOT EXISTS(SELECT 1 FROM dbo.contracts c WHERE c.object_id=o.id) "+
+                    "AND NOT EXISTS(SELECT 1 FROM dbo.agreements a WHERE a.object_id=o.id) "+
+                    "AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key]=N'gmc_empty_object_mode:' + CONVERT(nvarchar(32),o.id)) ORDER BY o.id",conn,tx);
+                var id=checked((int)SqlInteger.RequireInt64(pick.ExecuteScalar()));
+                var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
+                var card=Workspace.ReadScopedObjectNavigation(conn,tx,id,null,cursor,ct,NavigationMode.Kp);
+                Check(card.Object.EmptyModeOriginalKnown && card.Object.EmptyModeOriginal is null,
+                    "Empty folder original must represent a missing key.");
+                return (card.Object,Cursor:cursor);
+            },default).GetAwaiter().GetResult();
+            Command Move(Guid owner)=>Command.CreateEmptyMode(nonce,basis.Cursor,basis.Object,
+                NavigationMode.Contracts,Guid.NewGuid(),owner);
+            var active=Move(session);
+            var stale=Move(peer);
+            Check(SqlWriteProtocolAdmission.RequireFixtureNonce(Command.EmptyModeFixtureKind,active)==nonce,
+                "Empty folder adapter not registered.");
+            MustRefuse(()=>SqlWriteProtocolAdmission.RequireFixtureNonce(Command.FixtureKind,active));
+            var disabled=Move(session);
+            Check(SqlWriteExecutor.Execute(cs,disabled.Intent,disabled).State==SqlWriteExecutionState.Rejected,
+                "Empty folder adapter must be installed disabled.");
+            SetEnabled(true,Command.EmptyModeFixtureKind);
+            try
+            {
+                var applied=SqlWriteExecutor.Execute(cs,active.Intent,active);
+                _=SqlWriteReceipt.RequireConfirmed(session,active.Intent,applied);
+                Check(active.IsConfirmedCurrentAsync(cs,basis.Cursor,session,applied).GetAwaiter().GetResult(),
+                    "Empty folder receipt did not match the persisted value.");
+                var rejected=SqlWriteExecutor.Execute(cs,stale.Intent,stale);
+                Check(rejected.State==SqlWriteExecutionState.Rejected && rejected.Conflict?.MatchesIntent(stale.Intent)==true,
+                    "Peer stale empty folder command overwrote a confirmed value.");
+                var inverse=active.CreateInverse(session,applied,Guid.NewGuid());
+                var restored=SqlWriteExecutor.Execute(cs,inverse.Intent,inverse);
+                _=SqlWriteReceipt.RequireConfirmed(session,inverse.Intent,restored);
+                Check(inverse.IsConfirmedCurrentAsync(cs,basis.Cursor,session,restored).GetAwaiter().GetResult(),
+                    "Inverse did not restore the absence of the native key.");
+                Check(!active.IsConfirmedCurrentAsync(cs,basis.Cursor,session,applied).GetAwaiter().GetResult(),
+                    "Superseded empty folder receipt still appears current.");
+                var replay=SqlWriteExecutor.Execute(cs,active.Intent,active);
+                Check(replay.State==SqlWriteExecutionState.ConfirmedApplied && replay.AlreadyRecorded &&
+                    !active.IsConfirmedCurrentAsync(cs,basis.Cursor,session,replay).GetAwaiter().GetResult(),
+                    "Reconciliation replay changed a later inverse.");
+            }
+            finally { SetEnabled(false,Command.EmptyModeFixtureKind); }
+        }
+
+        void SetEnabled(bool value,string kind=Command.FixtureKind)
         {
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
             using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
@@ -157,7 +211,7 @@ internal static class SqlSchema32ObjectHeaderChecks
             SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
             using var cmd=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=@enabled WHERE kind=@kind AND protocol_version=2 AND enabled<>@enabled",conn,tx);
             cmd.Parameters.Add("@enabled",SqlDbType.Bit).Value=value;
-            cmd.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=Command.FixtureKind;
+            cmd.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=kind;
             Check(cmd.ExecuteNonQuery()==1,"Exact object header adapter manifest row was missing.");
             tx.Commit();
         }
