@@ -48,7 +48,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     // A native volume can contain more than six decimal places. Preserve
     // the SQL FLOAT for receipt/inverse; only the legacy calculator's
     // next input uses the six-decimal conversion.
-    private static decimal NativeAmount(SqlWriteValue value)
+    internal static decimal NativeAmount(SqlWriteValue value)
     {
         if(value.Value is not double number || !double.IsFinite(number) || number<0d ||
             number>(double)NumberText.MaxNumber ||
