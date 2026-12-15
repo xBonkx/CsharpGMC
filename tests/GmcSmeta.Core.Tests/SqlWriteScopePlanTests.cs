@@ -184,8 +184,12 @@ public sealed class SqlWriteScopePlanTests
         var plan = new SqlWriteScopePlan(Enumerable.Range(1, 1000).Reverse().Select(i => Field(i)));
         using var command = new Microsoft.Data.SqlClient.SqlCommand();
         SqlWriteScopeLocks.BindAcquisition(command, plan, 0);
-        Assert.Equal(1001, command.Parameters.Count);
-        Assert.Equal(plan.Requests[999].Key.Resource, command.Parameters["@resource999"].Value);
+        Assert.Equal(4, command.Parameters.Count);
+        Assert.Equal(System.Data.SqlDbType.Xml, command.Parameters["@resourceBatch"].SqlDbType);
+        var rows=System.Xml.Linq.XElement.Parse((string)command.Parameters["@resourceBatch"].Value).Elements("lock").ToArray();
+        Assert.Equal(1000,rows.Length);
+        Assert.Equal(plan.Requests[999].Key.Resource,(string?)rows[999].Attribute("r"));
+        Assert.Equal(999,(int?)rows[999].Attribute("i"));
         Assert.Throws<SqlWriteDependencyException>(() => SqlWriteScopeLocks.BindAcquisition(
             command, new SqlWriteScopePlan(Enumerable.Range(1, 1001).Select(i => Field(i))), 0));
         Assert.Throws<ArgumentOutOfRangeException>(() => SqlWriteScopeLocks.BindAcquisition(command, plan, 15001));
@@ -233,6 +237,49 @@ public sealed class SqlWriteScopePlanTests
         Assert.Equal(SqlWriteLockMode.Shared, sharedMode);
         Assert.True(plan.TryGetMode(Parent().Key, out var exclusiveMode));
         Assert.Equal(SqlWriteLockMode.Exclusive, exclusiveMode);
+    }
+
+    [Fact]
+    public void CompactSuffixPreservesEveryCanonicalIndexAndModeAfterJournal()
+    {
+        var intent=new SqlWriteIntent(Guid.NewGuid(),Guid.NewGuid(),"cell",
+            [new(new(SqlWriteEntity.Position,1,"note"),SqlWriteValue.From("old"),SqlWriteValue.From("new"))],
+            protocolEpoch:Guid.NewGuid());
+        var plan=new SqlWriteScopePlan(Enumerable.Range(1,256).Reverse().Select(i=>Field(i) with
+            {Mode=i%2==0?SqlWriteLockMode.Shared:SqlWriteLockMode.Exclusive})
+            .Append(new(SqlWriteScopeKey.ForOperation(intent.OperationId),SqlWriteLockMode.Exclusive))
+            .Append(new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Shared)));
+        using var cmd=new Microsoft.Data.SqlClient.SqlCommand();
+        SqlWriteScopeLocks.BindAcquisition(cmd,plan,123,prefixCount:2);
+        SqlWriteReceiptStore.BindLookup(cmd,intent);
+        cmd.CommandText+="IF @@ROWCOUNT=0 BEGIN ";
+        var before=cmd.CommandText;
+        var key=cmd.Parameters["@resource1"].Value;
+        cmd.Parameters["@resource1"].Value="incorrect";
+        Assert.Throws<ArgumentException>(()=>SqlWriteScopeLocks.AppendRemainingAcquisition(cmd,plan,2));
+        Assert.Equal(before,cmd.CommandText);
+        cmd.Parameters["@resource1"].Value=key;
+        var count=cmd.Parameters.Count;
+        SqlWriteScopeLocks.AppendRemainingAcquisition(cmd,plan,2);
+        Assert.Equal(count+3,cmd.Parameters.Count);
+        Assert.Equal(2,cmd.Parameters["@resourceStart"].Value);
+        Assert.Equal(plan.Requests.Count,cmd.Parameters["@resourceEnd"].Value);
+        var rows=System.Xml.Linq.XElement.Parse((string)cmd.Parameters["@resourceBatch"].Value).Elements("lock").ToArray();
+        Assert.Equal(256,rows.Length);
+        for(var i=0;i<rows.Length;i++)
+        {
+            Assert.Equal(i+2,(int?)rows[i].Attribute("i"));
+            Assert.Equal(plan.Requests[i+2].Key.Resource,(string?)rows[i].Attribute("r"));
+            Assert.Equal(plan.Requests[i+2].Mode==SqlWriteLockMode.Shared?0:1,(int?)rows[i].Attribute("m"));
+            Assert.DoesNotContain(plan.Requests[i+2].Key.Resource,cmd.CommandText);
+        }
+        Assert.StartsWith(before,cmd.CommandText);
+        Assert.Contains("WHERE i=@gmc_scope_index",cmd.CommandText);
+        Assert.Contains("@LockOwner=N'Transaction'",cmd.CommandText);
+        Assert.Contains("@gmc_scope_index AS gmc_scope_index; RETURN;",cmd.CommandText);
+        var after=cmd.CommandText;
+        Assert.Throws<ArgumentException>(()=>SqlWriteScopeLocks.AppendRemainingAcquisition(cmd,plan,2));
+        Assert.Equal(after,cmd.CommandText);
     }
 
 }
