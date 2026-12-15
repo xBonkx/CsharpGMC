@@ -164,7 +164,14 @@ public sealed class KsActReadLifecycleSourceTests
         var yield=write.IndexOf("await Task.Yield();",StringComparison.Ordinal);
         var disable=write.IndexOf("EditorRoot.IsEnabled=false;",StringComparison.Ordinal);
         Assert.True(reserve>=0 && reserve<transfer && transfer<yield && yield<disable);
-        Assert.Contains("owner.Closing+=ScopedWriteClosing;",write[..reserve]);
+        Assert.Contains("AttachScopedWriteCloseGuards(pending.Owner);",write[..reserve]);
+        Assert.Contains("try { await RunScopedActWriteCoreAsync(pending,reconcileOnly); }",write[..reserve]);
+        Assert.Contains("if(_scopedPending is null) DetachScopedWriteCloseGuards();",write[..reserve]);
+        Assert.Contains("for(Window? owner=window;owner is not null;owner=owner.Owner)",scoped);
+        Assert.Contains("if(!_scopedWriteCloseOwners.Contains(owner))",scoped);
+        Assert.Contains("owner.Closing+=ScopedWriteClosing;",scoped);
+        Assert.Contains("foreach(var owner in _scopedWriteCloseOwners) owner.Closing-=ScopedWriteClosing;",scoped);
+        Assert.DoesNotContain("owner.Closing-=ScopedWriteClosing;",write);
         Assert.Contains("unknown=reservation.HasQueueAdmission;",write[transfer..yield]);
         Assert.Contains("reservation?.DiscardIfUnused();",write[transfer..yield]);
         Assert.Contains("unknown=reservation?.HasQueueAdmission==true;",write[transfer..yield]);
