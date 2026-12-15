@@ -1727,7 +1727,7 @@ internal static class SqlSchema32ActChargeChecks
         Check(ExtraBasis().Lines.Single(l=>l.PositionId==extraId).Formula=="=1+1","Literal extra redo failed.");
         ExtraApplied(literalRedo.CreateInverse(session,literalRedoAck,Guid.NewGuid()));
         SqlActQuantityCommand.Original ExtraEditGraph(long id)=>Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(
-            cs,nonce,linked[1],extraActId,annexRoots,fullFormulaScope:true,extraTarget:id));
+            cs,nonce,linked[1],extraActId,annexRoots,fullFormulaScope:true,extraTargets:[id]));
         string ExtraGraphDigest(SqlActQuantityCommand.Original graph)=>SqlActSignatureCommand.Digest(new
             {graph.Rows,graph.OtherLines,graph.FixedExtras,graph.LinkedExtraEvidence,graph.PositionalSmr});
         SqlActQuantityCommand EditGraphExtra(SqlActQuantityCommand.Original graph,long id,string formula,Guid owner)=>
@@ -1787,11 +1787,16 @@ internal static class SqlSchema32ActChargeChecks
         var zeroGraphId=Await(zeroGraphExtra.ReadConfirmedCreatedIdAsync(cs,session,ExtraApplied(zeroGraphExtra)));
         var zeroSource=Formula(ExtraGraph(),session,new SqlServerActs.ActQuantityEdit(annexMissing,1m,"",false));
         LinkedApply(zeroSource);
+        var mixedExtra=AddExtra("R05 mixed selection",session);
+        var mixedExtraId=Await(mixedExtra.ReadConfirmedCreatedIdAsync(cs,session,ExtraApplied(mixedExtra)));
         var zeroFormula=EditGraphExtra(ExtraEditGraph(zeroGraphId),zeroGraphId,"@"+annexMissing,session);
         LinkedApply(zeroFormula);
-        var zeroBefore=ExtraGraph();
+        var zeroBefore=Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId,
+            annexRoots,fullFormulaScope:true,extraTargets:[mixedExtraId]));
         var zeroLineId=zeroBefore.FixedExtras.Single(l=>l.PositionId==zeroGraphId).LineId;
-        var zeroSourceEdit=Formula(zeroBefore,session,new SqlServerActs.ActQuantityEdit(annexMissing,0m,"",false));
+        var mixedLineId=zeroBefore.FixedExtras.Single(l=>l.PositionId==mixedExtraId).LineId;
+        var zeroSourceEdit=Formula(zeroBefore,session,new SqlServerActs.ActQuantityEdit(annexMissing,0m,"",false),
+            new SqlServerActs.ActQuantityEdit(mixedExtraId,0m,"",false));
         var zeroSourceAck=LinkedApply(zeroSourceEdit);
         Check(zeroSourceEdit.IsStructural && ExtraGraph().FixedExtras.All(l=>l.PositionId!=zeroGraphId) &&
             zeroSourceAck.Receipt!.Changes.Any(c=>c.Target.Id==zeroLineId && c.Target.Field=="line_exists" &&
@@ -1799,6 +1804,14 @@ internal static class SqlSchema32ActChargeChecks
             zeroSourceAck.Receipt.Changes.Any(c=>c.Target.Id==zeroGraphId && c.Target.Field=="extra_exists" &&
                 c.After.Equals(SqlWriteValue.From(false))),
             "Zero source did not prove dependent extra deletion in the same receipt.");
+        var mixedAfter=ExtraGraph();
+        Check(mixedAfter.Rows.Single(r=>r.PositionId==annexMissing).Quantity.Value is null &&
+            mixedAfter.FixedExtras.All(l=>l.PositionId!=mixedExtraId) &&
+            zeroSourceAck.Receipt!.Changes.Any(c=>c.Target.Id==mixedLineId && c.Target.Field=="line_exists" &&
+                c.After.Equals(SqlWriteValue.From(false))) &&
+            zeroSourceAck.Receipt.Changes.Any(c=>c.Target.Id==mixedExtraId && c.Target.Field=="extra_exists" &&
+                c.After.Equals(SqlWriteValue.From(false))),
+            "Mixed clear did not commit ordinary, selected extra and linked dependent in one receipt.");
         // Positional SMR includes native work on fixed extras, even though
         // the ordinary graph never changes their membership or amounts.
         SqlActExtraCommand.Original PosExtraBasis()=>Await(SqlActExtraCommand.CaptureOwnedSchema32Async(
