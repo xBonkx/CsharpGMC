@@ -11,6 +11,16 @@ namespace GmcSmeta.Core.Db;
 /// auxiliary user data is not admitted until its structural receipt exists.</summary>
 internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
 {
+    // The SQL projection has already bounded each MAX value; charge the
+    // retained native formula, not the transient copy-digest metadata.
+    internal static SqlWriteValue ReadAllocationFormula(IDataRecord reader, SqlFeedProjectionBudget budget)
+    {
+        if (reader.IsDBNull(8)) return SqlWriteValue.From(null);
+        var formula = reader.GetString(8);
+        budget.Charge(formula.Length);
+        return SqlWriteValue.From(formula);
+    }
+
     internal const string FixtureKind = "fixture32_stage_allocation";
     internal string FixtureNonce { get; }
     internal SqlWriteIntent Intent { get; }
@@ -441,6 +451,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         // shared protocol item budget for capture, not the old 40k cap.
         // Intent construction still checks exact target and byte budgets.
         var totalNodes = 0;
+        var formulaBudget = new SqlFeedProjectionBudget();
         foreach (var batch in ids.Chunk(200))
         {
             var source = batch.ToDictionary(id => id, _ => new List<Node>());
@@ -448,6 +459,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             var allocations = batch.ToDictionary(id => id, _ => new List<Allocation>());
             using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
             cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+            cmd.Parameters.Add("@textBytes", SqlDbType.Int).Value = 2 * SqlWriteBinaryCodec.MaxTextLength;
             var targetNames = targets.Select((id, i) =>
             {
                 var name = "@s" + i.ToString(CultureInfo.InvariantCulture);
@@ -478,11 +490,23 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                     WHERE r.contract_id<>@full OR p.out_of_kp=0
                 )
                 SELECT n.src,n.contract_id,p.id,p.parent_id,p.stage_src,p.system_id,sy.stage_sys_src,
-                    p.qty,p.formulas,CASE WHEN sy.contract_id=n.contract_id AND p.out_of_kp=0
+                    p.qty,CASE WHEN DATALENGTH(p.formulas)<=@textBytes THEN p.formulas END,
+                    CASE WHEN sy.contract_id=n.contract_id AND p.out_of_kp=0
                       AND (p.parent_id IS NULL OR NOT EXISTS(SELECT 1 FROM dbo.positions c WHERE c.parent_id=p.id))
+                      AND ISNULL(DATALENGTH(p.formulas),0)<=@textBytes
+                      AND ISNULL(DATALENGTH(p.name),0)<=@textBytes
+                      AND ISNULL(DATALENGTH(p.note),0)<=@textBytes
+                      AND ISNULL(DATALENGTH(p.extra_json),0)<=@textBytes
+                      AND ISNULL(DATALENGTH(p.cost_note),0)<=@textBytes
                       THEN 1 ELSE 0 END,p.source_row,
-                    p.catalog_item_id,p.num,p.basis,p.name,p.unit,p.price,p.purchase_price,p.note,p.extra_json,
-                    p.[order],p.area_manual,p.work_price,p.cost_note,p.cost_color,p.work_sell,p.work_cost
+                    p.catalog_item_id,p.num,p.basis,
+                    CASE WHEN DATALENGTH(p.name)<=@textBytes THEN p.name END,
+                    p.unit,p.price,p.purchase_price,
+                    CASE WHEN DATALENGTH(p.note)<=@textBytes THEN p.note END,
+                    CASE WHEN DATALENGTH(p.extra_json)<=@textBytes THEN p.extra_json END,
+                    p.[order],p.area_manual,p.work_price,
+                    CASE WHEN DATALENGTH(p.cost_note)<=@textBytes THEN p.cost_note END,
+                    p.cost_color,p.work_sell,p.work_cost
                 FROM nodes n JOIN dbo.positions p ON p.id=n.node JOIN dbo.systems sy ON sy.id=p.system_id
                 ORDER BY n.src,n.contract_id,CASE WHEN p.parent_id IS NULL THEN 0 ELSE 1 END,p.id;
                 SELECT p.stage_src,sy.contract_id,p.id,p.qty
@@ -525,8 +549,11 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             while (r.Read())
             {
                 token.ThrowIfCancellationRequested();
-                if (++totalNodes > SqlWriteBinaryCodec.MaxItems || r.GetInt32(9) != 1)
-                    throw new SqlWriteDependencyException("Неоднозначный или слишком большой состав комплектующих.");
+                if (++totalNodes > SqlWriteBinaryCodec.MaxItems - sections.Count || r.GetInt32(9) != 1)
+                    throw new SqlWriteDependencyException("Неоднозначный или слишком большой состав комплектующих/текста.");
+                // SQL suppresses over-limit MAX values and the guard above rejects the row;
+                // accepted formulas are retained across every source batch.
+                var formulas = ReadAllocationFormula(r, formulaBudget);
                 var src = SqlInteger.ReadInt64(r, 0);
                 var contract = SqlInteger.ReadInt64(r, 1);
                 var copy = new object?[r.FieldCount - 11];
@@ -540,14 +567,14 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 }
                 nodes.Add(new(
                     SqlInteger.ReadInt64(r, 2), Id(3), Id(4), SqlInteger.ReadInt64(r, 5), Id(6),
-                    Number(7), SqlWriteValue.From(r.IsDBNull(8) ? null : r.GetString(8)),
+                    Number(7), formulas,
                     SqlActSignatureCommand.Digest(copy), Id(10)));
             }
             if (!r.NextResult()) throw new InvalidDataException("Нет состава распределения.");
             while (r.Read())
             {
                 token.ThrowIfCancellationRequested();
-                if (++totalNodes > SqlWriteBinaryCodec.MaxItems || !allowed.Contains(SqlInteger.ReadInt64(r, 1)))
+                if (++totalNodes > SqlWriteBinaryCodec.MaxItems - sections.Count || !allowed.Contains(SqlInteger.ReadInt64(r, 1)))
                     throw new SqlWriteDependencyException("Позиция вне проверенного состава этапов.");
                 allocations[SqlInteger.ReadInt64(r, 0)].Add(new(SqlInteger.ReadInt64(r, 1),
                     SqlInteger.ReadInt64(r, 2), Number(3)));

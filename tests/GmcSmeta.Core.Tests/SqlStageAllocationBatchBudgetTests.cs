@@ -103,8 +103,28 @@ public sealed class SqlStageAllocationBatchBudgetTests
         public long GetInt64(int i) => throw new NotSupportedException();
         public string GetName(int i) => throw new NotSupportedException();
         public int GetOrdinal(string name) => throw new NotSupportedException();
-        public string GetString(int i) => throw new NotSupportedException();
+        public string GetString(int i) => Assert.IsType<string>(row[i]);
         public object GetValue(int i) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public void AllocationFormulaBudgetIsSharedAcrossRowsAndKeepsNativeText()
+    {
+        static SqlTextRecord Record(object value) =>
+            new(0, 0, 0, 0, 0, 0, 0, 0, value);
+        var budget = new SqlFeedProjectionBudget();
+        Assert.Equal(SqlWriteValue.From(null), SqlStageAllocationCommand.ReadAllocationFormula(Record(DBNull.Value), budget));
+        Assert.Equal(SqlWriteValue.From(""), SqlStageAllocationCommand.ReadAllocationFormula(Record(""), budget));
+        const string text = "  ё😀  ";
+        Assert.Equal(SqlWriteValue.From(text), SqlStageAllocationCommand.ReadAllocationFormula(Record(text), budget));
+        Assert.Equal(text.Length * 2L, budget.Bytes);
+        var full = new string('x', SqlWriteBinaryCodec.MaxTextLength);
+        for (var i = 0; i < SqlWriteBinaryCodec.MaxPayloadBytes / (2 * SqlWriteBinaryCodec.MaxTextLength); i++)
+            SqlStageAllocationCommand.ReadAllocationFormula(Record(full), budget);
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            SqlStageAllocationCommand.ReadAllocationFormula(Record(full), budget));
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            SqlStageAllocationCommand.ReadAllocationFormula(Record(full + "x"), new SqlFeedProjectionBudget()));
     }
 
     [Fact]
