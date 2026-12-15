@@ -1,4 +1,4 @@
-16.12.2026 — IN PROGRESS / CLAIM: R04 (№ 001), terminal deletion proof — s01-r04-delete-terminal-1612-c83d (main; SqlActExtraCommand deletion-only, SqlWriteExecutor exact dispatch and existing source/Pilot deletion checks; preserve R05/R06/R07/R08 routes, no live SQL/WPF/DDL/release).
+16.12.2026 — IN PROGRESS / CLAIM: R04 (№ 001), terminal deletion proof — s01-r04-delete-terminal-1612-c83d (main; SqlActExtraCommand deletion-only, SqlWriteExecutor exact dispatch, SqlActQuantityCommand terminal admission for IsStructural only, and existing source/Pilot deletion checks; preserve R05/R06/R07/R08 routes, no live SQL/WPF/DDL/release).
 
 16.12.2026, 08:00 — R55.04 PARTIAL: одиночная правка выдачи `SetQty` подтверждает точный остаточный источник и пару строка/движение после последней записи до COMMIT; 847/847 адресных и обе сборки, живой SQL/WPF не запускали. [Доказательства](docs/S1_REMAINING_STEPS_20261214.md#s01-check-1612-08-00-issue).
 
