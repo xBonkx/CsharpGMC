@@ -46,6 +46,8 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("reservation?.DiscardIfUnused()",ui);
         Assert.Contains("if (reservation is null || !reservation.HasQueueAdmission)",ui);
         Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32",ui);
+        Assert.Contains("ack.RequiresScopedReconciliation(_pdfSession, command.Intent)",ui);
+        Assert.Contains("if (!queriedJournal && !ack.Saved && result is null)",ui);
         Assert.Contains("AttachmentFileRecovery.Disposition(result, queriedJournal)",ui);
         Assert.Contains("case AttachmentFileRecovery.Result.BeforeCommitRejected:",ui);
         Assert.Contains("case AttachmentFileRecovery.Result.FencedKeepCopies:",ui);
@@ -127,6 +129,7 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("OUTPUT INSERTED.id INTO @made",agreement);
         Assert.Contains("PublishOwnedSchema32",agreement);
         Assert.Contains("SqlWriteReceipt.IsConfirmed",agreement);
+        Assert.Contains("SqlWriteReceipt.IsConfirmedNonApplication(session,command.Intent,result,journalOnly:false)",agreement);
         Assert.Contains("AttachmentFileRecovery.Disposition(result, queriedJournal:false)",agreement);
         var scoped=ReadSource("src/GmcSmeta.Core/Db/SqlAgreementPdfRegisterCommand.cs");
         Assert.Contains("SqlServerAgreementFiles.ApplyRegistration",scoped);
