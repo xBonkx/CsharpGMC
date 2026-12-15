@@ -135,9 +135,12 @@ public static partial class SqlServerStages
     }
 
     internal static void VerifyScopedRemovedAllocationSections(SqlConnection conn, SqlTransaction tx,
-        IReadOnlyList<SqlStageAllocationCommand.OwnedSectionRemoval> sections, CancellationToken token = default)
+        IReadOnlyCollection<long> ids, CancellationToken token = default)
     {
-        if (sections.Count == 0) return;
+        if (ids.Count == 0) return;
+        if (ids.Count > SqlWriteBinaryCodec.MaxItems || ids.Any(id => id <= 0) ||
+            ids.Distinct().Count() != ids.Count)
+            throw new SqlWriteDependencyException("Некорректные ID удаляемых разделов.");
         var hint = tx.IsolationLevel == IsolationLevel.Snapshot ? "" : " WITH (HOLDLOCK)";
         using var cmd = new SqlCommand($"""
             SET NOCOUNT ON;
@@ -148,8 +151,8 @@ public static partial class SqlServerStages
                 EXISTS(SELECT 1 FROM dbo.positions p{hint} JOIN @ids d ON d.id=p.system_id)
                 THEN 0 ELSE 1 END;
             """, conn, tx);
-        cmd.Parameters.Add("@deletedRows", SqlDbType.Xml).Value = new XElement("rows", sections.Select(s =>
-            new XElement("r", new XAttribute("id", s.Section.Id)))).ToString(SaveOptions.DisableFormatting);
+        cmd.Parameters.Add("@deletedRows", SqlDbType.Xml).Value = new XElement("rows", ids.Select(id =>
+            new XElement("r", new XAttribute("id", id)))).ToString(SaveOptions.DisableFormatting);
         using var cancel = SqlReadCancellation.Register(cmd, token);
         if (SqlInteger.RequireInt32(SqlReadCancellation.Scalar(cmd, token)) != 1)
             throw new SqlWriteDependencyException("Собственный удалённый раздел или ссылки ещё существуют.");
