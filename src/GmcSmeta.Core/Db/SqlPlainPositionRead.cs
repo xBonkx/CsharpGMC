@@ -44,24 +44,58 @@ internal static class SqlPlainPositionRead
         """;
 
 
-    // The old note DML changes only positions.note. Allow a full KP's
-    // own roots/components, even with procurement or stage allocation,
-    // without granting any financial or structural capability.
+    // Customer notes are scalar even on legal documents and stages.
+    // Reuse the exact owner/group predicate, not the structural writer's
+    // graph-wide scans or its exclusive contract fence.
     private const string EstimateNotePositionEligibility = """
-          AND p.stage_src IS NULL
+          AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0
           AND (p.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.positions np
               WHERE np.id=p.parent_id AND np.system_id=p.system_id
-                AND np.parent_id IS NULL AND np.stage_src IS NULL AND ISNULL(np.out_of_kp,0)=0))
-          AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.base_contract_id=c.id)
-          AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)
-          AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)
-          AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
+                AND np.parent_id IS NULL AND ISNULL(np.out_of_kp,0)=0))
+          AND (p.stage_src IS NULL OR (c.stage_of IS NOT NULL AND EXISTS(
+              SELECT 1 FROM dbo.positions src JOIN dbo.systems ss ON ss.id=src.system_id
+              WHERE src.id=p.stage_src AND ss.contract_id=c.stage_of
+                AND sy.stage_sys_src=ss.id AND src.stage_src IS NULL AND ISNULL(src.out_of_kp,0)=0
+                AND ((p.parent_id IS NULL AND src.parent_id IS NULL) OR EXISTS(
+                    SELECT 1 FROM dbo.positions np WHERE np.id=p.parent_id
+                        AND np.stage_src=src.parent_id AND src.parent_id IS NOT NULL)))))
+          AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
+              WHERE al.position_id=p.id AND a.contract_id<>c.id)
         """;
-    private const string EstimateNoteEligibility = PlainOwnerEligibility + " " + EstimateNotePositionEligibility;
-    // The existing final identity join already proves kind/form/state, owner
-    // and parent ID; prove the remaining exact note-only eligibility too.
-    internal const string EstimateNoteFinalEligibility =
-        EstimateNotePositionEligibility + " " + ActiveKpArchive + " " + NoAgreementMapping;
+    private static readonly string EstimateNoteFrom = SqlSectionOrderOriginal.OwnedIdentityFrom
+        .Replace("FROM dbo.contracts c", """
+            FROM {{noteFrom}} JOIN dbo.contracts c ON c.id=requested.contract_id
+            JOIN dbo.systems sy ON sy.contract_id=c.id
+            JOIN dbo.positions p ON p.system_id=sy.id AND p.id=requested.position_id
+            """, StringComparison.Ordinal)
+        .Replace("c.id=@id", "c.id=requested.contract_id", StringComparison.Ordinal);
+
+    private const int EstimateNoteOwnerOrdinal = 13;
+    internal const int EstimateNoteBeforeOrdinal = EstimateNoteOwnerOrdinal + 15;
+
+    private static string EstimateNoteSql(string targets, string evidence = "") =>
+        "SELECT pm.epoch,p.system_id,c.object_id,p.name,p.unit,p.catalog_item_id,p.note,c.name,sy.name,c.form," +
+        "requested.ordinal,p.parent_id,p.stage_src," + SqlSectionOrderOriginal.OwnedIdentityColumns + evidence +
+        " " + EstimateNoteFrom.Replace("{{noteFrom}}", targets, StringComparison.Ordinal) +
+        " " + EstimateNotePositionEligibility + " AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate +
+        ") ORDER BY requested.ordinal;";
+
+    // Final readback is the very same query, in the mutation batch. The
+    // deleted value comes from @actual, the owner and note from persisted SQL.
+    internal static string EstimateNoteReceiptSql() => EstimateNoteSql(
+        "(SELECT q.contract_id,q.id AS position_id,0 AS ordinal,a.before_value FROM @requested q JOIN @actual a ON a.id=q.id) requested",
+        ",requested.before_value");
+
+    internal static SqlNoteWriteBaseline ReadEstimateNoteOriginal(SqlDataReader reader, long contractId,
+        long positionId, SqlFeedProjectionBudget budget)
+    {
+        budget.ChargeIdentity(reader);
+        budget.Charge(reader, 6);
+        var owner = SqlSectionIdentity.ReadOwnedRow(reader, contractId, EstimateNoteOwnerOrdinal, budget);
+        return new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true,
+            parentOrdinal: 11, estimateNoteOnly: true, noteOwner: owner,
+            stageSourceId: reader.IsDBNull(12) ? null : SqlInteger.ReadInt64(reader, 12));
+    }
 
     private const string Schema32NoteEligibility = "AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ") " +
         "AND c.agreement_id IS NULL AND DATALENGTH(c.annex_number)=0 " + NoAgreementMapping;
@@ -86,19 +120,21 @@ internal static class SqlPlainPositionRead
         if (estimateNoteOnly && (targets.Any(t => t.ContractId <= 0 || t.PositionId <= 0) ||
             targets.Select(t => t.PositionId).Distinct().Count() != targets.Count))
             throw new ArgumentException("Exact distinct displayed note targets required.", nameof(targets));
+        var textBudget = budget ?? new SqlFeedProjectionBudget();
+        if (estimateNoteOnly)
+            return ReadCore(conn, tx, targets,
+                EstimateNoteSql("(VALUES {{targets}}) requested(contract_id,position_id,ordinal)"),
+                (reader, contractId, positionId) => ReadEstimateNoteOriginal(reader, contractId, positionId, textBudget),
+                null, token, allowIneligible: allowIneligible);
         // Basis eligibility depends on the current form rule. The scoped
         // tag writer can update it independently of the position lock.
         // Retain only the matching rule/range through write commit; ordinary
         // Snapshot reads must keep their nonblocking versioned semantics.
         var tagHint = tx.IsolationLevel == IsolationLevel.ReadCommitted ? " WITH (HOLDLOCK)" : "";
-        var template = WithSchema32Eligibility(estimateNoteOnly
-                ? CandidateSql.Replace(PlainEligibility, EstimateNoteEligibility, StringComparison.Ordinal)
-                : CandidateSql).Replace("{{value}}", "p.[" + field + "]")
-            .Replace("{{extra}}", estimateNoteOnly ? ",p.parent_id" :
-                field == "basis" ? $",(SELECT t.rules FROM dbo.tags t{tagHint} WHERE t.[key]=c.form)" : "")
+        var template = WithSchema32Eligibility(CandidateSql).Replace("{{value}}", "p.[" + field + "]")
+            .Replace("{{extra}}", field == "basis" ? $",(SELECT t.rules FROM dbo.tags t{tagHint} WHERE t.[key]=c.form)" : "")
             .Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0" +
                 (field is "cost_note" or "cost_color" ? "" : " AND c.locked=0"));
-        var textBudget = budget ?? new SqlFeedProjectionBudget();
         return ReadCore(conn, tx, targets, template,
             (reader, contractId, positionId) =>
             {
@@ -106,9 +142,8 @@ internal static class SqlPlainPositionRead
                 textBudget.Charge(reader, 6);
                 if (field == "basis" && !BasisAllowed(reader, 11, textBudget))
                     throw new SqlWriteDependencyException("У этой формы сметы нет колонки «Обоснование».");
-                return new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true, field: field,
-                    parentOrdinal: estimateNoteOnly ? 11 : null, estimateNoteOnly: estimateNoteOnly);
-            }, null, token, allowIneligible: allowIneligible);
+                return new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true, field: field);
+            }, null, token);
     }
 
     internal static bool BasisAllowed(SqlDataReader reader, int rulesOrdinal, SqlFeedProjectionBudget budget)
@@ -446,7 +481,8 @@ internal static class SqlPlainPositionRead
 
     internal static bool SameIdentity(SqlNoteWriteBaseline before, SqlNoteWriteBaseline now) =>
         now.Schema32Fixture == before.Schema32Fixture && now.EstimateNoteOnly == before.EstimateNoteOnly &&
-        now.ParentId == before.ParentId &&
+        now.ParentId == before.ParentId && now.StageSourceId == before.StageSourceId &&
+        Equals(now.NoteOwner, before.NoteOwner) &&
         now.ProtocolEpoch == before.ProtocolEpoch && now.SystemId == before.SystemId && now.ObjectId == before.ObjectId &&
         now.ContractId == before.ContractId && now.PositionId == before.PositionId &&
         (before.Field == "name" || now.Name.Equals(before.Name)) &&

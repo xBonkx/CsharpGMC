@@ -640,7 +640,7 @@ internal static class SqlSchema32NoteWriterChecks
         {
             SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
             var notes=SqlPlainPositionRead.ReadSchema32Notes(conn,tx,
-                [(contract,purchasedId),(contract,row+210),(otherContract,otherRow)],
+                [(contract,purchasedId),(contract,row+210),(otherContract,row)],
                 estimateNoteOnly:true,allowIneligible:true);
             Check(notes.Count==1 && notes[0].PositionId==purchasedId &&
                 notes[0].OriginalNote.Equals(purchasedNote.OriginalNote),
@@ -664,6 +664,59 @@ internal static class SqlSchema32NoteWriterChecks
             CaptureEstimateNote(purchasedId).OriginalNote.Equals(purchasedNote.OriginalNote),
             "Note-only original native value not restored.");
         Pass("s1_schema32_estimate_note_purchase_linked_capture_clear_undo");
+
+        // A legal document's note is independent of historical act prices
+        // and quantities. It still owns the exact agreement and document.
+        SqlNoteWriteBaseline LegalNote(long id) =>
+            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(ksContract,id)],estimateNoteOnly:true).Single();
+        var legalNoteOriginal=LegalNote(ksRow);
+        Check(legalNoteOriginal.NoteOwner is { Kind:"main", AgreementId: not null, Locked:false },
+            "Legal note did not capture its exact document/agreement.");
+        try
+        {
+            _=SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(signedContract,signedRow)],estimateNoteOnly:true);
+            throw new Exception("Signed document note admitted.");
+        }
+        catch(SqlWriteDependencyException) { }
+        string LegalNoteActEvidence()
+        {
+            using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+            using var cmd=new SqlCommand("""
+                SELECT (SELECT a.id,a.signed,a.smr_amount,a.transport_amount,a.pnr_amount
+                    FROM dbo.acts a WHERE a.contract_id=@doc ORDER BY a.id FOR JSON PATH,INCLUDE_NULL_VALUES),
+                    (SELECT al.act_id,al.position_id,al.qty,al.price,al.work_price
+                    FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
+                    WHERE a.contract_id=@doc ORDER BY al.act_id,al.position_id FOR JSON PATH,INCLUDE_NULL_VALUES);
+                """,conn,tx);
+            cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=ksContract;
+            string evidence;
+            using(var reader=cmd.ExecuteReader())
+            {
+                Check(reader.Read(),"Missing historical act evidence.");
+                evidence=reader.GetString(0)+"|"+reader.GetString(1);
+            }
+            tx.Commit();
+            return evidence;
+        }
+        var legalActsBefore=LegalNoteActEvidence();
+        var legalNoteEdit=Make(legalNoteOriginal,session,"Legal document note");
+        var legalNoteAck=Execute(legalNoteEdit);
+        Check(SqlWriteReceipt.IsConfirmed(session,legalNoteEdit.Intent,legalNoteAck) &&
+            LegalNoteActEvidence()==legalActsBefore &&
+            Equals(LegalNote(ksRow).OriginalNote.Value,"Legal document note"),
+            "Legal note did not preserve draft/signed act evidence.");
+        var legalNoteClear=Make(LegalNote(ksRow),session,"");
+        var legalNoteClearAck=Execute(legalNoteClear);
+        Check(SqlWriteReceipt.IsConfirmed(session,legalNoteClear.Intent,legalNoteClearAck) &&
+            Equals(LegalNote(ksRow).OriginalNote.Value,""),"Legal note clear failed.");
+        var legalUndoClear=legalNoteClear.CreateInverse(session,legalNoteClearAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,legalUndoClear.Intent,Execute(legalUndoClear)),"Legal note clear Undo failed.");
+        var legalUndoEdit=legalNoteEdit.CreateInverse(session,legalNoteAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,legalUndoEdit.Intent,Execute(legalUndoEdit)) &&
+            LegalNote(ksRow).OriginalNote.Equals(legalNoteOriginal.OriginalNote) &&
+            LegalNoteActEvidence()==legalActsBefore && SqlServerDatabase.Revision(conn)==rev,
+            "Legal note inverse changed historical acts or lost native evidence.");
+        Pass("s1_schema32_estimate_note_legal_owner_signed_draft_act_isolation");
 
         // A component and its parent share the exact owner/system, but each
         // note has its own field scope. Do not copy the wider identity into
