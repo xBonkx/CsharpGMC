@@ -671,6 +671,23 @@ internal static class SqlSchema32NumericChecks
             """,ex=>ex is InvalidDataException && ex.Message=="Manual area row became a summary.");
         Check(Read(id, SqlPositionNumericField.ManualArea).Price.Equals(areaOriginal.Price),
             "Faulted area or summary metadata survived rollback.");
+        // A post-audit dependency can invalidate the plain area contract even
+        // while the edited row itself retains its identity and exact value.
+        var areaPeerId = logicalGroupRows[0];
+        var areaPeerOriginal = Read(areaPeerId, SqlPositionNumericField.Quantity);
+        RejectPostTrigger(faultArea.Intent,faultArea,FormattableString.Invariant($"""
+            CREATE TRIGGER dbo.s1_fixture_area_child_after_audit ON dbo.change_log AFTER INSERT AS
+            BEGIN
+                SET NOCOUNT ON;
+                UPDATE child SET parent_id=p.id
+                FROM dbo.positions child CROSS JOIN dbo.positions p
+                JOIN inserted i ON i.entity_id=p.id
+                WHERE child.id={areaPeerId} AND i.entity=N'position' AND p.area_manual=17;
+            END;
+            """),ex=>ex is InvalidDataException && ex.Message=="Unexpected numeric evidence.");
+        Check(Read(id,SqlPositionNumericField.ManualArea).Price.Equals(areaOriginal.Price) &&
+            Read(areaPeerId,SqlPositionNumericField.Quantity).Price.Equals(areaPeerOriginal.Price),
+            "Faulted area or child dependency survived rollback.");
         var areaCommand = Make(areaOriginal, "2*1,5");
         var areaAck = Applied(areaCommand);
         Value(id, SqlPositionNumericField.ManualArea, 3d);
