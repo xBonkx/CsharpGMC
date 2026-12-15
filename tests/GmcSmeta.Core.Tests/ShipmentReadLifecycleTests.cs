@@ -130,6 +130,13 @@ public sealed class ShipmentReadLifecycleTests
         Assert.Contains("ReferenceEquals(basis, _objectSnapshot)", poll);
         Assert.Contains("selected == (Current?.Id ?? 0)", poll);
         Assert.Contains("if (!CurrentPoll()) return;", poll);
+        var editGuard = loader[loader.IndexOf("private bool HasShipmentGridEdit", StringComparison.Ordinal)..
+            loader.IndexOf("private void StartScopedShipmentTimer", StringComparison.Ordinal)];
+        Assert.Contains("GridEditInteraction.HasPendingEdit(LinesGrid)", editGuard);
+        Assert.Contains("GridEditInteraction.EditingCellContent(LinesGrid) is not null", editGuard);
+        Assert.Contains("!HasShipmentGridEdit();", editGuard);
+        Assert.Contains("ReferenceEquals(view, LinesGrid.ItemsSource)", poll);
+
         Assert.Contains("!snapshot.ReusePublished && snapshot.ShipmentId == _shipmentId", poll);
         Assert.Contains("ReferenceEquals(displayed, _scopedShipmentCursor)", poll);
         Assert.Contains("attachment == _attachmentGeneration", poll);
@@ -145,7 +152,7 @@ public sealed class ShipmentReadLifecycleTests
             recheck < poll.IndexOf("publishing = true;", StringComparison.Ordinal));
         Assert.Contains("if (nonce is not null && !ReferenceEquals(displayed, _scopedShipmentCursor)) return;", loader);
         Assert.Contains("attachment != _attachmentGeneration || !IsLoaded", loader);
-        Assert.Contains("(HasHeaderDraft() || GridEditInteraction.HasPendingEdit(LinesGrid))) return;", loader);
+        Assert.Contains("(HasHeaderDraft() || HasShipmentGridEdit())) return;", loader);
         var revoke = publication.IndexOf("_needsReloadAfterAttach = true;", StringComparison.Ordinal);
         var bind = publication.IndexOf("ApplyShipment(snapshot", StringComparison.Ordinal);
         var admit = publication.IndexOf("_needsReloadAfterAttach = false;", StringComparison.Ordinal);

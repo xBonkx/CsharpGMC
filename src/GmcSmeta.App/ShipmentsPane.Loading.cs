@@ -20,11 +20,15 @@ public partial class ShipmentsPane
     private SqlWriteFeedCursor? _scopedShipmentCursor;
     private readonly SemaphoreSlim _scopedShipmentReadGate = new(1, 1);
 
+    // A realized editor can outlive keyboard focus or the collection edit flag.
+    private bool HasShipmentGridEdit() => GridEditInteraction.HasPendingEdit(LinesGrid) ||
+        GridEditInteraction.EditingCellContent(LinesGrid) is not null;
+
     private bool CanPublishShipmentPoll() => _scopedNonce is not null && ReadAdmissionCurrent &&
         IsLoaded && IsVisible && IsEnabled && !_building && !_quantityBusy && !_shipmentExportBusy &&
         Window.GetWindow(this) is { IsActive: true } && !System.Windows.Interop.ComponentDispatcher.IsThreadModal &&
         Mouse.LeftButton == MouseButtonState.Released && !HasHeaderDraft() &&
-        !GridEditInteraction.HasPendingEdit(LinesGrid);
+        !HasShipmentGridEdit();
 
     private void StartScopedShipmentTimer()
     {
@@ -58,6 +62,7 @@ public partial class ShipmentsPane
         var generation = _loadGeneration;
         var attachment = _attachmentGeneration;
         var basis = _objectSnapshot;
+        var view = LinesGrid.ItemsSource;
         var displayed = _scopedShipmentCursor;
         var selected = Current?.Id ?? 0;
         var selectionGeneration = _shipmentSelectionGeneration;
@@ -68,7 +73,7 @@ public partial class ShipmentsPane
         bool SameVisit() => !token.IsCancellationRequested && generation == _loadGeneration &&
             attachment == _attachmentGeneration && IsLoaded && IsVisible && ReadAdmissionCurrent &&
             ReferenceEquals(basis, _objectSnapshot) && ReferenceEquals(displayed, _scopedShipmentCursor);
-        bool CurrentPoll() => SameVisit() &&
+        bool CurrentPoll() => SameVisit() && ReferenceEquals(view, LinesGrid.ItemsSource) &&
             selectionGeneration == _shipmentSelectionGeneration && selected == (Current?.Id ?? 0) &&
             CanPublishShipmentPoll();
         var publishing = false;
@@ -289,7 +294,7 @@ public partial class ShipmentsPane
     {
         if (!IsLoaded || _building) return;
         if (_scopedNonce is not null && !requiredReadback &&
-            (HasHeaderDraft() || GridEditInteraction.HasPendingEdit(LinesGrid))) return;
+            (HasHeaderDraft() || HasShipmentGridEdit())) return;
         CancelScopedShipmentPoll();
         if (!ReadAdmissionCurrent)
         {

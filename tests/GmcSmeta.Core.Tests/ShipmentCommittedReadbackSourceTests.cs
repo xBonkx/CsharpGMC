@@ -26,9 +26,9 @@ public sealed class ShipmentCommittedReadbackSourceTests
     public void HiddenShipmentCannotInitiateOrConfirmWrite()
     {
         var source = Source("ShipmentsPane.xaml.cs");
-        Assert.Contains("CanStartWrite => IsLoaded && IsVisible && IsEnabled", source);
-        Assert.Contains("CurrentTarget() => IsLoaded && IsVisible && _quantityBusy", source);
-        Assert.Contains("if (!IsLoaded || !IsVisible || attachment != _attachmentGeneration) return;", source);
+        Assert.Contains("CanStartWrite => LegacyAdmissionCurrent && IsLoaded && IsVisible && IsEnabled", source);
+        Assert.Contains("CurrentTarget() => LegacyAdmissionCurrent && IsLoaded && IsVisible && _quantityBusy", source);
+        Assert.Contains("if (!LegacyAdmissionCurrent || !IsLoaded || !IsVisible || attachment != _attachmentGeneration) return;", source);
     }
 
     [Fact]

@@ -1,0 +1,50 @@
+using GmcSmeta.Core.Db;
+using Witness = GmcSmeta.Core.Db.SqlStageTargetCommand.TagWitness;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class StageTargetMaterialTagScopeTests
+{
+    [Fact]
+    public void RelevantPeersShareCanonicalTagIdentityAndBlankPeerDoesNotLockCatalog()
+    {
+        var requests = new SqlWriteScopePlan(SqlStageTargetCommand.MaterialTagScopes([
+            new(1, "custom", 20, "custom", "{}", false),
+            new(2, "", null, null, null, false),
+            new(3, "OTHER ", 4, "other", null, false),
+            new(4, "CUSTOM", 20, "custom", "{}", false)
+        ])).Requests;
+        Assert.Equal(new long[] { 4, 20 }.Select(id =>
+            new SqlWriteScopeRequest(new(SqlWriteEntity.Tag, id, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared)),
+            requests);
+        Assert.DoesNotContain(requests, r => r.Key == new SqlWriteScopeKey(SqlWriteEntity.Tag, 7, SqlWriteScopeRole.Identity));
+    }
+
+    [Fact]
+    public void WitnessJoinsFollowMaterialOperandsAndTheyAreRecheckedBeforeAndAfterDml()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string relative = "src/GmcSmeta.Core/Db/SqlStageTargetCommand.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        Assert.Contains("LEFT JOIN dbo.tags t ON t.[key]=s.form", source);
+        Assert.Contains("s.smr_mode COLLATE Latin1_General_100_BIN2=N'percent' AND LEN(s.smr_mode+N'#')=8", source);
+        Assert.Contains("includeFullMaterials ?? !rows.Any(s => !s.Rest && s.Target.Value is not null)", source);
+        Assert.Contains("requests.AddRange(MaterialTagScopes(money.MaterialTags))", source);
+        Assert.Contains("parts, finance, proportional, money.MaterialTags", source);
+        var apply = source[source.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal)..];
+        Assert.Contains("current.Digest != original.Digest", apply[..apply.IndexOf("ApplyProportionalStageMoney", StringComparison.Ordinal)]);
+        Assert.Contains("!after.MaterialTags.SequenceEqual(current.Money.MaterialTags)", apply);
+    }
+
+    [Theory]
+    [InlineData("unknown", null, null, false)]
+    [InlineData("invalid", 0L, "invalid", false)]
+    [InlineData("oversized", 5L, "oversized", true)]
+    public void UnfenceableTagDependencyRejectsBeforeLocks(string form, long? id, string? key, bool oversized)
+    {
+        Assert.Throws<SqlWriteDependencyException>(() => SqlStageTargetCommand.MaterialTagScopes(
+            [new Witness(1, form, id, key, null, oversized)]).ToArray());
+    }
+}

@@ -48,12 +48,14 @@ public sealed class ShipmentFilterVisualSourceTests
         Assert.Contains("expectedView is not null && !ReferenceEquals(expectedView, view)", restore);
         Assert.Contains("attachment == _attachmentGeneration && shipmentId == _shipmentId", restore);
         Assert.Contains("ReferenceEquals(LinesGrid.ItemsSource, view) && ReadAdmissionCurrent", restore);
-        Assert.Contains("!GridEditInteraction.HasPendingEdit(LinesGrid) && !GridEditInteraction.HasActiveCellEditor(LinesGrid)", restore);
-        Assert.Contains("isCurrent: CurrentView", restore);
-        Assert.Contains("if (!CurrentView()) return;\n        state.Viewport.RestoreDeferred(LinesGrid, CurrentView);", restore.Replace("\r\n", "\n"));
+        Assert.Contains("!HasShipmentGridEdit()", restore);
+        Assert.Contains("var selectionGeneration = _shipmentSelectionGeneration;", restore);
+        Assert.Contains("selectionGeneration == _shipmentSelectionGeneration", restore);
+        Assert.Contains("isCurrent: () => (scopedBindCurrent?.Invoke() ?? true) && CurrentView()", restore);
+        Assert.Contains("if (!(scopedBindCurrent?.Invoke() ?? true) || !CurrentView()) return;\n        state.Viewport.RestoreDeferred(LinesGrid, CurrentView);", restore.Replace("\r\n", "\n"));
         Assert.True(restore.IndexOf("var generation = ++_viewportGeneration", StringComparison.Ordinal) <
             restore.IndexOf("GridSelectionScope.RestoreKeyedCellsAndCurrent", StringComparison.Ordinal));
-        Assert.Contains("RestoreGridState(gridState, view);", code);
+        Assert.Contains("RestoreGridState(gridState, view, scopedBindCurrent);", code);
         Assert.Contains("RestoreGridState(state, view);", code);
         Assert.Contains("SystemGroup => _systemGroup ??=", code);
         Assert.Contains("!existingDocuments.SequenceEqual(documentOptions)", code);

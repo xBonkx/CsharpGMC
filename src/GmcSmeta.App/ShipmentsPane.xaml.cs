@@ -106,10 +106,12 @@ public partial class ShipmentsPane : UserControl
         var generation = ++_viewportGeneration;
         var attachment = _attachmentGeneration;
         var shipmentId = _shipmentId;
+        var selectionGeneration = _shipmentSelectionGeneration;
         bool CurrentView() => IsLoaded && generation == _viewportGeneration &&
             attachment == _attachmentGeneration && shipmentId == _shipmentId &&
             ReferenceEquals(LinesGrid.ItemsSource, view) && ReadAdmissionCurrent &&
-            !GridEditInteraction.HasPendingEdit(LinesGrid) && !GridEditInteraction.HasActiveCellEditor(LinesGrid);
+            (_scopedNonce is null || selectionGeneration == _shipmentSelectionGeneration) &&
+            !HasShipmentGridEdit();
         if (!CurrentView()) return;
         var selection = state.Selection;
         // Enumerate only the visible view and only when a live identity is requested.

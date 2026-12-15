@@ -17,12 +17,15 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
 
     internal sealed record StageMoney(long Id, bool Rest, bool Locked, string? Form,
         SqlWriteValue Target, SqlWriteValue Mode, SqlWriteValue Percent, SqlWriteValue Smr, SqlWriteValue Transport, SqlWriteValue Pnr);
+    internal sealed record TagWitness(long ContractId, string? Form, long? Id, string? Key,
+        string? Rules, bool Oversized);
     internal sealed record NativeMoney(SqlWriteValue Mode, SqlWriteValue Smr, SqlWriteValue Transport,
         IReadOnlyList<StageMoney> Stages, bool HasProtectedDocuments)
     {
         // Transaction-local witnesses only: the independent parent fields
         // are not owned by stage money or lifecycle intents. Internal
         // properties preserve the existing serialized display fingerprint.
+        internal IReadOnlyList<TagWitness> MaterialTags { get; init; } = Array.Empty<TagWitness>();
         internal SqlWriteValue ParentPnr { get; init; } = SqlWriteValue.From(null);
         internal SqlWriteValue ParentPercent { get; init; } = SqlWriteValue.From(null);
         internal bool PreservesIndependentParentMoney(NativeMoney before) =>
@@ -194,6 +197,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         var h = original.Identity;
         var money = original.Money;
         var requests = SqlStageRenameCommand.IdentityScopes(h).ToList();
+        requests.AddRange(MaterialTagScopes(money.MaterialTags));
         // The parent aggregate genuinely depends on every member, not the
         // rest of the database. All stage writers must share these fences.
         foreach (var id in money.Stages.Select(s => s.Id).Append(h.FullId))
@@ -218,6 +222,27 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         return scope;
     }
 
+    internal static IEnumerable<SqlWriteScopeRequest> MaterialTagScopes(IReadOnlyList<TagWitness> witnesses)
+    {
+        foreach (var tag in witnesses)
+        {
+            // Blank/null forms can have no generated key. A nonempty
+            // unmatched form could acquire one via creation; no tag ID
+            // is available to fence that absence.
+            if (tag.Id is null && (tag.Form is null or "") && tag.Key is null && tag.Rules is null && !tag.Oversized)
+                continue;
+            if (tag.Id is not long id || id <= 0 || string.IsNullOrEmpty(tag.Key) || tag.Oversized)
+                throw new SqlWriteDependencyException("Не подтверждён точный тег расчёта материалов этапа.");
+            yield return new(new(SqlWriteEntity.Tag, id, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared);
+        }
+    }
+
+    private static TagWitness ReadMaterialTag(System.Data.Common.DbDataReader reader, long contractId,
+        string? form, int start) => new(contractId, form,
+        reader.IsDBNull(start) ? null : SqlInteger.ReadInt64(reader, start),
+        reader.IsDBNull(start + 1) ? null : reader.GetString(start + 1),
+        reader.IsDBNull(start + 2) ? null : reader.GetString(start + 2), reader.GetInt32(start + 3) != 0);
+
     private static SqlWriteTarget Target(long id, string field) => new(SqlWriteEntity.Contract, id, field);
 
     // Keep SQL-native NULL and float values in the receipt and membership
@@ -238,8 +263,15 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
 
     internal static NativeMoney ReadNative(SqlConnection conn, SqlTransaction tx,
         long fullId, long stageId, CancellationToken token, bool expectStage = true,
-        SqlStageRenameCommand.Original? expectedOwner = null)
+        SqlStageRenameCommand.Original? expectedOwner = null, bool captureMaterialTags = false,
+        bool includeMoney = false, bool? includeFullMaterials = null)
     {
+        // Preserve the calculator's SQL equality (including the database
+        // collation), but compare the actual returned values ordinally.
+        const string tagColumns = ",t.id,t.[key],CASE WHEN DATALENGTH(t.rules)<=32000 THEN t.rules END," +
+            "CASE WHEN DATALENGTH(t.rules)>32000 THEN 1 ELSE 0 END";
+        var parentTag = captureMaterialTags && includeMoney ? ",c.form" + tagColumns : "";
+        var stageTag = captureMaterialTags ? tagColumns : "";
         using var cmd = new SqlCommand("""
             SELECT smr_mode,smr_amount,transport_amount,
                 CASE WHEN EXISTS(SELECT 1 FROM dbo.acts WHERE contract_id IN (@full,@stage))
@@ -248,8 +280,10 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
                         JOIN dbo.positions p ON p.id=al.position_id
                         JOIN dbo.systems sy ON sy.id=p.system_id
                         WHERE sy.contract_id IN (@full,@stage))
-                    THEN 1 ELSE 0 END,pnr_amount,smr_percent,object_id,agreement_id,company_id
-            FROM dbo.contracts WHERE id=@full;
+                    THEN 1 ELSE 0 END,pnr_amount,smr_percent,c.object_id,c.agreement_id,c.company_id
+            """ + parentTag + " FROM dbo.contracts c " +
+            (parentTag.Length > 0 ? "LEFT JOIN dbo.tags t ON t.[key]=c.form " : "") + """
+            WHERE c.id=@full;
             SELECT s.id,s.stage_rest,s.locked,s.form,s.stage_sum,s.smr_mode,s.smr_percent,s.smr_amount,s.transport_amount,s.pnr_amount,
                 CASE WHEN s.object_id=f.object_id AND s.kind=N'kp' AND s.base_contract_id IS NULL
                     AND (s.agreement_id=f.agreement_id OR (s.agreement_id IS NULL AND f.agreement_id IS NULL))
@@ -259,11 +293,15 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
                     AND NOT EXISTS(SELECT 1 FROM dbo.meta m
                         WHERE m.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),s.id) AND m.[value] IS NOT NULL)
                     THEN 1 ELSE 0 END
-            FROM dbo.contracts s JOIN dbo.contracts f ON f.id=s.stage_of
+            """ + stageTag + " FROM dbo.contracts s JOIN dbo.contracts f ON f.id=s.stage_of " +
+            (captureMaterialTags ? "LEFT JOIN dbo.tags t ON t.[key]=s.form AND " +
+                "((s.smr_mode COLLATE Latin1_General_100_BIN2=N'percent' AND LEN(s.smr_mode+N'#')=8) " +
+                "OR (@money=1 AND s.id=@stage)) " : "") + """
             WHERE f.id=@full ORDER BY s.id;
             """, conn, tx);
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
         cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
+        if (captureMaterialTags) cmd.Parameters.Add("@money", SqlDbType.Bit).Value = includeMoney;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         if (!reader.Read()) throw new SqlWriteDependencyException("Нет полного КП для расчёта суммы этапа.");
@@ -274,20 +312,31 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         if (expectedOwner is { } owner && (NullableId(6) != owner.ObjectId ||
             NullableId(7) != owner.AgreementId || NullableId(8) != owner.CompanyId))
             throw new SqlWriteDependencyException("Изменилась принадлежность полного КП после записи этапа.");
+        var parentWitness = parentTag.Length == 0 ? null : ReadMaterialTag(reader, fullId,
+            reader.IsDBNull(9) ? null : reader.GetString(9), 10);
         if (reader.Read() || !reader.NextResult())
             throw new SqlWriteDependencyException("Неоднозначный состав полного КП.");
         var rows = new List<StageMoney>();
+        var witnesses = new List<TagWitness>();
+        var seen = new HashSet<long>();
         while (reader.Read())
         {
             token.ThrowIfCancellationRequested();
             if (rows.Count >= 200 || reader.IsDBNull(1) || reader.IsDBNull(2) || reader.GetInt32(10) != 1)
                 throw new SqlWriteDependencyException("Состав этапов вне проверенной области.");
-            rows.Add(ReadStageMoneyRow(reader));
+            var row = ReadStageMoneyRow(reader);
+            if (!seen.Add(row.Id)) throw new SqlWriteDependencyException("Неоднозначный тег этапа.");
+            rows.Add(row);
+            if (captureMaterialTags && (row.Mode.Value is "percent" || includeMoney && row.Id == stageId))
+                witnesses.Add(ReadMaterialTag(reader, row.Id, row.Form, 11));
         }
         if (reader.NextResult() || rows.Count(s => s.Id == stageId) != (expectStage ? 1 : 0))
             throw new SqlWriteDependencyException("Этап изменил принадлежность.");
+        if (parentWitness is not null &&
+            (includeFullMaterials ?? !rows.Any(s => !s.Rest && s.Target.Value is not null)))
+            witnesses.Add(parentWitness);
         return new(mode, smr, transport, Array.AsReadOnly(rows.ToArray()), protectedDocuments)
-        { ParentPnr = pnr, ParentPercent = percent };
+        { ParentPnr = pnr, ParentPercent = percent, MaterialTags = witnesses.AsReadOnly() };
     }
 
     private static FinancialOriginal ReadFinance(SqlConnection conn, SqlTransaction tx,
@@ -303,7 +352,8 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         CancellationToken token = default, bool includeMoney = false)
     {
         var h = SqlStageRenameCommand.Read(conn, tx, fullId, stageId, token);
-        var money = ReadNative(conn, tx, h, token);
+        var money = ReadNative(conn, tx, fullId, stageId, token, expectedOwner: h,
+            captureMaterialTags: true, includeMoney: includeMoney);
         var stage = money.Stages.Single(s => s.Id == stageId);
         if (stage.Rest || stage.Locked || stage.Target.Value is not null)
             throw new SqlWriteDependencyException("Сумма подписанного этапа не изменяется.");
@@ -322,7 +372,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
     {
         var plan = SqlServerStages.TotalParentMoney(parts);
         return new(h, money, plan.Smr, plan.Transport,
-            SqlActSignatureCommand.Digest(new { h, money, parts, finance, proportional }), parts, finance, proportional);
+            SqlActSignatureCommand.Digest(new { h, money, parts, finance, proportional, money.MaterialTags }), parts, finance, proportional);
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs, string nonce, long fullId, long stageId,
@@ -457,9 +507,12 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         if (current.Finance is not null && refreshParent && (actualParts is null ||
             !actualParts.SequenceEqual(expectedParts)))
             throw new InvalidDataException("Расчёт денежных итогов полного КП не подтверждён.");
-        var after = ReadNative(conn, tx, h, default);
+        var after = ReadNative(conn, tx, h.FullId, h.StageId, default, expectedOwner: h,
+            captureMaterialTags: true, includeMoney: current.Finance is not null,
+            includeFullMaterials: current.Proportional is not null);
         var expectedRows = current.Money.Stages.Select(s => s.Id == h.StageId ? expectedStage : s);
         if (after.HasProtectedDocuments || !after.PreservesIndependentParentMoney(current.Money) ||
+            !after.MaterialTags.SequenceEqual(current.Money.MaterialTags) ||
             !after.Stages.SequenceEqual(expectedRows) ||
             !after.Mode.Equals(refreshParent ? SqlWriteValue.From("sum") : current.Money.Mode) ||
             !after.Smr.Equals(refreshParent ? SqlWriteValue.From((double)expectedParent.Smr) : current.Money.Smr) ||
