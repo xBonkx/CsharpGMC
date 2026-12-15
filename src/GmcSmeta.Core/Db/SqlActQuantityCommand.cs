@@ -358,6 +358,44 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Исходные значения графа КС изменились. Обновите КС перед правкой.");
     }
 
+    // The narrow extra reader already contains all native act lines. Use
+    // the cached full graph when it exists; the displayed decimal projection
+    // alone cannot distinguish two SQL FLOAT values rounded to six places.
+    internal static void RequireDisplayedExtraLines(Original? displayedGraph,SqlServerActs.ActSheetData displayed,
+        SqlActExtraCommand.Original current)
+    {
+        if(displayedGraph is not null &&
+            (displayedGraph.Header.Identity!=current.Header.Identity || displayedGraph.Header.ActId!=current.Header.ActId))
+            throw new SqlWriteDependencyException("Изменился исходный акт доппозиции.");
+        var ids=displayed.Positions.Where(p=>p.LineId.HasValue).ToDictionary(p=>p.PositionId);
+        if(current.Lines.Count!=ids.Count || current.Lines.Any(line=>!ids.TryGetValue(line.PositionId,out var row) ||
+            row.LineId!=line.Id))
+            throw new SqlWriteDependencyException("Изменился состав исходных строк КС.");
+        var nativeRows=displayedGraph?.Rows.ToDictionary(row=>row.PositionId);
+        var nativeExtras=displayedGraph?.FixedExtras.ToDictionary(row=>row.PositionId);
+        foreach(var line in current.Lines)
+        {
+            var row=ids[line.PositionId];
+            if(nativeExtras?.TryGetValue(line.PositionId,out var extra)==true)
+            {
+                if(extra.NativeLine==line) continue;
+            }
+            else if(nativeRows?.TryGetValue(line.PositionId,out var ordinary)==true)
+            {
+                if(ordinary.Quantity.Value is double quantity && quantity==line.Qty &&
+                    ordinary.Formula==line.Formula &&
+                    (ordinary.HistoricalPrice??(double)ordinary.Price.Value!)==line.Price &&
+                    (ordinary.HistoricalWorkPrice??(double)ordinary.WorkPrice.Value!)==line.WorkPrice)
+                    continue;
+            }
+            else if(displayedGraph is null &&
+                (double)row.LineQty==line.Qty && (row.LineFormula??"")==line.Formula &&
+                (double)row.LinePrice==line.Price && (double)row.LineWorkPrice==line.WorkPrice)
+                continue;
+            throw new SqlWriteDependencyException("Нативные исходные строки КС изменились. Обновите КС перед правкой.");
+        }
+    }
+
     private static Original CaptureExtraEvidence(SqlConnection conn,SqlTransaction tx,Original original,long[] ids,
         CancellationToken token,Original? priorExtraGraph=null,IReadOnlyCollection<long>? extraTargets=null)
     {
