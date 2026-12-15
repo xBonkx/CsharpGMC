@@ -81,7 +81,7 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("if (_serverConflict) RunRequestedRefreshNow();", owner);
         Assert.Contains("originals.AdditionalText[(row.Id, field)]", owner);
         Assert.Contains("SqlSchema32NoteCommand.CreateGroup", owner);
-        Assert.Contains("await SaveScopedColorAsync(snapshot, ids, color)", Source("EstimateView.TemporaryView.cs"));
+        Assert.Contains("await SaveScopedColorAsync(snapshot, ids, color, groupKeys, systemIds)", Source("EstimateView.TemporaryView.cs"));
         Assert.Contains("originals.Numbers.ContainsKey((row.Id, field))", owner);
         Assert.Contains("SqlSchema32NoteCommand.Create", owner);
         Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogical", owner);

@@ -78,7 +78,8 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         IReadOnlyDictionary<long, SqlWriteValue> desired, Guid? atomicGroupId) =>
         new(operationId, clientSessionId, Kind,
             originals.Select(o => new SqlWriteChange(new(SqlWriteEntity.Position, o.PositionId, field), o.OriginalNote, desired[o.PositionId])),
-            originals.SelectMany(o => o.Dependencies(requireInEstimate: o.Schema32Fixture)).Concat(DisplayGroup is { } group ? new[] { group.Evidence } : []),
+            originals.SelectMany(o => o.Dependencies(requireInEstimate: o.Schema32Fixture,
+                requireUnsignedColor: IsEstimateColorSelection)).Concat(DisplayGroup is { } group ? new[] { group.Evidence } : []),
             atomicGroupId, originals[0].ProtocolEpoch);
 
     public IReadOnlyList<SqlNoteWriteBaseline> AdvanceConfirmed(SqlWriteIntent intent, SqlWriteExecutionResult result)
@@ -153,7 +154,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         var targets = originals.Select(o => (o.ContractId, o.PositionId)).ToArray();
         var current = originals[0].Schema32Fixture
             ? SqlPlainPositionRead.ReadSchema32Notes(connection, transaction, targets, field: field,
-                estimateScalarOnly: originals[0].EstimateScalarOnly)
+                estimateScalarOnly: originals[0].EstimateScalarOnly, requireUnsignedColor: IsEstimateColorSelection)
             : SqlNoteWriteBaseline.ReadCurrentMany(connection, transaction, targets);
         // Check the whole group's dependencies before classifying a field conflict as isolated.
         for (var index = 0; index < originals.Length; index++)

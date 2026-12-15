@@ -114,11 +114,12 @@ internal static class SqlPlainPositionRead
     internal static IReadOnlyList<SqlNoteWriteBaseline> ReadSchema32Notes(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId)> targets, CancellationToken token = default,
         SqlFeedProjectionBudget? budget = null, string field = "note",
-        bool estimateScalarOnly = false, bool allowIneligible = false)
+        bool estimateScalarOnly = false, bool allowIneligible = false, bool requireUnsignedColor = false)
     {
         field = SqlNoteWriteBaseline.RequireTextField(field, schema32Fixture: true);
         if ((estimateScalarOnly && !SqlNoteWriteBaseline.IsEstimateScalarField(field)) ||
-            (allowIneligible && (!estimateScalarOnly || tx.IsolationLevel != IsolationLevel.Snapshot)))
+            (allowIneligible && (!estimateScalarOnly || tx.IsolationLevel != IsolationLevel.Snapshot)) ||
+            requireUnsignedColor && field != "cost_color")
             throw new ArgumentException("Only a displayed scalar-only Snapshot may omit ineligible targets.");
         SqlWriteClientAdmission.RequireScopedPilot(conn);
         if (!ReferenceEquals(tx.Connection, conn) ||
@@ -142,7 +143,7 @@ internal static class SqlPlainPositionRead
         var template = WithSchema32Eligibility(CandidateSql).Replace("{{value}}", "p.[" + field + "]")
             .Replace("{{extra}}", field == "basis" ? $",(SELECT t.rules FROM dbo.tags t{tagHint} WHERE t.[key]=c.form)" : "")
             .Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0" +
-                (field is "cost_note" or "cost_color" ? "" : " AND c.locked=0"));
+                (!requireUnsignedColor && field is ("cost_note" or "cost_color") ? "" : " AND c.locked=0"));
         return ReadCore(conn, tx, targets, template,
             (reader, contractId, positionId) =>
             {

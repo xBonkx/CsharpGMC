@@ -1145,6 +1145,19 @@ internal static class SqlSchema32NoteWriterChecks
             (connection,transaction,token) => SqlPlainPositionRead.ReadSchema32Notes(connection,transaction,
                 largeColorIds.Select(id => ((long)contract,id)).ToArray(),token,field:"cost_color").ToArray(),
             default).GetAwaiter().GetResult();
+        // A narrow material color capture may legitimately describe a signed
+        // KP, but cannot authorize the distinct unsigned estimate palette.
+        var signedMaterialColor=SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
+            [(signedContract,signedRow)],field:"cost_color").Single();
+        var signedPalette=SqlSchema32NoteCommand.CreateEstimateColor(nonce,[signedMaterialColor],
+            Guid.NewGuid(),session,"#E8F0FE",Guid.NewGuid(),[],[]);
+        Check(signedPalette.Intent.Expectations.Any(x=>x.Target==
+            new SqlWriteTarget(SqlWriteEntity.Contract,signedContract,"locked") &&
+            x.Expected.Equals(SqlWriteValue.From(false))) &&
+            Execute(signedPalette).State==SqlWriteExecutionState.Rejected &&
+            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(signedContract,signedRow)],field:"cost_color")
+                .Single().OriginalNote.Equals(signedMaterialColor.OriginalNote),
+            "Signed material color original authorized the estimate palette.");
         var largeColorOriginals=LargeColors();
         SqlSchema32NoteCommand LargePalette(SqlNoteWriteBaseline[] selected,string color) =>
             SqlSchema32NoteCommand.CreateEstimateColor(nonce,selected,Guid.NewGuid(),session,color,Guid.NewGuid(),[],[]);

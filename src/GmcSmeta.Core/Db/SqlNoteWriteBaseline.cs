@@ -194,7 +194,8 @@ public sealed class SqlNoteWriteBaseline
         _ => throw new ArgumentException("Exact identity text field required.",nameof(field))
     };
 
-    internal IEnumerable<SqlWriteExpectation> Dependencies(bool requireUnsigned = true, bool requireInEstimate = false)
+    internal IEnumerable<SqlWriteExpectation> Dependencies(bool requireUnsigned = true, bool requireInEstimate = false,
+        bool requireUnsignedColor = false)
     {
         SqlWriteExpectation Expected(SqlWriteEntity entity, long id, string field, object? value) => new(new(entity, id, field), SqlWriteValue.From(value));
         yield return Expected(SqlWriteEntity.Position, PositionId, "system_id", SystemId);
@@ -221,7 +222,8 @@ public sealed class SqlNoteWriteBaseline
             yield return Expected(SqlWriteEntity.Contract, ContractId, "annex_number", "");
             yield return Expected(SqlWriteEntity.Contract, ContractId, "agreement_mapping_present", false);
         }
-        if (requireUnsigned && Field is not ("cost_note" or "cost_color"))
+        if (requireUnsignedColor && Field == "cost_color" ||
+            requireUnsigned && Field is not ("cost_note" or "cost_color"))
             yield return Expected(SqlWriteEntity.Contract, ContractId, "locked", false);
         yield return Expected(SqlWriteEntity.Contract, ContractId, "stage_rest", false);
         yield return Expected(SqlWriteEntity.Contract, ContractId, "stage_of", null);
