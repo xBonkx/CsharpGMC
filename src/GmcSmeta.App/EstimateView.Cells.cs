@@ -68,6 +68,18 @@ public partial class EstimateView
         if (e.Row.Item is not EditableEstimateRow { IsPendingInsert: true } &&
             _scopedReadNonce is null)
             _publishedEstimateRevision = "";
+        // A displayed automatic or rounded area is not the native override.
+        // In the scoped editor show the frozen nullable scalar instead, so
+        // opening an untouched cell cannot create a manual value or round one.
+        if (_scopedReadNonce is not null && Field(e.Column) == "area_manual" &&
+            e.Row.Item is EditableEstimateRow { IsPendingInsert: false } areaRow &&
+            _scopedCells is { } areaCells &&
+            areaCells.Numbers.TryGetValue((areaRow.Id, "area_manual"), out var areaOriginal))
+        {
+            areaRow.AreaUnitEditText = areaOriginal.InputText;
+            if (FindTextBox(e.EditingElement) is { } areaEditor)
+                areaEditor.SetCurrentValue(TextBox.TextProperty, areaOriginal.InputText);
+        }
         // Every editable cell, including the Name/Price template columns,
         // must focus the actual TextBox on the first edit activation.
         GridEditInteraction.FocusTextEditor(EstimateGrid, e);
@@ -115,6 +127,12 @@ public partial class EstimateView
         }
         if (_scopedReadNonce is not null)
         {
+            // No mutation or history for an untouched native override. In
+            // particular an old FLOAT need not round-trip through NumberText.
+            if (field == "area_manual" && _scopedCells is { } areaCells &&
+                areaCells.Numbers.TryGetValue((row.Id, field), out var areaOriginal) &&
+                string.Equals(input, areaOriginal.InputText, StringComparison.Ordinal))
+                return;
             e.Cancel = !TrySubmitScopedCell(row, field, input);
             return;
         }

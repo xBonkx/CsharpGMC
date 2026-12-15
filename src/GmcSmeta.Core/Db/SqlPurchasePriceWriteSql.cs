@@ -149,12 +149,16 @@ internal static class SqlPurchasePriceWriteSql
         sql.Append("SELECT a.id,a.bp,p.[").Append(column).Append("],a.bf,")
             .Append(hasFormula ? "p.formulas" : "CAST(NULL AS nvarchar(max))");
         if (markup) sql.Append(",p.work_cost");
+        // Manual area is valid only on a nonsummary row. OUTPUT and the
+        // identity join cannot establish that extra_json still has that role.
+        if (field == SqlPositionNumericField.ManualArea) sql.Append(",p.extra_json");
         sql.Append(" FROM @actual a ").Append(SqlPlainPositionWriteIdentity.FinalJoin(requireInEstimate,
             SqlPositionNumericPolicy.RequiresUnsigned(field), edits[0].Original.Identity.Schema32Fixture))
             .AppendLine(" ORDER BY a.id;");
         cmd.CommandText = sql.ToString();
         using var reader = cmd.ExecuteReader();
         var witness = new SqlNativeValueWitness();
+        var areaBudget = field == SqlPositionNumericField.ManualArea ? new SqlFeedProjectionBudget() : null;
         return new SqlWriteReceipt(intent, Actual());
 
         IEnumerable<SqlWriteAppliedChange> Actual()
@@ -176,6 +180,8 @@ internal static class SqlPurchasePriceWriteSql
                     !witness.Matches(reader, 3, beforeMap) || !witness.Matches(reader, 4, afterMap) ||
                     markup && !witness.Matches(reader, 5, edit.Original.MarkupCost!))
                     throw new InvalidDataException("Physical numeric evidence mismatch.");
+                if (areaBudget is not null && !SqlPurchasePriceOriginal.IsPlainManualArea(reader, 5, areaBudget))
+                    throw new InvalidDataException("Manual area row became a summary.");
                 if (hasFormula)
                 {
                     if (logicalKey)

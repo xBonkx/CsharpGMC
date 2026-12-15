@@ -620,6 +620,18 @@ internal static class SqlSchema32NumericChecks
         // Manual area uses the same scalar CAS and own receipt, with no
         // physical formula-map write or parent/summary side effects.
         var areaOriginal = Read(id, SqlPositionNumericField.ManualArea);
+        var faultArea = Make(areaOriginal, "17");
+        RejectPostTrigger(faultArea.Intent,faultArea,"""
+            CREATE TRIGGER dbo.s1_fixture_area_after_audit ON dbo.change_log AFTER INSERT AS
+            BEGIN
+                SET NOCOUNT ON;
+                UPDATE p SET extra_json=N'{"m2":true}'
+                FROM dbo.positions p JOIN inserted i ON i.entity_id=p.id
+                WHERE i.entity=N'position' AND p.area_manual=17;
+            END;
+            """,ex=>ex is InvalidDataException && ex.Message=="Manual area row became a summary.");
+        Check(Read(id, SqlPositionNumericField.ManualArea).Price.Equals(areaOriginal.Price),
+            "Faulted area or summary metadata survived rollback.");
         var areaCommand = Make(areaOriginal, "2*1,5");
         var areaAck = Applied(areaCommand);
         Value(id, SqlPositionNumericField.ManualArea, 3d);
