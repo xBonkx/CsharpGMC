@@ -132,6 +132,9 @@ public static class SqlWriteClientAdmission
         if (builder.InitialCatalog.StartsWith("GmcSmetaPilot_Cutover", StringComparison.OrdinalIgnoreCase) ||
             !string.IsNullOrEmpty(builder.AttachDBFilename))
             throw new InvalidOperationException("S-1 is not admitted on Cutover or attached databases.");
+        // A mirrored partner can redirect the connection away from the reviewed Pilot.
+        if (!string.IsNullOrEmpty(builder.FailoverPartner))
+            throw new InvalidOperationException("S-1 does not admit a failover partner.");
         if (!SqlSchemaCompatibility.IsWritablePilot(builder.InitialCatalog, builder.DataSource))
             throw new InvalidOperationException("S-1 requires a separate writable Pilot database.");
     }
@@ -167,10 +170,6 @@ public static class SqlWriteClientAdmission
             !string.Equals(builder.InitialCatalog, "GmcSmetaPilot_SqlConcur_" + nonce[..12], StringComparison.Ordinal) ||
             !builder.IntegratedSecurity)
             throw new InvalidOperationException("Owned SQL concurrency fixture required.");
-        // Startup and every subsequent owned transport must target only the
-        // named LocalDB fixture, even if the primary connection fails.
-        if (!string.IsNullOrEmpty(builder.FailoverPartner))
-            throw new InvalidOperationException("Owned fixture does not admit a failover partner.");
     }
 
     // Administrative/review entry only: verify provenance within the caller's
