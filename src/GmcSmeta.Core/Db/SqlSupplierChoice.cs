@@ -97,7 +97,7 @@ public sealed class SqlSupplierChoice
     internal static void RequireCurrent(SqlConnection conn, SqlTransaction tx, IReadOnlyList<SqlSupplierChoice> choices)
     {
         if (choices.Count == 0) return;
-        if (choices.Count > SqlProcurementFieldCommand.MaxPositions + 1)
+        if (choices.Count > SqlProcurementFieldCommand.MaxOwnedPositions + 1)
             throw new ArgumentException("Supplier choice budget exceeded.");
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
         var parameters = new string[choices.Count];
