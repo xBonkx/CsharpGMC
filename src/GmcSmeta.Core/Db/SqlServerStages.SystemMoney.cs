@@ -95,10 +95,14 @@ public static partial class SqlServerStages
             while (reader.Read())
             {
                 var contract = Id(reader,1);
-                if (contract == fullId) sources.Add(new(Id(reader,0),D(reader,3)));
+                var id = Id(reader,0);
+                if (contract == fullId)
+                {
+                    sources.Add(new(id,D(reader,3)));
+                    terminal?[fullId].Add(id, ReadStageSystemMoneyWitness(reader, 2));
+                }
                 else
                 {
-                    var id = Id(reader,0);
                     var source = reader.IsDBNull(2) ? (long?)null : Id(reader,2);
                     destinations[contract].Add(new(id, source));
                     if (terminal is not null)
@@ -126,11 +130,12 @@ public static partial class SqlServerStages
             stage => StageSystemMoneyPolicy.CalculateFromMaterials(sources,stage.Value,material));
         if (terminal is not null)
             foreach (var (stage, systems) in terminal)
+            {
+                if (stage == fullId) continue;
                 foreach (var id in systems.Keys.ToArray())
-                {
                     systems[id] = ProjectStageSystemMoneyWitness(systems[id],
                         amounts[stage].TryGetValue(id, out var value) ? value : null);
-                }
+            }
         return amounts;
     }
 

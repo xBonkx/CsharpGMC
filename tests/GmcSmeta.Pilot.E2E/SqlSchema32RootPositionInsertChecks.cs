@@ -302,8 +302,8 @@ internal static class SqlSchema32RootPositionInsertChecks
                 var values=exact.ReadReceiptValues(conn,tx,default,out var readId);
                 Check(readId==physical && receipt.Changes.All(c=>values[c.Target].Equals(c.After)),
                     "Protected root receipt did not match its authoritative native readback.");
-                var recovered=SqlWriteReceiptStore.Lookup(conn,tx,exact.Intent);
-                Check(recovered.State==SqlWriteJournalState.Recorded && recovered.Receipt!.GeneratedIdentity is null &&
+                var terminalLookup=SqlWriteReceiptStore.Lookup(conn,tx,exact.Intent);
+                Check(terminalLookup.State==SqlWriteJournalState.Recorded && terminalLookup.Receipt!.GeneratedIdentity is null &&
                     SqlWriteGeneratedIds.Read(conn,tx,exact.Intent,1,default) is { } stored &&
                     proof.AsSpan().SequenceEqual(stored),"Journal-only protected root ID proof was lost.");
             }

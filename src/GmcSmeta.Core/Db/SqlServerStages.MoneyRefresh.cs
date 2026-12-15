@@ -239,6 +239,7 @@ public static partial class SqlServerStages
         IReadOnlyDictionary<long, decimal>? Systems, StageMoneyRefreshHeader Header)
     {
         public IReadOnlyDictionary<long, StageSystemMoneyWitness>? TerminalSystems { get; init; }
+        public IReadOnlyDictionary<long, StageSystemMoneyWitness>? SourceSystems { get; init; }
     }
 
     // Keep the native values used by the calculation, including untouched
@@ -316,7 +317,7 @@ public static partial class SqlServerStages
         var materials = MaterialsOfMany(conn, tx, eligible.Prepend(fullId));
         var fullMaterials = materials[fullId];
         var updateSmr = fullMode == "sum";
-        var terminal = verify && fullMode == "systems" ? eligible.ToDictionary(
+        var terminal = verify && fullMode == "systems" ? eligible.Prepend(fullId).ToDictionary(
             id => id, _ => new SortedDictionary<long, StageSystemMoneyWitness>()) : null;
         var systemAmounts = fullMode == "systems"
             ? ReadSystemMoneyForStages(conn, tx, fullId, eligible, terminal) : null;
@@ -329,7 +330,7 @@ public static partial class SqlServerStages
                 (double)StageMoneyAllocation.Proportional(fullPnr, share),
                 systemAmounts is null ? null : new SortedDictionary<long, decimal>(
                     systemAmounts[stageId].ToDictionary(p => p.Key, p => p.Value)), headers[stageId])
-            { TerminalSystems = terminal?[stageId] });
+            { TerminalSystems = terminal?[stageId], SourceSystems = terminal?[fullId] });
         }
         return result.AsReadOnly();
     }
@@ -398,12 +399,29 @@ public static partial class SqlServerStages
             ? plans.Where(p => p.Systems is not null).ToDictionary(p => p.StageId,
                 p => p.TerminalSystems ?? throw new InvalidDataException("Нет исходных данных СМР разделов."))
             : null;
+        if (systems is not null)
+        {
+            // A deferred batch can combine plans captured on different passes.
+            // One final parent snapshot must agree with every captured source.
+            IReadOnlyDictionary<long, StageSystemMoneyWitness>? source = null;
+            foreach (var plan in plans)
+            {
+                if (plan.Systems is null) continue;
+                var captured = plan.SourceSystems ??
+                    throw new InvalidDataException("Нет исходных разделов полного КП.");
+                if (source is null) source = captured;
+                else if (!ReferenceEquals(source, captured) && !source.SequenceEqual(captured))
+                    throw new InvalidDataException("СМР разделов полного КП изменился между пересчётами.");
+            }
+            systems.Add(fullId, source ?? throw new InvalidDataException("Нет исходных разделов полного КП."));
+        }
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
         var names = AddStageMoneyIds(cmd, expected.Keys.ToArray());
+        var systemNames = systems is null ? "" : names + ",@full";
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
         cmd.CommandText = "SELECT s.id,s.transport_amount,s.pnr_amount," + StageMoneyRefreshHeaderColumns +
             StageMoneyRefreshFrom + names + ");" + (systems is null ? "" :
-                "SELECT contract_id,id,stage_sys_src,smr_amount FROM dbo.systems WHERE contract_id IN (" + names + ");");
+                "SELECT contract_id,id,stage_sys_src,smr_amount FROM dbo.systems WHERE contract_id IN (" + systemNames + ");");
         using var reader = cmd.ExecuteReader();
         bool Exact(int col, double value) => !reader.IsDBNull(col) &&
             SqlWriteValue.From(reader.GetDouble(col)).Equals(SqlWriteValue.From(value));

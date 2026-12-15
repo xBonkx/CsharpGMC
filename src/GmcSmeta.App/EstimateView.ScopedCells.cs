@@ -789,9 +789,10 @@ public partial class EstimateView
         await submit(prepared);
     }
 
-    private async Task SubmitScopedCellAsync(SqlWritePreparedCommand prepared, IReadOnlyList<long> ids, string name, string field, string input)
+    private async Task SubmitScopedCellAsync(SqlWritePreparedCommand prepared, IReadOnlyList<long> ids, string name, string field, string input,
+        Func<bool>? ownerBeforeAdmission = null)
     {
-        try { await SubmitScopedEstimateAsync(prepared, name, field, input, recoveryPositions: ids.Count == 0 ? null : ids); }
+        try { await SubmitScopedEstimateAsync(prepared, name, field, input, recoveryPositions: ids.Count == 0 ? null : ids, ownerBeforeAdmission: ownerBeforeAdmission); }
         catch (Exception ex)
         {
             var recovery = ids.Count == 0 ? _cellRecovery.BeginContract(_contractId, field, input, name) :

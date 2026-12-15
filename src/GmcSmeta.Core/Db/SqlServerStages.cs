@@ -1302,7 +1302,7 @@ public static partial class SqlServerStages
         // source/destination pairs, both document memberships and row links
         // are verified before the set-based update; no inferred IDs.
         update.CommandText = "SET NOCOUNT ON; DECLARE @pairs TABLE(dst bigint PRIMARY KEY,src bigint NOT NULL UNIQUE); " +
-            "INSERT @pairs(dst,src) VALUES " + string.Join(",", values) + ";" + $"""
+            "INSERT @pairs(dst,src) VALUES " + string.Join(",", values) + ";" + $$"""
             IF (SELECT COUNT_BIG(*) FROM @pairs v JOIN dbo.positions dst ON dst.id=v.dst
                 JOIN dbo.positions src ON src.id=v.src JOIN dbo.systems d ON d.id=dst.system_id
                 JOIN dbo.systems s ON s.id=src.system_id

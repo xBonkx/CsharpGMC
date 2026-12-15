@@ -665,7 +665,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     // Keep a narrow identity projection, not a second full estimate snapshot.
     internal readonly record struct ClearPosition(long Id, long System, long? Parent, long? Source, bool? OutOfKp,
         long? ProcurementId = null, int Order = 0, long? QuantityBits = null);
-    internal readonly record struct ClearSection(long Id, long? Parent, long? Source);
+    internal readonly record struct ClearSection(long Id, long? Parent, long? Source, int Order = 0);
     // Kind 5 targets a section, not a position. Their physical IDs can overlap.
     internal readonly record struct ClearAuxLink(int Kind, long Id, long Position, long? Owner)
     {
@@ -712,7 +712,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
             LEFT JOIN dbo.procurement pr ON pr.position_id=p.id
             WHERE sy.contract_id=@stage ORDER BY p.id;
-            SELECT id,parent_id,stage_sys_src FROM dbo.systems
+            SELECT id,parent_id,stage_sys_src,[order] FROM dbo.systems
             WHERE contract_id=@stage ORDER BY id;
             WITH stage_rows AS (
                 SELECT p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
@@ -757,8 +757,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 reader.IsDBNull(7) ? null : BitConverter.DoubleToInt64Bits(reader.GetDouble(7))));
             previous = id;
         }
-        if (!reader.NextResult() || reader.FieldCount != 3 || reader.GetName(0) != "id" ||
-            reader.GetName(2) != "stage_sys_src")
+        if (!reader.NextResult() || reader.FieldCount != 4 || reader.GetName(0) != "id" ||
+            reader.GetName(2) != "stage_sys_src" || reader.GetName(3) != "order")
             throw new InvalidDataException("Unexpected stage clear section result.");
         previous = 0;
         while (reader.Read())
@@ -766,7 +766,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             var id = SqlInteger.ReadInt64(reader, 0);
             if (id <= previous || sections.Count >= SqlWriteBinaryCodec.MaxItems - positions.Count)
                 throw new SqlWriteDependencyException("Некорректный или слишком большой состав разделов этапа.");
-            sections.Add(new(id, OptionalId(1), OptionalId(2)));
+            sections.Add(new(id, OptionalId(1), OptionalId(2), SqlInteger.ReadInt32(reader, 3)));
             previous = id;
         }
         if (!reader.NextResult() || reader.FieldCount != 4 || reader.GetName(0) != "kind" ||

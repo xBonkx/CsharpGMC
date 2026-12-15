@@ -2460,14 +2460,14 @@ internal static class SqlSchema32ActChargeChecks
             foreach(var position in new[]{posRow.PositionId,positionalExtraId})
             foreach(var field in new[]{"price","work_price"})
             {
-                using var change=new SqlCommand(
+                using var rateChange=new SqlCommand(
                     $"UPDATE dbo.act_lines SET {field}={field}+1 WHERE act_id=@act AND position_id=@pos;",conn,tx);
-                change.Parameters.Add("@act",SqlDbType.BigInt).Value=positionalAct;
-                change.Parameters.Add("@pos",SqlDbType.BigInt).Value=position;
-                Check(change.ExecuteNonQuery()==1,"Missing rollback-only historical rate row.");
+                rateChange.Parameters.Add("@act",SqlDbType.BigInt).Value=positionalAct;
+                rateChange.Parameters.Add("@pos",SqlDbType.BigInt).Value=position;
+                Check(rateChange.ExecuteNonQuery()==1,"Missing rollback-only historical rate row.");
                 Check(!Matches(),"A changed historical rate matched the exact quantity receipt.");
-                change.CommandText=$"UPDATE dbo.act_lines SET {field}={field}-1 WHERE act_id=@act AND position_id=@pos;";
-                Check(change.ExecuteNonQuery()==1 && Matches(),"Restored native rate did not match the receipt.");
+                rateChange.CommandText=$"UPDATE dbo.act_lines SET {field}={field}-1 WHERE act_id=@act AND position_id=@pos;";
+                Check(rateChange.ExecuteNonQuery()==1 && Matches(),"Restored native rate did not match the receipt.");
             }
             tx.Rollback();
         }

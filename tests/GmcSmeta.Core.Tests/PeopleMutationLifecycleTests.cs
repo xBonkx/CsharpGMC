@@ -134,17 +134,17 @@ public sealed class PeopleMutationLifecycleTests
         var sql = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerPeopleAccess.cs"));
         Assert.Contains("if (!IsSameReadRevision(expected, rev))", sql);
         Assert.Equal(6, sql.Split("SqlDmlCount.Execute(cmd) != 1", StringSplitOptions.None).Length - 1);
-        foreach (var (command, proof) in new[]
+        foreach (var (command, saveProof) in new[]
         {
             ("SavePerson", "VerifySavedPerson(conn, tx, row with { Id = id })"),
             ("SaveCar", "VerifySavedCar(conn, tx, row with { Id = id })")
         })
         {
             var start = sql.IndexOf($"public (long Id, string Revision) {command}(", StringComparison.Ordinal);
-            var bump = sql.IndexOf("var rev = Bump(conn, tx);", start, StringComparison.Ordinal);
-            var verify = sql.IndexOf(proof, start, StringComparison.Ordinal);
-            var commit = sql.IndexOf("tx.Commit();", start, StringComparison.Ordinal);
-            Assert.True(start >= 0 && bump > start && verify > bump && commit > verify);
+            var saveBump = sql.IndexOf("var rev = Bump(conn, tx);", start, StringComparison.Ordinal);
+            var verify = sql.IndexOf(saveProof, start, StringComparison.Ordinal);
+            var saveCommit = sql.IndexOf("tx.Commit();", start, StringComparison.Ordinal);
+            Assert.True(start >= 0 && saveBump > start && verify > saveBump && saveCommit > verify);
         }
         var import = sql[sql.IndexOf("public PeopleImportResult Import(", StringComparison.Ordinal)..];
         import = import[..import.IndexOf("private static void Bulk(", StringComparison.Ordinal)];

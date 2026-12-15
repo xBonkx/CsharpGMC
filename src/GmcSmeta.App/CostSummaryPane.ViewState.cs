@@ -31,10 +31,11 @@ public partial class CostSummaryPane
         if (ReferenceEquals(grid.ItemsSource, source)) return;
         var generation = _loadGeneration;
         var hadSource = grid.ItemsSource is not null;
-        var selected = grid.SelectionUnit != DataGridSelectionUnit.Cell
+        var selectionUnit = grid.SelectionUnit;
+        var selected = selectionUnit != DataGridSelectionUnit.Cell
             ? grid.SelectedItems.Cast<object>().Select(CostViewKey).OfType<string>().ToHashSet(StringComparer.Ordinal)
             : new HashSet<string>(StringComparer.Ordinal);
-        var selectedCells = grid.SelectionUnit == DataGridSelectionUnit.Cell
+        var selectedCells = selectionUnit == DataGridSelectionUnit.Cell
             ? GridSelectionScope.CaptureVisibleCells<object>(grid)
                 .Select(cell => (Key: CostViewKey(cell.Item), Column: cell.Column))
                 .Where(cell => cell.Key is not null).ToArray()
@@ -67,7 +68,8 @@ public partial class CostSummaryPane
 
         bool IsCurrent()
         {
-            if (!_attached || generation != _loadGeneration || !ReferenceEquals(grid.ItemsSource, source)) return false;
+            if (!_attached || generation != _loadGeneration || !ReferenceEquals(grid.ItemsSource, source) ||
+                grid.SelectionUnit != selectionUnit) return false;
             return !GridEditInteraction.HasPendingEdit(grid) && !GridEditInteraction.HasActiveCellEditor(grid);
         }
         bool CanScroll() => grid.IsVisible && IsCurrent();
@@ -79,26 +81,25 @@ public partial class CostSummaryPane
 
         if (selected.Count > 0 || selectedCells.Length > 0 || currentKey is not null)
         {
-            foreach (var (key, item) in candidates)
+            // Restore only the captured selection. A keyboard anchor alone
+            // never grants selection or scrolling if WPF replaced the view.
+            var restored = currentKey is null ? null : candidates.GetValueOrDefault(currentKey);
+            var column = current.Column;
+            bool selectionRestored;
+            if (selectionUnit == DataGridSelectionUnit.Cell)
             {
-                if (!IsCurrent()) return;
-                if (selected.Contains(key) && !grid.SelectedItems.Contains(item)) grid.SelectedItems.Add(item);
+                DataGridCellInfo? target = restored is not null && column is not null
+                    ? new DataGridCellInfo(restored, column) : null;
+                var cells = selectedCells.Where(cell => candidates.ContainsKey(cell.Key!))
+                    .Select(cell => new DataGridCellInfo(candidates[cell.Key!], cell.Column));
+                selectionRestored = GridSelectionScope.RestoreResolvedCells(grid, cells, IsCurrent, target);
             }
-            foreach (var (key, selectedColumn) in selectedCells)
+            else
             {
-                if (!IsCurrent()) return;
-                if (key is null || !candidates.TryGetValue(key, out var item) ||
-                    selectedColumn.Visibility != Visibility.Visible || !grid.Columns.Contains(selectedColumn)) continue;
-                GridSelectionScope.RestoreCell(grid, item, selectedColumn);
+                var rows = candidates.Where(pair => selected.Contains(pair.Key)).Select(pair => pair.Value).ToArray();
+                selectionRestored = GridSelectionScope.RestoreResolvedRows(grid, rows, null, restored, column, IsCurrent);
             }
-            if (!IsCurrent()) return;
-            if (currentKey is not null && candidates.TryGetValue(currentKey, out var restored) &&
-                current.Column is { Visibility: Visibility.Visible } column && grid.Columns.Contains(column))
-            {
-                GridSelectionScope.RestoreCurrentCell(grid, restored, column);
-                // A former current cell alone is not consent to reselect a row.
-                // Restore only the cells explicitly captured before replacement.
-            }
+            if (!selectionRestored) return;
         }
 
         // Guard delayed restoration against another reload, filter, or detach.
@@ -111,7 +112,7 @@ public partial class CostSummaryPane
                 target.ScrollToVerticalOffset(vertical);
                 if (!CanScroll() || !ReferenceEquals(GridViewportOffsets.FindScrollViewer(grid), target)) return;
                 if (anchorToRestore is not { } anchor ||
-                    !candidates.TryGetValue(anchor.Key, out var item)) return;
+                    !candidates.TryGetValue(anchor.Key, out var item) || !GridSelectionScope.IsCurrentRow(grid, item)) return;
                 // ScrollIntoView realizes just the anchor, then correct its pixel
                 // position. Recheck the source/generation after the layout pass.
                 grid.ScrollIntoView(item);

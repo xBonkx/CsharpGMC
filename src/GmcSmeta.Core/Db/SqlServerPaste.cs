@@ -29,21 +29,23 @@ public static partial class SqlServerDatabase
     {
         if (rows is null || rows.Count is 0 or > PastedPositions.MaxRows)
             return "Выбери раздел и от 1 до 5000 строк.";
-        var total = 0;
+        // Reject oversized trees before enumerating their children or opening SQL.
+        var remaining = PastedPositions.MaxRows - rows.Count;
         foreach (var r in rows)
         {
-            total += 1 + (r.Children?.Count ?? 0);
+            var childCount = r.Children?.Count ?? 0;
+            if (childCount > remaining)
+                return "Слишком много строк для вставки (лимит 5000).";
+            remaining -= childCount;
             if (string.IsNullOrWhiteSpace(r.Name) || r.Name.Length > 2000 || r.Unit.Length > 32 ||
                 r.Note.Length > 10_000 || r.Formulas.Length > 10_000 ||
                 r.Qty < 0 || r.Price < 0 || r.PurchasePrice < 0 || r.WorkPrice < 0 ||
                 r.Children is { } kids && kids.Any(c => string.IsNullOrWhiteSpace(c.Name) ||
-                    c.Name.Length > 2000 || c.Unit.Length > 32 || c.Note.Length > 10_000 || c.Qty < 0) ||
+                    c.Name.Length > 2000 || c.Unit.Length > 32 || c.Note.Length > 10_000 || c.Qty < 0 ||
+                    Catalog.Key(c.Name, c.Unit).Length > 600) ||
                 Catalog.Key(r.Name, r.Unit).Length > 600)
                 return "Данные вставки не прошли проверку. Проверь названия, единицы и цены.";
         }
-        if (total > PastedPositions.MaxRows)
-            return "Слишком много строк для вставки (лимит 5000).";
-
         return null;
     }
 
@@ -211,9 +213,14 @@ public static partial class SqlServerDatabase
             JOIN dbo.catalog_items ci ON ci.id=m.catalog_id AND ci.[key]=expected.[key]
             LEFT JOIN #made parent ON parent.idx=expected.parent_idx
             WHERE p.stage_src IS NULL AND p.source_row IS NULL AND p.out_of_kp=0
-              -- Both copy INSERTs write N''; trigger-created metadata can change
-              -- the position kind (such as an area summary) without changing its ID.
+              -- Both copy INSERTs write these exact defaults. Triggers must not
+              -- turn a copy into an area summary or add basis, costs or pricing.
+              AND p.num IS NOT NULL AND DATALENGTH(p.num)=0
+              AND p.basis IS NOT NULL AND DATALENGTH(p.basis)=0
               AND p.extra_json IS NOT NULL AND DATALENGTH(p.extra_json)=0
+              AND p.cost_note IS NOT NULL AND DATALENGTH(p.cost_note)=0
+              AND p.cost_color IS NOT NULL AND DATALENGTH(p.cost_color)=0
+              AND p.area_manual IS NULL AND p.work_sell IS NULL AND p.work_cost IS NULL
               AND ((expected.parent_idx IS NULL AND p.parent_id IS NULL)
                 OR (expected.parent_idx IS NOT NULL AND p.parent_id=parent.id))
               -- Compare against the exact normalized copy batch, including nullable

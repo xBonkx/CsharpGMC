@@ -161,7 +161,9 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
             WHERE s.contract_id=@id
             """ + exclude + " ORDER BY p.id;", conn, tx) { CommandTimeout = 180 };
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-        return DigestRows(cmd, token);
+        // The same witness checks the originals before DML and after the journal.
+        // Do not let JSON replacement hide a change to an existing SQL text value.
+        return DigestRows(cmd, token, exactText: true);
     }
 
     private static string ImportedDigest(SqlConnection conn, SqlTransaction tx, long id,
@@ -181,7 +183,7 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
 
     // Same streaming row framing as the existing stage-rest digest, without
     // retaining a second full Undo snapshot or workbook-sized JSON string.
-    private static string DigestRows(SqlCommand cmd, CancellationToken token, bool exactText = false)
+    private static string DigestRows(SqlCommand cmd, CancellationToken token, bool exactText)
     {
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
@@ -202,12 +204,12 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
                 {
                     if (fields[i] is DBNull) fields[i] = null!;
                     // JSON replaces unpaired surrogates. Reject them rather than let two
-                    // distinct SQL UTF-16 values justify the same protected digest.
+                    // distinct SQL UTF-16 values justify the same exact digest.
                     else if (exactText && fields[i] is string value)
                     {
                         try { _ = StrictUtf8.GetByteCount(value); }
                         catch (System.Text.EncoderFallbackException)
-                        { throw new SqlWriteDependencyException("Защищённая квитанция Excel требует корректных строк UTF-16."); }
+                        { throw new SqlWriteDependencyException("Точная сверка Excel требует корректных строк UTF-16."); }
                     }
                 }
                 JsonSerializer.Serialize(stream, fields);

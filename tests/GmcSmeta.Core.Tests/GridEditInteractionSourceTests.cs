@@ -108,6 +108,12 @@ public sealed class GridEditInteractionSourceTests
         var areaGuard = cells.IndexOf("pinned.Nonce != _scopedReadNonce", StringComparison.Ordinal);
         var submit = cells.IndexOf("e.Cancel = !TrySubmitScopedCell(row, field, input);", StringComparison.Ordinal);
         var legacy = cells.IndexOf("else QueueSave(row.Id, field, input);", StringComparison.Ordinal);
+        var competingFormula = cells.IndexOf("ResolveEstimateFormulaEdit(e, out var formulaUnchanged", StringComparison.Ordinal);
+        var competingStage = cells.IndexOf("!SaveInlineStageCell(row, e.Column, stageEditor.Text)", StringComparison.Ordinal);
+        var competingDraft = cells.IndexOf("!CommitPendingInsertCell(row, field, input)", StringComparison.Ordinal);
+        Assert.True(areaGuard >= 0 && areaGuard < competingFormula && areaGuard < competingStage && areaGuard < competingDraft);
+        Assert.Contains("if ((_scopedAreaEdit is not null ||", cells);
+        Assert.Contains("field != \"area_manual\" || _inlineStageColumns.Contains(e.Column)", cells);
         Assert.True(areaGuard >= 0 && submit > areaGuard && legacy > submit);
         Assert.Contains("!ReferenceEquals(pinned.Row, row)", cells);
         Assert.Contains("!ReferenceEquals(pinned.Original, currentOriginal)", cells);
@@ -174,7 +180,7 @@ public sealed class GridEditInteractionSourceTests
         Assert.True(summaryEdit >= 0);
         const string noOp = "if (text == SummaryInlineText(row, column))";
         var guard = summary.IndexOf(noOp, summaryEdit, StringComparison.Ordinal);
-        var scopedWrite = summary.IndexOf("_ = SubmitScopedCellAsync(prepared, ids, row.Name, field, text);", summaryEdit, StringComparison.Ordinal);
+        var scopedWrite = summary.IndexOf("_ = SubmitScopedCellAsync(prepared, ids, row.Name, field, text,", summaryEdit, StringComparison.Ordinal);
         var legacyWrite = summary.IndexOf("_ = SummaryCommitAsync(column, ids, text, _summaryRevision);", summaryEdit, StringComparison.Ordinal);
         Assert.True(guard >= summaryEdit && scopedWrite > guard && legacyWrite > scopedWrite);
         var noOpBranch = summary[(guard + noOp.Length)..summary.IndexOf('}', guard)];

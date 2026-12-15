@@ -82,6 +82,22 @@ public sealed class ExcelLargeImportTerminalSourceTests
     }
 
     [Fact]
+    public void ScopedAppendBaselineAndTerminalOriginalRowsUseExactText()
+    {
+        static string Row(object? value) => System.Text.Json.JsonSerializer.Serialize(new[] { value });
+        // Distinct UTF-16 values alias today; NULL and trailing spaces do not.
+        Assert.Equal(Row("\ud800"), Row("\ufffd"));
+        Assert.NotEqual(Row(null), Row(""));
+        Assert.NotEqual(Row("A"), Row("A "));
+        var append = Source("SqlExcelAppendCommand.cs");
+        var existing = append[append.IndexOf("private static string ExistingDigest", StringComparison.Ordinal)..
+            append.IndexOf("private static string ImportedDigest", StringComparison.Ordinal)];
+        Assert.Contains("return DigestRows(cmd, token, exactText: true);", existing);
+        Assert.Contains("ExistingDigest(conn, tx, contractId, excludeAdded: false, token)", append);
+        Assert.Contains("ExistingDigest(conn, tx, id, excludeAdded: true, default)", append);
+    }
+
+    [Fact]
     public void ScopedAppendBatchesProtectedEvidenceWithoutAnExtraProviderRead()
     {
         var append = Source("SqlExcelAppendCommand.cs");

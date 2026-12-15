@@ -175,13 +175,38 @@ public partial class EstimateView
             contract == _contractId && connection == _sqlConnectionString;
     }
 
+    // The scoped dialog and Delete operate on explicit rows, including
+    // existing components. System/supplier headers remain inadmissible.
+    private long[] ScopedMaterialsSupplierSelectedIds() => MaterialsClearIds("supplier", null);
+
+    private MaterialsRow[]? ScopedMaterialsSupplierActionSelection(long[] ids)
+    {
+        if (ScopedMaterialsSelection("supplier", ids) is not { } rows) return null;
+        // Keep batches containing components on the existing column clear.
+        // Supplier-dependent merged groups need one exact transition proof.
+        if (rows.Length != 1 && (rows.Any(row => row.IsSub) ||
+            _materialsMode == "sup_same" && rows.Any(row => row.IsGroup)))
+            return null;
+        return rows;
+    }
+
+    private static bool ScopedMaterialsSupplierClearOnly(ScopedMaterialsSupplierBasis basis, long[] ids) =>
+        ids.Length == 1 && basis.Originals[ids[0]] is { NativeParentId: not null, LegalOwner: not null };
+
     private async Task AssignScopedMaterialsSupplierAsync()
     {
-        var ids = MaterialsSelectedIds().Order().ToArray();
+        var ids = ScopedMaterialsSupplierSelectedIds();
         if (_scopedMaterialsSupplier is not { } basis || _scopedReadNonce is null ||
-            ScopedMaterialsSelection("supplier", ids) is not { } selection || MaterialsGrid is null)
+            ScopedMaterialsSupplierActionSelection(ids) is not { } selection || MaterialsGrid is null)
         {
             SetStatus("Выбор или исходные значения поставщика S-01 недоступны.", true);
+            return;
+        }
+        // An admitted legal component only supports clearing. Use the
+        // existing default-No confirmation, not an assignment prompt.
+        if (ScopedMaterialsSupplierClearOnly(basis, ids))
+        {
+            await ClearMaterialsAsync("supplier", "поставщика", ids, _materialsRevision, null);
             return;
         }
         var contextCurrent = CaptureScopedMaterialsSupplierContext();
@@ -195,8 +220,8 @@ public partial class EstimateView
         {
             if (dialog.ShowDialog() != true) return;
             _materialsBusy = false;
-            if (!contextCurrent() || !MaterialsSelectedIds().Order().SequenceEqual(ids) ||
-                ScopedMaterialsSelection("supplier", ids) is not { } current ||
+            if (!contextCurrent() || !ScopedMaterialsSupplierSelectedIds().SequenceEqual(ids) ||
+                ScopedMaterialsSupplierActionSelection(ids) is not { } current ||
                 !current.SequenceEqual(selection, ReferenceEqualityComparer.Instance))
                 throw new SqlWriteDependencyException("Выбор или данные изменились. Повторите действие.");
             await SubmitScopedMaterialsSelectionAsync("supplier", ids, dialog.Value, current, "Поставщик материалов");

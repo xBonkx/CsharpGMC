@@ -1099,12 +1099,23 @@ public partial class EstimateView
         SqlWriteFeedCursor Cursor, SqlWriteFeedCursor Owner, SqlWriteFeedCursor Observed,
         string Nonce, string Connection, int Contract, int Visit, int LoadVersion,
         string? IdentityTextField, SqlNoteWriteBaseline? IdentityTextOriginal,
-        SqlServerCostSummary.SummarySupplierWitness? SupplierOriginal);
+        SqlServerCostSummary.SummarySupplierWitness? SupplierOriginal, string Field,
+        CostSummaryData? Data, ScopedCells? NumericOriginals, SqlTotalsArticleOriginal? Articles,
+        bool Unfiltered);
 
     private ScopedSummaryInlineEdit? _scopedSummaryInlineEdit;
 
     private bool ScopedSummaryInlineCurrent(ScopedSummaryInlineEdit edit, SummaryRow row, DataGridColumn column) =>
+        ScopedSummaryInlinePublicationCurrent(edit, row, column) &&
+        edit.IdentityTextField == ScopedSummaryIdentityTextField(SummaryColumnKey(column)) &&
+        (edit.IdentityTextField is null || edit.IdentityTextOriginal is not null &&
+            ReferenceEquals(edit.IdentityTextOriginal, ScopedSummaryIdentityTextOriginal(row))) &&
+        (SummaryColumnKey(column) != "supplier" || edit.SupplierOriginal is not null &&
+            ReferenceEquals(edit.SupplierOriginal, ScopedSummarySupplierOriginal(row)));
+
+    private bool ScopedSummaryInlinePublicationCurrent(ScopedSummaryInlineEdit edit, SummaryRow row, DataGridColumn column) =>
         ReferenceEquals(edit.Row, row) && ReferenceEquals(edit.Column, column) &&
+        edit.Field == SummaryColumnKey(column) &&
         edit.Identity == SummaryRowSequence.Identity(row) &&
         edit.MemberIds.AsSpan().SequenceEqual(row.MemberIds) &&
         edit.OriginalText == SummaryInlineText(row, SummaryColumnKey(column)) &&
@@ -1113,12 +1124,20 @@ public partial class EstimateView
         edit.Visit == _summaryFeedVisit && edit.LoadVersion == _summaryLoadVersion &&
         ReferenceEquals(edit.Cursor, _scopedSummaryCursor) &&
         ReferenceEquals(edit.Owner, _scopedCursor) &&
-        ReferenceEquals(edit.Observed, _summaryFeedObserved) &&
-        edit.IdentityTextField == ScopedSummaryIdentityTextField(SummaryColumnKey(column)) &&
-        (edit.IdentityTextField is null || edit.IdentityTextOriginal is not null &&
-            ReferenceEquals(edit.IdentityTextOriginal, ScopedSummaryIdentityTextOriginal(row))) &&
-        (SummaryColumnKey(column) != "supplier" || edit.SupplierOriginal is not null &&
-            ReferenceEquals(edit.SupplierOriginal, ScopedSummarySupplierOriginal(row)));
+        ReferenceEquals(edit.Observed, _summaryFeedObserved);
+
+    // The common write owner updates status and edit availability before
+    // reserving a FIFO ticket. Those callbacks may replace the displayed
+    // owner. Do not call readiness predicates that see our own pending write.
+    private bool ScopedSummaryInlineAdmissionCurrent(ScopedSummaryInlineEdit edit) =>
+        !_detached && _visibleEstimateMode == "summary" && SummaryPanel.IsVisible &&
+        !_summarySearchDirty && !_summaryProjection.IsPending && !_summarySearchProjection.IsPending &&
+        _summaryDeferredRows is null &&
+        ScopedSummaryInlinePublicationCurrent(edit, edit.Row, edit.Column) &&
+        SummaryGrid.Items.Contains(edit.Row) && edit.Unfiltered == ScopedSummaryUnfiltered &&
+        ReferenceEquals(edit.NumericOriginals, _scopedSummaryNumbers) &&
+        ReferenceEquals(edit.Articles, _scopedSummaryArticles) &&
+        ReferenceEquals(edit.Data, _costSummaryData);
 
     private static string? SummaryInlineText(SummaryRow row, string column) => column switch
     {
@@ -1158,7 +1177,8 @@ public partial class EstimateView
         _scopedSummaryInlineEdit = new(row, e.Column, SummaryRowSequence.Identity(row),
             row.MemberIds.ToArray(), SummaryInlineText(row, column), _summaryMode, cursor, owner, observed,
             nonce, _sqlConnectionString, _contractId, _summaryFeedVisit, _summaryLoadVersion, identityTextField, identityTextOriginal,
-            column == "supplier" ? ScopedSummarySupplierOriginal(row) : null);
+            column == "supplier" ? ScopedSummarySupplierOriginal(row) : null, column,
+            _costSummaryData, _scopedSummaryNumbers, _scopedSummaryArticles, ScopedSummaryUnfiltered);
     }
 
     internal void SummaryGrid_PreparingCellForEdit(object? sender, DataGridPreparingCellForEditEventArgs e)
@@ -1288,13 +1308,16 @@ public partial class EstimateView
             }
             try
             {
+                if (originalEdit is not { } edit || !ScopedSummaryInlineAdmissionCurrent(edit))
+                    throw new SqlWriteDependencyException("Изменился исходный снимок Сводной.");
                 var prepared = row.IsTransport ? PrepareScopedSummaryTransport(row, column, text) :
                     originalEdit is { IdentityTextField: not null } ? PrepareScopedSummaryIdentityText(originalEdit, text) :
                     PrepareScopedSummaryNumeric(row, column, text);
                 var field = row.IsTransport ? SqlTotalsArticlePolicy.Column(ScopedSummaryTransportArticle(column)!.Value) :
                     originalEdit?.IdentityTextField ?? (column == "markup" ? column : ScopedSummaryNumericField(column)!);
                 _scopedSummaryInlineEdit = null;
-                _ = SubmitScopedCellAsync(prepared, ids, row.Name, field, text);
+                _ = SubmitScopedCellAsync(prepared, ids, row.Name, field, text,
+                    ownerBeforeAdmission: () => ScopedSummaryInlineAdmissionCurrent(edit));
             }
             catch (Exception ex)
             {
