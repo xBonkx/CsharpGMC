@@ -368,7 +368,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             var before = originals[i];
             var now = current[i];
             if (!before.SameOwnership(now))
-                throw new SqlWriteDependencyException("Изменился исходный состав заявки.");
+                throw new SqlWriteDependencyException(materialSupplier ?
+                    "Изменилась принадлежность поставщика материалов." : "Изменился исходный состав заявки.");
             actual.Add(now.Target(SqlProcurementFieldPolicy.Column(Field)), now.Value);
             actual.Add(now.Target(SqlProcurementFieldPolicy.CompanionColumn(Field)!), now.Companion!);
         }
