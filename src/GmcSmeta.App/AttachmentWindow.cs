@@ -403,7 +403,7 @@ public sealed class AttachmentWindow : Window
             if (selection.Row is not { } row)
             {
                 new AttachmentWindow(connectionString, contractId, title, signedOnly: true, ownedSchema32Nonce: ownedSchema32Nonce,
-                    expectedObjectId: selection.ObjectId, displayed: selection.Cursor ?? displayed)
+                    expectedObjectId: selection.ObjectId, displayed: selection.Cursor ?? displayed, legacyAdmission: validTarget)
                     { Owner = owner }.ShowDialog();
                 return;
             }
