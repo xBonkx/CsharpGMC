@@ -7,7 +7,7 @@ public sealed class SqlActAdjustmentAggregateProofTests
     [Fact]
     public void DirectDiscountAndSectionValuesAreExact()
     {
-        var native=new SqlActAdjustmentCommand.Native(true,2345L,7.25d,3d,123d,19d,true,"{\"7\":10}");
+        var native=new SqlActAdjustmentCommand.Native(true,2345L,7.25d,3d,123d,19d,true,"{\"7\":10}",41.25d);
         SqlActAdjustmentCommand.RequirePersistedAdjustment(native,native with {});
         Assert.Throws<InvalidDataException>(()=>SqlActAdjustmentCommand.RequirePersistedAdjustment(
             native,native with { Smr=122d }));
@@ -15,6 +15,35 @@ public sealed class SqlActAdjustmentAggregateProofTests
             native,native with { Json="{\"7\":11}" }));
         Assert.Throws<InvalidDataException>(()=>SqlActAdjustmentCommand.RequirePersistedAdjustment(
             native,native with { Cents=2346L }));
+        Assert.Throws<InvalidDataException>(()=>SqlActAdjustmentCommand.RequirePersistedAdjustment(
+            native,native with { Pnr=42.25d }));
+        Assert.Throws<InvalidDataException>(()=>SqlActAdjustmentCommand.RequirePersistedAdjustment(
+            native with { Pnr=0d },native with { Pnr=BitConverter.Int64BitsToDouble(long.MinValue) }));
+        Assert.Throws<InvalidDataException>(()=>SqlActAdjustmentCommand.RequirePersistedAdjustment(
+            native,native with { ContractRate=4d }));
+
+    }
+
+    [Fact]
+    public void AdjustmentPostimageRetainsExactLegalIdentityAndOnlyIntendedChanges()
+    {
+        var date=new DateTime(2026,12,15);
+        var original=new SqlActChargeOriginal.Scope(Guid.NewGuid(),1,2,3,"version","DS-1","",
+            "A-1",date,date,date,"sum","dop",4,"1","MAIN",false,
+            "G-1","group-digest",3d,2d,false,-1,"",false);
+        var desired=new SqlActAdjustmentCommand.Native(true,2345L,7.25d,3d,123d,19d,true,"{\"7\":10}",41.25d);
+        var expected=original with { DiscountOverride=true,ManualTotalCents=2345L,
+            Discount=7.25d,SmrBySystem=true,SectionJson=desired.Json };
+        SqlActAdjustmentCommand.RequirePersistedIdentity(original,desired,expected);
+        foreach(var changed in new[] {
+            expected with { Epoch=Guid.NewGuid() }, expected with { ObjectId=9 },
+            expected with { ContractId=9 }, expected with { AgreementId=9 },
+            expected with { BaseContractId=9 }, expected with { Signed=true },
+            expected with { Form="dns" }, expected with { GroupFingerprint="different" },
+            expected with { ContractDiscount=4d }, expected with { PeriodTo=date.AddDays(1) },
+            expected with { Discount=2d }, expected with { SectionJson="" } })
+            Assert.Throws<InvalidDataException>(()=>SqlActAdjustmentCommand.RequirePersistedIdentity(
+                original,desired,changed));
     }
 
     [Fact]
