@@ -139,7 +139,8 @@ public partial class ProcurementPane
             // outcome is resolved by journal reconciliation, never resubmission.
             completion = Task.FromException<ContractCellSaveQueue.Receipt>(ex);
         }
-        if (completion.IsCompletedSuccessfully && completion.Result is { Saved: false, UnknownCommit: false, ScopedResult: null } refusal)
+        if (completion.IsCompletedSuccessfully && completion.Result is { Saved: false, UnknownCommit: false, ScopedResult: null } refusal &&
+            !refusal.RequiresScopedReconciliation(_scopedBuySession, pending.Command.Intent))
         {
             _ = queue.SealScopedAndDrainAsync();
             ClearScopedBuyPending();
@@ -539,19 +540,18 @@ public partial class ProcurementPane
             {
                 var ack = await dispatch;
                 result = ack.ScopedResult;
-                if (!ack.Saved && !ack.UnknownCommit && result is null)
+                var unknown = ack.RequiresScopedReconciliation(_scopedBuySession, pending.Command.Intent);
+                if (!unknown && !ack.Saved && result is null)
                 {
                     ClearScopedBuyPending();
                     await TryReloadAsync(preserveStatus: true);
                     SetStatus(ack.Error ?? "Запись не отправлена.");
                     return;
                 }
-                if (ack.UnknownCommit) result = null;
+                if (unknown) result = null;
             }
-            var queriedJournal = result is not { HasConsistentEvidence: true } ||
-                result.State == SqlWriteExecutionState.Unconfirmed ||
-                result.State == SqlWriteExecutionState.ConfirmedApplied &&
-                    !SqlWriteReceipt.IsConfirmed(_scopedBuySession, pending.Command.Intent, result);
+            var queriedJournal = !SqlWriteReceipt.IsConfirmed(_scopedBuySession, pending.Command.Intent, result) &&
+                !SqlWriteReceipt.IsConfirmedNonApplication(_scopedBuySession, pending.Command.Intent, result, journalOnly: dispatch is null);
             if (queriedJournal)
                 result = await Task.Run(() => SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString, nonce, pending.Command.Intent));
             if (SqlWriteReceipt.IsConfirmed(_scopedBuySession, pending.Command.Intent, result))
@@ -572,15 +572,14 @@ public partial class ProcurementPane
                     !await ReloadAsync(preserveStatus: true))
                     SetStatus("SQL подтвердил запись. Используйте «Сверить запись закупок».");
             }
-            else if (result is { HasConsistentEvidence: true } &&
-                (result.State == SqlWriteExecutionState.ConfirmedFenced ||
-                    dispatch is not null && !queriedJournal && result.State == SqlWriteExecutionState.Rejected))
+            else if (SqlWriteReceipt.IsConfirmedNonApplication(_scopedBuySession, pending.Command.Intent, result,
+                journalOnly: dispatch is null || queriedJournal))
             {
                 // A rejected journal query does not prove that the earlier COMMIT failed.
                 // Only a proven direct CAS conflict invalidates this exact inverse chain.
                 // Keep history on unrelated refusals; never rebase an inverse on peer data.
                 var inverseConflict = pending.Direction != 0 &&
-                    result.State == SqlWriteExecutionState.Rejected && result.HasConsistentEvidence &&
+                    result!.State == SqlWriteExecutionState.Rejected &&
                     result.Conflict?.MatchesIntent(pending.Command.Intent) == true;
                 if (inverseConflict) ClearScopedBuyHistory();
                 ClearScopedBuyPending();
