@@ -62,6 +62,9 @@ public partial class ActsEditorView : UserControl
     internal bool HasCacheActivity => ActWritePending || _loadingAct || _exportInProgress ||
         GridEditInteraction.HasPendingEdit(ActGrid) || ScopedChargeHasPendingInput() || _scopedPending is not null;
     internal bool CanNavigateWorkspace => !_building && !_actLoadRequired && !HasCacheActivity;
+    // Only the explicit recovery path may read while an owned write or charge draft is unresolved.
+    private bool ScopedActReadBlocked => _scopedReadNonce is not null &&
+        (_scopedPending is not null || ScopedChargeHasPendingInput());
 
     /// <summary>Акт сменился или его итоги обновились (список актов слева перечитывает суммы).</summary>
     public event EventHandler? ActsChanged;
@@ -186,7 +189,7 @@ public partial class ActsEditorView : UserControl
         if (ActWritePending || _scopedPending is not null || ScopedChargeHasPendingInput() ||
             (!_loadingAct && !_resumeActId.HasValue && _sheet is not null &&
              (!GridEditInteraction.TryCommitEditor(ActGrid))) ||
-            ActWritePending)
+            ActWritePending || ScopedActReadBlocked)
         {
             SetStatus("Завершите ввод и сохранение текущей КС-2 перед переключением.", true);
             SyncActSelector();
@@ -233,7 +236,8 @@ public partial class ActsEditorView : UserControl
             ScopedWriteCompletion = RunScopedActWriteAsync(pending,reconcileOnly:true);
             return;
         }
-        if (_sheet is not null && (!GridEditInteraction.TryCommitEditor(ActGrid) || ActWritePending)) return;
+        if (_sheet is not null && !GridEditInteraction.TryCommitEditor(ActGrid)) return;
+        if (ActWritePending || ScopedActReadBlocked) return;
         _revision = string.Empty;
         _ = ReloadAsync(null, reuseList: false, requiredReadback: false);
     }
@@ -254,7 +258,7 @@ public partial class ActsEditorView : UserControl
 
     internal async void RefreshOnTabReturn()
     {
-        if (_contractId == 0 || _building || _loadingAct || ActWritePending) return;
+        if (_contractId == 0 || _building || _loadingAct || ActWritePending || ScopedActReadBlocked) return;
         if (_resumeActId.HasValue)
         {
             ResumeActReadIfNeeded();
@@ -267,7 +271,7 @@ public partial class ActsEditorView : UserControl
         }
         if (_scopedReadNonce is not null)
         {
-            if(_scopedPending is null) await PollScopedActFromFeedAsync(); // never auto-replay or auto-reconcile a pending write
+            await PollScopedActFromFeedAsync(); // never auto-replay or auto-reconcile a pending write
             return;
         }
         var revision = _revision;
