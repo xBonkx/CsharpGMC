@@ -17,7 +17,7 @@ internal static class PilotSpecificationSupplierAcceptance
             long supplier;
             using (var c = p.Conn())
             {
-                PilotRunner.Execute(c, "UPDATE dbo.positions SET name=N'Клапан',unit=N'шт',qty=2,price=200,purchase_price=100,work_price=35,source_row=15,note=N'Ручное примечание',formulas=N'',extra_json=N'{}' WHERE id=@id; " +
+                PilotRunner.Execute(c, "UPDATE dbo.positions SET name=N'Клапан',unit=N'шт',qty=2,price=200,purchase_price=100,work_price=35,source_row=15,note=N'Ручное примечание',cost_note=N'Case',work_cost=NULL,formulas=N'',extra_json=N'{}' WHERE id=@id; " +
                     "INSERT dbo.suppliers(name,note) VALUES(N'Поставщик проверки',N'')", ("@id", id));
                 supplier = PilotRunner.Long(c, "SELECT id FROM dbo.suppliers WHERE name=N'Поставщик проверки'");
                 PilotRunner.Execute(c, "INSERT dbo.procurement(position_id,supplier_id,source,stage) VALUES(@id,@supplier,N'buy',N'plan')",
@@ -42,7 +42,7 @@ internal static class PilotSpecificationSupplierAcceptance
                 PilotRunner.Check(PilotRunner.Long(c,
                     "SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.procurement q ON q.position_id=p.id " +
                     "WHERE p.id=@id AND p.qty=@qty AND p.price=200 AND p.purchase_price=100 AND p.work_price=35 " +
-                    "AND p.note=N'Ручное примечание' AND q.supplier_id=@supplier AND q.stage=@stage",
+                    "AND p.note=N'Ручное примечание' AND CONVERT(varbinary(max),p.cost_note)=CONVERT(varbinary(max),N'Case') AND DATALENGTH(p.cost_note)=DATALENGTH(N'Case') AND p.work_cost IS NULL AND q.supplier_id=@supplier AND q.stage=@stage",
                     ("@id", id), ("@qty", (double)quantity), ("@supplier", supplier), ("@stage", stage)) == 1,
                     "Quantity, all prices, note and supplier readback");
             }
