@@ -1826,6 +1826,21 @@ internal static class SqlSchema32ActChargeChecks
         var zeroGraphExtra=SqlActExtraCommand.Add(nonce,ExtraBasis(),"R03 linked zero probe","шт",
             preciseHistoricalQty,10.5m,Guid.NewGuid(),session);
         var zeroGraphId=Await(zeroGraphExtra.ReadConfirmedCreatedIdAsync(cs,session,ExtraApplied(zeroGraphExtra)));
+        var rawDirectBefore=ExtraBasis();
+        var rawDirectEdit=SqlActExtraCommand.SetQuantity(nonce,rawDirectBefore,zeroGraphId,0.750000123456m,
+            Guid.NewGuid(),session,"=0.750000123456");
+        var rawDirectAck=ExtraApplied(rawDirectEdit);
+        var rawDirectAfter=ExtraBasis();
+        Check(rawDirectAfter.Lines.Single(l=>l.PositionId==zeroGraphId) is {Qty:0.750000123456d,Formula:"=0.750000123456"} &&
+            rawDirectAfter.Positions.Single(p=>p.Id==zeroGraphId).Qty==0.75d,
+            "Direct extra writer lost precise quantity or rounded aggregate.");
+        var rawDirectUndo=rawDirectEdit.CreateInverse(session,rawDirectAck,Guid.NewGuid());
+        var rawDirectUndoAck=ExtraApplied(rawDirectUndo);
+        Check(ExtraBasis().Digest==rawDirectBefore.Digest,"Direct extra inverse lost original native aggregate.");
+        var rawDirectRedo=rawDirectUndo.CreateInverse(session,rawDirectUndoAck,Guid.NewGuid());
+        var rawDirectRedoAck=ExtraApplied(rawDirectRedo);
+        Check(ExtraBasis().Digest==rawDirectAfter.Digest,"Direct extra redo lost native formula or quantity.");
+        ExtraApplied(rawDirectRedo.CreateInverse(session,rawDirectRedoAck,Guid.NewGuid()));
         var rawPrivateBefore=ExtraEditGraph(zeroGraphId);
         Check(rawPrivateBefore.LinkedExtraEvidence!.Positions.Single(p=>p.Id==zeroGraphId).Qty==(double)preciseHistoricalQty,
             "Private native aggregate fixture was rounded.");
@@ -2160,6 +2175,17 @@ internal static class SqlSchema32ActChargeChecks
         var sharedQtyRedoAck=ExtraApplied(sharedQtyRedo);
         Check(ExtraBasis().Digest==sharedQtyAfter.Digest,"Shared quantity redo did not restore its own change.");
         ExtraApplied(sharedQtyRedo.CreateInverse(session,sharedQtyRedoAck,Guid.NewGuid()));
+        var fractionalSharedBefore=ExtraBasis();
+        var fractionalShared=SqlActExtraCommand.SetQuantity(nonce,fractionalSharedBefore,sharedId,4.125000123456m,
+            Guid.NewGuid(),session,"=4.125000123456");
+        var fractionalSharedAck=ExtraApplied(fractionalShared);
+        var fractionalSharedAfter=ExtraBasis();
+        Check(fractionalSharedAfter.Positions.Single(p=>p.Id==sharedId).Qty==7.125d &&
+            fractionalSharedAfter.Lines.Single(l=>l.PositionId==sharedId).Qty==4.125000123456d &&
+            fractionalSharedAfter.PeerLines.SequenceEqual(fractionalSharedBefore.PeerLines),
+            "Direct fractional shared edit lost native quantity or changed signed peer.");
+        ExtraApplied(fractionalShared.CreateInverse(session,fractionalSharedAck,Guid.NewGuid()));
+        Check(ExtraBasis().Digest==fractionalSharedBefore.Digest,"Fractional shared inverse lost native evidence.");
         var linkedSharedBefore=ExtraEditGraph(sharedId);
         var linkedSharedFormula="@"+annexMissing+"+4.125";
         var linkedShared=EditGraphExtra(linkedSharedBefore,sharedId,linkedSharedFormula,session);
