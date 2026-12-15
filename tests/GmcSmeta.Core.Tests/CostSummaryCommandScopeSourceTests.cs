@@ -159,6 +159,12 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.Contains("!captured.Cursor.IsCompletedContinuationOf(context.Cursor)", direct);
         Assert.Contains("entry.DirectParent != context.Row.Source.ParentSystemId", direct);
         Assert.Contains("!ScopedSystemAmountReady(context)", direct[prompt..submit]);
+        var retainedInput = direct.IndexOf("input = prompt.Value.Trim()", StringComparison.Ordinal);
+        var revalidate = direct.IndexOf("!ScopedSystemAmountReady(context)", prompt, StringComparison.Ordinal);
+        Assert.True(retainedInput > prompt && revalidate > retainedInput && submit > revalidate);
+        Assert.Contains("_cellRecovery.BeginContract(context.Snapshot.ContractId", direct);
+        Assert.Contains("context.Row.Source.SystemId", direct);
+        Assert.Contains("ScheduleCellRecoveryReport()", direct);
         Assert.Contains("SubmitScopedEstimateAsync", direct);
         Assert.Contains("finally { _scopedSystemAmountPromptBusy = false; }", direct);
         Assert.Contains("writeGuard: ScopedSystemSmrReady", Source("EstimateView.TemporaryView.cs"));
