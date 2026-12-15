@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Runtime.InteropServices;
 
 namespace GmcSmeta.Core.Db;
 
@@ -145,10 +146,20 @@ internal static class SqlWriteBinaryCodec
     internal static string Text(BinaryReader reader, int maxLength = MaxTextLength)
     {
         var count = ReadTextLength(reader, maxLength);
-        return string.Create(count, reader, static (chars, source) =>
+        return string.Create(count, reader, static (chars, source) => ReadTextUnits(source, chars));
+    }
+
+    // Raw code units, not an Encoding decoder: preserve isolated surrogates.
+    // The final string (or bounded replay scratch) is the destination itself.
+    private static void ReadTextUnits(BinaryReader reader, Span<char> chars)
+    {
+        if (BitConverter.IsLittleEndian)
         {
-            for (var index = 0; index < chars.Length; index++) chars[index] = (char)source.ReadUInt16();
-        });
+            reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(chars));
+            return;
+        }
+        // The wire representation is little-endian on every architecture.
+        for (var index = 0; index < chars.Length; index++) chars[index] = (char)reader.ReadUInt16();
     }
 
     internal static void Scalar(BinaryWriter writer, SqlWriteValue value)
@@ -184,9 +195,16 @@ internal static class SqlWriteBinaryCodec
         var count = ReadTextLength(reader, MaxTextLength);
         if (expected.Value is not string text || text.Length != count)
             throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
-        for (var index = 0; index < count; index++)
-            if (reader.ReadUInt16() != text[index])
+        Span<char> scratch = stackalloc char[256];
+        for (var offset = 0; offset < count;)
+        {
+            var length = Math.Min(scratch.Length, count - offset);
+            var units = scratch[..length];
+            ReadTextUnits(reader, units);
+            if (!units.SequenceEqual(text.AsSpan(offset, length)))
                 throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
+            offset += length;
+        }
         return expected;
     }
 
