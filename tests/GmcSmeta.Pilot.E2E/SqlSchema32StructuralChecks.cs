@@ -326,33 +326,47 @@ internal static class SqlSchema32StructuralChecks
             Transfer().Identity.SmrMode.Equals(SqlWriteValue.From("systems")),
             "Direct clear/zero inverses changed another system or mode.");
         // Audit fault must not manufacture a correct receipt before triggers.
-        var directFault=DirectEdit(Direct(pricedSystem),42m,session);
-        var directPrepared=SqlWriteExecutor.Prepare(directFault.Intent,directFault);
-        using(var faultConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
-        using(var fault=faultConn.BeginTransaction(IsolationLevel.ReadCommitted))
+        var discountBeforeFault=Direct(pricedSystem).Entries.Single().DirectDiscount;
+        foreach(var corruptDiscount in new[]{false,true})
         {
-            SqlWriteClientAdmission.RequireOwnedFixture(faultConn,fault,nonce);
-            var prior=SqlWritePreparation.Read(faultConn,fault,directPrepared.ExecutionScope,directPrepared.Intent,
-                admitMissing:true,schema32FixtureNonce:nonce);
-            Check(prior.State==SqlWriteJournalState.NotRecorded,"Direct amount fault requires fresh intent.");
-            using var trigger=new SqlCommand("""
-                CREATE TRIGGER dbo.s1_fixture_direct_system_after_audit ON dbo.change_log AFTER INSERT AS
-                BEGIN
-                    SET NOCOUNT ON;
-                    UPDATE sy SET smr_amount=999 FROM dbo.systems sy
-                    WHERE sy.smr_amount=42 AND EXISTS(SELECT 1 FROM inserted i WHERE i.contract_id=sy.contract_id AND i.entity=N'contract');
-                END;
-                """,faultConn,fault);
-            trigger.ExecuteNonQuery();
-            var refused=false;
-            try { _=directFault.Apply(faultConn,fault,directFault.Intent); }
-            catch(SqlWriteDependencyException ex) when(ex.Message=="Direct system amount verification changed identity, amount or unrelated articles.")
-            { refused=true; }
-            finally { fault.Rollback(); }
-            Check(refused,"Direct system accepted post-audit changed amount.");
+            var directFault=DirectEdit(Direct(pricedSystem),42m,session);
+            var directPrepared=SqlWriteExecutor.Prepare(directFault.Intent,directFault);
+            using(var faultConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+            using(var fault=faultConn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(faultConn,fault,nonce);
+                var prior=SqlWritePreparation.Read(faultConn,fault,directPrepared.ExecutionScope,directPrepared.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce);
+                Check(prior.State==SqlWriteJournalState.NotRecorded,"Direct amount fault requires fresh intent.");
+                using var trigger=new SqlCommand(corruptDiscount ? """
+                    CREATE TRIGGER dbo.s1_fixture_direct_system_after_audit ON dbo.change_log AFTER INSERT AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        UPDATE c SET discount_percent=CASE WHEN c.discount_percent=17 THEN 18 ELSE 17 END
+                        FROM dbo.contracts c
+                        WHERE EXISTS(SELECT 1 FROM inserted i WHERE i.contract_id=c.id AND i.entity=N'contract');
+                    END;
+                    """ : """
+                    CREATE TRIGGER dbo.s1_fixture_direct_system_after_audit ON dbo.change_log AFTER INSERT AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        UPDATE sy SET smr_amount=999 FROM dbo.systems sy
+                        WHERE sy.smr_amount=42 AND EXISTS(SELECT 1 FROM inserted i WHERE i.contract_id=sy.contract_id AND i.entity=N'contract');
+                    END;
+                    """,faultConn,fault);
+                trigger.ExecuteNonQuery();
+                var refused=false;
+                try { _=directFault.Apply(faultConn,fault,directFault.Intent); }
+                catch(SqlWriteDependencyException ex) when(ex.Message=="Direct system amount verification changed identity, amount or unrelated articles.")
+                { refused=true; }
+                finally { fault.Rollback(); }
+                Check(refused,corruptDiscount ? "Direct system accepted post-audit changed discount." :
+                    "Direct system accepted post-audit changed amount.");
+            }
+            Check(Direct(pricedSystem).Entries.Single().Original.Equals(pricedOriginal.Entries.Single().Original) &&
+                Equals(Direct(pricedSystem).Entries.Single().DirectDiscount,discountBeforeFault),
+                "Faulted direct edit modified the original or discount.");
         }
-        Check(Direct(pricedSystem).Entries.Single().Original.Equals(pricedOriginal.Entries.Single().Original),
-            "Faulted direct edit modified the original.");
         using(var cleanup=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=cleanup.BeginTransaction(IsolationLevel.ReadCommitted))
         {
