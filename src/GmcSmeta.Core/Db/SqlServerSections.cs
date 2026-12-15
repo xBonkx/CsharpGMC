@@ -195,11 +195,16 @@ public static partial class SqlServerDatabase
             plan.InsertionIndex < 0 || plan.InsertionIndex > plan.ExistingRows.Count)
             throw new ArgumentException("Некорректный план создания раздела.");
 
+        var onlySection = plan.ExistingRows.Count == 0;
+        if (onlySection && plan.ParentId is not null)
+            throw new ArgumentException("У первого раздела не может быть родителя.", nameof(plan));
+
         long id;
         using (var insert = new SqlCommand(
             "DECLARE @created table(id bigint NOT NULL); " +
             "INSERT INTO dbo.systems (contract_id,name,[order],parent_id,smr_amount,heading,source_num,stage_sys_src) " +
             "OUTPUT INSERTED.id INTO @created VALUES (@contract,@name,@order,@parent,NULL,N'',N'',NULL); " +
+            (onlySection ? VerifyFirstSectionInsertSql : "") +
             "SELECT id FROM @created;", conn, tx))
         {
             insert.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
@@ -215,6 +220,9 @@ public static partial class SqlServerDatabase
             if (id <= 0 || reader.Read() || reader.NextResult() || plan.ExistingRows.Any(row => row.Id == id))
                 throw new DBConcurrencyException("Неоднозначный ID нового раздела.");
         }
+
+        // The first row is already rank zero; no temp table or renumber is needed.
+        if (onlySection) return new(id, Array.AsReadOnly(new[] { new SectionOrderRow(id, null) }));
 
         var ordered = new List<SectionOrderRow>(plan.ExistingRows);
         ordered.Insert(plan.InsertionIndex, new(id, plan.ParentId));
@@ -256,6 +264,26 @@ public static partial class SqlServerDatabase
         return new(id, ordered.AsReadOnly());
     }
 
+    private const string SectionValuesMatchSql = """
+        sy.contract_id=@contract AND sy.[order]=@order
+        AND (sy.parent_id=@parent OR (sy.parent_id IS NULL AND @parent IS NULL))
+        AND DATALENGTH(CONVERT(nvarchar(max),sy.name))=DATALENGTH(@name)
+        AND CONVERT(varbinary(max),CONVERT(nvarchar(max),sy.name))=CONVERT(varbinary(max),@name)
+        AND sy.smr_amount IS NULL AND sy.stage_sys_src IS NULL
+        AND DATALENGTH(sy.heading)=0 AND DATALENGTH(sy.source_num)=0
+        """;
+
+    private const string FirstSectionMatchesSql = """
+        EXISTS (SELECT 1 FROM dbo.systems AS sy WHERE sy.id=@system AND
+        """ + " " + SectionValuesMatchSql + """
+        ) AND NOT EXISTS (SELECT 1 FROM dbo.systems WHERE contract_id=@contract AND id<>@system)
+        """;
+
+    private const string VerifyFirstSectionInsertSql =
+        "DECLARE @system bigint; SELECT @system=MIN(id) FROM @created; " +
+        "IF (SELECT COUNT(*) FROM @created)<>1 OR NOT (" + FirstSectionMatchesSql +
+        ") THROW 51038,'Created first section differs from the empty document plan.',1; ";
+
     // Runs after the INSERT and set-based order UPDATE (including their triggers)
     // in the existing renumber command; the count alone cannot prove ID/order.
     private const string VerifyInsertedSectionSql = """
@@ -272,12 +300,8 @@ public static partial class SqlServerDatabase
             WHERE sy.contract_id=@contract AND o.id IS NULL
         ) OR NOT EXISTS (
             SELECT 1 FROM dbo.systems AS sy
-            WHERE sy.id=@id AND sy.contract_id=@contract AND sy.[order]=@order
-              AND (sy.parent_id=@parent OR (sy.parent_id IS NULL AND @parent IS NULL))
-              AND DATALENGTH(CONVERT(nvarchar(max),sy.name))=DATALENGTH(@name)
-              AND CONVERT(varbinary(max),CONVERT(nvarchar(max),sy.name))=CONVERT(varbinary(max),@name)
-              AND sy.smr_amount IS NULL AND sy.stage_sys_src IS NULL
-              AND DATALENGTH(sy.heading)=0 AND DATALENGTH(sy.source_num)=0
+            WHERE sy.id=@id AND
+        """ + " " + SectionValuesMatchSql + """
         )
             THROW 51038,'Created section or document section order differs from the plan.',1;
         DROP TABLE #section_order;

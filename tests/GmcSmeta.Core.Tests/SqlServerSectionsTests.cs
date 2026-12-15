@@ -201,7 +201,13 @@ public sealed class SqlServerSectionsTests
         {
             var source = File.ReadAllText(Path.Combine(db, name));
             Assert.Contains("RequireDocumentBaseline(conn, tx, (int)contractId, expectedRevision", source);
-            Assert.Contains("IsKpArchived(conn, tx, contractId)", source);
+            var archiveGuardSource = source;
+            if (name == "SqlServerDatabase.cs")
+            {
+                Assert.Contains("ApplyAddPosition(conn, tx, contractId, systemId, afterId, parentId, createFirstSection)", source);
+                archiveGuardSource = File.ReadAllText(Path.Combine(db, "SqlServerPositions.Insert.cs"));
+            }
+            Assert.Contains("IsKpArchived(conn, tx, contractId)", archiveGuardSource);
             Assert.Contains("var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision", source);
         }
         var ui = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.Sections.cs"));

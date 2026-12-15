@@ -126,16 +126,19 @@ public static partial class SqlServerProcurement
         {
             var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed.Cursor);
             RequireInvoiceImportAdmitted(conn,tx,ct);
-            var latest=CaptureOwnedSheetPlan(conn,tx,displayed.ContractId,cursor,displayed.Rows,ct,
-                explicitInvoiceTargets:inputs.Keys.ToHashSet());
-            RequireSameInvoiceSheet(displayed,latest);
+            // Validate the actual canonical lock scope first. The workbook limit
+            // also serves read-only preview and does not imply write admission.
             var originals=ReadInvoiceOriginals(conn,tx,displayed.ContractId,inputs.Keys);
             if(originals.Count!=inputs.Count || originals.Any(o=>o.ProtocolEpoch!=displayed.Cursor.ProtocolEpoch ||
                 o.Value.Value is not string { Length:0 }))
                 throw new SqlWriteDependencyException("Нужны существующие закупочные строки с пустым счётом.");
             var command=SqlProcurementFieldCommand.CreateOwnedSchema32Group(
                 nonce,originals,operation,session,inputs,default,group);
-            return new OwnedSheetInvoiceWrite(nonce,displayed,command,inputs);
+            var prepared=new OwnedSheetInvoiceWrite(nonce,displayed,command,inputs);
+            var latest=CaptureOwnedSheetPlan(conn,tx,displayed.ContractId,cursor,displayed.Rows,ct,
+                explicitInvoiceTargets:inputs.Keys.ToHashSet());
+            RequireSameInvoiceSheet(displayed,latest);
+            return prepared;
         },token);
     }
 

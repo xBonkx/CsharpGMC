@@ -52,25 +52,20 @@ public static partial class SqlServerDatabase
                 if (SqlInteger.RequireInt64(exists.ExecuteScalar()) != 0)
                     return (0, 0, 0, "В документе уже есть раздел. Обнови смету.");
             }
-            const string firstSectionName = "Новый раздел";
-            using (var insertSection = new SqlCommand(
-                "INSERT INTO dbo.systems (contract_id,name,[order],parent_id,smr_amount,heading,source_num,stage_sys_src) " +
-                "OUTPUT INSERTED.id VALUES (@contract,@name,0,NULL,NULL,N'',N'',NULL)", conn, tx))
-            {
-                insertSection.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-                insertSection.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = firstSectionName;
-                systemId = SqlInteger.RequireInt64(insertSection.ExecuteScalar());
-            }
+            if (!TryPlanSectionInsertion([], false, null, out var firstSection, out var planError))
+                throw new DBConcurrencyException(planError);
+            systemId = InsertSectionInTransaction(conn, tx, contractId, FirstSectionName, firstSection).Id;
             using var sectionLog = new SqlCommand(
                 "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id) " +
                 "VALUES (@time,@user,N'system',@id,N'create',@details,@contract,@object)", conn, tx);
             sectionLog.Parameters.Add("@time", SqlDbType.DateTime2).Value = DateTime.Now;
             sectionLog.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
             sectionLog.Parameters.Add("@id", SqlDbType.BigInt).Value = systemId;
-            sectionLog.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = $"{documentName}: {firstSectionName}";
+            sectionLog.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = $"{documentName}: {FirstSectionName}";
             sectionLog.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             sectionLog.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
-            sectionLog.ExecuteNonQuery();
+            if (SqlDmlCount.Execute(sectionLog) != 1)
+                throw new DBConcurrencyException("Не подтверждена запись истории первого раздела.");
         }
 
         var positions = new List<(long Id, long? Parent, int Order, bool OutOfKp)>();
@@ -113,25 +108,25 @@ public static partial class SqlServerDatabase
         }
 
         // Guard triggers forbid bare OUTPUT on the owned table.
-        // Keep legacy SQL unchanged; the isolated adapter verifies the final
-        // native row and audit marker after this ID capture.
+        // A first root also needs exact generated-ID shape for its aggregate readback.
         var owned = operation is not null;
+        var exactId = owned || createFirstSection;
         long id;
         using (var insert = new SqlCommand(
-            (owned ? "SET NOCOUNT ON; DECLARE @created table(id bigint NOT NULL); " : "") +
+            (exactId ? "SET NOCOUNT ON; DECLARE @created table(id bigint NOT NULL); " : "") +
             "INSERT INTO dbo.positions (system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price," +
             "purchase_price,note,extra_json,source_row,[order],out_of_kp,formulas,stage_src,area_manual," +
             "work_price,cost_note,cost_color,work_sell,work_cost) " +
-            (owned ? "OUTPUT INSERTED.id INTO @created " : "OUTPUT INSERTED.id ") +
+            (exactId ? "OUTPUT INSERTED.id INTO @created " : "OUTPUT INSERTED.id ") +
             "VALUES (@system,@parent,NULL,N'',N'',N'',N'шт',1,0,NULL,N'',N'',NULL,@at,0,N''," +
             "NULL,NULL,NULL,N'',N'',NULL,NULL)" +
-            (owned ? "; SELECT id FROM @created;" : ""), conn, tx))
+            (exactId ? "; SELECT id FROM @created;" : ""), conn, tx))
         {
             insert.Parameters.Add("@system", SqlDbType.BigInt).Value = systemId;
             insert.Parameters.Add("@parent", SqlDbType.BigInt).Value =
                 parentId is null ? DBNull.Value : (object)parentId.Value;
             insert.Parameters.Add("@at", SqlDbType.Int).Value = nextOrder;
-            if (!owned) id = SqlInteger.RequireInt64(insert.ExecuteScalar());
+            if (!exactId) id = SqlInteger.RequireInt64(insert.ExecuteScalar());
             else
             {
                 // OUTPUT is only a generated ID, not an after-trigger receipt.
@@ -158,13 +153,33 @@ public static partial class SqlServerDatabase
                 (operation is Guid op ? SqlActLifecycleCommand.CreationMarker(op) : "");
             log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             log.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
-            if (!owned) log.ExecuteNonQuery();
+            if (createFirstSection)
+            {
+                log.Parameters.Add("@system", SqlDbType.BigInt).Value = systemId;
+                log.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = FirstSectionName;
+                log.Parameters.Add("@parent", SqlDbType.BigInt).Value = DBNull.Value;
+                log.Parameters.Add("@order", SqlDbType.Int).Value = 0;
+                if (SqlDmlCount.Execute(log, VerifyFirstRootAndSectionSql) != 1)
+                    throw new DBConcurrencyException("Не подтверждена запись истории первой позиции.");
+            }
+            else if (!owned) log.ExecuteNonQuery();
             else if (SqlDmlCount.Execute(log) != 1)
                 throw new DBConcurrencyException("Не подтверждена запись истории новой позиции.");
         }
 
         return (id, systemId, nextOrder, null);
     }
+
+    private const string FirstSectionName = "Новый раздел";
+
+    // Final native readback after both creation audits, in the last existing
+    // DML batch. Any divergence aborts the caller transaction, not just focus.
+    private const string VerifyFirstRootAndSectionSql =
+        "IF NOT (" + FirstSectionMatchesSql + ") OR NOT EXISTS (" +
+        "SELECT 1 FROM dbo.positions p WHERE p.id=@id AND p.system_id=@system AND " +
+        SqlRootPositionInsertCommand.BlankPositionMatchesSql + ") OR EXISTS (" +
+        "SELECT 1 FROM dbo.positions WHERE system_id=@system AND id<>@id) " +
+        "THROW 51038,'Created first section or root differs from the empty document plan.',1; ";
 
     // Same native placement rule for legacy DML and immutable scoped intent.
     internal static (int Order, string? Error) PlanAddPosition(
