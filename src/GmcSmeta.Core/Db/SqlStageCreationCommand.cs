@@ -292,7 +292,8 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireIntent(intent);
-        var current = Read(conn, tx, original.FullId, original.Rest);
+        var beforeMoney = new List<SqlStageTargetCommand.StageMoney>();
+        var current = Read(conn, tx, original.FullId, original.Rest, allocationMoney: beforeMoney);
         if (current with { Members = original.Members } != original ||
             !current.Members.Select(m => (m.Id, m.Number, m.Rest))
                 .SequenceEqual(original.Members.Select(m => (m.Id, m.Number, m.Rest))))
@@ -315,7 +316,7 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
                 .OrderBy(m => m.Id).SequenceEqual(current.Members) ||
             ReadCreatedId(conn, tx, original.FullId, intent.OperationId) != id)
             throw new InvalidDataException("Созданный этап не соответствует операции.");
-        SqlServerStages.VerifyCreatedStage(conn, tx, original.FullId, id, original.Rest, distribution);
+        SqlServerStages.VerifyCreatedStage(conn, tx, original.FullId, id, original.Rest, distribution, beforeMoney);
         var change = intent.Changes.Single();
         return new(intent, [new(change.Target, change.Expected, change.Desired)]);
     }

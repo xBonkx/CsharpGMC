@@ -295,7 +295,7 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
         var after = SqlStageTargetCommand.ReadNative(conn, tx, s.FullId, restored.Id, default);
         var before = current.Money;
         var remaining = after.Stages.Where(m => m.Id != restored.Id).ToArray();
-        if (after.HasProtectedDocuments || remaining.Length != before.Stages.Count ||
+        if (after.HasProtectedDocuments || !after.PreservesIndependentParentMoney(before) || remaining.Length != before.Stages.Count ||
             !after.Mode.Equals(refreshParent ? SqlWriteValue.From("sum") : before.Mode) ||
             !after.Smr.Equals(refreshParent ? SqlWriteValue.From((double)expectedParent.Smr) : before.Smr) ||
             !after.Transport.Equals(refreshParent ? SqlWriteValue.From((double)expectedParent.Transport) : before.Transport))

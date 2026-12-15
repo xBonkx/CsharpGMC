@@ -18,7 +18,16 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
     internal sealed record StageMoney(long Id, bool Rest, bool Locked, string? Form,
         SqlWriteValue Target, SqlWriteValue Mode, SqlWriteValue Percent, SqlWriteValue Smr, SqlWriteValue Transport, SqlWriteValue Pnr);
     internal sealed record NativeMoney(SqlWriteValue Mode, SqlWriteValue Smr, SqlWriteValue Transport,
-        IReadOnlyList<StageMoney> Stages, bool HasProtectedDocuments);
+        IReadOnlyList<StageMoney> Stages, bool HasProtectedDocuments)
+    {
+        // Transaction-local witnesses only: the independent parent fields
+        // are not owned by stage money or lifecycle intents. Internal
+        // properties preserve the existing serialized display fingerprint.
+        internal SqlWriteValue ParentPnr { get; init; } = SqlWriteValue.From(null);
+        internal SqlWriteValue ParentPercent { get; init; } = SqlWriteValue.From(null);
+        internal bool PreservesIndependentParentMoney(NativeMoney before) =>
+            ParentPnr.Equals(before.ParentPnr) && ParentPercent.Equals(before.ParentPercent);
+    }
     internal sealed record FinancialOriginal(IReadOnlyList<SqlServerStages.StageSystemMoneyOriginal> Systems,
         SqlServerStages.StageMoneyInfo Display);
     internal sealed record DialogOriginal(Original Original, SqlWriteFeedCursor Cursor)
@@ -238,7 +247,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
                         JOIN dbo.positions p ON p.id=al.position_id
                         JOIN dbo.systems sy ON sy.id=p.system_id
                         WHERE sy.contract_id IN (@full,@stage))
-                    THEN 1 ELSE 0 END
+                    THEN 1 ELSE 0 END,pnr_amount,smr_percent
             FROM dbo.contracts WHERE id=@full;
             SELECT s.id,s.stage_rest,s.locked,s.form,s.stage_sum,s.smr_mode,s.smr_percent,s.smr_amount,s.transport_amount,s.pnr_amount,
                 CASE WHEN s.object_id=f.object_id AND s.kind=N'kp' AND s.base_contract_id IS NULL
@@ -259,6 +268,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         if (!reader.Read()) throw new SqlWriteDependencyException("Нет полного КП для расчёта суммы этапа.");
         var mode = ReadMoneyText(reader, 0); var smr = ReadMoneyNumber(reader, 1); var transport = ReadMoneyNumber(reader, 2);
         var protectedDocuments = reader.GetInt32(3) != 0;
+        var pnr = ReadMoneyNumber(reader, 4); var percent = ReadMoneyNumber(reader, 5);
         if (reader.Read() || !reader.NextResult())
             throw new SqlWriteDependencyException("Неоднозначный состав полного КП.");
         var rows = new List<StageMoney>();
@@ -271,7 +281,8 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         }
         if (reader.NextResult() || rows.Count(s => s.Id == stageId) != (expectStage ? 1 : 0))
             throw new SqlWriteDependencyException("Этап изменил принадлежность.");
-        return new(mode, smr, transport, Array.AsReadOnly(rows.ToArray()), protectedDocuments);
+        return new(mode, smr, transport, Array.AsReadOnly(rows.ToArray()), protectedDocuments)
+        { ParentPnr = pnr, ParentPercent = percent };
     }
 
     private static FinancialOriginal ReadFinance(SqlConnection conn, SqlTransaction tx,
@@ -443,7 +454,8 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
             throw new InvalidDataException("Расчёт денежных итогов полного КП не подтверждён.");
         var after = ReadNative(conn, tx, h, default);
         var expectedRows = current.Money.Stages.Select(s => s.Id == h.StageId ? expectedStage : s);
-        if (after.HasProtectedDocuments || !after.Stages.SequenceEqual(expectedRows) ||
+        if (after.HasProtectedDocuments || !after.PreservesIndependentParentMoney(current.Money) ||
+            !after.Stages.SequenceEqual(expectedRows) ||
             !after.Mode.Equals(refreshParent ? SqlWriteValue.From("sum") : current.Money.Mode) ||
             !after.Smr.Equals(refreshParent ? SqlWriteValue.From((double)expectedParent.Smr) : current.Money.Smr) ||
             !after.Transport.Equals(refreshParent ? SqlWriteValue.From((double)expectedParent.Transport) : current.Money.Transport))
