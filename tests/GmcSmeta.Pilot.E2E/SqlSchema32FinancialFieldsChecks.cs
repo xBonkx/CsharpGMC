@@ -987,7 +987,9 @@ internal static class SqlSchema32FinancialFieldsChecks
             }
             AV(SqlTotalsArticle.TransportAmount,triggerBasis.Value(SqlTotalsArticle.TransportAmount).Value);
             AV(SqlTotalsArticle.TransportCost,triggerBasis.Value(SqlTotalsArticle.TransportCost).Value);
-            Check(ReadCollateral()==collateralBefore,"Faulted article altered discount or untouched transport note.");
+            var collateralAfter=ReadCollateral();
+            Check(collateralAfter.Discount.Equals(collateralBefore.Discount) && collateralAfter.Note.Equals(collateralBefore.Note),
+                "Faulted article altered discount or untouched transport note.");
         }
         Pass("s1_schema32_article_rejects_trigger_rewritten_and_collateral_amounts");
 
