@@ -2643,7 +2643,7 @@ internal static class SqlSchema32ActChargeChecks
         var sharedClearedAck=LinkedApply(sharedCleared);
         Check(ExtraEditGraph(sharedId).FixedExtras.Single(l=>l.PositionId==sharedId) is {Formula:"",Quantity:var sharedPlain} &&
             sharedPlain.Equals(SqlWriteValue.From(4.75d)) &&
-            ExtraEditGraph(sharedId).LinkedExtraEvidence!.Peers.SequenceEqual(linkedSharedBefore.LinkedExtraEvidence.Peers),
+            ExtraEditGraph(sharedId).LinkedExtraEvidence!.Peers.SequenceEqual(sharedNativeEvidence.Peers),
             "Clearing a linked shared formula lost native quantity or signed peer.");
         LinkedApply(sharedCleared.CreateInverse(session,sharedClearedAck,Guid.NewGuid()));
         LinkedApply(sharedChanged.CreateInverse(session,sharedChangedAck,Guid.NewGuid()));
@@ -2654,7 +2654,7 @@ internal static class SqlSchema32ActChargeChecks
         var sharedSourceAfter=ExtraEditGraph(sharedId);
         Check(sharedSourceAfter.LinkedExtraEvidence!.Positions.Single(p=>p.Id==sharedId).Qty==8.125d &&
             sharedSourceAfter.FixedExtras.Single(l=>l.PositionId==sharedId).Quantity.Equals(SqlWriteValue.From(5.125d)) &&
-            sharedSourceAfter.LinkedExtraEvidence.Peers.SequenceEqual(linkedSharedBefore.LinkedExtraEvidence.Peers),
+            sharedSourceAfter.LinkedExtraEvidence.Peers.SequenceEqual(sharedNativeEvidence.Peers),
             "Ordinary source edit changed signed shared extra evidence.");
         // Clear an ordinary source and its shared extra in one transaction.
         // The signed peer keeps its original quantity and physical line.

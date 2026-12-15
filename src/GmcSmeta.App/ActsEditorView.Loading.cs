@@ -233,10 +233,7 @@ public partial class ActsEditorView
                     // persisted assignment; absence of evidence is different.
                     linkedGroup = (member.ExplicitKs3Group, member.ExplicitKs3Date);
                     if (requireLinkedReportProof && target.ExpectedReportLines is { } reportLines)
-                    {
                         SqlServerKsPrintData.RequireLinkedReportLines(conn,tx,contractId,target.ActId,reportLines,ct);
-                        linkedReportLinesConfirmed = true;
-                    }
                 }
             }
             if(checkpoint.Unchanged)
@@ -247,6 +244,12 @@ public partial class ActsEditorView
             var (totals,rules)=Totals.ReadOneWithRules(conn,contractId,ct,tx,32);
             if(totals is null) throw new InvalidOperationException("Договор КС не найден.");
             var (sheet,details,shared)=ReadActProjection(conn,contractId,id,totals,rules,ct,tx,32);
+            if (requireLinkedReportProof && linked?.ExpectedReportLines is { } displayedLines)
+            {
+                if (sheet is null || !SqlServerKsPrintData.SameLinkedReportSheet(displayedLines,sheet.Positions,ct))
+                    throw new SqlWriteDependencyException("Строки КС-3 не совпадают с листом КС-2. Откройте КС-3 заново.");
+                linkedReportLinesConfirmed = true;
+            }
             var inputs=editable && sheet is not null && details is { ContractLocked:false }
                 ? ReadScopedActInputs(conn,tx,contractId,id,sheet,details,totals,acts,ct,checkpoint.EnabledKinds) : null;
             var create=editable && SqlActLifecycleCommand.IsCreationAdmitted(conn,tx,contractId,ct);

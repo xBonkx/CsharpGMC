@@ -352,6 +352,33 @@ public static partial class SqlServerKsPrintData
         return true;
     }
 
+    // The print query can still return a line for a position that has become a
+    // component; ActSheet only displays root positions. Prove the same closed
+    // rows in the actual editor projection, skipping unclosed estimate rows.
+    // Numbering and section captions intentionally belong to each view.
+    internal static bool SameLinkedReportSheet(IReadOnlyList<Line> expected,
+        IReadOnlyList<SqlServerActs.ActSheetRow> positions, CancellationToken token)
+    {
+        var remaining = new Dictionary<long, Line>(expected.Count);
+        foreach (var line in expected)
+        {
+            token.ThrowIfCancellationRequested();
+            if (line.Witness is not { PositionId: > 0, ActLineId: > 0 } witness ||
+                !remaining.TryAdd(witness.PositionId, line))
+                return false;
+        }
+        foreach (var row in positions)
+        {
+            token.ThrowIfCancellationRequested();
+            if (row.LineId is not long id) continue;
+            if (!remaining.Remove(row.PositionId, out var line) || line.Witness!.Value.ActLineId != id ||
+                line.SystemId != row.SystemId || line.OutsideKp != row.OutOfKp ||
+                line.Quantity != row.LineQty || line.Price != row.LinePrice || line.WorkPrice != row.LineWorkPrice)
+                return false;
+        }
+        return remaining.Count == 0;
+    }
+
     private static (IReadOnlyList<Line> Lines, IReadOnlyList<Section> Sections) ReadPrintRows(
         SqlConnection conn, IReadOnlyList<long> ids, long[] docIds, bool readSections,
         CancellationToken token, SqlTransaction? transaction)

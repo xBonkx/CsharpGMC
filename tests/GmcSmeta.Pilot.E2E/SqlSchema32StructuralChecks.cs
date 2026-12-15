@@ -1785,7 +1785,7 @@ internal static class SqlSchema32StructuralChecks
                     Check(!reader.Read()&&!reader.NextResult(),"Ambiguous bulk source fixture.");
                 }
                 var largeStage=SqlServerStages.ApplyCreateStage(conn,tx,doc);
-                using(var allocate=new SqlCommand("""
+                using(var allocateLargeFixture=new SqlCommand("""
                     INSERT dbo.systems(contract_id,name,[order],heading,source_num,stage_sys_src)
                     SELECT @stage,name,[order],heading,N'',id FROM dbo.systems WHERE id=@system;
                     DECLARE @target bigint=CONVERT(bigint,SCOPE_IDENTITY());
@@ -1798,22 +1798,22 @@ internal static class SqlSchema32StructuralChecks
                     WHERE c.system_id=@system AND c.parent_id IS NOT NULL;
                     """,conn,tx))
                 {
-                    allocate.Parameters.Add("@stage",SqlDbType.BigInt).Value=largeStage;
-                    allocate.Parameters.Add("@system",SqlDbType.BigInt).Value=sourceSystem;
-                    allocate.ExecuteNonQuery();
+                    allocateLargeFixture.Parameters.Add("@stage",SqlDbType.BigInt).Value=largeStage;
+                    allocateLargeFixture.Parameters.Add("@system",SqlDbType.BigInt).Value=sourceSystem;
+                    allocateLargeFixture.ExecuteNonQuery();
                 }
-                var largeBasis=SqlStageAllocationCommand.Read(conn,tx,doc,[largeStage],null);
-                Check(largeBasis.Rows.Count==largeRoots && largeBasis.Rows.All(r=>
+                var largeClearBasis=SqlStageAllocationCommand.Read(conn,tx,doc,[largeStage],null);
+                Check(largeClearBasis.Rows.Count==largeRoots && largeClearBasis.Rows.All(r=>
                     r.Source.Count==2 && r.Destination(largeStage).Count==2),
                     "Missing native bulk root/component fixture.");
                 var largeClear=SqlStageAllocationCommand.CreateClearOwnedSchema32(
-                    nonce,largeBasis,largeStage,Guid.NewGuid(),session)
+                    nonce,largeClearBasis,largeStage,Guid.NewGuid(),session)
                     ?? throw new InvalidOperationException("Missing large clear command.");
                 var largeReceipt=largeClear.Apply(conn,tx,largeClear.Intent);
-                var largeReadback=largeClear.ReadReceiptValues(conn,tx,default);
+                var largeClearReadback=largeClear.ReadReceiptValues(conn,tx,default);
                 var largeDistribution=SqlServerStages.ReadStageDistributionCore(conn,doc,tx,default);
                 Check(largeReceipt.Changes.Count==4*largeRoots && largeReceipt.Changes.All(c=>
-                    largeReadback.TryGetValue(c.Target,out var value) && value.Equals(c.After)) &&
+                    largeClearReadback.TryGetValue(c.Target,out var value) && value.Equals(c.After)) &&
                     largeDistribution.Rows.Count==largeRoots &&
                     largeDistribution.Rows.All(r=>r.PerStage.Single()==0m && r.Rest==10m),
                     "Large clear lost a root, component, receipt or derived remainder.");
@@ -2055,7 +2055,7 @@ internal static class SqlSchema32StructuralChecks
         Pass("s1_schema32_stage_restore_exact_snapshot_new_ids_and_overrun_rollback");
         // Independent, already-deleted records are the only permanent-discard
         // candidates. Seed them as explicit synthetic fixture evidence.
-        long discardId, objectDiscardId, protectedId;
+        long discardId, objectDiscardId, protectedDiscardId;
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
@@ -2079,7 +2079,7 @@ internal static class SqlSchema32StructuralChecks
             objectDiscardId=Seed("object","""
                 {"objects":[{"id":900000003,"archived":false}],"contracts":[]}
                 """);
-            protectedId=Seed("contract","""
+            protectedDiscardId=Seed("contract","""
                 {"contracts":[{"id":900000002,"object_id":900000003,"kind":"kp","locked":false}],"acts":[{"id":1}]}
                 """);
             tx.Commit();
@@ -2090,7 +2090,7 @@ internal static class SqlSchema32StructuralChecks
             Await(SqlTrashForgetCommand.CaptureOwnedEntryAsync(cs,nonce,Shown(id),epoch)),Guid.NewGuid(),owner);
         try
         {
-            _=Forget(protectedId,session);
+            _=Forget(protectedDiscardId,session);
             throw new Exception("Protected act snapshot admitted for permanent deletion.");
         }
         catch(InvalidOperationException) { }
@@ -2134,7 +2134,7 @@ internal static class SqlSchema32StructuralChecks
         Applied(forgetObject.Intent,forgetObject);
         var remainingTrash=Await(SqlServerTrash.ReadOwnedStageEntriesAsync(cs,nonce,creationParent,epoch,includeStandalone:true));
         Check(!remainingTrash.Any(e=>e.Id==discardId || e.Id==objectDiscardId) &&
-            remainingTrash.Any(e=>e.Id==protectedId),"Permanent discard changed another protected snapshot.");
+            remainingTrash.Any(e=>e.Id==protectedDiscardId),"Permanent discard changed another protected snapshot.");
         Pass("s1_schema32_trash_forget_exact_standalone_receipt_and_protected_snapshot");
         // Use the real trash capture on isolated synthetic rows rather than a
         // shortened hand-authored JSON; exact restore requires every column.
@@ -2409,7 +2409,7 @@ internal static class SqlSchema32StructuralChecks
         var legalTrash=Await(SqlServerTrash.ReadOwnedStageEntriesAsync(cs,nonce,legalParent,epoch)).Single();
         var globalTrash=Await(SqlServerTrash.ReadOwnedStageEntriesAsync(cs,nonce,0,epoch,includeStandalone:true));
         Check(globalTrash.Single(e=>e.Id==legalTrash.Id).StageOf==legalParent &&
-            globalTrash.Any(e=>e.Id==protectedId && e.StageOf is null),
+            globalTrash.Any(e=>e.Id==protectedDiscardId && e.StageOf is null),
             "Global owned trash omitted a stage or a protected standalone entry.");
         SqlStageRestoreCommand RestoreLegal(Guid owner)=>SqlStageRestoreCommand.CreateOwnedSchema32(nonce,
             Await(SqlStageRestoreCommand.CaptureOwnedEntryAsync(cs,nonce,legalTrash,legalParent,epoch)),Guid.NewGuid(),owner);

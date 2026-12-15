@@ -201,7 +201,7 @@ internal static class SqlSchema32NumericChecks
                 ? SqlPositionNumericField.PurchasePrice : SqlPositionNumericField.Quantity;
             var peerOriginal=Read(logicalId,peerField);
             var peerChange=Make(peerOriginal,Equals(peerOriginal.Price.Value,72d) ? "8*11" : "8*9",peer);
-            var peerAck=Applied(peerChange);
+            var formulaPeerAck=Applied(peerChange);
             var peerAfter=Read(logicalId,peerField);
             var clearInput=field==SqlPositionNumericField.PurchasePrice ? "" : "221";
             var clearFormula=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,displayed,Guid.NewGuid(),session,
@@ -220,19 +220,19 @@ internal static class SqlSchema32NumericChecks
             Check(Execute(staleClear).State==SqlWriteExecutionState.Rejected,
                 "Formula clear accepted a stale same-key original.");
             var undoClear=clearFormula.CreateInverse(session,clearAck,Guid.NewGuid());
-            var undoAck=Applied(undoClear);
+            var formulaClearUndoAck=Applied(undoClear);
             Value(logicalId,field,221d,"13*17");
-            var redoClear=undoClear.CreateInverse(session,undoAck,Guid.NewGuid());
+            var redoClear=undoClear.CreateInverse(session,formulaClearUndoAck,Guid.NewGuid());
             var redoAck=Applied(redoClear);
             Check(Read(logicalId,field).FormulaEvidence.Value is null,"Redo did not remove the formula.");
             Applied(redoClear.CreateInverse(session,redoAck,Guid.NewGuid()));
             Applied(setFormula.CreateInverse(session,setAck,Guid.NewGuid()));
-            var restored=Read(logicalId,field);
+            var restoredFormula=Read(logicalId,field);
             var peerStill=Read(logicalId,peerField);
-            Check(restored.Price.Equals(before.Value) && restored.FormulaEvidence.Equals(before.FormulaEvidence) &&
+            Check(restoredFormula.Price.Equals(before.Value) && restoredFormula.FormulaEvidence.Equals(before.FormulaEvidence) &&
                 peerStill.Price.Equals(peerAfter.Price) && peerStill.FormulaEvidence.Equals(peerAfter.FormulaEvidence),
                 "Formula history lost the original or changed the peer key.");
-            Applied(peerChange.CreateInverse(peer,peerAck,Guid.NewGuid()));
+            Applied(peerChange.CreateInverse(peer,formulaPeerAck,Guid.NewGuid()));
         }
         Pass("s1_schema32_kp_formula_clear_four_fields_peer_key_and_exact_history");
 
@@ -247,16 +247,16 @@ internal static class SqlSchema32NumericChecks
             var expected=desired=="123.456" ? 123.456d : 234.567d;
             var command=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,displayed,Guid.NewGuid(),session,
                 desired,requireInEstimate:true);
-            var stale=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,displayed,Guid.NewGuid(),peer,
+            var staleSummaryCell=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,displayed,Guid.NewGuid(),peer,
                 "345.678",requireInEstimate:true);
             var applied=Applied(command);
             Value(logicalId,field,expected);
-            Check(Execute(stale).State==SqlWriteExecutionState.Rejected,
+            Check(Execute(staleSummaryCell).State==SqlWriteExecutionState.Rejected,
                 "Single Summary numeric edit accepted an outdated displayed original: "+field);
             Value(logicalId,field,expected);
             Applied(command.CreateInverse(session,applied,Guid.NewGuid()));
-            var restored=Read(logicalId,field);
-            Check(restored.Price.Equals(displayed.Value) && restored.FormulaEvidence.Equals(displayed.FormulaEvidence),
+            var restoredSummaryCell=Read(logicalId,field);
+            Check(restoredSummaryCell.Price.Equals(displayed.Value) && restoredSummaryCell.FormulaEvidence.Equals(displayed.FormulaEvidence),
                 "Single Summary numeric inverse lost exact original: "+field);
         }
         Pass("s1_schema32_summary_single_inline_five_fields_conflict_and_inverse");

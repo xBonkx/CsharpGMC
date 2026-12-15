@@ -6,6 +6,26 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlWriteFeedCheckpointTests
 {
     [Fact]
+    public void ReconnectRejectsIncompatibleDisplayedAndObservedCursorsBeforeStartingSql()
+    {
+        var epoch = Guid.NewGuid();
+        var displayed = new SqlWriteFeedCursor(epoch, 10, 2, 123);
+        foreach (var observed in new SqlWriteFeedCursor[]
+        {
+            new(Guid.NewGuid(), 15, 2, 123),
+            new(epoch, 15, 3, 123),
+            new(epoch, 15, 2, 124),
+            new(epoch, 10, 2, 123, 20, 15, Guid.NewGuid())
+        })
+        {
+            // With a probe but no capability cache, reconnect still requires
+            // both cursors to describe one completed journal generation.
+            Assert.Throws<SqlWriteDependencyException>(() =>
+                SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(null!, null!, default, displayed, observed));
+        }
+    }
+
+    [Fact]
     public void CheckpointPreservesCompletedAndPartialWatermarksAndRejectsDamage()
     {
         var epoch = Guid.Parse("00112233-4455-6677-8899-aabbccddeeff");

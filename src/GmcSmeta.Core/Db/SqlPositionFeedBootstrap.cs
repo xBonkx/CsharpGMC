@@ -92,10 +92,13 @@ internal static class SqlFeedSnapshot
     // Reuse the same coherent bootstrap for owners which can prove that an
     // entire feed window leaves their displayed projection unchanged. Never
     // use a no-change shortcut for a strict dependent read (displayed).
+    // Both cursors are accepted observations of this owner; probeKinds only
+    // enables cached projection reuse, never relaxes the journal floor.
     internal static OwnedProjectionCheckpoint CaptureOwnedProjectionCheckpoint(SqlConnection conn,
         SqlTransaction tx, CancellationToken token, SqlWriteFeedCursor? displayed = null,
         SqlWriteFeedCursor? probeCursor = null, IReadOnlySet<string>? probeKinds = null)
     {
+        var recoveryBasis = RequireRecoveryBasis(displayed, probeCursor);
         var historyLost = false;
         if (displayed is null && probeCursor is not null && probeKinds is not null)
         {
@@ -110,7 +113,7 @@ internal static class SqlFeedSnapshot
                     historyLost);
             }
         }
-        var cursor = CaptureSchema32ReadCursor(conn, tx, token, displayed, out var minimum);
+        var cursor = CaptureSchema32ReadCursor(conn, tx, token, recoveryBasis, out var minimum);
         historyLost |= CannotRetainHistory(cursor, displayed, minimum) ||
             CannotRetainHistory(cursor, probeCursor, minimum);
         return new(cursor, ReadEnabledSchema32Kinds(conn, tx, token), false, historyLost);

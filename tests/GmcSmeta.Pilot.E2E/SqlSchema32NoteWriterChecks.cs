@@ -847,8 +847,8 @@ internal static class SqlSchema32NoteWriterChecks
         Check(SqlWriteReceipt.IsConfirmed(session,purchasedPaint.Intent,purchasedPaintAck) &&
             Equals(CaptureKpColors(contract,purchasedId).Single().OriginalNote.Value,"#ABCDEF"),
             "Independent procurement row could not be colored in KP.");
-        var purchasedColorUndo=purchasedPaint.CreateInverse(session,purchasedPaintAck,Guid.NewGuid());
-        Check(SqlWriteReceipt.IsConfirmed(session,purchasedColorUndo.Intent,Execute(purchasedColorUndo)) &&
+        var purchasedPaintUndo=purchasedPaint.CreateInverse(session,purchasedPaintAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,purchasedPaintUndo.Intent,Execute(purchasedPaintUndo)) &&
             CaptureKpColors(contract,purchasedId).Single().OriginalNote.Equals(purchasedColor.OriginalNote) &&
             CaptureEstimateNote(purchasedId).OriginalNote.Equals(purchasedNote.OriginalNote),
             "KP procurement color inverse changed note or native color.");
@@ -1839,7 +1839,7 @@ internal static class SqlSchema32NoteWriterChecks
         {
             using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
             SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
-            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteScopeLockMode.Exclusive)]));
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
             using var cmd=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=@enabled WHERE kind=@kind AND protocol_version=2",conn,tx);
             cmd.Parameters.Add("@enabled",SqlDbType.Bit).Value=enabled;
             cmd.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=signatureKind;

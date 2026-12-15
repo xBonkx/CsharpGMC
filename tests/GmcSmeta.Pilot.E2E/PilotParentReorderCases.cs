@@ -54,16 +54,22 @@ internal static class PilotParentReorderCases
                 FROM dbo.systems sy JOIN inserted i ON sy.contract_id=i.contract_id
                 WHERE sy.id={other} AND i.entity=N'system' AND i.action=N'create'
                   AND i.details LIKE N'%QA-SYS-FAULT-PEER-MONEY';
+                UPDATE log SET details=log.details+N' '
+                FROM dbo.change_log log JOIN inserted i ON log.id=i.id
+                WHERE i.entity=N'system' AND i.action=N'create'
+                  AND i.contract_id={p.SmallContract} AND i.details LIKE N'%QA-SYS-FAULT-AUDIT';
             END;
             """);
         try
         {
-            foreach (var name in new[] { "QA-SYS-FAULT-NEW", "QA-SYS-FAULT-PEER-NAME", "QA-SYS-FAULT-PEER-MONEY" })
+            foreach (var name in new[] { "QA-SYS-FAULT-NEW", "QA-SYS-FAULT-PEER-NAME", "QA-SYS-FAULT-PEER-MONEY", "QA-SYS-FAULT-AUDIT" })
             {
                 var refused = false;
                 try { SqlServerDatabase.AddSection(cs, p.SmallContract, name, false, null, creationRev); }
                 catch (System.Data.DBConcurrencyException ex) when
-                    (ex.Message.Contains("SQL не подтвердил точный результат создания раздела.", StringComparison.Ordinal))
+                    (ex.Message == (name == "QA-SYS-FAULT-AUDIT"
+                        ? "SQL не подтвердил точный аудит создания раздела."
+                        : "SQL не подтвердил точный результат создания раздела."))
                 { refused = true; }
                 PilotRunner.Check(refused && SystemTree() == creationBefore && p.Revision() == creationRev &&
                     PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.change_log") == auditBefore,

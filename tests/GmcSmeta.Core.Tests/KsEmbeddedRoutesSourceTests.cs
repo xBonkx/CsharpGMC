@@ -144,7 +144,7 @@ public sealed class KsEmbeddedRoutesSourceTests
         var print = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerKsPrintData.cs"));
         var gate = print.IndexOf("!string.Equals(KsWorkspaceProjection.GroupKey(act),expectedGroup,StringComparison.Ordinal)", StringComparison.Ordinal);
         Assert.True(gate >= 0);
-        Assert.True(print.IndexOf("return read(conn,tx,scope,ct);", gate, StringComparison.Ordinal) > gate);
+        Assert.True(print.IndexOf("return read(conn,tx,scope,cursor,ct);", gate, StringComparison.Ordinal) > gate);
     }
 
     [Fact]
@@ -196,6 +196,49 @@ public sealed class KsEmbeddedRoutesSourceTests
 
 
     [Fact]
+    public void LinkedReportProofAlsoChecksTheSheetBeforeCompletingTheSnapshot()
+    {
+        var source = Source("ActsEditorView.Loading.cs");
+        var sheet = source.IndexOf("var (sheet,details,shared)=ReadActProjection(conn,contractId,id,totals,rules,ct,tx,32)", StringComparison.Ordinal);
+        var proof = source.IndexOf("SqlServerKsPrintData.SameLinkedReportSheet", StringComparison.Ordinal);
+        var publishProof = source.IndexOf("linkedReportLinesConfirmed = true", StringComparison.Ordinal);
+        Assert.True(sheet >= 0 && proof > sheet && publishProof > proof);
+        Assert.Contains("requireLinkedReportProof && linked?.ExpectedReportLines", source[sheet..proof]);
+    }
+
+    [Fact]
+    public void LinkedReportSheetRequiresEveryClosedRowAndAllowsSubsectionsAndExtras()
+    {
+        static GmcSmeta.Core.Db.SqlServerKsPrintData.Line Print(long position, long id, long system, decimal qty, bool extra) =>
+            new(7, "Раздел", "Материал", "шт", "source", qty, 10m, 4m, extra, SystemId: system)
+            { Witness = new(position, id, null, null, null, null) };
+        static GmcSmeta.Core.Db.SqlServerActs.ActSheetRow Row(long position, long? id, long system, decimal qty, bool extra) =>
+            new(position, system, "different view number", "Материал", "шт", 0m, 0m, 0m, extra,
+                "", id, qty, "", 10m, 4m, 0m, 0m, false);
+
+        var expected = new[] { Print(1, 21, 2, 2m, false), Print(2, 22, 3, 3m, true) };
+        var first = Row(1, 21, 2, 2m, false);
+        var extra = Row(2, 22, 3, 3m, true);
+        var unclosed = Row(3, null, 2, 0m, false);
+        bool Matches(params GmcSmeta.Core.Db.SqlServerActs.ActSheetRow[] positions)
+        {
+            var numbered = GmcSmeta.Core.Domain.KsActSheetProjection.NumberRows(
+                new (long, string, long)[] { (2, "Раздел", 0), (3, "Подраздел", 2) }, positions, false);
+            return GmcSmeta.Core.Db.SqlServerKsPrintData.SameLinkedReportSheet(expected, numbered.Rows, default);
+        }
+
+        Assert.True(Matches(first, unclosed, extra));
+        Assert.False(Matches(first, unclosed)); // Linked print row hidden by the root-only editor query.
+        Assert.False(Matches(first, unclosed, extra with { LineId = 99 }));
+        Assert.False(Matches(first, extra with { PositionId = 3 }));
+        Assert.False(Matches(first, extra with { SystemId = 2 }));
+        Assert.False(Matches(first, extra, extra));
+        Assert.False(GmcSmeta.Core.Db.SqlServerKsPrintData.SameLinkedReportSheet(
+            new[] { expected[0], Print(1, 23, 2, 2m, false) }, new[] { first, first with { LineId = 23 } }, default));
+        Assert.False(Matches(first with { LineQty = 1m }, extra with { LineQty = 4m })); // Equal total.
+    }
+
+    [Fact]
     public void LinkedReportLinesRejectEqualAggregateChangesAndMissingNativeEvidence()
     {
         static GmcSmeta.Core.Db.SqlServerKsPrintData.Line Row(long position, long line, decimal qty) =>
@@ -240,8 +283,8 @@ public sealed class KsEmbeddedRoutesSourceTests
         var linkedPopup = host[host.IndexOf("private bool OpenOwnedLinkedKs2(", StringComparison.Ordinal)
             ..host.IndexOf("private Window CreateOwnedKsWindow(", StringComparison.Ordinal)];
         Assert.Contains("_ownedKs2LaunchCursor is not { IsPartial: false } launchFloor", linkedPopup);
-        Assert.Contains("target.Cursor.IsCompletedContinuationOf(launchFloor) ? target.Cursor", linkedPopup);
-        Assert.Contains("launchFloor.IsCompletedContinuationOf(target.Cursor) ? launchFloor : null", linkedPopup);
+        Assert.Contains("targetFloor.IsCompletedContinuationOf(launchFloor) ? targetFloor", linkedPopup);
+        Assert.Contains("launchFloor.IsCompletedContinuationOf(targetFloor) ? launchFloor : null", linkedPopup);
         Assert.Contains("if (readFloor is null) return false;", linkedPopup);
         var hostFloor = linkedPopup.IndexOf("!ReferenceEquals(launchFloor, _ownedKs2LaunchCursor)", StringComparison.Ordinal);
         var beforeShow = linkedPopup.IndexOf("if (StaleTarget() || !EmbeddedEditor.TryCommitWorkspaceNavigation()",

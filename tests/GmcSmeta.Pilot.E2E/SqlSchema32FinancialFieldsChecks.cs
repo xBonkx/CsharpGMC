@@ -1320,7 +1320,7 @@ internal static class SqlSchema32FinancialFieldsChecks
         // or unrelated position input. No new submissions after the conflict.
         var staleCost=P(id,SqlProcurementField.FactCost);
         var staleProc=Proc(staleCost,"127");
-        var independentArticle=Article(A(),SqlTotalsArticle.OtherCost,29m);
+        var queuedIndependentArticle=Article(A(),SqlTotalsArticle.OtherCost,29m);
         var noteOriginal=SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[((long)contract,row+500)])[0];
         var independentNote=SqlSchema32NoteCommand.Create(nonce,noteOriginal,Guid.NewGuid(),session,"mixed FIFO");
         SaveP(Proc(staleCost,"128",peer));
@@ -1329,7 +1329,7 @@ internal static class SqlSchema32FinancialFieldsChecks
         var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(session,epoch,
             command=>Task.FromResult(SqlWriteExecutor.ExecutePrepared(cs,command))));
         var first=queue.EnqueueScoped(SqlWriteExecutor.Prepare(staleProc.Intent,staleProc),orderGate.Reserve());
-        var second=queue.EnqueueScoped(SqlWriteExecutor.Prepare(independentArticle.Intent,independentArticle),orderGate.Reserve());
+        var second=queue.EnqueueScoped(SqlWriteExecutor.Prepare(queuedIndependentArticle.Intent,queuedIndependentArticle),orderGate.Reserve());
         var third=queue.EnqueueScoped(SqlWriteExecutor.Prepare(independentNote.Intent,independentNote),orderGate.Reserve());
         hold.Dispose();
         var receipts=Task.WhenAll(first,second,third).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();

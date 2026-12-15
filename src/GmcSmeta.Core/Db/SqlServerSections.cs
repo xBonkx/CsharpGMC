@@ -160,19 +160,29 @@ public static partial class SqlServerDatabase
         var inserted = InsertSectionInTransaction(conn, tx, contractId, cleanName, plan);
         var id = inserted.Id;
 
-        using (var log = new SqlCommand(
-            "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id) " +
-            "VALUES (@time,@user,N'system',@id,N'create',@details,@contract,@object)", conn, tx))
+        var details = subsection ? $"{title}: {plan.ParentName} › {cleanName}" : $"{title}: {cleanName}";
+        long auditId;
+        using (var log = new SqlCommand("""
+            DECLARE @audit table (id bigint NOT NULL);
+            INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id)
+            OUTPUT INSERTED.id INTO @audit
+            VALUES (@time,@user,N'system',@id,N'create',@details,@contract,@object);
+            SELECT id FROM @audit;
+            """, conn, tx))
         {
             log.Parameters.Add("@time", SqlDbType.DateTime2).Value = DateTime.Now;
             log.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
             log.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-            log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = subsection
-                ? $"{title}: {plan.ParentName} › {cleanName}" : $"{title}: {cleanName}";
+            log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = details;
             log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             log.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
-            if (SqlDmlCount.Execute(log) != 1)
-                throw new DBConcurrencyException("Не удалось записать аудит создания раздела.");
+            using var auditReader = log.ExecuteReader();
+            if (auditReader.FieldCount != 1 || auditReader.GetName(0) != "id" ||
+                auditReader.GetFieldType(0) != typeof(long) || !auditReader.Read() || auditReader.IsDBNull(0))
+                throw new DBConcurrencyException("Не подтверждён ID аудита создания раздела.");
+            auditId = SqlInteger.ReadInt64(auditReader, 0);
+            if (auditId <= 0 || auditReader.Read() || auditReader.NextResult())
+                throw new DBConcurrencyException("Неоднозначный ID аудита создания раздела.");
         }
 
         var identity = $"{Environment.UserName}@{Environment.MachineName}#{Environment.ProcessId}";
@@ -186,7 +196,7 @@ public static partial class SqlServerDatabase
         }
         // Audit/revision triggers run after the insertion kernel's own checks.
         // Confirm their final effect before making any receipt or COMMIT visible.
-        VerifySectionInsertion(conn, tx, contractId, objectId, cleanName, original, inserted);
+        VerifySectionInsertion(conn, tx, contractId, objectId, cleanName, original, inserted, auditId, details);
         var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, currentRev, newRev, before);
         tx.Commit();
         return new InsertSectionResult(true, id, null, newRev) { WriteReceipt = receipt };
@@ -210,7 +220,7 @@ public static partial class SqlServerDatabase
     // the final rows instead of retaining a second document snapshot.
     internal static void VerifySectionInsertion(SqlConnection conn, SqlTransaction tx,
         long contractId, long objectId, string cleanName, IReadOnlyList<SectionEntry> original,
-        SectionInsertionEvidence inserted)
+        SectionInsertionEvidence inserted, long auditId, string details)
     {
         if (inserted.OrderedRows.Count != original.Count + 1)
             throw new DBConcurrencyException("Некорректная квитанция создания раздела.");
@@ -229,10 +239,21 @@ public static partial class SqlServerDatabase
               AND NOT EXISTS (SELECT 1 FROM dbo.systems linked WITH (HOLDLOCK) WHERE linked.parent_id=@id)
               AND NOT EXISTS (SELECT 1 FROM dbo.systems linked WITH (HOLDLOCK) WHERE linked.stage_sys_src=@id)
             ORDER BY sy.[order],sy.id;
+            SELECT log.id FROM dbo.change_log log WITH (HOLDLOCK)
+            WHERE log.id=@audit AND log.entity_id=@id
+              AND log.contract_id=@contract AND log.object_id=@object
+              AND DATALENGTH(log.entity)=DATALENGTH(N'system')
+              AND CONVERT(varbinary(max),log.entity)=CONVERT(varbinary(max),N'system')
+              AND DATALENGTH(log.action)=DATALENGTH(N'create')
+              AND CONVERT(varbinary(max),log.action)=CONVERT(varbinary(max),N'create')
+              AND DATALENGTH(log.details)=DATALENGTH(@details)
+              AND CONVERT(varbinary(max),log.details)=CONVERT(varbinary(max),@details);
             """, conn, tx);
         cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
         cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = inserted.Id;
+        cmd.Parameters.Add("@audit", SqlDbType.BigInt).Value = auditId;
+        cmd.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = details;
         using var reader = cmd.ExecuteReader();
         for (var order = 0; order < inserted.OrderedRows.Count; order++)
         {
@@ -246,8 +267,12 @@ public static partial class SqlServerDatabase
                 actual.Order != order || actual.Native != expectedNative)
                 throw new DBConcurrencyException("SQL не подтвердил точный результат создания раздела.");
         }
-        if (reader.Read() || reader.NextResult())
-            throw new DBConcurrencyException("SQL вернул лишние разделы или результаты при подтверждении создания.");
+        if (reader.Read())
+            throw new DBConcurrencyException("SQL вернул лишние разделы при подтверждении создания.");
+        if (!reader.NextResult() || reader.FieldCount != 1 || reader.GetName(0) != "id" ||
+            !reader.Read() || reader.IsDBNull(0) || SqlInteger.ReadInt64(reader, 0) != auditId ||
+            reader.Read() || reader.NextResult())
+            throw new DBConcurrencyException("SQL не подтвердил точный аудит создания раздела.");
     }
 
     // Caller owns admission, locked originals, audit and the transaction outcome.

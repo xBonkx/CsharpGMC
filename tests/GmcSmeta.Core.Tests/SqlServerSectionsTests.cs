@@ -152,8 +152,9 @@ public sealed class SqlServerSectionsTests
         Assert.Contains("RequireDocumentBaseline(conn, tx", wrapper);
         Assert.Contains("KpArchiveExistsForContractSql", wrapper);
         Assert.Contains("INSERT INTO dbo.change_log", wrapper);
-        Assert.Contains("SqlDmlCount.Execute(log)", wrapper);
-        var terminal = wrapper.IndexOf("VerifySectionInsertion(conn, tx, contractId, objectId, cleanName, original, inserted)", StringComparison.Ordinal);
+        Assert.Contains("OUTPUT INSERTED.id INTO @audit", wrapper);
+        Assert.Contains("auditReader.NextResult()", wrapper);
+        var terminal = wrapper.IndexOf("VerifySectionInsertion(conn, tx, contractId, objectId, cleanName, original, inserted,", StringComparison.Ordinal);
         Assert.True(terminal > wrapper.IndexOf("SqlDmlCount.Execute(update)", StringComparison.Ordinal));
         Assert.True(terminal < wrapper.IndexOf("DocumentWriteReceipt(conn, tx", StringComparison.Ordinal));
         Assert.Contains("DocumentWriteReceipt(conn, tx", wrapper);
@@ -179,6 +180,10 @@ public sealed class SqlServerSectionsTests
         Assert.Contains("inserted.OrderedRows.Count != original.Count + 1", sql);
         Assert.Contains("c.object_id=@object AND c.locked=0", sql);
         Assert.Contains("WHERE p.system_id=@id", sql);
+        Assert.Contains("log.id=@audit AND log.entity_id=@id", sql);
+        Assert.Contains("log.contract_id=@contract AND log.object_id=@object", sql);
+        Assert.Contains("CONVERT(varbinary(max),log.details)=CONVERT(varbinary(max),@details)", sql);
+        Assert.Contains("DATALENGTH(log.details)=DATALENGTH(@details)", sql);
         Assert.Contains("WHERE linked.parent_id=@id", sql);
         Assert.Contains("WHERE linked.stage_sys_src=@id", sql);
         Assert.DoesNotContain("Commit(", dml);
