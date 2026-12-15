@@ -1,3 +1,4 @@
+using GmcSmeta.Core.Db;
 namespace GmcSmeta.Core.Tests;
 
 public sealed class KsMutationAccessSourceTests
@@ -10,6 +11,37 @@ public sealed class KsMutationAccessSourceTests
             root = root.Parent;
         Assert.NotNull(root);
         return File.ReadAllText(Path.Combine(root!.FullName, path));
+    }
+
+    [Fact]
+    public void OrdinaryCreationProtectedIdentityCannotUseAnotherActOrOperation()
+    {
+        const string nonce = "11223344556677889900aabbccddeeff";
+        var epoch = Guid.NewGuid();
+        var operation = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var scope = new SqlServerKsContractScope.Scope(7,"1",
+            [new(7,3,"main","1","",null,"",0m,"")],[]);
+        var original = new SqlActLifecycleCommand.CreationOriginal(epoch,4,"1",scope,null,"digest");
+        var date = new DateTime(2026,12,15);
+        var period = new GmcSmeta.Core.Domain.KsCreationPeriod(date,date,date);
+        var legacy = SqlActLifecycleCommand.CreateOwnedSchema32(nonce,original,period,operation,session);
+        var command = SqlActLifecycleCommand.CreateOwnedSchema32(nonce,
+            original with { RequiresProtectedIdentity=true },period,operation,session);
+        Assert.NotEqual(legacy.Intent.RequestFingerprint,command.Intent.RequestFingerprint);
+
+        var stored = SqlWriteGeneratedIds.Encode(command.Intent,nonce,[42]);
+        Assert.Equal(42L,command.VerifyProtectedCreatedId(stored,null,42)); // Journal-only recovery.
+        Assert.Equal(42L,command.VerifyProtectedCreatedId(stored,stored.ToArray(),42)); // Direct ACK.
+        Assert.Throws<InvalidDataException>(()=>command.VerifyProtectedCreatedId(null,null,42));
+        Assert.Throws<InvalidDataException>(()=>command.VerifyProtectedCreatedId(stored[..^1],null,42));
+        Assert.Throws<InvalidDataException>(()=>command.VerifyProtectedCreatedId(stored,null,43)); // Repointed marker.
+        var otherId = SqlWriteGeneratedIds.Encode(command.Intent,nonce,[43]);
+        Assert.Throws<InvalidDataException>(()=>command.VerifyProtectedCreatedId(stored,otherId,42));
+        var old = SqlWriteGeneratedIds.Encode(legacy.Intent,nonce,[42]);
+        Assert.Throws<InvalidDataException>(()=>command.VerifyProtectedCreatedId(old,null,42));
+        var otherOwner = SqlWriteGeneratedIds.Encode(command.Intent,Guid.NewGuid().ToString("N"),[42]);
+        Assert.Throws<InvalidDataException>(()=>command.VerifyProtectedCreatedId(otherOwner,null,42));
     }
 
     [Fact]
@@ -181,16 +213,25 @@ public sealed class KsMutationAccessSourceTests
         Assert.Contains("CONVERT(varbinary(max),a.ds_extra)=CONVERT(varbinary(max),ISNULL(p.ds_extra,N''))",lifecycle);
         Assert.Contains("a.ds_date IS NULL AND p.ds_date IS NULL",lifecycle);
         Assert.Contains("@previous IS NULL AND DATALENGTH(a.ds_date)=0",lifecycle);
+        Assert.Contains("SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token)",lifecycle);
+        Assert.Contains("ks_creation_protected_identity",lifecycle);
+        Assert.Contains("current.RequiresProtectedIdentity!=creation.RequiresProtectedIdentity",lifecycle);
+        Assert.Contains("SqlWriteGeneratedIds.Encode(intent,FixtureNonce,[id])",lifecycle[peerAfter..]);
         var receiptId=lifecycle.IndexOf("internal long ReadReceiptCreatedId",StringComparison.Ordinal);
         var confirmedId=lifecycle.IndexOf("internal Task<long> ReadConfirmedCreatedIdAsync",StringComparison.Ordinal);
         var requireIntent=lifecycle.IndexOf("private void RequireIntent",StringComparison.Ordinal);
         Assert.True(receiptId>=0 && confirmedId>receiptId && requireIntent>confirmedId);
         Assert.Contains("ReadCreatedId(conn,tx,creation.ContractId,Intent.OperationId,token:token);",lifecycle[receiptId..confirmedId]);
-        Assert.DoesNotContain("verifyCreatedFields:true",lifecycle[receiptId..confirmedId]);
+        var proof=lifecycle[receiptId..confirmedId];
+        Assert.Contains("if(!creation.RequiresProtectedIdentity && emitted is null) return id;",proof);
+        Assert.Contains("SqlWriteGeneratedIds.Read(conn,tx,Intent,count:1,token)",proof);
+        Assert.Contains("payload is null || emitted is not null && !emitted.AsSpan().SequenceEqual(payload)",proof);
+        Assert.Contains("SqlWriteGeneratedIds.Decode(payload,Intent,FixtureNonce,expectedCount:1)[0]!=id",proof);
+        Assert.DoesNotContain("verifyCreatedFields:true",proof);
         var receipt=lifecycle[confirmedId..requireIntent];
         var confirmed=receipt.IndexOf("SqlWriteReceipt.RequireConfirmed(session,Intent,result)",StringComparison.Ordinal);
         var epoch=receipt.IndexOf("if(cursor.ProtocolEpoch!=Intent.ProtocolEpoch)",StringComparison.Ordinal);
-        var receiptRead=receipt.IndexOf("return ReadReceiptCreatedId(conn,tx,ct);",StringComparison.Ordinal);
+        var receiptRead=receipt.IndexOf("return ReadReceiptCreatedId(conn,tx,ct,receipt.GeneratedIdentity);",StringComparison.Ordinal);
         Assert.True(confirmed>=0 && epoch>confirmed && receiptRead>epoch);
         Assert.Contains("createdHeader.Identity.AgreementVersion!=current.AgreementVersion",lifecycle);
         Assert.Contains("BitConverter.DoubleToInt64Bits(createdHeader.Identity.Discount)!=BitConverter.DoubleToInt64Bits(current.ContractDiscount)",lifecycle);

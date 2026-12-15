@@ -29,6 +29,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         long? ContractVatRateBits=null)
     {
         internal long ContractId=>Scope.SelectedDocumentId;
+        internal bool RequiresProtectedIdentity { get; init; }
     }
 
     private SqlActLifecycleCommand(string nonce,CreationOriginal? create,
@@ -44,10 +45,13 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             var target=new SqlWriteTarget(SqlWriteEntity.Contract,doc.Id,"act_creation");
             Intent=new(operation,session,FixtureKind,
                 [new(target,SqlWriteValue.From(null),SqlWriteValue.From(operation.ToString("N")))],
-                [new(new(SqlWriteEntity.Contract,doc.Id,"ks_creation_snapshot"),SqlWriteValue.From(create.Digest)),
+                new SqlWriteExpectation[] {new(new(SqlWriteEntity.Contract,doc.Id,"ks_creation_snapshot"),SqlWriteValue.From(create.Digest)),
                  new(new(SqlWriteEntity.Contract,doc.Id,"discount_percent"),SqlWriteValue.From(create.ContractDiscount)),
                  new(new(SqlWriteEntity.Contract,doc.Id,"ks_creation_period"),SqlWriteValue.From(
-                    SqlActSignatureCommand.Digest(period)))],protocolEpoch:create.Epoch);
+                    SqlActSignatureCommand.Digest(period)))}
+                    .Concat(create.RequiresProtectedIdentity
+                        ? [new(new(SqlWriteEntity.Contract,doc.Id,"ks_creation_protected_identity"),SqlWriteValue.From(true))]
+                        : Array.Empty<SqlWriteExpectation>()),protocolEpoch:create.Epoch);
             scope=new(new SqlWriteScopeRequest[]
             {
                 new(new(SqlWriteEntity.Object,doc.ObjectId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
@@ -157,7 +161,10 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         var digest=SqlActSignatureCommand.Digest(new {
             identity.Agreement,identity.Version,identity.Discount,identity.VatRateBits,scope.SelectedDocumentId,scope.AgreementNumber,
             scope.Documents,scope.Acts,scope.Storage,Start=start });
-        return new(identity.Epoch,identity.Agreement,identity.Version,scope,start,digest,identity.Discount,identity.VatRateBits);
+        return new(identity.Epoch,identity.Agreement,identity.Version,scope,start,digest,identity.Discount,identity.VatRateBits)
+        {
+            RequiresProtectedIdentity=SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token)
+        };
     }
 
     internal static Task<CreationOriginal> CaptureCreationAsync(string cs,string nonce,long contractId,
@@ -370,20 +377,36 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         return id;
     }
 
-    internal long ReadReceiptCreatedId(SqlConnection conn,SqlTransaction tx,CancellationToken token) =>
-        creation is null ? throw new InvalidOperationException("Not a creation command.") :
-            ReadCreatedId(conn,tx,creation.ContractId,Intent.OperationId,token:token);
+    internal long ReadReceiptCreatedId(SqlConnection conn,SqlTransaction tx,CancellationToken token,
+        byte[]? emitted=null)
+    {
+        if(creation is null) throw new InvalidOperationException("Not a creation command.");
+        var id=ReadCreatedId(conn,tx,creation.ContractId,Intent.OperationId,token:token);
+        if(!creation.RequiresProtectedIdentity && emitted is null) return id;
+        // A mutable audit marker can corroborate an ID, but must never
+        // substitute for the exact operation's protected physical identity.
+        var payload=SqlWriteGeneratedIds.Read(conn,tx,Intent,count:1,token);
+        return VerifyProtectedCreatedId(payload,emitted,id);
+    }
+
+    internal long VerifyProtectedCreatedId(byte[]? payload,byte[]? emitted,long id)
+    {
+        if(payload is null || emitted is not null && !emitted.AsSpan().SequenceEqual(payload) ||
+            SqlWriteGeneratedIds.Decode(payload,Intent,FixtureNonce,expectedCount:1)[0]!=id)
+            throw new InvalidDataException("Нет точной защищённой квитанции создания КС-2.");
+        return id;
+    }
 
     internal Task<long> ReadConfirmedCreatedIdAsync(string cs,Guid session,SqlWriteExecutionResult result)
     {
         if(creation is null) throw new InvalidOperationException("Not a creation command.");
-        _=SqlWriteReceipt.RequireConfirmed(session,Intent,result);
+        var receipt=SqlWriteReceipt.RequireConfirmed(session,Intent,result);
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,FixtureNonce,(conn,tx,ct)=>
         {
             var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
             if(cursor.ProtocolEpoch!=Intent.ProtocolEpoch)
                 throw new SqlWriteDependencyException("Изменилось поколение протокола создания КС.");
-            return ReadReceiptCreatedId(conn,tx,ct);
+            return ReadReceiptCreatedId(conn,tx,ct,receipt.GeneratedIdentity);
         },default);
     }
 
@@ -401,6 +424,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         {
             var current=ReadCreation(conn,tx,creation.ContractId);
             if(current.Epoch!=creation.Epoch || current.Digest!=creation.Digest ||
+                current.RequiresProtectedIdentity!=creation.RequiresProtectedIdentity ||
                 !SqlServerKsContractScope.MatchesGroupWrite(creation.Scope,current.Scope))
                 throw new SqlWriteDependencyException("Состав КС изменился после выбора периода.");
             var numbering=current.Scope.Acts.Select(a=>a with { ExplicitKs3Group=null,ExplicitKs3Date=null,
@@ -460,6 +484,13 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                     current.Scope with { Acts=current.Scope.Acts.Select(NativeOrder).ToArray() },
                     after with { Acts=after.Acts.Where(a=>a.Id!=id).Select(NativeOrder).ToArray() }))
                 throw new InvalidDataException("Создание КС изменило предыдущий состав или суммы КС-3.");
+            var change=intent.Changes.Single();
+            return new(intent,[new(change.Target,change.Expected,change.Desired)])
+            {
+                GeneratedIdentity=creation.RequiresProtectedIdentity
+                    ? SqlWriteGeneratedIds.Encode(intent,FixtureNonce,[id])
+                    : null
+            };
         }
         else
         {
@@ -526,7 +557,5 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             }
             return new(intent,applied);
         }
-        var change=intent.Changes.Single();
-        return new(intent,[new(change.Target,change.Expected,change.Desired)]);
     }
 }
