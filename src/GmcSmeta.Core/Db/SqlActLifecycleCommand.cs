@@ -74,7 +74,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             {
                 dependencies=dependencies.Append(new(new(SqlWriteEntity.Act,h.ActId,"extra_deletion_snapshot"),
                     SqlWriteValue.From(extraCascade.Digest)));
-                changes.AddRange(extraCascade.Positions.Select(p=>p.Shared
+                changes.AddRange(extraCascade.Positions.Select(p=>p.Shared || p.RetainOnDelete
                     ? new SqlWriteChange(new(SqlWriteEntity.Position,p.Id,"qty"),SqlWriteValue.From(p.Qty),SqlWriteValue.From(p.RemainingQty))
                     : new SqlWriteChange(new(SqlWriteEntity.Position,p.Id,"extra_exists"),SqlWriteValue.From(true),SqlWriteValue.From(false))));
             }
