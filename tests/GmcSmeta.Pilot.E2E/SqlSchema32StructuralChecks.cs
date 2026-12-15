@@ -277,6 +277,8 @@ internal static class SqlSchema32StructuralChecks
             distribution.Totals.Single(t=>t.Id==stages[0].Stage).Materials==4m &&
             distribution.Totals.Single(t=>t.Id==stages[3].Stage).Materials==10m,
             "Scoped distribution lost allocations, remainder or canonical totals.");
+        var ownedMoneyCards=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            stages.Select(stage=>SqlServerStages.ReadStageMoneyCore(conn,tx,stage.Stage,ct)).ToArray(),default));
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
@@ -291,6 +293,9 @@ internal static class SqlSchema32StructuralChecks
                     pair.First.StageFormulas.SequenceEqual(pair.Second.StageFormulas) &&
                     (pair.First with { PerStage=pair.Second.PerStage,StageFormulas=pair.Second.StageFormulas })==pair.Second),
                 "Batched stage distribution changed membership, formulas, order or allocation.");
+            Check(stages.Select(stage=>SqlServerStages.ReadStageMoneyCore(conn,tx,stage.Stage))
+                .SequenceEqual(ownedMoneyCards),
+                "Snapshot stage money header changed sibling-signature state or financial presentation.");
             tx.Commit();
         }
         Pass("s1_schema32_stage_distribution_snapshot_batch_parity");
@@ -822,6 +827,13 @@ internal static class SqlSchema32StructuralChecks
             using var cmd=new SqlCommand("SELECT id FROM dbo.contracts WHERE name=N'S1 creation parent'",conn,tx);
             return SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct));
         },default));
+        var emptyStageDistribution=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
+        Check(emptyStageDistribution.Stages.Count==0 && emptyStageDistribution.Remaining is null &&
+            emptyStageDistribution.Totals.Count==0 && emptyStageDistribution.Rows.Single().Qty==10m &&
+            emptyStageDistribution.Rows.Single().Rest==10m &&
+            emptyStageDistribution.Rows.Single().PerStage.Length==0 &&
+            emptyStageDistribution.Rows.Single().StageFormulas.Count==0,
+            "Empty stage batch lost full KP roots or fabricated a remainder document.");
         // Repeated external directory references must survive deletion and
         // restoration without losing the root/component source relationships.
         long creationCatalog;
