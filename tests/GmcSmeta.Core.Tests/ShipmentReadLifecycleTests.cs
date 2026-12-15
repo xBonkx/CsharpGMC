@@ -88,7 +88,7 @@ public sealed class ShipmentReadLifecycleTests
         Assert.Contains("ReusePublished: true", owned);
         Assert.DoesNotContain("RequireEpoch(", owned);
         Assert.Contains("checkpoint.Cursor.IsCompletedContinuationOf(cached.Cursor)", owned);
-        var publication = loader[loader.IndexOf("private void PublishShipmentSnapshot", StringComparison.Ordinal)..];
+        var publication = loader[loader.IndexOf("private bool PublishShipmentSnapshot", StringComparison.Ordinal)..];
         Assert.Contains("snapshot.Object.Day != DateTime.Today", publication);
         Assert.Contains("!incoming.IsCompletedContinuationOf(_scopedShipmentCursor)", publication);
         Assert.Contains("if (!snapshot.ReusePublished)", publication);
@@ -120,8 +120,17 @@ public sealed class ShipmentReadLifecycleTests
         var bind = publication.IndexOf("ApplyShipment(snapshot", StringComparison.Ordinal);
         var admit = publication.IndexOf("_needsReloadAfterAttach = false;", StringComparison.Ordinal);
         Assert.True(revoke >= 0 && revoke < bind && bind < admit);
+        var selected = publication.IndexOf("ShipmentCombo.SelectedIndex =", StringComparison.Ordinal);
+        var ownerFence = publication.IndexOf("if (!CurrentVisit()) return false;", bind, StringComparison.Ordinal);
+        var publish = publication.IndexOf("_objectSnapshot = snapshot.Object;", StringComparison.Ordinal);
+        Assert.True(selected > revoke && bind > selected && ownerFence > bind && publish > ownerFence && admit > publish);
+        Assert.Contains("if (!CurrentVisit()) return false;", publication[selected..bind]);
+        Assert.Contains("if (generation == _loadGeneration && attachment == _attachmentGeneration)", poll);
+        Assert.Contains("nonce is null ? null : ScopedVisitCurrent", loader);
+        Assert.Contains("IsLoaded && IsVisible && ReadAdmissionCurrent", loader);
+        Assert.Contains("ReferenceEquals(displayed, _scopedShipmentCursor);", loader);
         Assert.Contains("CaptureGridState()", poll);
-        Assert.Contains("PublishShipmentSnapshot(snapshot, state, target)", poll);
+        Assert.Contains("PublishShipmentSnapshot(snapshot, state, target, SameVisit)", poll);
         Assert.Contains("_needsReloadAfterAttach = true;", poll);
         Assert.Contains("_scopedShipmentPoll?.Cancel();", pane);
         Assert.Contains("StartScopedShipmentTimer();", pane);
