@@ -860,11 +860,26 @@ public static partial class SqlServerWorkspace
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         CheckRevision(conn, tx, expectedRevision);
+        var changed = ApplyContractLocked(conn, tx, id, locked);
+        if (changed is null) return false;
+        BumpRevision(conn, tx);
+        VerifyContractLocked(conn, tx, id, changed);
+        tx.Commit();
+        return true;
+    }
+
+    private sealed record ContractLockState(long ObjectId, string Kind, string Number, string Name,
+        bool Locked, string? LockedBy, DateTime? LockedAt);
+
+    // Transaction-local business operation: no revision, commit or connection ownership.
+    private static ContractLockState? ApplyContractLocked(SqlConnection conn, SqlTransaction tx, long id, bool locked)
+    {
         RequireKpActive(conn, tx, id);
 
         long objectId = 0;
         string title = "";
         bool wasLocked = false;
+        string kind, number, name;
         using (var read = new SqlCommand(
             "SELECT object_id, kind, ISNULL(number,''), ISNULL(name,''), ISNULL(locked,0), ISNULL(stage_rest,0) " +
             "FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE id=@id", conn, tx))
@@ -873,19 +888,25 @@ public static partial class SqlServerWorkspace
             using var r = read.ExecuteReader();
             if (!r.Read()) throw new ArgumentException("Документ не найден.");
             objectId = Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture);
-            title = KindTitle(r.IsDBNull(1) ? "" : r.GetString(1)) +
-                    (r.IsDBNull(2) || r.GetString(2).Length == 0 ? "" : $" № {r.GetString(2)}") +
-                    (r.IsDBNull(3) || r.GetString(3).Length == 0 ? "" : $" — {r.GetString(3)}");
+            kind = r.IsDBNull(1) ? "" : r.GetString(1);
+            number = r.GetString(2);
+            name = r.GetString(3);
+            title = KindTitle(kind) + (number.Length == 0 ? "" : $" № {number}") +
+                    (name.Length == 0 ? "" : $" — {name}");
             wasLocked = !r.IsDBNull(4) && Convert.ToBoolean(r.GetValue(4), CultureInfo.InvariantCulture);
             if (Convert.ToBoolean(r.GetValue(5), CultureInfo.InvariantCulture))
                 throw new InvalidOperationException("Расчётный остаток нельзя разблокировать или подписать.");
         }
         if (ReadObjectName(conn, tx, objectId).Archived)
             throw new InvalidOperationException("Архивный объект нельзя изменять.");
-        if (wasLocked == locked) return false;
+        if (wasLocked == locked) return null;
         var user = Environment.UserName;
+        ContractLockState changed;
         using (var update = new SqlCommand(
-            "UPDATE dbo.contracts SET locked=@locked, locked_by=@who, locked_at=@at WHERE id=@id", conn, tx))
+            "DECLARE @changed TABLE(id bigint,locked bit,locked_by nvarchar(64),locked_at datetime2(7)); " +
+            "UPDATE dbo.contracts SET locked=@locked, locked_by=@who, locked_at=@at " +
+            "OUTPUT INSERTED.id,INSERTED.locked,INSERTED.locked_by,INSERTED.locked_at INTO @changed WHERE id=@id; " +
+            "SELECT id,locked,locked_by,locked_at FROM @changed;", conn, tx))
         {
             update.Parameters.Add("@locked", SqlDbType.Bit).Value = locked;
             // locked_by NOT NULL по схеме (schema_reference, Pilot): разблокировка пишет
@@ -894,14 +915,41 @@ public static partial class SqlServerWorkspace
             update.Parameters.Add("@who", SqlDbType.NVarChar, 64).Value = locked ? user : "";
             update.Parameters.Add("@at", SqlDbType.DateTime2).Value = locked ? DateTime.Now : (object)DBNull.Value;
             update.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-            if (update.ExecuteNonQuery() != 1) throw new DBConcurrencyException("Документ был удалён.");
+            using var reader = update.ExecuteReader();
+            if (!reader.Read() || SqlInteger.ReadInt64(reader, 0) != id ||
+                reader.IsDBNull(1) || reader.GetBoolean(1) != locked ||
+                reader.IsDBNull(2) || reader.GetString(2) != (locked ? user : "") ||
+                reader.IsDBNull(3) == locked)
+                throw new DBConcurrencyException("Изменение блокировки не подтверждено.");
+            changed = new(objectId, kind, number, name, locked, reader.GetString(2),
+                reader.IsDBNull(3) ? null : reader.GetDateTime(3));
+            if (reader.Read() || reader.NextResult())
+                throw new DBConcurrencyException("Неоднозначный результат изменения блокировки.");
         }
         Log(conn, tx, "contract", id, "update",
             locked ? $"{title}: смета подписана — заблокирована" : $"{title}: блокировка снята",
             id, objectId);
-        BumpRevision(conn, tx);
-        tx.Commit();
-        return true;
+        return changed;
+    }
+
+    // OUTPUT precedes AFTER triggers; verify the persisted values after audit/revision DML.
+    private static void VerifyContractLocked(SqlConnection conn, SqlTransaction tx, long id, ContractLockState expected)
+    {
+        RequireKpActive(conn, tx, id);
+        using var command = new SqlCommand(
+            "SELECT c.object_id,c.kind,ISNULL(c.number,''),ISNULL(c.name,''),c.locked,c.locked_by,c.locked_at " +
+            "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id " +
+            "WHERE c.id=@id AND ISNULL(c.stage_rest,0)=0 AND o.archived=0", conn, tx);
+        command.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+        using var reader = command.ExecuteReader();
+        if (!reader.Read() || reader.IsDBNull(4))
+            throw new DBConcurrencyException("Документ недоступен после изменения блокировки.");
+        var actual = new ContractLockState(SqlInteger.ReadInt64(reader, 0),
+            reader.IsDBNull(1) ? "" : reader.GetString(1), reader.GetString(2), reader.GetString(3),
+            reader.GetBoolean(4), reader.IsDBNull(5) ? null : reader.GetString(5),
+            reader.IsDBNull(6) ? null : reader.GetDateTime(6));
+        if (actual != expected || reader.Read() || reader.NextResult())
+            throw new DBConcurrencyException("Сохранённая блокировка не соответствует результату записи.");
     }
 
     private static string KindTitle(string kind) => kind switch
