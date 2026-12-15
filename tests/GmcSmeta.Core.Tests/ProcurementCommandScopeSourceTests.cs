@@ -102,6 +102,7 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("reservation is null || !reservation.HasQueueAdmission", submit);
         Assert.Contains("completion.IsCompletedSuccessfully", submit);
         Assert.Contains("Saved: false, UnknownCommit: false, ScopedResult: null", submit);
+        Assert.Contains("!refusal.RequiresScopedReconciliation(_scopedBuySession, pending.Command.Intent)", submit);
         Assert.Contains("await queue.SealScopedAndDrainAsync().ConfigureAwait(false)", submit);
         var recovery = owner[owner.IndexOf("private Task RecoverScopedBuyAsync()", StringComparison.Ordinal)..];
         Assert.Contains("CompleteScopedBuyAsync(pending) : Task.CompletedTask", recovery);
@@ -230,14 +231,14 @@ public sealed class ProcurementCommandScopeSourceTests
     public void OwnedProcurementInverseConflictInvalidatesHistoryBeforeReload()
     {
         var owner = Source("GmcSmeta.App/ProcurementPane.ScopedCells.cs");
-        var rejected = owner.IndexOf("else if (result is { HasConsistentEvidence: true } &&", StringComparison.Ordinal);
+        var rejected = owner.IndexOf("else if (SqlWriteReceipt.IsConfirmedNonApplication(_scopedBuySession, pending.Command.Intent, result,", StringComparison.Ordinal);
         Assert.True(rejected >= 0);
         var reload = owner.IndexOf("await TryReloadAsync(preserveStatus: true);", rejected, StringComparison.Ordinal);
         Assert.True(reload > rejected);
         var branch = owner[rejected..reload];
-        Assert.Contains("dispatch is not null && !queriedJournal && result.State == SqlWriteExecutionState.Rejected", branch);
-        Assert.Contains("result.State == SqlWriteExecutionState.ConfirmedFenced", branch);
-        var reconciliation = owner.IndexOf("var queriedJournal = result is not { HasConsistentEvidence: true }", StringComparison.Ordinal);
+        Assert.Contains("journalOnly: dispatch is null || queriedJournal", branch);
+        Assert.Contains("SqlWriteReceipt.IsConfirmedNonApplication(_scopedBuySession, pending.Command.Intent, result,", branch);
+        var reconciliation = owner.IndexOf("var queriedJournal = !SqlWriteReceipt.IsConfirmed(_scopedBuySession, pending.Command.Intent, result)", StringComparison.Ordinal);
         Assert.True(reconciliation >= 0 && reconciliation < rejected);
         Assert.Contains("if (queriedJournal)", owner[reconciliation..rejected]);
         Assert.Contains("!SqlWriteReceipt.IsConfirmed(_scopedBuySession, pending.Command.Intent, result)", owner[reconciliation..rejected]);
@@ -253,7 +254,7 @@ public sealed class ProcurementCommandScopeSourceTests
         var owner = Source("GmcSmeta.App/ProcurementPane.ScopedCells.cs");
         var retained = owner.IndexOf("_pendingScopedBuy = confirmed;", StringComparison.Ordinal);
         Assert.True(retained >= 0);
-        var rejected = owner.IndexOf("else if (result is { HasConsistentEvidence: true } &&", retained, StringComparison.Ordinal);
+        var rejected = owner.IndexOf("else if (SqlWriteReceipt.IsConfirmedNonApplication(_scopedBuySession, pending.Command.Intent, result,", retained, StringComparison.Ordinal);
         Assert.True(rejected > retained);
         var branch = owner[retained..rejected];
         Assert.Contains("catch (SqlException) when (confirmed.Direction != 0 &&", branch);
