@@ -29,7 +29,16 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         internal IReadOnlyList<Node> Destination(long stage) =>
             Destinations.TryGetValue(stage, out var nodes) ? nodes : Array.Empty<Node>();
     }
-    internal sealed record Section(long Id, long? ParentId, string Digest);
+    internal sealed record Section(long Id, long? ParentId, string Digest)
+    {
+        // Native metadata without derived section money; keep the existing
+        // serialized three-field witness for ordinary allocation requests.
+        internal string? MetadataDigest { get; init; }
+        internal string? CopyDigest { get; init; }
+        internal bool EmptySourceNumber { get; init; }
+        internal double? Smr { get; init; }
+    }
+    internal sealed record OwnedSectionRemoval(long StageId, long SourceSystem, Section Section, int Depth);
     internal sealed record Original(SqlStageCreationCommand.Original Group,
         IReadOnlyList<long> TargetStages, IReadOnlyList<Row> Rows, bool WholeDocument,
         IReadOnlyDictionary<(long Contract, long Source), Section> Sections)
@@ -43,10 +52,11 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     private readonly Input[] inputs;
     private readonly SqlWriteScopePlan scope;
     private readonly long[] removedPhysicalIds;
+    private readonly OwnedSectionRemoval[] pruneSections;
     private Original? confirmedReadback;
 
     private SqlStageAllocationCommand(string nonce, Original original, IEnumerable<Input> requested,
-        Guid operation, Guid session)
+        Guid operation, Guid session, IReadOnlyList<OwnedSectionRemoval>? prune = null)
     {
         if (!Guid.TryParseExact(nonce, "N", out _))
             throw new ArgumentException("Exact owned fixture nonce required.", nameof(nonce));
@@ -56,6 +66,14 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         // Every admitted input emits at least one pair of exact targets.
         inputs = requested.Take(SqlWriteBinaryCodec.MaxItems/2+1).OrderBy(x => x.SourceId).ThenBy(x => x.StageId).ToArray();
         var rows = original.Rows.ToDictionary(r => r.Id);
+        pruneSections = prune?.OrderByDescending(s => s.Depth).ThenBy(s => s.Section.Id).ToArray() ?? [];
+        if (pruneSections.Length > SqlWriteBinaryCodec.MaxItems ||
+            pruneSections.Select(s => s.Section.Id).Distinct().Count() != pruneSections.Length ||
+            pruneSections.Any(s => s.Depth is < 0 or >= 128 ||
+                !original.TargetStages.Contains(s.StageId) ||
+                original.SectionFor(s.StageId, s.SourceSystem) != s.Section ||
+                !CanonicalCopy(original, s.StageId, s.SourceSystem)))
+            throw new SqlWriteDependencyException("Не подтверждён собственный состав удаляемых разделов.");
         if (inputs.Length == 0 || inputs.Select(x => (x.StageId, x.SourceId)).Distinct().Count() != inputs.Length ||
             inputs.Any(x => !rows.ContainsKey(x.SourceId) || !original.TargetStages.Contains(x.StageId)))
             throw new ArgumentException("Exact selected allocation originals required.");
@@ -110,7 +128,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             dependencies.Add(new(new(SqlWriteEntity.Position, row.Id, "stage_allocation_original"),
                 SqlWriteValue.From(Evidence(original, row, perSource[row.Id]))));
         dependencies.Add(new(new(SqlWriteEntity.Contract, g.FullId, "stage_group"),
-            SqlWriteValue.From(GroupEvidence(original))));
+            SqlWriteValue.From(GroupEvidence(original, pruneSections))));
         Intent = new(operation, session, FixtureKind, changes, dependencies, protocolEpoch: g.Epoch);
         // All edits of one group share the derived money/rest fence. Other
         // full KPs never take it; unrelated selected rows can confirm
@@ -190,7 +208,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 {
                     x.StageId,
                     Source = snapshot.SectionFor(snapshot.Group.FullId, sourceSystem),
-                    Target = snapshot.SectionFor(x.StageId, sourceSystem)
+                    Target = snapshot.SectionFor(x.StageId, sourceSystem),
+                    Path = SectionPathEvidence(snapshot, x.StageId, sourceSystem)
                 })
         };
         var inPlaceSections = inputs.Where(x => !Removes(x) && row.Destination(x.StageId).Count != 0)
@@ -204,13 +223,91 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             SqlActSignatureCommand.Digest(new { Existing = existing, InPlaceSections = inPlaceSections });
     }
 
-    private static string GroupEvidence(Original x) => SqlActSignatureCommand.Digest(new
+    private static string GroupEvidence(Original x, IReadOnlyList<OwnedSectionRemoval>? prune = null)
     {
-        x.Group.Epoch, x.Group.FullId, x.Group.ObjectId, x.Group.AgreementId, x.Group.HeaderDigest,
-        Members = x.Group.Members.Select(m => new { m.Id, m.Number, m.Rest, m.HasTarget,
-            Locked = x.TargetStages.Contains(m.Id) && m.Locked }),
-        x.TargetStages, x.WholeDocument
-    });
+        var group = new
+        {
+            x.Group.Epoch, x.Group.FullId, x.Group.ObjectId, x.Group.AgreementId, x.Group.HeaderDigest,
+            Members = x.Group.Members.Select(m => new { m.Id, m.Number, m.Rest, m.HasTarget,
+                Locked = x.TargetStages.Contains(m.Id) && m.Locked }),
+            x.TargetStages, x.WholeDocument
+        };
+        // Bind the exact post-COMMIT physical section witness to the inverse
+        // intent; normal quantity writes retain their existing group digest.
+        return prune is null || prune.Count == 0 ? SqlActSignatureCommand.Digest(group) :
+            SqlActSignatureCommand.Digest(new { Group = group, Prune = prune.Select(s => new
+            {
+                s.StageId, s.SourceSystem, s.Depth, Current = x.SectionFor(s.StageId, s.SourceSystem)
+            }) });
+    }
+
+    private static bool CanonicalCopy(Original graph, long stage, long sourceSystem) =>
+        graph.SectionFor(graph.Group.FullId, sourceSystem) is { CopyDigest: not null } source &&
+        graph.SectionFor(stage, sourceSystem) is { EmptySourceNumber: true } target &&
+        source.CopyDigest == target.CopyDigest;
+
+    private static bool SameSectionStructure(Section before, Section after) =>
+        before.Id == after.Id && before.ParentId == after.ParentId &&
+        before.MetadataDigest == after.MetadataDigest;
+
+    // Source paths are bounded and deduplicated by the existing SQL read.
+    // Tests using an isolated synthetic section may omit its parent witness;
+    // real captures always contain the complete path and reject broken edges.
+    private static IEnumerable<long> SourcePath(Original graph, long sourceSystem)
+    {
+        var visited = new HashSet<long>();
+        long? id = sourceSystem;
+        while (id is long system && graph.SectionFor(graph.Group.FullId, system) is { } source)
+        {
+            if (visited.Count >= 128 || !visited.Add(system))
+                throw new SqlWriteDependencyException("Некорректная иерархия разделов полного КП.");
+            yield return system;
+            id = source.ParentId;
+        }
+    }
+
+    private static object SectionPathEvidence(Original graph, long stage, long sourceSystem) =>
+        SourcePath(graph, sourceSystem).Select(id => new
+        {
+            Source = graph.SectionFor(graph.Group.FullId, id),
+            Target = graph.SectionFor(stage, id)
+        }).ToArray();
+
+    // A created path can be reversed only from its own confirmed post-image.
+    // Existing parent/peer sections must never become part of the prune set.
+    internal static IReadOnlyList<OwnedSectionRemoval> PlanOwnedSectionUndo(
+        Original before, Original after, IEnumerable<Input> requested)
+    {
+        var rows = before.Rows.ToDictionary(r => r.Id);
+        var result = new Dictionary<(long Stage, long Source), OwnedSectionRemoval>();
+        foreach (var input in requested)
+        {
+            var row = rows[input.SourceId];
+            var path = SourcePath(before, row.Source[0].SystemId).ToArray();
+            for (var i = 0; i < path.Length; i++)
+            {
+                var system = path[i];
+                var old = before.SectionFor(input.StageId, system);
+                var saved = after.SectionFor(input.StageId, system);
+                if (old is not null && saved is not null)
+                {
+                    if (!SameSectionStructure(old, saved))
+                        throw new InvalidOperationException("Структура раздела изменена.");
+                    continue;
+                }
+                if (old is null && saved is null) continue;
+                // The original command either created a canonical section or
+                // pruned a canonical empty one via the ordinary inline path.
+                var graph = old is null ? after : before;
+                if (!CanonicalCopy(graph, input.StageId, system))
+                    throw new InvalidOperationException("Нельзя восстановить изменённые реквизиты раздела.");
+                if (old is null)
+                    result.TryAdd((input.StageId, system),
+                        new(input.StageId, system, saved!, path.Length - i - 1));
+            }
+        }
+        return result.Values.OrderByDescending(s => s.Depth).ThenBy(s => s.Section.Id).ToArray();
+    }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs, string nonce, long fullId, long stageId,
         IEnumerable<long> sourceIds, CancellationToken token = default, SqlWriteFeedCursor? displayed = null) =>
@@ -347,7 +444,13 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 WITH selectedSystems AS (
                     SELECT DISTINCT p.system_id FROM dbo.positions p JOIN @selected q ON q.id=p.id
                     JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=@full
-                )
+                ), sourcePaths AS (
+                    SELECT sy.id,sy.parent_id FROM dbo.systems sy
+                    JOIN selectedSystems q ON q.system_id=sy.id WHERE sy.contract_id=@full
+                    UNION ALL
+                    SELECT sy.id,sy.parent_id FROM dbo.systems sy
+                    JOIN sourcePaths child ON child.parent_id=sy.id WHERE sy.contract_id=@full
+                ), pathSystems AS (SELECT DISTINCT id FROM sourcePaths)
                 SELECT sy.contract_id,CASE WHEN sy.contract_id=@full THEN sy.id ELSE sy.stage_sys_src END,
                     sy.id,sy.parent_id,sy.name,sy.[order],sy.heading,sy.source_num,sy.smr_amount,
                     CASE WHEN src.contract_id=@full AND
@@ -361,10 +464,10 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 JOIN dbo.systems src ON src.id=CASE WHEN sy.contract_id=@full THEN sy.id ELSE sy.stage_sys_src END
                 LEFT JOIN dbo.systems sp ON sp.id=src.parent_id
                 LEFT JOIN dbo.systems dp ON dp.id=sy.parent_id
-                WHERE (sy.contract_id=@full AND sy.id IN(SELECT system_id FROM selectedSystems))
+                WHERE (sy.contract_id=@full AND sy.id IN(SELECT id FROM pathSystems))
                     OR (sy.contract_id IN(SELECT id FROM @targets)
-                        AND sy.stage_sys_src IN(SELECT system_id FROM selectedSystems))
-                ORDER BY sy.contract_id,sy.id;
+                        AND sy.stage_sys_src IN(SELECT id FROM pathSystems))
+                ORDER BY sy.contract_id,sy.id OPTION(MAXRECURSION 128);
                 """;
             using var cancellation = SqlReadCancellation.Register(cmd, token);
             using var r = SqlReadCancellation.ExecuteReader(cmd, token);
@@ -412,7 +515,13 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                     throw new SqlWriteDependencyException("Раздел этапа привязан к неверному родителю.");
                 var fields = new object?[r.FieldCount - 5];
                 for (var i = 4; i < r.FieldCount - 1; i++) fields[i - 4] = r.IsDBNull(i) ? null : r.GetValue(i);
-                var section = new Section(SqlInteger.ReadInt64(r, 2), Id(3), SqlActSignatureCommand.Digest(fields));
+                var section = new Section(SqlInteger.ReadInt64(r, 2), Id(3), SqlActSignatureCommand.Digest(fields))
+                {
+                    MetadataDigest = SqlActSignatureCommand.Digest(fields.Take(4).ToArray()),
+                    CopyDigest = SqlActSignatureCommand.Digest(fields.Take(3).ToArray()),
+                    EmptySourceNumber = fields[3] is string number && number.Length == 0,
+                    Smr = fields[4] is double amount ? amount : null
+                };
                 if (!seenSections.Add(key) || sections.TryGetValue(key, out var previous) && previous != section)
                     throw new SqlWriteDependencyException("Неоднозначная связь раздела этапа.");
                 sections.TryAdd(key, section);
@@ -493,7 +602,10 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         var g = original.Group;
         var ids = original.Rows.Select(r => r.Id).ToArray();
         var current = Read(conn, tx, g.FullId, original.TargetStages, original.WholeDocument ? null : ids);
-        if (GroupEvidence(current) != GroupEvidence(original) || !current.Rows.Select(r => r.Id).SequenceEqual(ids))
+        if (GroupEvidence(current, pruneSections) != GroupEvidence(original, pruneSections) ||
+            pruneSections.Any(s => current.SectionFor(s.StageId, s.SourceSystem) != s.Section ||
+                !CanonicalCopy(current, s.StageId, s.SourceSystem)) ||
+            !current.Rows.Select(r => r.Id).SequenceEqual(ids))
             throw new SqlWriteDependencyException("Состав этапов или полного КП изменился.");
         var perSource = inputs.ToLookup(x => x.SourceId);
         var currentRows = current.Rows.ToDictionary(r => r.Id);
@@ -501,7 +613,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             if (Evidence(current, current.Rows[i], perSource[ids[i]]) != Evidence(original, original.Rows[i], perSource[ids[i]]))
                 throw new SqlWriteDependencyException("Распределение выбранной позиции или комплектующие изменились.");
         SqlServerStages.ApplyScopedAllocations(conn, tx, g.FullId,
-            inputs.Select(x => new Edit(currentRows[x.SourceId], x)).ToArray());
+            inputs.Select(x => new Edit(currentRows[x.SourceId], x)).ToArray(), pruneSections);
         var after = Read(conn, tx, g.FullId, original.TargetStages, original.WholeDocument ? null : ids);
         if (GroupEvidence(after) != GroupEvidence(current) || !after.Rows.Select(r => r.Id).SequenceEqual(ids))
             throw new InvalidDataException("Принадлежность этапа изменилась при записи.");
@@ -519,8 +631,10 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             foreach (var input in requested)
             {
                 var destination = saved.Destination(input.StageId);
+                var pruned = pruneSections.Any(s => s.StageId == input.StageId &&
+                    s.SourceSystem == before.Source[0].SystemId);
                 if (!PreservesSectionEdges(InPlaceSectionEvidence(current, before, input),
-                    InPlaceSectionEvidence(after, saved, input), Removes(input), input.Inline))
+                    InPlaceSectionEvidence(after, saved, input), Removes(input), input.Inline || pruned))
                     throw new InvalidDataException("Не подтверждён исходный или целевой раздел распределения.");
                 if (Removes(input) ? destination.Count != 0 : destination.Count != before.Source.Count)
                     throw new InvalidDataException("Не подтверждён состав распределения.");
@@ -542,12 +656,64 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 }
             }
         }
+        VerifySectionTransitions(current, after, inputs, pruneSections);
         SqlServerStages.VerifyScopedRemovedAllocationRows(conn, tx, removedPhysicalIds);
+        SqlServerStages.VerifyScopedRemovedAllocationSections(conn, tx, pruneSections);
         var receipt = new SqlWriteReceipt(intent, applied);
         // A private post-DML original becomes usable only with the exact
         // confirmed receipt. Never substitute a later database snapshot.
         confirmedReadback = after;
         return receipt;
+    }
+
+    private static void VerifySectionTransitions(Original before, Original after,
+        IReadOnlyList<Input> requested, IReadOnlyList<OwnedSectionRemoval> prune)
+    {
+        var rows = before.Rows.ToDictionary(r => r.Id);
+        var explicitlyRemoved = prune.Select(s => (s.StageId, s.SourceSystem)).ToHashSet();
+        var mayCreate = new HashSet<(long, long)>();
+        var mayInlineRemove = new HashSet<(long, long)>();
+        var required = new HashSet<(long, long)>();
+        foreach (var input in requested)
+        {
+            var sourceSystem = rows[input.SourceId].Source[0].SystemId;
+            foreach (var id in SourcePath(before, sourceSystem))
+            {
+                var key = (input.StageId, id);
+                if (!Removes(input)) { mayCreate.Add(key); required.Add(key); }
+            }
+            if (Removes(input) && input.Inline)
+                mayInlineRemove.Add((input.StageId, sourceSystem));
+        }
+        foreach (var key in before.Sections.Keys.Concat(after.Sections.Keys).Distinct())
+        {
+            var old = before.SectionFor(key.Contract, key.Source);
+            var saved = after.SectionFor(key.Contract, key.Source);
+            if (key.Contract == before.Group.FullId)
+            {
+                if (old != saved) throw new InvalidDataException("Исходный раздел изменился при распределении.");
+                continue;
+            }
+            if (explicitlyRemoved.Contains(key))
+            {
+                if (old is null || saved is not null)
+                    throw new InvalidDataException("Собственный раздел не удалён при отмене.");
+            }
+            else if (old is not null && saved is not null)
+            {
+                if (!SameSectionStructure(old, saved))
+                    throw new InvalidDataException("Изменены реквизиты или принадлежность чужого раздела.");
+            }
+            else if (old is null && saved is not null)
+            {
+                if (!mayCreate.Contains(key) || !CanonicalCopy(after, key.Contract, key.Source))
+                    throw new InvalidDataException("Создан неожиданный раздел этапа.");
+            }
+            else if (old is not null && (!mayInlineRemove.Contains(key) || required.Contains(key)))
+                throw new InvalidDataException("Удалён неожиданный раздел этапа.");
+        }
+        if (required.Any(key => after.SectionFor(key.Item1, key.Item2) is null))
+            throw new InvalidDataException("Не подтверждён полный путь раздела этапа.");
     }
 
     // The full transaction receipt includes native root and component values.
@@ -561,6 +727,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         var before = original.Rows.ToDictionary(r => r.Id);
         var committed = confirmedReadback?.Rows.ToDictionary(r => r.Id);
         SqlServerStages.VerifyScopedRemovedAllocationRows(conn, tx, removedPhysicalIds, token);
+        SqlServerStages.VerifyScopedRemovedAllocationSections(conn, tx, pruneSections, token);
         var values = new Dictionary<SqlWriteTarget, SqlWriteValue>();
         var missing = SqlWriteValue.From(null);
         foreach (var input in inputs)
@@ -695,6 +862,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         var beforeRows = original.Rows.ToDictionary(r => r.Id);
         var afterRows = after.Rows.ToDictionary(r => r.Id);
         var request = new List<Input>();
+        var prune = PlanOwnedSectionUndo(original, after, inputs);
         foreach (var input in inputs)
         {
             var before = beforeRows[input.SourceId].Destination(input.StageId);
@@ -702,14 +870,10 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             if (before.Count == 0 && saved.Count == 0) continue;
             if (before.Count == 0 || saved.Count == 0)
             {
-                // A structural inverse is allowed only if the existing
-                // section survived unchanged and the rows can be reproduced
-                // from their exact source. Physical IDs are never resurrected.
+                // Recreate only ordinary copies; created sections are
+                // reversed separately from their exact post-image above.
+                // Physical IDs are never resurrected.
                 var row = beforeRows[input.SourceId];
-                var sourceSystem = row.Source[0].SystemId;
-                var section = original.SectionFor(input.StageId, sourceSystem);
-                if (section is null || section != after.SectionFor(input.StageId, sourceSystem))
-                    throw new InvalidOperationException("Структурная отмена с изменением раздела пока не подтверждена.");
                 var graph = before.Count == 0 ? saved : before;
                 var source = row.Source.ToDictionary(n => n.Id);
                 if (graph.Count != source.Count || graph.Any(n => n.HasSourceRow || n.SourceId is not long id ||
@@ -717,7 +881,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                     throw new InvalidOperationException("Структурная отмена не может восстановить изменённые реквизиты.");
                 if (before.Count == 0)
                 {
-                    // Undo creation but retain the section that already existed.
+                    // Undo creation; the explicit owned prune plan handles
+                    // only sections that did not exist before this command.
                     request.Add(new(input.StageId, input.SourceId, 0m, Inline: false));
                     continue;
                 }
@@ -731,7 +896,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         var touchedRows = request.Select(x => x.SourceId).ToHashSet();
         var command = new SqlStageAllocationCommand(FixtureNonce,
             after with { Rows = after.Rows.Where(r => touchedRows.Contains(r.Id)).ToArray(), WholeDocument = false },
-            request, operation, owner);
+            request, operation, owner, prune);
         if (!command.Intent.Changes.SequenceEqual(inverse.Changes))
             throw new InvalidOperationException("Точное обратное распределение не подтверждено.");
         return command;
