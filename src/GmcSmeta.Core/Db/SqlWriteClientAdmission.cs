@@ -175,6 +175,10 @@ public static class SqlWriteClientAdmission
             throw new InvalidOperationException("S-1 owned fixtures require an explicit local transaction, not an ambient transaction.");
         var builder = new SqlConnectionStringBuilder(connectionString);
         RequireScopedPilot(builder);
+        // SESSION_CONTEXT is shared by the sequential owned transaction. MARS
+        // batches can observe a different context until the setting batch ends.
+        if (builder.MultipleActiveResultSets)
+            throw new InvalidOperationException("S-1 owned fixtures require a single active SQL batch.");
         if (!System.Text.RegularExpressions.Regex.IsMatch(builder.DataSource,
                 @"\A\(localdb\)\\GmcSqlConcur_[0-9a-f]{8}\z", System.Text.RegularExpressions.RegexOptions.IgnoreCase) ||
             !string.Equals(builder.InitialCatalog, "GmcSmetaPilot_SqlConcur_" + nonce[..12], StringComparison.Ordinal) ||
@@ -212,7 +216,7 @@ public static class SqlWriteClientAdmission
         {
             // A lost owned transport must return to the explicit admission/recovery path.
             // Do not let idle connection resiliency obscure a physical reconnect in the Pilot.
-            ConnectTimeout = 5, ConnectRetryCount = 0, Pooling = false, ApplicationName = applicationName
+            ConnectTimeout = 5, ConnectRetryCount = 0, Pooling = false, Enlist = false, ApplicationName = applicationName
         }.ConnectionString);
         try { conn.Open(); RequireScopedPilot(conn); return conn; }
         catch { conn.Dispose(); throw; }
