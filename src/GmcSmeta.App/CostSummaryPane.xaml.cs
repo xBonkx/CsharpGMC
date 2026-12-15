@@ -73,7 +73,8 @@ public partial class CostSummaryPane : UserControl
     private long _attachmentGeneration;
     private long _operationAttachment;
     private bool _needsReloadAfterAttach = true;
-    private bool CanUseSnapshot => _attached && !_loadingCosts && !_operationActive && _revision.Length > 0 &&
+    private GridSearchDebounce? _summaryFilterDebounce;
+    private bool CanUseSnapshot => _attached && !_loadingCosts && !_operationActive && !_needsReloadAfterAttach && _revision.Length > 0 &&
         _publishedCostTab == CostTabs.SelectedIndex && (CostTabs.SelectedIndex != 0 || !MaterialSearchPending);
     private ObservableCollection<CostSummaryPreviewRow> _allRows = new();
     private List<CostSummaryRow> _summaryRows = new();
@@ -191,6 +192,7 @@ public partial class CostSummaryPane : UserControl
             _loadingCosts = false;
             _needsReloadAfterAttach = true;
             _filteredRows.Clear();
+            _summaryFilterDebounce?.Stop();
             _cachedCostSnapshot = null;
             _publishedCostTab = -1;
             ResetMaterialProjection();
@@ -212,8 +214,7 @@ public partial class CostSummaryPane : UserControl
             _needsReloadAfterAttach = true; // mandatory readback or operation disposal loads the selected tab
             return;
         }
-        if (_publishedCostTab >= 0 && new[] { SummaryGrid, MaterialsGrid, SmrWorkGrid, SmrExpenseGrid, TotalsGrid }
-            .Any(GridEditInteraction.HasPendingEdit))
+        if (_publishedCostTab >= 0 && HasCostGridEdit())
         {
             _restoringCostTab = true;
             try { CostTabs.SelectedIndex = _publishedCostTab; }
@@ -222,7 +223,25 @@ public partial class CostSummaryPane : UserControl
             return;
         }
         _materialSearchDebounce?.Stop(); // retain dirty search for the next activation
+        _summaryFilterDebounce?.Stop();
         _ = ReloadAsync(allowReuse: true);
+    }
+
+    private DataGrid[] CostEditGrids() => [SummaryGrid, MaterialsGrid, SmrWorkGrid, SmrExpenseGrid, TotalsGrid];
+
+    private bool HasCostGridEdit() => CostEditGrids().Any(GridEditInteraction.HasLayoutBlockingEdit);
+
+    // These grids persist in CellEditEnding, not RowEditEnding. Never finish a
+    // live cell to make room for a refresh, even if it has lost keyboard focus.
+    private bool TryFinishCostIdleRows(Func<bool> current)
+    {
+        var grids = CostEditGrids();
+        foreach (var grid in grids)
+        {
+            if (!current() || grids.Any(g => GridEditInteraction.EditingCellContent(g) is not null) ||
+                !GridEditInteraction.FinishIdleRowEdit(grid)) return false;
+        }
+        return current() && !grids.Any(GridEditInteraction.HasLayoutBlockingEdit);
     }
 
     public void RefreshFromSqlServer()
@@ -265,7 +284,10 @@ public partial class CostSummaryPane : UserControl
             owner._operationRevision = "";
             if (owner._attached && (owner._needsReloadAfterAttach ||
                 owner._writeAttempted && generation == owner._loadGeneration))
+            {
+                owner._needsReloadAfterAttach = true;
                 _ = owner.ReloadAsync(); // includes failed/unknown COMMIT; never replay the write
+            }
         }
     }
 
@@ -278,6 +300,14 @@ public partial class CostSummaryPane : UserControl
         if (FilterNoPrice is null || FilterNoCost is null || FilterNowSell is null ||
             FilterNowCost is null || FilterCountText is null || SummaryGrid is null) return;
         if (_attached && CostTabs.SelectedIndex != 2) return;
+        if (_attached && HasCostGridEdit())
+        {
+            DeferSummaryFilter();
+            return;
+        }
+        _summaryFilterDebounce?.Stop();
+        var generation = _loadGeneration;
+        var rows = _allRows;
         using var timing = StartupTrace.Measure("cost_summary_filter_bind");
         var selected = (FilterNoPrice.IsChecked == true ? CostMissingPrice.MaterialPrice : CostMissingPrice.None)
             | (FilterNoCost.IsChecked == true ? CostMissingPrice.MaterialCost : CostMissingPrice.None)
@@ -285,6 +315,13 @@ public partial class CostSummaryPane : UserControl
             | (FilterNowCost.IsChecked == true ? CostMissingPrice.WorkCost : CostMissingPrice.None);
         FilterCountText.Text = selected == CostMissingPrice.None ? "" :
             $"Без цен: {_missingPrices.Count(selected)}";
+        if (generation != _loadGeneration || !ReferenceEquals(rows, _allRows) ||
+            _attached && CostTabs.SelectedIndex != 2) return;
+        if (_attached && HasCostGridEdit())
+        {
+            DeferSummaryFilter();
+            return;
+        }
 
         // At most 15 non-empty combinations per snapshot; reuse preview row objects.
         ObservableCollection<CostSummaryPreviewRow> visible;
@@ -300,6 +337,14 @@ public partial class CostSummaryPane : UserControl
         }
         if (!ReferenceEquals(SummaryGrid.ItemsSource, visible))
             ReplaceCostRows(SummaryGrid, visible);
+    }
+
+    private void DeferSummaryFilter()
+    {
+        _summaryFilterDebounce ??= GridSearchDebounce.Create(ApplyFilter,
+            () => _attached && CostTabs.SelectedIndex == 2,
+            () => _operationActive || _loadingCosts || HasCostGridEdit());
+        _summaryFilterDebounce.Restart();
     }
 
     private void Filter_Changed(object sender, RoutedEventArgs e) => ApplyFilter();
@@ -401,18 +446,43 @@ public partial class CostSummaryPane : UserControl
     private async Task ReloadAsync(bool allowReuse = false, CostDeltaRequest? delta = null)
     {
         if (!_attached) return;
+        var startGeneration = _loadGeneration;
+        var startAttachment = _attachmentGeneration;
+        var startTab = CostTabs.SelectedIndex;
+        var startOperation = _operationActive;
+        var requiredReadback = _needsReloadAfterAttach || _operationActive && _writeAttempted;
+        bool RequestCurrent() => _attached && startGeneration == _loadGeneration &&
+            startAttachment == _attachmentGeneration && startTab == CostTabs.SelectedIndex &&
+            startOperation == _operationActive;
+        // CellEditEnding may call this synchronously. Yield before invalidating
+        // the displayed baseline or disabling the grid, not after it.
+        await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+        if (!RequestCurrent()) return;
+        if (HasCostGridEdit() && !TryFinishCostIdleRows(RequestCurrent))
+        {
+            if (RequestCurrent())
+            {
+                if (requiredReadback)
+                {
+                    _needsReloadAfterAttach = true;
+                    RetryCostButton.Visibility = Visibility.Visible;
+                }
+                SetStatus("Завершите редактирование ячейки перед обновлением себестоимости.");
+            }
+            return;
+        }
+        if (!RequestCurrent()) return;
         using var operationTiming = StartupTrace.BeginOperation();
         var generation = ++_loadGeneration;
         var cached = allowReuse && !_operationActive && _revision.Length > 0 ? _cachedCostSnapshot : null;
         _cachedCostSnapshot = null;
         _costReadCancellation?.Cancel();
         _loadingCosts = true;
+        _needsReloadAfterAttach = true;
         _revision = "";
         _loadError = null;
         RetryCostButton.Visibility = Visibility.Collapsed;
         SetStatus("Загрузка себестоимости из SQL Server…");
-        // Let DataGrid finish CellEditEnding before disabling the editor.
-        await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
         if (!_attached || generation != _loadGeneration) return;
         CostTabs.IsEnabled = false;
         if (!_attached || generation != _loadGeneration) return;
@@ -421,12 +491,18 @@ public partial class CostSummaryPane : UserControl
         var token = cancellation.Token;
         var activeTab = Math.Clamp(CostTabs.SelectedIndex, 0, 3);
         var selectedChanged = false;
+        var editorBlocked = false;
         bool CanPublish()
         {
             if (token.IsCancellationRequested || !_attached || generation != _loadGeneration) return false;
             if (CostTabs.SelectedIndex != activeTab)
             {
                 selectedChanged = true;
+                return false;
+            }
+            if (HasCostGridEdit())
+            {
+                editorBlocked = true;
                 return false;
             }
             return true;
@@ -505,11 +581,12 @@ public partial class CostSummaryPane : UserControl
             {
                 // A tab change while enabling was deferred by _loadingCosts.
                 // Revoke only our checkpoint; the next load handles the new tab.
-                if (selectedChanged && _attached && generation == _loadGeneration)
+                if ((selectedChanged || editorBlocked) && _attached && generation == _loadGeneration)
                 {
                     _revision = "";
                     _cachedCostSnapshot = null;
                     _publishedCostTab = -1;
+                    _needsReloadAfterAttach = true;
                 }
                 return;
             }
@@ -534,7 +611,13 @@ public partial class CostSummaryPane : UserControl
             if (generation == _loadGeneration)
             {
                 _loadingCosts = false;
-                if (selectedChanged && _attached) _ = ReloadAsync();
+                if (editorBlocked && _attached)
+                {
+                    _needsReloadAfterAttach = true;
+                    RetryCostButton.Visibility = Visibility.Visible;
+                    if (generation == _loadGeneration && _attached) CostTabs.IsEnabled = true;
+                }
+                if (selectedChanged && _attached && generation == _loadGeneration) _ = ReloadAsync();
             }
         }
     }

@@ -37,8 +37,8 @@ public sealed class CostSummaryReadCancellationSourceTests
         Assert.Contains("if (!CanPublish()) return;", method[bind..status]);
         Assert.Contains("if (!CanPublish()) return;", method[status..publish]);
         Assert.Contains("if (!CanPublish())", method[enable..]);
-        Assert.Contains("if (selectedChanged && _attached && generation == _loadGeneration)", method[enable..]);
-        Assert.Contains("if (selectedChanged && _attached) _ = ReloadAsync();", method);
+        Assert.Contains("if ((selectedChanged || editorBlocked) && _attached && generation == _loadGeneration)", method[enable..]);
+        Assert.Contains("if (selectedChanged && _attached && generation == _loadGeneration) _ = ReloadAsync();", method);
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
         var smr = File.ReadAllText(Path.Combine(app, "CostSummaryPane.Smr.cs"));
         Assert.Contains("generation == _loadGeneration && CostTabs.SelectedIndex == 1", smr);
@@ -61,6 +61,53 @@ public sealed class CostSummaryReadCancellationSourceTests
         }
     }
 
+    [Fact]
+    public void StandaloneCostRefreshAndFiltersPreserveLiveEditorsAndMandatoryReadback()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "CostSummaryPane.xaml.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        var code = File.ReadAllText(Path.Combine(app, "CostSummaryPane.xaml.cs"));
+        var start = code.IndexOf("private async Task ReloadAsync", StringComparison.Ordinal);
+        var end = code.IndexOf("internal static List<CostSummaryPreviewRow> BuildSummaryPreview", start, StringComparison.Ordinal);
+        var reload = code[start..end];
+        var yield = reload.IndexOf("await System.Windows.Threading.Dispatcher.Yield", StringComparison.Ordinal);
+        var idle = reload.IndexOf("HasCostGridEdit() && !TryFinishCostIdleRows(RequestCurrent)", StringComparison.Ordinal);
+        var invalidate = reload.IndexOf("_revision = \"\";", StringComparison.Ordinal);
+        var disable = reload.IndexOf("CostTabs.IsEnabled = false;", StringComparison.Ordinal);
+        Assert.True(yield >= 0 && idle > yield && invalidate > idle && disable > invalidate);
+        Assert.Contains("if (!RequestCurrent()) return;", reload[yield..idle]);
+        Assert.Contains("if (requiredReadback)", reload[idle..invalidate]);
+        Assert.Contains("_needsReloadAfterAttach = true;", reload[idle..invalidate]);
+        Assert.Contains("startAttachment == _attachmentGeneration && startTab == CostTabs.SelectedIndex", reload);
+        Assert.Contains("startOperation == _operationActive", reload);
+        Assert.Contains("!_operationActive && !_needsReloadAfterAttach && _revision.Length > 0", code);
+        Assert.Contains("owner._needsReloadAfterAttach = true;\n                _ = owner.ReloadAsync();", code);
+        var helperStart = code.IndexOf("private bool TryFinishCostIdleRows", StringComparison.Ordinal);
+        var helperEnd = code.IndexOf("public void RefreshFromSqlServer()", helperStart, StringComparison.Ordinal);
+        var helper = code[helperStart..helperEnd];
+        Assert.Contains("grids.Any(g => GridEditInteraction.EditingCellContent(g) is not null) ||\n                !GridEditInteraction.FinishIdleRowEdit(grid)", helper);
+        Assert.Contains("return current() && !grids.Any(GridEditInteraction.HasLayoutBlockingEdit);", helper);
+        Assert.DoesNotContain("TryCommitEditor", helper);
+        Assert.Contains("if (HasCostGridEdit())\n            {\n                editorBlocked = true;\n                return false;", reload);
+        Assert.Contains("if (_publishedCostTab >= 0 && HasCostGridEdit())", code);
+        var filter = code[code.IndexOf("private void ApplyFilter()", StringComparison.Ordinal)..code.IndexOf("private void Filter_Changed", StringComparison.Ordinal)];
+        Assert.True(filter.IndexOf("if (_attached && HasCostGridEdit())", StringComparison.Ordinal) <
+            filter.IndexOf("ReplaceCostRows(SummaryGrid, visible)", StringComparison.Ordinal));
+        Assert.Contains("DeferSummaryFilter();", filter);
+        Assert.Contains("GridSearchDebounce.Create(ApplyFilter,", filter);
+        var materials = File.ReadAllText(Path.Combine(app, "CostSummaryPane.Materials.cs"));
+        var materialFilter = materials[materials.IndexOf("private void ReloadMaterialView()", StringComparison.Ordinal)..materials.IndexOf("private sealed record MaterialOptions", StringComparison.Ordinal)];
+        Assert.True(materialFilter.IndexOf("if (HasCostGridEdit())", StringComparison.Ordinal) <
+            materialFilter.IndexOf("ReplaceCostRows(MaterialsGrid, result);", StringComparison.Ordinal));
+        Assert.Contains("MaterialProjectionDebounce().Restart();", materialFilter);
+        Assert.Contains("!ReferenceEquals(MaterialsGrid.ItemsSource, result) || HasCostGridEdit()", materialFilter);
+        var view = File.ReadAllText(Path.Combine(app, "CostSummaryPane.ViewState.cs"));
+        Assert.Contains("if (generation != _loadGeneration || GridEditInteraction.HasLayoutBlockingEdit(grid)) return;\n        grid.ItemsSource = source;", view);
+    }
+
     [Theory]
     [InlineData("CostSummaryPane.xaml.cs", "SqlServerCostSummary.ReadChangedCostRow(conn, contractId")]
     [InlineData("CostSummaryPane.xaml.cs", "delta.Revision == before")]
@@ -75,8 +122,8 @@ public sealed class CostSummaryReadCancellationSourceTests
     [InlineData("CostSummaryPane.xaml.cs", "cached.Culture == CultureInfo.CurrentCulture.Name")]
     [InlineData("CostSummaryPane.xaml.cs", "_publishedCostTab == CostTabs.SelectedIndex")]
     [InlineData("CostSummaryPane.xaml.cs", "CostTabs.SelectedIndex != activeTab")]
-    [InlineData("CostSummaryPane.xaml.cs", ".Any(GridEditInteraction.HasPendingEdit)")]
-    [InlineData("CostSummaryPane.Materials.cs", "GridEditInteraction.HasPendingEdit(MaterialsGrid)")]
+    [InlineData("CostSummaryPane.xaml.cs", "CostEditGrids().Any(GridEditInteraction.HasLayoutBlockingEdit)")]
+    [InlineData("CostSummaryPane.Materials.cs", "() => _operationActive || _loadingCosts || HasCostGridEdit()")]
     [InlineData("GridViewportOffsets.cs", "GridEditInteraction.HasLayoutBlockingEdit(grid)")]
     [InlineData("ProcurementPane.Loading.cs", "GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)")]
     [InlineData("ProcurementPane.Filtering.cs", "GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)")]
