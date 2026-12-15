@@ -38,8 +38,11 @@ public sealed class KsActReadLifecycleSourceTests
         var scoped = File.ReadAllText(Path.Combine(app, "ActsEditorView.ScopedWrites.cs"));
         Assert.Contains("if(!sameDocument)", editor);
         Assert.Contains("ResetScopedActHistory();", editor);
-        Assert.Contains("_scopedActLaunchCursor = scopedLaunchCursor", editor);
-        Assert.Contains("!scopedLaunchCursor.IsCompletedContinuationOf(prior)", editor);
+        Assert.Contains("Latest(Latest(_scopedActFeedCursor, ScopedReadCursor), _scopedActLaunchCursor)", editor);
+        Assert.Contains("_scopedActLaunchCursor = Latest(prior, scopedLaunchCursor)", editor);
+        Assert.Contains("first is { IsPartial:true } || second is { IsPartial:true }", editor);
+        Assert.Contains("first.IsCompletedContinuationOf(second)", editor);
+        Assert.Contains("second.IsCompletedContinuationOf(first)", editor);
         Assert.Contains("_scopedHistoryActId!=loaded.ActId", loader);
         Assert.Contains("loaded.ScopedCursor?.IsCompletedContinuationOf(_scopedHistoryCursor)!=true", loader);
         Assert.Contains("_scopedHistoryCursor = loaded.ScopedCursor;", loader);
@@ -56,6 +59,19 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.True(captureOwner >= 0 && clearCursor > captureOwner && read > clearCursor &&
             verifyOwner > read && publish > verifyOwner);
         Assert.Contains("ownerCursor is not null && !cursor.IsCompletedContinuationOf(ownerCursor)", loader);
+        var checkpoint = loader.IndexOf("var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint", StringComparison.Ordinal);
+        var reuse = loader.IndexOf("if(checkpoint.Unchanged)", checkpoint, StringComparison.Ordinal);
+        var fences = loader[checkpoint..reuse];
+        Assert.Contains("requiredDisplayed is not null && !cursor.IsCompletedContinuationOf(requiredDisplayed)", fences);
+        Assert.Contains("launchCursor is not null && !cursor.IsCompletedContinuationOf(launchCursor)", fences);
+        Assert.Contains("requiredDisplayed:publishedCursor,launchCursor:launchCursor", loader);
+        Assert.Contains("!next.IsCompletedContinuationOf(publishedCursor)", loader);
+        Assert.Contains("!next.IsCompletedContinuationOf(launchCursor)", loader);
+        Assert.Contains("!ReferenceEquals(observedCursor, _scopedActFeedCursor)", loader);
+        Assert.Contains("!ReferenceEquals(launchCursor, _scopedActLaunchCursor)", loader);
+        Assert.Contains("_scopedActFeedCursor = acceptedCursor ?? observedCursor;", loader);
+        var accepted = loader.IndexOf("acceptedCursor = loaded.ScopedCursor;", verifyOwner, StringComparison.Ordinal);
+        Assert.True(accepted > verifyOwner && accepted < publish);
         Assert.Contains("scopedNonce != _scopedReadNonce", loader);
         Assert.Contains("!ReferenceEquals(linked, _ownedLinkedAct)", loader);
         Assert.Contains("await PollScopedActFromFeedAsync();", editor);
@@ -68,7 +84,12 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("if (!Current()) return;", feed);
         Assert.Contains("if (loaded.ReusePublished)", feed);
         Assert.Contains("prefetched: loaded", feed);
-        Assert.Contains("ownerCursor: observed ?? displayed ?? _scopedActLaunchCursor", feed);
+        Assert.Contains("ownerCursor: observed ?? displayed ?? launch, requiredDisplayed: displayed, launchCursor: launch", feed);
+        Assert.Contains("ReferenceEquals(launch, _scopedActLaunchCursor)", feed);
+        Assert.Contains("editable == _scopedEditable && ReferenceEquals(linked, _ownedLinkedAct)", feed);
+        Assert.Contains("!System.Windows.Interop.ComponentDispatcher.IsThreadModal", feed);
+        Assert.Contains("Mouse.LeftButton == MouseButtonState.Released && !ActGrid.IsMouseCaptureWithin", feed);
+        Assert.Contains("loaded.ScopedCursor is not { IsPartial:false } next", feed);
         Assert.Contains("new ScopedPending(command,input,direction,ScopedReadCursor!)", scoped);
         Assert.Contains("previousHistory?.IsCompletedContinuationOf(pending.Cursor)!=true", scoped);
         var historyMethod=scoped[scoped.IndexOf("internal Task ApplyScopedHistoryAsync",StringComparison.Ordinal)..
