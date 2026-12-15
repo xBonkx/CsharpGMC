@@ -162,6 +162,7 @@ public partial class EstimateView
         _inlineStagesLoading = true;
         _inlineStagesData = null; // No stale allocation may remain writable after a failed read.
         RefreshInlineStagesSelectionButtons();
+        if (_scopedReadNonce is not null) UpdateUndoButtons();
         InlineStagesSummary.Text = "Читаю распределение из SQL Server…";
         try
         {
@@ -247,7 +248,11 @@ public partial class EstimateView
             if (version == _inlineStagesVersion)
             {
                 _inlineStagesLoading = false;
-                if (!_detached) RefreshInlineStagesSelectionButtons();
+                if (!_detached)
+                {
+                    RefreshInlineStagesSelectionButtons();
+                    if (_scopedReadNonce is not null) UpdateUndoButtons();
+                }
             }
         }
     }
