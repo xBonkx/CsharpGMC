@@ -2,7 +2,7 @@
 
 15.12.2026 — R53.06 CLOSED (code/static only): общий ancestor Closing guard, КП/корзина сохраняют pending/unknown/readback до сверки; КС-3, embedded КС-2 и Закупки удерживают lease до settlement, остальные текущие scoped owners сверены. Код +65/-20, тесты +60/-11 (сумма commit diffs), 57/57 static checks; SDK/checkout недоступны, сборка/xUnit/WPF/live SQL не выполнены, R53.07/R69.04 и forced termination остаются вне code closure. [Доказательства и снятие claim](https://github.com/xBonkx/CsharpGMC/commit/4b2203c1a1b208b71949119054f8f7ca4aab32fd). Рабочая БД/версия/релиз без изменений.
 
-15.12.2026 — IN PROGRESS / CLAIM: R63.07 — s01-r6307-guard-audit-1215-2255 (main; transaction-owned legacy admission of remaining first-party Core entry points, static guard verification and existing dedicated regression only; no People UI, external tools, or other agents' active writer changes; no live SQL/WPF/Pilot).
+15.12.2026 — IN PROGRESS / CLAIM: R63.07 — s01-r6307-guard-audit-1215-2255 (main; transaction-owned legacy admission of first-party Core entry points and the discovered built-in CLI Bench cleanup bypass only; SqlWriteClientAdmission.cs (visibility of existing guard only), src/GmcSmeta.Cli/Bench.cs, SqlWriteClientAdmissionTests.cs; no People UI, external scripts/other CLI routes, or other agents' active writers; no live SQL/WPF/Pilot).
 
 15.12.2026 — IN PROGRESS / CLAIM: R43.03 — s01-r4303-catalog-native-1215-2255 (main; SqlServerCatalog.cs, existing CatalogMutationScopeTests, PilotCatalogRenameAcceptance and catalog/tag route verification only; exact catalog persisted links and native readback; no other agents' writers, no live SQL/WPF/Pilot).
 
