@@ -457,7 +457,6 @@ public partial class ProcurementPane
                 : await Task.Run(() =>
             {
                 using var conn = SqlServerDatabase.OpenAsync(_connectionString, token).GetAwaiter().GetResult();
-                SqlWriteClientAdmission.RequireLegacyWorkspace(conn, token);
                 var head = SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult();
                 if (string.IsNullOrWhiteSpace(head)) return null;
                 if (head != revision)
