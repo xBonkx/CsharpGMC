@@ -48,11 +48,11 @@ public sealed class SqlPurchasePriceOriginal
 
     private static IReadOnlyList<SqlPurchasePriceOriginal> ReadBounded(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId)> targets, SqlPositionNumericField field, bool includeMarkupCost = false,
-        bool schema32Fixture = false, bool requireInEstimate = false)
+        bool schema32Fixture = false, bool requireInEstimate = false, bool includeComponents = false)
     {
         long bytes = 0;
         var budget = schema32Fixture ? new SqlFeedProjectionBudget() : null;
-        return SqlPlainPositionRead.Read(conn, tx, targets, SqlPlainPositionField.Numeric, Project, field, includeMarkupCost, schema32Fixture, requireInEstimate);
+        return SqlPlainPositionRead.Read(conn, tx, targets, SqlPlainPositionField.Numeric, Project, field, includeMarkupCost, schema32Fixture, requireInEstimate, includeComponents);
 
         SqlPurchasePriceOriginal Project(SqlDataReader reader, long contractId, long positionId)
         {
@@ -71,7 +71,11 @@ public sealed class SqlPurchasePriceOriginal
             if (field == SqlPositionNumericField.ManualArea &&
                 !IsPlainManualArea(reader, 13, budget!))
                 throw new SqlWriteDependencyException("Ручная площадь сводной строки недоступна.");
-            return new(new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture),
+            var component = includeComponents && !reader.IsDBNull(13);
+            if (component && field == SqlPositionNumericField.Quantity && !IsPlainManualArea(reader, 14, budget!))
+                throw new SqlWriteDependencyException("Количество дочерней строки площади требует связанного пересчёта.");
+            return new(new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture,
+                    parentOrdinal: component ? 13 : null, componentNumeric: component),
                 SqlWriteValue.From(reader.IsDBNull(11) ? null : reader.GetDouble(11)),
                 SqlWriteValue.From(reader.IsDBNull(12) ? null : reader.GetString(12)), field,
                 includeMarkupCost ? SqlWriteValue.From(reader.IsDBNull(13) ? null : reader.GetDouble(13)) : null);
@@ -153,8 +157,9 @@ public sealed class SqlPurchasePriceOriginal
 
     internal static IReadOnlyList<SqlPurchasePriceOriginal> ReadCurrentSchema32(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId)> targets, SqlPositionNumericField field,
-        bool requireInEstimate = false, bool includeMarkupCost = false) =>
-        ReadBounded(conn, tx, targets, field, includeMarkupCost, schema32Fixture: true, requireInEstimate: requireInEstimate);
+        bool requireInEstimate = false, bool includeMarkupCost = false, bool includeComponents = false) =>
+        ReadBounded(conn, tx, targets, field, includeMarkupCost, schema32Fixture: true,
+            requireInEstimate: requireInEstimate, includeComponents: includeComponents);
 
     internal SqlWriteTarget Target(string field) => new(SqlWriteEntity.Position, PositionId, field);
 
