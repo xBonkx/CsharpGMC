@@ -91,7 +91,7 @@ public static partial class SqlServerStages
                     (sy.parent_id IS NOT NULL AND m.parent_id IS NULL) OR sy.parent_id<>m.parent_id OR
                     (sy.smr_amount IS NULL AND m.amount IS NOT NULL) OR
                     (sy.smr_amount IS NOT NULL AND m.amount IS NULL) OR sy.smr_amount<>m.amount OR
-                    ISNULL(sy.source_num,N'!')<>N'' OR sy.[order]<>src.[order] OR
+                    sy.source_num IS NULL OR DATALENGTH(sy.source_num)<>0 OR sy.[order]<>src.[order] OR
                     CONVERT(varbinary(max),sy.name)<>CONVERT(varbinary(max),src.name) OR
                     CONVERT(varbinary(max),sy.heading)<>CONVERT(varbinary(max),src.heading))
                 THROW 51007,'Owned section original changed',1;
@@ -108,7 +108,14 @@ public static partial class SqlServerStages
             BEGIN
                 DECLARE @wanted int=(SELECT COUNT(*) FROM @sections WHERE depth=@depth);
                 DELETE sy FROM dbo.systems sy JOIN @sections m ON m.id=sy.id
+                JOIN dbo.systems src ON src.id=m.source_id
                 WHERE m.depth=@depth AND sy.contract_id=m.stage_id AND sy.stage_sys_src=m.source_id
+                    AND src.contract_id=@full
+                    AND (sy.parent_id=m.parent_id OR sy.parent_id IS NULL AND m.parent_id IS NULL)
+                    AND (sy.smr_amount=m.amount OR sy.smr_amount IS NULL AND m.amount IS NULL)
+                    AND DATALENGTH(sy.source_num)=0 AND sy.[order]=src.[order]
+                    AND CONVERT(varbinary(max),sy.name)=CONVERT(varbinary(max),src.name)
+                    AND CONVERT(varbinary(max),sy.heading)=CONVERT(varbinary(max),src.heading)
                     AND NOT EXISTS(SELECT 1 FROM dbo.positions p WHERE p.system_id=sy.id)
                     AND NOT EXISTS(SELECT 1 FROM dbo.systems child WHERE child.parent_id=sy.id OR child.stage_sys_src=sy.id);
                 IF @@ROWCOUNT<>@wanted THROW 51007,'Owned section deletion incomplete',1;
