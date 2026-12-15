@@ -184,7 +184,9 @@ public partial class MainWindow
             (result.State==SqlWriteExecutionState.ConfirmedFenced || !queriedJournal && result.State==SqlWriteExecutionState.Rejected))
         {
             _objectHeaderPending=null;
-            StatusText.Text="Изменение не записано. Откройте свойства заново.";
+            var input=command.Intent.Changes.Count==1
+                ? " Введённое имя: "+command.Intent.Changes[0].Desired.Value : "";
+            StatusText.Text="Изменение не записано. Откройте свойства заново."+input;
             return;
         }
         if(result is null || !SqlWriteReceipt.IsConfirmed(_objectHeaderSession,command.Intent,result))
@@ -215,7 +217,7 @@ public partial class MainWindow
             PublishScopedObjectRows(fresh);
             RefreshNavigation();
             _objectHeaderPending=null;
-            ShowObject(fresh.Object,fresh); // existing owned snapshot path, without a second SQL card read
+            if(SamePage()) ShowObject(fresh.Object,fresh); // existing owned snapshot path, without a second SQL card read
         }
         else
         {
@@ -225,6 +227,14 @@ public partial class MainWindow
             if(!SameShell()) throw new SqlWriteDependencyException("Подключение изменилось при чтении результата.");
             RefreshNavigation();
             _objectHeaderPending=null;
+            if(SamePage())
+            {
+                // A peer may have changed, archived or removed this object.
+                // Never leave its old writable card displayed as a current result.
+                if(_objects.FirstOrDefault(o=>o.Id==pending.ObjectId && !o.Archived) is { } fresh)
+                    ShowObject(fresh);
+                else ShowEmptyPage();
+            }
         }
         StatusText.Text=current?"Запись подтверждена и сверена с SQL.":
             "Запись подтверждена, но свойства объекта уже изменились.";

@@ -64,6 +64,8 @@ public sealed class SqlObjectHeaderModalSourceTests
         Assert.Contains("ShowObject(fresh.Object,fresh)",terminal);
         Assert.Contains("await ReloadNavigationDataAsync(SameShell)",terminal);
         Assert.DoesNotContain("ReloadNavigationAfterWriteAsync",terminal);
+        Assert.Contains("if(SamePage()) ShowObject(fresh.Object,fresh)",terminal);
+        Assert.Contains("else ShowEmptyPage();",terminal);
     }
 
     [Fact]

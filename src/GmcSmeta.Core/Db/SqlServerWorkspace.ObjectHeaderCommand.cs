@@ -299,11 +299,16 @@ public static partial class SqlServerWorkspace
                 (write?" WITH(HOLDLOCK)":"")+" WHERE [key]=@key",conn,tx);
             cmd.Parameters.Add("@key",SqlDbType.NVarChar,32).Value=key;
             using var r=cmd.ExecuteReader();
-            if(!r.Read() || !StringComparer.Ordinal.Equals(r.GetString(0),key))
+            if(!r.Read())
+            {
+                if(r.NextResult()) throw new InvalidDataException("Unexpected object tag result.");
                 throw new SqlWriteDependencyException("Тип объекта отсутствует.");
-            var result=new TagEvidence(key,r.IsDBNull(1)?null:r.GetString(1),r.IsDBNull(2)?null:r.GetString(2),
+            }
+            var result=new TagEvidence(r.GetString(0),r.IsDBNull(1)?null:r.GetString(1),r.IsDBNull(2)?null:r.GetString(2),
                 SqlInteger.ReadInt64(r,3));
             if(r.Read() || r.NextResult()) throw new DBConcurrencyException("Неоднозначный тип объекта.");
+            if(!StringComparer.Ordinal.Equals(result.Key,key))
+                throw new SqlWriteDependencyException("Тип объекта отсутствует.");
             return result;
         }
     }
