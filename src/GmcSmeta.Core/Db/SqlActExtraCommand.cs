@@ -789,7 +789,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         original.Lines.Select(l=>(l.Id,l.PositionId))
             .Concat(formulaDeletion?.Edits.Select(e=>(e.Before.Id,e.Before.PositionId)) ?? Enumerable.Empty<(long,long)>());
     internal IEnumerable<(long PositionId,long SystemId)> ReceiptPositionOwners =>
-        original.Positions.Select(p=>(p.Id,original.SystemId))
+        original.Positions.Select(p=>(p.Id,p.SystemId))
             .Concat(formulaDeletion?.Edits.Select(e=>(e.Position.Id,e.Position.SystemId)) ?? Enumerable.Empty<(long,long)>());
     internal long ReceiptSystemId => original.SystemId;
 
