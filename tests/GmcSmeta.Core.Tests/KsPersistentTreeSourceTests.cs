@@ -108,7 +108,21 @@ public sealed class KsPersistentTreeSourceTests
         Assert.True(drag >= 0 && cancelDrag > drag && native > cancelDrag && end > native);
         Assert.Contains("!token.IsCancellationRequested && CanPollScopedOverview()", feed);
         Assert.Contains("!cursor.IsCompletedContinuationOf(observed ?? displayed)", feed);
-        Assert.Contains("!ReferenceEquals(loaded.Basis, basis) || loaded.Editable != _scopedGroupEnabled", feed);
+        Assert.Contains("!ReferenceEquals(loaded.Basis, basis) || (loaded.Editable && !OwnedNavigationOnly) != _scopedGroupEnabled", feed);
+        Assert.Contains("!System.Windows.Interop.ComponentDispatcher.IsThreadModal",feed);
+        Assert.Contains("requiredCursor:observed??displayed",feed);
+        Assert.DoesNotContain("_scopedOverviewFeedCursor=null;",feed);
+        var overview=Source("AllContractActsWindow.xaml.cs");
+        var refresh=overview[overview.IndexOf("private async Task RefreshActsAsync",StringComparison.Ordinal)..];
+        Assert.Contains("var requiredCursor = observedCursor ?? displayedCursor;",refresh);
+        Assert.Contains("ReadScopedOverviewAsync(nonce,token,requiredCursor:requiredCursor)",refresh);
+        Assert.Contains("!next.IsCompletedContinuationOf(displayedCursor)",refresh);
+        Assert.Contains("!next.IsCompletedContinuationOf(observedCursor)",refresh);
+        Assert.Contains("!ReferenceEquals(observedCursor,_scopedOverviewFeedCursor)",refresh);
+        Assert.Contains("_scopedOverviewFeedCursor=acceptedCursor ?? observedCursor ?? displayedCursor;",refresh);
+        var accept=refresh.IndexOf("acceptedCursor = next;",StringComparison.Ordinal);
+        var publish=refresh.IndexOf("_scope = scope;",StringComparison.Ordinal);
+        Assert.True(accept>=0 && accept<publish);
     }
 
     [Fact]
