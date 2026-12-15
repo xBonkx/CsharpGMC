@@ -114,9 +114,19 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
                     SqlWriteLockMode.Exclusive))));
     }
 
-    private static IEnumerable<SqlWriteScopeRequest> DomainScopes(SqlNoteWriteBaseline original) =>
-        SqlPlainPositionRead.IdentityScopes(original).Append(
-            SqlPlainPositionRead.FieldScope(new(SqlWriteEntity.Position, original.PositionId, original.Field), SqlWriteLockMode.Exclusive));
+    private static IEnumerable<SqlWriteScopeRequest> DomainScopes(SqlNoteWriteBaseline original)
+    {
+        foreach (var request in SqlPlainPositionRead.IdentityScopes(original)) yield return request;
+        if (original.NoteOwner is { } owner)
+        {
+            foreach (var request in owner.IdentityScopes(exclusiveContract: false)) yield return request;
+            foreach (var related in new[] { original.ParentId, original.StageSourceId }.OfType<long>().Distinct())
+                foreach (var role in new[] { SqlWriteScopeRole.Structure, SqlWriteScopeRole.Membership })
+                    yield return new(new(SqlWriteEntity.Position, related, role), SqlWriteLockMode.Shared);
+        }
+        yield return SqlPlainPositionRead.FieldScope(
+            new(SqlWriteEntity.Position, original.PositionId, original.Field), SqlWriteLockMode.Exclusive);
+    }
 
     public void Validate(Microsoft.Data.SqlClient.SqlConnection connection, Microsoft.Data.SqlClient.SqlTransaction transaction,
         SqlWriteIntent intent)
