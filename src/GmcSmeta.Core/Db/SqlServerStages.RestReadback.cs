@@ -96,7 +96,7 @@ public static partial class SqlServerStages
                 // Same native FLOAT as both component DML paths; a decimal
                 // round-trip would hide drift below the displayed precision.
                 if (reader.IsDBNull(5) || reader.IsDBNull(6) ||
-                    reader.GetDouble(6) != want ||
+                    !MatchesNativeStageChildQuantity(reader.GetDouble(6), want) ||
                     !RestComponentFormulaIsDerived(reader.IsDBNull(7) ? null : reader.GetString(7)))
                     needsRepair[source] = SqlInteger.ReadInt64(reader, 2);
             }

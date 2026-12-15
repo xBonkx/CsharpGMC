@@ -101,7 +101,7 @@ public sealed class StageAndPaletteMenuSnapshotSourceTests
         Assert.Contains("? change.PreviousQuantity == change.Row.PerStage[index]", ui);
         Assert.Contains("if (sameQuantity && previousFormula == (formula ?? \"\")) return true;", ui);
         Assert.Contains("parentSystem, sourceQty, qty, commitmentChecked);", mutation);
-        Assert.Contains("if (current.Quantity == value && current.Formulas == formulas) continue;", code);
+        Assert.Contains("if (MatchesNativeStageChildQuantity(current.Quantity, value) && current.Formulas == formulas) continue;", code);
         Assert.Contains("RequireStageUncommitted(conn, tx, stageParentId);", code);
         var copyStart = code.IndexOf("private static long CopyStageRow", StringComparison.Ordinal);
         var syncStart = code.IndexOf("private static void SyncStageChildren", copyStart, StringComparison.Ordinal);

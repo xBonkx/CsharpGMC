@@ -65,6 +65,14 @@ public sealed class StageAllocationCommandPolicyTests
         Assert.Equal(-1.235d, StageAllocationCommandPolicy.ScaleChild(-1.2345d, 1m, 1m), 10);
         Assert.Equal(3d, StageAllocationCommandPolicy.ScaleChild(12d, 8m, 2m), 10);
         Assert.Equal(12d, StageAllocationCommandPolicy.ScaleChild(12d, 0.000001m, 2m));
+
+        // A no-op is the exact native value, not just the same displayed qty.
+        Assert.True(SqlServerStages.MatchesNativeStageChildQuantity(3d, 3d));
+        Assert.False(SqlServerStages.MatchesNativeStageChildQuantity(3.0000001d, 3d));
+        Assert.False(SqlServerStages.MatchesNativeStageChildQuantity(null, 0d));
+        Assert.False(SqlServerStages.MatchesNativeStageChildQuantity(-0d, 0d));
+        Assert.True(SqlServerStages.MatchesNativeStageChildQuantity(-0d, -0d));
+        Assert.False(SqlServerStages.MatchesNativeStageChildQuantity(double.NaN, double.NaN));
     }
 
     [Fact]

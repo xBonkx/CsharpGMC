@@ -470,7 +470,7 @@ public static partial class SqlServerStages
             if (existing.TryGetValue(child.Id, out var current))
             {
                 var formulas = StageQtyFormulas(current.Formulas, null);
-                if (current.Quantity == value && current.Formulas == formulas) continue;
+                if (MatchesNativeStageChildQuantity(current.Quantity, value) && current.Formulas == formulas) continue;
                 RequireCommitmentCheck();
                 changes.Add((current.Id, child.Id, value, formulas));
                 if (changes.Count == 128)
@@ -496,6 +496,12 @@ public static partial class SqlServerStages
             commitmentChecked = true;
         }
     }
+
+    // The native receipt compares FLOAT bits, not a rounded display value.
+    // Avoid allocating scalar wrappers for every child of a large group.
+    internal static bool MatchesNativeStageChildQuantity(double? stored, double desired) =>
+        stored is double value && double.IsFinite(value) && double.IsFinite(desired) &&
+        BitConverter.DoubleToInt64Bits(value) == BitConverter.DoubleToInt64Bits(desired);
 
     private static void WriteStageChildQuantities(SqlConnection conn, SqlTransaction tx, long parent,
         IReadOnlyList<(long Id, long Source, double Qty, string Formulas)> changes)
