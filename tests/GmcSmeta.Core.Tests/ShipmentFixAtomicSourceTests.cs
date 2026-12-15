@@ -6,6 +6,22 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ShipmentFixAtomicSourceTests
 {
     [Fact]
+    public void RemovalUsesSequentialBoundedTerminalTextProof()
+    {
+        const string file = "SqlServerShipments.WholeScope.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", file)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var path = Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", file);
+        var source = File.ReadAllText(path);
+        var terminal = source[source.IndexOf("private static void RequireShipmentRemovalTerminal", StringComparison.Ordinal)..];
+        Assert.Contains("ExecuteReader(CommandBehavior.SequentialAccess)", terminal);
+        Assert.Contains("reader.GetTextReader(", terminal);
+        Assert.DoesNotContain("GetString(", terminal);
+    }
+
+    [Fact]
     public void FixConfirmsTerminalLedgerAfterEveryWriteAndBeforeCommit()
     {
         const string file = "SqlServerShipments.cs";
@@ -191,6 +207,13 @@ public sealed class ShipmentFixAtomicSourceTests
     [InlineData(false, "missing-absence")]
     [InlineData(true, "duplicate-absence")]
     [InlineData(true, "wrong-absence-shape")]
+    [InlineData(false, "long-tail-change")]
+    [InlineData(false, "long-extra-tail")]
+    [InlineData(false, "long-short-tail")]
+    [InlineData(false, "null-vs-empty")]
+    [InlineData(false, "empty-vs-null")]
+    [InlineData(false, "empty-exact")]
+    [InlineData(false, "long-exact")]
     public void RemovalRequiresExactSurvivorsAndExpectedHeader(bool unfix, string change)
     {
         var stamp = new DateTime(2026, 12, 15, 12, 0, 0);
@@ -214,9 +237,22 @@ public sealed class ShipmentFixAtomicSourceTests
                 lines.Columns.Add("c" + lines.Columns.Count, type);
             if (!terminal || unfix || change == "extra-line")
                 lines.Rows.Add(7L, 70L, 2d, "removed", 11L, 12L, 10L, "main");
+            var longNote = new string('я', 4095) + "😀 ";
+            object note = change switch
+            {
+                "long-tail-change" when terminal => longNote[..^1] + "!",
+                "long-extra-tail" when terminal => longNote + " ",
+                "long-short-tail" when terminal => longNote[..^1],
+                "long-tail-change" or "long-extra-tail" or "long-short-tail" or "long-exact" => longNote,
+                "null-vs-empty" => terminal ? "" : DBNull.Value,
+                "empty-vs-null" => terminal ? DBNull.Value : "",
+                "empty-exact" => "",
+                "line-note" when terminal => "note",
+                _ => "note "
+            };
             lines.Rows.Add(9L, terminal && change == "line-id" ? 91L : 90L,
                 terminal && change == "line-float" ? 0.1d : qty,
-                terminal && change == "line-note" ? "note" : "note ",
+                note,
                 terminal && change == "line-owner" ? 99L : 11L, 12L, 10L, "main");
 
             var moves = new DataTable();
@@ -255,7 +291,7 @@ public sealed class ShipmentFixAtomicSourceTests
         Assert.Equal(expected.RemovedLineIds, ids.Elements("l").Select(e => (long)e.Attribute("id")!));
         Assert.Equal(expected.RemovedMovementIds, ids.Elements("m").Select(e => (long)e.Attribute("id")!));
         using var after = new DataTableReader(Tables(terminal: true));
-        if (change is ("exact" or "draft-exact"))
+        if (change is ("exact" or "draft-exact" or "empty-exact" or "long-exact"))
             SqlServerShipments.RequireShipmentRemovalTerminal(after, expected);
         else
             Assert.Throws<DBConcurrencyException>(() =>

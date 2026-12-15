@@ -61,15 +61,20 @@ internal static class SqlPlainPositionRead
     internal static readonly string CostTextReceiptEligibility = CostTextPositionEligibility + " " +
         ActiveKpArchive + " " + NoAgreementMapping;
 
-    // KP color is a scalar presentation field, not a component calculation
-    // or a procurement edit. Admit ordinary roots with valid direct children
-    // and existing procurement rows without changing the Material note policy.
-    private static readonly string EstimateColorPositionEligibility = CostTextPositionEligibility
+    // A material note is independent of valid direct components. Keep
+    // stage links, procurement and other target dependencies out of this
+    // predicate, and do not grant component/numeric or palette capability.
+    private static readonly string MaterialNotePositionEligibility = CostTextPositionEligibility
         .Replace("AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id)",
             """
             AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.stage_src=p.id OR
               (ch.parent_id=p.id AND (p.parent_id IS NOT NULL OR ch.system_id<>p.system_id OR ch.stage_src IS NOT NULL)))
-            """, StringComparison.Ordinal)
+            """, StringComparison.Ordinal);
+    internal static readonly string MaterialNoteReceiptEligibility = MaterialNotePositionEligibility + " " +
+        ActiveKpArchive + " " + NoAgreementMapping;
+
+    // The independent unsigned KP palette also admits existing procurement rows.
+    private static readonly string EstimateColorPositionEligibility = MaterialNotePositionEligibility
         .Replace("AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)", "", StringComparison.Ordinal);
     internal static readonly string EstimateColorReceiptEligibility = EstimateColorPositionEligibility + " " +
         ActiveKpArchive + " " + NoAgreementMapping;
@@ -241,7 +246,8 @@ internal static class SqlPlainPositionRead
 
     private static string CostTextSql(string field, bool includeColor = false, bool requireUnsignedColor = false) => WithSchema32Eligibility(CandidateSql)
         .Replace(PlainPositionEligibility,
-            requireUnsignedColor ? EstimateColorPositionEligibility : CostTextPositionEligibility, StringComparison.Ordinal)
+            requireUnsignedColor ? EstimateColorPositionEligibility :
+                field == "cost_note" ? MaterialNotePositionEligibility : CostTextPositionEligibility, StringComparison.Ordinal)
         .Replace("{{value}}", "p.[" + field + "]", StringComparison.Ordinal)
         .Replace("{{extra}}", includeColor ? ",p.parent_id,p.cost_color" : ",p.parent_id", StringComparison.Ordinal)
         .Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0" +
@@ -254,9 +260,10 @@ internal static class SqlPlainPositionRead
         SqlConnection conn, SqlTransaction tx, IReadOnlyList<(long ContractId, long PositionId)> targets,
         CancellationToken token, SqlFeedProjectionBudget budget) =>
         ReadSchema32ComponentValues(conn, tx, targets, token, budget, includeQuantity: false, includeNumeric: false)
-            .Select(pair => (pair.Note, pair.Color)).ToArray();
+            .Select(pair => (pair.Note, pair.Color ??
+                throw new SqlWriteDependencyException("Component color requires an exact direct child."))).ToArray();
 
-    internal sealed record ComponentValues(SqlNoteWriteBaseline Note, SqlNoteWriteBaseline Color,
+    internal sealed record ComponentValues(SqlNoteWriteBaseline Note, SqlNoteWriteBaseline? Color,
         IReadOnlyList<SqlPurchasePriceOriginal> Numbers);
 
     // One bounded result for the material component text and numeric cells.
@@ -272,17 +279,25 @@ internal static class SqlPlainPositionRead
             targets.Any(t => t.ContractId <= 0 || t.PositionId <= 0) ||
             targets.Select(t => t.PositionId).Distinct().Count() != targets.Count)
             throw new ArgumentException("Exact bounded owned component Snapshot required.");
+        // Newly admitted roots carry only a note. No color value is read
+        // or charged for a root in this bounded component fallback.
         var sql = CostTextSql("cost_note", includeColor: true);
         if (includeNumeric)
             sql = sql.Replace(",p.parent_id,p.cost_color", ",p.parent_id,p.cost_color,p.purchase_price," +
                 (includeQuantity ? "p.qty" : "CAST(NULL AS float)") + ",p.formulas," +
                 (includeQuantity ? ComponentParentExtra : "CAST(NULL AS nvarchar(max))") +
                 ",p.extra_json,c.locked", StringComparison.Ordinal);
+        sql = sql.Replace(",p.parent_id,p.cost_color", ",p.parent_id,CASE WHEN p.parent_id IS NOT NULL THEN p.cost_color END",
+            StringComparison.Ordinal);
         return ReadCore(conn, tx, targets, sql, (reader, contractId, positionId) =>
         {
             var note = ReadCostTextOriginal(reader, contractId, positionId, "cost_note", budget);
-            budget.Charge(reader, 12);
-            var color = note.WithProjectedText(reader, "cost_color", 12);
+            SqlNoteWriteBaseline? color = null;
+            if (note.ParentId is not null)
+            {
+                budget.Charge(reader, 12);
+                color = note.WithProjectedText(reader, "cost_color", 12);
+            }
             if (!includeNumeric || note.ParentId is null ||
                 !SqlPurchasePriceOriginal.IsPlainManualArea(reader, 17, budget)) return new ComponentValues(note, color, []);
             budget.Charge(reader, 15);

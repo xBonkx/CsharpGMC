@@ -3,6 +3,26 @@ namespace GmcSmeta.Core.Tests;
 public sealed class NewContractExcelImportSourceTests
 {
     [Fact]
+    public void WholeGraphProofRechecksNativeLegalBasisAfterFinalDml()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var db = Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db");
+        var import = File.ReadAllText(Path.Combine(db, "SqlServerExcelImport.cs"));
+        var headers = File.ReadAllText(Path.Combine(db, "SqlServerExcelImport.Headers.cs"));
+        var capture = import.IndexOf("var legalBasis = ", StringComparison.Ordinal);
+        var insert = import.IndexOf("var contractId = InsertContract", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && capture < insert);
+        Assert.Contains("LegalBasis = legalBasis", import);
+        Assert.Contains("DATALENGTH(CONVERT(nvarchar(max),a.number))=DATALENGTH(@legalNumber)", headers);
+        Assert.Contains("a.agreement_date=@legalDate OR (a.agreement_date IS NULL AND @legalDate IS NULL)", headers);
+        Assert.Contains("a.company_id=@legalCompany OR (a.company_id IS NULL AND @legalCompany IS NULL)", headers);
+        Assert.Contains("header.LegalBasis", headers);
+    }
+
+    [Fact]
     public void NewKpButtonUsesExistingNewDocumentImporterWithoutCreatingEmptyKp()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

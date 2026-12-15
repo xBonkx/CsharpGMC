@@ -310,6 +310,10 @@ public partial class EstimateView
         var ordinaryAreaParents = noteOnly || document.Locked ? null : document.PositionsInOrder
             .Where(r => !r.IsSystem && !r.IsSub && !r.IsAreaSummary && !r.OutOfKp)
             .Select(r => r.Id).ToHashSet();
+        var materialParentIds = includeCostNote && !noteOnly
+            ? document.Rows.Where(r => r.IsSub && r.ParentPositionId is > 0)
+                .Select(r => (long)r.ParentPositionId!.Value).Intersect(ordinaryIds)
+            : [];
         return ReadScopedCellsForIds(conn, tx, nonce, contractId,
             noteOnly ? Array.Empty<long>() : ordinaryIds,
             noteOnly ? SqlPositionFeedFields.Note : document.Locked ? SqlPositionFeedFields.PurchasePrice :
@@ -319,7 +323,8 @@ public partial class EstimateView
             estimateNoteIds: document.Locked ? null : document.Rows
                 .Where(r => !r.IsSystem && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id),
             costTextIds: includeCostNote && !noteOnly ? document.Rows
-                .Where(r => !r.IsSystem && r.IsSub && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id) : null,
+                .Where(r => !r.IsSystem && r.IsSub && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id)
+                .Concat(materialParentIds) : null,
             componentNumericIds: noteOnly ? null : componentNumericIds,
             componentAreaIds: ordinaryAreaParents is null ? null : document.Rows
                 .Where(r => !r.IsSystem && r.IsSub && !r.IsAreaSummary && !r.OutOfKp && r.Id > 0 &&
@@ -490,11 +495,12 @@ public partial class EstimateView
                         includeNumeric: chunk.Any(componentIds.Contains) && primaryAdmitted);
                     foreach (var pair in componentValues)
                     {
-                        if (pair.Note.ProtocolEpoch != expectedEpoch || pair.Color.ProtocolEpoch != expectedEpoch)
+                        if (pair.Note.ProtocolEpoch != expectedEpoch ||
+                            pair.Color is { } color && color.ProtocolEpoch != expectedEpoch)
                             throw new SqlWriteDependencyException("Изменилось поколение исходных пометок S-01.");
                         additionalText.Add((pair.Note.PositionId, pair.Note.Field), pair.Note);
-                        if (pairedPaletteIds?.Contains(pair.Color.PositionId) != true)
-                            additionalText.TryAdd((pair.Color.PositionId, pair.Color.Field), pair.Color);
+                        if (pair.Color is { } componentColor && pairedPaletteIds?.Contains(componentColor.PositionId) != true)
+                            additionalText.TryAdd((componentColor.PositionId, componentColor.Field), componentColor);
                         if (componentIds.Contains(pair.Note.PositionId))
                             foreach (var number in SqlScopedNumericCell.FromProjection(pair.Numbers, token))
                                 numbers.Add((number.PositionId, SqlPositionNumericPolicy.Column(number.Field)), number);

@@ -37,7 +37,7 @@ public static partial class SqlServerProcurement
                     throw new SqlWriteDependencyException("Удаление дополнительных закупок ещё не допущено.");
             }
             var contract = displayed.ContractId;
-            var identity = ReadExtraDeleteOwner(conn, tx, contract, ct);
+            var identity = ReadExtraDeleteOwner(conn, tx, contract, ct, allowIndependentStage: true);
             if (identity.ProtocolEpoch != cursor.ProtocolEpoch)
                 throw new SqlWriteDependencyException("Изменилось поколение протокола закупок.");
             foreach (var chunk in ids.Chunk(MaxIncrementalBuyRows))
@@ -71,14 +71,14 @@ public static partial class SqlServerProcurement
         before.Flags.SequenceEqual(current.Flags, StringComparer.Ordinal);
 
     private static SqlSectionIdentity ReadExtraDeleteOwner(SqlConnection conn, SqlTransaction tx, int contract,
-        CancellationToken token)
+        CancellationToken token, bool allowIndependentStage = false)
     {
         using var cmd = new SqlCommand(SqlSectionOrderOriginal.OwnedIdentitySql, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contract;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
         var identity = SqlSectionIdentity.ReadOwned(reader, contract, token);
-        if (identity.StageOf is not null || reader.NextResult())
+        if (reader.NextResult() || (!allowIndependentStage && identity.StageOf is not null))
             throw new SqlWriteDependencyException("Удаление связанных строк этапа требует отдельного атомарного маршрута.");
         return identity;
     }
@@ -208,22 +208,29 @@ public static partial class SqlServerProcurement
         long[] systems, CancellationToken token)
     {
         var hint = tx.IsolationLevel == IsolationLevel.Snapshot ? "" : " WITH(UPDLOCK,HOLDLOCK)";
-        using var cmd = new SqlCommand("SELECT p.system_id,p.id,p.[order] FROM dbo.positions p" + hint +
-            " JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=@id AND p.system_id IN (" +
-            ExtraIdList(systems) + ") ORDER BY p.system_id,p.[order],p.id", conn, tx);
+        // Start from systems: an empty system must still exist under the same owner.
+        using var cmd = new SqlCommand("SELECT sy.id,p.id,p.[order] FROM dbo.systems sy" + hint +
+            " LEFT JOIN dbo.positions p" + hint + " ON p.system_id=sy.id WHERE sy.contract_id=@id AND sy.id IN (" +
+            ExtraIdList(systems) + ") ORDER BY sy.id,p.[order],p.id", conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contract;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         var rows = new List<ExtraOrder>();
+        var seenSystems = new HashSet<long>();
         while (reader.Read())
         {
             token.ThrowIfCancellationRequested();
+            var systemId = SqlInteger.ReadInt64(reader, 0);
+            seenSystems.Add(systemId);
+            if (reader.IsDBNull(1)) continue;
             if (rows.Count >= SqlWriteBinaryCodec.MaxItems)
                 throw new SqlWriteDependencyException("Состав порядка превышает допустимый размер атомарного пакета.");
-            rows.Add(new(SqlInteger.ReadInt64(reader, 0), SqlInteger.ReadInt64(reader, 1),
+            rows.Add(new(systemId, SqlInteger.ReadInt64(reader, 1),
                 reader.IsDBNull(2) ? null : SqlInteger.ReadInt64(reader, 2)));
         }
         if (reader.NextResult()) throw new InvalidDataException("Неоднозначный порядок закупок.");
+        if (!seenSystems.SetEquals(systems))
+            throw new SqlWriteDependencyException("Изменился владелец системы закупок.");
         return rows.ToArray();
     }
 
@@ -257,7 +264,7 @@ public static partial class SqlServerProcurement
             ExtraInspection[] plan, ExtraDeleteNativeProof proof, ExtraOrder[] orders, Guid operation, Guid session)
         {
             if (!Guid.TryParseExact(nonce, "N", out _) || cursor.IsPartial ||
-                identity.ProtocolEpoch != cursor.ProtocolEpoch || identity.StageOf is not null ||
+                identity.ProtocolEpoch != cursor.ProtocolEpoch ||
                 identity.Locked || !identity.Schema32Fixture || plan.Length is < 1 or > 2500 ||
                 proof.Digest.Length != 64 || !proof.Digest.All(Uri.IsHexDigit) ||
                 plan.Any(p => p.Decision.State != "READY" || p.SystemId <= 0 || p.ProcurementCount is < 0 or > 1))
@@ -316,16 +323,25 @@ public static partial class SqlServerProcurement
             RequireIntent(intent);
             var contract = checked((int)identity.ContractId);
             RequireExtraDeleteNoCascades(conn, tx);
-            if (ReadExtraDeleteOwner(conn, tx, contract, default) != identity ||
+            if (ReadExtraDeleteOwner(conn, tx, contract, default, allowIndependentStage: true) != identity ||
                 !InspectExtras(conn, tx, contract, plan.Select(p => p.Decision.PositionId).ToArray()).SequenceEqual(plan) ||
                 ReadExtraDeleteProof(conn, tx, contract, plan, default, procurementIds).Digest != proof ||
                 !ReadExtraOrders(conn, tx, contract, systems, default).SequenceEqual(originalOrders))
                 throw new SqlWriteDependencyException("Исходные строки, связи или порядок изменились. Удаление отменено целиком.");
             ApplyExtraDeletion(conn, tx, contract, plan, procurementIds);
-            if (!ReadExtraOrders(conn, tx, contract, systems, default).SequenceEqual(expectedOrders) ||
-                ReadExtraDeleteOwner(conn, tx, contract, default) != identity)
-                throw new InvalidDataException("Не подтверждён фактический порядок или владелец после удаления.");
             return new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+        }
+
+        // Only on a new operation, after journal INSERT and under the same
+        // transaction/scope. Reconciling an already applied operation must not
+        // depend on later mutations of the procurement list.
+        internal void VerifyTerminalDeletion(SqlConnection conn, SqlTransaction tx)
+        {
+            var contract = checked((int)identity.ContractId);
+            if (ReadExtraDeleteOwner(conn, tx, contract, default, allowIndependentStage: true) != identity ||
+                !ReadExtraOrders(conn, tx, contract, systems, default).SequenceEqual(expectedOrders) ||
+                !ExtraDeletionAbsent(conn, tx, ids, default, procurementIds))
+                throw new InvalidDataException("После записи квитанции не подтверждены удаление, порядок или владелец.");
         }
 
         internal bool CaptureConfirmedAbsence(SqlConnection conn, SqlTransaction tx, SqlWriteFeedCursor next,

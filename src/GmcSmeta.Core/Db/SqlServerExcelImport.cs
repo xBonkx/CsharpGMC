@@ -152,6 +152,7 @@ public static partial class SqlServerExcelImport
             if (targetCards.Count == 0)
                 ExcelImportAgreementPolicy.ValidateNewDraftBatch(annexes);
         }
+        var legalTargetsById = targetCards?.ToDictionary(target => target.Id);
         // Validate every parent and every duplicate before inserting any document.
         var baseAgreementIds = new Dictionary<long, long>();
         foreach (var choice in choices.Where(c => c.Kind == "dop"))
@@ -214,10 +215,15 @@ public static partial class SqlServerExcelImport
             var header = new ImportedHeader(choice, objectId, Path.GetFileName(fileName),
                 companyId, companyVat, smrMode, nextOrder);
             nextOrder = checked(nextOrder + 1);
-            var contractId = InsertContract(conn, tx, header);
             var preferredAgreement = choice.BaseContractId is long baseId && baseAgreementIds.TryGetValue(baseId, out var baseAgreement)
                 ? baseAgreement
                 : choice.AgreementId ?? (choice.Kind == "main" ? createdDraftAgreementId : null);
+            // Capture expected legal metadata before the first document DML can change it.
+            var legalBasis = targetCards is null || choice.Kind == "kp" ? null :
+                preferredAgreement is long selected && legalTargetsById!.TryGetValue(selected, out var target)
+                    ? new ImportedLegalBasis(target.Number, SqlServerAgreements.Date(target.Date), target.CompanyId)
+                    : new ImportedLegalBasis(choice.Number.Trim(), SqlServerAgreements.Date(choice.Date.Trim()), companyId);
+            var contractId = InsertContract(conn, tx, header);
             var attached = SqlServerAgreements.AttachNewDocument(conn, tx, contractId, preferredAgreement,
                 validateNewAnnex: true);
             if (preferredAgreement is long expectedAgreement && attached != expectedAgreement)
@@ -225,7 +231,7 @@ public static partial class SqlServerExcelImport
             if (choice.Kind == "main" && targetCards is { Count: 0 })
                 createdDraftAgreementId = attached;
             created.Add(contractId);
-            expectedHeaders.Add(header with { Id = contractId, AgreementId = attached });
+            expectedHeaders.Add(header with { Id = contractId, AgreementId = attached, LegalBasis = legalBasis });
             var sectionOrder = 0;
             addedRoots = checked(addedRoots + SqlServerExcelPositionBatch.AddSections(
                 conn, tx, data, contractId, b, ref sectionOrder, ref nextIndex, importSmr: true, cancellationToken));

@@ -396,16 +396,21 @@ public partial class EstimateView
 
     private static ScopedCells? ReadScopedMaterialsCells(
         Microsoft.Data.SqlClient.SqlConnection conn, Microsoft.Data.SqlClient.SqlTransaction tx,
-        string nonce, int contract, CostMaterialsData data, SqlWriteFeedCursor cursor, CancellationToken token) =>
-        ReadScopedCellsForIds(conn, tx, nonce, contract,
+        string nonce, int contract, CostMaterialsData data, SqlWriteFeedCursor cursor, CancellationToken token)
+    {
+        var materialParentIds = data.Positions.Where(p => p.ParentId is not null)
+            .Select(p => p.ParentId!.Value).ToHashSet();
+        materialParentIds.IntersectWith(data.Positions.Where(p => p.ParentId is null && !p.Work && !p.IsAreaSummary).Select(p => p.Id));
+        return ReadScopedCellsForIds(conn, tx, nonce, contract,
             data.Positions.Where(p => p.ParentId is null && !p.Work && !p.IsAreaSummary).Select(p => p.Id),
             data.Locked ? SqlPositionFeedFields.PurchasePrice :
                 SqlPositionFeedFields.Quantity | SqlPositionFeedFields.SalePrice | SqlPositionFeedFields.PurchasePrice,
             token, includeCostNote: true, expectedEpoch: cursor.ProtocolEpoch,
             costTextIds: data.Positions.Where(p => p.ParentId is not null && !p.Work && !p.IsAreaSummary)
-                .Select(p => p.Id),
+                .Select(p => p.Id).Concat(materialParentIds),
             componentNumericIds: data.Positions.Where(p => p.ParentId is not null && !p.Work && !p.IsAreaSummary)
                 .Select(p => p.Id));
+    }
 
     private bool MaterialsWriteContextCurrent => ActiveEstimateWriter() &&
         _visibleEstimateMode == "materials" && !_cellSaveQueue.Blocked &&

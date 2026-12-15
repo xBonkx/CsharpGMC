@@ -122,7 +122,9 @@ internal static class SqlNoteWriteSql
                 requireUnsigned, originals[0].Schema32Fixture);
             if (costText)
                 actualJoin += " " + (requireUnsigned && field == "cost_color"
-                    ? SqlPlainPositionRead.EstimateColorReceiptEligibility : SqlPlainPositionRead.CostTextReceiptEligibility);
+                    ? SqlPlainPositionRead.EstimateColorReceiptEligibility
+                    : field == "cost_note" ? SqlPlainPositionRead.MaterialNoteReceiptEligibility
+                    : SqlPlainPositionRead.CostTextReceiptEligibility);
             var ruleEvidence = field == "basis" ? ",c.form,(SELECT t.rules FROM dbo.tags t WITH (HOLDLOCK) WHERE t.[key]=c.form)" : "";
             sql.AppendLine($"SELECT a.id,a.before_value,p.[{field}]{ruleEvidence} FROM @actual a {actualJoin} ORDER BY a.id;");
         }

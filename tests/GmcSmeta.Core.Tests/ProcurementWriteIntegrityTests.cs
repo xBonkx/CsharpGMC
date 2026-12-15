@@ -278,7 +278,6 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.Contains("reader.GetName(0) != \"gmc_extra_absent\"", source);
         Assert.Contains("absent is not (0 or 1) || reader.Read() || reader.NextResult()", source);
         Assert.Contains("if (absent == 0) return false;", source);
-        Assert.Contains("ExtraDeletionAbsent(conn, tx, plan.Select(p => p.Decision.PositionId).ToArray(), default, procurementIds)", source);
         Assert.Contains("p.system_id=@sys AND sy.contract_id=@contract", source);
         Assert.Contains("delete_referential_action<>0", source);
         Assert.Contains("WHERE ch.parent_id=p.id", source);
@@ -286,14 +285,15 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.Contains("WHERE m.position_id=p.id", source);
         Assert.Contains("WHERE sl.position_id=p.id", source);
         var apply = source.IndexOf("ApplyExtraDeletion(conn, tx, contractId, plan);", StringComparison.Ordinal);
+        var proof = source.IndexOf("ExtraDeletionAbsent(conn, tx, plan.Select(p => p.Decision.PositionId).ToArray(), default)", StringComparison.Ordinal);
+        var revision = source.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal);
         Assert.True(source.IndexOf("if (problems.Length > 0)", StringComparison.Ordinal) < apply &&
-            apply < source.IndexOf("tx.Commit();", StringComparison.Ordinal));
+            apply < proof && proof < revision && revision < source.IndexOf("tx.Commit();", StringComparison.Ordinal));
         var shared = source[source.IndexOf("private static void ApplyExtraDeletion(", StringComparison.Ordinal)..];
         Assert.DoesNotContain("LockRevision", shared);
         Assert.DoesNotContain("BumpPositionRevision", shared);
         Assert.DoesNotContain("tx.Commit()", shared);
-        Assert.True(shared.IndexOf("SqlDmlCount.ExecuteBatch", StringComparison.Ordinal) <
-            shared.IndexOf("После удаления остались позиции, закупки или зависимые записи.", StringComparison.Ordinal));
+        Assert.DoesNotContain("ExtraDeletionAbsent(conn", shared);
         Assert.Contains("ROW_NUMBER() OVER(PARTITION BY p.system_id ORDER BY p.[order],p.id)", shared);
         Assert.Contains("JOIN dbo.systems sy WITH(HOLDLOCK) ON sy.id=p.system_id", shared);
         Assert.Contains("WHERE sy.contract_id=@contract AND p.system_id IN (", shared);
@@ -303,6 +303,32 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.True(shared.IndexOf("SqlDmlCount.Execute(renumber,", StringComparison.Ordinal) <
             shared.IndexOf("END AS gmc_extra_absent", StringComparison.Ordinal));
         Assert.DoesNotContain("SELECT p.system_id FROM dbo.positions", source);
+    }
+
+    [Fact]
+    public void OwnedExtraDeletionUsesIndependentStageAndProtectsItsFullContract()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var cursor = new SqlWriteFeedCursor(epoch, 5, 2, 1);
+        var stage = new SqlSectionIdentity(7, 1, epoch, "", "kp", null, null, null,
+            "", null, null, null, false, true, StageOf: 8, ParentKind: "kp");
+        var plan = new[] { new SqlServerProcurement.ExtraInspection(
+            new(10, "Extra", "READY", ""), 3, 0) };
+        var orders = new[] { new SqlServerProcurement.ExtraOrder(3, 10, 0) };
+        var proof = new SqlServerProcurement.ExtraDeleteNativeProof(new string('A', 64), new Dictionary<long, long>());
+        SqlServerProcurement.OwnedExtraDelete Create(SqlSectionIdentity owner,
+            SqlServerProcurement.ExtraInspection[] inspected) =>
+            new(nonce, cursor, owner, inspected, proof, orders, Guid.NewGuid(), Guid.NewGuid());
+        var command = Create(stage, plan);
+        var domain = SqlWriteExecutor.Prepare(command.Intent, command).DomainScope;
+        Assert.Contains(domain.Requests, r => r.Key == new SqlWriteScopeKey(
+            SqlWriteEntity.Contract, 8, SqlWriteScopeRole.Structure) && r.Mode == SqlWriteLockMode.Shared);
+        Assert.Contains(domain.Requests, r => r.Key == new SqlWriteScopeKey(
+            SqlWriteEntity.Contract, 7, SqlWriteScopeRole.Structure) && r.Mode == SqlWriteLockMode.Exclusive);
+        Assert.Throws<SqlWriteDependencyException>(() => Create(stage with { Locked = true }, plan));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(stage, [plan[0] with
+            { Decision = plan[0].Decision with { State = "BLOCKED" } }]));
     }
 
     [Fact]

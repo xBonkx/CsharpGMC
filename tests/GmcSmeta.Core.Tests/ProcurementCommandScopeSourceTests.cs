@@ -487,7 +487,7 @@ public sealed class ProcurementCommandScopeSourceTests
         var created = creation.IndexOf("ReadCreatedId(conn, tx, default, result.CreatedSystemId, result.CreatedProcurementId)", StringComparison.Ordinal);
         var ownerAfterCreate = creation.IndexOf("ReadExtraDeleteOwner(conn, tx, contract, default) != identity", created, StringComparison.Ordinal);
         var deleted = deletion.IndexOf("ApplyExtraDeletion(conn, tx, contract, plan, procurementIds)", StringComparison.Ordinal);
-        var ownerAfterDelete = deletion.IndexOf("ReadExtraDeleteOwner(conn, tx, contract, default) != identity", deleted, StringComparison.Ordinal);
+        var ownerAfterDelete = deletion.IndexOf("ReadExtraDeleteOwner(conn, tx, contract, default, allowIndependentStage: true) != identity", deleted, StringComparison.Ordinal);
         Assert.True(created >= 0 && ownerAfterCreate > created);
         Assert.True(deleted >= 0 && ownerAfterDelete > deleted);
         Assert.Contains("COUNT_BIG(*) OVER() AS witnesses", creation);

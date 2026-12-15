@@ -99,6 +99,8 @@ public static class SqlWriteExecutor
             adapter.Validate(conn, tx, intent);
             var receipt = adapter.Apply(conn, tx, intent);
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+            if (adapter is SqlServerProcurement.OwnedExtraDelete deletion)
+                deletion.VerifyTerminalDeletion(conn, tx);
             return (SqlWriteJournalResult.Recorded(receipt), false);
         }, reconciling: false, requiredKinds: (adapter as SqlMixedCellWriteCommand)?.RequiredKinds,
             schema32FixtureNonce: prepared.FixtureNonce);

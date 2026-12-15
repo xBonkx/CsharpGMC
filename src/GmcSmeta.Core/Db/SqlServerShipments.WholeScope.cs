@@ -1,6 +1,7 @@
 using System.Data;
 using System.Data.Common;
-using System.Xml.Linq;
+using System.Globalization;
+using System.Text;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -180,11 +181,15 @@ public static partial class SqlServerShipments
         ) THEN 1 ELSE 0 END;
         """;
 
-    internal static string ShipmentRemovalIdsXml(ShipmentRemovalWitness expected) =>
-        new XElement("rows",
-            expected.RemovedLineIds.Select(id => new XElement("l", new XAttribute("id", id))),
-            expected.RemovedMovementIds.Select(id => new XElement("m", new XAttribute("id", id))))
-        .ToString(SaveOptions.DisableFormatting);
+    internal static string ShipmentRemovalIdsXml(ShipmentRemovalWitness expected)
+    {
+        var xml = new StringBuilder("<rows>");
+        foreach (var id in expected.RemovedLineIds)
+            xml.Append(CultureInfo.InvariantCulture, $"<l id=\"{id}\" />");
+        foreach (var id in expected.RemovedMovementIds)
+            xml.Append(CultureInfo.InvariantCulture, $"<m id=\"{id}\" />");
+        return xml.Append("</rows>").ToString();
+    }
 
     private const string RemovalMismatch = "Ведомость или её движения изменились при удалении. Операция отменена.";
 
@@ -279,19 +284,60 @@ public static partial class SqlServerShipments
         using var cmd = new SqlCommand(ShipmentRemovalSql + "\n" + ShipmentRemovalAbsenceSql, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = shipmentId;
         cmd.Parameters.Add("@removed", SqlDbType.Xml).Value = ShipmentRemovalIdsXml(expected);
-        using var reader = cmd.ExecuteReader();
+        using var reader = cmd.ExecuteReader(CommandBehavior.SequentialAccess);
         RequireShipmentRemovalTerminal(reader, expected);
     }
 
     internal static void RequireShipmentRemovalTerminal(DbDataReader reader, ShipmentRemovalWitness expected)
     {
-        void RequireRow(SqlWriteValue[] row) => RequireNativeShipmentRow(reader, row, RemovalMismatch);
+        // One scratch buffer for the entire terminal result. Read strictly in
+        // ordinal order; text is compared as UTF-16 code units, including any
+        // trailing whitespace, without materializing another note or header.
+        var textBuffer = new char[4096];
+        void RequireRow(SqlWriteValue[] row, int noteOrdinal)
+        {
+            if (reader.FieldCount != row.Length || !reader.Read())
+                throw new DBConcurrencyException(RemovalMismatch);
 
-        RequireRow(expected.Header);
+            for (var ordinal = 0; ordinal < row.Length; ordinal++)
+            {
+                var expectedValue = row[ordinal];
+                if (expectedValue.Value is null)
+                {
+                    if (!reader.IsDBNull(ordinal)) throw new DBConcurrencyException(RemovalMismatch);
+                    continue;
+                }
+                if (reader.GetFieldType(ordinal) != expectedValue.Value.GetType())
+                    throw new DBConcurrencyException(RemovalMismatch);
+                if (ordinal != noteOrdinal || expectedValue.Value is not string text)
+                {
+                    if (!expectedValue.MatchesNative(reader.GetValue(ordinal)))
+                        throw new DBConcurrencyException(RemovalMismatch);
+                    continue;
+                }
+
+                if (reader.IsDBNull(ordinal))
+                    throw new DBConcurrencyException(RemovalMismatch);
+                using var noteReader = reader.GetTextReader(ordinal);
+                int offset = 0;
+                while (offset < text.Length)
+                {
+                    var count = noteReader.Read(textBuffer, 0,
+                        Math.Min(textBuffer.Length, text.Length - offset));
+                    if (count == 0 || !text.AsSpan(offset, count).SequenceEqual(textBuffer.AsSpan(0, count)))
+                        throw new DBConcurrencyException(RemovalMismatch);
+                    offset += count;
+                }
+                if (noteReader.Read(textBuffer, 0, 1) != 0)
+                    throw new DBConcurrencyException(RemovalMismatch);
+            }
+        }
+
+        RequireRow(expected.Header, noteOrdinal: 8);
         if (reader.Read() || !reader.NextResult()) throw new DBConcurrencyException(RemovalMismatch);
-        foreach (var line in expected.Lines) RequireRow(line);
+        foreach (var line in expected.Lines) RequireRow(line, noteOrdinal: 3);
         if (reader.Read() || !reader.NextResult()) throw new DBConcurrencyException(RemovalMismatch);
-        foreach (var movement in expected.Movements) RequireRow(movement);
+        foreach (var movement in expected.Movements) RequireRow(movement, noteOrdinal: 6);
         if (reader.Read() || !reader.NextResult() || reader.FieldCount != 2 || !reader.Read() ||
             SqlInteger.ReadInt64(reader, 0) != 0 || SqlInteger.ReadInt64(reader, 1) != 0 ||
             reader.Read() || reader.NextResult())

@@ -220,7 +220,9 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("includeQuantity && !SqlFlag.Read(reader, 18)",review);
         Assert.Contains("SqlPurchasePriceOriginal.IsPlainManualArea(reader, 16, budget)",review);
         Assert.Contains("SqlPurchasePriceOriginal.IsPlainManualArea(reader, 17, budget)",review);
-        Assert.Contains("pair.Note.ProtocolEpoch != expectedEpoch || pair.Color.ProtocolEpoch != expectedEpoch",shared);
+        Assert.Contains("pair.Note.ProtocolEpoch != expectedEpoch ||",shared);
+        Assert.Contains("pair.Color is { } color && color.ProtocolEpoch != expectedEpoch",shared);
+        Assert.Contains("pair.Color is { } componentColor",shared);
         Assert.Contains("p.parent_id,p.cost_color",review);
         Assert.Contains("CostTextPositionEligibility",review);
         Assert.Contains("cp.system_id=p.system_id",review);

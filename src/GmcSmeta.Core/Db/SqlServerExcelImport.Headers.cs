@@ -5,11 +5,14 @@ namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerExcelImport
 {
+    internal sealed record ImportedLegalBasis(string Number, DateTime? Date, long? CompanyId);
+
     internal sealed record ImportedHeader(ExcelImportChoice Choice, long ObjectId, string SourceFile,
         long? CompanyId, decimal CompanyVat, string SmrMode, int Order)
     {
         internal long Id { get; init; }
         internal long? AgreementId { get; init; }
+        internal ImportedLegalBasis? LegalBasis { get; init; }
     }
 
     // The caller must run this after its final DML (including revision/marker)
@@ -88,7 +91,8 @@ public static partial class SqlServerExcelImport
     // The same expected parameters drive INSERT and this post-DML comparison.
     private static void VerifyContract(SqlConnection conn, SqlTransaction tx, ImportedHeader header, bool legalSchema)
     {
-        if (legalSchema && (header.Choice.Kind is "main" or "dop") != header.AgreementId.HasValue)
+        if (legalSchema && ((header.Choice.Kind is "main" or "dop") != header.AgreementId.HasValue ||
+                            header.AgreementId.HasValue != (header.LegalBasis is not null)))
             throw new DBConcurrencyException("Нет точного юридического основания импортированного документа.");
         using var command = new SqlCommand("""
             IF NOT EXISTS (
@@ -135,7 +139,11 @@ public static partial class SqlServerExcelImport
                 AND (agreement_id=@agreement OR (agreement_id IS NULL AND @agreement IS NULL)))
                 THROW 51007,'Excel legal document link differs from its selected identity',1;
             IF @agreement IS NOT NULL AND NOT EXISTS (
-                SELECT 1 FROM dbo.agreements a WHERE a.id=@agreement AND a.object_id=@obj AND a.archived=0)
+                SELECT 1 FROM dbo.agreements a WHERE a.id=@agreement AND a.object_id=@obj AND a.archived=0
+                  AND CONVERT(varbinary(max),CONVERT(nvarchar(max),a.number))=CONVERT(varbinary(max),@legalNumber)
+                  AND DATALENGTH(CONVERT(nvarchar(max),a.number))=DATALENGTH(@legalNumber)
+                  AND (a.agreement_date=@legalDate OR (a.agreement_date IS NULL AND @legalDate IS NULL))
+                  AND (a.company_id=@legalCompany OR (a.company_id IS NULL AND @legalCompany IS NULL)))
                 THROW 51007,'Excel legal agreement lost its expected membership',1;
             IF @base IS NOT NULL AND NOT EXISTS (
                 SELECT 1 FROM dbo.contracts p WHERE p.id=@base AND p.agreement_id=@agreement)
@@ -145,7 +153,12 @@ public static partial class SqlServerExcelImport
         command.Parameters.Add("@id", SqlDbType.BigInt).Value = header.Id;
         command.Parameters.Add("@finalMode", SqlDbType.NVarChar, 8).Value = header.Choice.M2Mode;
         if (legalSchema)
+        {
             command.Parameters.Add("@agreement", SqlDbType.BigInt).Value = header.AgreementId is long id ? id : DBNull.Value;
+            command.Parameters.Add("@legalNumber", SqlDbType.NVarChar, 200).Value = (object?)header.LegalBasis?.Number ?? DBNull.Value;
+            command.Parameters.Add("@legalDate", SqlDbType.Date).Value = header.LegalBasis?.Date is DateTime date ? date : DBNull.Value;
+            command.Parameters.Add("@legalCompany", SqlDbType.BigInt).Value = header.LegalBasis?.CompanyId is long company ? company : DBNull.Value;
+        }
         command.ExecuteNonQuery();
     }
 

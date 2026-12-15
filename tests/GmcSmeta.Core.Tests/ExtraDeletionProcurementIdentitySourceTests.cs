@@ -23,4 +23,31 @@ public sealed class ExtraDeletionProcurementIdentitySourceTests
         Assert.Contains("OR id IN (", bulk);
         Assert.Contains("SqlDbType.BigInt).Value = physicalIds[i]", bulk);
     }
+    [Fact]
+    public void FreshOwnedExtraDeletionProvesTerminalStateAfterJournalInsertWithoutRecheckingReplay()
+    {
+        const string relativePath = "src/GmcSmeta.Core/Db/SqlWriteExecutor.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relativePath))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relativePath));
+        var replay = source.IndexOf("if (prior.State != SqlWriteJournalState.NotRecorded)", StringComparison.Ordinal);
+        var record = source.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", StringComparison.Ordinal);
+        var check = source.IndexOf("deletion.VerifyTerminalDeletion(conn, tx)", StringComparison.Ordinal);
+        var success = source.IndexOf("return (SqlWriteJournalResult.Recorded(receipt), false)", StringComparison.Ordinal);
+        Assert.True(replay >= 0 && record > replay && check > record && success > check);
+
+        var deletion = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlServerProcurement.OwnedExtraDelete.cs"));
+        Assert.Contains("internal void VerifyTerminalDeletion(", deletion);
+        var proof = deletion[deletion.IndexOf("internal void VerifyTerminalDeletion(", StringComparison.Ordinal)..
+            deletion.IndexOf("internal bool CaptureConfirmedAbsence(", StringComparison.Ordinal)];
+        Assert.Contains("ReadExtraDeleteOwner(", proof);
+        Assert.Contains("SequenceEqual(expectedOrders)", proof);
+        Assert.Contains("ExtraDeletionAbsent(conn, tx, ids, default, procurementIds)", proof);
+        Assert.Contains("FROM dbo.systems sy", deletion);
+        Assert.Contains("LEFT JOIN dbo.positions p", deletion);
+        Assert.Contains("seenSystems.SetEquals(systems)", deletion);
+        Assert.Contains("bool allowIndependentStage = false", deletion);
+        Assert.Contains("positions && !reader.IsDBNull(reader.GetOrdinal(\"stage_src\"))", deletion);
+    }
 }

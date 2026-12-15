@@ -1102,6 +1102,45 @@ internal static class SqlSchema32NoteWriterChecks
             ComponentNote(parentId).OriginalNote.Equals(parentOriginal.OriginalNote) &&
             SqlServerDatabase.Revision(conn)==rev,
             "Component formatting inverse lost native originals or changed customer notes/revision.");
+        // A selected parent and its component use the same material-note
+        // batch while retaining both exact native histories.
+        SqlPlainPositionRead.ComponentValues[] MaterialParentAndChild() =>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(connection,transaction,token) =>
+            {
+                var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(connection,transaction,token);
+                var captured=SqlPlainPositionRead.ReadSchema32ComponentValues(connection,transaction,
+                    [(reorderContract,parentId),(reorderContract,childId)],token,new SqlFeedProjectionBudget(),
+                    includeQuantity:false,includeNumeric:false).ToArray();
+                Check(captured.Length==2 && captured[0].Note.PositionId==parentId && captured[0].Note.ParentId is null &&
+                    captured[0].Color is null && captured[0].Numbers.Count==0 && captured[1].Note.ParentId==parentId &&
+                    captured.All(o=>o.Note.ProtocolEpoch==cursor.ProtocolEpoch),"Missing exact root and component material notes.");
+                return captured;
+            },default).GetAwaiter().GetResult();
+        var materialTreeBefore=MaterialParentAndChild().Select(o=>o.Note).ToArray();
+        var rootNoteWrite=Make(materialTreeBefore[0],session,"Пометка родителя");
+        var rootNoteAck=Execute(rootNoteWrite);
+        Check(SqlWriteReceipt.IsConfirmed(session,rootNoteWrite.Intent,rootNoteAck),"Root material note did not confirm.");
+        var materialTree=MaterialParentAndChild().Select(o=>o.Note).ToArray();
+        var clearTree=SqlSchema32NoteCommand.CreateGroup(nonce,materialTree,Guid.NewGuid(),session,
+            materialTree.ToDictionary(o=>o.PositionId,_=>""),Guid.NewGuid());
+        var clearTreeAck=Execute(clearTree);
+        var recoveredTree=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,clearTree.Intent);
+        Check(SqlWriteReceipt.IsConfirmed(session,clearTree.Intent,clearTreeAck) &&
+            SqlWriteReceipt.IsConfirmed(session,clearTree.Intent,recoveredTree) &&
+            clearTreeAck.Receipt!.Changes.SequenceEqual(recoveredTree.Receipt!.Changes) &&
+            MaterialParentAndChild().All(o=>Equals(o.Note.OriginalNote.Value,"")),
+            "Root/component clear did not persist or recover its exact receipt.");
+        var restoreTree=clearTree.CreateInverse(session,clearTreeAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,restoreTree.Intent,Execute(restoreTree)) &&
+            MaterialParentAndChild().Select(o=>o.Note.OriginalNote).SequenceEqual(materialTree.Select(o=>o.OriginalNote)),
+            "Root/component clear inverse collapsed the native originals.");
+        var undoRootNote=rootNoteWrite.CreateInverse(session,rootNoteAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,undoRootNote.Intent,Execute(undoRootNote)) &&
+            MaterialParentAndChild().Select(o=>o.Note.OriginalNote).SequenceEqual(materialTreeBefore.Select(o=>o.OriginalNote)) &&
+            ComponentCostTexts().Color.OriginalNote.Equals(originalFormatting.Color.OriginalNote) &&
+            SqlServerDatabase.Revision(conn)==rev,"Root note inverse altered another field or legacy revision.");
+        Pass("s1_schema32_material_root_component_clear_recovery_and_exact_inverse");
+
         // Explicit parent/component palette selection is one atomic group;
         // it must not reuse customer-note originals or a numeric admission.
         SqlNoteWriteBaseline[] ComponentColors() => SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
