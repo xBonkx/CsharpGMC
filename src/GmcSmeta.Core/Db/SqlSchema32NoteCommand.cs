@@ -12,6 +12,7 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
     internal string Nonce { get; }
     internal SqlWriteIntent Intent { get; }
     internal bool IsEstimateColorSelection => _implementation.IsEstimateColorSelection;
+    internal bool IsMaterialNote => Intent.Changes[0].Target.Field == "cost_note";
     private readonly SqlNoteWriteBatchAdapter _implementation;
     private readonly SqlWriteScopePlan _scope;
     public string Kind => CommandKind;
@@ -126,6 +127,19 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
 
     internal IReadOnlyList<SqlNoteWriteBaseline> AdvanceConfirmed(SqlWriteExecutionResult result) =>
         _implementation.AdvanceConfirmed(Intent, result);
+
+    internal bool MatchesMaterialNoteReadback(SqlConnection conn, SqlTransaction tx, SqlWriteReceipt receipt,
+        IReadOnlyDictionary<(long Id, string Field), SqlNoteWriteBaseline> current, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!_implementation.MatchesMaterialNoteReadback(Intent, receipt, current)) return false;
+        _implementation.DisplayGroup?.RequireCurrent(conn, tx);
+        token.ThrowIfCancellationRequested();
+        return true;
+    }
+
+    internal void VerifyTerminalMaterialNote(SqlConnection conn, SqlTransaction tx, SqlWriteReceipt receipt) =>
+        _implementation.VerifyTerminalMaterialNote(conn, tx, Intent, receipt);
 
     private void RequireExact(SqlWriteIntent intent)
     {

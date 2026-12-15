@@ -171,7 +171,7 @@ public partial class EstimateView
             _scopedMaterialsCursor is not { } cursor || _scopedCursor is not { } owner ||
             !cursor.IsCompletedContinuationOf(owner) ||
             _materialsFeedObserved?.IsCompletedContinuationOf(cursor) != true ||
-            row.IsSystemHeader || row.IsWork ||
+            row.IsSystemHeader || row.IsWork && field != "cost_note" ||
             row.IsSub && field is not ("qty" or "purchase_price" or "cost_note" or "cost_color" or "supplier") ||
             MaterialsGrid?.Items.Contains(row) != true)
             return null;
@@ -194,7 +194,7 @@ public partial class EstimateView
         bool Eligible(long id)
         {
             if (id <= 0 || !_materialsById.TryGetValue(id, out var source) ||
-                source.Work || source.IsAreaSummary) return false;
+                (source.Work || source.IsAreaSummary) && field != "cost_note") return false;
             if (source.ParentId is long parent &&
                 (!_materialsById.TryGetValue(parent, out var root) || root.ParentId is not null ||
                  root.SystemId != source.SystemId || field == "qty" && root.IsAreaSummary)) return false;
@@ -414,7 +414,8 @@ public partial class EstimateView
 
     private static ScopedCells? ReadScopedMaterialsCells(
         Microsoft.Data.SqlClient.SqlConnection conn, Microsoft.Data.SqlClient.SqlTransaction tx,
-        string nonce, int contract, CostMaterialsData data, SqlWriteFeedCursor cursor, CancellationToken token)
+        string nonce, int contract, CostMaterialsData data, SqlWriteFeedCursor cursor, CancellationToken token,
+        bool materialNoteFallback)
     {
         var materialParentIds = data.Positions.Where(p => p.ParentId is not null)
             .Select(p => p.ParentId!.Value).ToHashSet();
@@ -428,8 +429,7 @@ public partial class EstimateView
                 .Select(p => p.Id).Concat(materialParentIds),
             componentNumericIds: data.Positions.Where(p => p.ParentId is not null && !p.Work && !p.IsAreaSummary)
                 .Select(p => p.Id),
-            materialNoteIds: data.Positions.Where(p => p.NativeProcurementId is > 0 && !p.Work && !p.IsAreaSummary)
-                .Select(p => p.Id));
+            materialNoteIds: materialNoteFallback ? data.Positions.Select(p => p.Id) : null);
     }
 
     private bool MaterialsWriteContextCurrent => ActiveEstimateWriter() &&
@@ -1627,6 +1627,8 @@ public partial class EstimateView
             var noteVisit = _materialsFeedVisit;
             var noteCursor = _scopedMaterialsCursor;
             var noteNonce = _scopedReadNonce;
+            var noteSession = _scopedSession;
+            var noteSnapshot = _materialsData;
             if (MessageBox.Show(Window.GetWindow(this), $"Очистить {label} у {ids.Length} позиций?",
                     "Очистка материалов", MessageBoxButton.YesNo, MessageBoxImage.Warning,
                     MessageBoxResult.No) != MessageBoxResult.Yes) return;
@@ -1634,7 +1636,8 @@ public partial class EstimateView
                 revision != _materialsRevision || !ReferenceEquals(originals, _scopedMaterialsCells) ||
                 supplierContextCurrent?.Invoke() == false ||
                 noteClear && (noteVisit != _materialsFeedVisit ||
-                    !ReferenceEquals(noteCursor, _scopedMaterialsCursor) || noteNonce != _scopedReadNonce) ||
+                    !ReferenceEquals(noteCursor, _scopedMaterialsCursor) || noteNonce != _scopedReadNonce ||
+                    noteSession != _scopedSession || !ReferenceEquals(noteSnapshot, _materialsData)) ||
                 !MaterialsClearIds(field, column).SequenceEqual(ids) ||
                 ScopedMaterialsSelection(field, ids, column) is not { } current ||
                 (supplierContextCurrent is not null || noteClear

@@ -55,7 +55,8 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         var feed=Read("EstimateView.ScopedMaterialsFeed.cs","GmcSmeta.App");
         Assert.Contains("MaterialsDataInSnapshot(conn, tx, contract, token,",feed);
         Assert.Contains("captureProcurementIdentity: enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind)",feed);
-        Assert.Contains("ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token)",feed);
+        Assert.Contains("ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token,",feed);
+        Assert.Contains("materialNoteFallback), articles, enabledKinds",feed);
         Assert.Contains("!ReferenceEquals(displayed, _estimate) || !ReferenceEquals(owner, _scopedCursor)",branch);
         Assert.Contains("!ReferenceEquals(materialsBasis, _materialsFeedBasis) ||",branch);
         Assert.Contains("!ReferenceEquals(observed, _materialsFeedObserved) ||",branch);

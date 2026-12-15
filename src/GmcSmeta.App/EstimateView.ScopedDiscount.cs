@@ -81,7 +81,8 @@ public partial class EstimateView
         IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? PositionInsertOriginals = null,
         long? CreatedPosition = null, SqlExcelAppendCommand.Original? ExcelAppendOriginal = null,
         Guid? ContractHeaderReadbackOperation = null, Guid? MaterialFactMarkupReadbackOperation = null,
-        SqlSectionCreateCommand.Original? SystemCreateOriginal = null, (Guid Operation, long Id)? CreatedSystem = null);
+        SqlSectionCreateCommand.Original? SystemCreateOriginal = null, (Guid Operation, long Id)? CreatedSystem = null,
+        Guid? MaterialNoteReadbackOperation = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -250,6 +251,17 @@ public partial class EstimateView
                 catch (Exception ex) when (ex is SqlWriteDependencyException or System.Data.DBConcurrencyException or System.IO.InvalidDataException)
                 { /* a confirmed write no longer owns the visible result */ }
             }
+            Guid? materialNoteReadback = null;
+            if (pendingReadback is { Command.Adapter: SqlSchema32NoteCommand { IsMaterialNote: true } materialNote } confirmedNote &&
+                materialNote.Nonce == nonce && materialNote.Intent.ProtocolEpoch == cursor.ProtocolEpoch && cells is not null)
+            {
+                try
+                {
+                    if (materialNote.MatchesMaterialNoteReadback(conn, tx, confirmedNote.Receipt, cells.AdditionalText, ct))
+                        materialNoteReadback = confirmedNote.Receipt.OperationId;
+                }
+                catch (SqlWriteDependencyException) { /* a peer changed the exact note group or owner */ }
+            }
             Guid? materialMarkupReadback = null;
             if (pendingReadback is { Command.Adapter: SqlPurchasePriceKeyCommand { HasMaterialFactMarkupDependency: true } markup } confirmedMarkup &&
                 markup.MatchesMaterialFactMarkupReadback(conn, tx, confirmedMarkup.Receipt, ct))
@@ -258,7 +270,8 @@ public partial class EstimateView
                 null, null, metadata, null, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
                 trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost,
                 PositionInsertOriginals: positionInserts,CreatedPosition: createdPosition,ExcelAppendOriginal: excelAppend, ContractHeaderReadbackOperation: headerReadback, MaterialFactMarkupReadbackOperation: materialMarkupReadback,
-                SystemCreateOriginal: systemCreateOriginal, CreatedSystem: createdSystem);
+                SystemCreateOriginal: systemCreateOriginal, CreatedSystem: createdSystem,
+                MaterialNoteReadbackOperation: materialNoteReadback);
         }, token);
     }
 
@@ -828,6 +841,8 @@ public partial class EstimateView
         if (_scopedConfirmedReadback is not { } pending) return true;
         bool Matches(SqlWriteAppliedChange change)
         {
+            if (pending.Command.Adapter is SqlSchema32NoteCommand { IsMaterialNote: true })
+                return loaded.MaterialNoteReadbackOperation == pending.Command.Intent.OperationId;
             if (pending.Command.Adapter is SqlSchema32NoteCommand)
                 return loaded.Cells?.Matches(change) == true;
             if (pending.Command.Adapter is SqlSectionCreateCommand)

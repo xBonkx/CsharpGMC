@@ -225,6 +225,44 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         }
     }
 
+    // Material notes may be written on independently admitted procurement rows.
+    // The returned text alone cannot prove that the original owner still exists.
+    internal bool MatchesMaterialNoteReadback(SqlWriteIntent intent, SqlWriteReceipt receipt,
+        IReadOnlyDictionary<(long Id, string Field), SqlNoteWriteBaseline> current)
+    {
+        RequireIntent(intent);
+        if (field != "cost_note" || receipt.OperationId != intent.OperationId ||
+            receipt.ClientSessionId != intent.ClientSessionId || receipt.RequestFingerprint != intent.RequestFingerprint ||
+            receipt.Changes.Count != originals.Length) return false;
+        for (var index = 0; index < originals.Length; index++)
+        {
+            var original = originals[index];
+            var change = receipt.Changes[index];
+            if (change.Target != intent.Changes[index].Target || !change.Before.Equals(original.OriginalNote) ||
+                !change.After.Equals(intent.Changes[index].Desired) ||
+                !current.TryGetValue((original.PositionId, field), out var after) ||
+                after.Field != field || !SqlPlainPositionRead.SameIdentity(original, after) ||
+                !change.After.Equals(after.OriginalNote)) return false;
+        }
+        return true;
+    }
+
+    internal void VerifyTerminalMaterialNote(Microsoft.Data.SqlClient.SqlConnection connection,
+        Microsoft.Data.SqlClient.SqlTransaction transaction, SqlWriteIntent intent, SqlWriteReceipt receipt)
+    {
+        RequireIntent(intent);
+        if (field != "cost_note") throw new InvalidOperationException("Exact material note intent required.");
+        // Journal INSERT triggers run after the business DML's final SELECT.
+        // Reuse the bounded reader and all original domain locks, without
+        // another mutation or transaction. At most 32 target rows.
+        var current = SqlPlainPositionRead.ReadSchema32Notes(connection, transaction,
+            originals.Select(o => (o.ContractId, o.PositionId)).ToArray(), field: field)
+            .ToDictionary(o => (o.PositionId, o.Field));
+        if (!MatchesMaterialNoteReadback(intent, receipt, current))
+            throw new SqlWriteDependencyException("Изменились исходные строки или пометки после записи журнала.");
+        DisplayGroup?.RequireCurrent(connection, transaction);
+    }
+
     public SqlWriteReceipt Apply(Microsoft.Data.SqlClient.SqlConnection connection, Microsoft.Data.SqlClient.SqlTransaction transaction,
         SqlWriteIntent intent)
     {

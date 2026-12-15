@@ -123,6 +123,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(directSystem.ApplyAndRecordDirect(conn, tx, intent)), false);
             var receipt = adapter.Apply(conn, tx, intent);
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+            if (adapter is SqlSchema32NoteCommand { IsMaterialNote: true } materialNote)
+                materialNote.VerifyTerminalMaterialNote(conn, tx, receipt);
             if (adapter is SqlServerProcurement.OwnedExtraDelete deletion)
                 deletion.VerifyTerminalDeletion(conn, tx);
             return (SqlWriteJournalResult.Recorded(receipt), false);

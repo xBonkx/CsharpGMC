@@ -1639,18 +1639,57 @@ internal static class SqlSchema32NoteWriterChecks
         var procurementNoteRow = row + 400;
         SqlNoteWriteBaseline ProcurementNote() => SqlSchema32NoteCommand.CaptureOwned(cs, nonce,
             [(contract, procurementNoteRow)], field: "cost_note")[0];
-        string ProcurementWitness()
+        object[] ProcurementWitness()
         {
             using var cmd = new SqlCommand("""
                 SELECT id,position_id,supplier_id,cost_price,source,stage
-                FROM dbo.procurement WHERE position_id=@id FOR JSON PATH,INCLUDE_NULL_VALUES;
+                FROM dbo.procurement WHERE position_id=@id;
                 """, conn);
             cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = procurementNoteRow;
-            return (string)cmd.ExecuteScalar()!;
+            using var reader = cmd.ExecuteReader();
+            Check(reader.Read(), "Missing procurement note fixture.");
+            var values = new object[reader.FieldCount];
+            reader.GetValues(values);
+            if (values[3] is double cost) values[3] = BitConverter.DoubleToInt64Bits(cost);
+            Check(!reader.Read() && !reader.NextResult(), "Ambiguous procurement note fixture.");
+            return values;
         }
         var procurementBefore = ProcurementWitness();
-        Check(procurementBefore != "[]" && procurementBefore.Length > 2, "Missing procurement note fixture.");
         var procurementOriginal = ProcurementNote();
+        var faultNote = Make(procurementOriginal, session, "Terminal note fault");
+        var preparedNote = SqlWriteExecutor.Prepare(faultNote.Intent, faultNote);
+        using (var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
+            var prior = SqlWritePreparation.Read(conn, tx, preparedNote.ExecutionScope, preparedNote.Intent,
+                admitMissing: true, schema32FixtureNonce: nonce);
+            Check(prior.State == SqlWriteJournalState.NotRecorded, "Fresh fault note had terminal evidence.");
+            faultNote.Validate(conn, tx, faultNote.Intent);
+            using var fault = new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_material_note_journal_fault ON dbo.gmc_write_operations AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE dbo.positions SET cost_note=N'Journal changed note'
+                    WHERE id={procurementNoteRow.ToString(System.Globalization.CultureInfo.InvariantCulture)};
+                END;
+                """, conn, tx);
+            fault.ExecuteNonQuery();
+            var receipt = faultNote.Apply(conn, tx, faultNote.Intent);
+            SqlWriteReceiptStore.Record(conn, tx, faultNote.Intent, receipt);
+            try
+            {
+                faultNote.VerifyTerminalMaterialNote(conn, tx, receipt);
+                throw new InvalidOperationException("Journal fault escaped terminal material-note proof.");
+            }
+            catch (SqlWriteDependencyException)
+            {
+                Check(SqlWriteReceiptStore.Lookup(conn, tx, faultNote.Intent).State == SqlWriteJournalState.Recorded,
+                    "Material note fault was not detected after journal insertion.");
+            }
+            finally { tx.Rollback(); }
+        }
+        Check(ProcurementNote().OriginalNote.Equals(procurementOriginal.OriginalNote),
+            "Terminal note fault left partial changes.");
         var onlyNote = Make(procurementOriginal, session, "Пометка закупки");
         var noteAck = Execute(onlyNote);
         Check(SqlWriteReceipt.IsConfirmed(session, onlyNote.Intent, noteAck) &&
@@ -1667,7 +1706,7 @@ internal static class SqlSchema32NoteWriterChecks
         var undoProcurementNote = onlyNote.CreateInverse(session, noteAck, Guid.NewGuid());
         Check(SqlWriteReceipt.IsConfirmed(session, undoProcurementNote.Intent, Execute(undoProcurementNote)) &&
             ProcurementNote().OriginalNote.Equals(procurementOriginal.OriginalNote) &&
-            ProcurementWitness() == procurementBefore && SqlServerDatabase.Revision(conn) == rev,
+            ProcurementWitness().SequenceEqual(procurementBefore) && SqlServerDatabase.Revision(conn) == rev,
             "Procurement note history changed procurement or legacy revision.");
         var unrelated = SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (connection, transaction, token) =>
             SqlPlainPositionRead.ReadSchema32ComponentValues(connection, transaction,

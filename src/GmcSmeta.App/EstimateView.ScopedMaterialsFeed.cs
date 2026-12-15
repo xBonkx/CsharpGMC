@@ -30,13 +30,15 @@ public partial class EstimateView
         var cursor = checkpoint.Cursor;
         var enabledKinds = checkpoint.EnabledKinds;
         var data = SqlServerCostSummary.MaterialsDataInSnapshot(conn, tx, contract, token,
-            captureProcurementIdentity: enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind) ||
-                enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind));
+            captureProcurementIdentity: enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind));
         SqlTotalsArticleOriginal? articles = null;
         try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract, kind, token,
             includeTransportNote: true, stageGroupHint: stageGroupHint); }
         catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
-        return new(cursor, data, ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token), articles, enabledKinds,
+        var materialNoteFallback = kind == "kp" && !stageGroupHint && !cursor.IsPartial &&
+            enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind);
+        return new(cursor, data, ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token,
+            materialNoteFallback), articles, enabledKinds,
             ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token), checkpoint.HistoryLost);
     }
 

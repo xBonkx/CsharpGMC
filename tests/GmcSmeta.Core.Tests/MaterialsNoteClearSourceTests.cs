@@ -42,6 +42,7 @@ public sealed class MaterialsNoteClearSourceTests
         Assert.Contains("noteClear && (noteVisit != _materialsFeedVisit", guard);
         Assert.Contains("!ReferenceEquals(noteCursor, _scopedMaterialsCursor)", guard);
         Assert.Contains("noteNonce != _scopedReadNonce", guard);
+        Assert.Contains("noteSession != _scopedSession || !ReferenceEquals(noteSnapshot, _materialsData)", guard);
         Assert.Contains("supplierContextCurrent is not null || noteClear", guard);
         Assert.Contains("!current.SequenceEqual(selection, ReferenceEqualityComparer.Instance)", guard);
     }
@@ -70,12 +71,42 @@ public sealed class MaterialsNoteClearSourceTests
         Assert.Contains("note.ProtocolEpoch != expectedEpoch", fallback);
         Assert.DoesNotContain("numbers.Add", fallback);
         Assert.DoesNotContain("cost_color", fallback);
-        Assert.Contains("p.NativeProcurementId is > 0 && !p.Work && !p.IsAreaSummary",
-            Read("src/GmcSmeta.App/EstimateView.Materials.cs"));
+        var materials = Read("src/GmcSmeta.App/EstimateView.Materials.cs");
+        Assert.Contains("materialNoteIds: materialNoteFallback ? data.Positions.Select(p => p.Id) : null", materials);
+        Assert.Contains("row.IsWork && field != \"cost_note\"", materials);
+        Assert.Contains("(source.Work || source.IsAreaSummary) && field != \"cost_note\"", materials);
         Assert.Contains("enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind)",
             Read("src/GmcSmeta.App/EstimateView.ScopedMaterialsFeed.cs"));
         Assert.Contains("materialNoteReadbackIds: pending?.Adapter is SqlSchema32NoteCommand",
             Read("src/GmcSmeta.App/EstimateView.ScopedDiscount.cs"));
+    }
+
+    [Fact]
+    public void MaterialNoteReadbackChecksNativeIdentityAfterJournalAndBeforePublication()
+    {
+        static string Read(string relative)
+        {
+            DirectoryInfo? root = new(AppContext.BaseDirectory);
+            while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+            Assert.NotNull(root);
+            return File.ReadAllText(Path.Combine(root!.FullName, relative));
+        }
+
+        var adapter = Read("src/GmcSmeta.Core/Db/SqlNoteWriteBatchAdapter.cs");
+        Assert.Contains("receipt.RequestFingerprint != intent.RequestFingerprint", adapter);
+        Assert.Contains("!SqlPlainPositionRead.SameIdentity(original, after)", adapter);
+        Assert.Contains("!change.After.Equals(after.OriginalNote)", adapter);
+        var terminal = adapter[adapter.IndexOf("internal void VerifyTerminalMaterialNote", StringComparison.Ordinal)..];
+        Assert.Contains("SqlPlainPositionRead.ReadSchema32Notes(connection, transaction", terminal);
+        Assert.Contains("DisplayGroup?.RequireCurrent(connection, transaction)", terminal);
+        var executor = Read("src/GmcSmeta.Core/Db/SqlWriteExecutor.cs");
+        var journal = executor.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt);", StringComparison.Ordinal);
+        var verify = executor.IndexOf("materialNote.VerifyTerminalMaterialNote(conn, tx, receipt);", journal, StringComparison.Ordinal);
+        Assert.True(journal >= 0 && verify > journal);
+        var readback = Read("src/GmcSmeta.App/EstimateView.ScopedDiscount.cs");
+        Assert.Contains("materialNote.MatchesMaterialNoteReadback(conn, tx, confirmedNote.Receipt, cells.AdditionalText, ct)", readback);
+        Assert.Contains("loaded.MaterialNoteReadbackOperation == pending.Command.Intent.OperationId", readback);
+        Assert.Contains("DisplayGroup?.RequireCurrent(conn, tx)", Read("src/GmcSmeta.Core/Db/SqlSchema32NoteCommand.cs"));
     }
 
     [Fact]
