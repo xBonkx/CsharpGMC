@@ -220,7 +220,39 @@ public static partial class SqlServerStages
     }
 
     internal sealed record StageMoneyRefresh(long StageId, double? Smr, double Transport, double Pnr,
-        IReadOnlyDictionary<long, decimal>? Systems);
+        IReadOnlyDictionary<long, decimal>? Systems, StageMoneyRefreshHeader Header);
+
+    // Keep the native values used by the calculation, including untouched
+    // mode/percent/SMR and parent amounts. A trigger must not silently change them.
+    internal sealed record StageMoneyRefreshHeader(long ObjectId, SqlWriteValue Mode, SqlWriteValue Percent,
+        SqlWriteValue Smr, SqlWriteValue Locked, SqlWriteValue Rest, SqlWriteValue FullMode,
+        SqlWriteValue FullSmr, SqlWriteValue FullTransport, SqlWriteValue FullPnr)
+    {
+        internal StageMoneyRefreshHeader After(double? smr) =>
+            smr is double amount ? this with { Smr = SqlWriteValue.From(amount) } : this;
+    }
+
+    private const string StageMoneyRefreshHeaderColumns =
+        "s.object_id,s.smr_mode,s.smr_percent,s.smr_amount,s.locked,s.stage_rest," +
+        "f.smr_mode,f.smr_amount,f.transport_amount,f.pnr_amount";
+
+    // Capture and readback use the same eligibility, including the parent
+    // object and the first contractual stage target.
+    private const string StageMoneyRefreshFrom =
+        " FROM dbo.contracts f JOIN dbo.contracts s ON s.stage_of=f.id AND s.object_id=f.object_id " +
+        "WHERE f.id=@full AND s.stage_sum IS NULL " +
+        "AND (ISNULL(s.locked,0)=0 OR ISNULL(s.stage_rest,0)=1) " +
+        "AND NOT EXISTS (SELECT 1 FROM dbo.contracts signed WHERE signed.stage_of=@full " +
+        "AND signed.stage_sum IS NOT NULL AND ISNULL(signed.stage_rest,0)=0) AND s.id IN (";
+
+    private static StageMoneyRefreshHeader ReadStageMoneyRefreshHeader(
+        System.Data.Common.DbDataReader reader, int start)
+    {
+        SqlWriteValue Native(int offset) =>
+            SqlWriteValue.From(reader.IsDBNull(start + offset) ? null : reader.GetValue(start + offset));
+        return new(SqlInteger.ReadInt64(reader, start), Native(1), Native(2), Native(3), Native(4), Native(5),
+            Native(6), Native(7), Native(8), Native(9));
+    }
 
     // One transaction-local plan for both the legacy refresh and the scoped
     // confirmation. It is never cached across a change of quantities.
@@ -235,29 +267,26 @@ public static partial class SqlServerStages
         long fullId, long[] ids)
     {
         var eligible = new List<long>();
+        var headers = new Dictionary<long, StageMoneyRefreshHeader>();
         string fullMode = "";
         decimal fullSmr = 0m, fullTransport = 0m, fullPnr = 0m;
         using (var read = new SqlCommand { Connection = conn, Transaction = tx })
         {
             read.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
             var names = AddStageMoneyIds(read, ids);
-            read.CommandText = """
-                SELECT f.smr_mode,f.smr_amount,f.transport_amount,f.pnr_amount,s.id
-                FROM dbo.contracts f CROSS JOIN dbo.contracts s
-                WHERE f.id=@full AND s.stage_of=f.id AND s.object_id=f.object_id AND s.stage_sum IS NULL
-                  AND (ISNULL(s.locked,0)=0 OR ISNULL(s.stage_rest,0)=1)
-                  AND NOT EXISTS (SELECT 1 FROM dbo.contracts signed WHERE signed.stage_of=@full
-                      AND signed.stage_sum IS NOT NULL AND ISNULL(signed.stage_rest,0)=0)
-                  AND s.id IN (
-                """ + names + ") ORDER BY s.id";
+            read.CommandText = "SELECT s.id," + StageMoneyRefreshHeaderColumns +
+                StageMoneyRefreshFrom + names + ") ORDER BY s.id";
             using var reader = read.ExecuteReader();
             while (reader.Read())
             {
-                fullMode = reader.IsDBNull(0) ? "" : reader.GetString(0);
-                fullSmr = Amount(reader, 1);
-                fullTransport = Amount(reader, 2);
-                fullPnr = Amount(reader, 3);
-                eligible.Add(SqlInteger.ReadInt64(reader, 4));
+                var id = SqlInteger.ReadInt64(reader, 0);
+                var header = ReadStageMoneyRefreshHeader(reader, 1);
+                fullMode = header.FullMode.Value as string ?? "";
+                fullSmr = Amount(reader, 8);
+                fullTransport = Amount(reader, 9);
+                fullPnr = Amount(reader, 10);
+                eligible.Add(id);
+                headers.Add(id, header);
             }
         }
         if (eligible.Count == 0) return Array.Empty<StageMoneyRefresh>();
@@ -274,7 +303,7 @@ public static partial class SqlServerStages
                 (double)StageMoneyAllocation.Proportional(fullTransport, share),
                 (double)StageMoneyAllocation.Proportional(fullPnr, share),
                 systemAmounts is null ? null : new SortedDictionary<long, decimal>(
-                    systemAmounts[stageId].ToDictionary(p => p.Key, p => p.Value))));
+                    systemAmounts[stageId].ToDictionary(p => p.Key, p => p.Value)), headers[stageId]));
         }
         return result.AsReadOnly();
     }
@@ -298,13 +327,13 @@ public static partial class SqlServerStages
     {
         if (plans.Count == 0) return;
         var pending = new List<SqlBatchCommand>(128);
-        var expected = verify ? new Dictionary<long, (double? Smr, double Transport, double Pnr)>() : null;
+        var expected = verify ? new Dictionary<long, StageMoneyRefresh>() : null;
         var systemAmounts = verify && plans.Any(p => p.Systems is not null)
             ? new Dictionary<long, IReadOnlyDictionary<long, decimal>>() : null;
         foreach (var amounts in plans)
         {
             var stageId = amounts.StageId;
-            expected?.Add(stageId, (amounts.Smr, amounts.Transport, amounts.Pnr));
+            expected?.Add(stageId, amounts);
             // Preserve the original ordering of system and contract writes.
             if (amounts.Systems is { } systems)
             {
@@ -326,7 +355,7 @@ public static partial class SqlServerStages
         }
         FlushWrites();
         if (expected is not null)
-            VerifyRefreshedStageMoney(conn, tx, expected, systemAmounts);
+            VerifyRefreshedStageMoney(conn, tx, fullId, expected, systemAmounts);
 
         void FlushWrites()
         {
@@ -339,14 +368,15 @@ public static partial class SqlServerStages
 
     // Reuse the exact amounts already calculated for DML; no second money
     // formula or material scan. Scoped creation requests this native readback.
-    private static void VerifyRefreshedStageMoney(SqlConnection conn, SqlTransaction tx,
-        Dictionary<long, (double? Smr, double Transport, double Pnr)> expected,
+    private static void VerifyRefreshedStageMoney(SqlConnection conn, SqlTransaction tx, long fullId,
+        Dictionary<long, StageMoneyRefresh> expected,
         Dictionary<long, IReadOnlyDictionary<long, decimal>>? systems)
     {
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
         var names = AddStageMoneyIds(cmd, expected.Keys.ToArray());
-        cmd.CommandText = "SELECT id,smr_amount,transport_amount,pnr_amount FROM dbo.contracts WHERE id IN (" +
-            names + ");" + (systems is null ? "" :
+        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+        cmd.CommandText = "SELECT s.id,s.transport_amount,s.pnr_amount," + StageMoneyRefreshHeaderColumns +
+            StageMoneyRefreshFrom + names + ");" + (systems is null ? "" :
                 "SELECT contract_id,id,smr_amount FROM dbo.systems WHERE contract_id IN (" + names + ");");
         using var reader = cmd.ExecuteReader();
         bool Exact(int col, double value) => !reader.IsDBNull(col) &&
@@ -356,7 +386,8 @@ public static partial class SqlServerStages
         {
             var id = SqlInteger.ReadInt64(reader, 0);
             if (!seen.Add(id) || !expected.TryGetValue(id, out var a) ||
-                a.Smr is double smr && !Exact(1, smr) || !Exact(2, a.Transport) || !Exact(3, a.Pnr))
+                a.Header.After(a.Smr) != ReadStageMoneyRefreshHeader(reader, 3) ||
+                !Exact(1, a.Transport) || !Exact(2, a.Pnr))
                 throw new InvalidDataException("Суммы этапа не подтверждены после пересчёта.");
         }
         if (seen.Count != expected.Count || reader.NextResult() != (systems is not null))
