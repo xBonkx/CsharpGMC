@@ -2214,17 +2214,17 @@ internal static class SqlSchema32ActChargeChecks
         Check(GraphDeleteBasis(graphExpression).Digest==graphBasis.Digest,
             "Rollback of formula deletion did not restore all graph rows and protected links.");
         var graphAck=ExtraApplied(graphCommand);
-        var graphAfter=LinkedDeleteBasis(graphTarget);
+        var deleteGraphAfter=LinkedDeleteBasis(graphTarget);
         var otherAfter=Await(SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId,graphSection,
             linkedDeletionTarget:graphOtherId));
         var graphOrdinaryBefore=graphBasis.Lines.Single(l=>l.PositionId==annexMissing);
-        Check(graphAfter.Lines.All(l=>l.PositionId!=graphTarget && l.PositionId!=graphZero && l.PositionId!=graphRetain) &&
-            graphAfter.Positions.All(p=>p.Id!=graphTarget && p.Id!=graphZero) &&
-            graphAfter.Positions.Single(p=>p.Id==graphRetain).Qty==0d &&
-            graphAfter.Lines.Single(l=>l.PositionId==annexMissing)==(graphOrdinaryBefore with {Qty=0.5d}) &&
+        Check(deleteGraphAfter.Lines.All(l=>l.PositionId!=graphTarget && l.PositionId!=graphZero && l.PositionId!=graphRetain) &&
+            deleteGraphAfter.Positions.All(p=>p.Id!=graphTarget && p.Id!=graphZero) &&
+            deleteGraphAfter.Positions.Single(p=>p.Id==graphRetain).Qty==0d &&
+            deleteGraphAfter.Lines.Single(l=>l.PositionId==annexMissing)==(graphOrdinaryBefore with {Qty=0.5d}) &&
             otherAfter.Positions.Single(p=>p.Id==graphOtherId).Qty==3d &&
             otherAfter.Lines.Single(l=>l.PositionId==graphOtherId).Qty==3d &&
-            graphAfter.PeerLines.SequenceEqual(graphBasis.PeerLines) &&
+            deleteGraphAfter.PeerLines.SequenceEqual(graphBasis.PeerLines) &&
             graphAck.Receipt!.Changes.Count==9 &&
             ExtraWrite(graphCommand).AlreadyRecorded && ExtraWrite(graphPeer).State==SqlWriteExecutionState.Rejected,
             "Atomic formula deletion lost ordinary prices, cross-section values, protected rows, exact receipt or replay.");
