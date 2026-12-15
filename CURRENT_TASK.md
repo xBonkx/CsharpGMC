@@ -8,7 +8,7 @@
 
 15.12.2026 — R62.06 PARTIAL / RELEASED: общий owned admission запрещает внешний TransactionScope до SQL, включая Enlist=false; код +4/-0, тесты +25/-0, 14/14 статических сверок, xUnit/SQL/WPF недоступны. [R-ID и доказательства](docs/S1_REMAINING_STEPS_20261214.md). Штатный startup/reconnect и cutover открыты; рабочая БД/версия/релиз без изменений.
 
-15.12.2026 — IN PROGRESS / CLAIM: R45.06 — s01-r4506-excel-membership-2253 (main; ExcelExistingUpdatePlan, SqlServerExcelExistingUpdate composition validation and dedicated existing tests; native section identity and stale composition before DML; no changes to Undo, area recalculation or other import routes; no live SQL/WPF/Pilot).
+15.12.2026 — PARTIAL / RELEASED: R45.06 — s01-r4506-excel-membership-2253. Main 3ed519e / PR #182: native composition witness rejects replaced empty sections before DML, retains existing baseline/transaction; +77/-10 production, +88/-4 tests. 16 source checks, 108 independent JS cases; xUnit/Pilot not run (no SDK/Windows/SQL). Scoped Apply/Undo and live validation remain open. No production DB/release. Details in R45.06 TODO.
 
 15.12.2026, 22:51 — S-01 PARTIAL: R31.01, R27.02, R33.03, R42.03, R06.04, R52.04. Две последовательные группы: 328/328 выбранных xUnit; App.Checks cross-target 104 предупреждения, 0 ошибок. Не включались прежняя source-проверка ThirdClickGridSortResetIsDeferredUntilSortingEventHasReturned и Python parity, требующая стенда. Product +140/−42, tests +124/−6, документы отдельно. Context7 quota, официальные Microsoft Learn сверены. Не выполнялись живые SQL/WPF, нагрузка, cutover и выпуск. [Результаты и остаток](docs/S1_REMAINING_STEPS_20261214.md).
 
