@@ -62,6 +62,11 @@ public sealed class RestComponentFormulaReadbackTests
         Assert.True(refresh >= 0 && outer > refresh && needsProof > outer && verify > needsProof);
         Assert.Equal(1, proof.Split("afterRestMoney?.Invoke()").Length - 1);
         Assert.Equal(1, proof.Split("Scan(confirm: true);").Length - 1);
+        Assert.Contains("onCreated: (sourceId, destinationId)", proof);
+        Assert.Contains("components[sourceId] = component with { DestinationId = destinationId };", proof);
+        Assert.Contains("expected.Matches(source, sourceQuantity, destinationId, formula)", proof);
+        Assert.Contains("seenChildren.Count == components.Count", proof);
+        Assert.Contains("onCreated?.Invoke(child.Id, created);", stages);
     }
 
     [Fact]
@@ -78,5 +83,15 @@ public sealed class RestComponentFormulaReadbackTests
         Assert.False((original with { Price = -0d }).MatchesNative(original with { Price = 0d }));
         Assert.False(SqlServerStages.MatchesNativeStageChildQuantity(Math.BitIncrement(7d), 7d));
         Assert.False(SqlServerStages.MatchesNativeStageChildQuantity(null, 0d));
+
+        var component = new SqlServerStages.RestComponentRefresh(10, 7d, 25, "{\"price\":\"=2*3\"}");
+        Assert.True(component.Matches(10, 7d, 25, component.Formula));
+        Assert.False(component.Matches(11, 7d, 25, component.Formula));
+        Assert.False(component.Matches(10, Math.BitIncrement(7d), 25, component.Formula));
+        Assert.False(component.Matches(10, 7d, 26, component.Formula));
+        Assert.False(component.Matches(10, 7d, 25, "{}"));
+        Assert.False((component with { DestinationId = null }).Matches(10, 7d, null, component.Formula));
+        Assert.False((component with { SourceQuantity = null }).Matches(10, 0d, 25, component.Formula));
+        Assert.False((component with { Formula = null }).Matches(10, 7d, 25, ""));
     }
 }
