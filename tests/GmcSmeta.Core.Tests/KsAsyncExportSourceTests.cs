@@ -43,6 +43,16 @@ public sealed class KsAsyncExportSourceTests
     }
 
     [Fact]
+    public void OwnedActPublicationDoesNotQueueBetweenFinalGuardAndCommit()
+    {
+        var code = AppResourceSource.ReadSource("ActsEditorView.Export.cs").Replace("\r\n", "\n");
+        var stage = code.IndexOf("var renderMs = timings.ElapsedMilliseconds;", StringComparison.Ordinal);
+        var end = code.IndexOf("System.Diagnostics.Trace.WriteLine", stage, StringComparison.Ordinal);
+        Assert.True(stage >= 0 && end > stage);
+        Assert.Matches(@"RequireExportContext\(\);\s*timings\.Restart\(\);\s*if \(target\.ScopedNonce is null\)\s*await Task\.Run\(prepared\.Publish\);\s*else\s*prepared\.Publish\(\);", code[stage..end]);
+    }
+
+    [Fact]
     public void GroupExportsStageInBackgroundAndGuardPublication()
     {
         var code = AppResourceSource.ReadSource("KsGroupReportWindow.xaml.cs")

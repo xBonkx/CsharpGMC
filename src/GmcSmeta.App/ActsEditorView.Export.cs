@@ -217,12 +217,14 @@ public partial class ActsEditorView
                     token.ThrowIfCancellationRequested();
                 }), token);
             var renderMs = timings.ElapsedMilliseconds;
+            // The owned check and final sibling rename share one Dispatcher
+            // turn. Legacy publication keeps its existing worker behavior.
             RequireExportContext();
-
-            // Commit point: after the final UI-context check the already
-            // prepared file may be published even if the user navigates away.
             timings.Restart();
-            await Task.Run(prepared.Publish);
+            if (target.ScopedNonce is null)
+                await Task.Run(prepared.Publish);
+            else
+                prepared.Publish();
             System.Diagnostics.Trace.WriteLine($"KS export: SQL={sqlMs}ms; build={phases.BuildMs}ms; save={phases.SaveMs}ms; render+stage={renderMs}ms; publish={timings.ElapsedMilliseconds}ms");
             if (IsSameView() && IsCurrentReadCommand(target))
                 SetStatus("Сохранено: " + Path.GetFileName(destination));
