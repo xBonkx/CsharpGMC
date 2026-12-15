@@ -703,7 +703,10 @@ public static partial class SqlServerShipments
         string connectionString, long shipmentId,
         IReadOnlyList<long> positionIds, string expectedRevision, bool expectedFixed = false, long? expectedObjectId = null, RowWriteScope? scope = null)
     {
-        if (positionIds is null || positionIds.Count == 0 ||
+        if (positionIds is null)
+            return SqlServerDatabase.SaveResult.Fail("Нет строк или список содержит неверные/повторные позиции.", expectedRevision);
+        positionIds = positionIds.ToArray();
+        if (positionIds.Count == 0 ||
             positionIds.Any(id => id <= 0) || positionIds.Distinct().Count() != positionIds.Count)
             return SqlServerDatabase.SaveResult.Fail("Нет строк или список содержит неверные/повторные позиции.", expectedRevision);
         RequirePilotWrite(connectionString);
@@ -742,6 +745,7 @@ public static partial class SqlServerShipments
         var originalLines = ReadLinkedLineQuantities(conn, tx, shipmentId, positionIds, fixedList);
         if (positionIds.Any(id => !originalLines.ContainsKey(id)))
             return SqlServerDatabase.SaveResult.Fail("Одна из строк отсутствует или не принадлежит объекту.", rev);
+        var terminal = ReadShipmentRemovalWitness(conn, tx, shipmentId, objectId, fixedList, positionIds.ToHashSet());
         foreach (var chunk in positionIds.Chunk(64))
         {
             using var batch = new SqlBatch(conn, tx);
@@ -776,6 +780,7 @@ public static partial class SqlServerShipments
             log.ExecuteNonQuery();
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        RequireShipmentRemovalTerminal(conn, tx, shipmentId, terminal);
         tx.Commit();
         return new SqlServerDatabase.SaveResult(true, null, updated)
             { MergedConcurrentChanges = expectedRevision != rev };
@@ -928,8 +933,9 @@ public static partial class SqlServerShipments
         if (scope is not null && !MatchesWholeShipmentScope(conn, tx, shipmentId, expectedObjectId, scope))
             return SqlServerDatabase.SaveResult.Fail("Изменились реквизиты или состав ведомости. Перечитайте данные.", rev);
         string number = "", objectName = "";
+        long objectId;
         using (var read = new SqlCommand(
-            "SELECT sh.number,o.name,sh.fixed FROM dbo.shipments sh JOIN dbo.objects o ON o.id=sh.object_id WHERE sh.id=@id", conn, tx))
+            "SELECT sh.number,o.name,sh.fixed,sh.object_id FROM dbo.shipments sh JOIN dbo.objects o ON o.id=sh.object_id WHERE sh.id=@id", conn, tx))
         {
             read.Parameters.AddWithValue("@id", shipmentId);
             using var r = read.ExecuteReader();
@@ -937,20 +943,23 @@ public static partial class SqlServerShipments
             number = r.GetString(0);
             objectName = r.GetString(1);
             if (!SqlFlag.Read(r, 2)) return SqlServerDatabase.SaveResult.Fail("Ведомость уже является черновиком.", rev);
+            objectId = SqlInteger.ReadInt64(r, 3);
         }
         if (FixedLedgerProblem(conn, tx, shipmentId) is { } problem)
             return SqlServerDatabase.SaveResult.Fail(problem, rev);
+        var terminal = ReadShipmentRemovalWitness(conn, tx, shipmentId, objectId, fixedList: true, removedPositions: null);
         using (var delete = new SqlCommand(
             "DELETE FROM dbo.movements WHERE shipment_id=@id AND kind=N'out'", conn, tx))
         {
             delete.Parameters.AddWithValue("@id", shipmentId);
-            delete.ExecuteNonQuery();
+            if (SqlDmlCount.Execute(delete) != terminal.RemovedMovements)
+                throw new DBConcurrencyException("Изменился состав движений ведомости.");
         }
         using (var unmark = new SqlCommand(
             "UPDATE dbo.shipments SET fixed=0, fixed_at=NULL,fixed_by=N'' WHERE id=@id AND fixed=1", conn, tx))
         {
             unmark.Parameters.AddWithValue("@id", shipmentId);
-            if (unmark.ExecuteNonQuery() != 1) throw new DBConcurrencyException("Состояние ведомости изменилось.");
+            if (SqlDmlCount.Execute(unmark) != 1) throw new DBConcurrencyException("Состояние ведомости изменилось.");
         }
         using (var log = new SqlCommand(
             "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,object_id) " +
@@ -960,10 +969,11 @@ public static partial class SqlServerShipments
             log.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
             log.Parameters.AddWithValue("@id", shipmentId);
             log.Parameters.AddWithValue("@details", $"{objectName}: {TitleOf(number)}");
-            log.Parameters.AddWithValue("@object", ObjectIdOf(conn, tx, shipmentId));
+            log.Parameters.AddWithValue("@object", objectId);
             log.ExecuteNonQuery();
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        RequireShipmentRemovalTerminal(conn, tx, shipmentId, terminal);
         tx.Commit();
         return new SqlServerDatabase.SaveResult(true, null, updated)
             { MergedConcurrentChanges = expectedRevision != rev };

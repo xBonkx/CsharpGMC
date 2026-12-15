@@ -82,4 +82,109 @@ public sealed class ShipmentFixAtomicSourceTests
             Assert.Throws<DBConcurrencyException>(() =>
                 SqlServerShipments.RequireFixedShipmentTerminal(reader, 10, expected));
     }
+
+    [Theory]
+    [InlineData("RemoveRowsBatch")]
+    [InlineData("Unfix")]
+    public void RemovalChecksTerminalAfterAuditAndRevision(string route)
+    {
+        const string file = "SqlServerShipments.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", file)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", file));
+        var start = source.IndexOf("public static SqlServerDatabase.SaveResult " + route + "(", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var end = source.IndexOf("public static SqlServerDatabase.SaveResult ", start + 1, StringComparison.Ordinal);
+        Assert.True(end > start);
+        var method = source[start..end];
+        var capture = method.IndexOf("ReadShipmentRemovalWitness(conn, tx", StringComparison.Ordinal);
+        var audit = method.IndexOf("log.ExecuteNonQuery();", StringComparison.Ordinal);
+        var bump = method.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal);
+        var proof = method.IndexOf("RequireShipmentRemovalTerminal(conn, tx, shipmentId, terminal);", StringComparison.Ordinal);
+        var commit = method.IndexOf("tx.Commit();", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && audit > capture && bump > audit && proof > bump && commit > proof);
+        if (route == "Unfix")
+        {
+            Assert.Contains("SqlDmlCount.Execute(delete) != terminal.RemovedMovements", method);
+            Assert.Contains("SqlDmlCount.Execute(unmark) != 1", method);
+        }
+        else
+            Assert.Contains("positionIds = positionIds.ToArray()", method[..capture]);
+    }
+
+    [Theory]
+    [InlineData(false, "exact")]
+    [InlineData(true, "exact")]
+    [InlineData(false, "extra-line")]
+    [InlineData(false, "line-id")]
+    [InlineData(false, "line-float")]
+    [InlineData(false, "line-note")]
+    [InlineData(false, "line-owner")]
+    [InlineData(false, "extra-movement")]
+    [InlineData(false, "movement-id")]
+    [InlineData(false, "movement-note")]
+    [InlineData(false, "header")]
+    [InlineData(true, "header")]
+    [InlineData(true, "line-id")]
+    [InlineData(true, "extra-movement")]
+    [InlineData(true, "wrong-fixed-at")]
+    [InlineData(true, "wrong-fixed-by")]
+    [InlineData(true, "extra-result")]
+    [InlineData(false, "draft-exact")]
+    [InlineData(false, "draft-extra-movement")]
+    [InlineData(false, "draft-header")]
+    public void RemovalRequiresExactSurvivorsAndExpectedHeader(bool unfix, string change)
+    {
+        var stamp = new DateTime(2026, 12, 15, 12, 0, 0);
+        var qty = Math.BitIncrement(0.1d);
+        var draft = change.StartsWith("draft-", StringComparison.Ordinal);
+        DataTable[] Tables(bool terminal)
+        {
+            var header = new DataTable();
+            foreach (var type in new[] { typeof(long), typeof(bool), typeof(DateTime), typeof(string),
+                         typeof(string), typeof(DateTime), typeof(string), typeof(string), typeof(string), typeof(DateTime) })
+                header.Columns.Add("c" + header.Columns.Count, type);
+            var cleared = draft || terminal && unfix;
+            header.Rows.Add(10L, !cleared,
+                cleared && change != "wrong-fixed-at" ? DBNull.Value : stamp,
+                cleared && change != "wrong-fixed-by" ? "" : "owner",
+                terminal && change is ("header" or "draft-header") ? "2" : "1", stamp, "recipient", "issuer", "note ", stamp);
+
+            var lines = new DataTable();
+            foreach (var type in new[] { typeof(long), typeof(long), typeof(double), typeof(string),
+                         typeof(long), typeof(long), typeof(long), typeof(string) })
+                lines.Columns.Add("c" + lines.Columns.Count, type);
+            if (!terminal || unfix || change == "extra-line")
+                lines.Rows.Add(7L, 70L, 2d, "removed", 11L, 12L, 10L, "main");
+            lines.Rows.Add(9L, terminal && change == "line-id" ? 91L : 90L,
+                terminal && change == "line-float" ? 0.1d : qty,
+                terminal && change == "line-note" ? "note" : "note ",
+                terminal && change == "line-owner" ? 99L : 11L, 12L, 10L, "main");
+
+            var moves = new DataTable();
+            foreach (var type in new[] { typeof(long), typeof(long), typeof(string), typeof(double),
+                         typeof(DateTime), typeof(string), typeof(string), typeof(string), typeof(DateTime) })
+                moves.Columns.Add("c" + moves.Columns.Count, type);
+            if (!draft && !terminal || terminal && change is ("extra-movement" or "draft-extra-movement"))
+                moves.Rows.Add(7L, 700L, "out", 2d, stamp, "doc", "note", "user", stamp);
+            if (!draft && (!terminal || !unfix))
+                moves.Rows.Add(9L, terminal && change == "movement-id" ? 901L : 900L, "out", qty, stamp,
+                    "doc", terminal && change == "movement-note" ? "note" : "note ", "user", stamp);
+            return terminal && change == "extra-result"
+                ? new[] { header, lines, moves, header } : new[] { header, lines, moves };
+        }
+
+        using var before = new DataTableReader(Tables(terminal: false));
+        var expected = SqlServerShipments.CaptureShipmentRemovalWitness(before, 10, !draft,
+            unfix ? null : new HashSet<long> { 7 });
+        Assert.Equal(draft ? 0 : unfix ? 2 : 1, expected.RemovedMovements);
+        using var after = new DataTableReader(Tables(terminal: true));
+        if (change is ("exact" or "draft-exact"))
+            SqlServerShipments.RequireShipmentRemovalTerminal(after, expected);
+        else
+            Assert.Throws<DBConcurrencyException>(() =>
+                SqlServerShipments.RequireShipmentRemovalTerminal(after, expected));
+    }
 }
