@@ -59,7 +59,7 @@ public sealed class ShipmentReadLifecycleTests
         Assert.Contains("CaptureOwnedProjectionCheckpoint(conn, tx, ct", owned);
         Assert.Contains("checkpoint.Unchanged", owned);
         Assert.Contains("checkpoint.Cursor.IsCompletedContinuationOf(displayed)", owned);
-        Assert.Contains("displayed is not null && !checkpoint.Cursor.IsCompletedContinuationOf(displayed)", owned);
+        Assert.Contains("if (!checkpoint.Cursor.IsCompletedContinuationOf(displayed))", owned);
         Assert.Contains("ReadObjectSnapshot(conn, \"\", false, ct, tx)", owned);
         Assert.Contains("LinesOf(conn, current.Id, token: ct, transaction: tx)", owned);
         Assert.Contains("DateTime.Today != day", owned);
@@ -84,6 +84,10 @@ public sealed class ShipmentReadLifecycleTests
         Assert.True(publication.IndexOf("ApplyShipment(snapshot", StringComparison.Ordinal) <
             publication.IndexOf("_scopedShipmentCursor = cursor;", StringComparison.Ordinal));
         Assert.Contains("_scopedShipmentCursor = displayed;", pane);
+        Assert.Contains("if (displayed is not { IsPartial: false })", pane);
+        Assert.Contains("if (displayed is not { IsPartial: false })", loader);
+        Assert.True(loader.IndexOf("if (displayed is not { IsPartial: false })", StringComparison.Ordinal) <
+            loader.IndexOf("await _scopedShipmentReadGate.WaitAsync(token)", StringComparison.Ordinal));
         Assert.DoesNotContain("_scopedShipmentCursor = null", loader + pane);
         var poll = loader[loader.IndexOf("private async Task PollScopedShipmentAsync", StringComparison.Ordinal)..
             loader.IndexOf("private void CancelOrdinaryShipmentRead", StringComparison.Ordinal)];
