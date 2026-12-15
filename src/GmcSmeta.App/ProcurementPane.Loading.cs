@@ -191,6 +191,12 @@ public partial class ProcurementPane
         List<(int Index, ProcurementPreviewRow Row)>? preparedReplacements = null)
     {
         if (!BuyReadAdmissionCurrent || !IsLoaded || _pendingScopedBuy is { Result: null }) return false;
+        if (!requiredReadback && (GridEditInteraction.HasPendingEdit(BuyGrid) ||
+            _buyEditSnapshot is not null || _buyCellSession is not null || HasUnsubmittedBuyDetails()))
+        {
+            if (!preserveStatus) SetStatus("Сначала завершите ввод в закупках.");
+            return false;
+        }
         if (prefetched is null) _scopedBuyPollCancellation?.Cancel();
         var pending = _pendingScopedBuy;
         if (!requiredReadback && !IsVisible)
@@ -245,7 +251,8 @@ public partial class ProcurementPane
             if (refresh?.Delta is { } delta)
             {
                 if (token.IsCancellationRequested || generation != _reloadGeneration || !IsLoaded || !IsVisible) return false;
-                if (GridEditInteraction.HasPendingEdit(BuyGrid) || _pendingScopedBuy is not null)
+                if (GridEditInteraction.HasPendingEdit(BuyGrid) || _pendingScopedBuy is not null ||
+                    !requiredReadback && HasUnsubmittedBuyDetails())
                     throw new InvalidOperationException("Завершите редактирование строки и обновите закупки.");
                 var replacements = preparedReplacements;
                 if (scoped!.Snapshot.Day == DateTime.Today && !_needsReloadAfterAttach &&
@@ -313,7 +320,7 @@ public partial class ProcurementPane
             if (!BuyReadAdmissionCurrent || token.IsCancellationRequested || generation != _reloadGeneration || !IsLoaded) return false;
             if (accepted.Day != DateTime.Today)
                 throw new InvalidOperationException("Дата изменилась во время загрузки. Обновите закупки.");
-            if (GridEditInteraction.HasPendingEdit(BuyGrid))
+            if (GridEditInteraction.HasPendingEdit(BuyGrid) || !requiredReadback && HasUnsubmittedBuyDetails())
                 throw new InvalidOperationException("Завершите редактирование строки и обновите закупки.");
             // Revalidate after worker projection and before any UI publication.
             // A full reload does not authorize an older/different journal.
@@ -438,12 +445,14 @@ public partial class ProcurementPane
         var generation = _historyLoadToken;
         var revision = _revision;
         var scoped = _scopedBuySnapshot;
+        var observed = _scopedBuyHistoryCursor;
         var baseline = BuyBaselineAt(revision);
         var row = SelectedHistoryRow();
         MovementHistoryGrid.ItemsSource = null;
         MovementDeleteButton.IsEnabled = false;
         MovementEditButton.IsEnabled = false;
-        if (row is null || (_scopedBuyNonce is null ? string.IsNullOrEmpty(revision) : scoped is null)) return;
+        if (row is null || (_scopedBuyNonce is null ? string.IsNullOrEmpty(revision) :
+            scoped is null || observed is null || !observed.IsCompletedContinuationOf(scoped.Cursor))) return;
         using var cancellation = new CancellationTokenSource();
         _historyCancellation = cancellation;
         var token = cancellation.Token;
@@ -456,11 +465,12 @@ public partial class ProcurementPane
             if (!BuyReadAdmissionCurrent || token.IsCancellationRequested || generation != _historyLoadToken || !IsLoaded || !IsVisible ||
                 MovementHistoryExpander?.IsExpanded != true || _revision != revision ||
                 !ReferenceEquals(scoped, _scopedBuySnapshot) ||
+                !ReferenceEquals(observed, _scopedBuyHistoryCursor) ||
                 SelectedHistoryRow()?.PositionId != row.PositionId) return;
             using var historyTiming = StartupTrace.MeasureElapsed("procurement_history_read");
             var rows = _scopedBuyNonce is { } readNonce
                 ? await SqlServerProcurement.ReadMovementHistoryOwnedSchema32Async(_connectionString, readNonce, _contractId,
-                    row.SnapshotRow ?? throw new InvalidOperationException("Нет исходной строки закупок."), scoped!.Cursor, token)
+                    row.SnapshotRow ?? throw new InvalidOperationException("Нет исходной строки закупок."), observed!, token)
                 : await Task.Run(() =>
             {
                 using var conn = SqlServerDatabase.OpenAsync(_connectionString, token).GetAwaiter().GetResult();
@@ -482,6 +492,7 @@ public partial class ProcurementPane
             }, token);
             if (!BuyReadAdmissionCurrent || token.IsCancellationRequested || generation != _historyLoadToken || !IsLoaded || !IsVisible || MovementHistoryExpander?.IsExpanded != true || _revision != revision ||
                 !ReferenceEquals(scoped, _scopedBuySnapshot) ||
+                !ReferenceEquals(observed, _scopedBuyHistoryCursor) ||
                 SelectedHistoryRow()?.PositionId != row.PositionId) return;
             if (rows is null)
             {
