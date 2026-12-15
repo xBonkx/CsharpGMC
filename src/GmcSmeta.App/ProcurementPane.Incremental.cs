@@ -272,7 +272,7 @@ public partial class ProcurementPane
             !ReferenceEquals(basis, _scopedBuySnapshot) || !ReferenceEquals(pending, _pendingScopedBuy) ||
             !ReferenceEquals(observed, _scopedBuyHistoryCursor);
         var delta = await SqlServerProcurement.ReadBuyDeltaOwnedSchema32Async(_connectionString, nonce,
-            _contractId, ids, observed, _snapshotDay);
+            _contractId, ids, observed, _snapshotDay, historyBasis: basis.Cursor);
         if (!IsLoaded || Superseded() ||
             _snapshotDay != DateTime.Today || delta is null ||
             BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false }) return false;
