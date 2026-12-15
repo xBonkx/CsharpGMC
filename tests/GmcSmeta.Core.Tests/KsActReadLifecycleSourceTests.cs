@@ -45,6 +45,16 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("loaded.FeedHistoryLost", loader);
         Assert.Contains("loaded.ScopedCursor!.IsCompletedContinuationOf(_scopedActFeedCursor)", loader);
         Assert.Contains("var loaded = prefetched ??", loader);
+        var captureOwner = loader.IndexOf("var ownerCursor = _scopedActFeedCursor ?? ScopedReadCursor;", StringComparison.Ordinal);
+        var clearCursor = loader.IndexOf("ScopedReadCursor = null;", captureOwner, StringComparison.Ordinal);
+        var read = loader.IndexOf("displayed:ownerCursor,linked:linked", clearCursor, StringComparison.Ordinal);
+        var verifyOwner = loader.IndexOf("!next.IsCompletedContinuationOf(ownerCursor)", read, StringComparison.Ordinal);
+        var publish = loader.IndexOf("ClearActSheetState();", verifyOwner, StringComparison.Ordinal);
+        Assert.True(captureOwner >= 0 && clearCursor > captureOwner && read > clearCursor &&
+            verifyOwner > read && publish > verifyOwner);
+        Assert.Contains("ownerCursor is not null && !cursor.IsCompletedContinuationOf(ownerCursor)", loader);
+        Assert.Contains("scopedNonce != _scopedReadNonce", loader);
+        Assert.Contains("!ReferenceEquals(linked, _ownedLinkedAct)", loader);
         Assert.Contains("await PollScopedActFromFeedAsync();", editor);
         Assert.Contains("StopScopedActPolling();", editor);
         var feed = File.ReadAllText(Path.Combine(app, "ActsEditorView.ScopedFeed.cs"));
@@ -55,6 +65,7 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("if (!Current()) return;", feed);
         Assert.Contains("if (loaded.ReusePublished)", feed);
         Assert.Contains("prefetched: loaded", feed);
+        Assert.Contains("ownerCursor: observed ?? displayed", feed);
         Assert.Contains("new ScopedPending(command,input,direction,ScopedReadCursor!)", scoped);
         Assert.Contains("previousHistory?.IsCompletedContinuationOf(pending.Cursor)!=true", scoped);
         var historyMethod=scoped[scoped.IndexOf("internal Task ApplyScopedHistoryAsync",StringComparison.Ordinal)..
