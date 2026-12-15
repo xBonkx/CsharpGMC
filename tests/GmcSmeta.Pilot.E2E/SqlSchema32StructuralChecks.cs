@@ -917,6 +917,16 @@ internal static class SqlSchema32StructuralChecks
         }
         var allocate=Allocation(3m,"=1+2",session);
         var staleAllocation=Allocation(4m,null,peer);
+        var displayed=createdDistribution.Cursor;
+        var broken=new SqlWriteFeedCursor(displayed.ProtocolEpoch,displayed.Version,
+            displayed.TrackingStartVersion,displayed.JournalTableObjectId==int.MaxValue ? 1 : displayed.JournalTableObjectId+1);
+        try
+        {
+            _=Await(SqlStageAllocationCommand.CaptureOwnedSchema32Async(cs,nonce,creationParent,createdId,
+                [allocationSource],displayed:broken));
+            throw new InvalidOperationException("Stage capture accepted a replaced journal in the same epoch.");
+        }
+        catch(SqlWriteDependencyException) { }
         Check(!allocate.PrepareScope(allocate.Intent).ConflictsWith(foreign.PrepareScope(foreign.Intent)),
             "Stage allocation scope is not parent-local.");
         var allocated=Applied(allocate.Intent,allocate);
@@ -1127,6 +1137,26 @@ internal static class SqlSchema32StructuralChecks
             "Own stage allocation inverse did not restore the value.");
         var redoAllocation=inverseAllocation.CreateInverse(session,inverseAck,Guid.NewGuid());
         Applied(redoAllocation.Intent,redoAllocation);
+        // Clear only the quantity formula, not its positive allocation or components.
+        var formulaBefore=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
+        var clearFormula=Allocation(5m,null,session);
+        var clearFormulaAck=Applied(clearFormula.Intent,clearFormula);
+        var formulaCleared=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
+        Check(formulaCleared.Rows.Single().PerStage.Single()==5m &&
+            formulaCleared.Rows.Single().StageFormulas.Single()=="" &&
+            formulaCleared.Rows.Single().Rest==formulaBefore.Rows.Single().Rest &&
+            clearFormulaAck.Receipt?.Changes.Count==4 &&
+            clearFormulaAck.Receipt.Changes.Where(x=>x.Target.Field.EndsWith("_qty",StringComparison.Ordinal))
+                .All(x=>x.Before.Equals(x.After)), "Formula clear changed allocation or failed to clear formula.");
+        var undoClearFormula=clearFormula.CreateInverse(session,clearFormulaAck,Guid.NewGuid());
+        var undoClearAck=Applied(undoClearFormula.Intent,undoClearFormula);
+        Check(Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent))
+            .Rows.Single().StageFormulas.Single()=="=2+3","Formula clear inverse did not restore formula.");
+        var redoClearFormula=undoClearFormula.CreateInverse(session,undoClearAck,Guid.NewGuid());
+        Applied(redoClearFormula.Intent,redoClearFormula);
+        Check(Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent))
+            .Rows.Single().StageFormulas.Single()=="","Formula clear redo did not clear formula.");
+        Pass("s1_schema32_stage_formula_clear_preserves_quantity_and_own_history");
         long unrelatedSystem;
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
