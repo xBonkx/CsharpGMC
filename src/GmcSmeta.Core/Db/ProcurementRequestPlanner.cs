@@ -78,7 +78,7 @@ public static partial class ProcurementRequestPlanner
     internal static IReadOnlyList<SqlServerProcurement.BuyRow> RequireMarkedRequestRows(
         ReportSnapshot snapshot, string supplier, bool onlyNew, IReadOnlyList<long> marked)
     {
-        if(marked.Count is <1 or >SqlProcurementFieldCommand.MaxPositions ||
+        if(marked.Count is <1 or >SqlProcurementFieldCommand.MaxOwnedPositions ||
             marked.Any(id=>id<=0) || marked.Distinct().Count()!=marked.Count)
             throw new SqlWriteDependencyException("Отметка заявки требует полного допустимого пакета без повторных позиций.");
         var ids=marked.ToHashSet();
