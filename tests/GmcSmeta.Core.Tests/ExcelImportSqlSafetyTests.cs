@@ -229,6 +229,24 @@ public sealed class ExcelImportSqlSafetyTests
     }
 
     [Fact]
+    public void CompatibilityUpdateRechecksCompositionBeforeAnyBusinessWrite()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string relative = "src/GmcSmeta.Core/Db/SqlServerExcelExistingUpdate.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var apply = source.IndexOf("public static SqlServerDatabase.SaveResult Apply(", StringComparison.Ordinal);
+        Assert.True(apply >= 0);
+        var writer = source[apply..];
+        var guard = writer.IndexOf("if (plan.DocumentBaseline is null)", StringComparison.Ordinal);
+        Assert.True(guard > writer.IndexOf("BeginTransaction(IsolationLevel.Serializable)", StringComparison.Ordinal));
+        var comparison = writer.IndexOf("plan.MatchesSourceComposition(", StringComparison.Ordinal);
+        Assert.InRange(comparison, guard + 1, writer.IndexOf("CREATE TABLE #excel_changes", StringComparison.Ordinal) - 1);
+    }
+
+    [Fact]
     public void SharedBatchKeepsPhysicalOrderAndNativeNullableValues()
     {
         var section = new ExcelImportSection { Name = "П1" };

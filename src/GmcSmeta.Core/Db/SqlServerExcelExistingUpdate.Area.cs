@@ -119,11 +119,12 @@ public static partial class SqlServerExcelExistingUpdate
 
     private static ExcelExistingQuantityUndoRow[] PrepareAreaEdits(SqlConnection conn, SqlTransaction tx,
         long contractId, string areaMode, IReadOnlyList<ExcelExistingDifference> edits, CancellationToken token,
-        Action<ExcelExistingAreaProjection>? captureAdditionTargets = null)
+        Action<ExcelExistingAreaProjection>? captureAdditionTargets,
+        ExcelExistingAreaProjection? compatibilityProjection)
     {
         if (areaMode == "")
             return edits.Select(d => WithSourceIdentity(QuantityEdit(d.Existing!, d.Source!.Quantity), d)).ToArray();
-        var projection = ReadSpecificationRows(conn, tx, contractId, areaMode, token);
+        var projection = compatibilityProjection ?? ReadSpecificationRows(conn, tx, contractId, areaMode, token);
         captureAdditionTargets?.Invoke(projection);
         var live = projection.Rows.ToDictionary(r => r.Id);
         if (edits.Any(d => !live.TryGetValue(d.Existing!.Id, out var current) || current != d.Existing))

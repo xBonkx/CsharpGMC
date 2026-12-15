@@ -320,12 +320,23 @@ public static partial class SqlServerExcelExistingUpdate
                 throw new InvalidOperationException("Договор заблокирован, архивирован либо связан с ДС/этапами.");
         }
 
+        ExcelExistingAreaProjection? compatibilityProjection = null;
+        if (plan.DocumentBaseline is null)
+        {
+            // Compare the detached preview before any DML; meta.rev alone cannot see peer writes.
+            compatibilityProjection = ReadSpecificationRows(conn, tx, plan.ContractId, areaMode, cancellationToken);
+            if (!plan.MatchesSourceComposition(compatibilityProjection.Rows,
+                    compatibilityProjection.InsertionSystems, cancellationToken))
+                throw new DBConcurrencyException("Исходный состав КП изменился. Повтори сравнение Excel.");
+        }
+
         var edits = chosen.Where(x => x.Action == ExcelExistingAction.ApplyQuantity).ToArray();
         var adds = chosen.Where(x => x.Action == ExcelExistingAction.AddPosition).ToArray();
         var createdAreaIds = new List<long>();
         Dictionary<int, (long Home, string Key, long? SummaryId)>? initialAreaTargets = null;
         var quantitySnapshot = PrepareAreaEdits(conn, tx, plan.ContractId, areaMode, edits, cancellationToken,
-            adds.Length > 0 ? area => initialAreaTargets = AreaAdditionTargets(area, adds) : null);
+            adds.Length > 0 ? area => initialAreaTargets = AreaAdditionTargets(area, adds) : null,
+            compatibilityProjection);
         // Area additions may update an existing summary even without a selected quantity edit.
         // Capture those original IDs before the first business DML, reusing the initial projection.
         var additionalPreservedIds = initialAreaTargets is null ? Array.Empty<long>() :

@@ -635,7 +635,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     // Whole-stage clear removes only the linked allocations. Independent
     // positions and even empty/unmapped sections must survive the transaction.
     // Keep a narrow identity projection, not a second full estimate snapshot.
-    internal readonly record struct ClearPosition(long Id, long System, long? Parent, long? Source, bool? OutOfKp);
+    internal readonly record struct ClearPosition(long Id, long System, long? Parent, long? Source, bool? OutOfKp, long? ProcurementId = null);
     internal readonly record struct ClearSection(long Id, long? Parent, long? Source);
     internal sealed record ClearMembership(IReadOnlyList<ClearPosition> Positions, IReadOnlyList<ClearSection> Sections);
 
@@ -651,9 +651,12 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
 
     private static ClearMembership ReadClearMembership(SqlConnection conn, SqlTransaction tx, long stage)
     {
+        // The owned schema gate requires an unfiltered unique procurement
+        // position_id key. This lookup cannot expand the stage position set.
         using var cmd = new SqlCommand("""
-            SELECT p.id,p.system_id,p.parent_id,p.stage_src,p.out_of_kp
+            SELECT p.id,p.system_id,p.parent_id,p.stage_src,p.out_of_kp,pr.id AS procurement_id
             FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+            LEFT JOIN dbo.procurement pr ON pr.position_id=p.id
             WHERE sy.contract_id=@stage ORDER BY p.id;
             SELECT id,parent_id,stage_sys_src FROM dbo.systems
             WHERE contract_id=@stage ORDER BY id;
@@ -664,7 +667,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         var positions = new List<ClearPosition>();
         var sections = new List<ClearSection>();
         long previous = 0;
-        if (reader.FieldCount != 5 || reader.GetName(0) != "id" || reader.GetName(4) != "out_of_kp")
+        if (reader.FieldCount != 6 || reader.GetName(0) != "id" || reader.GetName(4) != "out_of_kp" ||
+            reader.GetName(5) != "procurement_id")
             throw new InvalidDataException("Unexpected stage clear position result.");
         while (reader.Read())
         {
@@ -672,7 +676,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             if (id <= previous || positions.Count >= SqlWriteBinaryCodec.MaxItems)
                 throw new SqlWriteDependencyException("Некорректный или слишком большой состав этапа.");
             positions.Add(new(id, SqlInteger.ReadInt64(reader, 1), OptionalId(2), OptionalId(3),
-                reader.IsDBNull(4) ? null : SqlFlag.Read(reader, 4)));
+                reader.IsDBNull(4) ? null : SqlFlag.Read(reader, 4), OptionalId(5)));
             previous = id;
         }
         if (!reader.NextResult() || reader.FieldCount != 3 || reader.GetName(0) != "id" ||

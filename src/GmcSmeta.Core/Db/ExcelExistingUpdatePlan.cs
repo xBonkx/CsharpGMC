@@ -102,6 +102,44 @@ public sealed class ExcelExistingUpdatePlan
         Differences = differences;
     }
 
+    internal bool MatchesSourceComposition(IReadOnlyList<ExcelExistingDbRow> rows,
+        IReadOnlyCollection<string> insertionSystems, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (_originalRows.Count != rows.Count || _availableSystems.Count != insertionSystems.Count ||
+            !_availableSystems.ToHashSet(StringComparer.Ordinal).SetEquals(insertionSystems))
+            return false;
+
+        // Match exact identity in either order; selected-row SQL CAS still checks payload.
+        var remaining = new Dictionary<long, ExcelExistingDbRow>(_originalRows.Count);
+        foreach (var row in _originalRows)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!remaining.TryAdd(row.Id, row)) return false;
+        }
+        foreach (var row in rows)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!remaining.Remove(row.Id, out var old) ||
+                old.SystemId != row.SystemId || old.ParentId != row.ParentId ||
+                old.SectionPath != row.SectionPath || old.ParentName != row.ParentName ||
+                old.Number != row.Number || old.Name != row.Name || old.Unit != row.Unit ||
+                old.SourceRow != row.SourceRow || old.IsImported != row.IsImported ||
+                old.AreaMember != row.AreaMember)
+                return false;
+
+            // Unchanged metadata needs no JSON parsing. Changed metadata matters only
+            // when the matcher sees a different source name or native area origin.
+            if (old.ExtraJson != row.ExtraJson &&
+                (MatchName(old) != MatchName(row) ||
+                 ExcelSourceIdentity.FirstName(old.ExtraJson) != ExcelSourceIdentity.FirstName(row.ExtraJson) ||
+                 row.AreaMember && AreaCollapsePlan.OriginalLocation(old.ExtraJson)?.System !=
+                     AreaCollapsePlan.OriginalLocation(row.ExtraJson)?.System))
+                return false;
+        }
+        return remaining.Count == 0;
+    }
+
     public static string Normalize(string? value, bool unit = false)
     {
         var s = (value ?? "").Replace('\u00a0', ' ').Replace('ё', 'е').Replace('Ё', 'Е');

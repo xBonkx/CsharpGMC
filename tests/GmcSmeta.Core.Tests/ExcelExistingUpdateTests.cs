@@ -26,6 +26,32 @@ public sealed class ExcelExistingUpdateTests
             systems ?? new[] { "П1" }, locked);
 
     [Fact]
+    public void CompositionUsesExactProjectedRowsAndUniqueInsertionPaths()
+    {
+        var original = Old();
+        var peer = Old(id: 2);
+        var plan = Build([original, peer], [Incoming()], systems: ["П1", "П2"]);
+        Assert.True(plan.MatchesSourceComposition([peer, original], ["П2", "П1"], default));
+        Assert.False(plan.MatchesSourceComposition([original, original], ["П1", "П2"], default));
+        Assert.False(plan.MatchesSourceComposition([original, peer with { Id = 3 }], ["П1", "П2"], default));
+        Assert.True(plan.MatchesSourceComposition([original, peer with
+            { Price = 999, Note = "Правка коллеги", Quantity = 10, Formulas = "x" }], ["П1", "П2"], default));
+        Assert.True(plan.MatchesSourceComposition([original, peer with
+            { ExtraJson = """{"unrelated":"value"}""" }], ["П1", "П2"], default));
+        Assert.False(plan.MatchesSourceComposition([original, peer with
+            { SourceRow = null }], ["П1", "П2"], default));
+        Assert.False(plan.MatchesSourceComposition([original, peer with
+            { ExtraJson = """{"excel_source_name":"Другой ключ"}""" }], ["П1", "П2"], default));
+        Assert.False(plan.MatchesSourceComposition([original, peer with { SectionPath = "П2" }], ["П1", "П2"], default));
+        Assert.False(plan.MatchesSourceComposition([original], ["П1", "П2"], default));
+        Assert.False(plan.MatchesSourceComposition([original, peer, Old(id: 3)], ["П1", "П2"], default));
+        Assert.False(plan.MatchesSourceComposition([original, peer], ["П1"], default));
+        Assert.False(plan.MatchesSourceComposition([original, peer], ["П1", "п2"], default));
+        Assert.Throws<OperationCanceledException>(() =>
+            plan.MatchesSourceComposition([original, peer], ["П1", "П2"], new CancellationToken(true)));
+    }
+
+    [Fact]
     public void Matching_ChangesQuantityButNeverChoosesManualPricesOrNotes()
     {
         var p = Build(new[] { Old() }, new[] { Incoming() });

@@ -353,7 +353,7 @@ public sealed class SqlStageAllocationBatchBudgetTests
 
         // Clear membership includes independent positions and empty sections;
         // equal row counts do not prove that the correct rows survived.
-        var retained = new SqlStageAllocationCommand.ClearPosition(1, targetSection, null, null, true);
+        var retained = new SqlStageAllocationCommand.ClearPosition(1, targetSection, null, null, true, ProcurementId: 7);
         var section = new SqlStageAllocationCommand.ClearSection(targetSection, null, sourceSection);
         var emptySection = new SqlStageAllocationCommand.ClearSection(99, targetSection, null);
         var physical = rows.SelectMany(r => r.Destination(stage)).Select(n =>
@@ -362,6 +362,12 @@ public sealed class SqlStageAllocationBatchBudgetTests
         var beforeClear = new SqlStageAllocationCommand.ClearMembership([retained, .. physical], [section, emptySection]);
         var afterClear = new SqlStageAllocationCommand.ClearMembership([retained], [section, emptySection]);
         Assert.True(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear, removedIds));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear with
+            { Positions = [retained with { ProcurementId = null }] }, removedIds));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear with
+            { Positions = [retained with { ProcurementId = 8 }] }, removedIds));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear with
+            { Positions = [retained with { ProcurementId = null }, .. physical] }, afterClear, removedIds));
         Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear with
             { Positions = [retained with { Id = 2 }] }, removedIds));
         Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear with
