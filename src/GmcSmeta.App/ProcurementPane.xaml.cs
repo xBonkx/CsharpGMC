@@ -237,6 +237,25 @@ public partial class ProcurementPane : UserControl
     internal bool HasCacheActivity => _batchBusy || _pendingScopedBuy is not null ||
         GridEditInteraction.HasPendingEdit(BuyGrid);
 
+    // Closing must never commit a grid cell or dispatch an unknown write.
+    // The operator can finish/cancel input in the still-live window, or use
+    // the existing explicit journal reconciliation command.
+    internal bool TryAllowStandaloneClose()
+    {
+        if (HasPendingScopedBuyOutcome)
+        {
+            SetStatus("Запись закупок ещё не сверена. Дождитесь завершения или используйте «Сверить запись закупок».");
+            return false;
+        }
+        if (HasCacheActivity || _buyCellSession is not null || _buyEditSnapshot is not null ||
+            HasUnsubmittedBuyDetails())
+        {
+            SetStatus("Завершите или отмените ввод и дождитесь сверки перед закрытием закупок.");
+            return false;
+        }
+        return true;
+    }
+
     private sealed class OperationLease : IDisposable
     {
         private readonly ProcurementPane _owner;
