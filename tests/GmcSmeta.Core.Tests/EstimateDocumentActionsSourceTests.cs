@@ -159,8 +159,8 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("option.IsEnabled = targetMode == mode || plan?.Allowed == true", header);
         Assert.Contains("var enabled = checkpoint.EnabledKinds;", scoped);
         Assert.Contains("pending?.Adapter is SqlTotalsArticleCommand or SqlSmrModeCommand", scoped);
-        Assert.Contains("else if ((metadata.Kind is \"main\" or \"dop\") && !metadata.IsStage && !metadata.StageRest", scoped);
-        Assert.Contains("legalDocument: true", scoped);
+        Assert.Contains("SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, _contractId, metadata.Kind, ct,", scoped);
+        Assert.Contains("stageGroupHint: metadata.IsStage || document.MoneyFromStages", scoped);
         Assert.Contains("!articleCommand.MatchesReadbackOwner(articles)", scoped);
         Assert.Contains("loaded.ArticlesAdmitted ? loaded.ArticleOriginal : null", Source("EstimateView.xaml.cs"));
         var totals = Source("EstimateView.CostTotals.cs");
