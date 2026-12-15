@@ -172,6 +172,17 @@ internal static class SqlFeedSnapshot
         return current;
     }
 
+    // Select the latest already accepted complete observation, never a cursor
+    // from another generation or an unfinished feed window.
+    internal static SqlWriteFeedCursor? RequireRecoveryBasis(SqlWriteFeedCursor? displayed, SqlWriteFeedCursor? observed)
+    {
+        if (displayed?.IsPartial == true || observed?.IsPartial == true)
+            throw new SqlWriteDependencyException("Неполный курсор истории S-01.");
+        if (displayed is null || observed?.IsCompletedContinuationOf(displayed) == true) return observed;
+        if (observed is null || displayed.IsCompletedContinuationOf(observed)) return displayed;
+        throw new SqlWriteDependencyException("Изменилось поколение истории S-01.");
+    }
+
     // A strict displayed cursor can still authorize a full read after retention
     // cleanup. It cannot authorize carrying the old local history forward.
     internal static bool CannotRetainHistory(SqlWriteFeedCursor current, SqlWriteFeedCursor? previous, long minimum) =>
