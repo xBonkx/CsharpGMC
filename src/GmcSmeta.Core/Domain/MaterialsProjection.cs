@@ -67,7 +67,7 @@ public static class MaterialsProjection
     {
         token.ThrowIfCancellationRequested();
         var top = new List<CostMaterialsPosition>();
-        var byId = new Dictionary<long, CostMaterialsPosition>();
+        var byId = new Dictionary<long, CostMaterialsPosition>(rows.Count);
         var topIndices = new Dictionary<long, int>();
         foreach (var row in rows)
         {
@@ -130,7 +130,7 @@ public static class MaterialsProjection
     public static Dictionary<long, string> SystemLabels(
         IEnumerable<(long Id, string Name, bool IsSub, long? ParentId)> systems)
     {
-        var list = systems.ToList();
+        var list = systems as IReadOnlyList<(long Id, string Name, bool IsSub, long? ParentId)> ?? systems.ToList();
         var names = list.ToDictionary(s => s.Id, s => s.Name);
         return list.ToDictionary(s => s.Id, s => s.IsSub && s.ParentId is long pid && names.TryGetValue(pid, out var name)
             ? name + " > " + s.Name : s.Name);
@@ -138,9 +138,27 @@ public static class MaterialsProjection
 
     public sealed record SupplierGroup(string Supplier, List<CostMaterialsPosition> Members, decimal Cost);
 
-    public static IEnumerable<SupplierGroup> SupplierGroups(IEnumerable<CostMaterialsPosition> top) =>
-        top.GroupBy(p => p.Supplier)
-            .OrderBy(g => g.Key == "" ? 1 : 0)
-            .ThenBy(g => g.Key.ToLowerInvariant(), StringComparer.Ordinal)
-            .Select(g => new SupplierGroup(g.Key, g.ToList(), g.Sum(p => (p.UnitCost ?? 0m) * p.Qty)));
+    public static IEnumerable<SupplierGroup> SupplierGroups(IEnumerable<CostMaterialsPosition> top)
+    {
+        // The member lists are the final projection, not copies of a LINQ
+        // Lookup. Track first encounter explicitly for stable case-folded ties.
+        var membersBySupplier = new Dictionary<string, List<CostMaterialsPosition>>(StringComparer.Ordinal);
+        var firstSeen = new List<string>();
+        foreach (var position in top)
+        {
+            if (!membersBySupplier.TryGetValue(position.Supplier, out var members))
+            {
+                members = new List<CostMaterialsPosition>();
+                membersBySupplier.Add(position.Supplier, members);
+                firstSeen.Add(position.Supplier);
+            }
+            members.Add(position);
+        }
+        foreach (var supplier in firstSeen.OrderBy(s => s == "" ? 1 : 0)
+            .ThenBy(s => s.ToLowerInvariant(), StringComparer.Ordinal))
+        {
+            var members = membersBySupplier[supplier];
+            yield return new SupplierGroup(supplier, members, members.Sum(p => (p.UnitCost ?? 0m) * p.Qty));
+        }
+    }
 }
