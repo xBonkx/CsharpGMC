@@ -91,6 +91,32 @@ public sealed class MaterialsViewMenuSourceTests
     }
 
     [Fact]
+    public void ExplicitMaterialsFiltersDeferMembershipReplacementDuringRowEdit()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.Materials.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        var panel = File.ReadAllText(Path.Combine(app, "EstimateView.MaterialsPanel.cs"));
+        Assert.Contains("MaterialsNoCostToggle.Checked += MaterialsFilter_Click", panel);
+        Assert.Contains("MaterialsNoCostToggle.Unchecked += MaterialsFilter_Click", panel);
+        Assert.Contains("MaterialsNoPriceToggle.Checked += MaterialsFilter_Click", panel);
+        Assert.Contains("MaterialsNoPriceToggle.Unchecked += MaterialsFilter_Click", panel);
+        Assert.Contains("MaterialsSystemFilter.SelectionChanged += MaterialsSystemFilter_Changed", panel);
+        Assert.Contains("view.MaterialsGrid.RowEditEnding +=", panel);
+        Assert.Contains("new Action(FlushMaterialsCellFilter)", panel);
+        var source = File.ReadAllText(Path.Combine(app, "EstimateView.Materials.cs"));
+        var start = source.IndexOf("private void MaterialsRefreshExplicitFilter()", StringComparison.Ordinal);
+        var next = source.IndexOf("private void MaterialsFilter_Click", start, StringComparison.Ordinal);
+        Assert.Contains("MaterialsApplyViewFilter(deferWhileEditing: true);", source[start..next]);
+        var closing = source.IndexOf("private void MaterialsGrid_CellEditEnding", StringComparison.Ordinal);
+        Assert.Contains("FlushMaterialsCellFilter();", source[closing..start]);
+        var deferred = File.ReadAllText(Path.Combine(app, "EstimateView.Materials.Queue.cs"));
+        Assert.Contains("if (_materialsFilterDeferred && !HasGridEdit(MaterialsGrid))", deferred);
+    }
+
+    [Fact]
     public void MaterialsRefreshDoesNotReviveAnAnchorMissingFromTheOldView()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

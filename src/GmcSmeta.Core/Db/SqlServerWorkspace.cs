@@ -1069,6 +1069,7 @@ public static partial class SqlServerWorkspace
         if (expectedObjectId is long expectedOwner && expectedOwner != info.ObjectId)
             throw new DBConcurrencyException("Документ больше не принадлежит выбранной карточке.");
         SqlServerKsExplicitGroups.RequireDocumentCanBeRemoved(conn, tx, contractId);
+        CaptureContractDeletionKeys(conn, tx, contractId);
         var trashId = SqlServerTrash.KeepContract(conn, tx, contractId, expectedObjectId: expectedObjectId, confirmedDiscard: confirmedDiscard);
         SqlServerTrash.DetachKpSourceLinks(conn, tx, contractId);
         Log(conn, tx, "contract", contractId, "delete", $"{info.ObjectName}: {info.Title}", contractId, null);

@@ -766,6 +766,17 @@ public static partial class SqlServerDatabase
             JOIN dbo.systems sy ON sy.id=p.system_id AND sy.contract_id=@contract
             JOIN dbo.catalog_items ci ON ci.id=m.catalog_id AND ci.[key]=expected.[key]
             WHERE p.parent_id IS NULL AND p.stage_src IS NULL AND p.source_row IS NULL AND p.out_of_kp=0
+              -- Compare against the staged SQL values, not the input decimals or
+              -- catalog labels. Byte lengths keep padding from hiding text changes.
+              AND NOT EXISTS (
+                SELECT p.qty,p.price,p.purchase_price,
+                    DATALENGTH(p.name),CONVERT(varbinary(max),p.name),
+                    DATALENGTH(p.unit),CONVERT(varbinary(max),p.unit),
+                    DATALENGTH(p.note),CONVERT(varbinary(max),p.note)
+                EXCEPT SELECT expected.qty,expected.price,expected.purchase_price,
+                    DATALENGTH(expected.name),CONVERT(varbinary(max),expected.name),
+                    DATALENGTH(expected.unit),CONVERT(varbinary(max),expected.unit),
+                    DATALENGTH(expected.note),CONVERT(varbinary(max),expected.note))
               AND NOT EXISTS (
                 SELECT 1 FROM #paste_made own
                 JOIN dbo.positions stray ON stray.[order]=own.idx

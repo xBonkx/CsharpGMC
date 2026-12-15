@@ -245,7 +245,7 @@ public static partial class SqlServerWorkspace
         public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
         {
             RequireExact(intent);
-            var current=Read(conn,tx,ObjectId,true);
+            var current=Read(conn,tx,ObjectId,true,out var archivedOn);
             if(original is not null) RequireTags(conn,tx);
             var count=original is null ? 1 : Fields.Length;
             var changes=Fields.Take(count).Select(f=>Intent.Changes.Single(c=>c.Target.Field==f)).ToArray();
@@ -267,7 +267,11 @@ public static partial class SqlServerWorkspace
                     ? $"«{current[0]}» → «{changes[0].Desired.Value}»" : "Обновлены свойства объекта",null,ObjectId);
                 if(original is not null) RequireTags(conn,tx);
             }
-            var actual=Read(conn,tx,ObjectId,true);
+            var actual=Read(conn,tx,ObjectId,true,out var actualArchivedOn);
+            // The archive bit is already fenced by the read. Its nullable
+            // native date is independently owned and must survive the write.
+            if(archivedOn!=actualArchivedOn)
+                throw new DBConcurrencyException("Изменена дата архива объекта. Запись отменена.");
             // Do not turn a rename into a six-column write or silently accept
             // collateral trigger/audit mutations of the other native fields.
             if(original is null && !current.Skip(1).SequenceEqual(actual.Skip(1),StringComparer.Ordinal))
@@ -311,11 +315,19 @@ public static partial class SqlServerWorkspace
         }
 
         private static string?[] Read(SqlConnection conn,SqlTransaction tx,long id,bool write) =>
-            TryRead(conn,tx,id,write) ?? throw new SqlWriteDependencyException("Объект не найден или архивирован.");
+            Read(conn,tx,id,write,out _);
 
-        private static string?[]? TryRead(SqlConnection conn,SqlTransaction tx,long id,bool write)
+        private static string?[] Read(SqlConnection conn,SqlTransaction tx,long id,bool write,out DateTime? archivedOn) =>
+            TryRead(conn,tx,id,write,out archivedOn) ?? throw new SqlWriteDependencyException("Объект не найден или архивирован.");
+
+        private static string?[]? TryRead(SqlConnection conn,SqlTransaction tx,long id,bool write) =>
+            TryRead(conn,tx,id,write,out _);
+
+        private static string?[]? TryRead(SqlConnection conn,SqlTransaction tx,long id,bool write,out DateTime? archivedOn)
         {
-            using var cmd=new SqlCommand("SELECT name,customer,address,folder,note,form FROM dbo.objects" +
+            archivedOn=null;
+            using var cmd=new SqlCommand("SELECT name,customer,address,folder,note,form" +
+                (write?",archived_on":"")+" FROM dbo.objects" +
                 (write?" WITH(UPDLOCK,HOLDLOCK)":"")+" WHERE id=@id AND archived=0",conn,tx);
             cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
             using var r=cmd.ExecuteReader();
@@ -325,6 +337,7 @@ public static partial class SqlServerWorkspace
                 return null;
             }
             var result=Enumerable.Range(0,Fields.Length).Select(i=>r.IsDBNull(i)?null:r.GetString(i)).ToArray();
+            archivedOn=write && !r.IsDBNull(Fields.Length) ? r.GetDateTime(Fields.Length) : null;
             if(r.Read() || r.NextResult()) throw new DBConcurrencyException("Неоднозначная карточка объекта.");
             return result;
         }

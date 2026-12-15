@@ -1274,9 +1274,9 @@ public partial class EstimateView
             RequestMaterialsSearchProjection(explicitView: true);
             return;
         }
-        // Keep existing immediate behavior for small views, live editors,
-        // pending optimistic snapshots and internal rebuilds.
-        MaterialsApplyViewFilter();
+        // Small and optimistic views still filter synchronously, but replacing
+        // their rows must wait for the grid's open edit transaction to end.
+        MaterialsApplyViewFilter(deferWhileEditing: true);
     }
 
     private void MaterialsFilter_Click(object sender, RoutedEventArgs e)

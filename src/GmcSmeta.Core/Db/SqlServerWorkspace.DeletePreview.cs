@@ -205,11 +205,41 @@ public static partial class SqlServerWorkspace
         }
     }
 
+    private static void CaptureContractDeletionKeys(SqlConnection conn, SqlTransaction tx, long contractId)
+    {
+        // Keep only the PKs covered by the existing cascade, before trash or audit
+        // triggers can change their parents. Store the set inside this transaction.
+        // Create in a parameterless session batch, not inside the parameterized
+        // sp_executesql scope of Execute; later commands must see the table.
+        using (var create = new SqlCommand("""
+            CREATE TABLE #contract_delete_keys (kind tinyint NOT NULL, id bigint NOT NULL, PRIMARY KEY (kind,id));
+            """, conn, tx))
+            create.ExecuteNonQuery();
+
+        Execute(conn, tx, """
+            INSERT #contract_delete_keys (kind,id)
+              SELECT 1,id FROM dbo.systems WHERE contract_id=@id
+              UNION ALL SELECT 3,id FROM dbo.acts WHERE contract_id=@id
+              UNION ALL SELECT 8,id FROM dbo.smr_costs WHERE contract_id=@id
+              UNION ALL SELECT 9,id FROM dbo.attachments WHERE contract_id=@id
+              UNION ALL SELECT 10,id FROM dbo.spec_revisions WHERE contract_id=@id;
+
+            INSERT #contract_delete_keys (kind,id)
+              SELECT 2,p.id FROM #contract_delete_keys k JOIN dbo.positions p ON p.system_id=k.id WHERE k.kind=1;
+
+            INSERT #contract_delete_keys (kind,id)
+              SELECT 4,al.id FROM #contract_delete_keys k JOIN dbo.act_lines al ON al.act_id=k.id WHERE k.kind=3
+              UNION ALL SELECT 5,sl.id FROM #contract_delete_keys k JOIN dbo.shipment_lines sl ON sl.position_id=k.id WHERE k.kind=2
+              UNION ALL SELECT 6,q.id FROM #contract_delete_keys k JOIN dbo.procurement q ON q.position_id=k.id WHERE k.kind=2
+              UNION ALL SELECT 7,m.id FROM #contract_delete_keys k JOIN dbo.movements m ON m.position_id=k.id WHERE k.kind=2;
+            """, contractId);
+    }
+
     private static void VerifyContractDeletion(SqlConnection conn, SqlTransaction tx, long contractId,
         long trashId, ContractDeleteInfo original)
     {
-        // This terminal probe covers the deleted root and remaining direct
-        // references. It does not infer former descendant IDs after deletion.
+        // Check the former keys without using their *current* parents: a
+        // relocated row or a trigger recreation under the same ID is not a deletion.
         using var proof = new SqlCommand("""
             SELECT t.id,t.kind,t.title,t.object_name,DATALENGTH(t.data),
                 CASE WHEN EXISTS(SELECT 1 FROM dbo.objects o WHERE o.id=@object AND o.archived=0)
@@ -222,6 +252,17 @@ public static partial class SqlServerWorkspace
                   AND NOT EXISTS(SELECT 1 FROM dbo.attachments WHERE contract_id=@id)
                   AND NOT EXISTS(SELECT 1 FROM dbo.spec_revisions WHERE contract_id=@id)
                   AND NOT EXISTS(SELECT 1 FROM dbo.price_history WHERE contract_id=@id)
+                  AND NOT EXISTS(
+                    SELECT 1 FROM #contract_delete_keys k JOIN dbo.systems r ON r.id=k.id WHERE k.kind=1
+                    UNION ALL SELECT 1 FROM #contract_delete_keys k JOIN dbo.positions r ON r.id=k.id WHERE k.kind=2
+                    UNION ALL SELECT 1 FROM #contract_delete_keys k JOIN dbo.acts r ON r.id=k.id WHERE k.kind=3
+                    UNION ALL SELECT 1 FROM #contract_delete_keys k JOIN dbo.act_lines r ON r.id=k.id WHERE k.kind=4
+                    UNION ALL SELECT 1 FROM #contract_delete_keys k JOIN dbo.shipment_lines r ON r.id=k.id WHERE k.kind=5
+                    UNION ALL SELECT 1 FROM #contract_delete_keys k JOIN dbo.procurement r ON r.id=k.id WHERE k.kind=6
+                    UNION ALL SELECT 1 FROM #contract_delete_keys k JOIN dbo.movements r ON r.id=k.id WHERE k.kind=7
+                    UNION ALL SELECT 1 FROM #contract_delete_keys k JOIN dbo.smr_costs r ON r.id=k.id WHERE k.kind=8
+                    UNION ALL SELECT 1 FROM #contract_delete_keys k JOIN dbo.attachments r ON r.id=k.id WHERE k.kind=9
+                    UNION ALL SELECT 1 FROM #contract_delete_keys k JOIN dbo.spec_revisions r ON r.id=k.id WHERE k.kind=10)
                   THEN CONVERT(bit,1) ELSE CONVERT(bit,0) END
             FROM dbo.trash t WHERE t.id=@trash;
             """, conn, tx);

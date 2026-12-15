@@ -109,10 +109,14 @@ internal sealed class SqlPositionTransferCommand : ISqlWriteAdapter
             -- OUTPUT captures only the exact rows physically updated, before
             -- any AFTER trigger. It is not proof of their final values.
             DECLARE @affected int=(SELECT COUNT(*) FROM #scoped_transfer_input WHERE old_system<>next_system OR old_order<>next_order);
-            DECLARE @preserved TABLE(id bigint PRIMARY KEY, source_row bigint NULL, catalog_id bigint NULL, formula_bytes varbinary(max) NULL);
+            DECLARE @preserved TABLE(id bigint PRIMARY KEY, source_row bigint NULL,
+                catalog_id bigint NULL, formula_bytes varbinary(max) NULL,
+                qty float NULL, price float NULL, purchase_price float NULL, work_price float NULL,
+                work_sell float NULL, work_cost float NULL);
             UPDATE p SET system_id=v.next_system,[order]=v.next_order
-            OUTPUT DELETED.id,DELETED.source_row,DELETED.catalog_item_id,CONVERT(varbinary(max),DELETED.formulas)
-                INTO @preserved(id,source_row,catalog_id,formula_bytes)
+            OUTPUT DELETED.id,DELETED.source_row,DELETED.catalog_item_id,CONVERT(varbinary(max),DELETED.formulas),
+                DELETED.qty,DELETED.price,DELETED.purchase_price,DELETED.work_price,DELETED.work_sell,DELETED.work_cost
+                INTO @preserved(id,source_row,catalog_id,formula_bytes,qty,price,purchase_price,work_price,work_sell,work_cost)
             FROM dbo.positions p JOIN #scoped_transfer_input v ON v.id=p.id
             JOIN dbo.systems s ON s.id=p.system_id
             WHERE s.contract_id=@contract AND p.system_id=v.old_system AND p.[order]=v.old_order
@@ -131,11 +135,13 @@ internal sealed class SqlPositionTransferCommand : ISqlWriteAdapter
                 SELECT 1 FROM @preserved original
                 LEFT JOIN dbo.positions p ON p.id=original.id
                 WHERE p.id IS NULL OR EXISTS (
-                    SELECT original.source_row,original.catalog_id,DATALENGTH(original.formula_bytes),original.formula_bytes
+                    SELECT original.source_row,original.catalog_id,DATALENGTH(original.formula_bytes),original.formula_bytes,
+                        original.qty,original.price,original.purchase_price,original.work_price,original.work_sell,original.work_cost
                     EXCEPT
-                    SELECT p.source_row,p.catalog_item_id,DATALENGTH(p.formulas),CONVERT(varbinary(max),p.formulas)
+                    SELECT p.source_row,p.catalog_item_id,DATALENGTH(p.formulas),CONVERT(varbinary(max),p.formulas),
+                        p.qty,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost
                 )
-            ) THROW 51007, 'Position transfer changed formula payload or source ownership', 1;
+            ) THROW 51007, 'Position transfer changed preserved row data', 1;
             """, conn, tx))
         {
             update.Parameters.Add("@count", SqlDbType.Int).Value = original.Rows.Count;

@@ -162,15 +162,20 @@ END;
             throw new TimeoutException("Не удалось получить блокировку архива писем.");
     }
 
-    private static LetterDocument? Read(SqlConnection conn, SqlTransaction? tx, Guid id, bool forUpdate)
+    private static LetterDocument? Read(SqlConnection conn, SqlTransaction? tx, Guid id, bool forUpdate) =>
+        Read(conn, tx, id, forUpdate, out _);
+
+    private static LetterDocument? Read(SqlConnection conn, SqlTransaction? tx, Guid id, bool forUpdate, out string? payload)
     {
+        payload = null;
         using var cmd = new SqlCommand(
             "SELECT payload_json,revision FROM dbo.gmc_letters " +
             (forUpdate ? "WITH (UPDLOCK,HOLDLOCK) " : "") + "WHERE id=@id", conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = id;
         using var reader = cmd.ExecuteReader();
         if (!reader.Read()) return null;
-        var data = JsonSerializer.Deserialize<LetterDocument>(reader.GetString(0), LettersRules.Json)
+        payload = reader.GetString(0);
+        var data = JsonSerializer.Deserialize<LetterDocument>(payload, LettersRules.Json)
             ?? throw new InvalidDataException("Повреждён JSON письма.");
         data.Revision = SqlInteger.ReadInt64(reader, 1);
         return data;
@@ -316,13 +321,15 @@ END;
         SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, tx);
         var day = LettersRules.ParseDate(document.Date);
         Lock(conn, tx, "GMC.Letters.Number." + day.Year);
+        CopySourceEvidence? copyBefore = null;
         if (copySource is not null)
         {
-            var current = Read(conn, tx, copySource.Id, true);
-            if (current is null || current.Id != copySource.Id || copySource.Revision <= 0 ||
+            var current = Read(conn, tx, copySource.Id, true, out var sourceJson);
+            if (current is null || sourceJson is null || current.Id != copySource.Id || copySource.Revision <= 0 ||
                 current.Revision != copySource.Revision || current.ObjectId != copySource.ObjectId ||
                 current.ContractId != copySource.ContractId || current.AgreementId != copySource.AgreementId)
                 throw new DBConcurrencyException("Исходное письмо изменилось. Повторите выбор.");
+            copyBefore = new(current.Id, current.Revision, sourceJson);
         }
         var existing = Read(conn, tx, document.Id, true);
         if (existing is not null && existing.Revision != document.Revision)
@@ -490,7 +497,8 @@ END;
         }
         // Release and first sending status are mutually exclusive above.
         // On the release route, its former final INSERT is now in the verifier batch.
-        if (release is null) VerifySavedLetterAfterImage(conn, tx, document, day, rev, historyId, json);
+        if (copyBefore is not null) VerifySavedLetterAfterImage(conn, tx, document, day, rev, historyId, json, copyBefore: copyBefore);
+        else if (release is null) VerifySavedLetterAfterImage(conn, tx, document, day, rev, historyId, json);
         else VerifySavedLetterAfterImage(conn, tx, document, day, rev, historyId, json, release);
         CommitPreservingArchive(tx);
         document.Revision = rev;
@@ -510,8 +518,11 @@ END;
         cmd.Parameters.Add("@rev", SqlDbType.BigInt).Value = rev;
     }
 
+    private sealed record CopySourceEvidence(Guid Id, long Revision, string Json);
+
     private static void VerifySavedLetterAfterImage(SqlConnection conn, SqlTransaction tx,
-        LetterDocument document, DateTime day, long rev, long historyId, string json, LetterRelease? release = null)
+        LetterDocument document, DateTime day, long rev, long historyId, string json, LetterRelease? release = null,
+        CopySourceEvidence? copyBefore = null)
     {
         // OUTPUT establishes identity, not proof: triggers can still modify
         // the release, letter or history before the final native checks.
@@ -531,6 +542,16 @@ END;
                   AND CONVERT(varbinary(max),r.fingerprint)=CONVERT(varbinary(max),@hash)
                   AND DATALENGTH(r.manifest_sha256)=DATALENGTH(@manifest)
                   AND CONVERT(varbinary(max),r.manifest_sha256)=CONVERT(varbinary(max),@manifest)
+            )
+            """;
+        // The source is not a write target. Prove that the exact locked
+        // source payload (including its legal links) survived copy triggers.
+        const string verifyCopySource = """
+             AND EXISTS (
+                SELECT 1 FROM dbo.gmc_letters AS s
+                WHERE s.id=@source_id AND s.revision=@source_rev
+                  AND DATALENGTH(s.payload_json)=DATALENGTH(@source_json)
+                  AND CONVERT(varbinary(max),s.payload_json)=CONVERT(varbinary(max),@source_json)
             )
             """;
         using var cmd = new SqlCommand((release is null ? "" : insertRelease + "\n") + """
@@ -553,9 +574,16 @@ END;
                   AND DATALENGTH(payload_json)=DATALENGTH(@json)
                   AND CONVERT(varbinary(max),payload_json)=CONVERT(varbinary(max),@json)
             )
-            """ + (release is null ? "" : verifyRelease) + " THEN 1 ELSE 0 END) AS letter_after_image;", conn, tx);
+            """ + (release is null ? "" : verifyRelease) + (copyBefore is null ? "" : verifyCopySource) +
+                " THEN 1 ELSE 0 END) AS letter_after_image;", conn, tx);
         BindLetterAfterImage(cmd, document, day, rev, json);
         cmd.Parameters.Add("@history", SqlDbType.BigInt).Value = historyId;
+        if (copyBefore is { } copy)
+        {
+            cmd.Parameters.Add("@source_id", SqlDbType.UniqueIdentifier).Value = copy.Id;
+            cmd.Parameters.Add("@source_rev", SqlDbType.BigInt).Value = copy.Revision;
+            cmd.Parameters.Add("@source_json", SqlDbType.NVarChar, -1).Value = copy.Json;
+        }
         if (release is not null)
         {
             cmd.Parameters.Add("@path", SqlDbType.NVarChar, 450).Value = release.Path;
@@ -565,9 +593,11 @@ END;
         }
         using var reader = cmd.ExecuteReader();
         if (!HasExactLetterAfterImage(reader))
-            throw new DBConcurrencyException(release is null
-                ? "Письмо или его история не совпали с внесёнными данными. Запись отменена."
-                : "Письмо, его история или выпуск не совпали с внесёнными данными. Запись отменена.");
+            throw new DBConcurrencyException(copyBefore is not null
+                ? "Исходное письмо, копия или её история не совпали с проверенными данными. Запись отменена."
+                : release is null
+                    ? "Письмо или его история не совпали с внесёнными данными. Запись отменена."
+                    : "Письмо, его история или выпуск не совпали с внесёнными данными. Запись отменена.");
     }
 
     internal static bool HasExactLetterAfterImage(DbDataReader reader) =>

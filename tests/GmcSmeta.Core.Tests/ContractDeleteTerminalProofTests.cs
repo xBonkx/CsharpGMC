@@ -17,12 +17,13 @@ public sealed class ContractDeleteTerminalProofTests
             .Split("public static void DeleteContract(", StringSplitOptions.None)[1]
             .Split("private static void Execute(", StringSplitOptions.None)[0];
         var owner = route.IndexOf("expectedOwner != info.ObjectId", StringComparison.Ordinal);
+        var capture = route.IndexOf("CaptureContractDeletionKeys(conn, tx, contractId)", StringComparison.Ordinal);
         var trash = route.IndexOf("var trashId = SqlServerTrash.KeepContract", StringComparison.Ordinal);
         var deleted = route.IndexOf("RequireSingleDeletion(conn, tx, \"contracts\", contractId)", StringComparison.Ordinal);
         var bump = route.IndexOf("BumpRevision(conn, tx);", StringComparison.Ordinal);
         var proof = route.IndexOf("VerifyContractDeletion(conn, tx, contractId, trashId, info)", StringComparison.Ordinal);
         var commit = route.IndexOf("CommitDeletion(tx);", StringComparison.Ordinal);
-        Assert.True(owner >= 0 && owner < trash && trash < deleted && deleted < bump && bump < proof && proof < commit);
+        Assert.True(owner >= 0 && owner < capture && capture < trash && trash < deleted && deleted < bump && bump < proof && proof < commit);
         Assert.Contains("SqlServerKsExplicitGroups.RequireDocumentCanBeRemoved", route);
         var readback = File.ReadAllText(Path.Combine(root.FullName,
             "src/GmcSmeta.Core/Db/SqlServerWorkspace.DeletePreview.cs"));
@@ -33,6 +34,12 @@ public sealed class ContractDeleteTerminalProofTests
         Assert.Contains("WHERE c.base_contract_id=@id", readback);
         foreach (var table in new[] {"systems","acts","smr_costs","attachments","spec_revisions","price_history"})
             Assert.Contains($"FROM dbo.{table} WHERE contract_id=@id",readback);
+        Assert.Contains("PRIMARY KEY (kind,id)", readback);
+        Assert.Contains("p.system_id=k.id", readback);
+        Assert.Contains("al.act_id=k.id", readback);
+        foreach (var table in new[] {"systems","positions","acts","act_lines","shipment_lines",
+                     "procurement","movements","smr_costs","attachments","spec_revisions"})
+            Assert.Contains($"JOIN dbo.{table} r ON r.id=k.id", readback);
     }
 
     [Fact]

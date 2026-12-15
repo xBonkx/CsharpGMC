@@ -3,6 +3,35 @@ namespace GmcSmeta.Core.Tests;
 public sealed class LetterReleaseSaveSourceTests
 {
     [Fact]
+    public void CopyProvesItsLockedSourceStillMatchesAfterDestinationAndHistoryWrites()
+    {
+        const string relativePath = "src/GmcSmeta.Core/Db/SqlServerLetters.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relativePath))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root.FullName, relativePath));
+        var save = source[source.IndexOf("private void SaveCore(", StringComparison.Ordinal)..
+            source.IndexOf("private static void BindLetterAfterImage(", StringComparison.Ordinal)];
+        var admission = save.IndexOf("RequireLegacyWriteAdmission(conn, tx)", StringComparison.Ordinal);
+        var lockedRead = save.IndexOf("Read(conn, tx, copySource.Id, true, out var sourceJson)", StringComparison.Ordinal);
+        var audit = save.IndexOf("INSERT INTO dbo.gmc_letter_history", StringComparison.Ordinal);
+        var proof = save.IndexOf("json, copyBefore: copyBefore);", StringComparison.Ordinal);
+        var commit = save.IndexOf("CommitPreservingArchive(tx);", StringComparison.Ordinal);
+        Assert.True(admission >= 0 && lockedRead > admission && audit > lockedRead && proof > audit && commit > proof);
+        Assert.Contains("copyBefore = new(current.Id, current.Revision, sourceJson);", save);
+        Assert.Contains("current.AgreementId != copySource.AgreementId", save);
+
+        var terminal = source[source.IndexOf("private static void VerifySavedLetterAfterImage(", StringComparison.Ordinal)..
+            source.IndexOf("internal static bool HasExactLetterAfterImage(", StringComparison.Ordinal)];
+        Assert.Contains("s.id=@source_id AND s.revision=@source_rev", terminal);
+        Assert.Contains("DATALENGTH(s.payload_json)=DATALENGTH(@source_json)", terminal);
+        Assert.Contains("CONVERT(varbinary(max),s.payload_json)=CONVERT(varbinary(max),@source_json)", terminal);
+        Assert.Contains("""copyBefore is null ? "" : verifyCopySource""", terminal);
+        Assert.Contains("""Add("@source_json", SqlDbType.NVarChar, -1).Value = copy.Json""", terminal);
+        Assert.Contains("if (!HasExactLetterAfterImage(reader))", terminal);
+    }
+
+    [Fact]
     public void CreatedReleaseIsVerifiedByOwnIdInTheTerminalLetterBatch()
     {
         const string relativePath = "src/GmcSmeta.Core/Db/SqlServerLetters.cs";

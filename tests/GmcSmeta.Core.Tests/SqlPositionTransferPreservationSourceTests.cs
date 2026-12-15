@@ -20,7 +20,7 @@ public sealed class SqlPositionTransferPreservationSourceTests
         Assert.DoesNotContain("INSERT @preserved",source[preimage..audit]);
         var write=source[capture..audit];
         Assert.Contains("CONVERT(varbinary(max),DELETED.formulas)",write);
-        Assert.Contains("INTO @preserved(id,source_row,catalog_id,formula_bytes)",write);
+        Assert.Contains("INTO @preserved(id,source_row,catalog_id,formula_bytes,qty,price,purchase_price,work_price,work_sell,work_cost)",write);
         Assert.Contains("v.old_system<>v.next_system OR v.old_order<>v.next_order",write);
         Assert.Contains("p.system_id=v.old_system AND p.[order]=v.old_order",write);
         Assert.Contains("IF @@ROWCOUNT<>@affected",write);
@@ -31,5 +31,12 @@ public sealed class SqlPositionTransferPreservationSourceTests
         Assert.Contains("original.source_row,original.catalog_id,DATALENGTH(original.formula_bytes),original.formula_bytes",readback);
         Assert.Contains("EXCEPT",readback);
         Assert.Contains("p.source_row,p.catalog_item_id,DATALENGTH(p.formulas),CONVERT(varbinary(max),p.formulas)",readback);
+        // The inverse also uses this same update, so the transaction stores
+        // live native operands, not stale values from the original move.
+        const string operands = "qty,price,purchase_price,work_price,work_sell,work_cost";
+        Assert.Contains(string.Join(",", operands.Split(',').Select(x => $"DELETED.{x}")),write);
+        Assert.Contains(string.Join(",", operands.Split(',').Select(x => $"original.{x}")),readback);
+        Assert.Contains(string.Join(",", operands.Split(',').Select(x => $"p.{x}")),readback);
+
     }
 }

@@ -22,7 +22,8 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     private readonly SqlWriteScopePlan scope;
 
     internal sealed record CreationOriginal(Guid Epoch,long AgreementId,string AgreementVersion,
-        SqlServerKsContractScope.Scope Scope,DateTime? ContractStart,string Digest,double ContractDiscount=0d)
+        SqlServerKsContractScope.Scope Scope,DateTime? ContractStart,string Digest,double ContractDiscount=0d,
+        long? ContractVatRateBits=null)
     {
         internal long ContractId=>Scope.SelectedDocumentId;
     }
@@ -108,11 +109,12 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         }
     }
 
-    private static (Guid Epoch,long Agreement,string Version,double Discount) ReadIdentity(SqlConnection conn,SqlTransaction tx,
+    private static (Guid Epoch,long Agreement,string Version,double Discount,long? VatRateBits) ReadIdentity(SqlConnection conn,SqlTransaction tx,
         long contractId,CancellationToken token,bool requireEnabled=false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
-        using var cmd=new SqlCommand("SELECT pm.epoch,g.id,CONVERT(varchar(16),g.row_version,2),c.discount_percent FROM dbo.contracts c "+
+        using var cmd=new SqlCommand("SELECT pm.epoch,g.id,CONVERT(varchar(16),g.row_version,2),c.discount_percent"+
+            (requireEnabled ? "" : ",c.vat_rate")+" FROM dbo.contracts c "+
             SqlActChargeOriginal.DocumentJoins+" WHERE c.id=@cid AND 1=1 "+
             SqlActChargeOriginal.DocumentEligibility+" AND ("+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+")"+
             (requireEnabled ? " AND EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2 AND enabled=1)" : ""),conn,tx);
@@ -122,10 +124,14 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         using var cancel=SqlReadCancellation.Register(cmd,token);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
         if(!reader.Read()) throw new SqlWriteDependencyException("Документ вне проверенного состава КС.");
-        var result=(reader.GetGuid(0),SqlInteger.ReadInt64(reader,1),reader.GetString(2),reader.GetDouble(3));
+        var result=(reader.GetGuid(0),SqlInteger.ReadInt64(reader,1),reader.GetString(2),reader.GetDouble(3),
+            requireEnabled?null:NativeVatRateBits(reader,4));
         if(reader.Read() || reader.NextResult()) throw new SqlWriteDependencyException("Неоднозначная принадлежность КС.");
         return result;
     }
+
+    private static long? NativeVatRateBits(System.Data.Common.DbDataReader reader,int ordinal)=>
+        reader.IsDBNull(ordinal)?null:BitConverter.DoubleToInt64Bits(reader.GetDouble(ordinal));
 
     internal static bool IsCreationAdmitted(SqlConnection conn,SqlTransaction tx,long contractId,CancellationToken token)
     {
@@ -146,9 +152,9 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         // Hash once on the read worker; the UI submits the bounded digest,
         // not another serialization of the entire agreement on confirmation.
         var digest=SqlActSignatureCommand.Digest(new {
-            identity.Agreement,identity.Version,identity.Discount,scope.SelectedDocumentId,scope.AgreementNumber,
+            identity.Agreement,identity.Version,identity.Discount,identity.VatRateBits,scope.SelectedDocumentId,scope.AgreementNumber,
             scope.Documents,scope.Acts,scope.Storage,Start=start });
-        return new(identity.Epoch,identity.Agreement,identity.Version,scope,start,digest,identity.Discount);
+        return new(identity.Epoch,identity.Agreement,identity.Version,scope,start,digest,identity.Discount,identity.VatRateBits);
     }
 
     internal static Task<CreationOriginal> CaptureCreationAsync(string cs,string nonce,long contractId,
@@ -306,7 +312,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
 
     internal static string CreationMarker(Guid operation)=>" [S-01:"+operation.ToString("N")+"]";
     private static long ReadCreatedId(SqlConnection conn,SqlTransaction tx,long contractId,Guid operation,
-        bool verifyCreatedFields=false,long? previousId=null)
+        bool verifyCreatedFields=false,long? previousId=null,long? contractVatRateBits=null)
     {
         // The existing create audit row is written atomically with the new
         // act and journal. Never infer identity from MAX(id) or next number.
@@ -327,9 +333,13 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                  OR (DATALENGTH(a.ds_date)=DATALENGTH(p.ds_date)
                    AND CONVERT(varbinary(max),a.ds_date)=CONVERT(varbinary(max),p.ds_date)))))
             """ : "";
+        // An empty act projects zero VAT regardless of exact native contract rate;
+        // the legal overview's decimal conversion is not a native FLOAT proof.
+        var vat=verifyCreatedFields ?
+            ",(SELECT c.vat_rate FROM dbo.contracts c WHERE c.id=@cid)" : "";
         using var cmd=new SqlCommand("SELECT TOP(2) l.entity_id,CONVERT(bit,CASE WHEN EXISTS("+
             "SELECT 1 FROM dbo.acts a"+predecessor+" WHERE a.id=l.entity_id AND a.contract_id=@cid "+
-            fields+") THEN 1 ELSE 0 END) "+
+            fields+") THEN 1 ELSE 0 END)"+vat+" "+
             "FROM dbo.change_log l WHERE l.contract_id=@cid AND l.entity=N'act' "+
             "AND l.action=N'create' AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker",
             conn,tx);
@@ -338,9 +348,12 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         if(verifyCreatedFields)
             cmd.Parameters.Add("@previous",SqlDbType.BigInt).Value=(object?)previousId??DBNull.Value;
         using var reader=cmd.ExecuteReader();
-        if(!reader.Read()) throw new SqlWriteDependencyException("Не найден точный ID созданной КС.");
+        if(reader.FieldCount!=(verifyCreatedFields?3:2) || !reader.Read())
+            throw new SqlWriteDependencyException("Не найден точный ID созданной КС.");
         var id=SqlInteger.ReadInt64(reader,0);
         var exists=reader.GetBoolean(1);
+        if(verifyCreatedFields && NativeVatRateBits(reader,2)!=contractVatRateBits)
+            throw new InvalidDataException("Создание КС-2 изменило исходную ставку НДС договора.");
         // Detect duplicate markers even when one points to a missing act.
         if(id<=0 || !exists || reader.Read() || reader.NextResult())
             throw new InvalidDataException("Неоднозначный журнал создания КС.");
@@ -404,7 +417,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 created.DsNo!=(previous?.DsNo??"") || created.DsDate!=(previous?.DsDate??"") ||
                 created.DsExtra!=(previous?.DsExtra??"") ||
                 ReadCreatedId(conn,tx,creation.ContractId,intent.OperationId,
-                    verifyCreatedFields:true,previousId:previous?.Id)!=id)
+                    verifyCreatedFields:true,previousId:previous?.Id,contractVatRateBits:current.ContractVatRateBits)!=id)
                 throw new InvalidDataException("Новая КС не соответствует подтверждённой операции.");
             var createdHeader=SqlActChargeOriginal.ReadGroup(conn,tx,creation.ContractId,id,[SqlActChargeField.Pnr],
                 requireUnstaged:true,captureUnselected:true).Single();

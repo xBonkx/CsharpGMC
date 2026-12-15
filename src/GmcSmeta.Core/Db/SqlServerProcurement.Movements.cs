@@ -331,14 +331,16 @@ public static partial class SqlServerProcurement
     // display history. Preserve identity, author, kind and owner on edit.
     private sealed record MovementMutationOriginal(long Id, long PositionId, string Kind,
         double Quantity, DateTime? Date, string? Document, string? Note, string? User,
-        long? ShipmentId, string? PositionName, long SystemId, long ObjectId, DateTime? CreatedAt);
+        long? ShipmentId, string? PositionName, long SystemId, long ObjectId, DateTime? CreatedAt,
+        (long? ParentId, long? StageSource, long? Outside, long? QuantityBits) PositionBasis);
 
     private static MovementMutationOriginal? ReadMovementMutationOriginal(SqlConnection conn, SqlTransaction tx,
         int contractId, long positionId, long movementId)
     {
         using var read = new SqlCommand("""
             SELECT m.id,m.position_id,m.kind,m.qty,m.[date],m.doc,m.note,m.[user],
-                   m.shipment_id,p.name,p.system_id,c.object_id,m.created_at
+                   m.shipment_id,p.name,p.system_id,c.object_id,m.created_at,
+                   p.parent_id,p.stage_src,CONVERT(bigint,p.out_of_kp),CONVERT(binary(8),p.qty)
             FROM dbo.movements m WITH (UPDLOCK,HOLDLOCK)
             JOIN dbo.positions p WITH (HOLDLOCK) ON p.id=m.position_id
             JOIN dbo.systems sy WITH (HOLDLOCK) ON sy.id=p.system_id
@@ -357,11 +359,15 @@ public static partial class SqlServerProcurement
             return null;
         }
         string? Text(int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
+        var basis = ReadIndependentMovementBasis(reader, 13);
+        // Keep bytewise evidence in a value-equality tuple, not a byte[] reference.
         var original = new MovementMutationOriginal(SqlInteger.ReadInt64(reader, 0), SqlInteger.ReadInt64(reader, 1),
             Text(2) ?? "", reader.GetDouble(3), reader.IsDBNull(4) ? null : reader.GetDateTime(4),
             Text(5), Text(6), Text(7), reader.IsDBNull(8) ? null : SqlInteger.ReadInt64(reader, 8),
             Text(9), SqlInteger.ReadInt64(reader, 10), SqlInteger.ReadInt64(reader, 11),
-            reader.IsDBNull(12) ? null : reader.GetDateTime(12));
+            reader.IsDBNull(12) ? null : reader.GetDateTime(12),
+            (basis.ParentId, basis.StageSource, basis.Outside,
+                basis.QuantityBytes is { } bytes ? BitConverter.ToInt64(bytes) : null));
         if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous movement original.");
         return original;
     }

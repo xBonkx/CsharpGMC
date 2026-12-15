@@ -47,7 +47,7 @@ public sealed class AuxiliaryMutationScopeSourceTests
         Assert.Contains("current.Revision != source.Revision", ui);
         var sql = Source("GmcSmeta.Core", "Db/SqlServerLetters.cs");
         Assert.Contains("copySource: source", sql);
-        Assert.Contains("Read(conn, tx, copySource.Id, true)", sql);
+        Assert.Contains("Read(conn, tx, copySource.Id, true, out var sourceJson)", sql);
         Assert.Contains("current.Revision != copySource.Revision", sql);
         Assert.Contains("current.AgreementId != copySource.AgreementId", sql);
     }

@@ -8,6 +8,28 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlObjectHeaderCommandTests
 {
     [Fact]
+    public void HeaderReceiptPreservesNativeArchiveDateInItsExistingPreAndPostReads()
+    {
+        const string relativePath = "src/GmcSmeta.Core/Db/SqlServerWorkspace.ObjectHeaderCommand.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relativePath))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root.FullName, relativePath));
+        var apply = source.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal);
+        var locked = source.IndexOf("Read(conn,tx,ObjectId,true,out var archivedOn)", apply, StringComparison.Ordinal);
+        var audit = source.IndexOf("Log(conn,tx,", apply, StringComparison.Ordinal);
+        var persisted = source.IndexOf("Read(conn,tx,ObjectId,true,out var actualArchivedOn)", apply, StringComparison.Ordinal);
+        var proof = source.IndexOf("archivedOn!=actualArchivedOn", apply, StringComparison.Ordinal);
+        var receipt = source.IndexOf("return new(intent,changes.Select", apply, StringComparison.Ordinal);
+        Assert.True(apply>=0 && locked>apply && audit>locked && persisted>audit && proof>persisted && receipt>proof);
+
+        Assert.Contains("archivedOn=write && !r.IsDBNull(Fields.Length) ? r.GetDateTime(Fields.Length) : null;", source);
+        Assert.Contains("WITH(UPDLOCK,HOLDLOCK)", source);
+        Assert.Contains("WHERE id=@id AND archived=0", source);
+        Assert.DoesNotContain("SET archived_on", source);
+    }
+
+    [Fact]
     public void IntentPreservesNativeNullAndFencesExactObject()
     {
         var tag = new SqlServerWorkspace.SqlObjectHeaderCommand.TagEvidence("",null,null);

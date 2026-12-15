@@ -28,6 +28,16 @@ public sealed class SqlLargePasteTerminalTests
         Assert.Contains("OUTPUT INSERTED.[order], INSERTED.id, INSERTED.catalog_item_id INTO #paste_made",route);
         Assert.DoesNotContain("ReadBatchInsertedIds",route);
         var terminal=source[finish..];
+        // Identity-only verification lets AFTER triggers silently change pasted values.
+        Assert.Contains("SELECT p.qty,p.price,p.purchase_price",terminal);
+        Assert.Contains("EXCEPT SELECT expected.qty,expected.price,expected.purchase_price",terminal);
+        foreach (var column in new[] { "name", "unit", "note" })
+        {
+            Assert.Contains($"DATALENGTH(p.{column})",terminal);
+            Assert.Contains($"DATALENGTH(expected.{column})",terminal);
+            Assert.Contains($"CONVERT(varbinary(max),p.{column})",terminal);
+            Assert.Contains($"CONVERT(varbinary(max),expected.{column})",terminal);
+        }
         Assert.Contains("ReadBatchInsertedIds(conn, tx",terminal);
         Assert.Contains("SELECT expected.idx,m.id",terminal);
         Assert.Contains("p.[order]=m.idx AND p.catalog_item_id=m.catalog_id",terminal);

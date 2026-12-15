@@ -99,6 +99,23 @@ public sealed class KsMutationAccessSourceTests
     }
 
     [Fact]
+    public void CreateActPreservesExactUnroundedContractVatBeforeAndAfterAudit()
+    {
+        Assert.Equal((decimal)20d,(decimal)Math.BitIncrement(20d));
+        Assert.NotEqual(BitConverter.DoubleToInt64Bits(20d),BitConverter.DoubleToInt64Bits(Math.BitIncrement(20d)));
+        var lifecycle=Source("Db/SqlActLifecycleCommand.cs","GmcSmeta.Core");
+        Assert.Contains("(requireEnabled ? \"\" : \",c.vat_rate\")",lifecycle);
+        Assert.Contains("reader.IsDBNull(ordinal)?null:BitConverter.DoubleToInt64Bits(reader.GetDouble(ordinal))",lifecycle);
+        Assert.Contains("identity.Discount,identity.VatRateBits",lifecycle);
+        var insert=lifecycle.IndexOf("var id=SqlServerActs.ApplyCreate",StringComparison.Ordinal);
+        var verify=lifecycle.IndexOf("contractVatRateBits:current.ContractVatRateBits",StringComparison.Ordinal);
+        Assert.True(insert>=0 && verify>insert);
+        Assert.Contains("SELECT c.vat_rate FROM dbo.contracts c WHERE c.id=@cid",lifecycle);
+        Assert.Contains("verifyCreatedFields && NativeVatRateBits(reader,2)!=contractVatRateBits",lifecycle);
+        Assert.Contains("return ReadCreatedId(conn,tx,creation.ContractId,Intent.OperationId);",lifecycle);
+    }
+
+    [Fact]
     public void CreateAndBatchWritesUseFrozenTarget()
     {
         var source = Source("ActsEditorView.xaml.cs");
