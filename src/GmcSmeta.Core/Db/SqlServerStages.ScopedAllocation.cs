@@ -38,7 +38,7 @@ public static partial class SqlServerStages
             if (removes && !bulkRemoval)
             {
                 removal = RequireNoAllocationCascade(conn, tx, prior!.Id);
-                if (removal.SystemId != prior.SystemId ||
+                if (removal.SystemId != prior!.SystemId ||
                     removal.Children != edit.Current.Destination(stageId).Count - 1)
                     throw new SqlWriteDependencyException("Состав удаляемой позиции этапа изменился.");
             }
@@ -65,11 +65,12 @@ public static partial class SqlServerStages
         using var cmd = new SqlCommand("""
             SET NOCOUNT ON;
             DECLARE @members TABLE(id bigint PRIMARY KEY, system_id bigint NOT NULL,
-                parent_id bigint NULL, stage_src bigint NOT NULL, stage_id bigint NOT NULL);
+                parent_id bigint NULL, stage_src bigint NOT NULL, stage_id bigint NOT NULL,
+                source_system bigint NOT NULL);
             INSERT @members
             SELECT n.value('@id','bigint'),n.value('@system','bigint'),
                 NULLIF(n.value('@parent','bigint'),0),n.value('@source','bigint'),
-                n.value('@stage','bigint')
+                n.value('@stage','bigint'),n.value('@sourceSystem','bigint')
             FROM @allocationRows.nodes('/rows/r') AS x(n);
             IF (SELECT COUNT(*) FROM @members)<>@expected
                 THROW 51007,'Unexpected stage deletion membership',1;
@@ -78,8 +79,8 @@ public static partial class SqlServerStages
                 LEFT JOIN dbo.positions p WITH (UPDLOCK,HOLDLOCK) ON p.id=m.id
                 LEFT JOIN dbo.systems s WITH (HOLDLOCK) ON s.id=p.system_id
                 WHERE p.id IS NULL OR p.system_id<>m.system_id OR s.id IS NULL OR
-                    s.contract_id<>m.stage_id OR p.stage_src IS NULL OR p.stage_src<>m.stage_src OR
-                    p.out_of_kp<>0 OR
+                    s.contract_id<>m.stage_id OR s.stage_sys_src IS NULL OR s.stage_sys_src<>m.source_system OR
+                    p.stage_src IS NULL OR p.stage_src<>m.stage_src OR ISNULL(p.out_of_kp,1)<>0 OR
                     (p.parent_id IS NULL AND m.parent_id IS NOT NULL) OR
                     (p.parent_id IS NOT NULL AND m.parent_id IS NULL) OR p.parent_id<>m.parent_id)
                 THROW 51007,'Stage deletion row ownership changed',1;
@@ -105,12 +106,12 @@ public static partial class SqlServerStages
             -- cascade DELETE even if it would currently match zero rows.
             DELETE p FROM dbo.positions p JOIN @members m ON m.id=p.id
                 WHERE m.parent_id IS NOT NULL AND p.parent_id=m.parent_id
-                  AND p.system_id=m.system_id AND p.stage_src=m.stage_src;
+                  AND p.system_id=m.system_id AND p.stage_src=m.stage_src AND p.out_of_kp=0;
             IF @@ROWCOUNT<>@children THROW 51007,'Stage component membership changed',1;
             DELETE p FROM dbo.positions p JOIN @members m ON m.id=p.id
                 WHERE m.parent_id IS NULL AND p.parent_id IS NULL
-                  AND p.system_id=m.system_id AND p.stage_src=m.stage_src;
-            IF @@ROWCOUNT<>@expected-@children THROW 51007,'Stage root membership changed',1;
+                  AND p.system_id=m.system_id AND p.stage_src=m.stage_src AND p.out_of_kp=0;
+            IF @@ROWCOUNT<>(@expected-@children) THROW 51007,'Stage root membership changed',1;
             SELECT CAST(1 AS int);
             """, conn, tx);
         if (!BindScopedAllocationRemoval(cmd, edits)) return;
@@ -133,9 +134,15 @@ public static partial class SqlServerStages
             var rows = edit.Current.Destination(edit.Input.StageId);
             if (rows.Count == 0) continue;
             var root = rows[0];
+            if (edit.Current.Source.Count == 0 || root.SourceId != edit.Input.SourceId ||
+                edit.Input.SourceId != edit.Current.Id || root.SystemId <= 0 ||
+                edit.Current.Source[0].SystemId <= 0)
+                throw new SqlWriteDependencyException("Некорректная принадлежность удаляемой позиции.");
+            var sourceSystem = edit.Current.Source[0].SystemId;
             foreach (var row in rows)
             {
-                if (row.Id <= 0 || row.SystemId != root.SystemId || row.SourceId is not long source ||
+                if (row.Id <= 0 || row.SystemId != root.SystemId || row.SourceSystem != sourceSystem ||
+                    row.SourceId is not long source ||
                     source <= 0 || edit.Input.StageId <= 0 ||
                     (row.Id == root.Id ? row.ParentId is not null : row.ParentId != root.Id) ||
                     ids.Count >= SqlWriteBinaryCodec.MaxItems || !ids.Add(row.Id))
@@ -143,7 +150,8 @@ public static partial class SqlServerStages
                 if (row.ParentId is not null) children++;
                 payload.Add(new XElement("r", new XAttribute("id", row.Id),
                     new XAttribute("system", row.SystemId), new XAttribute("parent", row.ParentId ?? 0),
-                    new XAttribute("source", source), new XAttribute("stage", edit.Input.StageId)));
+                    new XAttribute("source", source), new XAttribute("stage", edit.Input.StageId),
+                    new XAttribute("sourceSystem", sourceSystem)));
             }
         }
         if (ids.Count == 0) return false;
@@ -164,8 +172,11 @@ public static partial class SqlServerStages
             throw new SqlWriteDependencyException("Некорректные ID удаляемого распределения.");
         var hint = tx.IsolationLevel == IsolationLevel.Snapshot ? "" : " WITH (HOLDLOCK)";
         using var cmd = new SqlCommand($"""
+            SET NOCOUNT ON;
             DECLARE @ids TABLE(id bigint PRIMARY KEY);
             INSERT @ids SELECT n.value('@id','bigint') FROM @deletedRows.nodes('/rows/r') AS x(n);
+            IF (SELECT COUNT(*) FROM @ids)<>@expected
+                THROW 51007,'Unexpected stage deletion readback membership',1;
             SELECT CASE WHEN
                 EXISTS(SELECT 1 FROM dbo.positions p{hint} JOIN @ids d ON d.id=p.id) OR
                 EXISTS(SELECT 1 FROM dbo.positions p{hint} JOIN @ids d ON d.id=p.parent_id) OR
@@ -179,6 +190,7 @@ public static partial class SqlServerStages
         cmd.Parameters.Add("@deletedRows", SqlDbType.Xml).Value =
             new XElement("rows", ids.Select(id => new XElement("r", new XAttribute("id", id))))
                 .ToString(SaveOptions.DisableFormatting);
+        cmd.Parameters.Add("@expected", SqlDbType.Int).Value = ids.Count;
         using var cancel = SqlReadCancellation.Register(cmd, token);
         if (SqlInteger.RequireInt32(SqlReadCancellation.Scalar(cmd, token)) != 1)
             throw new SqlWriteDependencyException("Удалённые строки этапа или связанные записи ещё существуют.");
