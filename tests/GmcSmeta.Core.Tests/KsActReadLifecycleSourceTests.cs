@@ -47,6 +47,18 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("loaded.ScopedCursor?.IsCompletedContinuationOf(_scopedHistoryCursor)!=true", loader);
         Assert.Contains("_scopedHistoryCursor = loaded.ScopedCursor;", loader);
         Assert.Contains("SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint", loader);
+        var details = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerActs.Parity.cs"));
+        Assert.Contains("expectedContractId:rehearsalSchema==32 ? contractId : null", loader);
+        var exactRead = loader.IndexOf("var details=SqlServerActs.ReadDetails", StringComparison.Ordinal);
+        var sheetRead = loader.IndexOf("var sheet=SqlServerActs.ActSheet", exactRead, StringComparison.Ordinal);
+        Assert.True(exactRead >= 0 && sheetRead > exactRead);
+        Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn,transaction)", details);
+        Assert.Contains("a.contract_id=@cid AND NOT (", details);
+        Assert.Contains("InvalidActLinesPredicate", details);
+        Assert.Contains("parent.object_id=c.object_id", details);
+        Assert.Contains("parent.agreement_id=c.agreement_id", details);
+        Assert.Contains("ss.contract_id=c.stage_of AND sy.stage_sys_src=ss.id", details);
+        Assert.Contains("expectedContractId.HasValue && r.Read()", details);
         Assert.Contains("if(checkpoint.Unchanged)", loader);
         Assert.Contains("loaded.FeedHistoryLost", loader);
         Assert.Contains("loaded.ScopedCursor!.IsCompletedContinuationOf(_scopedActFeedCursor)", loader);
