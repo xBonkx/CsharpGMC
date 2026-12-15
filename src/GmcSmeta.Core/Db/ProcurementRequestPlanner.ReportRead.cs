@@ -71,17 +71,21 @@ public static partial class ProcurementRequestPlanner
         return report;
     }
 
-    // Only read-only reports use this entry; supplier request creation still
-    // needs its own scoped writer. Empty Revision never authorizes legacy DML.
+    // Reports are read-only, including the supplier Excel preview.
+    // Its separate order-status mutation uses the original native proof.
+    // Empty Revision never authorizes legacy DML.
     internal static ReportSnapshot ReadOwnedReportOnWorker(string connectionString, string nonce,
         int contractId, ReportKind kind, SqlWriteFeedCursor displayed, CancellationToken token = default)
     {
         if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
-        if (kind is not (ReportKind.Control or ReportKind.Shop) || displayed.IsPartial)
+        if (kind is not (ReportKind.Control or ReportKind.Shop or ReportKind.Supplier) || displayed.IsPartial)
             throw new ArgumentException("A read-only report and complete displayed cursor are required.");
         token.ThrowIfCancellationRequested();
         var day = DateTime.Today;
-        var query = ReportQuery(kind);
+        var query = kind == ReportKind.Supplier
+            ? DocumentInfoQuery + ";\n" + SqlServerProcurement.BuyRowsQuery(0,
+                includeProcurementIdentity:true,includeRequestEvidence:true) + ";\n" + RequestNumberQuery
+            : ReportQuery(kind);
         var report = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connectionString, nonce, (conn, tx, ct) =>
         {
             _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
