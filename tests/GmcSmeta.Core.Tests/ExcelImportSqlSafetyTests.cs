@@ -53,6 +53,42 @@ public sealed class ExcelImportSqlSafetyTests
     }
 
     [Fact]
+    public void ImportTransactionCoresDoNotOwnRevisionOrCommit()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var db = Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db");
+        foreach (var name in new[] { "SqlServerExcelImport.cs", "SqlServerExcelAppend.cs" })
+        {
+            var source = File.ReadAllText(Path.Combine(db, name));
+            var start = source.IndexOf(name.Contains("Append") ? "internal static void ApplyInTransaction(" :
+                "internal static Applied ApplyInTransaction(", StringComparison.Ordinal);
+            Assert.True(start > 0);
+            var core = source[start..];
+            Assert.DoesNotContain("CheckRevision(", core);
+            Assert.DoesNotContain("LockRevision(", core);
+            Assert.DoesNotContain("BumpRevision(", core);
+            Assert.DoesNotContain("BumpPositionRevision(", core);
+            Assert.DoesNotContain("tx.Commit(", core);
+            Assert.DoesNotContain("BeginTransaction(", core);
+            Assert.Contains("SqlServerExcelPositionBatch.Verify(", core);
+        }
+        var header = File.ReadAllText(Path.Combine(db, "SqlServerExcelImport.Headers.cs"));
+        Assert.Contains("OUTPUT INSERTED.id INTO @made", header);
+        Assert.Contains("BindHeader(command, header);", header);
+        Assert.Contains("Excel document header differs", header);
+        var batch = File.ReadAllText(Path.Combine(db, "SqlServerExcelPositionBatch.cs"));
+        Assert.Contains("Unexpected external link to an imported Excel position", batch);
+        Assert.Contains("Unexpected external link to an imported Excel section", batch);
+        Assert.Contains("COALESCE(m.extra_json,r.extra_json)", batch);
+        Assert.Contains("Excel area summary differs from calculated values", batch);
+        var import = File.ReadAllText(Path.Combine(db, "SqlServerExcelImport.cs"));
+        Assert.True(import.IndexOf("areaWitness?.Flush", StringComparison.Ordinal) <
+            import.LastIndexOf("SqlServerExcelPositionBatch.Verify", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void ExistingUpdatePinsPreviewScopeAndPreservesDedicatedUndo()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

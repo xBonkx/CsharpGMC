@@ -20,10 +20,7 @@ public static class SqlServerExcelAppend
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         if (contractId is <= 0 or > int.MaxValue || blocks is null || blocks.Count == 0)
             return SqlServerDatabase.SaveResult.Fail("Нет выбранных блоков Excel.", expectedRevision);
-        if (blocks.Sum(b => b.PositionCount) > 100_000)
-            throw new ArgumentException("Слишком много позиций в одном импорте.");
-        foreach (var b in blocks) SqlServerExcelPositionBatch.ValidateBlock(b, cancellationToken);
-        cancellationToken.ThrowIfCancellationRequested();
+        var keys = ValidateInput(sourceFile, blocks, cancellationToken);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var revision = SqlServerDatabase.LockRevision(conn, tx);
@@ -31,6 +28,39 @@ public static class SqlServerExcelAppend
             return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
         var before = SqlServerDatabase.RequireDocumentBaseline(conn, tx, (int)contractId,
             expectedRevision, revision, documentBaseline);
+        ApplyInTransaction(conn, tx, contractId, blocks, keys, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, (int)contractId,
+            expectedRevision, revision, updated, before);
+        cancellationToken.ThrowIfCancellationRequested(); // still before COMMIT
+        tx.Commit();
+        return receipt;
+    }
+
+    internal static IReadOnlyList<string> ValidateInput(string sourceFile, IReadOnlyList<ExcelImportBlock> blocks,
+        CancellationToken cancellationToken)
+    {
+        if (blocks is null || blocks.Count == 0) throw new ArgumentException("Нет выбранных блоков Excel.");
+        if (blocks.Sum(b => b.PositionCount) > 100_000)
+            throw new ArgumentException("Слишком много позиций в одном импорте.");
+        foreach (var b in blocks) SqlServerExcelPositionBatch.ValidateBlock(b, cancellationToken);
+        // A sheet may contain several estimates; retain the established row-span key.
+        var keys = blocks.Select(b => Fingerprint(sourceFile, b)).ToArray();
+        if (keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() != keys.Length)
+            throw new InvalidOperationException("Одни и те же строки Excel выбраны дважды.");
+        cancellationToken.ThrowIfCancellationRequested();
+        return Array.AsReadOnly(keys);
+    }
+
+    // The same DML can be called by the existing revision wrapper or a future
+    // admitted scoped adapter. No legacy revision, journal or COMMIT here.
+    internal static void ApplyInTransaction(SqlConnection conn, SqlTransaction tx, long contractId,
+        IReadOnlyList<ExcelImportBlock> blocks, IReadOnlyList<string> keys, CancellationToken cancellationToken)
+    {
+        if (!ReferenceEquals(tx.Connection, conn) || blocks.Count != keys.Count || blocks.Count == 0)
+            throw new InvalidOperationException("Exact append payload and active caller transaction required.");
+        cancellationToken.ThrowIfCancellationRequested();
         SqlServerWorkspace.RequireKpActive(conn, tx, contractId);
         long objectId;
         using (var document = new SqlCommand(
@@ -40,16 +70,12 @@ public static class SqlServerExcelAppend
             document.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             using var reader = document.ExecuteReader();
             if (!reader.Read()) throw new ArgumentException("Документ отсутствует.");
-            objectId = Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
-            if (Convert.ToBoolean(reader.GetValue(1), CultureInfo.InvariantCulture))
+            objectId = SqlInteger.ReadInt64(reader, 0);
+            if (SqlFlag.Read(reader, 1))
                 throw new InvalidOperationException("Подписанное КП заблокировано для импорта.");
-            if (Convert.ToBoolean(reader.GetValue(2), CultureInfo.InvariantCulture))
+            if (SqlFlag.Read(reader, 2))
                 throw new InvalidOperationException("Нельзя импортировать в архивный объект.");
         }
-        // A source sheet may contain several estimates: provenance includes the Excel row span.
-        var keys = blocks.Select(b => Fingerprint(sourceFile, b)).ToList();
-        if (keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() != keys.Count)
-            throw new InvalidOperationException("Одни и те же строки Excel выбраны дважды.");
         using (var already = new SqlCommand(
             @"SELECT details FROM dbo.change_log WITH (UPDLOCK,HOLDLOCK)
               WHERE contract_id=@contract AND entity=N'contract' AND action=N'excel_append'", conn, tx))
@@ -88,16 +114,11 @@ public static class SqlServerExcelAppend
             log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             log.Parameters.Add("@obj", SqlDbType.BigInt).Value = objectId;
             log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = keys[i];
-            log.ExecuteNonQuery();
+            if (SqlDmlCount.Execute(log) != 1)
+                throw new DBConcurrencyException("Не записано подтверждение добавления Excel.");
         }
         SqlServerExcelPositionBatch.Verify(conn, tx, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
-        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
-        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, (int)contractId,
-            expectedRevision, revision, updated, before);
-        cancellationToken.ThrowIfCancellationRequested(); // still before COMMIT
-        tx.Commit();
-        return receipt;
     }
 
     private static string Fingerprint(string path, ExcelImportBlock b) =>

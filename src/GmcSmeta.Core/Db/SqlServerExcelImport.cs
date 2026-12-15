@@ -20,7 +20,7 @@ public sealed record ExcelImportSaved(long ObjectId, IReadOnlyList<long> Contrac
 /// price catalog entries and positions in ONE serializable transaction. No existing
 /// document/position is overwritten. Only isolated GmcSmetaPilot_* databases are writable.
 /// </summary>
-public static class SqlServerExcelImport
+public static partial class SqlServerExcelImport
 {
     public static IReadOnlySet<string> AlreadyLoaded(string connectionString, long objectId)
     {
@@ -45,6 +45,27 @@ public static class SqlServerExcelImport
         CancellationToken cancellationToken = default)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
+        ValidateInput(existingObjectId, newObjectName, fileName, choices, cancellationToken);
+        using var conn = SqlServerDatabase.Open(connectionString);
+        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision);
+        var applied = ApplyInTransaction(conn, tx, existingObjectId, newObjectName, fileName, choices, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        SqlServerWorkspace.BumpRevision(conn, tx);
+        var revision = SqlServerDatabase.LockRevision(conn, tx);
+        if (string.IsNullOrWhiteSpace(revision))
+            throw new DBConcurrencyException("Нет ревизии после импорта Excel.");
+        try { tx.Commit(); }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException("COMMIT импорта не подтверждён. Перед повтором обновите объект и проверьте список документов.", ex);
+        }
+        return new ExcelImportSaved(applied.ObjectId, applied.ContractIds, revision);
+    }
+
+    internal static void ValidateInput(long? existingObjectId, string newObjectName, string fileName,
+        IReadOnlyList<ExcelImportChoice> choices, CancellationToken cancellationToken)
+    {
         if (choices is null || choices.Count == 0) throw new ArgumentException("Не выбраны КП.");
         if (existingObjectId is null && string.IsNullOrWhiteSpace(newObjectName))
             throw new ArgumentException("Укажи название нового объекта.");
@@ -57,14 +78,25 @@ public static class SqlServerExcelImport
             SqlServerWorkspace.ValidateContract(
                 new SqlServerWorkspace.NewContractData(c.Kind, c.Number, c.Date, c.Name, c.CompanyId, c.BaseContractId));
             ExcelImportAgreementPolicy.Validate(c);
-            if (c.Name.Length > 255 || c.Block.Sheet.Length > 255)
+            if (c.Name.Length > 255 || c.Block.Sheet.Length > 255 || c.Block.Form.Length > 32)
                 throw new ArgumentException("Название документа или листа слишком длинное.");
             SqlServerExcelPositionBatch.ValidateBlock(c.Block, cancellationToken);
         }
         cancellationToken.ThrowIfCancellationRequested();
-        using var conn = SqlServerDatabase.Open(connectionString);
-        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision);
+    }
+
+    internal sealed record Applied(long ObjectId, IReadOnlyList<long> ContractIds);
+
+    // Caller owns admission, original comparison, transaction, operation journal
+    // and COMMIT. The existing public writer is one caller, not a second DML path.
+    // ValidateInput must run before opening the transaction.
+    internal static Applied ApplyInTransaction(SqlConnection conn, SqlTransaction tx,
+        long? existingObjectId, string newObjectName, string fileName,
+        IReadOnlyList<ExcelImportChoice> choices, CancellationToken cancellationToken)
+    {
+        if (!ReferenceEquals(tx.Connection, conn))
+            throw new InvalidOperationException("Excel import requires an active caller transaction.");
+        cancellationToken.ThrowIfCancellationRequested();
         long objectId;
         if (existingObjectId is long id)
         {
@@ -73,7 +105,7 @@ public static class SqlServerExcelImport
             check.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
             var state = check.ExecuteScalar();
             if (state is null) throw new ArgumentException("Объект не найден.");
-            if (Convert.ToBoolean(state, CultureInfo.InvariantCulture))
+            if (SqlFlag.Require(state))
                 throw new InvalidOperationException("Нельзя добавлять КП в архивный объект.");
             objectId = id;
             using var existing = new SqlCommand(
@@ -94,26 +126,25 @@ public static class SqlServerExcelImport
         else
         {
             using var create = new SqlCommand(
-                @"INSERT dbo.objects
+                @"DECLARE @made TABLE(id bigint NOT NULL PRIMARY KEY); INSERT dbo.objects
                   (name,customer,address,folder,note,created_at,customer_full,site_full,
                    cust_org,cust_post,cust_name,second_role,second_org,second_post,second_name,
                    work_title,archived,form,archived_on,works_start)
-                  OUTPUT INSERTED.id
+                  OUTPUT INSERTED.id INTO @made
                   VALUES (@name,N'',N'',N'',N'',SYSDATETIME(),N'',N'',
-                          N'',N'',N'',N'',N'',N'',N'',N'Монтаж системы вентиляции',0,N'',NULL,N'')", conn, tx);
+                          N'',N'',N'',N'',N'',N'',N'',N'Монтаж системы вентиляции',0,N'',NULL,N''); SELECT id FROM @made;", conn, tx);
             create.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = newObjectName.Trim();
-            objectId = SqlInteger.RequireInt64(create.ExecuteScalar());
+            objectId = ReadCreatedIdentity(create);
             Log(conn, tx, "object", objectId, "create", newObjectName.Trim(), null, objectId);
         }
         // The legal schema uses explicit identities, never a match by number.
-        var legal = ReadLegalImportTargets(conn, tx);
-        var targetCards = legal?.Where(x => x.ObjectId == objectId).ToArray();
+        var targetCards = ReadLegalImportTargetsCore(conn, tx, objectId);
         if (targetCards is not null)
         {
             var annexes = choices.Where(x => x.Kind == "main").ToArray();
             foreach (var choice in annexes)
                 ExcelImportAgreementPolicy.ValidateLegalTarget(choice, targetCards);
-            if (targetCards.Length == 0)
+            if (targetCards.Count == 0)
                 ExcelImportAgreementPolicy.ValidateNewDraftBatch(annexes);
         }
         // Validate every parent and every duplicate before inserting any document.
@@ -150,6 +181,7 @@ public static class SqlServerExcelImport
         SqlServerExcelPositionBatch.CreateStaging(conn, tx);
         using var data = SqlServerExcelPositionBatch.NewTable();
         var created = new List<long>();
+        var expectedHeaders = new List<ImportedHeader>(choices.Count);
         var addedRoots = 0;
         var nextOrder = 0;
         using (var orderCommand = new SqlCommand(
@@ -171,42 +203,17 @@ public static class SqlServerExcelImport
                 b.Sections.Any(s => s.Smr.HasValue) &&
                 (b.Smr is null || Math.Abs(b.Sections.Sum(s => s.Smr ?? 0m) - b.Smr.Value) <= 1m)
                 ? "systems" : "sum";
-            using var contract = new SqlCommand(
-                @"INSERT dbo.contracts
-                  (object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,
-                   transport_amount,declared_material,declared_total,source_file,source_sheet,
-                   [order],created_at,company_id,base_contract_id,smr_mode,smr_percent,note,
-                   kp_phase,stage_rest,form,m2_mode,pnr_amount,transport_note,locked,locked_by)
-                  OUTPUT INSERTED.id
-                  VALUES (@obj,@kind,@name,N'',@number,@date,@vat,@smr,
-                          @transport,@declmat,@decltotal,@source,@sheet,@order,SYSDATETIME(),
-                          @company,@base,@mode,0,N'',@phase,0,@form,N'',@pnr,N'',0,N'')", conn, tx);
-            contract.Parameters.Add("@obj", SqlDbType.BigInt).Value = objectId;
-            contract.Parameters.Add("@kind", SqlDbType.NVarChar, 16).Value = choice.Kind;
-            contract.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = choice.Name.Trim();
-            contract.Parameters.Add("@number", SqlDbType.NVarChar, 64).Value = choice.Number.Trim();
-            contract.Parameters.Add("@date", SqlDbType.NVarChar, 32).Value = choice.Date.Trim();
-            contract.Parameters.Add("@vat", SqlDbType.Float).Value = (double)(b.Form == "dns" ? b.VatRate : companyVat);
-            contract.Parameters.Add("@smr", SqlDbType.Float).Value = (double)(b.Smr ?? 0m);
-            contract.Parameters.Add("@transport", SqlDbType.Float).Value = (double)(b.Transport ?? 0m);
-            contract.Parameters.Add("@declmat", SqlDbType.Float).Value = b.DeclaredMaterial is decimal mat ? (double)mat : DBNull.Value;
-            contract.Parameters.Add("@decltotal", SqlDbType.Float).Value = b.DeclaredTotal is decimal total ? (double)total : DBNull.Value;
-            contract.Parameters.Add("@source", SqlDbType.NVarChar, 500).Value = Path.GetFileName(fileName);
-            contract.Parameters.Add("@sheet", SqlDbType.NVarChar, 255).Value = b.Sheet;
-            contract.Parameters.Add("@order", SqlDbType.Int).Value = nextOrder++;
-            contract.Parameters.Add("@company", SqlDbType.BigInt).Value = companyId is long co ? co : DBNull.Value;
-            contract.Parameters.Add("@base", SqlDbType.BigInt).Value = choice.BaseContractId is long parent ? parent : DBNull.Value;
-            contract.Parameters.Add("@mode", SqlDbType.NVarChar, 8).Value = smrMode;
-            contract.Parameters.Add("@phase", SqlDbType.NVarChar, 24).Value = choice.Kind == "kp" ? "volumes" : "";
-            contract.Parameters.Add("@form", SqlDbType.NVarChar, 32).Value = b.Form;
-            contract.Parameters.Add("@pnr", SqlDbType.Float).Value = (double)(b.Pnr ?? 0m);
-            var contractId = SqlInteger.RequireInt64(contract.ExecuteScalar());
+            var header = new ImportedHeader(choice, objectId, Path.GetFileName(fileName),
+                companyId, companyVat, smrMode, nextOrder);
+            nextOrder = checked(nextOrder + 1);
+            var contractId = InsertContract(conn, tx, header);
             var attached = SqlServerAgreements.AttachNewDocument(conn, tx, contractId,
                 choice.AgreementId ?? (choice.Kind == "main" ? createdDraftAgreementId : null),
                 validateNewAnnex: true);
-            if (choice.Kind == "main" && targetCards is { Length: 0 })
+            if (choice.Kind == "main" && targetCards is { Count: 0 })
                 createdDraftAgreementId = attached;
             created.Add(contractId);
+            expectedHeaders.Add(header with { Id = contractId, AgreementId = attached });
             var sectionOrder = 0;
             addedRoots = checked(addedRoots + SqlServerExcelPositionBatch.AddSections(
                 conn, tx, data, contractId, b, ref sectionOrder, importSmr: true, cancellationToken));
@@ -214,37 +221,49 @@ public static class SqlServerExcelImport
                 $"{Path.GetFileName(fileName)} / {b.Sheet} / строки {b.FirstRow}–{b.LastRow}: {choice.Name}", contractId, objectId);
         }
         SqlServerExcelPositionBatch.Write(conn, tx, data, addedRoots, cancellationToken);
-        SqlServerExcelPositionBatch.Verify(conn, tx, cancellationToken);
+        var hasArea = choices.Any(choice => choice.M2Mode.Length != 0);
+        // Verify the exact original SQL-native graph before applying any area
+        // transformations. A noncollapsed import needs only its final proof.
+        if (hasArea) SqlServerExcelPositionBatch.Verify(conn, tx, cancellationToken, completeContracts: true);
+        using var areaWitness = hasArea ? new SqlExcelAreaWitness() : null;
         for (var index = 0; index < choices.Count; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var choice = choices[index];
             if (choice.M2Mode.Length == 0) continue;
             var collapsed = SqlServerDatabase.CollapseAreaInTransaction(conn, tx, created[index],
-                Area.IsWholeCollapseMode(choice.M2Mode), expectedRevision, objectId, choice.Name,
-                Area.IsRectangularCollapseMode(choice.M2Mode));
+                Area.IsWholeCollapseMode(choice.M2Mode), "", objectId, choice.Name,
+                Area.IsRectangularCollapseMode(choice.M2Mode), areaWitness, cancellationToken);
             if (!collapsed.Saved) throw new InvalidOperationException(collapsed.Error);
         }
-        cancellationToken.ThrowIfCancellationRequested();
-        SqlServerWorkspace.BumpRevision(conn, tx);
-        var revision = SqlServerDatabase.LockRevision(conn, tx);
-        if (string.IsNullOrWhiteSpace(revision))
-            throw new DBConcurrencyException("Нет ревизии после импорта Excel.");
-        try { tx.Commit(); }
-        catch (Exception ex)
+        areaWitness?.Flush(conn, tx, cancellationToken);
+        SqlServerExcelPositionBatch.Verify(conn, tx, cancellationToken, completeContracts: true);
+        // All area transformations and business audit DML have run. Compare
+        // actual document metadata with the original requested native values.
+        foreach (var header in expectedHeaders)
         {
-            throw new InvalidOperationException("COMMIT импорта не подтверждён. Перед повтором обновите объект и проверьте список документов.", ex);
+            cancellationToken.ThrowIfCancellationRequested();
+            VerifyContract(conn, tx, header, targetCards is not null);
         }
-        return new ExcelImportSaved(objectId, created, revision);
+        VerifyObject(conn, tx, objectId, existingObjectId is null ? newObjectName.Trim() : null,
+            existingObjectId is null ? created.Count : null);
+        cancellationToken.ThrowIfCancellationRequested();
+        return new Applied(objectId, created.AsReadOnly());
     }
 
     // null = legacy schema; empty = legal schema with no cards.
-    public static IReadOnlyList<ExcelImportLegalTarget>? ReadLegalImportTargets(SqlConnection conn, SqlTransaction? tx = null)
+    public static IReadOnlyList<ExcelImportLegalTarget>? ReadLegalImportTargets(SqlConnection conn, SqlTransaction? tx = null) =>
+        ReadLegalImportTargetsCore(conn, tx, null);
+
+    private static IReadOnlyList<ExcelImportLegalTarget>? ReadLegalImportTargetsCore(
+        SqlConnection conn, SqlTransaction? tx, long? objectId)
     {
         if (!SqlServerAgreements.Enabled(conn, tx)) return null;
         using var cmd = new SqlCommand(
             "SELECT a.id,a.object_id,a.number,CONVERT(nvarchar(10),a.agreement_date,104),a.company_id,a.archived " +
-            "FROM dbo.agreements a JOIN dbo.objects o ON o.id=a.object_id WHERE o.archived=0 ORDER BY a.object_id,a.id", conn, tx);
+            "FROM dbo.agreements a JOIN dbo.objects o ON o.id=a.object_id WHERE o.archived=0" +
+            (objectId is null ? "" : " AND a.object_id=@object") + " ORDER BY a.object_id,a.id", conn, tx);
+        if (objectId is long selected) cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = selected;
         using var r = cmd.ExecuteReader();
         var rows = new List<ExcelImportLegalTarget>();
         while (r.Read())
@@ -266,6 +285,7 @@ public static class SqlServerExcelImport
         command.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = details;
         command.Parameters.Add("@contract", SqlDbType.BigInt).Value = contract is long c ? c : DBNull.Value;
         command.Parameters.Add("@object", SqlDbType.BigInt).Value = obj is long o ? o : DBNull.Value;
-        command.ExecuteNonQuery();
+        if (SqlDmlCount.Execute(command) != 1)
+            throw new DBConcurrencyException("Не записано подтверждение импорта Excel.");
     }
 }
