@@ -304,23 +304,25 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         if (desiredSupplier is not null) AddChoice(desiredSupplier);
         foreach(var p in requestProof ?? []) AddChoice(new(p.Native.SupplierId!.Value,p.Supplier,rows[0].ProtocolEpoch));
         var hasStage = SqlProcurementFieldPolicy.HasCompanion(field);
-        var stride = hasStage ? 2 : 1;
-        var changes = new SqlWriteChange[rows.Length * stride];
-        for (var i = 0; i < rows.Length; i++)
+        // SqlWriteIntent enumerates changes before supplier dependencies.
+        // Prepare each row once, charging its payload before moving onward.
+        IEnumerable<SqlWriteChange> PreparedChanges()
         {
-            var row = rows[i];
-            if (supplierAssignment && row.Value.Value is long oldId)
-                AddChoice(new(oldId, row.SupplierName!, row.ProtocolEpoch));
-            var explicitValue = explicitValues?.Invoke(row);
-            var desired = explicitValue?.Value ?? (supplierAssignment ? SqlWriteValue.From(desiredSupplier?.Id) :
-                SqlProcurementFieldPolicy.Prepare(field, inputs[row.PositionId], day));
-            changes[i * stride] = new(row.Target(SqlProcurementFieldPolicy.Column(field)), row.Value, desired);
-            if (hasStage)
-                changes[i * stride + 1] = new(row.Target(SqlProcurementFieldPolicy.CompanionColumn(field)!), row.Companion!,
-                    explicitValue?.Companion ?? SqlProcurementFieldPolicy.DesiredCompanion(field, row.Companion!, desired, desiredSupplier?.Name));
+            foreach (var row in rows)
+            {
+                if (supplierAssignment && row.Value.Value is long oldId)
+                    AddChoice(new(oldId, row.SupplierName!, row.ProtocolEpoch));
+                var explicitValue = explicitValues?.Invoke(row);
+                var desired = explicitValue?.Value ?? (supplierAssignment ? SqlWriteValue.From(desiredSupplier?.Id) :
+                    SqlProcurementFieldPolicy.Prepare(field, inputs[row.PositionId], day));
+                yield return new(row.Target(SqlProcurementFieldPolicy.Column(field)), row.Value, desired);
+                if (hasStage)
+                    yield return new(row.Target(SqlProcurementFieldPolicy.CompanionColumn(field)!), row.Companion!,
+                        explicitValue?.Companion ?? SqlProcurementFieldPolicy.DesiredCompanion(field, row.Companion!, desired, desiredSupplier?.Name));
+            }
         }
         var intent = new SqlWriteIntent(operationId, clientSessionId,
-            fixtureNonce is not null ? FixtureKind : SqlProcurementFieldPolicy.Kind(field), changes,
+            fixtureNonce is not null ? FixtureKind : SqlProcurementFieldPolicy.Kind(field), PreparedChanges(),
             rows.SelectMany(o => o.Dependencies()).Concat(choices.Values.Select(c =>
                 new SqlWriteExpectation(new(SqlWriteEntity.Supplier, c.Id, "name"), SqlWriteValue.From(c.Name))))
                 .Concat((requestProof ?? []).SelectMany(p=>p.Dependencies()))
