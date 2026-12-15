@@ -59,6 +59,16 @@ public sealed class PeopleInitialReadLifecycleTests
         Assert.True(before >= 0 && before < site && site < companies && companies < history &&
             history < directory && directory < after && after < fence);
         Assert.Contains("throw new DBConcurrencyException", snapshot);
+        var directoryRead = source[source.IndexOf(" ReadDirectory(", StringComparison.Ordinal)..
+            source.IndexOf("ReadInitialSnapshot(", StringComparison.Ordinal)];
+        Assert.Equal(1, directoryRead.Split("using (var cmd = Command(conn, null,").Length - 1);
+        Assert.Contains("FROM dbo.people", directoryRead);
+        Assert.Contains("FROM dbo.cars", directoryRead);
+        Assert.Contains("active + \"ORDER BY sort_order,id;\"", directoryRead);
+        Assert.Contains("var hasCars = reader.NextResult();", directoryRead);
+        Assert.Contains("if (!hasCars) throw", directoryRead);
+        Assert.Contains("if (reader.NextResult())", directoryRead);
+        Assert.Contains("PeopleRules.SortPeople(people)", directoryRead);
     }
 
     [Fact]
