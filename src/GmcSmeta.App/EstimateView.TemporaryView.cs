@@ -478,10 +478,17 @@ public partial class EstimateView
         var nonce = _scopedReadNonce;
         var cursor = _scopedCursor;
         var originals = _scopedCells;
+        string[] GroupKeys() => selection.Where(row => row.IsGroup).Select(row => row.GroupKey)
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        long[] SystemIds() => selection.Where(row => row.IsSystem && !row.IsGroup)
+            .Select(row => (long)row.Source.SystemId).Distinct().Order().ToArray();
+        var groupKeys = GroupKeys();
+        var systemIds = SystemIds();
         bool Current() => !_detached && !_doc.IsStage && ReferenceEquals(snapshot, _estimate) &&
             contract == _contractId && connection == _sqlConnectionString && revision == _serverRevision &&
             nonce == _scopedReadNonce &&
-            selectionCurrent() && EstimateColorIds(snapshot, selection).SequenceEqual(ids);
+            selectionCurrent() && EstimateColorIds(snapshot, selection).SequenceEqual(ids) &&
+            GroupKeys().SequenceEqual(groupKeys) && SystemIds().SequenceEqual(systemIds);
         bool CanApply() => ids.Length > 0 && Current() &&
             (nonce is not null
                 ? ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(originals, _scopedCells) &&
@@ -497,7 +504,7 @@ public partial class EstimateView
             }
             if (nonce is not null)
             {
-                await SaveScopedColorAsync(snapshot, ids, color);
+                await SaveScopedColorAsync(snapshot, ids, color, groupKeys, systemIds);
                 return;
             }
             var baseline = _cellWriteBaselineRevision == revision &&
