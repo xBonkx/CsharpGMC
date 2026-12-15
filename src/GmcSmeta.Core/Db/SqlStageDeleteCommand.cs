@@ -192,7 +192,7 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
         var after = SqlStageTargetCommand.ReadNative(conn, tx, h, default, expectStage: false);
         var before = current.Financial.Money;
         var remaining = before.Stages.Where(s => s.Id != h.StageId).ToArray();
-        if (after.HasProtectedDocuments || !after.Stages.Select(s => s.Id).SequenceEqual(remaining.Select(s => s.Id)) ||
+        if (after.HasProtectedDocuments || !after.PreservesIndependentParentMoney(before) || !after.Stages.Select(s => s.Id).SequenceEqual(remaining.Select(s => s.Id)) ||
             !after.Mode.Equals(refreshParent ? SqlWriteValue.From("sum") : before.Mode) ||
             !after.Smr.Equals(refreshParent ? SqlWriteValue.From((double)expectedParent.Smr) : before.Smr) ||
             !after.Transport.Equals(refreshParent ? SqlWriteValue.From((double)expectedParent.Transport) : before.Transport))
