@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 
 namespace GmcSmeta.Core.Db;
 
@@ -36,6 +37,18 @@ internal static class SqlWriteFingerprint
         }
         encodedBytes = checked((int)buffer.Length);
         return buffer.Finish();
+    }
+
+    // The existing default UTF-8 JSON domain evidence format is distinct
+    // from the bounded native request protocol. Hash it directly without
+    // allocating a second serialized representation or changing its options.
+    internal static string ComputeJsonEvidence<T>(T value)
+    {
+        using var sha = SHA256.Create();
+        using var stream = new CryptoStream(Stream.Null, sha, CryptoStreamMode.Write);
+        JsonSerializer.Serialize(stream, value);
+        stream.FlushFinalBlock();
+        return Convert.ToHexString(sha.Hash!);
     }
 
     // Reuse the exact bounded scalar encoding for a native domain preimage.

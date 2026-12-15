@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text.Json;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -97,14 +95,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         return Digest(new { Act=act,Details=details,sheet.Systems,sheet.Positions,sheet.NumManual,sheet.Form });
     }
 
-    internal static string Digest<T>(T value)
-    {
-        using var sha=SHA256.Create();
-        using var stream=new CryptoStream(Stream.Null,sha,CryptoStreamMode.Write);
-        JsonSerializer.Serialize(stream,value);
-        stream.FlushFinalBlock();
-        return Convert.ToHexString(sha.Hash!);
-    }
+    internal static string Digest<T>(T value) => SqlWriteFingerprint.ComputeJsonEvidence(value);
 
     internal static Original Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
         CancellationToken token=default,bool includeAudit=true)

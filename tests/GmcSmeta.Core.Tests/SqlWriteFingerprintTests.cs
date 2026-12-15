@@ -59,6 +59,37 @@ public sealed class SqlWriteFingerprintTests
     }
 
     [Fact]
+    public void SharedJsonEvidencePreservesExistingDomainAndSupplierFingerprints()
+    {
+        static string Previous<T>(T value) => Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData(
+                System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(value)));
+
+        // Keep the declared collection type and default serializer options.
+        IReadOnlyList<SqlServerCostOperations.SupplierCost>[] cases =
+        [
+            Array.Empty<SqlServerCostOperations.SupplierCost>(),
+            new SqlServerCostOperations.SupplierCost[]
+            {
+                new("Поставщик \"А\"\r\n ", 12.3400m, 4, 1, false),
+                new("", 0m, 1, 0, true)
+            },
+            Enumerable.Range(0, 2500).Select(i =>
+                new SqlServerCostOperations.SupplierCost("Поставщик " + i, i / 100m, i, 0, false)).ToList()
+        ];
+        foreach (var costs in cases)
+        {
+            var expected = Previous(costs);
+            Assert.Equal(expected, SqlWriteFingerprint.ComputeJsonEvidence(costs));
+            Assert.Equal(expected, SqlActSignatureCommand.Digest(costs));
+            Assert.Equal(expected, SqlServerCostOperations.SupplierCostsFingerprint(costs));
+        }
+        var evidence = new { Native = (string?)null, Empty = "", Text = "а\r\n\uD800", Amount = 0.000100m };
+        Assert.Equal(Previous(evidence), SqlActSignatureCommand.Digest(evidence));
+        Assert.NotEqual(Previous(new[] { "a", "b" }), SqlWriteFingerprint.ComputeJsonEvidence(new[] { "b", "a" }));
+    }
+
+    [Fact]
     public void EquivalentDecimalScaleHasEquivalentFingerprint()
     {
         Assert.Equal(Intent(1.0m, 2.00m).RequestFingerprint, Intent(1.00m, 2.0m).RequestFingerprint);
