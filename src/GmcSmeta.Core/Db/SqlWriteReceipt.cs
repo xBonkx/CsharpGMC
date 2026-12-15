@@ -58,7 +58,8 @@ public sealed class SqlWriteReceipt
 
     internal static bool IsConfirmed(Guid ownerSession, SqlWriteIntent intent, SqlWriteExecutionResult result) =>
         ownerSession != Guid.Empty && ownerSession == intent.ClientSessionId &&
-        result.State == SqlWriteExecutionState.ConfirmedApplied && result.Receipt is { } receipt &&
+        result.State == SqlWriteExecutionState.ConfirmedApplied && result.HasConsistentEvidence &&
+        result.Receipt is { } receipt &&
         receipt.OperationId == intent.OperationId && receipt.ClientSessionId == ownerSession &&
         receipt.RequestFingerprint == intent.RequestFingerprint && receipt.Changes.Count == intent.Changes.Count;
 

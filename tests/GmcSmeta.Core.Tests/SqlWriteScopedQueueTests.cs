@@ -92,6 +92,12 @@ public sealed class SqlWriteScopedQueueTests
     [InlineData("missing-receipt")]
     [InlineData("foreign-receipt")]
     [InlineData("contradictory-fence")]
+    [InlineData("applied-conflict")]
+    [InlineData("applied-error")]
+    [InlineData("fenced-conflict")]
+    [InlineData("fenced-error")]
+    [InlineData("rejected-recorded")]
+    [InlineData("unconfirmed-conflict")]
     [InlineData("invalid-state")]
     [InlineData("worker-exception")]
     public async Task InvalidDispatchOutcomeCannotEscapeAsTerminalOrLoseUnsentInputs(string fault)
@@ -106,6 +112,9 @@ public sealed class SqlWriteScopedQueueTests
         var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(session, epoch, c =>
         {
             attempts.Add(c.Intent.OperationId);
+            var change = c.Intent.Changes[0];
+            var conflict = new SqlWriteConflict(change.Target, change.Expected,
+                SqlWriteValue.From("foreign"), change.Desired, true);
             return fault switch
             {
                 "missing-result" => Task.FromResult<SqlWriteExecutionResult>(null!),
@@ -113,6 +122,18 @@ public sealed class SqlWriteScopedQueueTests
                 "foreign-receipt" => Task.FromResult(Confirm(second)),
                 "contradictory-fence" => Task.FromResult(new SqlWriteExecutionResult(
                     SqlWriteExecutionState.ConfirmedFenced, Confirm(c).Receipt)),
+                "applied-conflict" => Task.FromResult(new SqlWriteExecutionResult(
+                    SqlWriteExecutionState.ConfirmedApplied, Confirm(c).Receipt, conflict: conflict)),
+                "applied-error" => Task.FromResult(new SqlWriteExecutionResult(
+                    SqlWriteExecutionState.ConfirmedApplied, Confirm(c).Receipt, errorType: "SqlException")),
+                "fenced-conflict" => Task.FromResult(new SqlWriteExecutionResult(
+                    SqlWriteExecutionState.ConfirmedFenced, conflict: conflict)),
+                "fenced-error" => Task.FromResult(new SqlWriteExecutionResult(
+                    SqlWriteExecutionState.ConfirmedFenced, sqlErrorNumber: 1205)),
+                "rejected-recorded" => Task.FromResult(new SqlWriteExecutionResult(
+                    SqlWriteExecutionState.Rejected, alreadyRecorded: true)),
+                "unconfirmed-conflict" => Task.FromResult(new SqlWriteExecutionResult(
+                    SqlWriteExecutionState.Unconfirmed, conflict: conflict)),
                 "invalid-state" => Task.FromResult(new SqlWriteExecutionResult((SqlWriteExecutionState)99)),
                 "worker-exception" => Task.FromException<SqlWriteExecutionResult>(new IOException("Lost worker outcome")),
                 _ => throw new ArgumentOutOfRangeException(nameof(fault))
@@ -129,6 +150,8 @@ public sealed class SqlWriteScopedQueueTests
         Assert.Same(first.Intent, results[0].ScopedIntent);
         Assert.Equal(SqlWriteExecutionState.Unconfirmed, results[0].ScopedResult!.State);
         Assert.Null(results[0].ScopedResult!.Receipt);
+        Assert.Null(results[0].ScopedResult!.Conflict);
+        Assert.False(results[0].ScopedResult!.AlreadyRecorded);
         Assert.False(results[1].Saved);
         Assert.False(results[1].UnknownCommit);
         Assert.Same(second.Intent, results[1].ScopedIntent);

@@ -69,7 +69,8 @@ internal sealed class SqlWriteBurstPolicy
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(result);
         if (_stopped) return;
-        if (!Owns(command.Intent) || !ReferenceEquals(_inFlight, command)) { Stop(); return; }
+        if (!result.HasConsistentEvidence || !Owns(command.Intent) || !ReferenceEquals(_inFlight, command))
+        { Stop(); return; }
         _inFlight = null;
         if (result.State == SqlWriteExecutionState.ConfirmedApplied)
         {

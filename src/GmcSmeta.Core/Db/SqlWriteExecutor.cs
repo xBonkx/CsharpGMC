@@ -22,6 +22,21 @@ public sealed record SqlWriteExecutionResult
     public string? ErrorType { get; }
     public int? SqlErrorNumber { get; }
     public SqlWriteConflict? Conflict { get; }
+
+    // Shared evidence contract: a success cannot simultaneously report a
+    // conflict/failure, and only an applied outcome may carry a replay flag.
+    // Malformed results require reconciliation, never publication or draining.
+    internal bool HasConsistentEvidence => State switch
+    {
+        SqlWriteExecutionState.ConfirmedApplied => Receipt is not null && Conflict is null &&
+            ErrorType is null && SqlErrorNumber is null,
+        SqlWriteExecutionState.ConfirmedFenced => Receipt is null && !AlreadyRecorded && Conflict is null &&
+            ErrorType is null && SqlErrorNumber is null,
+        SqlWriteExecutionState.Rejected => Receipt is null && !AlreadyRecorded,
+        SqlWriteExecutionState.Unconfirmed => Receipt is null && !AlreadyRecorded && Conflict is null,
+        _ => false
+    };
+
     internal SqlWriteExecutionResult(SqlWriteExecutionState state, SqlWriteReceipt? receipt = null,
         bool alreadyRecorded = false, string? errorType = null, int? sqlErrorNumber = null, SqlWriteConflict? conflict = null)
     { State = state; Receipt = receipt; AlreadyRecorded = alreadyRecorded; ErrorType = errorType; SqlErrorNumber = sqlErrorNumber; Conflict = conflict; }
