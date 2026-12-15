@@ -62,7 +62,7 @@ public static class SqlServerKsExplicitGroups
         return new SqlServerDatabase.SaveResult(true, null, updated);
     }
 
-    private static string OptionalDeductionsKey(long agreementId) => $"ks3_optional_deductions:v1:{agreementId}";
+    internal static string OptionalDeductionsKey(long agreementId) => $"ks3_optional_deductions:v1:{agreementId}";
 
     // Only acts created with the new policy default to no deductions on R4.
     // The marker is independent of group membership and never renumbers an act.

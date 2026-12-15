@@ -147,9 +147,10 @@ internal static class SqlSchema32FinancialSnapshotChecks
                 transaction:tx,rehearsalSchema:32);
             return SqlServerCostTotals.BuildTotals(conn,linkedContract,summary,document,rules,ct,tx);
         },default));
-        Check(linkedGrid.Original is null && linkedGrid.Totals.Lines.SequenceEqual(linkedFull.Lines) &&
+        Check(linkedGrid.Original is { ExtendedOwner:true, StageGroup:false, LegalOwner.Kind:"kp" } &&
+            linkedGrid.Totals.Lines.SequenceEqual(linkedFull.Lines) &&
             (linkedGrid.Totals with { Lines=linkedFull.Lines })==linkedFull,
-            "Protected linked totals must remain readable without granting an article writer.");
+            "Linked totals must preserve canonical results and exact direct article ownership.");
         // A disabled writer must not hide financial results, even for an
         // otherwise eligible document. Changing registration is restricted
         // to the owned fixture and uses the existing protocol barrier.
@@ -181,7 +182,7 @@ internal static class SqlSchema32FinancialSnapshotChecks
         var enabledGrid=Await(SqlServerCostTotals.CaptureOwnedTotalsAsync(cs,nonce,contract,grid.Cursor));
         Check(enabledGrid.Original is not null && enabledGrid.Totals.Lines.SequenceEqual(grid.Totals.Lines),
             "Re-enabled article writer did not restore exact originals on refresh.");
-        Pass("s1_schema32_visible_totals_canonical_read_and_protected_linked_readonly");
+        Pass("s1_schema32_visible_totals_canonical_read_and_linked_article_owner");
 
         // Reuse the financial fixture's real scoped writers for the director:
         // independent mode cursors, idle reuse, calendar and journal resync.

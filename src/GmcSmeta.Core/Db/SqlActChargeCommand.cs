@@ -92,9 +92,12 @@ internal sealed class SqlActChargeOriginal
             LEFT JOIN dbo.contracts b ON b.id=c.base_contract_id
             CROSS JOIN dbo.gmc_write_protocol pm
         """;
-    internal const string DocumentEligibility = """
+    // Common legal ownership; changing a contract article does not change
+    // the act's form, initial KS-3 costs or deduction settings. The charge
+    // writer retains its narrower business eligibility below.
+    internal const string DocumentOwnerEligibility = """
          AND pm.id=1 AND pm.protocol_version=2 AND o.archived=0 AND g.archived=0
-              AND DATALENGTH(c.number)>0 AND c.form=N''
+              AND DATALENGTH(c.number)>0 AND c.form IS NOT NULL
               AND c.discount_percent BETWEEN 0 AND 100
               AND (c.company_id=g.company_id OR (c.company_id IS NULL AND g.company_id IS NULL))
               AND c.stage_of IS NULL AND c.stage_rest=0
@@ -112,11 +115,16 @@ internal sealed class SqlActChargeOriginal
               AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
                   WHERE ml.document_id=c.id AND ml.agreement_id<>c.agreement_id)
               AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key] IN
+                 (N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id),
+                  N'gmc_kp_archived:'+CONVERT(nvarchar(32),b.id)))
+        """;
+
+    internal const string DocumentEligibility = DocumentOwnerEligibility + " " + """
+              AND c.form=N''
+              AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key] IN
                  (N'ks3_initial_net:v1:'+CONVERT(nvarchar(32),g.id),
                   N'ks3_optional_deductions:v1:'+CONVERT(nvarchar(32),g.id),
-                  N'ks3_opening:'+CONVERT(nvarchar(32),c.object_id)+N':'+LTRIM(RTRIM(COALESCE(b.number,c.number))),
-                  N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id),
-                  N'gmc_kp_archived:'+CONVERT(nvarchar(32),b.id)))
+                  N'ks3_opening:'+CONVERT(nvarchar(32),c.object_id)+N':'+LTRIM(RTRIM(COALESCE(b.number,c.number)))))
         """;
 
     internal static SqlActChargeOriginal Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,

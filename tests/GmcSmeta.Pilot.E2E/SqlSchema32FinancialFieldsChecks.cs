@@ -183,6 +183,23 @@ internal static class SqlSchema32FinancialFieldsChecks
             "Direct article ownership is not exact.");
         Refuse<SqlWriteDependencyException>(()=>A(legal[0].Document));
         Refuse<SqlWriteDependencyException>(()=>LegalArticles(linkedContract));
+        // Explicit direct ownership admits the independent KP linked to an
+        // agreement; the original KP-only numeric/mode readers remain narrow.
+        SqlTotalsArticleOriginal LinkedArticles()=>SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,linkedContract,"kp",ct),default)
+            .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var linkedArticleBasis=LinkedArticles();
+        Check(linkedArticleBasis.ExtendedOwner && !linkedArticleBasis.StageGroup &&
+            linkedArticleBasis.LegalOwner is { Kind:"kp", AgreementId:not null },
+            "Linked KP lost exact agreement ownership.");
+        var linkedArticle=Article(linkedArticleBasis,SqlTotalsArticle.PnrAmount,18.75m);
+        var linkedArticleAck=SaveA(linkedArticle);
+        Check(LinkedArticles().Value(SqlTotalsArticle.PnrAmount).Equals(SqlWriteValue.From(18.75d)),
+            "Linked KP article did not save its own amount.");
+        SaveA(linkedArticle.CreateInverse(session,linkedArticleAck,Guid.NewGuid()));
+        Check(LinkedArticles().Value(SqlTotalsArticle.PnrAmount).Equals(linkedArticleBasis.Value(SqlTotalsArticle.PnrAmount)),
+            "Linked KP article inverse lost native value.");
+        Refuse<SqlWriteDependencyException>(()=>A(linkedContract));
         var ownLegalCost=Article(legalMainArticles,SqlTotalsArticle.PnrCost,42.5m);
         var peerLegalCost=Article(legalAnnexArticles,SqlTotalsArticle.PnrCost,17.5m,peer);
         SaveA(peerLegalCost);
@@ -313,6 +330,98 @@ internal static class SqlSchema32FinancialFieldsChecks
         var retryDependent=SaveA(dependentFault);
         Check(!retryDependent.AlreadyRecorded,"Faulted legal article left a receipt.");
         SaveA(dependentFault.CreateInverse(session,retryDependent,Guid.NewGuid()));
+
+        // Reuse the linked legal fixture. Every special-form mutation and
+        // fault is rolled back, so subsequent KS tests see the original data.
+        foreach(var form in new[]{"dns","r4"})
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            var agreement=annexBefore.Original.LegalOwner!.AgreementId!.Value;
+            var driftOperation=Guid.NewGuid();
+            var drift=new SqlWriteIntent(driftOperation,peer,SqlTotalsArticleCommand.FixtureKind,
+                [new(new(SqlWriteEntity.Contract,linkedKs.Annex,"fixture_drift"),
+                    SqlWriteValue.From(null),SqlWriteValue.From(true))],protocolEpoch:epoch);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([
+                new(SqlWriteScopeKey.ForOperation(driftOperation),SqlWriteLockMode.Exclusive),
+                new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Shared),
+                new(new(SqlWriteEntity.Contract,linkedKs.Annex,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive),
+                new(new(SqlWriteEntity.Agreement,agreement,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive)
+            ]));
+            using(var admission=new SqlCommand{Connection=conn,Transaction=tx})
+            {
+                SqlWriteProtocolAdmission.AppendEnter(admission,drift,schema32FixtureNonce:nonce);
+                admission.ExecuteNonQuery();
+            }
+            using(var changeForm=new SqlCommand("UPDATE dbo.contracts SET form=@form WHERE id=@id",conn,tx))
+            {
+                changeForm.Parameters.Add("@form",SqlDbType.NVarChar,16).Value=form;
+                changeForm.Parameters.Add("@id",SqlDbType.BigInt).Value=linkedKs.Annex;
+                Check(changeForm.ExecuteNonQuery()==1,"Missing special-form fixture.");
+            }
+            var owner=annexBefore.Original.LegalOwner!;
+            var openingKey=SqlServerKsContractScope.OpeningKey(owner.ObjectId,(owner.BaseNumber??owner.Number??"").Trim());
+            var initialKey=SqlServerKsInitialCosts.Key(agreement);
+            var marker=form=="dns"?openingKey:initialKey;
+            var markerValue=form=="dns"?"{\"through\":\"2025-12-31\",\"gross_cents\":12345}":
+                System.Text.Json.JsonSerializer.Serialize(new GmcSmeta.Core.Domain.Ks3InitialCosts(2026,123m,45m));
+            var metadata=new Dictionary<string,string>
+            {
+                [marker]=markerValue,
+                [SqlServerKsExplicitGroups.OrderKey(agreement)]="{}",
+                [SqlServerKsExplicitGroups.Key(agreement)]=System.Text.Json.JsonSerializer.Serialize(GmcSmeta.Core.Domain.KsExplicitGroups.Empty)
+            };
+            if(form=="r4") metadata[SqlServerKsExplicitGroups.OptionalDeductionsKey(agreement)]=
+                System.Text.Json.JsonSerializer.Serialize(annexBefore.Acts.Select(a=>a.Id).ToArray());
+            foreach(var pair in metadata) SqlServerKsExplicitGroups.WriteMeta(conn,tx,pair.Key,pair.Value);
+            SqlTotalsArticleOriginal Special()=>SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,linkedKs.Annex,"dop");
+            var specialBefore=Special();
+            var actsBefore=SqlServerActs.ActsOfVersion(conn,linkedKs.Annex,tx,32);
+            var draft=actsBefore.First(a=>!a.Signed);
+            // Do not accidentally enable the special-form KS charge writer.
+            Refuse<SqlWriteDependencyException>(()=>SqlActChargeOriginal.Read(conn,tx,linkedKs.Annex,draft.Id,SqlActChargeField.Pnr));
+            var specialEdit=Article(specialBefore,SqlTotalsArticle.TransportAmount,97.123456m);
+            SqlWriteReceipt ApplySpecial(SqlTotalsArticleCommand command)
+            {
+                var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+                Check(SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,prepared.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,
+                    "Special form test requires a fresh exact operation.");
+                return command.Apply(conn,tx,command.Intent);
+            }
+            var specialReceipt=ApplySpecial(specialEdit);
+            Check(specialBefore.Form.Equals(SqlWriteValue.From(form)) &&
+                specialReceipt.Changes.Single().After.Equals(SqlWriteValue.From(97.123456d)) &&
+                Special().Value(SqlTotalsArticle.TransportAmount).Equals(SqlWriteValue.From(97.123456d)) &&
+                SqlServerActs.ActsOfVersion(conn,linkedKs.Annex,tx,32).SequenceEqual(actsBefore) &&
+                metadata.All(p=>SqlServerKsExplicitGroups.ReadMeta(conn,tx,p.Key)==p.Value),
+                "Special-form client article modified historical acts or KS storage.");
+            // A trigger changing a protected marker must reject the entire
+            // direct article command, even though its scalar receipt matches.
+            var faultEdit=Article(Special(),SqlTotalsArticle.PnrAmount,98m);
+            var docLiteral=linkedKs.Annex.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var markerLiteral=marker.Replace("'","''",StringComparison.Ordinal);
+            using(var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_special_article_audit ON dbo.change_log AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE dbo.meta SET [value]=[value]+N' '
+                    WHERE [key]=N'{markerLiteral}' AND EXISTS(
+                        SELECT 1 FROM inserted i WHERE i.contract_id={docLiteral} AND i.entity=N'contract');
+                END;
+                """,conn,tx))
+                trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=ApplySpecial(faultEdit); }
+            catch(SqlWriteDependencyException ex) when(ex.Message=="KS group storage changed during direct article write.")
+            { refused=true; }
+            finally { tx.Rollback(); }
+            Check(refused,"Special-form KS metadata mutation was not rejected.");
+        }
+        Check(ReadLegalFinance(linkedKs.Annex,"dop").Original.SameIdentity(annexBefore.Original) &&
+            ReadLegalFinance(linkedKs.Annex,"dop").Acts.SequenceEqual(annexBefore.Acts),
+            "Rollback-only special form check left fixture changes.");
 
         (SqlTotalsArticleOriginal Original,GmcSmeta.Core.Domain.ContractTotals Totals,
             SqlContractDiscountCommand.ActRate[] NativeActs,List<SqlServerActs.ActInfo> Acts)
