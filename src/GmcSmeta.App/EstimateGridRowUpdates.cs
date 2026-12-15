@@ -144,7 +144,7 @@ internal static class EstimateGridRowUpdates
         // live references before allocating identity maps or reading the viewport.
         var reusable = reuseSource && grid.ItemsSource is EstimateBatchRowCollection &&
             grid.Items.SortDescriptions.Count == 0 && grid.Items.GroupDescriptions?.Count is not > 0 &&
-            grid.Items.Filter is null && !GridEditInteraction.HasLayoutBlockingEdit(grid)
+            grid.Items.Filter is null && !GridEditInteraction.HasPendingEdit(grid)
             ? (EstimateBatchRowCollection)grid.ItemsSource : null;
         if (reusable is not null && GridRowSequence.SameReferences(reusable, next)) return;
 
