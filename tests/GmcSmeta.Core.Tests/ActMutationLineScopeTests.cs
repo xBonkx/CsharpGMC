@@ -105,6 +105,16 @@ public sealed class ActMutationLineScopeTests
         Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireSpecialForm("dns ",7,"dns ","{}",20d,true));
         Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireSpecialForm("dns",7,"dns","[]",20d,true));
         Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireSpecialForm("dns",7,"dns","{",20d,true));
+        // The editor treats any true occurrence as enabled, but financial
+        // reports read the last property. Such a form is not an exact basis.
+        const string ambiguous="{\"vat_top\":true,\"vat_top\":false}";
+        Assert.False(GmcSmeta.Core.Domain.KsFinancialPolicy.HasRule(ambiguous,"vat_top"));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireSpecialForm("dns",7,"dns",ambiguous,20d,true));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireSpecialForm("r4",8,"r4",
+            "{\"round_rows\":false,\"round_rows\":true}",20d,false));
+        Assert.Equal("{\"vat_top\":true,\"round_rows\":false}",
+            SqlActChargeOriginal.RequireSpecialForm("dns",7,"dns",
+                "{\"vat_top\":true,\"round_rows\":false}",20d,true).Rules);
     }
 
 }
