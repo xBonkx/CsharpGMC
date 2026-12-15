@@ -231,7 +231,10 @@ public partial class ContractActsWorkspace : UserControl
     {
         if (CurrentSettingsTarget(sender) is not { } target || !EmbeddedEditor.TryCommitWorkspaceNavigation()) return;
         if (CurrentSettingsTarget(sender) is null) return;
-        var dlg = new KsRequisitesWindow(target.Connection, target.Document);
+        bool LegacyTargetCurrent() => _ownedKs2Nonce is null && _bound && IsLoaded && IsVisible &&
+            target.Connection == _connectionString && target.Document == _contractId &&
+            ReferenceEquals(target.Overview, _allActs);
+        var dlg = new KsRequisitesWindow(target.Connection, target.Document, LegacyTargetCurrent);
         var owner = Window.GetWindow(this);
         if (owner is not null) dlg.Owner = owner;
         dlg.ShowDialog();
