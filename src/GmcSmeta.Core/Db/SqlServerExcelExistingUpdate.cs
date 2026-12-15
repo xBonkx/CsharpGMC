@@ -79,21 +79,32 @@ public static partial class SqlServerExcelExistingUpdate
         capture.ExecuteNonQuery();
     }
 
-    private static void VerifyExistingPreserved(SqlConnection conn, SqlTransaction tx)
+    private static void VerifyExistingPreserved(SqlConnection conn, SqlTransaction tx,
+        bool verifyMatched = false, bool allowSummaryChanges = false)
     {
         // EXCEPT is NULL-aware. Binary text plus lengths distinguishes case,
         // whitespace and NULL; both directions catch missing/replaced/added procurement.
         // Check the final tables after all business and journal DML, not OUTPUT.
+        // Apply also verifies the requested values after the last journal write.
+        // Area additions may legitimately recalculate the summary quantity again.
+        var matchedDiffers = verifyMatched ? @"
+                OR EXISTS(SELECT 1 FROM #excel_changes e
+                    LEFT JOIN dbo.positions p ON p.id=e.id
+                    WHERE p.id IS NULL OR p.extra_json IS NULL
+                    OR " + ExistingMetadataDiffers("e.new_extra") + @"
+                    OR (" + (allowSummaryChanges ? "e.area_role<>2 AND " : "") + @"
+                        (p.qty IS NULL OR p.qty<>e.new_qty)))" : "";
         using var verify = new SqlCommand("WITH actual AS (SELECT " + ExistingPreservedProjection + @"
             FROM #excel_preserved e
             JOIN dbo.positions p WITH (HOLDLOCK) ON p.id=e.position_id
             LEFT JOIN dbo.procurement q WITH (HOLDLOCK) ON q.position_id=p.id)
             SELECT CASE WHEN EXISTS(SELECT * FROM #excel_preserved EXCEPT SELECT * FROM actual)
-                OR EXISTS(SELECT * FROM actual EXCEPT SELECT * FROM #excel_preserved)
+                OR EXISTS(SELECT * FROM actual EXCEPT SELECT * FROM #excel_preserved)" +
+                matchedDiffers + @"
                 THEN CAST(1 AS bigint) ELSE CAST(0 AS bigint) END;", conn, tx);
         verify.CommandTimeout = 180;
         if (SqlInteger.RequireInt64(verify.ExecuteScalar()) != 0)
-            throw new DBConcurrencyException("Excel: изменились цены, реквизиты или закупка существующей позиции. Операция отменена целиком.");
+            throw new DBConcurrencyException("Excel: объём, реквизиты, цены или закупка существующей позиции не подтверждены. Операция отменена целиком.");
     }
 
     // A supplier assignment alone is not an order. Only an uncommitted buy
@@ -434,7 +445,7 @@ public static partial class SqlServerExcelExistingUpdate
                   FROM dbo.positions p JOIN #excel_changes e ON e.id=p.id", conn, tx))
             {
                 update.CommandTimeout = 180;
-                if (update.ExecuteNonQuery() != quantitySnapshot.Length)
+                if (SqlDmlCount.Execute(update) != quantitySnapshot.Length)
                     throw new DBConcurrencyException("Не все объёмы изменены.");
             }
             using (var log = new SqlCommand(
@@ -445,7 +456,8 @@ public static partial class SqlServerExcelExistingUpdate
                    @contract,@obj FROM #excel_changes e", conn, tx))
             {
                 CommonParams(log, plan.ContractId, objectId, plan.PlanId);
-                log.ExecuteNonQuery();
+                if (SqlDmlCount.Execute(log) != quantitySnapshot.Length)
+                    throw new DBConcurrencyException("Не все объёмы отражены в журнале.");
             }
         }
 
@@ -608,7 +620,8 @@ public static partial class SqlServerExcelExistingUpdate
         {
             CommonParams(journal, plan.ContractId, objectId, plan.PlanId);
             journal.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = detail;
-            journal.ExecuteNonQuery();
+            if (SqlDmlCount.Execute(journal) != 1)
+                throw new DBConcurrencyException("Журнал Excel не записан.");
         }
         SqlServerWorkspace.BumpRevision(conn, tx);
 
@@ -647,10 +660,11 @@ public static partial class SqlServerExcelExistingUpdate
             CommonParams(evidence, plan.ContractId, objectId, plan.PlanId);
             evidence.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value =
                 JsonSerializer.Serialize(snapshot);
-            if (evidence.ExecuteNonQuery() != 1)
+            if (SqlDmlCount.Execute(evidence) != 1)
                 throw new DBConcurrencyException("Снимок отката Excel не записан.");
         }
-        if (hasExistingPreservedTargets) VerifyExistingPreserved(conn, tx);
+        if (hasExistingPreservedTargets)
+            VerifyExistingPreserved(conn, tx, verifyMatched: true, allowSummaryChanges: adds.Length > 0);
         cancellationToken.ThrowIfCancellationRequested();
         // Do not observe cancellation after this point: an exception from Commit may
         // mean the server committed while the client lost its acknowledgement.
