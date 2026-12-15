@@ -745,6 +745,7 @@ internal static class Program
     private static void RunOfflineChecks()
     {
         DocumentTabScopeChecks.Run();
+        CheckOwnedWindowCloseGuard();
         ExcelScheduleParityChecks.Run();
         CheckEstimateUiSettingsRecovery();
         CheckComboBoxDisplayMemberPath();
@@ -806,6 +807,58 @@ internal static class Program
         LiveWorkbookSnapshotChecks.Run();
         MetalRegisterSheetChecks.Run();
         MaterialsVisibleRowsChecks.Run();
+    }
+
+    // Real WPF ownership, no SQL: an ancestor must not destroy an unresolved
+    // child, and a closed child must never keep its former parent pinned.
+    private static void CheckOwnedWindowCloseGuard()
+    {
+        static Window NewWindow() => new()
+        {
+            Width = 200, Height = 120, ShowActivated = false, ShowInTaskbar = false
+        };
+        var root = NewWindow();
+        var parent = NewWindow();
+        var child = NewWindow();
+        bool pending = true, rootClosed = false, parentClosed = false, childClosed = false;
+        root.Closed += (_, _) => rootClosed = true;
+        parent.Closed += (_, _) => parentClosed = true;
+        child.Closed += (_, _) => childClosed = true;
+        child.Closing += (_, e) => { if (pending) e.Cancel = true; };
+        ReferenceWindowOperation.ProtectOwnerCloseWhile(child, () => pending);
+        try
+        {
+            root.Show();
+            parent.Owner = root;
+            parent.Show();
+            child.Owner = parent;
+            child.Show();
+            PumpUntil(() => child.IsLoaded, "owned window close guard attached");
+
+            child.Close();
+            parent.Close();
+            root.Close();
+            root.Close(); // a cancelled attempt must not retire the guard
+            if (rootClosed || parentClosed || childClosed)
+                throw new InvalidOperationException("An unresolved owned SQL operation lost its window.");
+
+            pending = false;
+            child.Close();
+            if (!childClosed)
+                throw new InvalidOperationException("A settled child cannot close.");
+            pending = true; // stale callback must not be invoked after actual Closed
+            root.Close();
+            if (!rootClosed || !parentClosed)
+                throw new InvalidOperationException("A closed child left an ancestor guard attached.");
+            Console.WriteLine("PASS S-01 owned window close guard: pending child, ancestor close, repeated cancellation, release.");
+        }
+        finally
+        {
+            pending = false;
+            if (!childClosed) child.Close();
+            if (!parentClosed) parent.Close();
+            if (!rootClosed) root.Close();
+        }
     }
 
     /// <summary>

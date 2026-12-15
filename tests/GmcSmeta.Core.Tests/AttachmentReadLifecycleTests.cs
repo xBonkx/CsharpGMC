@@ -54,6 +54,8 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("throw new AttachmentFencedCopiesRetainedException", recovery[dispose..]);
         Assert.Contains("RegistrationUnconfirmedException or AttachmentFencedCopiesRetainedException", source);
         Assert.Contains("if (_pendingWrite is not null) e.Cancel = true;", source);
+        Assert.Contains("ReferenceWindowOperation.ProtectOwnerCloseWhile(this,", source);
+        Assert.Contains("() => _pendingWrite is not null || _loading && !_allowCloseDuringRead", source);
         Assert.Contains("SqlAttachmentMetadataCommand.CreateRole", source.Replace("\r\n", "\n"));
         Assert.Contains("SqlAttachmentMetadataCommand.CreateDelete", source.Replace("\r\n", "\n"));
         Assert.Contains("await RunScopedAsync(original, command.Intent, command, [])", source.Replace("\r\n", "\n"));

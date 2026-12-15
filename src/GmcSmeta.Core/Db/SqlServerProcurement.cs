@@ -190,9 +190,19 @@ public static partial class SqlServerProcurement
 
     // A provider returning duplicate/wrong IDs or a midnight rollover cannot authorize a sparse publication.
     public static bool CanPublishBuyDelta(IReadOnlyList<long> requested, IReadOnlyList<long> returned,
-        DateTime capturedDay, DateTime currentDay)
+        DateTime capturedDay, DateTime currentDay) =>
+        CanPublishBuyDeltaCore(requested, returned, capturedDay, currentDay, MaxIncrementalBuyRows);
+
+    // A confirmed owned group may be larger than one physical SQL request.
+    // Keep legacy/ordinary polling policy independent of this logical limit.
+    internal static bool CanPublishOwnedBuyDelta(IReadOnlyList<long> requested, IReadOnlyList<long> returned,
+        DateTime capturedDay, DateTime currentDay) =>
+        CanPublishBuyDeltaCore(requested, returned, capturedDay, currentDay, SqlProcurementFieldCommand.MaxOwnedPositions);
+
+    private static bool CanPublishBuyDeltaCore(IReadOnlyList<long> requested, IReadOnlyList<long> returned,
+        DateTime capturedDay, DateTime currentDay, int limit)
     {
-        if (capturedDay != currentDay || requested.Count == 0 || requested.Count > MaxIncrementalBuyRows ||
+        if (capturedDay != currentDay || requested.Count == 0 || requested.Count > limit ||
             requested.Count != returned.Count || requested.Any(id => id <= 0)) return false;
         var ids = requested.ToHashSet();
         return ids.Count == requested.Count && returned.All(ids.Remove) && ids.Count == 0;
@@ -397,9 +407,13 @@ public static partial class SqlServerProcurement
         int contractId, IReadOnlyList<long> positionIds, SqlWriteFeedCursor displayed, DateTime day,
         CancellationToken token = default)
     {
-        if (contractId <= 0 || !CanPublishBuyDelta(positionIds, positionIds, day, DateTime.Today))
+        token.ThrowIfCancellationRequested();
+        var count = positionIds.Count;
+        if (contractId <= 0 || count is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions)
             throw new ArgumentException("Некорректная сверка строк закупок.");
-        var ids = positionIds.ToArray();
+        var ids = positionIds.Take(SqlProcurementFieldCommand.MaxOwnedPositions + 1).ToArray();
+        if (ids.Length != count || !CanPublishOwnedBuyDelta(ids, ids, day, DateTime.Today))
+            throw new ArgumentException("Некорректная сверка строк закупок.");
         return SqlFeedSnapshot.RunOwnedSchema32Async<ScopedBuyDelta?>(cs, nonce, (conn, tx, ct) =>
         {
             var current = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
@@ -416,6 +430,31 @@ public static partial class SqlServerProcurement
     private static ScopedBuyDelta? ReadOwnedBuyDelta(SqlConnection conn, SqlTransaction tx,
         int contractId, long[] ids, SqlWriteFeedCursor current, DateTime day, CancellationToken ct)
     {
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        var budget = new SqlFeedProjectionBudget();
+        if (ids.Length <= MaxIncrementalBuyRows)
+            return ReadOwnedBuyDeltaBatch(conn, tx, contractId, ids, current, day, ct, budget);
+        var rows = new List<BuyRow>(ids.Length);
+        var originals = new List<SqlProcurementFieldOriginal>();
+        foreach (var batch in ids.Chunk(MaxIncrementalBuyRows))
+        {
+            ct.ThrowIfCancellationRequested();
+            var delta = ReadOwnedBuyDeltaBatch(conn, tx, contractId, batch, current, day, ct, budget);
+            if (delta is null) return null;
+            rows.AddRange(delta.Rows);
+            originals.AddRange(delta.Originals);
+        }
+        ct.ThrowIfCancellationRequested();
+        // Each batch proved the exact disjoint subset and native originals;
+        // never publish the accepted prefix when a later batch fails.
+        return CanPublishOwnedBuyDelta(ids, rows.Select(row => row.PositionId).ToArray(), day, DateTime.Today)
+            ? new ScopedBuyDelta(rows.AsReadOnly(), originals.AsReadOnly(), current) : null;
+    }
+
+    private static ScopedBuyDelta? ReadOwnedBuyDeltaBatch(SqlConnection conn, SqlTransaction tx,
+        int contractId, long[] ids, SqlWriteFeedCursor current, DateTime day, CancellationToken ct,
+        SqlFeedProjectionBudget budget)
+    {
         IReadOnlyList<BuyRow> rows;
         using (var read = new SqlCommand(BuyRowsQuery(ids.Length, includeProcurementIdentity: true), conn, tx))
         {
@@ -424,12 +463,23 @@ public static partial class SqlServerProcurement
                 read.Parameters.Add($"@pos{i}", SqlDbType.BigInt).Value = ids[i];
             using var registration = SqlReadCancellation.Register(read, ct);
             using var reader = SqlReadCancellation.ExecuteReader(read, ct);
-            rows = ReadBuyRows(reader, day, ct);
+            var selected = new List<BuyRow>(ids.Length);
+            while (reader.Read())
+            {
+                ct.ThrowIfCancellationRequested();
+                if (selected.Count == ids.Length || reader.FieldCount != 30) return null;
+                try { ChargeBuyRowText(reader, budget); }
+                catch (SqlWriteDependencyException) { return null; }
+                selected.Add(MapBuyRow(reader, day));
+            }
+            if (reader.NextResult()) return null;
+            rows = selected.AsReadOnly();
         }
         if (!CanPublishBuyDelta(ids, rows.Select(row => row.PositionId).ToArray(), day, DateTime.Today))
             return null;
-        var originals = SqlProcurementFeedProjection.CaptureEligibleOwned(conn, tx, contractId, ids, ct,
-            new SqlFeedProjectionBudget());
+        IReadOnlyList<SqlProcurementFieldOriginal> originals;
+        try { originals = SqlProcurementFeedProjection.CaptureEligibleOwned(conn, tx, contractId, ids, ct, budget); }
+        catch (SqlWriteDependencyException) { return null; }
         var keys = originals.Select(o => (o.PositionId, SqlProcurementFeedProjection.ProjectionGroup(o.Field))).ToHashSet();
         var membership = rows.ToDictionary(row => row.PositionId, row => row.ProcurementId);
         if (originals.Count != keys.Count || originals.Any(o => o.ContractId != contractId ||
@@ -478,7 +528,8 @@ public static partial class SqlServerProcurement
             if (delta is null || basis.Snapshot.Day != DateTime.Today) return Full();
             // Complete window proves the untouched rows and directory remain
             // valid; advancing here is NOT the sparse own-write ACK path.
-            var next = ids.Length == 0 ? basis : MergeOwnedBuyDelta(basis, delta);
+            var next = ids.Length == 0 ? basis : TryMergeOwnedBuyDelta(basis, delta);
+            if (next is null) return Full();
             return new ScopedBuyRefresh(ReferenceEquals(next.Cursor, page.Cursor) ? next :
                 next with { Cursor = page.Cursor }, delta);
         }, token);
@@ -537,23 +588,47 @@ public static partial class SqlServerProcurement
         return true;
     }
 
-    internal static ScopedBuySnapshot MergeOwnedBuyDelta(ScopedBuySnapshot basis, ScopedBuyDelta delta)
+    internal static ScopedBuySnapshot? TryMergeOwnedBuyDelta(ScopedBuySnapshot basis, ScopedBuyDelta delta)
     {
-        if (delta.HistoryDiscontinuity || !delta.ObservedCursor.IsCompletedContinuationOf(basis.Cursor))
-            throw new InvalidOperationException("История закупок изменилась. Требуется полный снимок.");
-        var changed = delta.Rows.ToDictionary(row => row.PositionId);
+        if (delta.HistoryDiscontinuity || !delta.ObservedCursor.IsCompletedContinuationOf(basis.Cursor) ||
+            basis.Snapshot.Day != DateTime.Today) return null;
+        if (delta.Rows.Count > SqlProcurementFieldCommand.MaxOwnedPositions ||
+            delta.Originals.Count != delta.Rows.Count * SqlProcurementFeedProjection.FieldGroups.Count) return null;
+        if (delta.Rows.Count == 0) return basis;
+        var changed = new Dictionary<long, BuyRow>(delta.Rows.Count);
+        foreach (var row in delta.Rows)
+            if (row.PositionId <= 0 || !changed.TryAdd(row.PositionId, row)) return null;
+        // The fresh snapshot proves its own membership; the old snapshot must
+        // independently prove that every changed original is still the same
+        // owned row. A recreated procurement ID or changed owner needs a full
+        // publication, not a patch of the old dictionary.
+        var seen = new HashSet<(long, SqlProcurementField)>();
+        foreach (var original in delta.Originals)
+            if (!changed.TryGetValue(original.PositionId, out var updatedRow) ||
+                updatedRow.ProcurementId != original.ProcurementId ||
+                !seen.Add((original.PositionId, original.Field)) ||
+                !basis.Originals.TryGetValue((original.PositionId, original.Field), out var old) ||
+                !old.SameOwnership(original)) return null;
         var rows = (ImmutableList<BuyRow>)basis.Snapshot.Rows;
-        for (var i = 0; i < rows.Count && changed.Count != 0; i++)
+        var builder = rows.ToBuilder();
+        var index = 0;
+        foreach (var row in rows)
         {
-            if (changed.Remove(rows[i].PositionId, out var updated))
-                rows = rows.SetItem(i, updated);
+            if (changed.Remove(row.PositionId, out var updated))
+            {
+                if (row.ProcurementId != updated.ProcurementId || row.Structure != updated.Structure ||
+                    row.Work != updated.Work || row.OutOfKp != updated.OutOfKp) return null;
+                builder[index] = updated;
+            }
+            if (changed.Count == 0) break;
+            index++;
         }
-        if (changed.Count != 0) throw new InvalidOperationException("Состав закупок изменился.");
-        // Persistent collections share unaffected nodes; no copy of every
-        // original after a one-cell ACK. The original full cursor is retained.
+        if (changed.Count != 0) return null;
+        // Use the transient builder for multiple replacements while retaining
+        // unchanged nodes. The original full-list cursor is retained.
         return basis with
         {
-            Snapshot = basis.Snapshot with { Rows = rows },
+            Snapshot = basis.Snapshot with { Rows = builder.ToImmutable() },
             Originals = basis.Originals.SetItems(delta.Originals.Select(o =>
                 new KeyValuePair<(long, SqlProcurementField), SqlProcurementFieldOriginal>((o.PositionId, o.Field), o)))
         };
@@ -591,12 +666,20 @@ public static partial class SqlServerProcurement
         "THEN 1 ELSE 0 END " +
         "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id";
 
+    // Common text budget for the bounded owned BuyRows projection and
+    // supplier-request proof. Include every string read by MapBuyRow.
+    private static readonly int[] BuyRowTextOrdinals = [1,2,3,9,10,11,14,15,17,18,22,24,26];
+
+    internal static void ChargeBuyRowText(SqlDataReader reader, SqlFeedProjectionBudget budget)
+    {
+        foreach (var ordinal in BuyRowTextOrdinals) budget.Charge(reader, ordinal);
+    }
+
     /// <summary>
     /// Decode the SQL Server BuyRows SELECT. Supplier is column 17,
     /// direct_to_site column 16 and note column 15. Additional read-only
     /// projection columns: source 18, system ID 19, parent system ID 20,
-    /// last issue date 21. Older fixtures remain supported.
-    /// Legacy 18-column fixtures remain supported for regression tests.
+    /// last issue date 21. Legacy 18-column fixtures remain supported.
     /// </summary>
     public static BuyRow MapBuyRow(IDataRecord r, DateTime today)
     {

@@ -15,6 +15,8 @@
 
 Exclusive operation resource сортируется раньше entity scopes, устраняя разные порядки дедупликации одного ID. Проверка реального владельца lock использует [APPLOCK_MODE](https://learn.microsoft.com/en-us/sql/t-sql/functions/applock-mode-transact-sql). После любого SQL/codec/guard отказа caller должен откатить попытку; успех не публикуется до ACK либо последующей подтверждённой сверки. Cleanup журнала/fences не реализован: нельзя удалять их только по retention Change Tracking, пока допускаются поздние попытки; срок допустимости команд/эпоха и политика хранения остаются задачей .22.
 
+**15.12, дополнение (R56.05):** при сверке совпадающей terminal identity общая Lookup подтверждает целостность обеих частей свидетельства: receipt декодируется прежним codec, notification сопоставляется по native length и SHA2_256 с canonical notification этой же квитанции/epoch; fence требует NULL в обеих LOB. Некорректное matching evidence остаётся Unconfirmed, не запускает Apply и не создаёт новый fence. [Код](https://github.com/xBonkx/CsharpGMC/commit/eca5d4a3e0e0c4f6889b4eb52c61a2749a0148e2); проверка исходников и подготовленные unit/Pilot cases, сборка/SQL/WPF/измерения не выполнялись. Не считать полным recovery всех UI owners.
+
 ## Фактические проверки
 
 **29/29 targeted xUnit PASS**: intent/scope/fingerprint/receipt; неизменяемость, точный владелец, недопустимые originals, разные типы/null/текст/даты, scalar roundtrip, повреждённый/усечённый/чужой payload, count/version/trailing data и oversized scalar. После material budget-правок выполнен адресный повтор; только rename не служил причиной нового полного прогона.

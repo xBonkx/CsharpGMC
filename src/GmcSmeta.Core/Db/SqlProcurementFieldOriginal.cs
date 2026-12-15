@@ -33,12 +33,14 @@ public sealed class SqlProcurementFieldOriginal
             _ => throw new InvalidDataException("Unexpected procurement input evidence.")
         };
 
-    internal bool SameEvidence(SqlProcurementFieldOriginal other) =>
+    internal bool SameOwnership(SqlProcurementFieldOriginal other) =>
         Field == other.Field && ProcurementId == other.ProcurementId &&
         SqlPlainPositionRead.SameIdentity(Identity, other.Identity) &&
         Equals(LegalOwner, other.LegalOwner) &&
-        LegalParentId == other.LegalParentId && LegalOutOfKp == other.LegalOutOfKp &&
-        Value.Equals(other.Value) && Equals(Companion, other.Companion) &&
+        LegalParentId == other.LegalParentId && LegalOutOfKp == other.LegalOutOfKp;
+
+    internal bool SameEvidence(SqlProcurementFieldOriginal other) =>
+        SameOwnership(other) && Value.Equals(other.Value) && Equals(Companion, other.Companion) &&
         string.Equals(SupplierName, other.SupplierName, StringComparison.Ordinal);
 
     internal SqlProcurementFieldOriginal(SqlNoteWriteBaseline identity, long procurementId,

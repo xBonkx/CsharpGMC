@@ -96,6 +96,9 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("command.AdvanceConfirmed(_scopedBuySession", owner);
         Assert.Contains("SameEvidence", owner);
         Assert.Contains("_pendingScopedBuy is not null) e.Cancel = true;", owner);
+        Assert.Contains("internal bool HasPendingScopedBuyOutcome => _pendingScopedBuy is not null;", owner);
+        Assert.Contains("ReferenceWindowOperation.ProtectOwnerCloseWhile(this, () => pane.HasPendingScopedBuyOutcome",
+            Source("GmcSmeta.App/ProcurementWindow.xaml.cs"));
         Assert.DoesNotContain("SqlServerDatabase.Revision", owner);
         Assert.DoesNotContain("LockRevision", owner);
     }
@@ -374,7 +377,7 @@ public sealed class ProcurementCommandScopeSourceTests
         var proof=Source("GmcSmeta.Core/Db/SqlSupplierRequestProof.cs");
         Assert.Contains("originals.Count is <1 or >SqlProcurementFieldCommand.MaxOwnedPositions",proof);
         Assert.Contains("Chunk(SqlServerProcurement.MaxIncrementalBuyRows)",proof);
-        Assert.Contains("budget.Charge(reader, ordinal)",proof);
+        Assert.Contains("SqlServerProcurement.ChargeBuyRowText(reader, budget)",proof);
     }
 
     [Fact]

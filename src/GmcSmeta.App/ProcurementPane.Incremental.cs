@@ -282,7 +282,8 @@ public partial class ProcurementPane
             return false;
         }
         if (!TryPrepareBuyReplacements(delta.Rows, ids.Length, out var replacements)) return false;
-        var merged = SqlServerProcurement.MergeOwnedBuyDelta(basis, delta);
+        var merged = SqlServerProcurement.TryMergeOwnedBuyDelta(basis, delta);
+        if (merged is null) return false;
         var matches = RequireScopedBuyReadback(pending, merged);
         _applyingBuySnapshot = true;
         try

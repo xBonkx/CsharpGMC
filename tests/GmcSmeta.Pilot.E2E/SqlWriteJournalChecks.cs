@@ -178,6 +178,41 @@ internal static class SqlWriteJournalChecks
             finally { tx.Rollback(); }
         }
         Pass("journal_rejects_empty_and_oversized_receipt_before_client_payload_allocation");
+
+        // A correct receipt with a malformed, empty or oversized invalidation
+        // cannot become confirmed evidence. SQL computes only a bounded digest.
+        foreach (var size in new[] { 0, SqlWriteReceiptCodec.MaxPayloadBytes + 1, 88 })
+        {
+            var corrupt = Intent("pending note", "malformed notification");
+            var receipt = SqlWriteReceiptCodec.Encode(new SqlWriteReceipt(corrupt,
+                corrupt.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
+            using var tx = observer.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteScopeLocks.Acquire(observer, tx, Plan(corrupt), 0);
+            using (var insert = new SqlCommand("""
+                INSERT dbo.gmc_write_operations
+                  (operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,notification)
+                VALUES(@id,@session,@hash,@version,1,@receipt,
+                  CONVERT(varbinary(max),REPLICATE(CONVERT(varchar(max),'x'),@length)));
+                """, observer, tx))
+            {
+                insert.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = corrupt.OperationId;
+                insert.Parameters.Add("@session", SqlDbType.UniqueIdentifier).Value = corrupt.ClientSessionId;
+                insert.Parameters.Add("@hash", SqlDbType.Binary, 32).Value = Convert.FromHexString(corrupt.RequestFingerprint);
+                insert.Parameters.Add("@version", SqlDbType.Int).Value = SqlWriteReceiptCodec.Version;
+                insert.Parameters.Add("@receipt", SqlDbType.VarBinary, -1).Value = receipt;
+                insert.Parameters.Add("@length", SqlDbType.Int).Value = size;
+                insert.ExecuteNonQuery();
+            }
+            try
+            {
+                SqlWriteReceiptStore.Lookup(observer, tx, corrupt);
+                throw new InvalidOperationException("Malformed terminal notification was accepted.");
+            }
+            catch (InvalidDataException ex) when (ex.Message is "Invalid terminal notification budget." or
+                "Terminal notification differs from the recorded receipt.") { }
+            finally { tx.Rollback(); }
+        }
+        Pass("journal_refuses_malformed_notification_with_valid_receipt");
         return results.ToArray();
     }
 
