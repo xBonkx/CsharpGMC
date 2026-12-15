@@ -1047,9 +1047,8 @@ public partial class EstimateView
         grid.ItemsSource = source;
         bool IsCurrent() => !_detached && _contractId == contract &&
             ReferenceEquals(grid.ItemsSource, source) && !HasGridEdit(grid);
-        if (!GridSelectionScope.RestoreResolvedCells(grid, selected, IsCurrent)) return;
-        if (currentItem is not null)
-            GridSelectionScope.RestoreCurrentCell(grid, currentItem, current.Column);
+        DataGridCellInfo? currentCell = currentItem is not null ? current : null;
+        if (!GridSelectionScope.RestoreResolvedCells(grid, selected, IsCurrent, currentCell)) return;
         viewport?.Restore(grid, IsCurrent);
     }
 

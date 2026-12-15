@@ -64,7 +64,7 @@ public sealed class SharedGridSortMenuSourceTests
         Assert.Contains("GridSelectionScope.CaptureVisibleCells<SummaryRow>(grid)", Read("EstimateView.CostSummary.cs"));
         foreach (var file in new[] { "EstimateView.Materials.cs", "EstimateView.CostSummary.cs" })
         {
-            Assert.Contains("GridSelectionScope.RestoreCurrentCell(grid,", Read(file));
+            Assert.DoesNotContain("GridSelectionScope.RestoreCurrentCell(grid,", Read(file));
             Assert.Contains("GridSelectionScope.RestoreResolvedCells(grid,", Read(file));
         }
         var scope = Read("GridSelectionScope.cs");
@@ -80,12 +80,31 @@ public sealed class SharedGridSortMenuSourceTests
         Assert.Contains("if (missing.Remove(row) && missing.Count == 0) return null;", Read("GridRowSequence.cs"));
         Assert.Contains("if (!fence.IsCurrent) return false;", scope);
         Assert.Contains("!IsCurrentRow(grid, item)", scope);
-        Assert.Contains("if (!fence.IsCurrent || !isCurrent()) return false;", scope);
-        Assert.Contains("return fence.IsCurrent && isCurrent();", scope);
-        var restore = scope[scope.IndexOf("internal static bool RestoreResolvedCells", StringComparison.Ordinal)..];
+        var restore = scope[scope.IndexOf("internal static bool RestoreResolvedCells", StringComparison.Ordinal)
+            ..scope.IndexOf("internal static bool RestoreResolvedRows", StringComparison.Ordinal)];
+        Assert.Contains("using var fence = new CellRestoreFence(grid, isCurrent);", restore);
+        Assert.Contains("return fence.IsCurrent;", restore);
         Assert.Contains("var missing = MissingCurrentRows(grid, wanted);", restore);
         Assert.DoesNotContain("RestoreCell(grid, cell.Item, cell.Column)", restore);
-        Assert.Contains("GridSelectionScope.RestoreResolvedCells(grid, selected, IsCurrent)", Read("EstimateView.Materials.cs"));
+        Assert.Contains("GridSelectionScope.RestoreResolvedCells(grid, selected, IsCurrent, currentCell)", Read("EstimateView.Materials.cs"));
+    }
+
+    [Fact]
+    public void EmbeddedCellRestoreFencesBothAnchorOrdersAcrossSynchronousViewChanges()
+    {
+        var scope = Read("GridSelectionScope.cs");
+        var restore = scope[scope.IndexOf("internal static bool RestoreResolvedCells", StringComparison.Ordinal)
+            ..scope.IndexOf("internal static bool RestoreResolvedRows", StringComparison.Ordinal)];
+        var fence = restore.IndexOf("new CellRestoreFence(grid, isCurrent)", StringComparison.Ordinal);
+        var anchorFirst = restore.IndexOf("if (currentFirst) RestoreAnchor();", StringComparison.Ordinal);
+        var afterAnchor = restore.IndexOf("if (!fence.IsCurrent) return false;", Math.Max(0, anchorFirst), StringComparison.Ordinal);
+        var selected = restore.IndexOf("grid.SelectedCells.Add(cell);", StringComparison.Ordinal);
+        var anchorLast = restore.IndexOf("if (!currentFirst) RestoreAnchor();", StringComparison.Ordinal);
+        Assert.True(fence >= 0 && fence < anchorFirst && anchorFirst < afterAnchor &&
+            afterAnchor < selected && selected < anchorLast);
+        Assert.Contains("return fence.IsCurrent;", restore[anchorLast..]);
+        Assert.Contains("current: currentCell, currentFirst: true", Read("EstimateView.CostSummary.cs"));
+        Assert.Contains("RestoreResolvedCells(grid, selected, IsCurrent, currentCell)", Read("EstimateView.Materials.cs"));
     }
 
     [Fact]

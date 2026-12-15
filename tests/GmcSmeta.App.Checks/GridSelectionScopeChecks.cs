@@ -205,6 +205,34 @@ internal static class GridSelectionScopeChecks
         Require(GridSelectionScope.MatchesRows(grid, new[] { c }) &&
             !GridSelectionScope.MatchesRows(grid, new[] { new Row("C") }),
             "FullRow commands must use the exact same instance guard.");
+        // Summary restores the anchor first; Materials restores it last.
+        // Move rows in the same list from CurrentCellChanged, not a new source.
+        foreach (var currentFirst in new[] { true, false })
+        {
+            grid.SelectionUnit = DataGridSelectionUnit.Cell;
+            var live = new System.Collections.ObjectModel.ObservableCollection<Row>(new[] { a, b, c });
+            grid.ItemsSource = live;
+            grid.UpdateLayout();
+            grid.CurrentCell = new DataGridCellInfo(a, first);
+            grid.UnselectAllCells();
+            var changed = false;
+            void MoveDuringAnchor(object? sender, EventArgs e)
+            {
+                grid.CurrentCellChanged -= MoveDuringAnchor;
+                changed = true;
+                live.Move(2, 1);
+            }
+            grid.CurrentCellChanged += MoveDuringAnchor;
+            var requested = new DataGridCellInfo(c, first);
+            var completed = GridSelectionScope.RestoreResolvedCells(grid, new[] { requested }, () => true,
+                new DataGridCellInfo(b, first), currentFirst);
+            grid.CurrentCellChanged -= MoveDuringAnchor;
+            Require(changed && ReferenceEquals(grid.ItemsSource, live) && !completed,
+                "A same-source reset during the anchor must retire the restore before scrolling.");
+            if (currentFirst)
+                Require(!grid.SelectedCells.Contains(requested),
+                    "An anchor-first callback must not reselect the old target after the move.");
+        }
         host.Close();
         Console.WriteLine("Grid selection scope checks passed (no SQL).");
     }

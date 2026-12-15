@@ -275,14 +275,23 @@ internal static class GridSelectionScope
         return fence.IsCurrent;
     }
 
-    // Restore only the resolved live cells, without clearing other selection.
-    // SelectionChanged can synchronously publish a new view or start an edit.
-    // Recheck the caller's ownership before every cell and after the final one.
+    // CurrentCellChanged and SelectionChanged are synchronous. Keep both
+    // phases under the same fence, even if the collection instance is reused.
+    // An abandoned restore must not authorize the caller's later scroll.
     internal static bool RestoreResolvedCells(DataGrid grid, IEnumerable<DataGridCellInfo> cells,
-        Func<bool> isCurrent)
+        Func<bool> isCurrent, DataGridCellInfo? current = null, bool currentFirst = false)
     {
-        using var fence = new CellRestoreFence(grid);
-        if (!fence.IsCurrent || !isCurrent()) return false;
+        using var fence = new CellRestoreFence(grid, isCurrent);
+        if (!fence.IsCurrent) return false;
+        void RestoreAnchor()
+        {
+            if (current is { } anchor &&
+                (!ReferenceEquals(grid.CurrentCell.Item, anchor.Item) ||
+                    !ReferenceEquals(grid.CurrentCell.Column, anchor.Column)))
+                RestoreCurrentCell(grid, anchor.Item, anchor.Column);
+        }
+        if (currentFirst) RestoreAnchor();
+        if (!fence.IsCurrent) return false;
         var columns = grid.Columns.Where(column => column.Visibility == Visibility.Visible).ToHashSet();
         var candidates = cells.Where(cell => cell.IsValid && columns.Contains(cell.Column)).ToArray();
         // Validate distinct row references once. A large rectangular selection
@@ -291,11 +300,13 @@ internal static class GridSelectionScope
         var missing = MissingCurrentRows(grid, wanted);
         foreach (var cell in candidates)
         {
-            if (!fence.IsCurrent || !isCurrent()) return false;
+            if (!fence.IsCurrent) return false;
             if (missing?.Contains(cell.Item) == true || cell.Column.Visibility != Visibility.Visible) continue;
             if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
         }
-        return fence.IsCurrent && isCurrent();
+        if (!fence.IsCurrent) return false;
+        if (!currentFirst) RestoreAnchor();
+        return fence.IsCurrent;
     }
 
     // Full-row tables already resolve semantic identities before rebind.

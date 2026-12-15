@@ -213,8 +213,9 @@ public sealed class SummaryViewSourceTests
         var patch = replace.IndexOf("patch.ApplyStructure(source);", StringComparison.Ordinal);
         var dispatch = replace.IndexOf("grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded", StringComparison.Ordinal);
         var restore = replace.IndexOf("RestoreCandidates(grid.Items.OfType<SummaryRow>()", StringComparison.Ordinal);
-        var current = replace.IndexOf("GridSelectionScope.RestoreCurrentCell(grid, restoredCurrent, state.Column);", StringComparison.Ordinal);
-        Assert.True(clear >= 0 && patch > clear && dispatch > patch && restore > dispatch && current > restore);
+        var current = replace.IndexOf("new DataGridCellInfo(restoredCurrent, column)", StringComparison.Ordinal);
+        var fenced = replace.IndexOf("current: currentCell, currentFirst: true", StringComparison.Ordinal);
+        Assert.True(clear >= 0 && patch > clear && dispatch > patch && restore > dispatch && current > restore && fenced > current);
         Assert.Contains("grid.UnselectAllCells();", replace);
         Assert.Contains("grid.CurrentCell = default;", replace);
         var defer = replace.IndexOf("if (editing && patch.Structural) { _summaryDeferredRows = built; return; }", StringComparison.Ordinal);
