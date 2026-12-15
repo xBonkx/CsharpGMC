@@ -49,6 +49,18 @@ public sealed class EstimateArchitectureCompletionTests
         Assert.Contains("if (!scoped) EndEstimateFormulaEdit();", formulas);
         Assert.Contains("pinned.Editor.SetCurrentValue(TextBox.TextProperty, pinned.DisplayInput)", formulas);
         Assert.Contains("_formulaRevision = _formulaWasScoped ? null", formulas);
+        // Group rows intentionally have no numbered-pick adorner/editor,
+        // but the pinned TextBox must still resolve explicit arithmetic.
+        Assert.Contains("if (row.IsVirtual) return;", formulas);
+        Assert.Contains("var editor = _formulaEditor ?? _scopedFormulaEdit?.Editor;", formulas);
+        Assert.Contains("scopedEditor = pinned.Editor;", formulas);
+        Assert.Contains("var editor = scopedEditor ?? _formulaEditor;", formulas);
+        Assert.Contains("(!scoped && !ReferenceEquals(e.Column, _formulaColumn))", formulas);
+        var emptyPicks = new Dictionary<int, decimal>();
+        Assert.Equal("=(5)", EstimateCellFormula.ResolveInput("=5", emptyPicks, false).Input);
+        Assert.Equal("=2+3", EstimateCellFormula.ResolveInput("=2+3", emptyPicks, false).Input);
+        Assert.Null(EstimateCellFormula.ResolveInput("=[1]", emptyPicks, false).Input);
+        Assert.Null(EstimateCellFormula.ResolveInput("=5/0", emptyPicks, false).Input);
         var scopedResolve = formulas.IndexOf("resolved = EstimateCellFormula.ResolveInput(editor.Text, values, stage: false)", StringComparison.Ordinal);
         var legacyResolve = formulas.IndexOf("resolved = EstimateCellFormula.ResolveCommit(editor.Text, values", StringComparison.Ordinal);
         var pinnedCursor = formulas.IndexOf("!ReferenceEquals(pinned.Cursor, _scopedCursor)", StringComparison.Ordinal);
