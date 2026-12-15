@@ -21,7 +21,10 @@ public partial class EstimateView
 {
     // Do not reinterpret a pending manual-area edit against a newer displayed
     // original (or the legacy owner) if the scoped projection changes.
-    private (EditableEstimateRow Row, string Nonce, SqlScopedNumericCell? Original)? _scopedAreaEdit;
+    private sealed record ScopedAreaEdit(EditableEstimateRow Row, DataGridColumn Column, TextBox? Editor,
+        string Nonce, string Connection, int Contract, Guid Session, SqlWriteFeedCursor? Cursor,
+        SqlScopedNumericCell? Original);
+    private ScopedAreaEdit? _scopedAreaEdit;
 
     // Text clearing uses the original shown at editor entry, including SQL
     // NULL, empty text and historical whitespace. An own FIFO receipt may
@@ -132,12 +135,13 @@ public partial class EstimateView
             SqlScopedNumericCell? areaOriginal = null;
             if (_scopedCells is { } areaCells)
                 areaCells.Numbers.TryGetValue((areaRow.Id, "area_manual"), out areaOriginal);
-            _scopedAreaEdit = (areaRow, areaNonce, areaOriginal);
+            var areaEditor = FindTextBox(e.EditingElement);
+            _scopedAreaEdit = new(areaRow, e.Column, areaEditor, areaNonce, _sqlConnectionString,
+                _contractId, _scopedSession, _scopedCursor, areaOriginal);
             if (areaOriginal is not null)
             {
                 areaRow.AreaUnitEditText = areaOriginal.InputText;
-                if (FindTextBox(e.EditingElement) is { } areaEditor)
-                    areaEditor.SetCurrentValue(TextBox.TextProperty, areaOriginal.InputText);
+                areaEditor?.SetCurrentValue(TextBox.TextProperty, areaOriginal.InputText);
             }
         }
         // Every editable cell, including the Name/Price template columns,
@@ -187,7 +191,11 @@ public partial class EstimateView
         // use an independently refreshed original to authorize that old input.
         if (field == "area_manual" && (_scopedAreaEdit is not null || _scopedReadNonce is not null) &&
             (_scopedAreaEdit is not { } pinned || !ReferenceEquals(pinned.Row, row) ||
-             pinned.Nonce != _scopedReadNonce || pinned.Original is null ||
+             !ReferenceEquals(pinned.Column, e.Column) || !ReferenceEquals(pinned.Editor, editor) ||
+             pinned.Nonce != _scopedReadNonce || pinned.Connection != _sqlConnectionString ||
+             pinned.Contract != _contractId || pinned.Session != _scopedSession ||
+             pinned.Cursor is not { IsPartial: false } || !ReferenceEquals(pinned.Cursor, _scopedCursor) ||
+             pinned.Original is null ||
              _scopedCells is not { } currentArea ||
              !currentArea.Numbers.TryGetValue((row.Id, field), out var currentOriginal) ||
              !ReferenceEquals(pinned.Original, currentOriginal)))

@@ -30,7 +30,7 @@ public sealed class SqlPurchasePriceOriginal
     {
         if (identity.EstimateScalarOnly ||
             identity.ParentId is not null && !identity.ComponentNumeric ||
-            identity.ComponentNumeric && field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice))
+            identity.ComponentNumeric && field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.ManualArea))
             throw new ArgumentException("A restricted text original cannot authorize a numeric write.");
         if (markupCost is not null && (field != SqlPositionNumericField.WorkSell || markupCost.Value is not (null or double)))
             throw new ArgumentException("Exact markup cost requires a work-sell original.");
@@ -69,11 +69,12 @@ public sealed class SqlPurchasePriceOriginal
                 budget.Charge(length);
             }
             if (field == SqlPositionNumericField.ManualArea &&
-                !IsPlainManualArea(reader, 13, budget!))
+                !IsPlainManualArea(reader, includeComponents ? 15 : 13, budget!))
                 throw new SqlWriteDependencyException("Ручная площадь сводной строки недоступна.");
             var component = includeComponents && !reader.IsDBNull(13);
-            if (component && (!IsPlainManualArea(reader, 15, budget!) ||
-                field == SqlPositionNumericField.Quantity && !IsPlainManualArea(reader, 14, budget!)))
+            if (component && (field != SqlPositionNumericField.ManualArea && !IsPlainManualArea(reader, 15, budget!) ||
+                (field is SqlPositionNumericField.Quantity or SqlPositionNumericField.ManualArea) &&
+                !IsPlainManualArea(reader, 14, budget!)))
                 throw new SqlWriteDependencyException("Дочерняя строка площади требует связанного пересчёта.");
             return new(new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture,
                     parentOrdinal: component ? 13 : null, componentNumeric: component),
@@ -82,6 +83,25 @@ public sealed class SqlPurchasePriceOriginal
                 includeMarkupCost ? SqlWriteValue.From(reader.IsDBNull(13) ? null : reader.GetDouble(13)) : null);
         }
     }
+
+    // Optional child areas reuse the exact same query/owner predicate as
+    // transaction validation. Summary children need a separate derived writer.
+    internal static IReadOnlyList<SqlPurchasePriceOriginal> ReadSchema32ComponentAreas(
+        SqlConnection conn, SqlTransaction tx, IReadOnlyList<(long ContractId, long PositionId)> targets,
+        CancellationToken token, SqlFeedProjectionBudget budget) =>
+        SqlPlainPositionRead.Read<SqlPurchasePriceOriginal?>(conn, tx, targets, SqlPlainPositionField.Numeric,
+            (reader, contractId, positionId) =>
+            {
+                if (reader.IsDBNull(13) || !IsPlainManualArea(reader, 15, budget) ||
+                    !IsPlainManualArea(reader, 14, budget)) return null;
+                budget.ChargeIdentity(reader);
+                return new(new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true,
+                        parentOrdinal: 13, componentNumeric: true),
+                    SqlWriteValue.From(reader.IsDBNull(11) ? null : reader.GetDouble(11)),
+                    SqlWriteValue.From(null), SqlPositionNumericField.ManualArea);
+            }, SqlPositionNumericField.ManualArea, schema32Fixture: true, requireInEstimate: true,
+            includeComponents: true, token: token, allowIneligible: true)
+            .OfType<SqlPurchasePriceOriginal>().ToArray();
 
     internal static bool IsPlainManualArea(SqlDataReader reader, int extraOrdinal, SqlFeedProjectionBudget budget)
     {

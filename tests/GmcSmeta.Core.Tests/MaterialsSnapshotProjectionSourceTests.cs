@@ -260,4 +260,28 @@ public sealed class MaterialsSnapshotProjectionSourceTests
             Read("EstimateView.CommandSelection.cs","GmcSmeta.App"));
     }
 
+
+    [Fact]
+    public void OrdinaryComponentManualAreaUsesSameOwnedOriginalAndNativeReceipt()
+    {
+        var app=Read("EstimateView.ScopedCells.cs","GmcSmeta.App");
+        var read=Read("Db/SqlPlainPositionRead.cs","GmcSmeta.Core");
+        var original=Read("Db/SqlPurchasePriceOriginal.cs","GmcSmeta.Core");
+        var write=Read("Db/SqlPurchasePriceWriteSql.cs","GmcSmeta.Core");
+        Assert.Contains("componentAreaIds: noteOnly || document.Locked ? null",app);
+        Assert.Contains("SqlPurchasePriceOriginal.ReadSchema32ComponentAreas(conn, tx,",app);
+        Assert.Contains("numbers.Add((area.PositionId, \"area_manual\"), SqlScopedNumericCell.From(area))",app);
+        Assert.Contains("row.IsSub && field is not (\"note\" or \"area_manual\")",app);
+        Assert.Contains("row.IsAreaSummary && field != \"note\"",app);
+        Assert.Contains("tx.IsolationLevel != IsolationLevel.Snapshot",read);
+        Assert.Contains("includeComponents: true, token: token, allowIneligible: true",original);
+        Assert.Contains("!IsPlainManualArea(reader, 14, budget)",original);
+        Assert.Contains("!IsPlainManualArea(reader, 14, budget!)",original);
+        Assert.Contains("includeComponents ? 15 : 13",original);
+        Assert.Contains("if (field == SqlPositionNumericField.ManualArea && !componentNumeric)",write);
+        Assert.Contains("Append(SqlPlainPositionRead.CostTextReceiptEligibility)",write);
+        Assert.Contains("!SqlPurchasePriceOriginal.IsPlainManualArea(reader, 6, areaBudget)",write);
+        Assert.Contains("(field is SqlPositionNumericField.Quantity or SqlPositionNumericField.ManualArea)",write);
+    }
+
 }

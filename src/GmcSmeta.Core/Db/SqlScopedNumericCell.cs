@@ -20,7 +20,7 @@ public sealed class SqlScopedNumericCell
     {
         if (identity.EstimateScalarOnly ||
             identity.ParentId is not null && !identity.ComponentNumeric ||
-            identity.ComponentNumeric && field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice))
+            identity.ComponentNumeric && field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.ManualArea))
             throw new ArgumentException("A restricted text original cannot authorize a numeric cell.");
         Identity = identity.WithConfirmedValue(SqlWriteValue.From(null));
         Field = field;

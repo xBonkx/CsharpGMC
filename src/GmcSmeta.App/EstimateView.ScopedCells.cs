@@ -306,6 +306,8 @@ public partial class EstimateView
             costTextIds: includeCostNote && !noteOnly ? document.Rows
                 .Where(r => !r.IsSystem && r.IsSub && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id) : null,
             componentNumericIds: noteOnly ? null : componentNumericIds,
+            componentAreaIds: noteOnly || document.Locked ? null : document.Rows
+                .Where(r => !r.IsSystem && r.IsSub && !r.IsAreaSummary && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id),
             estimateColorIds: !includeEstimateColor || document.Locked ? null : document.Rows
                 .Where(r => !r.IsSystem && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id));
     }
@@ -315,7 +317,7 @@ public partial class EstimateView
         bool includeEstimateFields = false, bool includeCostNote = false, Guid? expectedEpoch = null,
         int maxRows = SqlFeedSnapshot.MaxLargeRows, IEnumerable<long>? estimateNoteIds = null,
         IEnumerable<long>? costTextIds = null, IEnumerable<long>? componentNumericIds = null,
-        IEnumerable<long>? estimateColorIds = null)
+        IEnumerable<long>? estimateColorIds = null, IEnumerable<long>? componentAreaIds = null)
     {
         if (maxRows is < 1 or > EstimateDragPlan.MaxPositions) throw new ArgumentOutOfRangeException(nameof(maxRows));
         if (estimateNoteIds is not null && (!includeEstimateFields || expectedEpoch is null))
@@ -323,17 +325,18 @@ public partial class EstimateView
         if (costTextIds is not null && (!includeCostNote || expectedEpoch is null) ||
             componentNumericIds is not null && expectedEpoch is null)
             throw new ArgumentException("Component originals require the displayed owned Snapshot.");
-        if (estimateColorIds is not null && (!includeEstimateFields || expectedEpoch is null))
-            throw new ArgumentException("Estimate color originals require the displayed unsigned Snapshot.");
+        if ((estimateColorIds is not null || componentAreaIds is not null) && (!includeEstimateFields || expectedEpoch is null))
+            throw new ArgumentException("Estimate color and component area originals require the displayed unsigned Snapshot.");
         var ids = candidates.Distinct().Take(maxRows + 1).ToArray();
         var colorIds = estimateColorIds?.Distinct().Take(maxRows + 1).ToArray() ?? Array.Empty<long>();
         var noteIds = estimateNoteIds?.Distinct().Take(maxRows + 1).ToArray() ?? Array.Empty<long>();
         var componentIds = componentNumericIds?.Distinct().Take(maxRows + 1).ToHashSet() ?? new HashSet<long>();
+        var areaIds = componentAreaIds?.Distinct().Take(maxRows + 1).ToArray() ?? Array.Empty<long>();
         var costIds = (costTextIds ?? []).Concat(componentIds).Distinct().Take(maxRows + 1).ToArray();
         // Internal material notes use the same owned note adapter, without
         // fetching the unrelated customer note in the materials projection.
         var admission = includeCostNote ? fields | SqlPositionFeedFields.Note : fields;
-        if (ids.Length > maxRows || componentIds.Count > maxRows) return null;
+        if (ids.Length > maxRows || componentIds.Count > maxRows || areaIds.Length > maxRows) return null;
         var primaryAdmitted = ids.Length != 0 &&
             SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, admission, token);
         var noteAdmitted = noteIds.Length > 0 && noteIds.Length <= maxRows &&
@@ -463,6 +466,21 @@ public partial class EstimateView
                                 numbers.Add((number.PositionId, SqlPositionNumericPolicy.Column(number.Field)), number);
                     }
                 }
+            // Manual m² of an ordinary component does not change its root.
+            // Read only that nullable scalar and native owner, not material prices.
+            if (primaryAdmitted)
+                foreach (var chunk in areaIds.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                {
+                    token.ThrowIfCancellationRequested();
+                    var areas = SqlPurchasePriceOriginal.ReadSchema32ComponentAreas(conn, tx,
+                        chunk.Select(id => ((long)contractId, id)).ToArray(), token, budget);
+                    foreach (var area in areas)
+                    {
+                        if (area.ProtocolEpoch != expectedEpoch)
+                            throw new SqlWriteDependencyException("Изменилось поколение исходной площади S-01.");
+                        numbers.Add((area.PositionId, "area_manual"), SqlScopedNumericCell.From(area));
+                    }
+                }
             // The combined plain projection already carries root colors. Read
             // only missing eligible colors (including direct components), in
             // this same Snapshot, without fetching unrelated cost-note text.
@@ -490,7 +508,8 @@ public partial class EstimateView
         if (_estimate is not { } estimate || estimate.Locked && field != "purchase_price" ||
             !ScopedCellInputReady(estimate, row, field) ||
             _visibleEstimateMode != "estimate" || _scopedCells is not { } originals ||
-            field is null || row.IsSystem || ((row.IsSub || row.IsAreaSummary) && field != "note") || row.OutOfKp ||
+            field is null || row.IsSystem || (row.IsSub && field is not ("note" or "area_manual")) ||
+            (row.IsAreaSummary && field != "note") || row.OutOfKp ||
             !(row.IsGroup ? EstimateGrid.Items.Contains(row) : !row.IsVirtual && _rows.Contains(row)) ||
             !EstimateEditorPolicy.CellAllowed(field, row.IsVirtual, row.IsSystem, row.IsSub,
                 row.IsGroup, row.IsAreaSummary, estimate.Locked, estimate.SmrMode == "pos",

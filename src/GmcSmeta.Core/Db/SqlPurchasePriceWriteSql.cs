@@ -40,8 +40,8 @@ internal static class SqlPurchasePriceWriteSql
         var field = edits[0].Original.Field;
         var hasFormula = SqlPositionNumericPolicy.HasFormula(field);
         var componentNumeric = edits.Any(e => e.Original.Identity.ComponentNumeric);
-        if (componentNumeric && (!logicalKey || field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice)))
-            throw new SqlWriteDependencyException("Component numeric proof requires owned logical quantities or purchase prices.");
+        if (componentNumeric && (!logicalKey || field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.ManualArea)))
+            throw new SqlWriteDependencyException("Component numeric proof requires a reviewed owned logical field.");
         if (intent.Changes.Count != edits.Count * (hasFormula ? 2 : 1))
             throw new ArgumentException("Exact numeric evidence required.");
         if (edits.Any(e => e.Original.Field != field) || !logicalKey && field != SqlPositionNumericField.PurchasePrice)
@@ -154,13 +154,9 @@ internal static class SqlPurchasePriceWriteSql
         if (markup) sql.Append(",p.work_cost");
         // Manual area is valid only on a nonsummary row. OUTPUT and the
         // identity join cannot establish that extra_json still has that role.
-        if (field == SqlPositionNumericField.ManualArea) sql.Append(",p.extra_json");
-        if (componentNumeric)
-        {
-            sql.Append(",p.extra_json");
-            if (field == SqlPositionNumericField.Quantity)
-                sql.Append(',').Append(SqlPlainPositionRead.ComponentParentExtra);
-        }
+        if (field == SqlPositionNumericField.ManualArea || componentNumeric) sql.Append(",p.extra_json");
+        if (componentNumeric && (field is SqlPositionNumericField.Quantity or SqlPositionNumericField.ManualArea))
+            sql.Append(',').Append(SqlPlainPositionRead.ComponentParentExtra);
         // A displayed price-like group requires an unsigned contract even
         // for purchase prices (ordinary individual purchase edits do not).
         // Reuse the intent's exact permission in the same post-audit SELECT.
@@ -169,7 +165,7 @@ internal static class SqlPurchasePriceWriteSql
                 e.Target.Field == "locked" && Equals(e.Expected.Value, false));
         sql.Append(" FROM @actual a ").Append(SqlPlainPositionWriteIdentity.FinalJoin(requireInEstimate,
             requireUnsigned, edits[0].Original.Identity.Schema32Fixture));
-        if (field == SqlPositionNumericField.ManualArea)
+        if (field == SqlPositionNumericField.ManualArea && !componentNumeric)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.ManualAreaReceiptEligibility);
         else if (componentNumeric)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.CostTextReceiptEligibility);
@@ -202,7 +198,8 @@ internal static class SqlPurchasePriceWriteSql
                 if (areaBudget is not null &&
                     (field == SqlPositionNumericField.ManualArea || edit.Original.Identity.ComponentNumeric) &&
                     (!SqlPurchasePriceOriginal.IsPlainManualArea(reader, 5, areaBudget) ||
-                     edit.Original.Identity.ComponentNumeric && field == SqlPositionNumericField.Quantity &&
+                     edit.Original.Identity.ComponentNumeric &&
+                     (field is SqlPositionNumericField.Quantity or SqlPositionNumericField.ManualArea) &&
                      !SqlPurchasePriceOriginal.IsPlainManualArea(reader, 6, areaBudget)))
                     throw new InvalidDataException("Area row or component parent became a summary.");
                 if (hasFormula)

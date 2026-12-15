@@ -362,11 +362,15 @@ internal static class SqlPlainPositionRead
         IReadOnlyList<(long ContractId, long PositionId)> targets, SqlPlainPositionField field,
         Func<SqlDataReader, long, long, T> project,
         SqlPositionNumericField numericField = SqlPositionNumericField.PurchasePrice, bool includeMarkupCost = false,
-        bool schema32Fixture = false, bool requireInEstimate = false, bool includeComponents = false)
+        bool schema32Fixture = false, bool requireInEstimate = false, bool includeComponents = false,
+        CancellationToken token = default, bool allowIneligible = false)
     {
         if (includeComponents && (!schema32Fixture || field != SqlPlainPositionField.Numeric ||
-            numericField is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice)))
-            throw new ArgumentException("Only owned quantity/purchase component originals are supported.");
+            numericField is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.ManualArea)))
+            throw new ArgumentException("Only reviewed owned component numeric originals are supported.");
+        if (allowIneligible && (!includeComponents || numericField != SqlPositionNumericField.ManualArea ||
+            tx.IsolationLevel != IsolationLevel.Snapshot))
+            throw new ArgumentException("Optional component area admission requires the displayed Snapshot.");
         if (numericField == SqlPositionNumericField.ManualArea && !schema32Fixture)
             throw new ArgumentException("Manual area requires the reviewed owned schema32 route.");
         if (schema32Fixture && field != SqlPlainPositionField.Numeric)
@@ -389,9 +393,10 @@ internal static class SqlPlainPositionRead
                 .Replace("{{extra}}", ",p.[" + SqlPositionNumericPolicy.Column(numericField) + "]," +
                     (SqlPositionNumericPolicy.HasFormula(numericField) ? "p.formulas" : "CAST(NULL AS nvarchar(max))") +
                     (includeMarkupCost ? ",p.work_cost" : "") +
-                    (numericField == SqlPositionNumericField.ManualArea ? ",p.extra_json" : "") +
+                    (numericField == SqlPositionNumericField.ManualArea && !includeComponents ? ",p.extra_json" : "") +
                     (includeComponents ? ",p.parent_id," +
-                        (numericField == SqlPositionNumericField.Quantity ? ComponentParentExtra : "CAST(NULL AS nvarchar(max))") +
+                        (numericField is SqlPositionNumericField.Quantity or SqlPositionNumericField.ManualArea
+                            ? ComponentParentExtra : "CAST(NULL AS nvarchar(max))") +
                         ",p.extra_json" : ""))
                 .Replace("{{lockPredicate}}", (SqlPositionNumericPolicy.RequiresUnsigned(numericField) ? "AND c.locked=0 " : "") +
                     (SqlPositionNumericPolicy.HasFormula(numericField) && !requireInEstimate && !includeComponents ? "" : "AND ISNULL(p.out_of_kp,0)=0")),
@@ -401,7 +406,7 @@ internal static class SqlPlainPositionRead
             template = WithSchema32Eligibility(template);
         if (includeComponents)
             template = template.Replace(PlainPositionEligibility, CostTextPositionEligibility, StringComparison.Ordinal);
-        return ReadCore(conn, tx, targets, template, project, null);
+        return ReadCore(conn, tx, targets, template, project, null, token, allowIneligible);
     }
 
     internal static string WithSchema32Eligibility(string template)
