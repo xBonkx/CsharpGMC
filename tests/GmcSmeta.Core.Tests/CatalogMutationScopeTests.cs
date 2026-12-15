@@ -49,6 +49,18 @@ public sealed class CatalogMutationScopeTests
         Assert.Contains("Catalog item was not deleted.", sql);
         Assert.Contains("SqlDmlCount.Execute(update) != 1", sql);
         Assert.Contains("SqlDmlCount.Execute(cmd) != 1", sql);
+        Assert.Contains("CaptureCatalogLinks(conn, tx, itemId, mergeInto);", sql);
+        Assert.Contains("CaptureCatalogLinks(conn, tx, itemId, null);", sql);
+        Assert.Contains("BumpRevision(conn, tx);\n            RequireCatalogLinks(conn, tx, itemId, mergeInto);\n            tx.Commit();", sql.Replace("\r\n", "\n"));
+        Assert.Contains("BumpRevision(conn, tx);\n        RequireCatalogLinks(conn, tx, itemId, null);\n        tx.Commit();", sql.Replace("\r\n", "\n"));
+        Assert.Contains("BumpRevision(conn, tx);\n        RequireRenamedCatalogItem(conn, tx, itemId, key, name, unit);\n        tx.Commit();", sql.Replace("\r\n", "\n"));
+        Assert.Contains("LEFT JOIN dbo.positions p ON p.id=w.id", sql);
+        Assert.Contains("FULL OUTER JOIN (SELECT id,contract_id,price,purchase_price,[date],created_at", sql);
+        Assert.Contains("CONVERT(binary(8),p.purchase_price)", sql);
+        Assert.Contains("DATALENGTH(p.[date])", sql);
+        Assert.Contains("p.catalog_item_id<>@other", sql);
+        Assert.Contains("CROSS JOIN #catalog_target_witness w", sql);
+        Assert.Contains("DATALENGTH(c.unit)", sql);
     }
     [Fact]
     public void MergeConfirmationBindsExactDestinationAndExplicitAbsence()

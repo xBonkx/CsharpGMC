@@ -102,6 +102,7 @@ public static class SqlServerCatalog
         {
             var mergeInto = mergeTarget.Id;
             var otherName = mergeTarget.Name;
+            CaptureCatalogLinks(conn, tx, itemId, mergeInto);
             // Preserve the source item's historic prices when merging duplicate keys.
             // FK cascading deletion would otherwise silently erase its price history.
             using (var prices = new SqlCommand(
@@ -125,6 +126,7 @@ public static class SqlServerCatalog
             LogCatalog(conn, tx, itemId, "merge", $"«{oldName}» → «{otherName}»");
             DeleteRoot(conn, tx, itemId);
             SqlServerWorkspace.BumpRevision(conn, tx);
+            RequireCatalogLinks(conn, tx, itemId, mergeInto);
             tx.Commit();
             return mergeInto;
         }
@@ -142,6 +144,7 @@ public static class SqlServerCatalog
                 throw new DBConcurrencyException("Элемент каталога был удалён.");
         }
         SqlServerWorkspace.BumpRevision(conn, tx);
+        RequireRenamedCatalogItem(conn, tx, itemId, key, name, unit);
         tx.Commit();
         return itemId;
     }
@@ -166,6 +169,7 @@ public static class SqlServerCatalog
             name = Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
         }
         RequireUsageCount(conn, tx, itemId, expectedUses);
+        CaptureCatalogLinks(conn, tx, itemId, null);
         using (var detach = new SqlCommand(
             "UPDATE dbo.positions SET catalog_item_id=NULL WHERE catalog_item_id=@id", conn, tx))
         {
@@ -178,6 +182,7 @@ public static class SqlServerCatalog
         LogCatalog(conn, tx, itemId, "delete", name);
         DeleteRoot(conn, tx, itemId);
         SqlServerWorkspace.BumpRevision(conn, tx);
+        RequireCatalogLinks(conn, tx, itemId, null);
         tx.Commit();
     }
 
@@ -412,6 +417,106 @@ public static class SqlServerCatalog
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = itemId;
         if (SqlInteger.RequireInt64(cmd.ExecuteScalar()) != expectedUses.Value)
             throw new DBConcurrencyException("Количество связанных позиций изменилось. Обновите справочник.");
+    }
+
+    // Like the existing contract deletion witness, keep exact affected IDs on
+    // the server in the same transaction. Capture both merge participants
+    // before ANY business DML; a matching affected count alone is insufficient.
+    private static void CaptureCatalogLinks(SqlConnection conn, SqlTransaction tx, long itemId, long? destination)
+    {
+        // Parameterless batch: session-local temp tables remain visible to
+        // subsequent parameterized commands in this same transaction.
+        using (var create = new SqlCommand("""
+            CREATE TABLE #catalog_position_witness (id bigint NOT NULL PRIMARY KEY);
+            """ + (destination.HasValue ? """
+            SELECT TOP (0) id+CONVERT(bigint,0) AS id,contract_id,
+                CONVERT(binary(8),price) AS price_bits,CONVERT(binary(8),purchase_price) AS purchase_bits,
+                DATALENGTH([date]) AS date_length,CONVERT(varbinary(max),[date]) AS date_bytes,created_at
+            INTO #catalog_price_witness FROM dbo.price_history;
+            CREATE UNIQUE CLUSTERED INDEX ix_catalog_price_witness ON #catalog_price_witness(id);
+            SELECT TOP (0) DATALENGTH([key]) AS key_length,CONVERT(varbinary(max),[key]) AS key_bytes,
+                DATALENGTH(name) AS name_length,CONVERT(varbinary(max),name) AS name_bytes,
+                DATALENGTH(unit) AS unit_length,CONVERT(varbinary(max),unit) AS unit_bytes
+            INTO #catalog_target_witness FROM dbo.catalog_items;
+            """ : ""), conn, tx))
+            create.ExecuteNonQuery();
+        using var capture = new SqlCommand("""
+            INSERT #catalog_position_witness(id)
+              SELECT id FROM dbo.positions WITH (UPDLOCK,HOLDLOCK)
+              WHERE catalog_item_id=@id OR catalog_item_id=@other;
+            """ + (destination.HasValue ? """
+            INSERT #catalog_price_witness(id,contract_id,price_bits,purchase_bits,date_length,date_bytes,created_at)
+              SELECT id,contract_id,CONVERT(binary(8),price),CONVERT(binary(8),purchase_price),
+                     DATALENGTH([date]),CONVERT(varbinary(max),[date]),created_at
+              FROM dbo.price_history WITH (UPDLOCK,HOLDLOCK)
+              WHERE item_id=@id OR item_id=@other;
+            INSERT #catalog_target_witness
+              SELECT DATALENGTH([key]),CONVERT(varbinary(max),[key]),
+                     DATALENGTH(name),CONVERT(varbinary(max),name),
+                     DATALENGTH(unit),CONVERT(varbinary(max),unit)
+              FROM dbo.catalog_items WITH (UPDLOCK,HOLDLOCK) WHERE id=@other;
+            """ : ""), conn, tx);
+        AddCatalogLinkParameters(capture, itemId, destination);
+        capture.ExecuteNonQuery();
+    }
+
+    private static void AddCatalogLinkParameters(SqlCommand cmd, long itemId, long? destination)
+    {
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = itemId;
+        cmd.Parameters.Add("@other", SqlDbType.BigInt).Value = destination.HasValue ? (object)destination.Value : DBNull.Value;
+    }
+
+    // Final persisted evidence after the last business audit and revision DML,
+    // not OUTPUT (which describes the state before AFTER triggers).
+    private static void RequireCatalogLinks(SqlConnection conn, SqlTransaction tx, long itemId, long? destination)
+    {
+        using var proof = new SqlCommand("""
+            IF EXISTS (SELECT 1 FROM dbo.catalog_items WHERE id=@id)
+              OR EXISTS (SELECT 1 FROM dbo.positions WHERE catalog_item_id=@id)
+              OR EXISTS (
+                SELECT 1 FROM #catalog_position_witness w
+                LEFT JOIN dbo.positions p ON p.id=w.id
+                WHERE p.id IS NULL
+                  OR (@other IS NULL AND p.catalog_item_id IS NOT NULL)
+                  OR (@other IS NOT NULL AND (p.catalog_item_id IS NULL OR p.catalog_item_id<>@other)))
+              THROW 51007,'Catalog position postimage mismatch.',1;
+            """ + (destination.HasValue ? """
+            IF NOT EXISTS (
+                SELECT 1 FROM dbo.catalog_items c CROSS JOIN #catalog_target_witness w
+                WHERE c.id=@other AND NOT EXISTS (
+                    SELECT w.key_length,w.key_bytes,w.name_length,w.name_bytes,w.unit_length,w.unit_bytes
+                    EXCEPT
+                    SELECT DATALENGTH(c.[key]),CONVERT(varbinary(max),c.[key]),
+                           DATALENGTH(c.name),CONVERT(varbinary(max),c.name),
+                           DATALENGTH(c.unit),CONVERT(varbinary(max),c.unit)))
+              OR EXISTS (SELECT 1 FROM dbo.positions p WHERE p.catalog_item_id=@other
+                         AND NOT EXISTS (SELECT 1 FROM #catalog_position_witness w WHERE w.id=p.id))
+              OR EXISTS (SELECT 1 FROM dbo.price_history WHERE item_id=@id)
+              OR EXISTS (
+                SELECT 1 FROM #catalog_price_witness w
+                FULL OUTER JOIN (SELECT id,contract_id,price,purchase_price,[date],created_at
+                                 FROM dbo.price_history WHERE item_id=@other) p ON p.id=w.id
+                WHERE w.id IS NULL OR p.id IS NULL OR EXISTS (
+                    SELECT w.contract_id,w.price_bits,w.purchase_bits,w.date_length,w.date_bytes,w.created_at
+                    EXCEPT
+                    SELECT p.contract_id,CONVERT(binary(8),p.price),CONVERT(binary(8),p.purchase_price),
+                           DATALENGTH(p.[date]),CONVERT(varbinary(max),p.[date]),p.created_at))
+              THROW 51007,'Catalog merge postimage mismatch.',1;
+            """ : ""), conn, tx);
+        AddCatalogLinkParameters(proof, itemId, destination);
+        proof.ExecuteNonQuery();
+    }
+
+    private static void RequireRenamedCatalogItem(SqlConnection conn, SqlTransaction tx, long itemId,
+        string key, string name, string unit)
+    {
+        using var proof = new SqlCommand("SELECT [key],name,unit FROM dbo.catalog_items WHERE id=@id", conn, tx);
+        proof.Parameters.Add("@id", SqlDbType.BigInt).Value = itemId;
+        using var row = proof.ExecuteReader();
+        if (!row.Read() || row.IsDBNull(0) || row.IsDBNull(1) || row.IsDBNull(2) ||
+            row.GetString(0) != key || row.GetString(1) != name || row.GetString(2) != unit ||
+            row.Read() || row.NextResult())
+            throw new DBConcurrencyException("Сохранённые реквизиты каталога не совпадают с изменением.");
     }
 
     private static void DeleteRoot(SqlConnection conn, SqlTransaction tx, long itemId)

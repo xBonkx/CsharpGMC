@@ -53,6 +53,57 @@ internal static class PilotCatalogRenameAcceptance
         string prices;
         using (var c = p.Conn()) prices = PilotRunner.Text(c,
             "SELECT id,contract_id,price,purchase_price,[date],created_at FROM dbo.price_history ORDER BY id FOR JSON PATH,INCLUDE_NULL_VALUES");
+        // Reattach a just-detached source position to the wrong catalog ID
+        // after the business audit. The original source root will still disappear.
+        var deleteBefore = State(p);
+        using (var c = p.Conn())
+            PilotRunner.Execute(c, "CREATE TRIGGER dbo.qa_catalog_delete_postimage ON dbo.change_log AFTER INSERT AS BEGIN " +
+                "IF EXISTS(SELECT 1 FROM inserted WHERE entity=N'catalog' AND action=N'delete' AND entity_id=" +
+                source.ToString(System.Globalization.CultureInfo.InvariantCulture) + ") " +
+                "UPDATE dbo.positions SET catalog_item_id=" +
+                target.ToString(System.Globalization.CultureInfo.InvariantCulture) + " WHERE id=" +
+                p.FirstPosition.ToString(System.Globalization.CultureInfo.InvariantCulture) + "; END");
+        try
+        {
+            var rejected = false;
+            try { SqlServerCatalog.DeleteCatalogItem(cs, source, p.Revision(), 1); }
+            catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number == 51007) { rejected = true; }
+            PilotRunner.Check(rejected && State(p) == deleteBefore, "Catalog delete post-audit fault rolls back completely");
+        }
+        finally
+        {
+            using var c = p.Conn();
+            PilotRunner.Execute(c, "DROP TRIGGER dbo.qa_catalog_delete_postimage");
+        }
+        // Audit triggers run after the redirect. Neither correct affected
+        // counts nor absence of the old FK alone proves the final postimage.
+        foreach (var mutation in new[]
+        {
+            "UPDATE dbo.positions SET catalog_item_id=NULL WHERE catalog_item_id=@target;",
+            "UPDATE dbo.price_history SET purchase_price=12 WHERE item_id=@target AND purchase_price IS NULL;",
+            "UPDATE dbo.catalog_items SET name=name+N' ' WHERE id=@target;"
+        })
+        {
+            var before = State(p);
+            using (var c = p.Conn())
+                PilotRunner.Execute(c, "CREATE TRIGGER dbo.qa_catalog_merge_postimage ON dbo.change_log AFTER INSERT AS BEGIN " +
+                    "IF EXISTS(SELECT 1 FROM inserted WHERE entity=N'catalog' AND action=N'merge' AND entity_id=" +
+                    source.ToString(System.Globalization.CultureInfo.InvariantCulture) + ") BEGIN " +
+                    mutation.Replace("@target", target.ToString(System.Globalization.CultureInfo.InvariantCulture)) + " END END");
+            try
+            {
+                var faultPreview = SqlServerCatalog.PreviewMerge(cs, source, "Target", "м", p.Revision(), 1);
+                var rejected = false;
+                try { SqlServerCatalog.UpdateCatalogItem(cs, source, "Target", "м", p.Revision(), 1, faultPreview); }
+                catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number == 51007) { rejected = true; }
+                PilotRunner.Check(rejected && State(p) == before, "Catalog merge post-audit fault rolls back completely");
+            }
+            finally
+            {
+                using var c = p.Conn();
+                PilotRunner.Execute(c, "DROP TRIGGER dbo.qa_catalog_merge_postimage");
+            }
+        }
         var preview = SqlServerCatalog.PreviewMerge(cs, source, "Target", "м", p.Revision(), 1);
         PilotRunner.Check(preview.Target?.Id == target, "Merge preview destination");
         PilotRunner.Check(SqlServerCatalog.UpdateCatalogItem(cs, source, "Target", "м", p.Revision(), 1, preview) == target,
