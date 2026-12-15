@@ -154,9 +154,9 @@ internal static class SqlPurchasePriceWriteSql
             .AppendLine(" ORDER BY a.id;");
         cmd.CommandText = sql.ToString();
         using var reader = cmd.ExecuteReader();
+        var witness = new SqlNativeValueWitness();
         return new SqlWriteReceipt(intent, Actual());
 
-        SqlWriteValue Value(int ordinal) => SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetValue(ordinal));
         IEnumerable<SqlWriteAppliedChange> Actual()
         {
             var index = 0;
@@ -166,15 +166,15 @@ internal static class SqlPurchasePriceWriteSql
                 if (index >= edits.Count || edits[index].Original.PositionId != id)
                     throw new InvalidDataException("Unexpected numeric row or order.");
                 var edit = edits[index++];
-                var beforePrice = Value(1);
-                var afterPrice = Value(2);
-                var beforeMap = Value(3);
-                var afterMap = Value(4);
+                var beforePrice = edit.Price.Expected;
+                var afterPrice = edit.Price.Desired;
+                var beforeMap = edit.Formulas.Expected;
+                var afterMap = edit.Formulas.Desired;
                 // Even logical receipts require exact physical SQL evidence, including
                 // the other formula keys which must survive this atomic mutation.
-                if (!beforePrice.Equals(edit.Price.Expected) || !afterPrice.Equals(edit.Price.Desired) ||
-                    !beforeMap.Equals(edit.Formulas.Expected) || !afterMap.Equals(edit.Formulas.Desired) ||
-                    markup && !Value(5).Equals(edit.Original.MarkupCost))
+                if (!witness.Matches(reader, 1, beforePrice) || !witness.Matches(reader, 2, afterPrice) ||
+                    !witness.Matches(reader, 3, beforeMap) || !witness.Matches(reader, 4, afterMap) ||
+                    markup && !witness.Matches(reader, 5, edit.Original.MarkupCost!))
                     throw new InvalidDataException("Physical numeric evidence mismatch.");
                 if (hasFormula)
                 {
