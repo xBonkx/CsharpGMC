@@ -1135,10 +1135,17 @@ public static partial class SqlServerStages
     private static void RefreshAllocationMoneyAndRest(SqlConnection conn, SqlTransaction tx,
         long fullId, IEnumerable<long> stageIds, long? excludedRestId = null, bool verify = false)
     {
-        RefreshMoneyForStages(conn, tx, fullId, stageIds, verify);
+        // Verify the exact plans only after every stage and remainder write.
+        // Later DML (including trigger side effects) must not invalidate an
+        // earlier stage whose money has already been checked.
+        List<StageMoneyRefresh>? deferred = verify ? new() : null;
+        RefreshMoneyForStages(conn, tx, fullId, stageIds, verify, deferred);
         var rest = RestDoc(conn, tx, fullId);
         if (rest is long restId && restId != excludedRestId)
             SyncRestCore(conn, tx, fullId, restId, verifyMoney: verify);
+        if (deferred is not null)
+            foreach (var chunk in deferred.Chunk(250))
+                VerifyRefreshedStageMoney(conn, tx, fullId, chunk);
     }
 
     private static int SyncRestCore(SqlConnection conn, SqlTransaction tx, long fullId, long restId,
