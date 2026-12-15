@@ -1,0 +1,34 @@
+# S-01 R06.01 — остаточный инвентарь форм и начислений КС
+
+15.12.2026. Статическая сверка main [1431d732](https://github.com/xBonkx/CsharpGMC/commit/1431d732e550b5622009e173fe3a98ac1b866c5e). Не новый TODO и не подтверждение новой реализации. Область R06.01 — действующие формы и финансовые режимы, которые нельзя автоматически принять по узкому ordinary owned writer. Этапы отдельно R07, общий граф R03–R05, жизненный цикл R08.
+
+## Формы и финансовая семантика
+
+| Вариант | Штатное правило / источник | Остаточный критерий |
+|---|---|---|
+| Обычная форма (пустой form) | SqlActChargeCommand.cs: DocumentOwnerEligibility и DocumentEligibility; legal main или корректно связанный dop, неархивный объект и agreement, без stage/rest | Уже есть scoped прямые начисления, но не распространять допуск на неподтверждённые формы |
+| DNS и пользовательский ks_dns | TagRules.cs: встроенный dns и JSON bool rules; ActsEditorView.xaml.cs: vatTop; SqlServerActs.ActList.cs: vatTop = rules.VatTop или dns; DiscountPolicy.SupportsDiscount | НДС сверху/запрет соответствующей корректировки, точный gross и KS3Net; R06.02–.05 |
+| R4 / ручная нумерация | TagRules.cs: r4, num_manual; SqlServerActs.Grid.cs: ActSheetData.NumManual; ActsEditorView.xaml.cs: WorkCode для r4; DiscountPolicy исключает сочетания r4 + имя Р4/P4 | Не менять номера и коды работ при финансовой записи; R06.02–.05 |
+| Пользовательские непустые теги и правила | TagRules.Load/Has, SqlServerActs.ActList.cs (round_rows/vat_top), KsFinancialPolicy.HasRule; rule JSON может содержать дополнительные bool правила | Точный form/rules, не считать неизвестный тег обычной формой; DocumentEligibility сейчас c.form=N'' |
+| «Днепровский» и специальные ограничения скидки | DiscountPolicy.SupportsDiscount: имя объекта, vat_top, ks_dns и r4/имя | Не открывать запрещённую прежней программой корректировку; не добавлять функций |
+| НДС внутри и сверху | KsFinancialPolicy.Calculate: inclusive gross/discount и VAT, exclusive net+VAT+grossAdjustmentCents, KS3Net=gross−vat | Сохранить исходную формулу, не подменять VAT top inclusive расчётом |
+| Округление материалов | KsFinancialPolicy.MaterialAccumulator: rowsExact — округление суммы AwayFromZero; иначе построчное ToEven либо round_rows с промежуточными 9 знаками и AwayFromZero; ActList.ReadMaterials exact FLOAT conversion | R06.02, материал вычисляется из количества и исторической цены, не новая editable tile |
+| СМР sum / percent / systems | SqlActChargeOriginal.SupportsMode допускает прямое Smr только эти три режима и без manualSections; ActCommandPolicy.CanEditCharge | Точный прямой ввод, исторические суммы и зависимые итоги особой формы, R06.03 |
+| СМР pos | ActCommandPolicy.ChargesMatchMode и CanEditCharge; KsActAllocation.Split: историческая WorkPrice и объём; прямой Smr запрещён | Только вычисляемая СМР и атомарный граф; R05/R06.03 |
+| СМР по системам, автоматическое распределение | KsActAllocation.Display/расчёт Split: пропорция материалов, последний раздел поглощает остаток; ActsEditorView.xaml.cs SmrBySystem_Changed → SaveDraft | Изменение флага — отдельный штатный legacy маршрут, не объявлять готовым по прямому charge; R06.05 |
+| Ручная разбивка по разделам | KsActAllocation.ReadManual и SectionAmounts (Smr,Transport), SqlServerActs.Schema31Sections; ActsEditorView.Adjustments.cs SectionAmounts_Click → SaveSections либо SqlActAdjustmentCommand.Sections | Direct Smr/Transport запрещены при manualSections, Pnr независим; точный JSON, смежные суммы и остаток; R06.03–.05 |
+| Транспорт и ПНР | ActCommandPolicy.CanEditCharge: Transport только без ручной разбивки, Pnr всегда по бизнес-правилу; SqlActChargeOriginal.ReadGroupCore additionally проверяет bounded exact native amounts | UI и SQL admission совпадают, не расширять из-за доступной плитки; R06.05 |
+| Корректировка суммы и скидка | DiscountPolicy.Normalize: contract/percent/total; manual_total_cents неотрицательный override; ActsEditorView.Adjustments.cs ActDiscount_Click → SaveDiscount либо SqlActAdjustmentCommand.Discount | Только прежние разрешённые формы, точные поля и обратимость; R06.04/.05 |
+| Начальные суммы КС-3, удержания, исторический opening | SqlActChargeOriginal.DocumentEligibility отклоняет meta ks3_initial_net:v1, ks3_optional_deductions:v1, ks3_opening; отдельные AllContractActsWindow.InitialCosts/Deductions | Не объявлять эти документы обычными, доказать совместимость расчётов и соседних сумм; R06.04/R08 |
+| Количества + начисления в одной операции | ActsEditorView.xaml.cs SaveBatchAndChargesAsync → SetQuantitiesAndChargesBatch; ScopedWrites.cs graph + CaptureFullRest и exact charges | Не разбивать группу, не считать обычную одиночную charge достаточной; R05/R06.02–.05 |
+| Юридические и защищённые состояния | SqlActChargeOriginal.DocumentOwnerEligibility: legal main/dop, same object/company/agreement, unique main, no mismatched migration links, no archive/stage/rest; ReadGroupCore: signed/identity, mode, native exact field, bounded SectionJson, group ledger; KsLegalScopePolicy | R06.04: точные связи и чужие суммы; этапы R07, подпись R08. Не снимать ограничения без сквозной проверки |
+
+## Штатные входы и передача реализации
+
+- ActsEditorView.xaml.cs: SmrInput_Commit, TrInput_Commit, PnrInput_Commit → QueueCharge; ActsEditorView.ChargeQueue.cs → SqlServerActs.SaveCharge, owned ScopedWrites.cs → SqlActChargeCommand. ReadEditable допускает независимые пригодные поля, непригодная финансовая форма оставляет read-only.
+- ActsEditorView.ScopedWrites.cs: initial native charge capture проверяет SupportsMode и details.SectionAmountsJson; отдельно захватывает QuantityCommand fullFormulaScope и fallback plain batches; CaptureFullRest при наличии полного графа и charges. Это не доказательство допуска специальных форм.
+- ActsEditorView.Adjustments.cs: ActDiscount_Click и SectionAmounts_Click; SqlActAdjustmentCommand.FromProjection требует draft/SupportsAdjustment и использует SqlActChargeOriginal.Read(requireUnstaged:true). Поэтому общий adjustment не автоматически переносит непустые формы. SmrBySystem_Changed отдельно вызывает legacy SaveDraft, не подменять его ручной разбивкой.
+- SqlServerActs.Parity.cs: SaveCharge/SaveDraft проверяют CanEditCharge и отдельно запрещают изменение pos Smr либо direct manual sections; SqlServerActs.ActList.cs и KsFinancialPolicy используют прежнюю финансовую проекцию. Сохранить точные historical fields и прежнюю арифметику, а не создавать новый калькулятор.
+- Context7 /dotnet/wpf (проверен в этом рабочем пакете): XAML/preview/input bindings могут иметь отдельные маршруты; сверены фактические UI handlers и scoped dispatch, не только названия плиток. Это source-only, не runtime trace.
+
+R06.01 закрывается как инвентаризация по исходникам; R06.02–.05 и родитель R06 остаются открыты. Никаких изменений product code, схемы/рабочей БД, release. Сборка, xUnit, live SQL/WPF, фактическое наличие конкретных пользовательских tags и data shape на Pilot не проверялись.
