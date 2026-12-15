@@ -6,6 +6,80 @@ namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerStages
 {
+    // Capture the retained source/derived component graph in the same provider
+    // batch as the original root read, before any remainder DML can change it.
+    private static Dictionary<long, StageExistingRowReader.Row> ReadRestRootsAndComponents(
+        SqlConnection conn, SqlTransaction tx, long fullId, long restId,
+        IReadOnlyList<StageTableRow> rows, out RestComponentRefreshPlan plan)
+    {
+        using var cmd = new SqlCommand(StageExistingRowReader.ReadStageSql + ";" + """
+            WITH rest_roots AS (
+                SELECT p.id,p.stage_src FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE sy.contract_id=@stage AND p.stage_src IS NOT NULL AND p.parent_id IS NULL AND p.out_of_kp=0)
+            SELECT src.parent_id,src.id,src.qty,src.formulas,d.id,d.formulas,
+                CASE WHEN childSys.contract_id=@full AND
+                    NOT EXISTS(SELECT 1 FROM dbo.positions nested WHERE nested.parent_id=src.id)
+                    THEN 1 ELSE 0 END
+            FROM dbo.positions src
+            JOIN dbo.positions root ON root.id=src.parent_id
+            JOIN dbo.systems rootSys ON rootSys.id=root.system_id
+            LEFT JOIN dbo.systems childSys ON childSys.id=src.system_id
+            LEFT JOIN rest_roots r ON r.stage_src=root.id
+            LEFT JOIN dbo.positions d ON d.parent_id=r.id AND d.stage_src=src.id
+            WHERE rootSys.contract_id=@full AND root.parent_id IS NULL AND root.out_of_kp=0 AND src.out_of_kp=0;
+            """, conn, tx);
+        cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = restId;
+        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+        using var reader = cmd.ExecuteReader();
+        var roots = StageExistingRowReader.ReadStageRows(reader);
+        var retained = rows.Where(row => StageAllocationCommandPolicy.ComputedRest(row.Rest) >
+            (roots.ContainsKey(row.SrcId) ? (decimal)Eps : 0m)).Select(row => row.SrcId).ToHashSet();
+        if (!reader.NextResult())
+            throw new InvalidDataException("Нет исходных комплектующих остатка.");
+        var components = new Dictionary<long, RestComponentRefresh>();
+        while (reader.Read())
+        {
+            var root = SqlInteger.ReadInt64(reader, 0);
+            if (!retained.Contains(root)) continue;
+            var source = SqlInteger.ReadInt64(reader, 1);
+            long? destination = reader.IsDBNull(4) ? null : SqlInteger.ReadInt64(reader, 4);
+            var formulaColumn = destination is null ? 3 : 5;
+            if (reader.GetInt32(6) != 1 || !components.TryAdd(source,
+                new(root, reader.IsDBNull(2) ? null : reader.GetDouble(2), destination,
+                    reader.IsDBNull(formulaColumn) ? null : reader.GetString(formulaColumn))))
+                throw new SqlWriteDependencyException("Неоднозначный исходный состав комплектующих остатка.");
+        }
+        if (reader.NextResult())
+            throw new InvalidDataException("Лишний результат исходных комплектующих остатка.");
+        plan = new RestComponentRefreshPlan(components);
+        return roots;
+    }
+
+    private sealed class RestComponentRefreshPlan(Dictionary<long, RestComponentRefresh> items)
+    {
+        private readonly ILookup<long, long> sources = items.ToLookup(p => p.Value.RootSource, p => p.Key);
+        internal int Count => items.Count;
+        internal void Prepare(long root)
+        {
+            foreach (var source in sources[root])
+            {
+                var component = items[source];
+                items[source] = component with { Formula = StageQtyFormulas(component.Formula, null) };
+            }
+        }
+        internal void RecordCreated(long source, long destination)
+        {
+            if (!items.TryGetValue(source, out var component) || component.DestinationId is not null || destination <= 0)
+                throw new InvalidDataException("Неверный ID созданного комплектующего остатка.");
+            items[source] = component with { DestinationId = destination };
+        }
+        internal bool Matches(long source, long root, double? qty, long? destination,
+            string? formula, string? sourceFormula, bool confirm) =>
+            items.TryGetValue(source, out var expected) &&
+            (confirm ? expected.Matches(root, qty, destination, formula) :
+                expected.MatchesBeforeRepair(root, qty, destination, formula, sourceFormula));
+    }
+
     // A rest root can keep the same quantity while its source components
     // change. Inspect the complete derived component graph in one read,
     // repairing only the affected roots with the existing scaling helper.
@@ -152,6 +226,12 @@ public static partial class SqlServerStages
             RootSource == rootSource && DestinationId is not null && DestinationId == destinationId &&
             (SourceQuantity is double value ? MatchesNativeStageChildQuantity(sourceQuantity, value) : sourceQuantity is null) &&
             string.Equals(Formula, formula, StringComparison.Ordinal);
+
+        internal bool MatchesBeforeRepair(long rootSource, double? sourceQuantity, long? destinationId,
+            string? formula, string? sourceFormula) =>
+            RootSource == rootSource && DestinationId == destinationId &&
+            (SourceQuantity is double value ? MatchesNativeStageChildQuantity(sourceQuantity, value) : sourceQuantity is null) &&
+            string.Equals(Formula, destinationId is null ? sourceFormula : formula, StringComparison.Ordinal);
     }
 
     internal readonly record struct RestMoneyInputs(double Quantity, double? Price, double? WorkPrice)
