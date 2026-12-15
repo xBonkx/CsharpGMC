@@ -113,10 +113,10 @@ internal sealed partial class SqlActExtraCommand
             DECLARE @formulaIds TABLE(pos bigint PRIMARY KEY,line bigint NOT NULL UNIQUE,extra bit NOT NULL);
             INSERT @formulaIds(pos,line,extra)
             SELECT n.value('(@p)[1]','bigint'),n.value('(@l)[1]','bigint'),n.value('(@e)[1]','bit')
-            FROM @formulaKeys.nodes('/keys/k') AS rows(n);
+            FROM @formulaKeys.nodes('/keys/k') AS k(n);
             IF @@ROWCOUNT<>@formulaCount THROW 51007,'Formula evidence selection incomplete',1;
             """:"";
-        using var cmd=new SqlCommand(input+$"""
+        using var cmd=new SqlCommand(input+$$"""
             {{UnknownLinksSql}}
             SELECT @unknownLinks;
             WITH peerAmounts AS (
