@@ -18,12 +18,14 @@ public partial class EstimateView
     private SqlTotalsArticleOriginal? _scopedMaterialsArticles;
     private ScopedMaterialsSupplierBasis? _scopedMaterialsSupplier;
     private sealed record ScopedMaterialsSnapshot(SqlWriteFeedCursor Cursor, CostMaterialsData Data, ScopedCells? Cells,
-        SqlTotalsArticleOriginal? Articles, IReadOnlySet<string> EnabledKinds, ScopedMaterialsSupplierBasis? Suppliers);
+        SqlTotalsArticleOriginal? Articles, IReadOnlySet<string> EnabledKinds, ScopedMaterialsSupplierBasis? Suppliers, bool HistoryLost);
 
     private static ScopedMaterialsSnapshot ReadScopedMaterialsSnapshot(SqlConnection conn, SqlTransaction tx,
-        string nonce, int contract, string kind, SqlWriteFeedCursor cursor, IReadOnlySet<string> enabledKinds,
+        string nonce, int contract, string kind, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
         CancellationToken token, bool stageGroupHint = false)
     {
+        var cursor = checkpoint.Cursor;
+        var enabledKinds = checkpoint.EnabledKinds;
         var data = SqlServerCostSummary.MaterialsDataInSnapshot(conn, tx, contract, token,
             captureProcurementIdentity: enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind));
         SqlTotalsArticleOriginal? articles = null;
@@ -31,7 +33,7 @@ public partial class EstimateView
             includeTransportNote: true, stageGroupHint: stageGroupHint); }
         catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
         return new(cursor, data, ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token), articles, enabledKinds,
-            ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token));
+            ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token), checkpoint.HistoryLost);
     }
 
     private void PublishScopedMaterialsSnapshot(ScopedMaterialsSnapshot scoped, MaterialsPreparedProjection prepared,
@@ -63,6 +65,7 @@ public partial class EstimateView
             if (!PublicationCurrent()) return;
             PublishScopedMaterialsEvidence(scoped);
             _materialsRevision = localRevision;
+            if (scoped.HistoryLost) UpdateUndoButtons();
         }
         catch (Exception ex)
         {
@@ -80,6 +83,8 @@ public partial class EstimateView
 
     private void PublishScopedMaterialsEvidence(ScopedMaterialsSnapshot scoped)
     {
+        // A complete reread restores the projection, not the expired journal history.
+        if (scoped.HistoryLost) ClearScopedEstimateHistory();
         _materialsCellBaseline = null;
         _materialsCellBaselineRevision = "";
         _scopedMaterialsCells = scoped.Cells;
@@ -144,7 +149,7 @@ public partial class EstimateView
                     probeCursor: probeCursor, probeKinds: probeKinds);
                 var snapshot = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner) &&
                     checkpoint.Cursor.IsCompletedContinuationOf(probeCursor)
-                    ? ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint.Cursor, checkpoint.EnabledKinds, ct, stageGroupHint) : null;
+                    ? ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint) : null;
                 return (Checkpoint: checkpoint, Snapshot: snapshot);
             }, token);
             if (!Current()) return;
@@ -171,6 +176,7 @@ public partial class EstimateView
                     // immutable data and live rows, but never reuse write originals.
                     PublishScopedMaterialsEvidence(snapshot);
                     _materialsRevision = revision;
+                    if (snapshot.HistoryLost) UpdateUndoButtons();
                 }
                 else PublishScopedMaterialsSnapshot(snapshot, prepared, revision);
                 // The snapshot path either published once or was superseded
