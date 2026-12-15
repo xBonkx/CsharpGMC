@@ -45,24 +45,66 @@ public sealed class SqlStageAllocationBatchBudgetTests
     [Fact]
     public void RestDigestChecksTextBeforeMaterializationWithoutChangingNativeRow()
     {
-        using var table = new DataTable();
-        table.Columns.Add("id", typeof(long));
-        table.Columns.Add("note", typeof(string));
-        table.Columns.Add("formula", typeof(string));
-        table.Rows.Add(1L, "  ё  ", DBNull.Value);
-        table.Rows.Add(2L, new string('x', SqlWriteBinaryCodec.MaxTextLength + 1), "");
-        using var reader = table.CreateDataReader();
-        var fields = new object[reader.FieldCount];
-        Assert.True(reader.Read());
-        SqlStageCreationCommand.ReadRestDigestRow(reader, fields, [1, 2]);
+        var normal = new SqlTextRecord(1L, "  ё  ", DBNull.Value);
+        var oversized = new SqlTextRecord(2L, new string('x', SqlWriteBinaryCodec.MaxTextLength + 1), "");
+        var fields = new object[normal.FieldCount];
+        SqlStageCreationCommand.ReadRestDigestRow(normal, fields, [1, 2]);
         Assert.Equal(1L, fields[0]);
         Assert.Equal("  ё  ", fields[1]);
         Assert.Null(fields[2]);
+        Assert.Equal(1, normal.LengthProbes);
+        Assert.Equal(1, normal.Materializations);
         var old = fields.ToArray();
-        Assert.True(reader.Read());
+
         Assert.Throws<SqlWriteDependencyException>(() =>
-            SqlStageCreationCommand.ReadRestDigestRow(reader, fields, [1, 2]));
-        Assert.Equal(old, fields); // oversized text rejected before GetValues
+            SqlStageCreationCommand.ReadRestDigestRow(oversized, fields, [1, 2]));
+        Assert.Equal(1, oversized.LengthProbes);
+        Assert.Equal(0, oversized.Materializations);
+        Assert.Equal(old, fields);
+    }
+
+    // SqlDataReader reports the character length of an nvarchar string;
+    // DataTableReader.GetChars instead expects the stored value to be char[].
+    private sealed class SqlTextRecord(params object[] row) : IDataRecord
+    {
+        public int LengthProbes { get; private set; }
+        public int Materializations { get; private set; }
+        public int FieldCount => row.Length;
+        public bool IsDBNull(int i) => row[i] is DBNull;
+        public long GetChars(int i, long fieldOffset, char[]? buffer, int bufferOffset, int length)
+        {
+            Assert.Null(buffer);
+            LengthProbes++;
+            return Assert.IsType<string>(row[i]).Length;
+        }
+        public int GetValues(object[] values)
+        {
+            Materializations++;
+            var count = Math.Min(row.Length, values.Length);
+            Array.Copy(row, values, count);
+            return count;
+        }
+        public object this[int i] => throw new NotSupportedException();
+        public object this[string name] => throw new NotSupportedException();
+        public bool GetBoolean(int i) => throw new NotSupportedException();
+        public byte GetByte(int i) => throw new NotSupportedException();
+        public long GetBytes(int i, long offset, byte[]? buffer, int start, int count) => throw new NotSupportedException();
+        public char GetChar(int i) => throw new NotSupportedException();
+        public IDataReader GetData(int i) => throw new NotSupportedException();
+        public string GetDataTypeName(int i) => throw new NotSupportedException();
+        public DateTime GetDateTime(int i) => throw new NotSupportedException();
+        public decimal GetDecimal(int i) => throw new NotSupportedException();
+        public double GetDouble(int i) => throw new NotSupportedException();
+        public Type GetFieldType(int i) => throw new NotSupportedException();
+        public float GetFloat(int i) => throw new NotSupportedException();
+        public Guid GetGuid(int i) => throw new NotSupportedException();
+        public short GetInt16(int i) => throw new NotSupportedException();
+        public int GetInt32(int i) => throw new NotSupportedException();
+        public long GetInt64(int i) => throw new NotSupportedException();
+        public string GetName(int i) => throw new NotSupportedException();
+        public int GetOrdinal(string name) => throw new NotSupportedException();
+        public string GetString(int i) => throw new NotSupportedException();
+        public object GetValue(int i) => throw new NotSupportedException();
     }
 
     [Fact]

@@ -52,13 +52,44 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.DoesNotContain("SqlServerSpecUpdate.Apply(", legacy);
         Assert.Contains("SqlServerSpecUpdate.ReadHistory(", legacy);
         Assert.Contains("_isKp && !_doc.IsStage && !_doc.StageRest", entry);
-        Assert.Contains("SqlServerWorkspace.RequirePilotDatabase(_sqlConnectionString)", entry);
-        Assert.Contains("new[] { document }", entry);
-        Assert.Contains("plan.ContractId != _contractId || !sameDocument", entry);
-        Assert.Contains("baseline.MatchesDocument(plan.DocumentBaseline)", entry);
-        Assert.Contains("preview.ShowDialog() != true", entry);
-        Assert.Contains("RunEstimateMutationAsync(", entry);
-        Assert.Contains("SqlServerExcelExistingUpdate.Apply(", entry);
+        var captured = entry.IndexOf("var connection = _sqlConnectionString;", StringComparison.Ordinal);
+        var pilot = entry.IndexOf("SqlServerWorkspace.RequirePilotDatabase(connection);", StringComparison.Ordinal);
+        var openFile = entry.IndexOf("dialog.ShowDialog(owner)", StringComparison.Ordinal);
+        var parse = entry.IndexOf("ExcelWorkbookReader.ReadWithFingerprint(path", StringComparison.Ordinal);
+        var preview = entry.IndexOf("new ExcelExistingUpdatePreviewWindow(owner, imported, new[] { document },", StringComparison.Ordinal);
+        var compare = entry.IndexOf("baseline.MatchesDocument(plan.DocumentBaseline)", StringComparison.Ordinal);
+        var recheck = entry.IndexOf("if (!PreviewCurrent() || plan.ContractId != _contractId || !sameDocument)", StringComparison.Ordinal);
+        var enqueue = entry.IndexOf("await RunEstimateMutationAsync(", StringComparison.Ordinal);
+        Assert.True(captured >= 0 && pilot > captured && openFile > pilot && parse > openFile &&
+            preview > parse && compare > preview && recheck > compare && enqueue > recheck);
+        Assert.Contains("connection == _sqlConnectionString && contract == _contractId && objectId == _objectId", entry);
+        Assert.Contains("ReferenceEquals(document, _doc) && CommandWriteCurrent(snapshot, revision)", entry);
+        Assert.Contains("preview.ShowDialog() != true || preview.Plan is not { } plan", entry);
+        Assert.Contains("expected => expected == revision", entry[enqueue..]);
+        Assert.Contains("SqlServerExcelExistingUpdate.Apply(connection, path, plan,", entry[enqueue..]);
+        Assert.Contains("TargetCurrent,", entry[enqueue..]);
+
+        var writer = Read("EstimateView.CommandSelection.cs");
+        Assert.Contains("EstimateWriteStateCurrent() && ActiveEstimateDeleteWriter()", writer);
+        Assert.Contains("ActiveEstimateDeleteWriter() => _scopedReadNonce is null", writer);
+        Assert.Contains("main.IsCurrentEstimatePage(_contractId, _objectId, this)", writer);
+        var queue = Read("EstimateView.MutationQueue.cs");
+        var wait = queue.IndexOf("await _writeLock.WaitAsync()", StringComparison.Ordinal);
+        var owner = queue.IndexOf("if (!CommandWriteCurrent(snapshot, revision) || !targetCurrent())", StringComparison.Ordinal);
+        var write = queue.IndexOf("await Task.Run(() => writer(revision))", StringComparison.Ordinal);
+        var confirmed = queue.IndexOf("_saveAwaitingReadback = true;", StringComparison.Ordinal);
+        var reload = queue.IndexOf("await ReloadDocumentAsync();", StringComparison.Ordinal);
+        Assert.True(wait >= 0 && owner > wait && write > owner && confirmed > write && reload > confirmed);
+        Assert.Contains("if (!result.Saved)", queue[write..confirmed]);
+
+        var sql = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.cs"));
+        Assert.Contains("SqlWriteClientAdmission.ReadLegacyRevision(conn, token, tx)", sql);
+        var apply = sql[sql.IndexOf("public static SqlServerDatabase.SaveResult Apply(", StringComparison.Ordinal)..];
+        var actualTarget = apply.IndexOf("VerifyConnectedWritableTarget(conn, connectionString);", StringComparison.Ordinal);
+        var legacyLock = apply.IndexOf("SqlServerDatabase.LockRevision(conn, tx)", StringComparison.Ordinal);
+        var baseline = apply.IndexOf("SqlServerDatabase.RequireDocumentBaseline(conn, tx", StringComparison.Ordinal);
+        Assert.True(actualTarget >= 0 && legacyLock > actualTarget && baseline > legacyLock);
+        Assert.Contains("SqlServerWorkspace.RequireKpActive(conn, tx, plan.ContractId)", apply);
         Assert.DoesNotContain("SqlServerExcelImport.Import(", entry);
         Assert.DoesNotContain("SqlServerExcelExistingUpdate.Apply(", Read("MainWindow.ExcelImport.cs"));
     }
