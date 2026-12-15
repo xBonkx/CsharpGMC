@@ -206,12 +206,12 @@ public sealed class ProcurementReadLifecycleTests
         Assert.NotNull(root);
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
         string Read(string name) => File.ReadAllText(Path.Combine(app, name));
-        Assert.Contains("new ProcurementPane(_sqlConnectionString, _contractId, _estimate.Title, _scopedReadNonce, _scopedCursor)", Read("EstimateView.xaml.cs"));
+        Assert.Contains("new ProcurementPane(_sqlConnectionString, _contractId, _estimate.Title, _scopedReadNonce, _scopedCursor,", Read("EstimateView.xaml.cs"));
         Assert.Contains("new ProcurementWindow(connection, doc.Id, doc.Title, nonce, snapshot.Cursor)", Read("MainWindow.SqlServer.cs"));
         Assert.Contains("OpenOwnedTreeWorkspace(doc, \"procurement\")", Read("MainWindow.SqlServer.cs"));
         Assert.Contains("RunDocumentCommand(() => OpenProcurement(doc))", Read("MainWindow.xaml.cs"));
         Assert.Contains("DocumentFileRouteCurrent(route)", Read("MainWindow.SqlServer.cs"));
-        Assert.Contains("new ProcurementPane(connectionString, contractId, title, scopedNonce, displayed)", Read("ProcurementWindow.xaml.cs"));
+        Assert.Contains("new ProcurementPane(connectionString, contractId, title, scopedNonce, displayed, legacyAdmission)", Read("ProcurementWindow.xaml.cs"));
         Assert.Contains("_contractProcurementPane?.HasCacheActivity == true", Read("EstimateView.xaml.cs"));
         var pane = Read("ProcurementPane.xaml.cs");
         var loader = Read("ProcurementPane.Loading.cs");
@@ -228,7 +228,7 @@ public sealed class ProcurementReadLifecycleTests
         Assert.DoesNotContain("EnqueueScoped", resume);
         Assert.DoesNotContain("ReconcileOwnedSchema32", resume);
         Assert.Contains("CompleteScopedBuyAsync(pending, dispatch: false)", resume);
-        Assert.Contains("if (!IsLoaded || _pendingScopedBuy is { Result: null }) return false;", loader);
+        Assert.Contains("if (!BuyReadAdmissionCurrent || !IsLoaded || _pendingScopedBuy is { Result: null }) return false;", loader);
         Assert.Contains("ReadMovementHistoryOwnedSchema32Async", Read("ProcurementPane.Loading.cs"));
         Assert.Contains("RequireBuyLaunchContinuation(refresh.Snapshot.Cursor)", Read("ProcurementPane.Loading.cs"));
         Assert.Contains("displayed: _scopedBuyLaunchCursor", Read("ProcurementPane.Loading.cs"));
@@ -261,6 +261,50 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("return ReadMovementHistory(reader, token);", sql);
         Assert.DoesNotContain("MovementsForPosition(conn", history);
         Assert.DoesNotContain("SqlServerDatabase.Revision", history);
+    }
+
+    [Fact]
+    public void LegacyProcurementRechecksHostAndSqlAdmissionBeforeUsingRevision()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "ProcurementPane.Loading.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        string Read(string name) => File.ReadAllText(Path.Combine(app, name));
+        var pane = Read("ProcurementPane.xaml.cs");
+        Assert.Contains("LegacyBuyAdmissionCurrent => _scopedBuyNonce is null", pane);
+        Assert.Contains("_legacyBuyAdmission?.Invoke() ?? true", pane);
+        Assert.Contains("CanStartReadOperation => LegacyBuyAdmissionCurrent", pane);
+        Assert.Contains("!_writeStarted && _owner.LegacyBuyAdmissionCurrent", pane);
+        Assert.Contains("() => _scopedReadNonce is null && !_detached", Read("EstimateView.xaml.cs"));
+        Assert.Contains("legacyAdmission:", Read("MainWindow.SqlServer.cs"));
+        Assert.Contains("() => ScopedShellNonce is null && connection == _sqlConnectionString && !_startupClosed", Read("MainWindow.SqlServer.cs"));
+        Assert.Contains("LegacyBuyAdmissionCurrent && ReferenceEquals(_buyCellSession, session)", Read("ProcurementPane.CellQueue.cs"));
+        var load = Read("ProcurementPane.Loading.cs");
+        Assert.Contains("!BuyReadAdmissionCurrent || token.IsCancellationRequested || generation != _reloadGeneration", load);
+        Assert.Contains("!BuyReadAdmissionCurrent || token.IsCancellationRequested || generation != _historyLoadToken", load);
+        Assert.Contains("!LegacyBuyAdmissionCurrent || !IsLoaded", Read("ProcurementPane.Incremental.cs"));
+        Assert.Contains("nonce is null ? LegacyBuyAdmissionCurrent : ScopedBuyReportReady", Read("ProcurementPane.Exports.cs"));
+        var historyOpen = load.IndexOf("SqlServerDatabase.OpenAsync(_connectionString, token)", StringComparison.Ordinal);
+        var historyGuard = load.IndexOf("SqlWriteClientAdmission.RequireLegacyWorkspace(conn, token)", historyOpen, StringComparison.Ordinal);
+        var historyRevision = load.IndexOf("SqlServerDatabase.RevisionAsync(conn, token)", historyOpen, StringComparison.Ordinal);
+        Assert.True(historyOpen >= 0 && historyGuard > historyOpen && historyRevision > historyGuard);
+        var db = Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db");
+        var sql = File.ReadAllText(Path.Combine(db, "SqlServerProcurement.cs"));
+        var deltaStart = sql.IndexOf("public static IReadOnlyList<BuyRow>? ReadChangedBuyRows(", StringComparison.Ordinal);
+        var deltaGuard = sql.IndexOf("RequireLegacyWorkspace(conn)", deltaStart, StringComparison.Ordinal);
+        var deltaRevision = sql.IndexOf("SqlServerDatabase.Revision(conn)", deltaStart, StringComparison.Ordinal);
+        Assert.True(deltaStart >= 0 && deltaGuard > deltaStart && deltaRevision > deltaGuard);
+        var fullStart = sql.IndexOf("public static BuySnapshot? ReadBuySnapshotIfChanged(", StringComparison.Ordinal);
+        var fullGuard = sql.IndexOf("RequireLegacyWorkspace(conn, token)", fullStart, StringComparison.Ordinal);
+        var fullRevision = sql.IndexOf("string Revision()", fullStart, StringComparison.Ordinal);
+        Assert.True(fullStart >= 0 && fullGuard > fullStart && fullRevision > fullGuard);
+        var report = File.ReadAllText(Path.Combine(db, "ProcurementRequestPlanner.ReportRead.cs"));
+        var reportStart = report.IndexOf("public static ReportSnapshot ReadReport(", StringComparison.Ordinal);
+        var reportGuard = report.IndexOf("RequireLegacyWorkspace(conn, token)", reportStart, StringComparison.Ordinal);
+        var reportRevision = report.IndexOf("string Revision()", reportStart, StringComparison.Ordinal);
+        Assert.True(reportStart >= 0 && reportGuard > reportStart && reportRevision > reportGuard);
     }
 
     [Fact]
