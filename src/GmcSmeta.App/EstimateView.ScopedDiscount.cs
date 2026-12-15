@@ -682,15 +682,6 @@ public partial class EstimateView
         {
             if (pending.Command.Adapter is SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand)
                 return loaded.Cells?.Matches(change) == true;
-            if (pending.Command.Adapter is SqlContractDiscountCommand)
-            {
-                if (loaded.DiscountOriginal is not { } discount || discount.ContractId != _contractId) return false;
-                if (change.Target.Entity == SqlWriteEntity.Contract)
-                    return change.Target.Id == discount.ContractId &&
-                        change.After.Equals(SqlWriteValue.From(discount.Rate));
-                return discount.Acts.Any(act => act.Id == change.Target.Id &&
-                    change.After.Equals(SqlWriteValue.From(act.Rate)));
-            }
             if (pending.Command.Adapter is SqlProcurementFieldCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlExcelAppendCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlSystemSmrTransferCommand ||
                 IsScopedStageCommand(pending.Command.Adapter))
                 return MatchesScopedStructuralChange(loaded,change);
@@ -698,14 +689,19 @@ public partial class EstimateView
                 change.Target.Entity != SqlWriteEntity.Contract || change.Target.Id != articles.ContractId) return false;
             if (pending.Command.Adapter is SqlTotalsArticleCommand articleCommand &&
                 !articleCommand.MatchesReadbackOwner(articles)) return false;
-            if (change.Target.Field == "smr_mode") return change.After.Equals(articles.SmrMode);
+            if (pending.Command.Adapter is SqlSmrModeCommand modeCommand)
+                return change.Target.Field == "smr_mode" && modeCommand.MatchesReadbackOwner(articles) &&
+                    change.After.Equals(articles.SmrMode);
             if (change.Target == articles.TransportNoteTarget) return change.After.Equals(articles.TransportNote);
             return SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var article) &&
                 change.After.Equals(articles.Value(article));
         }
         _scopedConfirmedReadback = null;
         if (scopedContinuation && loaded.ScopedCursor?.ProtocolEpoch == pending.Command.Intent.ProtocolEpoch &&
-            pending.Receipt.Changes.All(Matches))
+            (pending.Command.Adapter is SqlContractDiscountCommand discountCommand
+                ? loaded.DiscountOriginal is { } discount && discount.ContractId == _contractId &&
+                    discountCommand.MatchesReadback(discount, pending.Receipt)
+                : pending.Receipt.Changes.All(Matches)))
         {
             if (pending.Command.Adapter is SqlStageRestoreCommand or SqlStandaloneTrashRestoreCommand &&
                 Window.GetWindow(this) is MainWindow shell)
