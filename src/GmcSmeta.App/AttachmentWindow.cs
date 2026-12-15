@@ -492,8 +492,26 @@ public sealed class AttachmentWindow : Window
         if (!Path.IsPathFullyQualified(path) || !File.Exists(path) ||
             !Path.GetExtension(path).Equals(".pdf", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Выберите существующий PDF с доступным абсолютным путём.");
-        using var pdf = PdfReader.Open(path, PdfDocumentOpenMode.Import);
+        using var input = File.OpenRead(path);
+        using var pdf = PdfReader.Open(input, PdfDocumentOpenMode.Import);
         if (pdf.PageCount == 0) throw new InvalidDataException("PDF не содержит страниц.");
+    }
+
+    // Keep a read-only sharing fence on the published file until SQL returns.
+    // The parser owns a separate reader; disposing it cannot release this fence.
+    private static FileStream OpenAttachmentGuard(string path, bool pdf)
+    {
+        var guard = File.OpenRead(path);
+        try
+        {
+            if (pdf) ValidatePdf(path);
+            return guard;
+        }
+        catch
+        {
+            guard.Dispose();
+            throw;
+        }
     }
 
     private async Task ChangeRoleAsync(AttachmentRow row, bool signed, bool primary, string revision)
@@ -506,7 +524,9 @@ public sealed class AttachmentWindow : Window
         {
             await Task.Run(async () =>
             {
-                if (signed) ValidatePdf(GmcSmeta.Core.Demo.DemoMode.ProfilePath(row.Path));
+                using var fileGuard = signed
+                    ? OpenAttachmentGuard(GmcSmeta.Core.Demo.DemoMode.ProfilePath(row.Path), pdf: true)
+                    : null;
                 if (_scopedNonce is null)
                     SqlServerAttachments.SetSigned(_connectionString, _contractId, row.Id, row.Path, signed, primary, revision);
                 else
@@ -561,6 +581,12 @@ public sealed class AttachmentWindow : Window
                 GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder);
                 var files = new List<SqlServerAttachments.NewFile>();
                 var ownedPaths = new List<string>();
+                var publishedGuards = new List<FileStream>(selected.Length);
+                void ReleaseGuards()
+                {
+                    foreach (var guard in publishedGuards) guard.Dispose();
+                    publishedGuards.Clear();
+                }
                 try
                 {
                     foreach (var src in selected)
@@ -572,6 +598,7 @@ public sealed class AttachmentWindow : Window
                         var temp = dst + ".copying";
                         GmcSmeta.Core.Demo.DemoMode.ProfilePath(dst);
                         GmcSmeta.Core.Demo.DemoMode.ProfilePath(temp);
+                        long copiedSize;
                         using (var input = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.Read))
                         using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                         {
@@ -579,14 +606,18 @@ public sealed class AttachmentWindow : Window
                             ownedPaths.Add(temp);
                             input.CopyTo(output);
                             output.Flush(flushToDisk: true);
+                            copiedSize = output.Length;
                         }
                         GmcSmeta.Core.Demo.DemoMode.ProfilePath(temp);
                         GmcSmeta.Core.Demo.DemoMode.ProfilePath(dst);
                         File.Move(temp, dst);
                         ownedPaths.Remove(temp);
                         ownedPaths.Add(dst);
-                        if (_signedOnly) ValidatePdf(dst);
-                        files.Add(new SqlServerAttachments.NewFile(name, dst, new FileInfo(dst).Length));
+                        var guard = OpenAttachmentGuard(dst, _signedOnly);
+                        publishedGuards.Add(guard);
+                        if (guard.Length != copiedSize)
+                            throw new IOException("Размер опубликованного вложения изменился: " + dst);
+                        files.Add(new SqlServerAttachments.NewFile(name, dst, copiedSize));
                     }
                     if (_scopedNonce is null)
                         SqlServerAttachments.Register(_connectionString, _contractId, files, _signedOnly, revision);
@@ -597,6 +628,8 @@ public sealed class AttachmentWindow : Window
                 {
                     // SQL never attempted COMMIT, or copying/validation failed before registration.
                     // Never remove a colliding destination or an unowned temporary file.
+                    // Windows does not permit deleting our own read-shared files while held.
+                    ReleaseGuards();
                     var cleanupErrors = new List<Exception>();
                     foreach (var path in ownedPaths)
                     {
@@ -614,6 +647,7 @@ public sealed class AttachmentWindow : Window
                     }
                     throw;
                 }
+                finally { ReleaseGuards(); }
             });
         }
         catch (Exception ex)
