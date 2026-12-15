@@ -572,7 +572,8 @@ public partial class EstimateView : UserControl
                     {
                         using var timing = StartupTrace.Measure("estimate_lazy_procurement");
                         ContractProcurementHost.Content = _contractProcurementPane =
-                            new ProcurementPane(_sqlConnectionString, _contractId, _estimate.Title, _scopedReadNonce, _scopedCursor);
+                            new ProcurementPane(_sqlConnectionString, _contractId, _estimate.Title, _scopedReadNonce, _scopedCursor,
+                                () => _scopedReadNonce is null && !_detached);
                     }
                     else if (was != page) _contractProcurementPane.RefreshOnTabReturn();
                     break;
