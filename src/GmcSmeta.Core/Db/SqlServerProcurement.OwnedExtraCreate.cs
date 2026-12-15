@@ -270,7 +270,8 @@ public static partial class SqlServerProcurement
             SqlWriteExecutionResult result, CancellationToken token)
         {
             SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId, Intent, result);
-            return next.IsCompletedContinuationOf(cursor) ? ReadCreatedId(conn, tx, token) : null;
+            return next.IsCompletedContinuationOf(cursor) && ExtraReadbackOwnerMatches(conn, tx, identity, token)
+                ? ReadCreatedId(conn, tx, token) : null;
         }
 
         internal bool MatchesReadback(ScopedBuySnapshot current, Guid owner, SqlWriteExecutionResult result)
