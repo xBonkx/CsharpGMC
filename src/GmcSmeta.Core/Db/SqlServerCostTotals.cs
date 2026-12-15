@@ -168,9 +168,6 @@ public static class SqlServerCostTotals
         using var timing = StartupTrace.Measure("cost_totals_projection_and_metadata");
         var noCost = prepared?.NoCost ?? 0;
         var amounts = prepared?.Amounts ?? CostSummaryAmounts.CalculateForTotals(summary, token, out noCost);
-        var matCost = amounts.MaterialCost;
-        var smrCost = amounts.WorkCost;
-
         bool locked;
         string smrMode = "sum", form = "";
         int? stageOf;
@@ -204,28 +201,34 @@ public static class SqlServerCostTotals
             var smrEditable = !locked && smrMode == "sum" && (stageOf is not null || !fromStages);
 
             var vatTop = rules.Has(form, "vat_top");
-            var vatRate = totals?.VatRate ?? 0m;
-            var vat = DisplayVat(totals, vatTop);
-            var total = totals?.Total ?? 0m;
-
-            // Same unrounded derived articles as ApplyFinancialAmounts;
-            // the display formats money only after summing the articles.
-            var lines = new List<CostTotalsLine>
-            {
-                new("mat", "Материалы", matCost, totals?.Materials ?? 0m, false, false),
-                new("smr", "СМР (монтаж)", smrCost, totals?.Smr ?? 0m, false, smrEditable),
-                new("pnr", "ПНР (пусконаладка)", CostArticleProjection.DisplayCost(pnrCost), pnrAmount, true, !locked),
-                new("trans", "Транспортные", CostArticleProjection.DisplayCost(transportCost), transportAmount, true, !locked),
-                new("consumables", "Расходные материалы", CostArticleProjection.DisplayCost(consumables), null, true, false),
-                new("other", "Прочие расходы", CostArticleProjection.DisplayCost(other), null, true, false),
-                new("reserve", "Непредвиденные", CostArticleProjection.DisplayCost(reserve), null, true, false),
-            };
             token.ThrowIfCancellationRequested();
-            return new CostTotalsData(lines, noCost, vatTop, vatRate, vat, total, locked, smrEditable)
-            {
-                DiscountPercent = totals?.DiscountPercent ?? 0m,
-            };
+            return ProjectTotals(amounts, totals, noCost, vatTop, locked, smrEditable,
+                pnrCost, pnrAmount, transportCost, transportAmount, consumables, other, reserve);
         }
+    }
+
+    // The full SQL reader and offline parity checks use this exact projection.
+    // Keep the native-derived decimal amounts until the UI formats the subtotal.
+    internal static CostTotalsData ProjectTotals(CostSummaryAmounts amounts, ContractTotals? totals,
+        int noCost, bool vatTop, bool locked, bool smrEditable,
+        decimal pnrCost, decimal pnrAmount, decimal transportCost, decimal transportAmount,
+        decimal consumables, decimal other, decimal reserve)
+    {
+        var lines = new List<CostTotalsLine>
+        {
+            new("mat", "Материалы", amounts.MaterialCost, totals?.Materials ?? 0m, false, false),
+            new("smr", "СМР (монтаж)", amounts.WorkCost, totals?.Smr ?? 0m, false, smrEditable),
+            new("pnr", "ПНР (пусконаладка)", CostArticleProjection.DisplayCost(pnrCost), pnrAmount, true, !locked),
+            new("trans", "Транспортные", CostArticleProjection.DisplayCost(transportCost), transportAmount, true, !locked),
+            new("consumables", "Расходные материалы", CostArticleProjection.DisplayCost(consumables), null, true, false),
+            new("other", "Прочие расходы", CostArticleProjection.DisplayCost(other), null, true, false),
+            new("reserve", "Непредвиденные", CostArticleProjection.DisplayCost(reserve), null, true, false),
+        };
+        return new CostTotalsData(lines, noCost, vatTop, totals?.VatRate ?? 0m,
+            DisplayVat(totals, vatTop), totals?.Total ?? 0m, locked, smrEditable)
+        {
+            DiscountPercent = totals?.DiscountPercent ?? 0m,
+        };
     }
 
     /// <summary>
