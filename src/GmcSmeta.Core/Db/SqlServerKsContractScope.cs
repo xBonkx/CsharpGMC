@@ -183,7 +183,7 @@ public static class SqlServerKsContractScope
             "SELECT [value] FROM dbo.meta WHERE [key]=@key", conn, transaction))
         {
             marker.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value =
-                $"ks3_opening:{objectId}:{agreementNumber}";
+                OpeningKey(objectId,agreementNumber);
             var json = Convert.ToString(SqlReadCancellation.Scalar(marker, token), CultureInfo.InvariantCulture);
             if (!string.IsNullOrWhiteSpace(json))
                 opening = Ks3OpeningBalance.Parse(json);
@@ -246,6 +246,8 @@ public static class SqlServerKsContractScope
 
     // One query for the three exact persisted originals used by both the
     // normal legal overview and the scoped writer; no second JSON readback.
+    internal static string OpeningKey(long objectId,string agreementNumber) => $"ks3_opening:{objectId}:{agreementNumber}";
+
     private static GroupStorage ReadGroupStorage(SqlConnection conn,SqlTransaction? tx,long id,CancellationToken token)
     {
         var keys=new[]{SqlServerKsExplicitGroups.Key(id),SqlServerKsExplicitGroups.OrderKey(id),SqlServerKsInitialCosts.Key(id)};
@@ -253,16 +255,25 @@ public static class SqlServerKsContractScope
         cmd.Parameters.Add("@ledger",SqlDbType.NVarChar,512).Value=keys[0];
         cmd.Parameters.Add("@order",SqlDbType.NVarChar,512).Value=keys[1];
         cmd.Parameters.Add("@initial",SqlDbType.NVarChar,512).Value=keys[2];
-        var values=new Dictionary<string,string?>(StringComparer.OrdinalIgnoreCase);
         using var registration=SqlReadCancellation.Register(cmd,token);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        var values=ReadStorageValues(reader,token);
+        return new(values.GetValueOrDefault(keys[0]),values.GetValueOrDefault(keys[1]),values.GetValueOrDefault(keys[2]));
+    }
+
+    // Shared exact raw reader. No parsing/re-serialization of stored group,
+    // correction or opening data during an unrelated contract article write.
+    internal static Dictionary<string,string?> ReadStorageValues(System.Data.Common.DbDataReader reader,
+        CancellationToken token)
+    {
+        var values=new Dictionary<string,string?>(StringComparer.OrdinalIgnoreCase);
         while(reader.Read())
         {
             token.ThrowIfCancellationRequested();
             if(!values.TryAdd(reader.GetString(0),reader.IsDBNull(1)?null:reader.GetString(1)))
                 throw new InvalidDataException("Неоднозначная запись данных КС-3.");
         }
-        return new(values.GetValueOrDefault(keys[0]),values.GetValueOrDefault(keys[1]),values.GetValueOrDefault(keys[2]));
+        return values;
     }
 
     // Null means the legacy schema has no legal IDs; an empty map on schema 32
