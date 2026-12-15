@@ -668,7 +668,7 @@ public partial class EstimateView
         var rows = new List<MaterialsRow>();
         token.ThrowIfCancellationRequested();
         var children = data.Positions.Where(p => p.ParentId is not null)
-            .GroupBy(p => p.ParentId!.Value).ToDictionary(g => g.Key, g => g.ToList());
+            .ToLookup(p => p.ParentId!.Value);
         var topBySystem = top.ToLookup(p => p.SystemId);
         var num = 1;
         foreach (var (id, name, isSub, _) in data.Systems)
@@ -684,12 +684,11 @@ public partial class EstimateView
                 token.ThrowIfCancellationRequested();
                 var position = MaterialsPositionRow(p, num.ToString(Ru), labels.GetValueOrDefault(p.SystemId), header);
                 rows.Add(position);
-                if (children.TryGetValue(p.Id, out var kids))
-                    foreach (var kid in kids)
-                    {
-                        token.ThrowIfCancellationRequested();
-                        rows.Add(MaterialsPositionRow(kid, "", labels.GetValueOrDefault(kid.SystemId), position));
-                    }
+                foreach (var kid in children[p.Id])
+                {
+                    token.ThrowIfCancellationRequested();
+                    rows.Add(MaterialsPositionRow(kid, "", labels.GetValueOrDefault(kid.SystemId), position));
+                }
                 num++;
             }
         }
@@ -754,27 +753,25 @@ public partial class EstimateView
         return rows;
     }
 
-    private static List<MaterialsRow> MaterialsMergedRows(List<CostMaterialsPosition> top,
+    private static IEnumerable<MaterialsRow> MaterialsMergedRows(List<CostMaterialsPosition> top,
         Dictionary<long, string> labels, CancellationToken token, MaterialsRow? parent = null)
     {
-        var rows = new List<MaterialsRow>();
         foreach (var ps in GmcSmeta.Core.Domain.MaterialsMerge.Groups(top))
         {
             token.ThrowIfCancellationRequested();
             if (ps.Count == 1)
             {
-                rows.Add(MaterialsPositionRow(ps[0], "", labels.GetValueOrDefault(ps[0].SystemId), parent));
+                yield return MaterialsPositionRow(ps[0], "", labels.GetValueOrDefault(ps[0].SystemId), parent);
                 continue;
             }
             var group = MaterialsMergedHeader(ps, labels, parent);
-            rows.Add(group);
+            yield return group;
             foreach (var p in ps)
             {
                 token.ThrowIfCancellationRequested();
-                rows.Add(MaterialsPositionRow(p, "", labels.GetValueOrDefault(p.SystemId), group));
+                yield return MaterialsPositionRow(p, "", labels.GetValueOrDefault(p.SystemId), group);
             }
         }
-        return rows;
     }
 
     private static MaterialsRow MaterialsSupplierHeader(string supplier,
