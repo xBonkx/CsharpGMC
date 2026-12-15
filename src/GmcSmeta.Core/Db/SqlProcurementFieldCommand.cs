@@ -518,6 +518,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         receipt.Changes.Any(change => !change.Before.Equals(change.After));
 
     internal bool IsMaterialInvoiceFact => materialInvoiceFact;
+    internal bool IsMaterialSupplier => materialSupplier;
 
     public SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
@@ -527,7 +528,9 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
 
     internal SqlWriteReceipt ApplyAndRecord(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
-        if (!materialInvoiceFact) throw new InvalidOperationException("Expected an owned material invoice fact.");
+        if (materialSupplier)
+            return ApplyCore(connection, transaction, intent, recordMaterialSupplier: true);
+        if (!materialInvoiceFact) throw new InvalidOperationException("Expected an owned material invoice fact or supplier.");
         var receipt = ApplyCore(connection, transaction, intent);
         SqlWriteReceiptStore.Record(connection, transaction, intent, receipt);
 
@@ -539,7 +542,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         return receipt;
     }
 
-    private SqlWriteReceipt ApplyCore(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
+    private SqlWriteReceipt ApplyCore(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent,
+        bool recordMaterialSupplier = false)
     {
         RequireIntent(intent);
         var receipt=SqlProcurementFieldSql.Apply(connection, transaction, intent, originals);
@@ -552,6 +556,10 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             // Reuse the authoritative receipt reader inside this transaction:
             // a trigger must not detach the target or change its native parent,
             // source, supplier identity or complete root group before COMMIT.
+            // For the standalone executor, make the journal provisional and
+            // perform the same proof after its INSERT, including own inverses
+            // and no-ops. Direct rollback-only Apply still proves the DML.
+            if (recordMaterialSupplier) SqlWriteReceiptStore.Record(connection, transaction, intent, receipt);
             var current = ReadRequestReceiptValues(connection, transaction, ContractId, default);
             if (receipt.Changes.Any(change => !current.TryGetValue(change.Target, out var value) ||
                     !change.After.Equals(value)))
