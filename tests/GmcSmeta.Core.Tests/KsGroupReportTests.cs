@@ -121,6 +121,58 @@ public sealed class KsGroupReportTests
     }
 
     [Fact]
+    public void PersistedDeductionsRequireExactLegalMemberAndDate()
+    {
+        var scope = Example();
+        var deductions = new Ks3Deductions(12.34m, 5.67m);
+        var date = new DateTime(2026, 1, 25);
+        var ledger = new KsExplicitGroups(1, new[]
+        {
+            new KsExplicitGroup("2", new[] { new KsExplicitGroupMember(2, 10),
+                new KsExplicitGroupMember(3, 11) }, date) { Deductions = deductions }
+        });
+        scope = ledger.Apply(scope);
+        var report = KsGroupReport.Calculate(scope, "2");
+        Assert.Equal(deductions, report.Deductions);
+        Assert.Equal(591.99m, deductions.Payable(report.PeriodGross));
+        Assert.Null(KsGroupReport.Calculate(scope, "2", selectedDocumentOnly: true).Deductions);
+
+        foreach (var changed in new[]
+        {
+            scope.Acts.Select(a => a.Id == 3 ? a with { ContractId = 10 } : a).ToArray(),
+            scope.Acts.Select(a => a.Id == 3 ? a with { ExplicitKs3Date = date.AddDays(1) } : a).ToArray(),
+            scope.Acts.Select(a => a.Id == 3 ? a with { ExplicitKs3Group = null } : a).ToArray(),
+            scope.Acts.Select(a => a.Id == 3 ? a with { PreviewKs3Group = "2" } : a).ToArray(),
+            scope.Acts.Where(a => a.Id != 3).ToArray()
+        })
+            Assert.Throws<InvalidOperationException>(() => KsGroupReport.Calculate(scope with { Acts = changed }, "2"));
+    }
+
+    [Fact]
+    public void GroupKeepsCanonicalDiscountAndManualPayableAmounts()
+    {
+        var scope = Example();
+        var discounted = KsFinancialPolicy.Calculate(100m, 20m, 0m, 0m, 22m, true,
+            discountPercent: 10m);
+        var manual = KsFinancialPolicy.Calculate(100m, 20m, 0m, 0m, 20m, false,
+            manualTotalCents: 10001);
+        var acts = new[]
+        {
+            Act(2, "2.1", new DateTime(2026, 1, 22), discounted.Gross,
+                discounted.Ks3Net, discounted.Vat, 10) with { VatOnTop = true, DiscountPercent = 10m },
+            Act(3, "2.2", new DateTime(2026, 1, 22), manual.Gross,
+                manual.Ks3Net, manual.Vat, 11) with { VatRate = 20m, ManualTotalCents = 10001 }
+        };
+        var report = KsGroupReport.Calculate(scope with { Acts = acts }, "2");
+        Assert.Equal(231.77m, report.PeriodGross);
+        Assert.Equal(43.07m, report.PeriodVat);
+        Assert.Equal(188.70m, report.PeriodNet);
+        Assert.Equal(report.PeriodGross, report.PeriodNet + report.PeriodVat);
+        Assert.Equal(report.PeriodNet, report.YearNet);
+        Assert.Equal(report.PeriodNet, report.SinceStartNet);
+    }
+
+    [Fact]
     public void DocumentExportKeepsOnlyLocalCurrentActsButLegalAgreementHistory()
     {
         var scope = Example();

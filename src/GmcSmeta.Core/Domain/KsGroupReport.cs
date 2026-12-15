@@ -67,7 +67,7 @@ public sealed record KsGroupReport(
             var group = _groups[index];
             return _previousGroups[index] = new KsPreviousGroup(group.Key,
                 group.Date, group.Acts.Sum(a => a.Ks3Net),
-                group.Acts.Sum(a => a.Vat), group.Acts.Sum(a => a.Total));
+                group.Acts.Sum(a => a.Vat), group.Total);
         }
 
         public KsGroupReport Group(string groupKey, bool selectedDocumentOnly = false)
@@ -99,10 +99,25 @@ public sealed record KsGroupReport(
                 cumulative?.SinceStartGross ?? (net + previous.Sum(p => p.Net) + initial.StartNet),
                 acts, previous, cumulative is not null)
             {
-                Deductions = !selectedDocumentOnly ? _scope.ExplicitGroups.Groups
-                    .SingleOrDefault(g => g.Number == groupKey &&
-                        g.Members.Select(m => m.ActId).ToHashSet().SetEquals(acts.Select(a => a.Id)))?.Deductions : null
+                Deductions = selectedDocumentOnly ? null : ExactDeductions(current)
             };
+        }
+
+        // A report can also be constructed from a draft projection. Do not
+        // silently apply a persisted monetary deduction to another owner/date,
+        // or silently drop a nonzero deduction on a mismatched projection.
+        private Ks3Deductions? ExactDeductions(KsWorkspaceProjection.Ks3Group group)
+        {
+            var saved = _scope.ExplicitGroups.Groups.SingleOrDefault(g => g.Number == group.Key);
+            if (saved?.Deductions is not { } deductions) return null;
+            var exact = saved.Members.Length == group.Acts.Count &&
+                saved.Members.Select(m => (m.ActId, m.ContractId)).ToHashSet()
+                    .SetEquals(group.Acts.Select(a => (a.Id, a.ContractId))) &&
+                group.Acts.All(a => a.ExplicitKs3Group == saved.Number &&
+                    a.ExplicitKs3Date == saved.Date?.Date && a.PreviewKs3Group is null);
+            if (exact) return deductions;
+            if (deductions.IsEmpty) return null; // a draft preview may change empty membership
+            throw new InvalidOperationException("Состав или дата КС-3 с удержаниями изменились. Обновите список актов.");
         }
 
         /// <summary>Single KS-2/KS-3, not the whole numbered group.
