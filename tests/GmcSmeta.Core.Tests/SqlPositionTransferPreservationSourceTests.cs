@@ -73,4 +73,32 @@ public sealed class SqlPositionTransferPreservationSourceTests
         Assert.Contains(string.Join(",", operands.Split(',').Select(x => $"p.{x}")),readback);
 
     }
+    [Fact]
+    public void TransferAlsoProvesUntouchedPeerFormulasAfterTransferAndAuditTriggers()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlPositionTransferCommand.cs"));
+        var capture = source.IndexOf("INSERT @peer_formulas", StringComparison.Ordinal);
+        var update = source.IndexOf("UPDATE p SET system_id=", StringComparison.Ordinal);
+        var audit = source.IndexOf("INSERT dbo.change_log", StringComparison.Ordinal);
+        var proof = source.IndexOf("FROM @peer_formulas original", StringComparison.Ordinal);
+        var execute = source.IndexOf("update.ExecuteNonQuery()", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && update > capture && audit > update && proof > audit && execute > proof);
+        var snapshot = source[capture..update];
+        Assert.Contains("JOIN dbo.positions p ON p.id=v.id", snapshot);
+        Assert.Contains("v.old_system=v.next_system AND v.old_order=v.next_order", snapshot);
+        Assert.Contains("touched.system_id=v.old_system", snapshot);
+        Assert.Contains("old_system<>next_system", snapshot);
+        Assert.Contains("exclusiveContract: true", source);
+        Assert.Contains("CONVERT(varbinary(max),p.formulas)", snapshot);
+        var readback = source[proof..execute];
+        Assert.Contains("LEFT JOIN dbo.positions p ON p.id=original.id", readback);
+        Assert.Contains("WHERE p.id IS NULL OR EXISTS", readback);
+        Assert.Contains("SELECT DATALENGTH(original.formula_bytes),original.formula_bytes", readback);
+        Assert.Contains("EXCEPT", readback);
+        Assert.Contains("SELECT DATALENGTH(p.formulas),CONVERT(varbinary(max),p.formulas)", readback);
+    }
+
 }

@@ -31,13 +31,29 @@ public sealed class AgreementCardMembershipTests
         SqlServerWorkspace.AgreementCardDocument[] displayed=
         [
             new(Document(1,9,"main",44,true) with { Locked=true },""),
-            new(Document(2,9,"dop",44,true),""),
+            new(Document(2,9,"dop",44,true) with { BaseContractId=1 },""),
         ];
-        SqlServerWorkspace.RequireSameAgreementDocuments(displayed,new HashSet<long>{2,1});
+        SqlServerWorkspace.RequireSameAgreementDocuments(displayed,new HashSet<(long, string, int?, int?)>{(2,"dop",1,null),(1,"main",null,null)});
         Assert.Throws<DBConcurrencyException>(() =>
-            SqlServerWorkspace.RequireSameAgreementDocuments(displayed,new HashSet<long>{1,3}));
+            SqlServerWorkspace.RequireSameAgreementDocuments(displayed,new HashSet<(long, string, int?, int?)>{(1,"main",null,null),(3,"dop",null,null)}));
         Assert.Throws<DBConcurrencyException>(() =>
-            SqlServerWorkspace.RequireSameAgreementDocuments(displayed,new HashSet<long>{2}));
+            SqlServerWorkspace.RequireSameAgreementDocuments(displayed,new HashSet<(long, string, int?, int?)>{(2,"dop",1,null)}));
+    }
+
+    [Theory]
+    [InlineData("dop", null, null)]
+    [InlineData("MAIN", null, null)]
+    [InlineData("main ", null, null)]
+    [InlineData("main", 0, null)]
+    [InlineData("main", 12, null)]
+    [InlineData("main", null, 0)]
+    [InlineData("main", null, 12)]
+    public void SameDocumentIdWithDifferentRoleOrNullablePeerIsRejected(string kind, int? baseId, int? stageOf)
+    {
+        SqlServerWorkspace.AgreementCardDocument[] displayed = [new(Document(1,9,"main",44,true),"")];
+        Assert.Throws<DBConcurrencyException>(() =>
+            SqlServerWorkspace.RequireSameAgreementDocuments(displayed,
+                new HashSet<(long, string, int?, int?)> { (1,kind,baseId,stageOf) }));
     }
 
     private static DocRow Document(int id,int owner,string kind,long? linked,bool active) =>

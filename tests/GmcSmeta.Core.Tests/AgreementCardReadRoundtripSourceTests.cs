@@ -40,7 +40,7 @@ public sealed class AgreementCardReadRoundtripSourceTests
         Assert.Contains(": Companies(conn, token).ToDictionary(c => c.Id, c => c.Name)", code);
         Assert.Contains("revision == SqlServerDatabase.Revision(conn)", code);
         Assert.Contains("IsAgreementCardDocument(d, objectId, enabled, selected?.Id)", code);
-        Assert.DoesNotContain("ReadAgreementDocumentIds(conn, objectId, selected.Id, tx, token)", code);
+        Assert.DoesNotContain("ReadAgreementDocumentLinks(conn, objectId, selected.Id, tx, token)", code);
         Assert.DoesNotContain("SqlServerAgreements.Read(conn, objectId)", code);
         Assert.Single(code.Split("SqlServerAgreements.Companies(conn, tx, token)").Skip(1));
     }
@@ -73,8 +73,8 @@ public sealed class AgreementCardReadRoundtripSourceTests
         Assert.Contains("c.agreement_id=a.id", card);
         Assert.Contains("DATALENGTH(CONVERT(nvarchar(max),c.kind))", card);
         var scope = Source("SqlServerWorkspace.AgreementCardScope.cs");
-        Assert.Contains("RequireSameAgreementDocuments(original.Documents, ReadAgreementDocumentIds(conn, objectId, legal.Id, original.Documents.Count, tx)",scope);
-        Assert.Contains("!current.SetEquals(displayed.Select(d => (long)d.Document.Id))", scope);
+        Assert.Contains("RequireSameAgreementDocuments(original.Documents, ReadAgreementDocumentLinks(conn, objectId, legal.Id, original.Documents.Count, tx)",scope);
+        Assert.Contains("!current.SetEquals(displayed.Select(d =>", scope);
     }
 
     [Fact]
@@ -86,7 +86,7 @@ public sealed class AgreementCardReadRoundtripSourceTests
         Assert.Contains("WHERE a.object_id=@object AND a.id=@legal AND a.archived=0", card);
         Assert.Contains("if (!reader.Read())", card);
         Assert.Contains("if (reader.IsDBNull(0)) continue;", card);
-        const string terminal = "RequireSameAgreementDocuments(original.Documents, ReadAgreementDocumentIds(conn, objectId, existing.Id, original.Documents.Count, tx))";
+        const string terminal = "RequireSameAgreementDocuments(original.Documents, ReadAgreementDocumentLinks(conn, objectId, existing.Id, original.Documents.Count, tx))";
         var check = card.IndexOf(terminal, StringComparison.Ordinal);
         Assert.True(check > card.IndexOf("BumpRevision(conn, tx);", StringComparison.Ordinal));
         Assert.True(check < card.IndexOf("tx.Commit();", StringComparison.Ordinal));
@@ -104,6 +104,18 @@ public sealed class AgreementCardReadRoundtripSourceTests
         Assert.Contains("DATALENGTH(CONVERT(nvarchar(max),c.kind))", card);
         Assert.Contains("CONVERT(varbinary(max),CONVERT(nvarchar(max),c.kind))", card);
         Assert.Contains("SqlInteger.ReadInt64(reader, 1) != objectId", card);
+    }
+
+    [Fact]
+    public void MembershipProofReadsDocumentRoleInTheSameBoundedQuery()
+    {
+        var card = Source("SqlServerWorkspace.AgreementCard.cs");
+        Assert.Contains("SELECT TOP (@limit) c.id,c.object_id,c.kind,c.base_contract_id,c.stage_of", card);
+        Assert.Contains("links.Add((SqlInteger.ReadInt64(reader, 0), reader.GetString(2),", card);
+        Assert.Contains("reader.IsDBNull(3) ? null : SqlInteger.ReadInt32(reader, 3)", card);
+        Assert.Contains("reader.IsDBNull(4) ? null : SqlInteger.ReadInt32(reader, 4)", card);
+        var scope = Source("SqlServerWorkspace.AgreementCardScope.cs");
+        Assert.Contains("((long)d.Document.Id, d.Document.Kind, d.Document.BaseContractId, d.Document.StageOf)", scope);
     }
 
     [Fact]

@@ -106,6 +106,20 @@ internal sealed class SqlPositionTransferCommand : ISqlWriteAdapter
                 WHERE s.id IS NULL OR s.contract_id<>@contract)
               THROW 51006, 'Position transfer destination changed', 1;
             """ + SqlPositionTransferGuard.ScopedFailureSql + """
+            -- Protect stationary neighbors in the sections this move/inverse
+            -- crosses. KP formulas are row-local; a transfer must not let its
+            -- DML or audit trigger rewrite a neighbor's native expression.
+            -- Reuse the bounded staging and the existing contract fence.
+            DECLARE @peer_formulas TABLE(id bigint PRIMARY KEY,formula_bytes varbinary(max) NULL);
+            INSERT @peer_formulas(id,formula_bytes)
+            SELECT p.id,CONVERT(varbinary(max),p.formulas)
+            FROM #scoped_transfer_input v JOIN dbo.positions p ON p.id=v.id
+            JOIN (
+                SELECT old_system AS system_id FROM #scoped_transfer_input WHERE old_system<>next_system
+                UNION
+                SELECT next_system FROM #scoped_transfer_input WHERE old_system<>next_system
+            ) touched ON touched.system_id=v.old_system
+            WHERE v.old_system=v.next_system AND v.old_order=v.next_order;
             -- OUTPUT captures only the exact rows physically updated, before
             -- any AFTER trigger. It is not proof of their final values.
             DECLARE @affected int=(SELECT COUNT(*) FROM #scoped_transfer_input WHERE old_system<>next_system OR old_order<>next_order);
@@ -142,6 +156,15 @@ internal sealed class SqlPositionTransferCommand : ISqlWriteAdapter
                         p.qty,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost
                 )
             ) THROW 51007, 'Position transfer changed preserved row data', 1;
+            IF EXISTS (
+                SELECT 1 FROM @peer_formulas original
+                LEFT JOIN dbo.positions p ON p.id=original.id
+                WHERE p.id IS NULL OR EXISTS (
+                    SELECT DATALENGTH(original.formula_bytes),original.formula_bytes
+                    EXCEPT
+                    SELECT DATALENGTH(p.formulas),CONVERT(varbinary(max),p.formulas)
+                )
+            ) THROW 51007, 'Position transfer changed peer formulas', 1;
             """, conn, tx))
         {
             update.Parameters.Add("@count", SqlDbType.Int).Value = original.Rows.Count;

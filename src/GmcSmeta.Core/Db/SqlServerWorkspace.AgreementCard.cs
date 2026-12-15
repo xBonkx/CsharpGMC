@@ -127,11 +127,11 @@ public static partial class SqlServerWorkspace
         (!legalEnabled || (selectedLegalId is long legal &&
             row.LegalIdentity is { ActiveCard: true } identity && identity.AgreementId == legal));
 
-    private static HashSet<long> ReadAgreementDocumentIds(SqlConnection conn, long objectId, long legalId,
+    private static HashSet<(long Id, string Kind, int? BaseContractId, int? StageOf)> ReadAgreementDocumentLinks(SqlConnection conn, long objectId, long legalId,
         int expectedCount, SqlTransaction tx)
     {
         using var cmd = new SqlCommand(
-            "SELECT TOP (@limit) c.id,c.object_id FROM dbo.agreements a " +
+            "SELECT TOP (@limit) c.id,c.object_id,c.kind,c.base_contract_id,c.stage_of FROM dbo.agreements a " +
             "JOIN dbo.objects o ON o.id=a.object_id AND o.archived=0 " +
             "LEFT JOIN dbo.contracts c ON c.agreement_id=a.id " +
             "AND c.kind IN (N'main',N'dop') AND (" +
@@ -147,7 +147,7 @@ public static partial class SqlServerWorkspace
         // the legal card or its active owner no longer matches.
         if (!reader.Read())
             throw new DBConcurrencyException("Договор удалён, архивирован или относится к другому объекту.");
-        var ids = new HashSet<long>();
+        var links = new HashSet<(long Id, string Kind, int? BaseContractId, int? StageOf)>();
         do
         {
             if (reader.IsDBNull(0)) continue;
@@ -155,9 +155,11 @@ public static partial class SqlServerWorkspace
             // the display. They are inconsistent and must fail closed.
             if (reader.IsDBNull(1) || SqlInteger.ReadInt64(reader, 1) != objectId)
                 throw new DBConcurrencyException("Документ юридической карточки относится к другому объекту.");
-            ids.Add(SqlInteger.ReadInt64(reader, 0));
+            links.Add((SqlInteger.ReadInt64(reader, 0), reader.GetString(2),
+                reader.IsDBNull(3) ? null : SqlInteger.ReadInt32(reader, 3),
+                reader.IsDBNull(4) ? null : SqlInteger.ReadInt32(reader, 4)));
         } while (reader.Read());
-        return ids;
+        return links;
     }
 
     // One transaction for ordinary card properties and all shared print fields.
@@ -225,7 +227,7 @@ public static partial class SqlServerWorkspace
         {
             if (savedLegalId != existing.Id)
                 throw new DBConcurrencyException("Изменился идентификатор юридической карточки.");
-            RequireSameAgreementDocuments(original.Documents, ReadAgreementDocumentIds(conn, objectId, existing.Id, original.Documents.Count, tx));
+            RequireSameAgreementDocuments(original.Documents, ReadAgreementDocumentLinks(conn, objectId, existing.Id, original.Documents.Count, tx));
         }
         tx.Commit();
         return savedLegalId;

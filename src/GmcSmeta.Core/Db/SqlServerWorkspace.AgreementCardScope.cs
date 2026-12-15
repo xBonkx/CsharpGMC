@@ -44,7 +44,7 @@ public static partial class SqlServerWorkspace
             if (SqlServerAgreements.ReadEnabled(conn, objectId, tx)
                 .SingleOrDefault(a => a.Id == legal.Id) != original.SelectedLegal)
                 throw new DBConcurrencyException(changed);
-            RequireSameAgreementDocuments(original.Documents, ReadAgreementDocumentIds(conn, objectId, legal.Id, original.Documents.Count, tx));
+            RequireSameAgreementDocuments(original.Documents, ReadAgreementDocumentLinks(conn, objectId, legal.Id, original.Documents.Count, tx));
         }
 
         // Signatory defaults are populated from the displayed company list.
@@ -60,9 +60,10 @@ public static partial class SqlServerWorkspace
     }
 
     internal static void RequireSameAgreementDocuments(IReadOnlyCollection<AgreementCardDocument> displayed,
-        IReadOnlySet<long> current)
+        IReadOnlySet<(long Id, string Kind, int? BaseContractId, int? StageOf)> current)
     {
-        if (current.Count != displayed.Count || !current.SetEquals(displayed.Select(d => (long)d.Document.Id)))
+        if (current.Count != displayed.Count || !current.SetEquals(displayed.Select(d =>
+            ((long)d.Document.Id, d.Document.Kind, d.Document.BaseContractId, d.Document.StageOf))))
             throw new DBConcurrencyException("Состав документов юридической карточки изменился. Откройте карточку заново.");
     }
 }
