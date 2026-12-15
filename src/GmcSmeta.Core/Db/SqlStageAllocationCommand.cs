@@ -190,13 +190,14 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     });
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs, string nonce, long fullId, long stageId,
-        IEnumerable<long> sourceIds, CancellationToken token = default) =>
-        CaptureOwnedSelectionAsync(cs, nonce, fullId, [stageId], sourceIds, token);
+        IEnumerable<long> sourceIds, CancellationToken token = default, SqlWriteFeedCursor? displayed = null) =>
+        CaptureOwnedSelectionAsync(cs, nonce, fullId, [stageId], sourceIds, token, displayed);
 
     // Empty target list means all normal stages; null selected IDs means
     // the whole parent. Both memberships are captured in the same Snapshot.
     internal static Task<Original> CaptureOwnedSelectionAsync(string cs, string nonce, long fullId,
-        IEnumerable<long> targetStages, IEnumerable<long>? sourceIds, CancellationToken token = default)
+        IEnumerable<long> targetStages, IEnumerable<long>? sourceIds, CancellationToken token = default,
+        SqlWriteFeedCursor? displayed = null)
     {
         var stages = targetStages.Take(201).OrderBy(id => id).ToArray();
         if (stages.Length > 200 || stages.Any(id => id <= 0) || stages.Distinct().Count() != stages.Length)
@@ -207,7 +208,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             throw new ArgumentException("Недопустимый состав выделенных позиций.");
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
-            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
+            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
             return Read(conn, tx, fullId, stages, ids, ct);
         }, token);
     }
