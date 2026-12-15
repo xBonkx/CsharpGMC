@@ -171,12 +171,17 @@ public partial class ActsEditorView
 
     private static Task<ActLoadSnapshot> ReadOwnedActSnapshotAsync(string cs,string nonce,int contractId,
         long requestedId,bool exactRequested,bool editable,CancellationToken token,SqlWriteFeedCursor? displayed=null,
-        SqlWriteFeedCursor? probeCursor=null,IReadOnlySet<string>? probeKinds=null,OwnedLinkedAct? linked=null)
+        SqlWriteFeedCursor? probeCursor=null,IReadOnlySet<string>? probeKinds=null,OwnedLinkedAct? linked=null,
+        SqlWriteFeedCursor? ownerCursor=null)
     {
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed,probeCursor,probeKinds);
             var cursor=checkpoint.Cursor;
+            // A full reread may recover expired feed history, but must not
+            // silently attach an existing editor to a different generation.
+            if (cursor.IsPartial || ownerCursor is not null && !cursor.IsCompletedContinuationOf(ownerCursor))
+                throw new SqlWriteDependencyException("Изменилось поколение журнала КС-2. Откройте рабочее пространство заново.");
             if (linked is { } target)
             {
                 if (editable || !exactRequested || contractId != target.SourceDocumentId || requestedId != target.ActId ||
@@ -317,6 +322,8 @@ public partial class ActsEditorView
         var exactRequested = _exactOverviewActId == requested || (_scopedReadNonce is not null && requested > 0);
         var scopedNonce = _scopedReadNonce;
         var scopedEditable = _scopedEditable;
+        var ownerCursor = _scopedActFeedCursor ?? ScopedReadCursor;
+        var linked = _ownedLinkedAct;
         ScopedReadCursor = null;
         _scopedInputs = null;
         _scopedCreationEnabled=false;
@@ -335,9 +342,13 @@ public partial class ActsEditorView
             var loaded = prefetched ?? (scopedNonce is null
                 ? await Task.Run(() => ReadActSnapshot(connectionString, contractId,
                     requested, cachedActs, cachedRevision, token, cachedContext, exactRequested), token)
-                : await ReadOwnedActSnapshotAsync(connectionString,scopedNonce,contractId,requested,exactRequested,scopedEditable,token,linked:_ownedLinkedAct));
+                : await ReadOwnedActSnapshotAsync(connectionString,scopedNonce,contractId,requested,exactRequested,scopedEditable,token,displayed:ownerCursor,linked:linked));
             if (token.IsCancellationRequested || generation != _actLoadGeneration || contractId != _contractId ||
-                connectionString != _connectionString) return;
+                connectionString != _connectionString || scopedNonce != _scopedReadNonce ||
+                scopedEditable != _scopedEditable || !ReferenceEquals(linked, _ownedLinkedAct)) return;
+            if (scopedNonce is not null && (loaded.ScopedCursor is not { IsPartial:false } next ||
+                ownerCursor is not null && !next.IsCompletedContinuationOf(ownerCursor)))
+                throw new SqlWriteDependencyException("Изменилось поколение журнала КС-2. Откройте рабочее пространство заново.");
             _building = true;
             ClearActSheetState();
             _acts = loaded.Acts;
@@ -378,6 +389,9 @@ public partial class ActsEditorView
             _loadFailed = true;
             _contractLocked = true;
             _actReadContext = null;
+            ScopedReadCursor = null;
+            _scopedInputs = null;
+            _scopedCreationEnabled = false;
             _actId = requested; // Retry the requested act, not the retained old one.
             ShowActUnavailable(ex.Message);
             EndActLoadingPresentation();
