@@ -56,7 +56,7 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("if (loaded.ReusePublished)", feed);
         Assert.Contains("prefetched: loaded", feed);
         Assert.Contains("new ScopedPending(command,input,direction,ScopedReadCursor!)", scoped);
-        Assert.Contains("previousHistory?.IsCompletedContinuationOf(pending.Cursor)==true", scoped);
+        Assert.Contains("previousHistory?.IsCompletedContinuationOf(pending.Cursor)!=true", scoped);
         var historyMethod=scoped[scoped.IndexOf("internal Task ApplyScopedHistoryAsync",StringComparison.Ordinal)..
             scoped.IndexOf("private Task BeginScopedActWrite",StringComparison.Ordinal)];
         Assert.Contains("_scopedHistoryActId!=_actId",historyMethod);
