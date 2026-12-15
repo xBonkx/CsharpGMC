@@ -147,9 +147,11 @@ public partial class EstimateView
                 catch (SqlWriteDependencyException) { /* wider import graphs remain unadmitted */ }
             var cells = (metadata.Kind is "kp" or "main" or "dop") && !metadata.StageRest
                 ? ReadScopedCells(conn, tx, nonce, _contractId, document, ct,
-                    includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field is "cost_note" or "cost_color") == true,
+                    includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field == "cost_note" ||
+                        c.Target.Field == "cost_color" && pending.Adapter is not SqlSchema32NoteCommand { IsEstimateColorSelection: true }) == true,
                     expectedEpoch: cursor.ProtocolEpoch, noteOnly: metadata.Kind != "kp" || metadata.IsStage,
-                    componentNumericIds: (pending?.Adapter as SqlPurchasePriceKeyCommand)?.ComponentPositionIds) : null;
+                    componentNumericIds: (pending?.Adapter as SqlPurchasePriceKeyCommand)?.ComponentPositionIds,
+                    includeEstimateColor: !metadata.IsStage && !cursor.IsPartial) : null;
             IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? positionInserts = null;
             if (enabled.Contains(SqlRootPositionInsertCommand.FixtureKind) &&
                 structureIdentity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null, Form: "" } &&
@@ -301,6 +303,7 @@ public partial class EstimateView
         // while a stage readback/command still owns the displayed snapshot.
         var adapter = steps[^1].Command.Adapter;
         if (_scopedFeedKinds?.Contains(adapter.Kind) != true) return false;
+        if (adapter is SqlSchema32NoteCommand { IsEstimateColorSelection: true } && !ScopedInlineNoteReady) return false;
         if (IsScopedStageCommand(adapter) &&
             (!CanTransferDocument || _inlineStageCommandBusy || _stageEditSession is not null))
             return false;
@@ -311,7 +314,8 @@ public partial class EstimateView
             // Customer notes and the other text fields remain prohibited.
             SqlSchema32NoteCommand => steps[^1].Command.Intent.Changes.Any(change =>
                 change.Target.Entity != SqlWriteEntity.Position ||
-                change.Target.Field is not ("cost_note" or "cost_color")),
+                change.Target.Field is not ("cost_note" or "cost_color")) ||
+                steps[^1].Command.Intent.Expectations.Any(e => e.Target.Field == "locked" && e.Expected.Value is false),
             SqlTotalsArticleCommand => steps[^1].Command.Intent.Changes.Any(change =>
                 change.Target.Field != "transport_note" &&
                 (!SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var article) ||
@@ -340,6 +344,30 @@ public partial class EstimateView
         var previous = (undo ? _scopedUndo : _scopedRedo)[^1];
         try
         {
+            if (previous.Command.Adapter is SqlSchema32NoteCommand { IsEstimateColorSelection: true } palette)
+            {
+                var snapshot = _estimate;
+                var cursor = _scopedCursor;
+                var nonce = _scopedReadNonce;
+                var connection = _sqlConnectionString;
+                var mode = _visibleEstimateMode;
+                var inlineStages = _inlineStagesOn;
+                var stageSnapshot = inlineStages ? _inlineStagesData : null;
+                var session = _scopedSession;
+                var paletteOperation = Guid.NewGuid();
+                bool Current() => ScopedHistoryReady(undo) && ReferenceEquals(snapshot, _estimate) &&
+                    ReferenceEquals(cursor, _scopedCursor) && nonce == _scopedReadNonce &&
+                    connection == _sqlConnectionString && mode == _visibleEstimateMode &&
+                    inlineStages == _inlineStagesOn &&
+                    ReferenceEquals(stageSnapshot, _inlineStagesOn ? _inlineStagesData : null) &&
+                    ReferenceEquals(previous.Command, (undo ? _scopedUndo : _scopedRedo)[^1].Command);
+                await RunScopedPalettePreparationAsync(
+                    () => PrepareInverse(palette.CreateInverse(session, previous.Result, paletteOperation)), Current,
+                    command => SubmitScopedEstimateAsync(command, undo ? "Отмена цвета" : "Повтор цвета",
+                        "cost_color", "Точная операция истории цвета (не повторять как одну заливку).", undo ? -1 : 1,
+                        recoveryPositions: command.Intent.Changes.Select(change => change.Target.Id).ToArray()));
+                return;
+            }
             if (await TryRunScopedRootHistoryAsync(undo, previous)) return;
             var operation = Guid.NewGuid();
             var prepared = previous.Command.Adapter switch
@@ -439,6 +467,16 @@ public partial class EstimateView
         {
             history.Add((prepared, confirmed));
             if (history.Count > UndoManager.MaxSteps) history.RemoveAt(0);
+            // A large palette retains many immutable scope/intent objects.
+            // Keep at least the latest step and a contiguous suffix, not
+            // scattered history. Ordinary small history retains 30 steps.
+            // This is a conservative weight budget, not measured heap bytes.
+            while (history.Count > 1 && history.Any(step => step.Command.Adapter is
+                       SqlSchema32NoteCommand { IsEstimateColorSelection: true } &&
+                       step.Command.Intent.Changes.Count > SqlNoteWriteSql.InlineEstimateColorLimit) &&
+                   history.Sum(step => (long)step.Command.Intent.EncodedPayloadBytes +
+                       256L * step.Command.ExecutionScope.Requests.Count) > SqlWriteBinaryCodec.MaxPayloadBytes)
+                history.RemoveAt(0);
         }
     }
 
@@ -539,7 +577,8 @@ public partial class EstimateView
         _scopedWritePending = true;
         var pending = Interlocked.Increment(ref _pendingWrites);
         InvalidateSparseReadback(); // structural financial edit: full reload
-        if (_inlineStagesOn && (IsScopedStageCommand(prepared.Adapter) || prepared.Adapter is SqlPositionOrderCommand) &&
+        if (_inlineStagesOn && (IsScopedStageCommand(prepared.Adapter) || prepared.Adapter is SqlPositionOrderCommand ||
+                prepared.Adapter is SqlSchema32NoteCommand { IsEstimateColorSelection: true }) &&
             (prepared.Adapter is not SqlStageRestoreCommand stage || stage.AffectsLiveContract(_contractId)))
         {
             _stageReadbackRequired = true;
