@@ -205,8 +205,14 @@ public static class SqlServerAttachments
     private static (string Folder, bool Archived, long ObjectId) ReadContextRow(DbDataReader reader) =>
         (reader.GetString(0), reader.IsDBNull(1) || Convert.ToBoolean(reader.GetValue(1)), SqlInteger.ReadInt64(reader, 2));
 
-    internal static SqlWriteScopePlan MutationScope(long objectId, long contractId, SqlWriteTarget target) => new([
+    internal static SqlWriteScopePlan MutationScope(long objectId, long contractId, SqlWriteTarget target,
+        bool readsFolder = false) => new([
         new(new(SqlWriteEntity.Object, objectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
+        // Registration validates the native object folder; metadata-only
+        // changes do not depend on it. Match the existing object header fence.
+        ..(readsFolder ? new[] { new SqlWriteScopeRequest(
+            new(SqlWriteEntity.Object, objectId, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared) }
+            : Array.Empty<SqlWriteScopeRequest>()),
         new(new(SqlWriteEntity.Contract, contractId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
         new(new(SqlWriteEntity.Contract, contractId, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared),
         new(new(SqlWriteEntity.Contract, contractId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared),
