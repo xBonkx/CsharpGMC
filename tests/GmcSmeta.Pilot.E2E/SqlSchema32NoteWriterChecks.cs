@@ -906,6 +906,47 @@ internal static class SqlSchema32NoteWriterChecks
             ComponentNote(childId).OriginalNote.Equals(childOriginal.OriginalNote) &&
             ComponentNote(parentId).OriginalNote.Equals(parentOriginal.OriginalNote),
             "KP root/component color inverse lost native originals or changed notes.");
+        var sectionId=componentColors[0].SystemId;
+        SqlNoteWriteBaseline[] sectionColors;
+        using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            var ids=new List<long>();
+            using(var query=new SqlCommand("""
+                SELECT id FROM dbo.positions WHERE system_id=@system AND parent_id IS NULL
+                  AND ISNULL(out_of_kp,0)=0 ORDER BY id;
+                """,conn,tx))
+            {
+                query.Parameters.Add("@system",SqlDbType.BigInt).Value=sectionId;
+                using var reader=query.ExecuteReader();
+                while(reader.Read()) ids.Add(SqlInteger.ReadInt64(reader,0));
+            }
+            Check(ids.Count==2 && ids.Contains(parentId),"Missing exact section color fixture.");
+            sectionColors=SqlPlainPositionRead.ReadSchema32Notes(conn,tx,
+                ids.Select(id=>((long)reorderContract,id)).ToArray(),field:"cost_color",requireUnsignedColor:true).ToArray();
+            tx.Commit();
+        }
+        SqlSchema32NoteCommand SectionPaint(SqlNoteWriteBaseline[] originals)
+        {
+            var proof=SqlCostGroupOriginal.FromOwnedEstimateColors(originals,[],[sectionId]);
+            return SqlSchema32NoteCommand.CreateGroup(nonce,originals,Guid.NewGuid(),session,
+                originals.ToDictionary(o=>o.PositionId,_=>"#ABCDEF"),Guid.NewGuid(),proof,requireUnsignedColor:true);
+        }
+        var incompleteSection=SectionPaint([sectionColors[0]]);
+        Check(Execute(incompleteSection).State==SqlWriteExecutionState.Rejected,
+            "Incomplete singleton section selector accepted an undisplayed root.");
+        var sectionPaint=SectionPaint(sectionColors);
+        var sectionAck=Execute(sectionPaint);
+        Check(SqlWriteReceipt.IsConfirmed(session,sectionPaint.Intent,sectionAck) &&
+            CaptureKpColors(reorderContract,sectionColors.Select(o=>o.PositionId).ToArray())
+                .All(o=>Equals(o.OriginalNote.Value,"#ABCDEF")) &&
+            CaptureKpColors(reorderContract,childId).Single().OriginalNote.Equals(componentColors[1].OriginalNote),
+            "Complete section color changed the component or missed a root.");
+        var sectionUndo=sectionPaint.CreateInverse(session,sectionAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,sectionUndo.Intent,Execute(sectionUndo)) &&
+            CaptureKpColors(reorderContract,sectionColors.Select(o=>o.PositionId).ToArray())
+                .Select(o=>o.OriginalNote).SequenceEqual(sectionColors.Select(o=>o.OriginalNote)),
+            "Section color inverse lost native originals.");
         Pass("s1_schema32_kp_color_root_component_procurement_exact_inverse");
         // Material formatting is a separate capability: capture both fields
         // in one Snapshot, keep the exact parent and use the same local inverse.
