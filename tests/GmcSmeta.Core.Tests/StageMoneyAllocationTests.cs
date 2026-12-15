@@ -90,6 +90,29 @@ public sealed class StageMoneyAllocationTests
     }
 
     [Fact]
+    public void StageLifecyclePreservesIndependentNativeParentMoneyWithoutChangingIntentDigest()
+    {
+        static SqlWriteValue V(object? value) => SqlWriteValue.From(value);
+        var before = new SqlStageTargetCommand.NativeMoney(V("sum"), V(100d), V(20d), [], false)
+        { ParentPnr = V(null), ParentPercent = V(7d) };
+        var allowed = before with { Smr = V(110d) };
+        Assert.True(allowed.PreservesIndependentParentMoney(before));
+        var pnrDrift = before with { ParentPnr = V(0d) };
+        var percentDrift = before with { ParentPercent = V(Math.BitIncrement(7d)) };
+        Assert.False(pnrDrift.PreservesIndependentParentMoney(before));
+        Assert.False(percentDrift.PreservesIndependentParentMoney(before));
+        Assert.Equal(SqlActSignatureCommand.Digest(before), SqlActSignatureCommand.Digest(pnrDrift));
+        Assert.Equal(SqlActSignatureCommand.Digest(before), SqlActSignatureCommand.Digest(percentDrift));
+        foreach (var file in new[] { "SqlStageTargetCommand.cs", "SqlStageDeleteCommand.cs", "SqlStageRestoreCommand.cs" })
+        {
+            var source = Source(file);
+            var apply = source.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal);
+            Assert.True(apply >= 0);
+            Assert.Contains("!after.PreservesIndependentParentMoney(", source[apply..]);
+        }
+    }
+
+    [Fact]
     public void MaterialLineHonorsFormRoundingBeforeAggregation()
     {
         Assert.Equal(0.006m, StageMoneyAllocation.MaterialLine(1m, 0.006m, false));
