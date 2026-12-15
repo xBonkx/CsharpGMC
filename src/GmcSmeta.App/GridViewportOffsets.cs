@@ -61,16 +61,20 @@ internal sealed record GridViewportOffsets(double Vertical, double Horizontal)
         var source = grid.ItemsSource;
         grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
         {
-            if (!isCurrent() || !ReferenceEquals(grid.ItemsSource, source) ||
-                GridEditInteraction.HasPendingEdit(grid) || GridEditInteraction.HasActiveCellEditor(grid)) return;
-            Restore(grid);
+            Restore(grid, () => isCurrent() && ReferenceEquals(grid.ItemsSource, source));
         }));
     }
 
-    internal void Restore(DataGrid grid)
+    internal void Restore(DataGrid grid, Func<bool>? isCurrent = null)
     {
-        if (FindScrollViewer(grid) is not { } scroll) return;
+        var source = grid.ItemsSource;
+        bool CanRestore() => (isCurrent?.Invoke() ?? true) &&
+            ReferenceEquals(grid.ItemsSource, source) &&
+            !GridEditInteraction.HasPendingEdit(grid) && !GridEditInteraction.HasActiveCellEditor(grid);
+        if (!CanRestore() || FindScrollViewer(grid) is not { } scroll) return;
         scroll.ScrollToVerticalOffset(Vertical);
+        // A scroll callback can synchronously rebind the view or begin an edit.
+        if (!CanRestore() || !ReferenceEquals(FindScrollViewer(grid), scroll)) return;
         scroll.ScrollToHorizontalOffset(Horizontal);
     }
 }
