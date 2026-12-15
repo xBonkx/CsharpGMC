@@ -28,6 +28,25 @@ public sealed class ScopedEstimateHistorySourceTests
         Assert.Contains("source.ClientSessionId == _scopedSession && source.ProtocolEpoch == cursor.ProtocolEpoch", guard);
         Assert.Contains("if (!ScopedHistoryReady(undo)) return;", history[end..]);
 
+        var recordStart = history.IndexOf("private void RecordScopedFinancialHistory", StringComparison.Ordinal);
+        var recordEnd = history.IndexOf("private bool IsScopedHistoryNeutral", recordStart, StringComparison.Ordinal);
+        Assert.True(recordStart > end && recordEnd > recordStart);
+        var record = history[recordStart..recordEnd];
+        var confirmed = record.IndexOf("SqlWriteReceipt.RequireConfirmed(", StringComparison.Ordinal);
+        var neutral = record.IndexOf("IsScopedHistoryNeutral(prepared.Adapter)", StringComparison.Ordinal);
+        var inverse = record.IndexOf("CanReverseScopedStage(prepared, confirmed)", StringComparison.Ordinal);
+        var barrier = record.IndexOf("ClearScopedEstimateHistory();", inverse, StringComparison.Ordinal);
+        var direction = record.IndexOf("if (direction != 0)", StringComparison.Ordinal);
+        Assert.True(confirmed >= 0 && neutral > confirmed && inverse > neutral && barrier > inverse && direction > barrier);
+        Assert.Contains("!receipt.Changes.Any(c => !c.Before.Equals(c.After))", record);
+        Assert.Contains("if (source.Count == 0)", record);
+        Assert.Contains("return;", record[barrier..direction]);
+        var readback = history[history.IndexOf("private bool VerifyScopedFinancialReadback", StringComparison.Ordinal)..];
+        Assert.Contains("clearHistory: !IsScopedHistoryNeutral(pending.Command.Adapter)", readback);
+        Assert.Contains("if (clearHistory) ClearScopedEstimateHistory();", readback);
+        Assert.Contains("_serverConflict = true;", readback);
+        Assert.Contains("UpdateUndoButtons();", readback);
+
         var ui = File.ReadAllText(Path.Combine(app, "EstimateView.Undo.cs"));
         Assert.Contains("UndoButton.IsEnabled = ScopedHistoryReady(true);", ui);
         Assert.Contains("RedoButton.IsEnabled = ScopedHistoryReady(false);", ui);
