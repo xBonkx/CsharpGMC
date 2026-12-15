@@ -71,7 +71,9 @@ public sealed class ActMenuSourceTests
         Assert.Contains("IssuedMenuItem.IsEnabled = editable;", code);
         Assert.Contains("RestAllMenuItem.IsEnabled = editable && !manualSections && _totals is not null ||", code);
         Assert.Contains("FillRestButton.IsEnabled = editable && hasSelection ||", code);
-        Assert.Contains("ClearButton.IsEnabled=FillRestButton.IsEnabled || ScopedExtraDeleteCanSubmit",code);
+        Assert.Contains("ClearButton.IsEnabled=_scopedReadNonce is null ? FillRestButton.IsEnabled",code);
+        Assert.Contains("CanRead() && CanClearScopedSelection(menuRows)",code);
+        Assert.Contains("await ClearScopedMixedAsync(scopedTarget,mixedSheet,scopedSelection,scopedEdits)",code);
         Assert.Contains("ExportActMenuItem.IsEnabled = exportReady && !_exportInProgress;", code);
         Assert.Contains("PreSignMenuItem.IsEnabled = exportReady && !_exportInProgress;", code);
         Assert.Contains("FillRestButton.Tag=ClearButton.Tag=CloseSectionsMenuItem.Tag=RestAllMenuItem.Tag=scopedSnapshot;", code);
