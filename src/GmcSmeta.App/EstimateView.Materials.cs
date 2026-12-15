@@ -133,6 +133,8 @@ public partial class EstimateView
     // commands stay disabled instead of falling through to meta.rev writers.
     private static string? ScopedMaterialsField(string column) => column switch
     {
+        "Наименование" => "name",
+        "Ед." => "unit",
         "Кол-во" => "qty",
         "Цена клиенту" => "price",
         "Закуп за ед." => "purchase_price",
@@ -148,7 +150,8 @@ public partial class EstimateView
 
     private static string ScopedMaterialsInput(MaterialsRow row, string field) => field switch
     {
-        "qty" => row.QtyRaw, "price" => row.PriceRaw, "cost_note" => row.NoteText, "supplier" => row.Supplier, _ => row.CostRaw
+        "name" => row.Name, "unit" => row.Unit, "qty" => row.QtyRaw,
+        "price" => row.PriceRaw, "cost_note" => row.NoteText, "supplier" => row.Supplier, _ => row.CostRaw
     };
 
     // One admission/target planner at both edit start and commit. A group
@@ -171,6 +174,17 @@ public partial class EstimateView
             return null;
         if (field == "supplier") return ScopedMaterialsSupplierTargets(row, cursor);
         if (_scopedMaterialsCells is not { } originals) return null;
+
+        // Identity text is already captured in the same native sale-price original.
+        // Reuse its exact single-root admission; changing a group key needs a
+        // separate proof of both old and new membership. Do not fetch a new baseline.
+        if (field is "name" or "unit")
+        {
+            if (row.IsGroup || row.IsSub || !_materialsById.TryGetValue(row.PositionId, out var identitySource) ||
+                !string.Equals(row.Name, identitySource.Name, StringComparison.Ordinal) ||
+                !string.Equals(row.Unit, identitySource.Unit, StringComparison.Ordinal)) return null;
+            field = "price"; // admission only; the captured editor field remains name/unit.
+        }
 
         bool Eligible(long id)
         {
@@ -314,6 +328,14 @@ public partial class EstimateView
         var value = input.Trim();
         if (field == "supplier") return PrepareScopedMaterialSupplier(nonce, ids, value, groupKeys);
         ArgumentNullException.ThrowIfNull(originals);
+        if (field is "name" or "unit")
+        {
+            if (ids.Length != 1 || groups.Count != 0)
+                throw new SqlWriteDependencyException("Изменение названия или единицы группы требует отдельного подтверждения состава.");
+            var original = originals.Numbers[(ids[0], "price")].Identity.WithProjectedIdentityText(field);
+            var command = SqlSchema32NoteCommand.Create(nonce, original, operation, _scopedSession, value);
+            return SqlWriteExecutor.Prepare(command.Intent, command);
+        }
         if (field is "cost_note" or "cost_color")
         {
             var rows = ids.Select(id => originals.AdditionalText[(id, field)]).ToArray();
