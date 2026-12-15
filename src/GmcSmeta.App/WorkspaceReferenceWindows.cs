@@ -155,13 +155,13 @@ public sealed class CompanyWindow : Window
 
     private async Task LoadCoreAsync(long? selectId = null, CancellationToken token = default)
     {
-        if (!LegacyAdmissionCurrent) return;
+        if (!LegacyAdmissionCurrent) { _revision = ""; return; }
         if (_dirty)
         {
             if (MessageBox.Show(this, "Сбросить несохранённые изменения организации?",
                 Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         }
-        if (!LegacyAdmissionCurrent) return;
+        if (!LegacyAdmissionCurrent) { _revision = ""; return; }
         _revision = "";
         try
         {
@@ -321,6 +321,7 @@ public sealed class CompanyWindow : Window
         // Preserve the actual SQL FLOAT (or NULL), not the decimal display projection.
         var originalVat = previous is not null && vat == previous.VatRate ? previous.NativeVatRate : null;
         if (!LegacyAdmissionCurrent) return;
+        _revision = ""; // The displayed basis is consumed even if readback cannot start.
         try
         {
             var saved = await Task.Run(() =>
@@ -340,6 +341,7 @@ public sealed class CompanyWindow : Window
     private bool RequireRevision()
     {
         if (LegacyAdmissionCurrent && !string.IsNullOrWhiteSpace(_revision)) return true;
+        _revision = "";
         MessageBox.Show(this, "Сначала обновите список и проверьте состояние записи на сервере.", Title);
         return false;
     }
@@ -368,6 +370,7 @@ public sealed class CompanyWindow : Window
         if (MessageBox.Show(this, $"Удалить «{item.Name}»?", "Организации",
                 MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         if (!LegacyAdmissionCurrent || revision != _revision || _editingId != item.Id) return;
+        _revision = "";
         try
         {
             await Task.Run(() =>
@@ -544,13 +547,13 @@ public sealed class TagsWindow : Window
 
     private async Task LoadCoreAsync(long? selectId = null, CancellationToken token = default)
     {
-        if (_scopedNonce is null && !LegacyAdmissionCurrent) return;
+        if (_scopedNonce is null && !LegacyAdmissionCurrent) { _revision = ""; return; }
         if (_dirty)
         {
             if (MessageBox.Show(this, "Сбросить несохранённые изменения тега?",
                 Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         }
-        if (_scopedNonce is null && !LegacyAdmissionCurrent) return;
+        if (_scopedNonce is null && !LegacyAdmissionCurrent) { _revision = ""; return; }
         _revision = "";
         _scopedBasis = null;
         try
@@ -684,6 +687,7 @@ public sealed class TagsWindow : Window
                 return;
             }
             if (!LegacyAdmissionCurrent) return;
+            _revision = ""; // The displayed basis is consumed even if readback cannot start.
             var saved = await Task.Run(() =>
                 SqlServerWorkspaceReferenceWrites.SaveTag(_connectionString, entry, revision));
             _dirty = false;
@@ -770,6 +774,7 @@ public sealed class TagsWindow : Window
         if (_scopedNonce is not null)
             return _pendingTag is null && _scopedBasis is not null;
         if (LegacyAdmissionCurrent && !string.IsNullOrWhiteSpace(_revision)) return true;
+        _revision = "";
         MessageBox.Show(this, "Сначала обновите список и проверьте состояние записи на сервере.", Title);
         return false;
     }
@@ -819,6 +824,7 @@ public sealed class TagsWindow : Window
             $"Удалить тег «{item.Name}»? У {item.Objects} объектов будет снято наследование тега.",
             "Удаление тега", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         if (!LegacyAdmissionCurrent || revision != _revision || _editingId != item.Id) return;
+        _revision = "";
         try
         {
             await Task.Run(() => SqlServerWorkspaceReferenceWrites.DeleteTag(
