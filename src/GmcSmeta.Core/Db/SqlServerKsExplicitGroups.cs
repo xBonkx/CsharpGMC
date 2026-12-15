@@ -224,8 +224,10 @@ public static class SqlServerKsExplicitGroups
         {
             var group=KsWorkspaceProjection.Build(scope.Acts).SingleOrDefault(g=>g.Key==number);
             if(group is null || selectedIds.Length<2 || selectedIds.Length!=group.Acts.Count ||
+                group.Acts.Any(a=>a.Signed) ||
                 !group.Acts.Select(a=>a.Id).ToHashSet().SetEquals(set))
-                throw new InvalidOperationException("Состав КС-3 изменился.");
+                throw new InvalidOperationException("КС-3 подписана или её состав изменился.");
+            scope.ExplicitGroups.RequireExactProjectedMembership(group.Acts.ToArray());
             var stored=new Dictionary<string,long[]>(order ?? throw new ArgumentNullException(nameof(order)),
                 StringComparer.Ordinal) { [number]=selectedIds };
             var byId=group.Acts.ToDictionary(a=>a.Id);

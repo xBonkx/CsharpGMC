@@ -197,7 +197,7 @@ public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
     // Never reconstruct a saved group from only the visible subset or a
     // coincidentally matching number. Validate every affected persisted group
     // before replacing its ledger entry, including a split into a new KS-3.
-    private void RequireExactProjectedMembership(SqlServerActs.ActInfo[] affected)
+    internal void RequireExactProjectedMembership(SqlServerActs.ActInfo[] affected)
     {
         var ids = affected.Select(a => a.Id).ToHashSet();
         if (ids.Count != affected.Length || affected.Any(a => a.PreviewKs3Group is not null))

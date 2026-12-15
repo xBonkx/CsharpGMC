@@ -128,6 +128,24 @@ public sealed class KsSelectedGroupPreviewTests
         ledger = ledger.Reassign(split, "15", "16", new long[] { 110 }, true);
         Assert.Equal("10", Assert.Single(KsGroupReport.Calculate(ledger.Apply(source), "16").Acts).Number);
         Assert.Equal(source.Acts.Sum(a => a.Total), ledger.Apply(source).Acts.Sum(a => a.Total));
+
+        // The shared SQL planner must reject stale or signed group order before DML.
+        var owned = combined with { LegalAgreementId = 7 };
+        var orderIds = new long[] { 111, 109, 110 };
+        SqlServerKsExplicitGroups.GroupPlan Order(SqlServerKsContractScope.Scope snapshot, long[] requested) =>
+            SqlServerKsExplicitGroups.Plan(snapshot, SqlServerKsExplicitGroups.GroupOperation.Order,
+                "9", requested, order: new Dictionary<string, long[]>());
+        var plan = Order(owned, orderIds);
+        Assert.Equal(orderIds, plan.Members.Select(a => a.Id));
+        Assert.Equal(orderIds, SqlServerKsExplicitGroups.ParseOrder(plan.Json)["9"]);
+        Assert.Throws<InvalidOperationException>(() => Order(owned, new long[] { 109, 110 }));
+        Assert.Throws<InvalidOperationException>(() => Order(owned, new long[] { 109, 109, 111 }));
+        Assert.Throws<InvalidOperationException>(() => Order(owned with
+        { Acts = owned.Acts.Where(a => a.Id != 111).ToArray() }, new long[] { 109, 110 }));
+        Assert.Throws<InvalidOperationException>(() => Order(owned with
+        { Acts = owned.Acts.Select(a => a.Id == 111 ? a with { ContractId = 1 } : a).ToArray() }, orderIds));
+        Assert.Throws<InvalidOperationException>(() => Order(owned with
+        { Acts = owned.Acts.Select(a => a.Id == 111 ? a with { Signed = true } : a).ToArray() }, orderIds));
     }
 
     [Fact]

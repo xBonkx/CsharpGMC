@@ -182,6 +182,13 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
             key!=SqlServerKsExplicitGroups.OrderKey(current.AgreementId) && storage.Order!=current.Order ||
             key!=SqlServerKsInitialCosts.Key(current.AgreementId) && storage.Initial!=current.Initial)
             throw new InvalidDataException("Запись КС-3 не совпала с подтверждённым изменением.");
+        if(group is { Field: "ks3_act_order" })
+        {
+            var expectedGroup=KsWorkspaceProjection.GroupKey(group.Members[0]);
+            var projected=KsWorkspaceProjection.Build(after.Acts).SingleOrDefault(g=>g.Key==expectedGroup);
+            if(projected is null || !projected.Acts.Select(a=>a.Id).SequenceEqual(group.Members.Select(a=>a.Id)))
+                throw new InvalidDataException("Порядок КС-2 не подтверждён в итоговой проекции.");
+        }
         KsExplicitGroups.RequireSignedHistoryUnchanged(current.Scope,after);
         static SqlServerActs.ActInfo Raw(SqlServerActs.ActInfo a)=>a with
         { ExplicitKs3Group=null,ExplicitKs3Date=null,PreviewKs3Group=null,Ks3OrderGroup=null,Ks3OrderIndex=null };
