@@ -124,9 +124,10 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             removedPhysicalIds.Distinct().Count() != removedPhysicalIds.Length)
             throw new SqlWriteDependencyException("Некорректный состав удаляемого распределения.");
         var perSource = inputs.ToLookup(x => x.SourceId);
+        var pathDigests = new Dictionary<(long Stage, long Source), string>();
         foreach (var row in original.Rows)
             dependencies.Add(new(new(SqlWriteEntity.Position, row.Id, "stage_allocation_original"),
-                SqlWriteValue.From(Evidence(original, row, perSource[row.Id]))));
+                SqlWriteValue.From(Evidence(original, row, perSource[row.Id], pathDigests))));
         dependencies.Add(new(new(SqlWriteEntity.Contract, g.FullId, "stage_group"),
             SqlWriteValue.From(GroupEvidence(original, pruneSections))));
         Intent = new(operation, session, FixtureKind, changes, dependencies, protocolEpoch: g.Epoch);
@@ -189,7 +190,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             : removes && inline && after.TargetSection is null ||
               before.TargetSection == after.TargetSection && before.TargetParent == after.TargetParent);
 
-    private static string Evidence(Original snapshot, Row row, IEnumerable<Input> requested)
+    private static string Evidence(Original snapshot, Row row, IEnumerable<Input> requested,
+        Dictionary<(long Stage, long Source), string> pathDigests)
     {
         var inputs = requested.ToArray();
         var removal = inputs.Where(Removes).Select(x => x.StageId).ToHashSet();
@@ -209,7 +211,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                     x.StageId,
                     Source = snapshot.SectionFor(snapshot.Group.FullId, sourceSystem),
                     Target = snapshot.SectionFor(x.StageId, sourceSystem),
-                    Path = SectionPathEvidence(snapshot, x.StageId, sourceSystem)
+                    Path = SectionPathEvidence(snapshot, x.StageId, sourceSystem, pathDigests)
                 })
         };
         var inPlaceSections = inputs.Where(x => !Removes(x) && row.Destination(x.StageId).Count != 0)
@@ -266,12 +268,18 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         }
     }
 
-    private static object SectionPathEvidence(Original graph, long stage, long sourceSystem) =>
-        SourcePath(graph, sourceSystem).Select(id => new
+    private static string SectionPathEvidence(Original graph, long stage, long sourceSystem,
+        Dictionary<(long Stage, long Source), string> cache)
+    {
+        if (cache.TryGetValue((stage, sourceSystem), out var digest)) return digest;
+        digest = SqlActSignatureCommand.Digest(SourcePath(graph, sourceSystem).Select(id => new
         {
             Source = graph.SectionFor(graph.Group.FullId, id),
             Target = graph.SectionFor(stage, id)
-        }).ToArray();
+        }).ToArray());
+        cache.Add((stage, sourceSystem), digest);
+        return digest;
+    }
 
     // A created path can be reversed only from its own confirmed post-image.
     // Existing parent/peer sections must never become part of the prune set.
@@ -280,9 +288,11 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     {
         var rows = before.Rows.ToDictionary(r => r.Id);
         var result = new Dictionary<(long Stage, long Source), OwnedSectionRemoval>();
+        var seen = new HashSet<(long Stage, long Source)>();
         foreach (var input in requested)
         {
             var row = rows[input.SourceId];
+            if (!seen.Add((input.StageId, row.Source[0].SystemId))) continue;
             var path = SourcePath(before, row.Source[0].SystemId).ToArray();
             for (var i = 0; i < path.Length; i++)
             {
@@ -609,8 +619,11 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Состав этапов или полного КП изменился.");
         var perSource = inputs.ToLookup(x => x.SourceId);
         var currentRows = current.Rows.ToDictionary(r => r.Id);
+        var currentPaths = new Dictionary<(long Stage, long Source), string>();
+        var originalPaths = new Dictionary<(long Stage, long Source), string>();
         for (var i = 0; i < original.Rows.Count; i++)
-            if (Evidence(current, current.Rows[i], perSource[ids[i]]) != Evidence(original, original.Rows[i], perSource[ids[i]]))
+            if (Evidence(current, current.Rows[i], perSource[ids[i]], currentPaths) !=
+                Evidence(original, original.Rows[i], perSource[ids[i]], originalPaths))
                 throw new SqlWriteDependencyException("Распределение выбранной позиции или комплектующие изменились.");
         SqlServerStages.ApplyScopedAllocations(conn, tx, g.FullId,
             inputs.Select(x => new Edit(currentRows[x.SourceId], x)).ToArray(), pruneSections);
@@ -618,6 +631,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         if (GroupEvidence(after) != GroupEvidence(current) || !after.Rows.Select(r => r.Id).SequenceEqual(ids))
             throw new InvalidDataException("Принадлежность этапа изменилась при записи.");
         var applied = new List<SqlWriteAppliedChange>();
+        var prunedKeys = pruneSections.Select(s => (s.StageId, s.SourceSystem)).ToHashSet();
         for (var i = 0; i < ids.Length; i++)
         {
             var before = current.Rows[i]; var saved = after.Rows[i];
@@ -631,8 +645,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             foreach (var input in requested)
             {
                 var destination = saved.Destination(input.StageId);
-                var pruned = pruneSections.Any(s => s.StageId == input.StageId &&
-                    s.SourceSystem == before.Source[0].SystemId);
+                var pruned = prunedKeys.Contains((input.StageId, before.Source[0].SystemId));
                 if (!PreservesSectionEdges(InPlaceSectionEvidence(current, before, input),
                     InPlaceSectionEvidence(after, saved, input), Removes(input), input.Inline || pruned))
                     throw new InvalidDataException("Не подтверждён исходный или целевой раздел распределения.");
@@ -674,14 +687,16 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         var mayCreate = new HashSet<(long, long)>();
         var mayInlineRemove = new HashSet<(long, long)>();
         var required = new HashSet<(long, long)>();
+        var seenPositive = new HashSet<(long, long)>();
         foreach (var input in requested)
         {
             var sourceSystem = rows[input.SourceId].Source[0].SystemId;
-            foreach (var id in SourcePath(before, sourceSystem))
-            {
-                var key = (input.StageId, id);
-                if (!Removes(input)) { mayCreate.Add(key); required.Add(key); }
-            }
+            if (!Removes(input) && seenPositive.Add((input.StageId, sourceSystem)))
+                foreach (var id in SourcePath(before, sourceSystem))
+                {
+                    var key = (input.StageId, id);
+                    mayCreate.Add(key); required.Add(key);
+                }
             if (Removes(input) && input.Inline)
                 mayInlineRemove.Add((input.StageId, sourceSystem));
         }
@@ -728,6 +743,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         var committed = confirmedReadback?.Rows.ToDictionary(r => r.Id);
         SqlServerStages.VerifyScopedRemovedAllocationRows(conn, tx, removedPhysicalIds, token);
         SqlServerStages.VerifyScopedRemovedAllocationSections(conn, tx, pruneSections, token);
+        if (pruneSections.Any(s => current.SectionFor(s.StageId, s.SourceSystem) is not null))
+            throw new SqlWriteDependencyException("Связь собственного удалённого раздела уже изменилась.");
         var values = new Dictionary<SqlWriteTarget, SqlWriteValue>();
         var missing = SqlWriteValue.From(null);
         foreach (var input in inputs)
