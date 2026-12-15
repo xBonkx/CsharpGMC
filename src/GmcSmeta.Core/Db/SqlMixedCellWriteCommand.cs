@@ -347,6 +347,9 @@ public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
         {
             throw new SqlWriteConflictException(conflict.Conflict with { Isolated = false });
         }
+        if (orderContractId is not null)
+            SqlProcurementFieldSql.RequireOrderReadback(connection, transaction, intent,
+                ((SqlProcurementFieldCommand)parts[0].Adapter).ReadbackKeys());
         // Only the executor records this outer receipt. A failure anywhere
         // rolls back every earlier part and its business audit in the same tx.
         return new(intent, actual);
