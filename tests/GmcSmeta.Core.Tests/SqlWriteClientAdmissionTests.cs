@@ -162,6 +162,22 @@ public sealed class SqlWriteClientAdmissionTests
         Assert.Throws<InvalidOperationException>(() => SqlWriteClientAdmission.RequireScopedPilot(closed));
         b.AttachDBFilename = @"C:\not-an-authorized-fixture.mdf";
         Assert.Throws<InvalidOperationException>(() => SqlWriteClientAdmission.RequireScopedPilot(b.ConnectionString));
+
+        // A case-sensitive instance can have distinct databases whose names
+        // differ only by case. Preserve the active-connection fence, rather
+        // than relying on the original connection string or an ignore-case match.
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        var relative = Path.Combine("src", "GmcSmeta.Core", "Db", "SqlWriteClientAdmission.cs");
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var active = source.IndexOf("internal static void RequireScopedPilot(SqlConnection connection)", StringComparison.Ordinal);
+        var nextMethod = source.IndexOf("internal static bool IsCanonicalOwnedFixtureNonce", active, StringComparison.Ordinal);
+        Assert.True(active >= 0 && nextMethod > active);
+        var guard = source[active..nextMethod];
+        Assert.Contains("connection.State != ConnectionState.Open", guard);
+        Assert.Contains("!string.Equals(configured, connection.Database, StringComparison.Ordinal)", guard);
+        Assert.DoesNotContain("string.Equals(configured, connection.Database, StringComparison.OrdinalIgnoreCase)", guard);
     }
 
     [Fact]
