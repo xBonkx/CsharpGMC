@@ -93,7 +93,7 @@ public partial class EstimateView
         {
             // Even a confirmed no-op cell has native evidence to reconcile.
             // Never replace that mandatory projection with a cursor-only hit.
-            var recoveryBasis = requiredObserved ?? requiredDisplayed ?? _scopedLaunchCursor;
+            var recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(requiredDisplayed, requiredObserved) ?? _scopedLaunchCursor;
             var mayReuse = pending is null && stageReadbacks.Length == 0 && !hasCellReadbacks &&
                 !string.IsNullOrEmpty(publishedRevision) && probeCursor is not null &&
                 ReferenceEquals(probeCursor, recoveryBasis) && probeKinds is not null;
