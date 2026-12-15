@@ -207,7 +207,10 @@ internal sealed class SqlActChargeOriginal
               AND DATALENGTH(ft.[key])=DATALENGTH(c.form)
               AND ft.[key] COLLATE Latin1_General_100_BIN2=c.form COLLATE Latin1_General_100_BIN2
             """ : "";
-        var formProjection=allowSpecialForms?",ft.id,ft.[key],ft.rules,c.vat_rate,a.rows_exact":"";
+        // Keep the tag row even when its native rules exceed the budget;
+        // NULL evidence is rejected below, not filtered into a valid duplicate.
+        var formProjection=allowSpecialForms?
+            ",ft.id,ft.[key],CASE WHEN DATALENGTH(ft.rules)<=@maxTextBytes THEN ft.rules END,c.vat_rate,a.rows_exact":"";
         var eligibility=allowSpecialForms?DirectChargeEligibility:DocumentEligibility;
         using var cmd=new SqlCommand("""
             SELECT pm.epoch,c.object_id,c.agreement_id,CONVERT(varchar(16),g.row_version,2),
@@ -228,6 +231,7 @@ internal sealed class SqlActChargeOriginal
               AND a.discount_percent BETWEEN 0 AND 100
               AND a.manual_total_cents BETWEEN -1 AND 100000000000000
               AND a.discount_override IS NOT NULL AND a.section_amounts_json IS NOT NULL
+              AND DATALENGTH(a.section_amounts_json)<=@maxTextBytes
               AND a.smr_by_system IS NOT NULL
               AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id
                   WHERE al.act_id=a.id AND ((@extras=0 AND p.out_of_kp<>0) OR p.stage_src IS NOT NULL))
@@ -239,6 +243,7 @@ internal sealed class SqlActChargeOriginal
         cmd.Parameters.Add("@unstaged",SqlDbType.Bit).Value=requireUnstaged;
         cmd.Parameters.Add("@signed",SqlDbType.Bit).Value=expectedSigned;
         cmd.Parameters.Add("@extras",SqlDbType.Bit).Value=allowExtras;
+        cmd.Parameters.Add("@maxTextBytes",SqlDbType.Int).Value=SqlWriteBinaryCodec.MaxTextLength * sizeof(char);
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         var result=new SqlActChargeOriginal[selection.Length];
         var resultCount=0;
