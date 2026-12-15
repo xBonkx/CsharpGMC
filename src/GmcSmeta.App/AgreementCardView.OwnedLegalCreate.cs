@@ -52,23 +52,43 @@ public partial class AgreementCardView
             var input=ReadLegal(ReadPrint(snapshot.Print)) ??
                 throw new SqlWriteDependencyException("Изменился исходный снимок карточки.");
             var command=new SqlOwnedEmptyAgreementCreate(nonce,basis,SqlServerAgreements.Validate(input),Guid.NewGuid(),_legalCreateSession);
-            _ownedLegalCreateDraft=false;
-            SaveButton.IsEnabled=false;
-            AgreementNumberBox.IsReadOnly=AgreementDateBox.IsReadOnly=LegalSubjectBox.IsReadOnly=true;
             var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
             var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(_legalCreateSession,basis.Epoch,
                 c=>Task.FromResult(SqlWriteExecutor.ExecutePrepared(_connection,c))));
+            void RestoreUnsubmittedDraft()
+            {
+                _ownedLegalCreatePending=null;
+                if(!IsLoaded || !ReferenceEquals(snapshot,_snapshot) ||
+                    !ReferenceEquals(basis,_ownedLegalCreateBasis)) return;
+                _ownedLegalCreateDraft=true;
+                SaveButton.IsEnabled=true;
+                AgreementNumberBox.IsReadOnly=AgreementDateBox.IsReadOnly=LegalSubjectBox.IsReadOnly=false;
+            }
+            _ownedLegalCreateDraft=false;
+            SaveButton.IsEnabled=false;
+            AgreementNumberBox.IsReadOnly=AgreementDateBox.IsReadOnly=LegalSubjectBox.IsReadOnly=true;
             pending=new PendingLegalCreation(command);
             _ownedLegalCreatePending=pending; // immutable intent retained before the worker can write
             ContractCellSaveQueue.Receipt ack;
-            try { ack=await queue.EnqueueScoped(prepared,_legalCreateOrder.Reserve()); }
+            OrderedWriteGate.Ticket? reservation=null;
+            try
+            {
+                reservation=_legalCreateOrder.Reserve();
+                ack=await queue.EnqueueScoped(prepared,reservation);
+            }
+            catch
+            {
+                reservation?.DiscardIfUnused();
+                if(reservation is null || !reservation.HasQueueAdmission) RestoreUnsubmittedDraft();
+                throw;
+            }
             finally { await queue.SealScopedAndDrainAsync(); }
             if(!ack.Saved && !ack.UnknownCommit && ack.ScopedResult is null)
             {
-                _ownedLegalCreatePending=null;
+                RestoreUnsubmittedDraft();
                 throw new InvalidOperationException(ack.Error??"Создание не отправлено.");
             }
-            await ResolveOwnedLegalCreationAsync(nonce,pending,ack.ScopedResult);
+            await ResolveOwnedLegalCreationAsync(nonce,pending,ack.UnknownCommit ? null : ack.ScopedResult);
         }
         catch(Exception ex)
         {
@@ -92,10 +112,17 @@ public partial class AgreementCardView
         var command=pending.Command;
         if(!ReferenceEquals(_ownedLegalCreatePending,pending)) return;
         result??=_ownedLegalCreateResult;
-        if(result is null || result.State==SqlWriteExecutionState.Unconfirmed)
+        var queriedJournal=result is not {HasConsistentEvidence:true} ||
+            result.State==SqlWriteExecutionState.Unconfirmed ||
+            result.State==SqlWriteExecutionState.ConfirmedApplied &&
+                !SqlWriteReceipt.IsConfirmed(_legalCreateSession,command.Intent,result);
+        if(queriedJournal)
             result=await Task.Run(()=>SqlWriteExecutor.ReconcileOwnedSchema32(_connection,nonce,command.Intent));
         if(!ReferenceEquals(_ownedLegalCreatePending,pending)) return;
-        if(result.State is SqlWriteExecutionState.ConfirmedFenced or SqlWriteExecutionState.Rejected)
+        // A failed journal query does not prove that the earlier creation failed.
+        if(result is {HasConsistentEvidence:true} &&
+            (result.State==SqlWriteExecutionState.ConfirmedFenced ||
+                !queriedJournal && result.State==SqlWriteExecutionState.Rejected))
         {
             _ownedLegalCreatePending=null;
             _ownedLegalCreateBasis=null;
@@ -103,6 +130,7 @@ public partial class AgreementCardView
             StatusText.Text="Создание не записано. Проверьте карточку перед новой попыткой.";
             return;
         }
+        if(result is null) throw new InvalidOperationException("Нужна точная квитанция создания.");
         _=SqlWriteReceipt.RequireConfirmed(_legalCreateSession,command.Intent,result);
         _ownedLegalCreateResult=result;
         if(await LoadCard(null, fresh =>

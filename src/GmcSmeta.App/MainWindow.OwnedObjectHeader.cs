@@ -227,7 +227,18 @@ public partial class MainWindow
             Direction:direction,HistorySource:historySource);
         _objectHeaderPending=pending; // before dispatch, retained across shell navigation/errors
         ContractCellSaveQueue.Receipt ack;
-        try { ack=await queue.EnqueueScoped(prepared,_objectHeaderOrder.Reserve()); }
+        OrderedWriteGate.Ticket? reservation=null;
+        try
+        {
+            reservation=_objectHeaderOrder.Reserve();
+            ack=await queue.EnqueueScoped(prepared,reservation);
+        }
+        catch
+        {
+            reservation?.DiscardIfUnused();
+            if(reservation is null || !reservation.HasQueueAdmission) _objectHeaderPending=null;
+            throw;
+        }
         finally { await queue.SealScopedAndDrainAsync(); }
         if(!ack.Saved && !ack.UnknownCommit && ack.ScopedResult is null)
         {

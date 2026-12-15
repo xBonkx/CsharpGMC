@@ -174,7 +174,22 @@ public partial class AgreementCardView
         }
         _pendingPdf = command;
         ContractCellSaveQueue.Receipt ack;
-        try { ack = await queue.EnqueueScoped(prepared, _pdfOrder.Reserve()); }
+        OrderedWriteGate.Ticket? reservation = null;
+        try
+        {
+            reservation = _pdfOrder.Reserve();
+            ack = await queue.EnqueueScoped(prepared, reservation);
+        }
+        catch
+        {
+            reservation?.DiscardIfUnused();
+            if (reservation is null || !reservation.HasQueueAdmission)
+            {
+                ClearPendingPdf();
+                return new(SqlWriteExecutionState.Rejected, errorType: "NotDispatched");
+            }
+            throw; // transferred: retain the pending file and reconcile, never replay
+        }
         finally { await queue.SealScopedAndDrainAsync(); }
         var result = ack.ScopedResult;
         var queriedJournal = false;

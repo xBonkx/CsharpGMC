@@ -41,7 +41,10 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("selected is null || !IsLoaded || !ReferenceEquals(snapshot, _snapshot)",ui);
         Assert.Contains("SqlServerAgreementFiles.PublishOwnedSchema32",ui);
         Assert.Contains("SqlServerAgreementFiles.VerifySelectedOwnedSchema32Async",ui);
-        Assert.Contains("queue.EnqueueScoped(prepared, _pdfOrder.Reserve())",ui);
+        Assert.Contains("reservation = _pdfOrder.Reserve();",ui);
+        Assert.Contains("queue.EnqueueScoped(prepared, reservation)",ui);
+        Assert.Contains("reservation?.DiscardIfUnused()",ui);
+        Assert.Contains("if (reservation is null || !reservation.HasQueueAdmission)",ui);
         Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32",ui);
         Assert.Contains("AttachmentFileRecovery.Disposition(result, queriedJournal)",ui);
         Assert.Contains("case AttachmentFileRecovery.Result.BeforeCommitRejected:",ui);
@@ -199,7 +202,7 @@ public sealed class AgreementPdfHistorySourceTests
         var ui=ReadSource("src/GmcSmeta.App/AgreementCardView.Legal.cs");
         Assert.Contains("_pendingPdfResult is null || validateReadback is null",host);
         Assert.Contains("Dispatcher.InvokeAsync(() => SubmitPdfAsync(command))",ui);
-        Assert.Contains("await queue.EnqueueScoped(prepared, _pdfOrder.Reserve())",ui);
+        Assert.Contains("await queue.EnqueueScoped(prepared, reservation)",ui);
         Assert.Contains("await queue.SealScopedAndDrainAsync()",ui);
         Assert.Contains("_pendingPdfResult = result; // keep exact receipt until readback",ui);
         Assert.Contains("var result = _pendingPdfResult ?? await Task.Run",ui);

@@ -48,6 +48,8 @@ public sealed class SqlObjectHeaderModalSourceTests
         var queued=file.IndexOf("queue.EnqueueScoped",StringComparison.Ordinal);
         var recover=file.IndexOf("private async Task ResolveOwnedObjectHeaderAsync",StringComparison.Ordinal);
         Assert.True(retained>=0 && queued>retained && recover>queued);
+        Assert.Contains("reservation?.DiscardIfUnused()",file[queued..recover]);
+        Assert.Contains("if(reservation is null || !reservation.HasQueueAdmission) _objectHeaderPending=null;",file[queued..recover]);
         var terminal=file[recover..];
         Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32(pending.Connection,pending.Nonce,command.Intent)",terminal);
         Assert.Contains("command.IsConfirmedCurrentAsync",terminal);

@@ -48,6 +48,13 @@ public sealed class SqlOwnedAgreementCreateModalSourceTests
         Assert.Contains("cursor.ProtocolEpoch!=command.Intent.ProtocolEpoch",recovery);
         Assert.DoesNotContain("ExecutePrepared",recovery);
         Assert.DoesNotContain("EnqueueScoped",recovery);
+        Assert.Contains("!queriedJournal && result.State==SqlWriteExecutionState.Rejected",recovery);
+        Assert.Contains("result is {HasConsistentEvidence:true}",recovery);
+        Assert.Contains("ack.UnknownCommit ? null : ack.ScopedResult",modal);
+        Assert.Contains("reservation?.DiscardIfUnused()",modal);
+        Assert.Contains("if(reservation is null || !reservation.HasQueueAdmission) RestoreUnsubmittedDraft();",modal);
+        Assert.Contains("_ownedLegalCreateDraft=true;",modal);
+        Assert.Contains("SaveButton.IsEnabled=true;",modal);
         var card=Source("AgreementCardView.xaml.cs");
         Assert.Contains("page.OwnedLegalCreateUnresolved",card);
         Assert.Contains("_saving || _pendingPdf is not null || _ownedLegalCreatePending is not null",card);
