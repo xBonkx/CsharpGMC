@@ -594,23 +594,26 @@ internal static class SqlSchema32NoteWriterChecks
                 Check(actualBlocked==blocked,"Unexpected concurrent rule lock outcome.");
                 peerTx.Rollback();
             }
-            using (var capture=conn.BeginTransaction(IsolationLevel.Snapshot))
+            foreach (var scalarOnly in new[] { false, true })
             {
-                SqlWriteClientAdmission.RequireOwnedFixture(conn,capture,nonce);
-                Check(SqlPlainPositionRead.ReadSchema32Notes(conn,capture,[(basisDocument,basisRow)],field:"basis").Count==1,
-                    "Basis Snapshot not admitted.");
+                using (var capture=conn.BeginTransaction(IsolationLevel.Snapshot))
+                {
+                    SqlWriteClientAdmission.RequireOwnedFixture(conn,capture,nonce);
+                    Check(SqlPlainPositionRead.ReadSchema32Notes(conn,capture,[(basisDocument,basisRow)],field:"basis",estimateScalarOnly:scalarOnly).Count==1,
+                        "Basis Snapshot not admitted.");
+                    RequireRuleLock(false);
+                    capture.Rollback();
+                }
+                using (var write=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+                {
+                    SqlWriteClientAdmission.RequireOwnedFixture(conn,write,nonce);
+                    Check(SqlPlainPositionRead.ReadSchema32Notes(conn,write,[(basisDocument,basisRow)],field:"basis",estimateScalarOnly:scalarOnly).Count==1,
+                        "Basis validation not admitted.");
+                    RequireRuleLock(true);
+                    write.Rollback();
+                }
                 RequireRuleLock(false);
-                capture.Rollback();
             }
-            using (var write=conn.BeginTransaction(IsolationLevel.ReadCommitted))
-            {
-                SqlWriteClientAdmission.RequireOwnedFixture(conn,write,nonce);
-                Check(SqlPlainPositionRead.ReadSchema32Notes(conn,write,[(basisDocument,basisRow)],field:"basis").Count==1,
-                    "Basis validation not admitted.");
-                RequireRuleLock(true);
-                write.Rollback();
-            }
-            RequireRuleLock(false);
             using (var ordinary=conn.BeginTransaction(IsolationLevel.ReadCommitted))
             {
                 Check(SqlPlainPositionRead.ReadSchema32Notes(conn,ordinary,[(basisDocument,basisRow)]).Count==1,
@@ -723,6 +726,30 @@ internal static class SqlSchema32NoteWriterChecks
             Exec("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=N'fixture32_position_note' AND protocol_version=2;",tx);
             tx.Commit();
         }
+        // Exercise the full-owner basis receipt and its exact native inverse.
+        SqlNoteWriteBaseline CaptureBasis() => SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
+            [(basisDocument,basisRow)],field:"basis",estimateScalarOnly:true).Single();
+        var originalBasis=CaptureBasis();
+        var basisEdit=Make(originalBasis,session," S1 basis receipt ");
+        var basisAck=Execute(basisEdit);
+        Check(SqlWriteReceipt.IsConfirmed(session,basisEdit.Intent,basisAck) &&
+            Equals(CaptureBasis().OriginalNote.Value,"S1 basis receipt"),
+            "Owned basis mutation or final rule receipt failed.");
+        var basisUndo=basisEdit.CreateInverse(session,basisAck,Guid.NewGuid());
+        var basisUndoAck=Execute(basisUndo);
+        Check(SqlWriteReceipt.IsConfirmed(session,basisUndo.Intent,basisUndoAck) &&
+            CaptureBasis().OriginalNote.Equals(originalBasis.OriginalNote),
+            "Owned basis inverse did not restore native original.");
+        var basisRedo=basisUndo.CreateInverse(session,basisUndoAck,Guid.NewGuid());
+        var basisRedoAck=Execute(basisRedo);
+        Check(SqlWriteReceipt.IsConfirmed(session,basisRedo.Intent,basisRedoAck) &&
+            Equals(CaptureBasis().OriginalNote.Value,"S1 basis receipt"),
+            "Owned basis redo failed.");
+        var basisRestore=basisRedo.CreateInverse(session,basisRedoAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,basisRestore.Intent,Execute(basisRestore)) &&
+            CaptureBasis().OriginalNote.Equals(originalBasis.OriginalNote),
+            "Owned basis restore failed.");
+        Pass("s1_schema32_owned_basis_exact_receipt_undo_redo");
         // Excluded planning rows cannot enter the ordinary estimate note writer.
         try
         {
