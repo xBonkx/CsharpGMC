@@ -61,23 +61,28 @@ public partial class ActsEditorView
     }
 
     private bool _scopedCreationEnabled;
+    private bool _openingScopedCreation;
 
     // The existing dialog is reused by the scoped workspace. The exact
     // source/period evidence is captured before showing it.
     internal async Task CreateScopedWorkspaceActAsync(Func<bool> stillCurrent,
         SqlServerKsContractScope.Scope? displayedScope=null)
     {
-        if(!ScopedCreateCanSubmit || !stillCurrent() || !TryCommitWorkspaceNavigation()) return;
+        if(_openingScopedCreation || !ScopedCreateCanSubmit || !stillCurrent() ||
+            ScopedReadCursor is not { IsPartial:false } cursor) return;
         var nonce=_scopedReadNonce!;
         var cs=_connectionString;
         var cid=_contractId;
         var generation=_actLoadGeneration;
         var attachment=_exportAttachmentGeneration;
-        var cursor=ScopedReadCursor!;
-        bool CurrentTarget()=>ScopedCreateCanSubmit && stillCurrent() && _connectionString==cs &&
+        bool SameTarget()=>ScopedCreateCanSubmit && stillCurrent() && _connectionString==cs &&
+            _scopedReadNonce==nonce &&
             _contractId==cid && _actLoadGeneration==generation && _exportAttachmentGeneration==attachment &&
-            ReferenceEquals(cursor,ScopedReadCursor) &&
+            ReferenceEquals(cursor,ScopedReadCursor);
+        bool CurrentTarget()=>SameTarget() &&
             !ScopedChargeHasPendingInput() && !GridEditInteraction.HasPendingEdit(ActGrid);
+        if(!SameTarget() || !TryCommitWorkspaceNavigation() || !CurrentTarget()) return;
+        _openingScopedCreation=true;
         try
         {
             var basis=await SqlActLifecycleCommand.CaptureCreationAsync(cs,nonce,cid,cursor);
@@ -95,7 +100,8 @@ public partial class ActsEditorView
             await BeginScopedActWrite(SqlWriteExecutor.Prepare(command.Intent,command),
                 $"Создание КС-2 от {period.Date:dd.MM.yyyy}");
         }
-        catch(Exception ex) { SetStatus("Создание КС-2: "+ex.Message,true); }
+        catch(Exception ex) { if(SameTarget()) SetStatus("Создание КС-2: "+ex.Message,true); }
+        finally { _openingScopedCreation=false; }
     }
 
     private async Task DeleteScopedActAsync(object sender)
