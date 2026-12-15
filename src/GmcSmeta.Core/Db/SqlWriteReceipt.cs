@@ -56,12 +56,21 @@ public sealed class SqlWriteReceipt
         return result.Receipt!;
     }
 
-    internal static bool IsConfirmed(Guid ownerSession, SqlWriteIntent intent, SqlWriteExecutionResult result) =>
+    internal static bool IsConfirmed(Guid ownerSession, SqlWriteIntent intent, SqlWriteExecutionResult? result) =>
         ownerSession != Guid.Empty && ownerSession == intent.ClientSessionId &&
-        result.State == SqlWriteExecutionState.ConfirmedApplied && result.HasConsistentEvidence &&
-        result.Receipt is { } receipt &&
+        result is { State: SqlWriteExecutionState.ConfirmedApplied, HasConsistentEvidence: true, Receipt: { } receipt } &&
         receipt.OperationId == intent.OperationId && receipt.ClientSessionId == ownerSession &&
         receipt.RequestFingerprint == intent.RequestFingerprint && receipt.Changes.Count == intent.Changes.Count;
+
+    // A direct rejection can prove non-application. A failed journal query
+    // cannot; only a confirmed fence settles an earlier unknown COMMIT.
+    internal static bool IsConfirmedNonApplication(Guid ownerSession, SqlWriteIntent intent,
+        SqlWriteExecutionResult? result, bool journalOnly) =>
+        ownerSession != Guid.Empty && ownerSession == intent.ClientSessionId &&
+        result is { HasConsistentEvidence: true } &&
+        (result.State == SqlWriteExecutionState.ConfirmedFenced ||
+         !journalOnly && result.State == SqlWriteExecutionState.Rejected &&
+         (result.Conflict is null || result.Conflict.MatchesIntent(intent)));
 
     internal static int FindTarget(SqlWriteIntent intent, SqlWriteTarget target)
     {
