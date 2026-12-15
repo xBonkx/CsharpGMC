@@ -1023,13 +1023,62 @@ public partial class EstimateView
             ? ScopedSummaryTransportReady(row, column, estimate) : ScopedSummaryNumericReady(row, column, estimate);
     }
 
+    // A row instance can be patched in place. Bind the editor to the displayed
+    // evidence at BeginningEdit, not to whichever originals happen to be current
+    // when WPF eventually raises CellEditEnding.
+    private sealed record ScopedSummaryInlineEdit(SummaryRow Row, DataGridColumn Column,
+        string Identity, long[] MemberIds, string? OriginalText, string Mode,
+        SqlWriteFeedCursor Cursor, SqlWriteFeedCursor Owner, SqlWriteFeedCursor Observed,
+        string Nonce, string Connection, int Contract, int Visit, int LoadVersion);
+
+    private ScopedSummaryInlineEdit? _scopedSummaryInlineEdit;
+
+    private bool ScopedSummaryInlineCurrent(ScopedSummaryInlineEdit edit, SummaryRow row, DataGridColumn column) =>
+        ReferenceEquals(edit.Row, row) && ReferenceEquals(edit.Column, column) &&
+        edit.Identity == SummaryRowSequence.Identity(row) &&
+        edit.MemberIds.AsSpan().SequenceEqual(row.MemberIds) &&
+        edit.OriginalText == SummaryInlineText(row, SummaryColumnKey(column)) &&
+        edit.Mode == _summaryMode && edit.Nonce == _scopedReadNonce &&
+        edit.Connection == _sqlConnectionString && edit.Contract == _contractId &&
+        edit.Visit == _summaryFeedVisit && edit.LoadVersion == _summaryLoadVersion &&
+        ReferenceEquals(edit.Cursor, _scopedSummaryCursor) &&
+        ReferenceEquals(edit.Owner, _scopedCursor) &&
+        ReferenceEquals(edit.Observed, _summaryFeedObserved);
+
+    private static string? SummaryInlineText(SummaryRow row, string column) => column switch
+    {
+        "name" => row.Name, "unit" => row.Unit, "qty" => row.QtyRaw,
+        "supplier" => row.SupplierRaw,
+        "m_ucost" => row.CostUnitRaw, "m_uprice" => row.PriceUnitRaw,
+        "m_mcost" => row.MCostText, "m_msell" => row.MSellText,
+        "w_ucost" => row.WorkCostRaw, "w_usell" => row.WorkSellRaw,
+        "markup" => row.MarkupText,
+        "t_cost" => row.TotalCostText, "t_sell" => row.TotalSellText,
+        _ => null
+    };
+
     internal void SummaryGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
+        _scopedSummaryInlineEdit = null;
         if (e.Row.Item is not SummaryRow row || !SummaryCellAllowed(row, SummaryColumnKey(e.Column)))
         {
             e.Cancel = true;
             SetStatus("Ячейка недоступна: проверьте актуальность сводной, тип строки и блокировку сметы.", true);
+            return;
         }
+        if (_scopedReadNonce is not { } nonce) return;
+        if (_scopedSummaryCursor is not { IsPartial: false } cursor ||
+            _scopedCursor is not { IsPartial: false } owner ||
+            _summaryFeedObserved is not { IsPartial: false } observed ||
+            !observed.IsCompletedContinuationOf(cursor))
+        {
+            e.Cancel = true;
+            SetStatus("Сводная: не подтверждён исходный снимок S-01.", true);
+            return;
+        }
+        _scopedSummaryInlineEdit = new(row, e.Column, SummaryRowSequence.Identity(row),
+            row.MemberIds.ToArray(), SummaryInlineText(row, SummaryColumnKey(e.Column)), _summaryMode,
+            cursor, owner, observed, nonce, _sqlConnectionString, _contractId, _summaryFeedVisit, _summaryLoadVersion);
     }
 
     internal void SummaryGrid_PreparingCellForEdit(object? sender, DataGridPreparingCellForEditEventArgs e)
@@ -1049,25 +1098,35 @@ public partial class EstimateView
                 GridEditInteraction.FinishIdleRowEdit(grid);
             FlushDeferredSummaryRows();
         }));
-        if (e.EditAction != DataGridEditAction.Commit) return;
+        if (e.EditAction != DataGridEditAction.Commit)
+        {
+            _scopedSummaryInlineEdit = null;
+            return;
+        }
         if (!SummarySnapshotReady) { e.Cancel = true; return; }
-        if (e.Row.Item is not SummaryRow row) return;
+        if (e.Row.Item is not SummaryRow row) { e.Cancel = true; return; }
         var editor = MaterialsEditorTextBox(e.EditingElement);
-        if (editor is null) return;
+        if (editor is null) { e.Cancel = true; return; }
         var column = SummaryColumnKey(e.Column);
+        var originalEdit = _scopedSummaryInlineEdit;
+        // A retired owned editor must not enter the legacy writer even if the
+        // new context has no nonce. A legacy editor likewise cannot become owned.
+        if (originalEdit is not null || _scopedReadNonce is not null)
+        {
+            if (originalEdit is null || !ScopedSummaryInlineCurrent(originalEdit, row, e.Column))
+            {
+                e.Cancel = true;
+                SetStatus("Сводная изменилась во время ввода. Введённое значение не отправлено; отмените ввод и обновите данные.", true);
+                return;
+            }
+        }
         if (!SummaryCellAllowed(row, column)) { e.Cancel = true; return; }
         var text = editor.Text;
-        if (text == (column switch
+        if (text == SummaryInlineText(row, column))
         {
-            "name" => row.Name, "unit" => row.Unit, "qty" => row.QtyRaw,
-            "supplier" => row.SupplierRaw,
-            "m_ucost" => row.CostUnitRaw, "m_uprice" => row.PriceUnitRaw,
-            "m_mcost" => row.MCostText, "m_msell" => row.MSellText,
-            "w_ucost" => row.WorkCostRaw, "w_usell" => row.WorkSellRaw,
-            "markup" => row.MarkupText,
-            "t_cost" => row.TotalCostText, "t_sell" => row.TotalSellText,
-            _ => null
-        })) return;
+            _scopedSummaryInlineEdit = null;
+            return;
+        }
 
         // Валидация до записи (cost_summary_view._save / save_cell)
         switch (column)
@@ -1147,6 +1206,7 @@ public partial class EstimateView
                     PrepareScopedSummaryNumeric(row, column, text);
                 var field = row.IsTransport ? SqlTotalsArticlePolicy.Column(ScopedSummaryTransportArticle(column)!.Value) :
                     column == "markup" ? "markup" : ScopedSummaryNumericField(column)!;
+                _scopedSummaryInlineEdit = null;
                 _ = SubmitScopedCellAsync(prepared, ids, row.Name, field, text);
             }
             catch (Exception ex)

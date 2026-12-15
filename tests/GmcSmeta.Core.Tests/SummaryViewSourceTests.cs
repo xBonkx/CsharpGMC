@@ -36,6 +36,37 @@ public sealed class SummaryViewSourceTests
         Assert.True(main.IndexOf("cached.TryFinishSummaryEditorForCache()", StringComparison.Ordinal) <
             main.IndexOf("WorkspaceNavigationPolicy.CanReplaceCachedEstimate", StringComparison.Ordinal));
         Assert.Contains("cached.ScheduleCellRecoveryReport();", main);
+
+        // Owned Summary row objects may be reused by an in-place presentation patch.
+        var edit = summary[summary.IndexOf("private bool ScopedSummaryInlineCurrent", StringComparison.Ordinal)..
+            summary.IndexOf("private static string? SummaryInlineText", StringComparison.Ordinal)];
+        Assert.Contains("ReferenceEquals(edit.Row, row)", edit);
+        Assert.Contains("ReferenceEquals(edit.Column, column)", edit);
+        Assert.Contains("edit.Identity == SummaryRowSequence.Identity(row)", edit);
+        Assert.Contains("edit.MemberIds.AsSpan().SequenceEqual(row.MemberIds)", edit);
+        Assert.Contains("edit.OriginalText == SummaryInlineText", edit);
+        Assert.Contains("ReferenceEquals(edit.Cursor, _scopedSummaryCursor)", edit);
+        Assert.Contains("ReferenceEquals(edit.Owner, _scopedCursor)", edit);
+        Assert.Contains("ReferenceEquals(edit.Observed, _summaryFeedObserved)", edit);
+        Assert.Contains("edit.Nonce == _scopedReadNonce", edit);
+        Assert.Contains("edit.Connection == _sqlConnectionString", edit);
+        Assert.Contains("edit.Contract == _contractId", edit);
+        Assert.Contains("edit.Visit == _summaryFeedVisit", edit);
+        Assert.Contains("edit.LoadVersion == _summaryLoadVersion", edit);
+        var begin = summary[summary.IndexOf("internal void SummaryGrid_BeginningEdit", StringComparison.Ordinal)..
+            summary.IndexOf("internal void SummaryGrid_PreparingCellForEdit", StringComparison.Ordinal)];
+        Assert.Contains("!observed.IsCompletedContinuationOf(cursor)", begin);
+        Assert.Contains("row.MemberIds.ToArray()", begin);
+        var ending = summary[summary.IndexOf("internal void SummaryGrid_CellEditEnding", StringComparison.Ordinal)..
+            summary.IndexOf("private sealed record SummaryWriteReceipt", StringComparison.Ordinal)];
+        var guard = ending.IndexOf("if (originalEdit is not null || _scopedReadNonce is not null)", StringComparison.Ordinal);
+        var verify = ending.IndexOf("!ScopedSummaryInlineCurrent(originalEdit, row, e.Column)", StringComparison.Ordinal);
+        var prepare = ending.IndexOf("PrepareScopedSummaryNumeric(row, column, text)", StringComparison.Ordinal);
+        var submit = ending.IndexOf("SubmitScopedCellAsync(prepared, ids", StringComparison.Ordinal);
+        var legacy = ending.IndexOf("SummaryCommitAsync(column, ids, text", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && verify > guard && prepare > verify && submit > prepare && legacy > submit);
+        Assert.Contains("e.Cancel = true;", ending[verify..prepare]);
+        Assert.Contains("if (text == SummaryInlineText(row, column))", ending);
     }
 
     [Fact]
