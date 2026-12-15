@@ -20,7 +20,12 @@ public sealed class Ks3FinancialExportSourceTests
         Assert.Contains("if (_closed || _exportInProgress || report is null) return;", window);
         Assert.Contains("if (!_closed) ExportButton.IsEnabled = _report is not null;", window);
         Assert.DoesNotContain("XlsxExport.Save(this", window);
-        Assert.Contains("using var prepared = ExportFilePublication.Stage(destination, generate);", save);
+        Assert.Contains("return ExportFilePublication.Stage(destination, generate);", save);
+        var stage = save.IndexOf("return ExportFilePublication.Stage(destination, generate);", StringComparison.Ordinal);
+        var guard = save.IndexOf("isCurrent?.Invoke() == false", stage, StringComparison.Ordinal);
+        var publish = save.IndexOf("prepared.Publish();", stage, StringComparison.Ordinal);
+        Assert.True(stage >= 0 && guard > stage && publish > guard);
+        Assert.Contains("await Task.Run(prepared.Dispose)", save);
         Assert.Contains("cancellationToken.ThrowIfCancellationRequested();\n                prepared.Publish();", save);
         Assert.Contains("using var check = new XLWorkbook(stream);", save);
         Assert.Contains("create, CancellationToken.None", save);

@@ -30,6 +30,13 @@ public sealed class ScopedExportSourceTests
         Assert.Contains("SqlServerKpRequisites.Read(conn, contractId, transaction, token)", source);
         Assert.Contains("CaptureDocumentFileRoute(connectionString)", source);
         Assert.Contains("route.Cursor", source);
+        Assert.Contains("with { Cursor = cursor }", source);
+        Assert.Contains("live?.IsCompletedContinuationOf(displayed) != true", source);
+        Assert.Contains("renderedCursor.IsCompletedContinuationOf(live)", source);
+        Assert.Contains("ReferenceEquals(page, PageHost.Content)", source);
+        Assert.Contains("}, IsCurrent);", source);
+        Assert.Contains("}, CancellationToken.None, IsCurrent);", source);
+        Assert.Equal(2, source.Split("renderedCursor = snapshot.Cursor;").Length - 1);
         var projection = source[source.IndexOf("private static KpSnapshot ReadKpPrintProjection", StringComparison.Ordinal)..
             source.IndexOf("private static KpSnapshot LoadKpPrintData(string connectionString, DocRow", StringComparison.Ordinal)];
         Assert.DoesNotContain("SqlServerDatabase.Revision", projection);
