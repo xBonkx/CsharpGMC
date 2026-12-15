@@ -14,11 +14,14 @@ internal static class SqlActReceiptReadback
         SqlWritePreparedCommand command, SqlWriteReceipt receipt, long createdActId, long createdPositionId,
         CancellationToken token)
     {
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
         if (receipt.OperationId != command.Intent.OperationId ||
             receipt.ClientSessionId != command.Intent.ClientSessionId ||
             receipt.RequestFingerprint != command.Intent.RequestFingerprint ||
             receipt.Changes.Count != command.Intent.Changes.Count ||
             !command.DomainScope.TryGetMode(new(SqlWriteEntity.Contract,contractId,SqlWriteScopeRole.State),out _))
+            return false;
+        if(command.Adapter is SqlActLifecycleCommand membership && membership.ReceiptContractId!=contractId)
             return false;
         var positions = new Dictionary<long,List<(SqlWriteAppliedChange Change,string Field)>>();
         var lines = new Dictionary<long,List<SqlWriteAppliedChange>>();
@@ -78,15 +81,17 @@ internal static class SqlActReceiptReadback
             SqlActExtraCommand e=>e.ReceiptLineOwners,
             _=>Enumerable.Empty<(long LineId,long PositionId)>()
         }).Where(x=>lines.ContainsKey(x.LineId)).Distinct().ToDictionary(x=>x.LineId,x=>x.PositionId);
+        var linePositions=lineOwners.Values.ToHashSet();
         var positionOwners=(command.Adapter switch
         {
             SqlActQuantityCommand q=>q.ReceiptPositionOwners,
             SqlActExtraCommand e=>e.ReceiptPositionOwners,
+            SqlActLifecycleCommand l=>l.ReceiptPositionOwners,
             _=>Enumerable.Empty<(long PositionId,long SystemId)>()
-        }).Where(x=>positions.ContainsKey(x.PositionId)).Distinct().ToDictionary(x=>x.PositionId,x=>x.SystemId);
+        }).Where(x=>positions.ContainsKey(x.PositionId) || linePositions.Contains(x.PositionId)).Distinct().ToDictionary(x=>x.PositionId,x=>x.SystemId);
         if(createdPositionId>0 && command.Adapter is SqlActExtraCommand extraOwner)
             positionOwners[createdPositionId]=extraOwner.ReceiptSystemId;
-        if(lines.Keys.Any(id=>!lineOwners.ContainsKey(id))) return false;
+        if(lines.Keys.Any(id=>!lineOwners.ContainsKey(id)) || positions.Keys.Any(id=>!positionOwners.ContainsKey(id))) return false;
 
         // One bounded batch. Physical IDs are looked up without an owner
         // filter first; moving a row to another document is not deletion.
@@ -121,7 +126,7 @@ internal static class SqlActReceiptReadback
         {
             BindKeys(sql,"@lines",lines.Keys);
             sql.CommandText += """
-                SELECT k.id,al.id,al.act_id,sy.contract_id,al.position_id,al.qty,al.qty_formula,al.price
+                SELECT k.id,al.id,al.act_id,sy.contract_id,al.position_id,al.qty,al.qty_formula,al.price,p.system_id
                 FROM (SELECT x.n.value('@id','bigint') AS id FROM @lines.nodes('/ids/i') x(n)) k
                 LEFT JOIN dbo.act_lines al ON al.id=k.id LEFT JOIN dbo.positions p ON p.id=al.position_id
                 LEFT JOIN dbo.systems sy ON sy.id=p.system_id;
@@ -238,7 +243,9 @@ internal static class SqlActReceiptReadback
                 var present=!reader.IsDBNull(1);
                 if(present && (reader.IsDBNull(2) || SqlInteger.ReadInt64(reader,2)!=effectiveAct ||
                     reader.IsDBNull(3) || SqlInteger.ReadInt64(reader,3)!=contractId ||
-                    reader.IsDBNull(4) || SqlInteger.ReadInt64(reader,4)!=expectedPosition)) return false;
+                    reader.IsDBNull(4) || SqlInteger.ReadInt64(reader,4)!=expectedPosition ||
+                    !positionOwners.TryGetValue(expectedPosition,out var systemId) || reader.IsDBNull(8) ||
+                    SqlInteger.ReadInt64(reader,8)!=systemId)) return false;
                 foreach(var change in changes)
                 {
                     var field=change.Target.Field;
