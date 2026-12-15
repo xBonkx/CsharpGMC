@@ -402,7 +402,16 @@ public static partial class SqlServerStages
             parentId is null ? DBNull.Value : parentId.Value;
         insert.Parameters.Add("@qty", SqlDbType.Float).Value = qty;
         insert.Parameters.Add("@src", SqlDbType.BigInt).Value = srcPositionId;
-        var id = SqlInteger.RequireInt64(insert.ExecuteScalar());
+        long id;
+        using (var reader = insert.ExecuteReader())
+        {
+            if (reader.FieldCount != 1 || reader.GetName(0) != "id" ||
+                reader.GetFieldType(0) != typeof(long) || !reader.Read() || reader.IsDBNull(0))
+                throw new DBConcurrencyException("Не подтверждён ID скопированной позиции этапа.");
+            id = SqlInteger.ReadInt64(reader, 0);
+            if (id <= 0 || reader.Read() || reader.NextResult())
+                throw new DBConcurrencyException("Неоднозначный ID скопированной позиции этапа.");
+        }
         // The source KP may use qty="=2*3". A stage's assigned quantity is
         // independent and must never retain the source qty formula.
         using (var clear = new SqlCommand(
@@ -438,15 +447,21 @@ public static partial class SqlServerStages
             read.Parameters.Add("@source", SqlDbType.BigInt).Value = sourceParentId;
             read.Parameters.Add("@parent", SqlDbType.BigInt).Value = stageParentId;
             using var reader = read.ExecuteReader();
+            if (reader.FieldCount != 2 || reader.GetName(0) != "id" || reader.GetName(1) != "qty")
+                throw new InvalidDataException("Нет исходных комплектующих этапа.");
             while (reader.Read())
                 sourceChildren.Add((SqlInteger.ReadInt64(reader, 0), reader.IsDBNull(1) ? 0d :
                     Convert.ToDouble(reader.GetValue(1), CultureInfo.InvariantCulture)));
-            if (!reader.NextResult()) throw new InvalidDataException("Нет состава комплектующих этапа.");
+            if (!reader.NextResult() || reader.FieldCount != 4 ||
+                reader.GetName(0) != "id" || reader.GetName(1) != "stage_src" ||
+                reader.GetName(2) != "formulas" || reader.GetName(3) != "qty")
+                throw new InvalidDataException("Нет состава комплектующих этапа.");
             while (reader.Read())
                 if (!existing.TryAdd(SqlInteger.ReadInt64(reader, 1),
                     (SqlInteger.ReadInt64(reader, 0), reader.IsDBNull(2) ? null : reader.GetString(2),
                         reader.IsDBNull(3) ? null : reader.GetDouble(3))))
                     throw new InvalidOperationException("Повторяющееся комплектующее этапа.");
+            if (reader.NextResult()) throw new InvalidDataException("Неоднозначный состав комплектующих этапа.");
         }
         var changes = new List<(long Id, long Source, double Qty, string Formulas)>(128);
         foreach (var child in sourceChildren)
@@ -499,8 +514,8 @@ public static partial class SqlServerStages
         }
         update.CommandText = "SET NOCOUNT ON; UPDATE p SET qty=v.qty,formulas=v.formulas FROM dbo.positions p " +
             "JOIN (VALUES " + string.Join(",", values) + ") v(id,src,qty,formulas) ON v.id=p.id " +
-            "WHERE p.parent_id=@parent AND p.stage_src=v.src; SELECT @@ROWCOUNT;";
-        if (SqlInteger.RequireInt32(update.ExecuteScalar()) != changes.Count)
+            "WHERE p.parent_id=@parent AND p.stage_src=v.src";
+        if (SqlDmlCount.Execute(update) != changes.Count)
             throw new DBConcurrencyException("Состав комплектующих этапа изменился.");
     }
 
