@@ -181,7 +181,38 @@ internal static class SqlSchema32ObjectHeaderChecks
             SetEnabled(true,Command.EmptyModeFixtureKind);
             try
             {
+                // The exact journal row alone does not prove that the metadata
+                // survived the terminal INSERT. Inject a rollback-only fault on
+                // the authorized synthetic fixture, then retry the same operation.
+                var prepared=SqlWriteExecutor.Prepare(active.Intent,active);
+                using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+                using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+                {
+                    SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+                    var prior=SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,active.Intent,
+                        admitMissing:true,schema32FixtureNonce:nonce);
+                    Check(prior.State==SqlWriteJournalState.NotRecorded,"Empty mode fault requires a fresh operation.");
+                    active.Validate(conn,tx,active.Intent);
+                    using var trigger=new SqlCommand(FormattableString.Invariant($"""
+                        CREATE TRIGGER dbo.s1_fixture_empty_mode_journal ON dbo.gmc_write_operations AFTER INSERT AS
+                        BEGIN
+                            SET NOCOUNT ON;
+                            DELETE FROM dbo.meta WHERE [key]=N'gmc_empty_object_mode:{basis.Object.Id}'
+                                AND EXISTS(SELECT 1 FROM inserted WHERE operation_id='{active.Intent.OperationId:D}');
+                        END;
+                        """),conn,tx);
+                    trigger.ExecuteNonQuery();
+                    var refused=false;
+                    try { _=active.ApplyAndRecordEmptyMode(conn,tx,active.Intent); }
+                    catch(SqlWriteDependencyException ex) when(ex.Message=="Не подтверждён итоговый режим пустой папки.")
+                    {
+                        refused=SqlWriteReceiptStore.Lookup(conn,tx,active.Intent).State==SqlWriteJournalState.Recorded;
+                    }
+                    finally { tx.Rollback(); }
+                    Check(refused,"Empty mode accepted a changed native key after the journal insert.");
+                }
                 var applied=SqlWriteExecutor.Execute(cs,active.Intent,active);
+                Check(!applied.AlreadyRecorded,"Faulted empty mode left a durable receipt.");
                 _=SqlWriteReceipt.RequireConfirmed(session,active.Intent,applied);
                 Check(active.IsConfirmedCurrentAsync(cs,basis.Cursor,session,applied).GetAwaiter().GetResult(),
                     "Empty folder receipt did not match the persisted value.");

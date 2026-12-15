@@ -247,7 +247,7 @@ public static partial class SqlServerWorkspace
         public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
         {
             RequireExact(intent);
-            if(IsEmptyMode) return ApplyEmptyMode(conn,tx,intent);
+            if(IsEmptyMode) throw new InvalidOperationException("Empty folder metadata requires the executor's terminal journal proof.");
             var current=Read(conn,tx,ObjectId,true,out var archivedOn);
             if(original is not null) RequireTags(conn,tx);
             var count=original is null ? 1 : Fields.Length;

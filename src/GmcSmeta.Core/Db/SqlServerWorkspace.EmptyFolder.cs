@@ -85,8 +85,10 @@ public static partial class SqlServerWorkspace
                 new(new(SqlWriteEntity.Object,ObjectId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive)
             }.Concat(intent.Changes.Select(c=>SqlPlainPositionRead.FieldScope(c.Target,SqlWriteLockMode.Exclusive))));
 
-        private SqlWriteReceipt ApplyEmptyMode(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+        internal SqlWriteReceipt ApplyAndRecordEmptyMode(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
         {
+            RequireExact(intent);
+            if(!IsEmptyMode) throw new InvalidOperationException("Expected empty folder metadata command.");
             var change=intent.Changes.Single();
             var before=ReadEmptyMode(conn,tx,ObjectId,true);
             var expected=SqlWriteValue.From(before);
@@ -104,10 +106,14 @@ public static partial class SqlServerWorkspace
                 Log(conn,tx,"object",ObjectId,"empty_object_mode",
                     desired=="contracts" ? "Пустая папка → Договоры" : "Пустая папка → КП",null,ObjectId);
             }
-            // Read after DML and audit: the receipt constructor rejects any
-            // different value; the same read rechecks active/empty membership.
+            // The journal entry is provisional until the terminal native read
+            // proves both the exact value and active/empty membership.
+            var receipt=new SqlWriteReceipt(intent,[new(change.Target,expected,change.Desired)]);
+            SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
             var after=ReadEmptyMode(conn,tx,ObjectId,true);
-            return new(intent,[new(change.Target,expected,SqlWriteValue.From(after))]);
+            if(!change.Desired.Equals(SqlWriteValue.From(after)))
+                throw new SqlWriteDependencyException("Не подтверждён итоговый режим пустой папки.");
+            return receipt;
         }
 
         private bool IsConfirmedEmptyMode(SqlConnection conn,SqlTransaction tx,SqlWriteReceipt receipt,
