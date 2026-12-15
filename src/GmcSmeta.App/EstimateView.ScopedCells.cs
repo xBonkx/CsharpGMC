@@ -294,6 +294,11 @@ public partial class EstimateView
         bool includeEstimateColor = false)
     {
         if (document is null || noteOnly && document.Locked) return null;
+        // The displayed parent role is a cheap prefilter; the native reader
+        // still checks both exact roles in the same SQL Snapshot.
+        var ordinaryAreaParents = noteOnly || document.Locked ? null : document.PositionsInOrder
+            .Where(r => !r.IsSystem && !r.IsSub && !r.IsAreaSummary && !r.OutOfKp)
+            .Select(r => r.Id).ToHashSet();
         return ReadScopedCellsForIds(conn, tx, nonce, contractId,
             noteOnly ? Array.Empty<long>() : document.Rows
                 .Where(r => !r.IsSystem && !r.IsSub && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id),
@@ -306,8 +311,9 @@ public partial class EstimateView
             costTextIds: includeCostNote && !noteOnly ? document.Rows
                 .Where(r => !r.IsSystem && r.IsSub && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id) : null,
             componentNumericIds: noteOnly ? null : componentNumericIds,
-            componentAreaIds: noteOnly || document.Locked ? null : document.Rows
-                .Where(r => !r.IsSystem && r.IsSub && !r.IsAreaSummary && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id),
+            componentAreaIds: ordinaryAreaParents is null ? null : document.Rows
+                .Where(r => !r.IsSystem && r.IsSub && !r.IsAreaSummary && !r.OutOfKp && r.Id > 0 &&
+                    r.ParentPositionId is int parent && ordinaryAreaParents.Contains(parent)).Select(r => (long)r.Id),
             estimateColorIds: !includeEstimateColor || document.Locked ? null : document.Rows
                 .Where(r => !r.IsSystem && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id));
     }

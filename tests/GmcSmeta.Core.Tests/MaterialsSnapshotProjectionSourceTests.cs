@@ -224,7 +224,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         foreach (var original in new[] { Read("Db/SqlScopedNumericCell.cs"), Read("Db/SqlPurchasePriceOriginal.cs") })
         {
             Assert.Contains("identity.ParentId is not null && !identity.ComponentNumeric",original);
-            Assert.Contains("identity.ComponentNumeric && field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice)",original);
+            Assert.Contains("identity.ComponentNumeric && field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.ManualArea)",original);
         }
         Assert.Contains("this.originals.Any(o => o.ComponentNumeric)",Read("Db/SqlNoteWriteBatchAdapter.cs"));
         Assert.Contains("now.ComponentNumeric == before.ComponentNumeric",review);
@@ -268,7 +268,9 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         var read=Read("Db/SqlPlainPositionRead.cs","GmcSmeta.Core");
         var original=Read("Db/SqlPurchasePriceOriginal.cs","GmcSmeta.Core");
         var write=Read("Db/SqlPurchasePriceWriteSql.cs","GmcSmeta.Core");
-        Assert.Contains("componentAreaIds: noteOnly || document.Locked ? null",app);
+        Assert.Contains("ordinaryAreaParents = noteOnly || document.Locked ? null",app);
+        Assert.Contains("componentAreaIds: ordinaryAreaParents is null ? null",app);
+        Assert.Contains("r.ParentPositionId is int parent && ordinaryAreaParents.Contains(parent)",app);
         Assert.Contains("SqlPurchasePriceOriginal.ReadSchema32ComponentAreas(conn, tx,",app);
         Assert.Contains("numbers.Add((area.PositionId, \"area_manual\"), SqlScopedNumericCell.From(area))",app);
         Assert.Contains("row.IsSub && field is not (\"note\" or \"area_manual\")",app);

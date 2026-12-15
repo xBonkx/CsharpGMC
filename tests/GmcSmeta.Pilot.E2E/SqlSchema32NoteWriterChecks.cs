@@ -1713,6 +1713,50 @@ internal static class SqlSchema32NoteWriterChecks
             c.FormulaEvidence.Equals(restoredNumbers[c.Field].FormulaEvidence)) &&
             SqlServerDatabase.Revision(conn)==rev,"Component numeric inverse lost exact original or global revision.");
         Pass("s1_schema32_material_component_numeric_formula_peer_and_inverse");
+
+        // A non-summary component has independent manual area, unlike a
+        // child of an m² summary whose root quantity is a derived write.
+        SqlScopedNumericCell ComponentArea() =>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(connection,transaction,token) =>
+            {
+                var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(connection,transaction,token);
+                var captured=SqlPurchasePriceOriginal.ReadSchema32ComponentAreas(connection,transaction,
+                    [(reorderContract,childId)],token,new SqlFeedProjectionBudget()).Single();
+                Check(captured.Identity.ParentId==parentId && captured.Identity.ComponentNumeric &&
+                    captured.ProtocolEpoch==cursor.ProtocolEpoch,"Component area lost native parent or epoch.");
+                return SqlScopedNumericCell.From(captured);
+            },default).GetAwaiter().GetResult();
+        var areaBefore=ComponentArea();
+        var parentQty=Scalar(FormattableString.Invariant($"SELECT qty FROM dbo.positions WHERE id={parentId}"));
+        SqlPurchasePriceKeyCommand AreaEdit(SqlScopedNumericCell basis,Guid owner,string input) =>
+            SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,basis,Guid.NewGuid(),owner,input,requireInEstimate:true);
+        var editArea=AreaEdit(areaBefore,session,"2*1,5");
+        var staleArea=AreaEdit(areaBefore,peer,"4");
+        var areaAck=ExecuteComponent(editArea);
+        var areaAfter=ComponentArea();
+        Check(SqlWriteReceipt.IsConfirmed(session,editArea.Intent,areaAck) &&
+            areaAfter.Value.Equals(SqlWriteValue.From(3d)) &&
+            editArea.MatchesOwnedReadback(areaAck.Receipt!,
+                new Dictionary<(long,string),SqlScopedNumericCell>{{(childId,"area_manual"),areaAfter}}),
+            "Component manual area failed native publication.");
+        Check(ExecuteComponent(staleArea).State==SqlWriteExecutionState.Rejected,
+            "Stale component area overwrote another user's confirmed value.");
+        var clearArea=AreaEdit(areaAfter,session,"");
+        var clearAck=ExecuteComponent(clearArea);
+        Check(SqlWriteReceipt.IsConfirmed(session,clearArea.Intent,clearAck) &&
+            ComponentArea().Value.Value is null,"Component manual area clear lost SQL NULL.");
+        var undoArea=clearArea.CreateInverse(session,clearAck,Guid.NewGuid());
+        var undoAreaAck=ExecuteComponent(undoArea);
+        Check(SqlWriteReceipt.IsConfirmed(session,undoArea.Intent,undoAreaAck) &&
+            ComponentArea().Value.Equals(SqlWriteValue.From(3d)),"Component clear inverse failed.");
+        var restoreArea=editArea.CreateInverse(session,areaAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,restoreArea.Intent,ExecuteComponent(restoreArea)) &&
+            ComponentArea().Value.Equals(areaBefore.Value) &&
+            Equals(Scalar(FormattableString.Invariant($"SELECT qty FROM dbo.positions WHERE id={parentId}")),parentQty) &&
+            ComponentNumbers().All(c=>c.Value.Equals(restoredNumbers[c.Field].Value) &&
+                c.FormulaEvidence.Equals(restoredNumbers[c.Field].FormulaEvidence)) &&
+            SqlServerDatabase.Revision(conn)==rev,"Component area changed parent/peer values or global revision.");
+        Pass("s1_schema32_component_manual_area_native_null_conflict_and_inverse");
         var finance = SqlSchema32FinancialFieldsChecks.Run(cs,nonce,epoch,session,peer,contract,row,
             otherContract,otherRow,signedContract,signedRow,percentContract);
         results.AddRange(finance.Outcomes);

@@ -201,7 +201,8 @@ internal static class SqlPurchasePriceWriteSql
                      edit.Original.Identity.ComponentNumeric &&
                      (field is SqlPositionNumericField.Quantity or SqlPositionNumericField.ManualArea) &&
                      !SqlPurchasePriceOriginal.IsPlainManualArea(reader, 6, areaBudget)))
-                    throw new InvalidDataException("Area row or component parent became a summary.");
+                    throw new InvalidDataException(field == SqlPositionNumericField.ManualArea && !componentNumeric
+                        ? "Manual area row became a summary." : "Area row or component parent became a summary.");
                 if (hasFormula)
                 {
                     if (logicalKey)
