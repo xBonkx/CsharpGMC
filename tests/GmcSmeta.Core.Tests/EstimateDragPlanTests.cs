@@ -205,6 +205,76 @@ public sealed class EstimateDragPlanTests
     }
 
     [Fact]
+    public void LargeWideDocumentUsesOneSectionIndexAndPreservesEveryComponent()
+    {
+        const int count = EstimateDragPlan.MaxPositions;
+        var sections = new CountedSections(Enumerable.Range(1, count).Select(i =>
+            new EstimateDragPlan.Section(i, i % 2 == 0 ? i - 1L : null, i - 1, "Раздел")).ToArray());
+        var rows = Enumerable.Range(1, count).Select(i =>
+            new EstimateDragPlan.Position(i, i % 2 == 0 ? i - 1L : i,
+                i % 2 == 0 ? i - 1L : null, (i - 1) % 2)).ToArray();
+        // Both components and roots may be selected; repeated root membership
+        // resolves once. The empty destination is itself a subsection.
+        var selected = new long[] { count - 2, 1, 2, 7 };
+        var plan = EstimateDragPlan.PlacePositions(rows, sections, selected, count, null);
+        Assert.True(plan.Changed);
+        Assert.Equal(new long[] { count - 3, 1, 7 }, plan.MovedRoots);
+        Assert.Equal(count, plan.Assignments.Count);
+        var byId = plan.Assignments.ToDictionary(x => x.Id);
+        Assert.Equal(new long[] { count - 3, count - 2, 1, 2, 7, 8 },
+            plan.Assignments.Where(x => x.SystemId == count).Select(x => x.Id));
+        for (var i = 1; i < count; i += 2)
+        {
+            Assert.Equal(byId[i].SystemId, byId[i + 1].SystemId);
+            Assert.Equal(byId[i].Order + 1, byId[i + 1].Order);
+        }
+        // Count actual source enumeration rather than asserting wall-clock time.
+        // A per-position section search visits ~50 million entries here.
+        Assert.InRange(sections.Visits, count, 4L * count);
+        Assert.Throws<InvalidOperationException>(() => EstimateDragPlan.PlacePositions(
+            rows.Select(r => r.Id == count ? r with { SystemId = count + 1 } : r).ToArray(),
+            sections, selected, count, null));
+    }
+
+    [Fact]
+    public void LargeSectionTreeReusesValidatedMembershipForGroupAndSubsectionOrder()
+    {
+        const int count = EstimateDragPlan.MaxPositions;
+        var rows = Enumerable.Range(1, count).Select(i =>
+            new EstimateDragPlan.Section(i, i % 2 == 0 ? i - 1L : null, i - 1, "Раздел")).ToArray();
+        var groupSections = new CountedSections(rows);
+        var group = EstimateDragPlan.PlaceGroup(groupSections, count, 2);
+        Assert.Equal(new long[] { 1, 2, count - 1, count }, group.Assignments.Take(4).Select(x => x.Id));
+        Assert.Equal(count, group.Assignments.Select(x => x.Id).Distinct().Count());
+        Assert.All(group.Assignments.Where(x => x.ParentId != null), x => Assert.Equal(x.Id - 1, x.ParentId));
+        Assert.InRange(groupSections.Visits, count, 4L * count);
+
+        var subSections = new CountedSections(rows);
+        var sub = EstimateDragPlan.PlaceSubsection(subSections, count, 1, 2);
+        Assert.Equal(new long[] { 1, 2, count, 3 }, sub.Assignments.Take(4).Select(x => x.Id));
+        Assert.Equal(count, sub.Assignments.Select(x => x.Id).Distinct().Count());
+        Assert.Equal(1L, sub.Assignments.Single(x => x.Id == count).ParentId);
+        Assert.InRange(subSections.Visits, count, 4L * count);
+    }
+
+    private sealed class CountedSections(EstimateDragPlan.Section[] rows) : IReadOnlyCollection<EstimateDragPlan.Section>
+    {
+        public int Count => rows.Length;
+        public long Visits { get; private set; }
+
+        public IEnumerator<EstimateDragPlan.Section> GetEnumerator()
+        {
+            foreach (var row in rows)
+            {
+                Visits++;
+                yield return row;
+            }
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    [Fact]
     public void SectionArrowDestinationIsLimitedToSiblingGroup()
     {
         var sections = Sections.Concat(new[]
