@@ -482,8 +482,12 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     {
         // Only a graph write holding the exclusive legal fence needs the
         // extra charge witness. Ordinary independent edits keep their scope.
+        // Material in a special form is derived from the same quantity graph.
+        // Admit it only with exact native form/tag/rules/rounding evidence in
+        // the header; the same evidence is fenced and compared before/after DML.
         var header=SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,[SqlActChargeField.Pnr],token,
-            requireUnstaged:true,allowExtras:true,captureUnselected:captureUnselectedCharges).Single();
+            requireUnstaged:true,allowExtras:true,captureUnselected:captureUnselectedCharges,
+            allowSpecialForms:true).Single();
         return ReadRows(conn,tx,header,ids,token,fullFormulaScope,extraTargets:extraTargets);
     }
 
@@ -495,7 +499,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         if(tx.IsolationLevel!=IsolationLevel.Snapshot)
             throw new InvalidOperationException("Plain batch capture requires the owned Snapshot.");
         var header=SqlActChargeOriginal.Read(conn,tx,contractId,actId,SqlActChargeField.Pnr,token,
-            requireUnstaged:true,allowExtras:true);
+            requireUnstaged:true,allowExtras:true,allowSpecialForms:true);
         foreach(var batch in ids.Chunk(MaxSelectionRows))
         {
             token.ThrowIfCancellationRequested();
@@ -515,6 +519,10 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var contractId=header.Identity.ContractId;
         var actId=header.ActId;
         var positional=header.Identity.SmrMode=="pos";
+        // Positional SMR of a special form is a work charge, not a material
+        // dependency; keep that route outside this narrow material admission.
+        if(header.Identity.SpecialForm is not null && positional)
+            throw new SqlWriteDependencyException("Special-form positional SMR is not admitted by the material quantity route.");
         if(!SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,header.Identity.SmrMode) &&
             !(positional && fullFormulaScope))
             throw new SqlWriteDependencyException("Unsupported SMR mode or incomplete positional quantity graph.");
@@ -1070,7 +1078,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // peer act header again while holding this act's SQL write locks.
         var afterHeader=SqlActChargeOriginal.ReadGroup(conn,tx,header.Identity.ContractId,header.ActId,
             [SqlActChargeField.Pnr],requireUnstaged:true,currentInTransaction:current.Header,
-            allowExtras:true,captureUnselected:captureCharges).Single();
+            allowExtras:true,captureUnselected:captureCharges,allowSpecialForms:true).Single();
         if(captureCharges)
         {
             SqlWriteValue ExpectedCharge(SqlActChargeField field,SqlWriteValue before)
