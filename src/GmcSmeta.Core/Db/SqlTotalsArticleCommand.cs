@@ -175,6 +175,17 @@ public sealed class SqlTotalsArticleOriginal
             yield return new(new(SqlWriteEntity.Contract, ContractId, "smr_mode"), SmrMode);
     }
 
+    // This is a separate capability: never admit these fields through
+    // the scalar adapter when the parent aggregate must be updated.
+    internal bool CanUseStageMoneyArticle(SqlTotalsArticle article) =>
+        StageGroup && StageGroupAllocated && !StageHasTarget && !LegalHasActs &&
+        LegalOwner is { StageOf: not null, ParentKind: "kp" } &&
+        Locked.Equals(SqlWriteValue.From(false)) &&
+        SmrMode.Value is ("sum" or "pos" or "percent" or "systems") &&
+        (article == SqlTotalsArticle.TransportAmount ||
+            article == SqlTotalsArticle.SmrAmount && SmrMode.Value is "sum" ||
+            article == SqlTotalsArticle.SmrPercent && SmrMode.Value is "percent");
+
     internal void RequireEditable(IEnumerable<SqlTotalsArticle> selected)
     {
         foreach (var article in selected)
