@@ -37,7 +37,7 @@ public partial class MainWindow
             _peopleWorkspace is not null;
         // A retained legacy directory can be selected without its menu command.
         // Recheck admission before showing it again.
-        if (showPeople && !SqlWritesEnabled)
+        if (showPeople && (!SqlWritesEnabled || _peopleWorkspace?.LegacyAdmissionCurrent != true))
         {
             _restoringWorkspaceTab = true;
             try { AuxWorkspaceTabs.SelectedItem = DocumentsWorkspaceTab; }
