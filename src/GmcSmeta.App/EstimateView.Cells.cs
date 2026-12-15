@@ -237,7 +237,7 @@ public partial class EstimateView
         try
         {
             if (!SameTarget() || _serverConflict || _detached || baselineRevision != _serverRevision ||
-                !ReferenceEquals(estimate, _estimate))
+                !ReferenceEquals(estimate, _estimate) || !ActiveEstimateWriter())
                 throw new DBConcurrencyException("Смета изменилась после подтверждения скидки.");
             var saved=await Task.Run(()=>result.OnTotal
                 ? SqlServerActs.SaveContractDiscount(targetConnection,targetContract,result.Percent,baselineRevision)
