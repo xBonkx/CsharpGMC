@@ -475,12 +475,9 @@ public partial class EstimateView
             var original = SqlStageRenameCommand.Read(conn, tx, fullId, change.Target.Id, token);
             return new Dictionary<SqlWriteTarget, SqlWriteValue> { [change.Target] = SqlWriteValue.From(original.Name) };
         }
-        if (pending.Adapter is SqlStageCreationCommand)
+        if (pending.Adapter is SqlStageCreationCommand creation)
         {
-            var id = SqlStageCreationCommand.ReadCreatedId(conn, tx, fullId, pending.Intent.OperationId);
-            var stage = SqlServerStages.StagesOf(conn, fullId, tx: tx).Single(s => s.Id == id);
-            if (stage.Rest != (change.Target.Field == "rest_creation"))
-                throw new SqlWriteDependencyException("Созданный этап изменил тип.");
+            _ = creation.ReadCreatedId(conn, tx, fullId, pending.Intent.OperationId, token);
             return new Dictionary<SqlWriteTarget, SqlWriteValue> { [change.Target] = SqlWriteValue.From(pending.Intent.OperationId.ToString("N")) };
         }
         throw new InvalidOperationException("Неизвестный маршрут этапов.");
