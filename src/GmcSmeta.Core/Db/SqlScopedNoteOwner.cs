@@ -795,9 +795,9 @@ public sealed class SqlScopedNoteOwner
         RequireOwner();
         var original = pending.Edits[0].Original;
         var keys = pending.Edits.Select(Key).ToArray();
-        if (!receipt.Saved || receipt.ScopedResult is not { } result ||
-            !SqlWriteReceipt.IsConfirmed(_session, intent, result))
-            return Retain(pending, receipt.UnknownCommit || receipt.Saved,
+        var unknown = receipt.RequiresScopedReconciliation(_session, intent);
+        if (unknown || !receipt.Saved || receipt.ScopedResult is not { } result)
+            return Retain(pending, unknown,
                 receipt.Error ?? "SQL receipt was not confirmed.", receipt.ScopedResult);
 
         try
@@ -971,7 +971,7 @@ public sealed class SqlScopedNoteOwner
         _requiresBootstrap = true;
         _publication.Retire();
         if (SqlWriteReceipt.IsConfirmed(_session, pending.Submission.Intent, result) ||
-            result.State == SqlWriteExecutionState.ConfirmedFenced)
+            SqlWriteReceipt.IsConfirmedNonApplication(_session, pending.Submission.Intent, result, journalOnly: true))
             pending.Outcome = pending.Outcome! with
             {
                 UnknownCommit = false, Result = result,
