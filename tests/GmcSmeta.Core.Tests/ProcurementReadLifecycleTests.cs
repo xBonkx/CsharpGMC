@@ -169,9 +169,26 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("!ReferenceEquals(display[slot], _allRows[i])", incremental);
         Assert.Contains("_buyDisplayKeys[slot] != BuyDisplayKey.Of(_allRows[i])", incremental);
         Assert.Contains("if (visibleChanges.Count == 0)", incremental);
-        Assert.Contains("if (!canReplace) _buyVisibleIndex = GridRowSequence.UniqueIndices(keys, key => key.Id);", incremental);
+        Assert.Contains("_buyVisibleIndex = GridRowSequence.UniqueIndices(keys, key => key.Id);", incremental);
+        Assert.True(incremental.IndexOf("_buyDisplayKeys = keys;", StringComparison.Ordinal) <
+            incremental.IndexOf("BuyGrid.ItemsSource = view;", StringComparison.Ordinal));
         Assert.Contains("display[slot] = row;", incremental);
-        Assert.Contains("private void PublishBuyDisplayChange(Action publish)", incremental);
+        Assert.Equal(2, incremental.Split("PublishBuyDisplayChange(view, () =>", StringSplitOptions.None).Length - 1);
+        var restore = incremental[incremental.IndexOf("private void PublishBuyDisplayChange(ListCollectionView expectedView, Action publish)", StringComparison.Ordinal)..
+            incremental.IndexOf("private async Task<bool> TryPatchCommittedBuyRowsAsync", StringComparison.Ordinal)];
+        var publish = restore.IndexOf("publish();", StringComparison.Ordinal);
+        Assert.True(publish > 0 && restore.IndexOf("++_buyViewportGeneration", StringComparison.Ordinal) < publish);
+        foreach (var guard in new[] { "generation == _buyViewportGeneration", "attachment == _attachmentGeneration",
+            "reload == _reloadGeneration", "visit == _controlExportVisibilityGeneration", "BuyReadAdmissionCurrent",
+            "ReferenceEquals(BuyGrid.ItemsSource, expectedView)", "ReferenceEquals(expectedView.SourceCollection, _buyDisplay)",
+            "!GridEditInteraction.HasPendingEdit(BuyGrid)", "!GridEditInteraction.HasActiveCellEditor(BuyGrid)" })
+            Assert.Contains(guard, restore);
+        Assert.Contains("if (CurrentView())", restore);
+        Assert.Contains("GridSelectionScope.RestoreKeyedCellsAndCurrent(BuyGrid, expectedView.OfType<ProcurementPreviewRow>()", restore);
+        Assert.Contains("isCurrent: CurrentView", restore);
+        Assert.Contains("finally { _restoringBuySelection = wasRestoring; }", restore);
+        Assert.Contains("if (!CurrentView()) return;", restore);
+        Assert.Contains("viewport.RestoreDeferred(BuyGrid, () => IsVisible && CurrentView());", restore);
         Assert.DoesNotContain("ApplyBuyDisplay(_buyDisplay.Select", incremental);
         Assert.Contains("string.IsNullOrWhiteSpace(old.CostPrice) == string.IsNullOrWhiteSpace(next.CostPrice)", incremental);
         Assert.Contains("ProcurementViewPlanner.Build(visible, filter.Mode, filter.Sort, token)",
