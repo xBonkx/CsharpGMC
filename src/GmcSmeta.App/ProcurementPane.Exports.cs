@@ -102,6 +102,7 @@ public partial class ProcurementPane
         using var operation = nonce is null ? TryBeginOperation(readOnly: true) : null;
         if (nonce is null ? operation is null : !ScopedBuyReportReady) return;
         var selectedIds = SelectedBuyingIds().ToHashSet();
+        var selectionVersion = _scopedBuySelectionVersion;
         if (nonce is not null && GridSelectionScope.HasSelection(BuyGrid) && selectedIds.Count == 0) return;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
@@ -112,7 +113,7 @@ public partial class ProcurementPane
             (nonce is null ? operation!.IsCurrent() :
                 ScopedBuyReportReady && attachment == _attachmentGeneration && generation == _reloadGeneration &&
                 ReferenceEquals(basis, _scopedBuySnapshot) && ReferenceEquals(observed, _scopedBuyHistoryCursor) &&
-                selectedIds.SetEquals(SelectedBuyingIds()));
+                selectionVersion == _scopedBuySelectionVersion && selectedIds.SetEquals(SelectedBuyingIds()));
 
         _controlExportBusy = true;
         SetStatus("Подготовка заявки в цех…");
