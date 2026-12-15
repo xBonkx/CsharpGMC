@@ -172,13 +172,19 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     // normal sheet rounds doubles to six decimals and is not sufficient for
     // an irreversible removal. Stream through the shared bounded codec.
     internal static string ReadNativeDeletionLines(SqlConnection conn,SqlTransaction tx,long actId,int expectedCount,
-        CancellationToken token=default)
+        CancellationToken token=default,long? agreementId=null)
     {
-        using var cmd=new SqlCommand("""
+        using var cmd=new SqlCommand(agreementId.HasValue ? """
+            SELECT l.id,l.position_id,l.qty,l.qty_formula,l.price,l.work_price,l.act_id
+            FROM dbo.act_lines l JOIN dbo.acts a ON a.id=l.act_id
+            JOIN dbo.contracts c ON c.id=a.contract_id
+            WHERE c.agreement_id=@agreement AND a.id<>@act ORDER BY l.id
+            """ : """
             SELECT id,position_id,qty,qty_formula,price,work_price
             FROM dbo.act_lines WHERE act_id=@act ORDER BY id
             """,conn,tx);
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
+        if(agreementId.HasValue) cmd.Parameters.Add("@agreement",SqlDbType.BigInt).Value=agreementId.Value;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
         var count=0;
@@ -188,6 +194,8 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             {
                 SqlWriteBinaryCodec.Text(writer,"act-deletion-native-lines-v1");
                 writer.Write(actId);
+                writer.Write(agreementId.HasValue);
+                if(agreementId.HasValue) writer.Write(agreementId.Value);
                 writer.Write(expectedCount);
                 while(reader.Read())
                 {
@@ -198,6 +206,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                     writer.Write(SqlInteger.ReadInt64(reader,1));
                     for(var column=2;column<6;column++)
                         SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(reader.IsDBNull(column)?null:reader.GetValue(column)));
+                    if(agreementId.HasValue) writer.Write(SqlInteger.ReadInt64(reader,6));
                 }
             });
             if(count!=expectedCount || reader.NextResult())
@@ -371,6 +380,8 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             var before=plan?.Before ?? SqlServerKsContractScope.Read(conn,h.Identity.ContractId,32,transaction:tx,requireOverview:true);
             if(plan is null && SqlServerKsExplicitGroups.ParseOrder(before.Storage?.Order).Values.Any(ids=>ids.Contains(h.ActId)))
                 throw new SqlWriteDependencyException("Изменился сохранённый порядок удаляемой КС-2.");
+            var peerLineCount=before.Acts.Where(a=>a.Id!=h.ActId).Sum(a=>a.Lines);
+            var peerLines=ReadNativeDeletionLines(conn,tx,h.ActId,peerLineCount,agreementId:h.Identity.AgreementId);
             SqlServerActs.ApplyDelete(conn,tx,h.ActId,h.Identity.ContractId,h.Identity.ActNumber,
                 deletion:plan,expectedLines:deletion.LineCount,rehearsalSchema:32);
             using(var gone=new SqlCommand("SELECT (SELECT COUNT_BIG(*) FROM dbo.acts WHERE id=@id)+"+
@@ -386,6 +397,8 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 extrasAfter=SqlActExtraCommand.ReadDeletionCascade(conn,tx,h.Identity.ContractId,h.ActId,extraCascade.Ids);
                 extraCascade.VerifyAfter(extrasAfter);
             }
+            if(peerLines!=ReadNativeDeletionLines(conn,tx,h.ActId,peerLineCount,agreementId:h.Identity.AgreementId))
+                throw new SqlWriteDependencyException("Удаление КС-2 изменило точные строки соседних актов.");
             var after=SqlServerKsContractScope.Read(conn,h.Identity.ContractId,32,transaction:tx,requireOverview:true);
             if(plan is not null) SqlServerKsExplicitGroups.VerifyDraftDeletion(plan,h.ActId,after);
             var expectedStorage=plan is null ? before.Storage : before.Storage! with {
