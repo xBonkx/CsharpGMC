@@ -141,6 +141,13 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("old.SnapshotStructure != row.Structure", incremental);
         Assert.Contains("CanPublishBuyDelta(ids, rows.Select", incremental);
         Assert.Contains("if (!TryReuseBuyPlan(replacements))", incremental);
+        var scopedPatch = incremental[incremental.IndexOf("private async Task<bool> TryPatchScopedBuyRowsAsync", StringComparison.Ordinal)..];
+        Assert.Contains("bool Superseded() => attachment != _attachmentGeneration || generation != _reloadGeneration", scopedPatch);
+        var rebind = scopedPatch.IndexOf("PublishBuyReplacements(replacements);", StringComparison.Ordinal);
+        var guardAfterRebind = scopedPatch.IndexOf("if (!IsLoaded || Superseded() || _snapshotDay != DateTime.Today) return false;", StringComparison.Ordinal);
+        var cursorPublication = scopedPatch.IndexOf("_scopedBuyHistoryCursor = delta.ObservedCursor;", StringComparison.Ordinal);
+        Assert.True(rebind >= 0 && guardAfterRebind > rebind && cursorPublication > guardAfterRebind);
+        Assert.Contains("if (!published && !Superseded())", scopedPatch);
         Assert.Contains("_buyRowIndex ??= GridRowSequence.UniqueIndices(_allRows, row => row.PositionId)", incremental);
         Assert.Contains("if (index is null) return false;", incremental);
         Assert.Contains("_publishedBuyFilter != CurrentBuyFilter()", incremental);
