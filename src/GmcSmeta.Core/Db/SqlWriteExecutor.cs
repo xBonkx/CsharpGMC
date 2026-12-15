@@ -141,6 +141,10 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(summarySupplier.ApplyAndRecordOwnedSummarySupplier(conn, tx, intent)), false);
             var receipt = adapter.Apply(conn, tx, intent);
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+            if (adapter is SqlProcurementFieldCommand procurement)
+                procurement.VerifyTerminalOwnedFields(conn, tx);
+            if (adapter is SqlMixedCellWriteCommand mixedProcurement)
+                mixedProcurement.VerifyTerminalOwnedProcurement(conn, tx);
             if (adapter is SqlSchema32NoteCommand { IsMaterialNote: true } materialNote)
                 materialNote.VerifyTerminalMaterialNote(conn, tx, receipt);
             if (adapter is SqlServerProcurement.OwnedExtraDelete deletion)
