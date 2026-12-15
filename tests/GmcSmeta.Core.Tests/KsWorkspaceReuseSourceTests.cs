@@ -59,6 +59,7 @@ public sealed class KsWorkspaceReuseSourceTests
         var prepare = scoped.IndexOf("var (command,prepared)=await Task.Run(()=>", StringComparison.Ordinal);
         var dispatch = scoped.IndexOf("_pendingScopedGroup=prepared;", StringComparison.Ordinal);
         Assert.True(attach >= 0 && prepare > attach && dispatch > prepare);
+        Assert.Contains("ReferenceWindowOperation.ProtectAncestorClose(owner,ProtectGroupWrite)",scoped[attach..prepare]);
         Assert.Contains("Window.GetWindow(this) is not { } owner", scoped[..attach]);
         Assert.Contains("!IsLoaded || !CanRead || !_mutating || !ReferenceEquals(Window.GetWindow(this),owner)", scoped[prepare..dispatch]);
         Assert.Contains("!ReferenceEquals(scope,_scope) || !ReferenceEquals(basis,_scopedBasis)", scoped[prepare..dispatch]);
@@ -101,7 +102,10 @@ public sealed class KsWorkspaceReuseSourceTests
         Assert.Contains("_confirmedGroupReadback is null", tree);
         Assert.Contains("private bool HasUnsettledScopedGroup => _pendingScopedGroup is not null || _confirmedGroupReadback is not null;", scoped);
         Assert.Contains("internal bool IsMutating => _mutating || HasUnsettledScopedGroup;", tree);
-        Assert.Contains("if(HasUnsettledScopedGroup) return;", scoped);
+        var release = scoped.IndexOf("private void ReleaseGroupWriteOwner()",StringComparison.Ordinal);
+        var releaseGuard = scoped.IndexOf("if(HasUnsettledScopedGroup) return;",release,StringComparison.Ordinal);
+        var releaseAncestors = scoped.IndexOf("_groupAncestorCloseGuard?.Dispose();",release,StringComparison.Ordinal);
+        Assert.True(release >= 0 && releaseGuard > release && releaseAncestors > releaseGuard);
         Assert.Contains("RecoverGroupButton.Visibility=HasUnsettledScopedGroup ? Visibility.Visible : Visibility.Collapsed;", tree);
         Assert.Contains("RecoverGroupButton.IsEnabled=HasUnsettledScopedGroup && !_loading && !_mutating;", tree);
         Assert.Contains("force |= _forceRefreshRequested || _confirmedGroupReadback is not null;", tree);
