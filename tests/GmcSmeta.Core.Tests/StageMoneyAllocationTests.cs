@@ -66,6 +66,10 @@ public sealed class StageMoneyAllocationTests
         Assert.Contains("ReadStageSmrMany(conn, tx, [(stageId, mode)])", money);
         Assert.Contains("if (mode == \"pos\") smr = Money.Round2(smr)", money);
         Assert.Contains("ReadStageMoneyCore(conn, tx, stageId)", money);
+        Assert.Contains("var snapshot = tx.IsolationLevel == IsolationLevel.Snapshot;", money);
+        Assert.Contains("sibling.stage_of=s.stage_of", money);
+        Assert.Contains("ISNULL(sibling.stage_rest,0)=0 AND sibling.stage_sum IS NOT NULL", money);
+        Assert.Contains("signedInSnapshot ?? HasSignedStage(conn, tx, fullId)", money);
         Assert.Contains("ReadNativeStageSystems(conn, null, stageId)", money);
         var scoped = Source("SqlStageTargetCommand.cs");
         Assert.Contains("ReadStageMoneyCore(conn, tx, stageId, token)", scoped);
