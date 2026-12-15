@@ -85,9 +85,15 @@ public sealed class SqlWriteReceiptTests
         Assert.Same(intent.Changes[0].Expected, replay.Changes[0].Before);
         Assert.Same(intent.Changes[0].Desired, replay.Changes[0].After);
         Assert.Equal(encoded, SqlWriteReceiptCodec.Encode(replay));
-        var changed = (byte[])encoded.Clone();
-        changed[^2] ^= 1; // final UTF-16 character, same length
-        Assert.Throws<InvalidOperationException>(() => SqlWriteReceiptCodec.Decode(changed, intent));
+        // Exact comparison at both sides of a scratch boundary, in the
+        // middle and at the final UTF-16 unit, including isolated surrogates.
+        var afterStart = encoded.Length - after.Length * 2;
+        foreach (var index in new[] { 0, 255, 256, 511, 512, after.Length - 3, after.Length - 1 })
+        {
+            var changed = (byte[])encoded.Clone();
+            changed[afterStart + index * 2] ^= 1;
+            Assert.Throws<InvalidOperationException>(() => SqlWriteReceiptCodec.Decode(changed, intent));
+        }
         Assert.Throws<EndOfStreamException>(() => SqlWriteReceiptCodec.Decode(encoded[..^1], intent));
 
         // The decoder has always accepted unique targets in a different
