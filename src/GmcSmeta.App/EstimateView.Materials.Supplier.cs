@@ -87,15 +87,14 @@ public partial class EstimateView
         return SqlWriteExecutor.Prepare(command.Intent, command);
     }
 
-    private async Task AssignScopedMaterialsSupplierAsync()
+    // Both supplier dialogs may pump Dispatcher messages. Retain the
+    // displayed owner/visit even when a cached page is reattached unchanged.
+    private Func<bool> CaptureScopedMaterialsSupplierContext()
     {
-        var ids = MaterialsSelectedIds().Order().ToArray();
-        if (_scopedMaterialsSupplier is not { } basis || _scopedReadNonce is not { } nonce ||
-            ScopedMaterialsSelection("supplier", ids) is not { } selection || MaterialsGrid is not { } grid)
-        {
-            SetStatus("Выбор или исходные значения поставщика S-01 недоступны.", true);
-            return;
-        }
+        var basis = _scopedMaterialsSupplier;
+        var nonce = _scopedReadNonce;
+        var grid = MaterialsGrid;
+        var owner = Window.GetWindow(this);
         var revision = _materialsRevision;
         var data = _materialsData;
         var visible = _materialsVisibleRows;
@@ -105,6 +104,25 @@ public partial class EstimateView
         var generation = _materialsLoadVersion;
         var contract = _contractId;
         var connection = _sqlConnectionString;
+        return () => basis is not null && nonce is not null && owner is { IsLoaded: true } &&
+            ReferenceEquals(owner, Window.GetWindow(this)) &&
+            ReferenceEquals(basis, _scopedMaterialsSupplier) && ReferenceEquals(data, _materialsData) &&
+            ReferenceEquals(visible, _materialsVisibleRows) && ReferenceEquals(grid, MaterialsGrid) &&
+            nonce == _scopedReadNonce && revision == _materialsRevision && mode == _materialsMode &&
+            order == _materialsOrderVersion && visit == _materialsFeedVisit && generation == _materialsLoadVersion &&
+            contract == _contractId && connection == _sqlConnectionString;
+    }
+
+    private async Task AssignScopedMaterialsSupplierAsync()
+    {
+        var ids = MaterialsSelectedIds().Order().ToArray();
+        if (_scopedMaterialsSupplier is not { } basis || _scopedReadNonce is null ||
+            ScopedMaterialsSelection("supplier", ids) is not { } selection || MaterialsGrid is null)
+        {
+            SetStatus("Выбор или исходные значения поставщика S-01 недоступны.", true);
+            return;
+        }
+        var contextCurrent = CaptureScopedMaterialsSupplierContext();
         var initial = ids.Select(id => basis.Originals[id].SupplierName ?? "").Distinct(StringComparer.Ordinal).ToArray();
         var dialog = new PromptDialog("Поставщик",
             $"Существующий поставщик для {ids.Length} строк (пусто — очистить):",
@@ -115,12 +133,7 @@ public partial class EstimateView
         {
             if (dialog.ShowDialog() != true) return;
             _materialsBusy = false;
-            if (!ReferenceEquals(basis, _scopedMaterialsSupplier) || !ReferenceEquals(data, _materialsData) ||
-                !ReferenceEquals(visible, _materialsVisibleRows) || !ReferenceEquals(grid, MaterialsGrid) ||
-                nonce != _scopedReadNonce || revision != _materialsRevision || mode != _materialsMode ||
-                order != _materialsOrderVersion || visit != _materialsFeedVisit || generation != _materialsLoadVersion ||
-                contract != _contractId || connection != _sqlConnectionString ||
-                !MaterialsSelectedIds().Order().SequenceEqual(ids) ||
+            if (!contextCurrent() || !MaterialsSelectedIds().Order().SequenceEqual(ids) ||
                 ScopedMaterialsSelection("supplier", ids) is not { } current ||
                 !current.SequenceEqual(selection, ReferenceEqualityComparer.Instance))
                 throw new SqlWriteDependencyException("Выбор или данные изменились. Повторите действие.");
