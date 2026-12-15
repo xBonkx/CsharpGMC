@@ -276,11 +276,15 @@ public partial class ProcurementPane
             BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false }) return false;
         if (delta.HistoryDiscontinuity || !delta.ObservedCursor.IsCompletedContinuationOf(pending.Cursor))
         {
-            // Preserve the last admitted watermark across failed readback.
-            // A full reload must not revive an earlier/different journal.
-            ClearScopedBuyHistory();
+            // Exact own COMMIT is already confirmed; an incompatible journal
+            // cannot be used for projection or Undo. Settle the known outcome
+            // without repeating SQL, preserve the last admitted watermark and
+            // let the owner close/reopen the workspace.
+            _scopedBuySnapshot = null;
             _needsReloadAfterAttach = true;
-            return false;
+            CompleteScopedBuyReadback(pending, continuation: false, matches: false);
+            SetStatus("SQL подтвердил запись в прежней истории. Заново откройте закупки; не повторяйте запись.");
+            return true;
         }
         if (!TryPrepareBuyReplacements(delta.Rows, ids.Length, out var replacements)) return false;
         var merged = SqlServerProcurement.TryMergeOwnedBuyDelta(basis, delta);
