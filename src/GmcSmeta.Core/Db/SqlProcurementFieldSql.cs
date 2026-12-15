@@ -90,7 +90,7 @@ internal static class SqlProcurementFieldSql
     }
 
     // A later order part (or its audit trigger) may modify a target already
-    // checked by an earlier part. Recheck the outer intent in one bounded read,
+    // checked by an earlier part. Recheck the entire outer intent in bounded reads,
     // before its receipt can reach the journal. Only explicit order columns
     // are admitted; omitted fields are not asserted as part of this intent.
     internal static void RequireOrderReadback(SqlConnection connection, SqlTransaction transaction,
