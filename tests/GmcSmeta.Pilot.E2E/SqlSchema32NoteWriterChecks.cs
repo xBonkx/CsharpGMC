@@ -868,6 +868,60 @@ internal static class SqlSchema32NoteWriterChecks
             ComponentNote(parentId).OriginalNote.Equals(parentOriginal.OriginalNote) &&
             SqlServerDatabase.Revision(conn)==rev,
             "Note-only component or parent changed unrelated state/revision.");
+        // Material formatting is a separate capability: capture both fields
+        // in one Snapshot, keep the exact parent and use the same local inverse.
+        (SqlNoteWriteBaseline Note, SqlNoteWriteBaseline Color) ComponentCostTexts() =>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(connection,transaction,token) =>
+            {
+                var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(connection,transaction,token);
+                var pair=SqlPlainPositionRead.ReadSchema32CostTexts(connection,transaction,
+                    [(reorderContract,childId)],token,new SqlFeedProjectionBudget()).Single();
+                Check(pair.Note.ParentId==parentId && pair.Color.ParentId==parentId &&
+                    pair.Note.ProtocolEpoch==cursor.ProtocolEpoch && pair.Color.ProtocolEpoch==cursor.ProtocolEpoch,
+                    "Component cost text lost its exact displayed identity.");
+                return pair;
+            },default).GetAwaiter().GetResult();
+        var originalFormatting=ComponentCostTexts();
+        Check(originalFormatting.Note.Field=="cost_note" && originalFormatting.Color.Field=="cost_color",
+            "Component cost text fields were conflated.");
+        try
+        {
+            _=new SqlScopedNumericCell(originalFormatting.Note,SqlPositionNumericField.Quantity,
+                SqlWriteValue.From(1d),SqlWriteValue.From(null));
+            throw new Exception("Component cost text evidence admitted a numeric cell.");
+        }
+        catch(ArgumentException) { }
+        var componentCostWrite=Make(originalFormatting.Note,session,"Внутренняя пометка комплектующего");
+        var componentColorWrite=Make(originalFormatting.Color,peer,"#E8F0FE");
+        Check(!componentCostWrite.PrepareScope(componentCostWrite.Intent).ConflictsWith(
+            componentColorWrite.PrepareScope(componentColorWrite.Intent)),
+            "Independent component text and color acquired conflicting scopes.");
+        var componentCostAck=Execute(componentCostWrite);
+        var componentColorAck=Execute(componentColorWrite);
+        Check(SqlWriteReceipt.IsConfirmed(session,componentCostWrite.Intent,componentCostAck) &&
+            SqlWriteReceipt.IsConfirmed(peer,componentColorWrite.Intent,componentColorAck),
+            "Component material formatting failed.");
+        var savedFormatting=ComponentCostTexts();
+        Check(Equals(savedFormatting.Note.OriginalNote.Value,"Внутренняя пометка комплектующего") &&
+            Equals(savedFormatting.Color.OriginalNote.Value,"#E8F0FE"),
+            "Component formatting readback was incomplete.");
+        var staleComponentCost=Make(originalFormatting.Note,peer,"Устаревшая пометка");
+        Check(Execute(staleComponentCost).State==SqlWriteExecutionState.Rejected,
+            "Stale component formatting overwrote an independent edit.");
+        var undoComponentCost=componentCostWrite.CreateInverse(session,componentCostAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,undoComponentCost.Intent,Execute(undoComponentCost)) &&
+            ComponentCostTexts().Color.OriginalNote.Equals(savedFormatting.Color.OriginalNote),
+            "Component note inverse modified the peer color.");
+        var undoComponentColor=componentColorWrite.CreateInverse(peer,componentColorAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(peer,undoComponentColor.Intent,Execute(undoComponentColor)),
+            "Component color inverse failed.");
+        var restoredFormatting=ComponentCostTexts();
+        Check(restoredFormatting.Note.OriginalNote.Equals(originalFormatting.Note.OriginalNote) &&
+            restoredFormatting.Color.OriginalNote.Equals(originalFormatting.Color.OriginalNote) &&
+            ComponentNote(childId).OriginalNote.Equals(childOriginal.OriginalNote) &&
+            ComponentNote(parentId).OriginalNote.Equals(parentOriginal.OriginalNote) &&
+            SqlServerDatabase.Revision(conn)==rev,
+            "Component formatting inverse lost native originals or changed customer notes/revision.");
         Pass("s1_schema32_estimate_note_component_parent_independent_history");
 
         // One admitted Snapshot across the whole large eligibility selection.
