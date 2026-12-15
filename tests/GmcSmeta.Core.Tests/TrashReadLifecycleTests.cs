@@ -94,7 +94,12 @@ public sealed class TrashReadLifecycleTests
         Assert.Contains("restored is { Cards: not null }", cards);
         var shellTrash = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MainWindow.Trash.cs"));
         Assert.Contains("new TrashWindow(connection, nonce, 0, cursor.ProtocolEpoch)", shellTrash);
-        Assert.Contains("queue.EnqueueScoped(prepared, _shellTrashOrder.Reserve())", shellTrash);
+        Assert.Contains("reservation = _shellTrashOrder.Reserve();", shellTrash);
+        Assert.Contains("queue.EnqueueScoped(prepared, reservation)", shellTrash);
+        Assert.Contains("reservation?.DiscardIfUnused();", shellTrash);
+        Assert.Contains("if (reservation is null || !reservation.HasQueueAdmission) _shellTrashPending = null;", shellTrash);
+        Assert.Contains("HasConsistentEvidence: true", shellTrash);
+        Assert.Contains("HasConsistentEvidence: true, State: SqlWriteExecutionState.ConfirmedFenced", shellTrash);
         Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32(pending.Connection, pending.Nonce, pending.Command.Intent)", shellTrash);
         Assert.Contains("var submitted = new ShellTrashPending(connection, nonce, cursor, prepared);", shellTrash);
         Assert.Contains("unresolved.Connection != connection || unresolved.Nonce != nonce", shellTrash);
