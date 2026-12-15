@@ -21,7 +21,7 @@ internal sealed class SqlTagUpdateCommand : ISqlWriteAdapter
     private string CreationDetails => desired.Name + SqlActLifecycleCommand.CreationMarker(Intent.OperationId);
 
     internal sealed record Snapshot(SqlWriteFeedCursor Cursor,IReadOnlyList<SqlServerWorkspaceNavigation.TagEntry> Rows,
-        long? CreatedId=null);
+        byte[]? CreationIdentity=null);
     internal sealed record DeleteOriginal(SqlWriteFeedCursor Cursor,SqlServerWorkspaceNavigation.TagEntry Row,
         IReadOnlyList<TagObject> Objects);
 
@@ -122,7 +122,12 @@ internal sealed class SqlTagUpdateCommand : ISqlWriteAdapter
     public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
         RequireIntent(intent);
-        if(operation==Operation.Create) return;
+        if(operation==Operation.Create)
+        {
+            using var requireSlot=new SqlCommand(SqlWriteGeneratedIds.RequireFixtureColumnSql,conn,tx);
+            requireSlot.ExecuteNonQuery();
+            return;
+        }
         var current=ReadTagForWrite(conn,tx,original.Id);
         if (current != original) throw new SqlWriteDependencyException("Тег изменён другим сотрудником.");
     }
@@ -138,7 +143,8 @@ internal sealed class SqlTagUpdateCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Журнал не подтвердил ID нового тега.");
             var change=intent.Changes.Single();
             return new(intent,[new(change.Target,SqlWriteValue.From(null),
-                SqlWriteValue.From(SqlActSignatureCommand.Digest(created with { Id=0,Key="" })))]);
+                SqlWriteValue.From(SqlActSignatureCommand.Digest(created with { Id=0,Key="" })))])
+            { GeneratedIdentity=new SqlTagCreationIdentity(created.Id,created.Key).Encode(intent,FixtureNonce) };
         }
         if(operation==Operation.Delete)
         {
@@ -195,29 +201,30 @@ internal sealed class SqlTagUpdateCommand : ISqlWriteAdapter
             // The original COMMIT is already proved by its receipt. Capture
             // an independent current snapshot even if journal history changed.
             var next=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
-            long? created=null;
-            if(operation==Operation.Create && next.IsCompletedContinuationOf(cursor))
-            {
-                try { created=ReadCreatedTagId(conn,tx,CreationDetails,ct); }
-                catch(SqlWriteDependencyException) { /* missing/ambiguous marker: do not select a guessed ID */ }
-            }
-            return new Snapshot(next,SqlServerWorkspaceNavigation.ReadTags(conn,tx,ct),created);
+            var identity=operation==Operation.Create && next.IsCompletedContinuationOf(cursor)
+                ? SqlTagCreationIdentity.Read(conn,tx,Intent,ct) : null;
+            return new Snapshot(next,SqlServerWorkspaceNavigation.ReadTags(conn,tx,ct),identity);
         },token);
     }
 
     internal (bool Matches,long? SelectedId) AssessReadback(Snapshot snapshot,SqlWriteExecutionResult result)
     {
-        SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId,Intent,result);
+        var receipt=SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId,Intent,result);
         if(!snapshot.Cursor.IsCompletedContinuationOf(cursor)) return (false,null);
         if(operation==Operation.Delete)
             return (!snapshot.Rows.Any(r=>r.Id==original.Id),null);
-        long? id=operation==Operation.Create ? snapshot.CreatedId : original.Id;
-        if(id is null) return (false,null);
-        var row=snapshot.Rows.SingleOrDefault(r=>r.Id==id);
-        if(row is null || (operation==Operation.Create ?
-            (TagValues.FromDisplayed(row) with { Id=0,Key="" }) != desired :
-            TagValues.FromDisplayed(row)!=desired))
+        var expected=desired;
+        if(operation==Operation.Create)
+        {
+            if(snapshot.CreationIdentity is not { } payload ||
+                receipt.GeneratedIdentity is { } emitted && !emitted.AsSpan().SequenceEqual(payload) ||
+                SqlTagCreationIdentity.Decode(payload,Intent,FixtureNonce) is not { } identity)
+                return (false,null);
+            expected=desired with { Id=identity.Id,Key=identity.Key };
+        }
+        var matches=snapshot.Rows.Where(r=>r.Id==expected.Id).Take(2).ToArray();
+        if(matches.Length!=1 || TagValues.FromDisplayed(matches[0])!=expected)
             return (false,null);
-        return (true,id);
+        return (true,expected.Id);
     }
 }

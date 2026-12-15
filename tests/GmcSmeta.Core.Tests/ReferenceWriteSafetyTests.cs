@@ -229,7 +229,12 @@ public sealed class ReferenceWriteSafetyTests
         var settle=ui[ui.IndexOf("private async Task ResolveScopedTagAsync",StringComparison.Ordinal)..];
         var publish=settle.IndexOf("PublishTagRows(fresh.Rows",StringComparison.Ordinal);
         Assert.True(publish>=0 && settle.IndexOf("_pendingTag = null;",publish,StringComparison.Ordinal)>publish);
-        Assert.Contains("if(operation==Operation.Create && next.IsCompletedContinuationOf(cursor))",scoped);
+        var capture=scoped[scoped.IndexOf("internal Task<Snapshot> CaptureReadbackAsync",StringComparison.Ordinal)..
+            scoped.IndexOf("internal (bool Matches,long? SelectedId)",StringComparison.Ordinal)];
+        Assert.Contains("operation==Operation.Create && next.IsCompletedContinuationOf(cursor)",capture);
+        Assert.Contains("SqlTagCreationIdentity.Read(conn,tx,Intent,ct)",capture);
+        Assert.DoesNotContain("ReadCreatedTagId",capture);
+        Assert.Contains("GeneratedIdentity=new SqlTagCreationIdentity(created.Id,created.Key)",apply);
         Assert.Contains("if(!snapshot.Cursor.IsCompletedContinuationOf(cursor)) return (false,null);",scoped);
     }
 
@@ -302,9 +307,51 @@ public sealed class ReferenceWriteSafetyTests
         Assert.Throws<InvalidOperationException>(()=>update.AssessReadback(new(next,[updated]),Confirm(delete)));
         var create=SqlTagUpdateCommand.CreateNew(nonce,cursor,row with { Id=0,Key="" },Guid.NewGuid(),Guid.NewGuid());
         var created=row with { Id=8,Key="tag_b", Rules=updated.Rules };
-        Assert.Equal((true,(long?)8),create.AssessReadback(new(next,[created],8),Confirm(create)));
-        Assert.Equal((false,(long?)null),create.AssessReadback(new(next,[created]),Confirm(create)));
-        Assert.Equal((false,(long?)null),create.AssessReadback(new(next,[created with { Note="peer" }],8),Confirm(create)));
+        var proof=new SqlTagCreationIdentity(8,created.Key).Encode(create.Intent,nonce);
+        var journal=Confirm(create); // Reconciliation returns the v1 receipt without the auxiliary slot.
+        var direct=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(create.Intent,journal.Receipt!.Changes) { GeneratedIdentity=proof });
+        var snapshot=new SqlTagUpdateCommand.Snapshot(next,[created],proof);
+        Assert.Equal((true,(long?)8),create.AssessReadback(snapshot,journal));
+        Assert.Equal((true,(long?)8),create.AssessReadback(snapshot,direct));
+        Assert.Equal((false,(long?)null),create.AssessReadback(snapshot with { CreationIdentity=null },journal));
+        Assert.Equal((false,(long?)null),create.AssessReadback(snapshot with { Rows=[created,created] },journal));
+        foreach(var changed in new[] { created with { Note="peer" }, created with { Id=9 },
+            created with { Key="TAG_B" }, created with { Key="tag_b " }, created with { Name="a" } })
+            Assert.Equal((false,(long?)null),create.AssessReadback(snapshot with { Rows=[changed] },journal));
+        var replacement=new SqlTagCreationIdentity(9,created.Key).Encode(create.Intent,nonce);
+        Assert.Equal((false,(long?)null),create.AssessReadback(snapshot with
+            { CreationIdentity=replacement, Rows=[created with { Id=9 }] },direct));
+    }
+
+    [Fact]
+    public void TagCreationProofIsBoundToExactCommandOwnerAndVersion()
+    {
+        const string nonce="abcdef0123456789abcdef0123456789";
+        var cursor=new SqlWriteFeedCursor(Guid.NewGuid(),5,2,1);
+        var operation=Guid.NewGuid();
+        var session=Guid.NewGuid();
+        var draft=new SqlServerWorkspaceNavigation.TagEntry(0,"","A","{}","old",0,0);
+        SqlWriteIntent Intent(SqlWriteFeedCursor c, Guid op, Guid owner, string note) =>
+            SqlTagUpdateCommand.CreateNew(nonce,c,draft with { Note=note },op,owner).Intent;
+        var intent=Intent(cursor,operation,session,"old");
+        var expected=new SqlTagCreationIdentity(8,"Тег😀 ");
+        var bytes=expected.Encode(intent,nonce);
+        Assert.Equal(expected,SqlTagCreationIdentity.Decode(bytes,intent,nonce));
+        Assert.Null(SqlTagCreationIdentity.Decode(bytes,intent,Guid.NewGuid().ToString("N")));
+        Assert.Null(SqlTagCreationIdentity.Decode(bytes,Intent(cursor,Guid.NewGuid(),session,"old"),nonce));
+        Assert.Null(SqlTagCreationIdentity.Decode(bytes,Intent(cursor,operation,Guid.NewGuid(),"old"),nonce));
+        Assert.Null(SqlTagCreationIdentity.Decode(bytes,Intent(cursor,operation,session,"changed"),nonce));
+        Assert.Null(SqlTagCreationIdentity.Decode(bytes,Intent(new(Guid.NewGuid(),5,2,1),operation,session,"old"),nonce));
+        Assert.Null(SqlTagCreationIdentity.Decode(bytes[..^1],intent,nonce));
+        Assert.Null(SqlTagCreationIdentity.Decode(SqlWriteGeneratedIds.Encode(intent,nonce,[8]),intent,nonce));
+        bytes[^1]=1;
+        Assert.Null(SqlTagCreationIdentity.Decode(bytes,intent,nonce));
+        bytes[^1]=0;
+        bytes[0]=1;
+        Assert.Null(SqlTagCreationIdentity.Decode(bytes,intent,nonce));
+        Assert.Throws<InvalidDataException>(()=>new SqlTagCreationIdentity(8,new string('x',33)).Encode(intent,nonce));
+        Assert.Throws<InvalidDataException>(()=>new SqlTagCreationIdentity(0,"tag").Encode(intent,nonce));
     }
 
     [Fact]

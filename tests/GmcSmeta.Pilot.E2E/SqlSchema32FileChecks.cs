@@ -109,10 +109,41 @@ internal static class SqlSchema32FileChecks
             Check(enable.ExecuteNonQuery()==3,"Missing file fixture admissions.");
             tx.Commit();
         }
+        var tagDraft=new SqlServerWorkspaceNavigation.TagEntry(0,"","S1 tag proof "+nonce,"{}","test",0,0);
+        SqlTagUpdateCommand NewTag() => SqlTagUpdateCommand.CreateNew(nonce,
+            Await(SqlTagUpdateCommand.CaptureOwnedSchema32Async(cs,nonce)).Cursor,tagDraft,Guid.NewGuid(),session);
+        void SetTagAdmission(bool enabled)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var enable=new SqlCommand("""
+                UPDATE dbo.gmc_write_adapters SET enabled=@enabled
+                WHERE protocol_version=2 AND kind=@tag AND enabled<>@enabled;
+                """,conn,tx);
+            enable.Parameters.Add("@enabled",SqlDbType.Bit).Value=enabled;
+            enable.Parameters.Add("@tag",SqlDbType.NVarChar,64).Value=SqlTagUpdateCommand.FixtureKind;
+            Check(enable.ExecuteNonQuery()==1,"Unexpected tag fixture admission.");
+            tx.Commit();
+        }
+        var disabledTag=NewTag();
+        Check(Execute(disabledTag.Intent,disabledTag).State==SqlWriteExecutionState.Rejected,
+            "Disabled tag fixture adapter executed.");
         var noIdentitySlot=Register(first,session,"without-slot.pdf");
         Check(Execute(noIdentitySlot.Intent,noIdentitySlot).State==SqlWriteExecutionState.Rejected &&
               Attach(fixture.FirstContract).Entries.Count==0,
             "An old fixture without generated identity support accepted new registration.");
+        SetTagAdmission(true);
+        try
+        {
+            var unsupported=NewTag();
+            var rejected=Execute(unsupported.Intent,unsupported);
+            Check(rejected.State==SqlWriteExecutionState.Rejected && rejected.SqlErrorNumber==51006 &&
+                !Await(SqlTagUpdateCommand.CaptureOwnedSchema32Async(cs,nonce)).Rows.Any(r=>r.Name==tagDraft.Name),
+                "Tag create on an old fixture must reject without inserting a tag.");
+        }
+        finally { SetTagAdmission(false); }
         using (var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using (var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
@@ -122,6 +153,26 @@ internal static class SqlSchema32FileChecks
             identity.ExecuteNonQuery();
             tx.Commit();
         }
+        SetTagAdmission(true);
+        try
+        {
+            var tag=NewTag();
+            var ack=Applied(tag.Intent,tag);
+            var direct=Await(tag.CaptureReadbackAsync(cs,ack));
+            var proof=ack.Receipt?.GeneratedIdentity ??
+                throw new InvalidOperationException("Missing direct tag creation proof.");
+            var native=SqlTagCreationIdentity.Decode(proof,tag.Intent,nonce) ??
+                throw new InvalidOperationException("Invalid direct tag creation proof.");
+            var recoveredTag=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,tag.Intent);
+            var readback=Await(tag.CaptureReadbackAsync(cs,recoveredTag));
+            Check(recoveredTag.Receipt is { GeneratedIdentity:null } &&
+                tag.AssessReadback(direct,ack)==(true,(long?)native.Id) &&
+                tag.AssessReadback(readback,recoveredTag)==(true,(long?)native.Id) &&
+                readback.Rows.Single(r=>r.Id==native.Id).Key==native.Key,
+                "Tag journal-only reconciliation did not recover its exact native ID and key.");
+            Pass("s1_schema32_tag_create_generated_identity_requires_opt_in_and_recovers_exact_key");
+        }
+        finally { SetTagAdmission(false); }
         var register=Register(first,session,"a.pdf","b.pdf");
         var foreign=Register(second,peer,"a.pdf","b.pdf");
         Check(!register.PrepareScope(register.Intent).ConflictsWith(foreign.PrepareScope(foreign.Intent)),

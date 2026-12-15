@@ -67,8 +67,13 @@ internal static class SqlWriteGeneratedIds
         " THROW 51006,'Generated identity slot is not installed for this fixture',1; ";
 
     internal static byte[]? Read(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent, int count,
-        CancellationToken token)
+        CancellationToken token) => ReadPayload(conn, tx, intent, PayloadBytes(count), token);
+
+    internal static byte[]? ReadPayload(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent,
+        int payloadBytes, CancellationToken token)
     {
+        if (payloadBytes is <= 0 or > SqlWriteBinaryCodec.MaxPayloadBytes)
+            throw new InvalidDataException("Invalid generated identity payload size.");
         token.ThrowIfCancellationRequested();
         using var cmd = new SqlCommand("IF NOT " + FixtureColumnExists + " " + """
                 SELECT CONVERT(varbinary(max),NULL) AS generated_identity;
@@ -83,7 +88,7 @@ internal static class SqlWriteGeneratedIds
         cmd.Parameters.Add("@op", SqlDbType.UniqueIdentifier).Value = intent.OperationId;
         cmd.Parameters.Add("@owner", SqlDbType.UniqueIdentifier).Value = intent.ClientSessionId;
         cmd.Parameters.Add("@fingerprint", SqlDbType.Binary, 32).Value = Convert.FromHexString(intent.RequestFingerprint);
-        cmd.Parameters.Add("@length", SqlDbType.Int).Value = PayloadBytes(count);
+        cmd.Parameters.Add("@length", SqlDbType.Int).Value = payloadBytes;
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         if (reader.FieldCount != 1 || reader.GetName(0) != "generated_identity" || reader.GetFieldType(0) != typeof(byte[]))
