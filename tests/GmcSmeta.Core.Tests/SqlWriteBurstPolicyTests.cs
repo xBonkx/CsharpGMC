@@ -80,8 +80,12 @@ public sealed class SqlWriteBurstPolicyTests
         Assert.Equal(SqlWriteBurstDecision.StopForReconciliation, policy.BeforeNext(Command(session, epoch, 2), next));
     }
 
-    [Fact]
-    public void MissingReceiptOrUnexpectedCompletionDoesNotReopenBurst()
+    [Theory]
+    [InlineData("missing-receipt")]
+    [InlineData("applied-conflict")]
+    [InlineData("applied-error")]
+    [InlineData("applied-sql-error")]
+    public void MissingOrContradictoryReceiptCannotAdvanceHistoryOrReopenBurst(string fault)
     {
         var session = Guid.NewGuid();
         var epoch = Guid.NewGuid();
@@ -90,7 +94,30 @@ public sealed class SqlWriteBurstPolicyTests
         var policy = new SqlWriteBurstPolicy(session, epoch);
         var command = Command(session, epoch);
         Assert.Equal(SqlWriteBurstDecision.Dispatch, policy.BeforeNext(command, first));
-        policy.Observe(command, new(SqlWriteExecutionState.ConfirmedApplied));
+        var change = command.Intent.Changes[0];
+        var receipt = new SqlWriteReceipt(command.Intent,
+            [new(change.Target, change.Expected, change.Desired)]);
+        var result = fault switch
+        {
+            "missing-receipt" => new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied),
+            "applied-conflict" => new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, receipt,
+                conflict: new(change.Target, change.Expected, SqlWriteValue.From("foreign"), change.Desired, true)),
+            "applied-error" => new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, receipt,
+                errorType: "IOException"),
+            "applied-sql-error" => new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, receipt,
+                sqlErrorNumber: 1205),
+            _ => throw new ArgumentOutOfRangeException(nameof(fault))
+        };
+        Assert.False(SqlWriteReceipt.IsConfirmed(session, command.Intent, result));
+        Assert.Throws<InvalidOperationException>(() => SqlWriteUndoStep.FromConfirmed(session, command.Intent, result));
+        policy.Observe(command, result);
         Assert.False(policy.AcceptNewSubmissions);
+        using var next = gate.Reserve();
+        Assert.Equal(SqlWriteBurstDecision.StopForReconciliation,
+            policy.BeforeNext(Command(session, epoch, 2), next));
+        // A genuine journal replay is still exact own confirmed evidence.
+        var replay = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, receipt, alreadyRecorded: true);
+        Assert.True(SqlWriteReceipt.IsConfirmed(session, command.Intent, replay));
+        Assert.NotNull(SqlWriteUndoStep.FromConfirmed(session, command.Intent, replay));
     }
 }
