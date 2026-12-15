@@ -1,4 +1,5 @@
 using System.Data;
+using GmcSmeta.Core.Db;
 using System.Text.RegularExpressions;
 using Microsoft.Data.SqlClient;
 
@@ -12,7 +13,10 @@ public static class DemoMode
     // generated test databases; SQL Server Express is not required.
     public const string LocalServer = @"lpc:.";
     public const string Marker = "gmc_demo_ready";
-    public static bool Active => IsRequested(Environment.GetCommandLineArgs().Skip(1));
+    private static string? _ownedProfileRoot;
+    private static string? _ownedConnectionString;
+    internal static bool OwnedShellActive => _ownedProfileRoot is not null;
+    public static bool Active => OwnedShellActive || IsRequested(Environment.GetCommandLineArgs().Skip(1));
     public static bool SmokeTest => IsSmokeRequested(Environment.GetCommandLineArgs().Skip(1));
     public static bool IsSmokeRequested(IEnumerable<string> args)
     {
@@ -180,7 +184,7 @@ public static class DemoMode
     private static readonly Lazy<string> DemoProfileRoot = new(() => ResolveProfileRoot(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), CurrentDatabase));
 
-    public static string ProfileRoot => DemoProfileRoot.Value;
+    public static string ProfileRoot => _ownedProfileRoot ?? DemoProfileRoot.Value;
 
     // Snapshot the real data roots before ConfigureProcess redirects APPDATA and
     // LOCALAPPDATA. Explicit exports may leave the current DEMO profile, but
@@ -233,6 +237,29 @@ public static class DemoMode
     public static void ConfigureProcess(string[] args)
     {
         var database = DatabaseFromArgs(args);
+        ConfigureIsolatedProfile(CreateConnectionString(database));
+    }
+
+    internal static void ConfigureOwnedProcess(SqlWorkspaceStartupAdmission.OwnedStartupLease lease)
+    {
+        ArgumentNullException.ThrowIfNull(lease);
+        if (OwnedShellActive || !lease.HasRetainedTransport || lease.Cursor.IsPartial)
+            throw new InvalidOperationException("Owned shell requires an unused admitted startup transport.");
+        var localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var install = RequireOwnedShellInstallation(localData, Environment.ProcessPath, AppContext.BaseDirectory);
+        if (!string.Equals(install, lease.InstallDirectory, StringComparison.Ordinal))
+            throw new InvalidOperationException("Owned shell installation changed.");
+        SqlWorkspaceStartupAdmission.RequireTarget(lease.ConnectionString,
+            SqlWorkspaceStartupProtocol.OwnedSchema32, lease.Nonce, lease.Cursor.ProtocolEpoch);
+        var root = Path.Combine(localData, "GMC-Smeta-Demo", "CSharp", "owned-s01-profiles");
+        _ = ProtectedExportRoots;
+        _ownedConnectionString = new SqlConnectionStringBuilder(lease.ConnectionString).ConnectionString;
+        _ownedProfileRoot = RequireUnredirectedProfilePath(root, Path.Combine(root, lease.Nonce));
+        ConfigureIsolatedProfile(lease.ConnectionString);
+    }
+
+    private static void ConfigureIsolatedProfile(string connectionString)
+    {
         // Before the first startup trace or WPF resource is initialized.
         Environment.SetEnvironmentVariable("GMC_SMETA_STARTUP_TRACE_DIR", null);
         var profile = ProfileRoot;
@@ -245,7 +272,7 @@ public static class DemoMode
         Environment.SetEnvironmentVariable("APPDATA", ApplicationData);
         Environment.SetEnvironmentVariable("LOCALAPPDATA", LocalData);
         Environment.SetEnvironmentVariable("GMC_SMETA_SQL_DATABASE", null);
-        Environment.SetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION", CreateConnectionString(database));
+        Environment.SetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION", connectionString);
         Environment.SetEnvironmentVariable("GMC_SMETA_HOME", null);
         Environment.SetEnvironmentVariable("GMC_SMETA_LAUNCHER", null);
         Environment.SetEnvironmentVariable("GMC_SMETA_NO_UPDATE", "1");
@@ -261,6 +288,12 @@ public static class DemoMode
     public static void ValidateConnection(SqlConnectionStringBuilder builder,
         IEnumerable<string> args)
     {
+        if (OwnedShellActive)
+        {
+            if (!string.Equals(builder.ConnectionString, _ownedConnectionString, StringComparison.Ordinal))
+                throw new InvalidOperationException("Owned shell target cannot be replaced.");
+            return;
+        }
         var items = args.ToArray();
         if (!IsRequested(items))
         {
@@ -302,6 +335,7 @@ public static class DemoMode
 
     public static void VerifyDatabase(SqlConnection connection)
     {
+        if (OwnedShellActive) throw new InvalidOperationException("Legacy DEMO admission is not owned admission.");
         if (!Active) return;
         using var cmd = new SqlCommand(IdentitySql, connection);
         using var reader = cmd.ExecuteReader();
@@ -311,6 +345,7 @@ public static class DemoMode
 
     public static async Task VerifyDatabaseAsync(SqlConnection connection, CancellationToken token)
     {
+        if (OwnedShellActive) throw new InvalidOperationException("Legacy DEMO admission is not owned admission.");
         if (!Active) return;
         using var cmd = new SqlCommand(IdentitySql, connection);
         using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);

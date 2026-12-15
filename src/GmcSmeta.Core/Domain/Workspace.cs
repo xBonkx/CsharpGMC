@@ -299,7 +299,7 @@ public static class Workspace
 
     // Startup and explicit shell refresh need the whole navigation list.
     // Reuse one projection within the caller's admitted owned Snapshot.
-    private static (List<ObjectRow> Objects, List<DocRow> Documents) ReadOwnedNavigationProjection(
+    internal static (List<ObjectRow> Objects, List<DocRow> Documents) ReadOwnedNavigationProjection(
         Microsoft.Data.SqlClient.SqlConnection conn, Microsoft.Data.SqlClient.SqlTransaction tx,
         CancellationToken token)
     {

@@ -185,6 +185,8 @@ public static partial class SqlServerDatabase
 
     private static SqlConnectionStringBuilder BuildGuardedConnectionString(string connectionString)
     {
+        if (GmcSmeta.Core.Demo.DemoMode.OwnedShellActive)
+            throw new InvalidOperationException("The legacy SQL opener is unavailable in the owned S-01 shell.");
         var builder = new SqlConnectionStringBuilder(connectionString)
         {
             ApplicationName = "GMC-Smeta C# Pilot",

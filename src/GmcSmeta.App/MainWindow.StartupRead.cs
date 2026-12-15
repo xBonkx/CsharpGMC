@@ -8,6 +8,7 @@ namespace GmcSmeta.App;
 public partial class MainWindow
 {
     private sealed record StartupData(SqlConnection Connection, List<ObjectRow> Objects, List<DocRow> Documents);
+    private SqlWorkspaceStartupAdmission.OwnedStartupLease? _ownedStartupLease;
     private StartupReadLease<StartupData>? _earlyStartupRead;
     private CancellationTokenSource? _earlyStartupCancellation;
     private Task? _startupReadRetirement;
@@ -33,6 +34,18 @@ public partial class MainWindow
     {
         // Only the UI thread transfers the lease. Subsequent retries use the original reader.
         Dispatcher.VerifyAccess();
+        if (_ownedShellNonce is not null)
+        {
+            token.ThrowIfCancellationRequested();
+            if (_startupClosed) throw new OperationCanceledException(token);
+            var lease = _ownedStartupLease
+                ?? throw new InvalidOperationException("Owned startup lease already consumed.");
+            var objects = lease.Objects.ToList();
+            var documents = lease.Documents.ToList();
+            var connection = lease.TakeConnection();
+            _ownedStartupLease = null;
+            return new StartupData(connection, objects, documents);
+        }
         if (_earlyStartupRead is not null)
         {
             // A completed early read would otherwise glue navigation publication onto the
@@ -55,6 +68,8 @@ public partial class MainWindow
 
     private void RetireEarlyStartupRead()
     {
+        _ownedStartupLease?.Dispose();
+        _ownedStartupLease = null;
         var early = _earlyStartupRead;
         var cancellation = _earlyStartupCancellation;
         _earlyStartupRead = null;

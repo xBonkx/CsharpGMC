@@ -7,6 +7,7 @@ using System.Windows.Input;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
+using GmcSmeta.Core.Demo;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App;
@@ -66,8 +67,22 @@ public partial class MainWindow : Window
 
     public MainWindow()
     {
+        if (DemoMode.OwnedShellActive)
+            throw new InvalidOperationException("Owned shell requires an admitted startup lease.");
         _sqlConnectionString = Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION");
         BeginEarlyStartupRead();
+        try { InitializeStartupShell(); }
+        catch { RetireEarlyStartupRead(); throw; }
+    }
+
+    internal MainWindow(SqlWorkspaceStartupAdmission.OwnedStartupLease lease)
+    {
+        if (!DemoMode.OwnedShellActive || !lease.HasRetainedTransport || lease.Cursor.IsPartial)
+            throw new InvalidOperationException("Owned shell startup admission is incomplete.");
+        _sqlConnectionString = lease.ConnectionString;
+        _ownedShellNonce = lease.Nonce;
+        _ownedShellCursor = lease.Cursor;
+        _ownedStartupLease = lease;
         try { InitializeStartupShell(); }
         catch { RetireEarlyStartupRead(); throw; }
     }
@@ -96,9 +111,12 @@ public partial class MainWindow : Window
         StartupTrace.Mark("main_pto_menu_begin");
         InitializePtoMenu();
         StartupTrace.Mark("main_pto_menu_end");
-        var intent = WorkspaceStartupPolicy.ParseIntent(Environment.GetCommandLineArgs());
-        _pendingOpen = intent.DocumentId;
-        _pendingGmcs = intent.LinkPath;
+        if (_ownedShellNonce is null)
+        {
+            var intent = WorkspaceStartupPolicy.ParseIntent(Environment.GetCommandLineArgs());
+            _pendingOpen = intent.DocumentId;
+            _pendingGmcs = intent.LinkPath;
+        }
         RootLayout.IsEnabled = false;
         DatabaseLabel.Text = GmcSmeta.Core.Demo.DemoMode.Active
             ? "ТЕСТ · локальный SQL Server · подключение…" : "SQL Server · подключение…";
@@ -126,6 +144,8 @@ public partial class MainWindow : Window
     {
         token.ThrowIfCancellationRequested();
         if (_startupClosed) throw new OperationCanceledException();
+        if (_ownedShellNonce is not null || DemoMode.OwnedShellActive)
+            throw new InvalidOperationException("Owned startup cannot read through the legacy protocol.");
         var cs = _sqlConnectionString;
         if (string.IsNullOrWhiteSpace(cs))
             throw new InvalidOperationException("Укажи GMC_SMETA_SQL_CONNECTION — подключение к отдельной тестовой базе SQL Server.");
@@ -176,19 +196,28 @@ public partial class MainWindow : Window
                     _serverConn = loaded.Connection;
                     _objects.AddRange(loaded.Objects);
                     _docs.AddRange(loaded.Documents);
-                    Undo = new UndoManager(
-                        id => SqlServerUndo.ReadConsistent(_sqlConnectionString!, id),
-                        (id, target, expected, undo) => SqlServerUndo.Apply(_sqlConnectionString!, id, target, expected, undo),
-                        (id, target, expected, undo) => SqlServerUndo.ApplyLocal(_sqlConnectionString!, id, target, expected, undo));
-                    var schema31Preview = SqlSchemaCompatibility.IsPreviewDatabase(_serverConn.Database);
-                    Title = GmcSmeta.Core.Demo.DemoMode.Active
-                        ? WindowTitle + " — C# · ТЕСТОВЫЙ РЕЖИМ"
-                        : schema31Preview
-                            ? WindowTitle + " — C# · схема 31 · ТОЛЬКО ЧТЕНИЕ · суммы не проверены"
-                            : WindowTitle + " — C# · SQL Server";
-                    DatabaseLabel.Text = SqlServerWorkspace.DescribeConnection(_sqlConnectionString!)
-                        + (GmcSmeta.Core.Demo.DemoMode.Active ? " · ТЕСТОВЫЙ РЕЖИМ" :
-                            schema31Preview ? " · ПРОСМОТР v31 (не для расчётов и экспорта)" : "");
+                    if (_ownedShellNonce is not null)
+                    {
+                        Undo = null!;
+                        Title = WindowTitle + " — C# · S-01 · ИЗОЛИРОВАННЫЙ СТЕНД";
+                        DatabaseLabel.Text = "S-01 · изолированная база · " + _serverConn.Database;
+                    }
+                    else
+                    {
+                        Undo = new UndoManager(
+                            id => SqlServerUndo.ReadConsistent(_sqlConnectionString!, id),
+                            (id, target, expected, undo) => SqlServerUndo.Apply(_sqlConnectionString!, id, target, expected, undo),
+                            (id, target, expected, undo) => SqlServerUndo.ApplyLocal(_sqlConnectionString!, id, target, expected, undo));
+                        var schema31Preview = SqlSchemaCompatibility.IsPreviewDatabase(_serverConn.Database);
+                        Title = GmcSmeta.Core.Demo.DemoMode.Active
+                            ? WindowTitle + " — C# · ТЕСТОВЫЙ РЕЖИМ"
+                            : schema31Preview
+                                ? WindowTitle + " — C# · схема 31 · ТОЛЬКО ЧТЕНИЕ · суммы не проверены"
+                                : WindowTitle + " — C# · SQL Server";
+                        DatabaseLabel.Text = SqlServerWorkspace.DescribeConnection(_sqlConnectionString!)
+                            + (GmcSmeta.Core.Demo.DemoMode.Active ? " · ТЕСТОВЫЙ РЕЖИМ" :
+                                schema31Preview ? " · ПРОСМОТР v31 (не для расчётов и экспорта)" : "");
+                    }
                     NewObjectButton.IsEnabled = SqlWritesEnabled;
                     ObjectNewKpButton.IsEnabled = SqlWritesEnabled;
                     ObjectPropertiesButton.IsEnabled = SqlWritesEnabled;
@@ -247,7 +276,7 @@ public partial class MainWindow : Window
                     catch { /* лог не критичен */ }
                     DatabaseLabel.Text = "SQL Server · не подключено";
                     ShowStartupMessage("Не удалось загрузить данные SQL Server.");
-                    if (!offerRetry) return false;
+                    if (!offerRetry || _ownedShellNonce is not null) return false;
                     if (MessageBox.Show(this, e.Message + "\n\nПовторить подключение?",
                             "Не удалось открыть базу", MessageBoxButton.YesNo, MessageBoxImage.Warning,
                             MessageBoxResult.No) != MessageBoxResult.Yes)
