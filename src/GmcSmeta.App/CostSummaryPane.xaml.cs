@@ -415,22 +415,28 @@ public partial class CostSummaryPane : UserControl
         await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
         if (!_attached || generation != _loadGeneration) return;
         CostTabs.IsEnabled = false;
+        if (!_attached || generation != _loadGeneration) return;
         using var cancellation = new CancellationTokenSource();
         _costReadCancellation = cancellation;
         var token = cancellation.Token;
         var activeTab = Math.Clamp(CostTabs.SelectedIndex, 0, 3);
         var selectedChanged = false;
+        bool CanPublish()
+        {
+            if (token.IsCancellationRequested || !_attached || generation != _loadGeneration) return false;
+            if (CostTabs.SelectedIndex != activeTab)
+            {
+                selectedChanged = true;
+                return false;
+            }
+            return true;
+        }
         try
         {
             var materialOptions = CaptureMaterialOptions();
             var data = await Task.Run(() => ReadCostSnapshot(_connectionString, _contractId, materialOptions,
                 activeTab, cached, delta, token), token);
-            if (token.IsCancellationRequested || !_attached || generation != _loadGeneration) return;
-            if (CostTabs.SelectedIndex != activeTab)
-            {
-                selectedChanged = true;
-                return;
-            }
+            if (!CanPublish()) return;
             StartupTrace.Mark("cost_snapshot_bind_begin");
             using var bindTiming = StartupTrace.Measure("cost_snapshot_bind");
             var sameBase = ReferenceEquals(cached?.Summary, data.Summary);
@@ -452,10 +458,16 @@ public partial class CostSummaryPane : UserControl
                     if (data.Materials is not null && data.MaterialOptions == CaptureMaterialOptions())
                     {
                         ReplaceCostRows(MaterialsGrid, data.Materials);
-                        _lastMaterialOptions = data.MaterialOptions;
-                        _lastMaterialSource = data.Materials;
-                        _lastMaterialCulture = CultureInfo.CurrentCulture;
-                        _materialSearchDirty = false;
+                        if (!CanPublish()) return;
+                        if (data.MaterialOptions == CaptureMaterialOptions() &&
+                            ReferenceEquals(MaterialsGrid.ItemsSource, data.Materials))
+                        {
+                            _lastMaterialOptions = data.MaterialOptions;
+                            _lastMaterialSource = data.Materials;
+                            _lastMaterialCulture = CultureInfo.CurrentCulture;
+                            _materialSearchDirty = false;
+                        }
+                        else ReloadMaterialView();
                     }
                     else ReloadMaterialView();
                     break;
@@ -473,10 +485,9 @@ public partial class CostSummaryPane : UserControl
                             ApplyTotalsTab(data.Totals!);
                     break;
             }
-            _cachedCostSnapshot = data;
-            _publishedCostTab = activeTab;
-            _revision = data.Revision;
-            _needsReloadAfterAttach = false;
+            // ItemsSource, selection and status changes may synchronously reenter the host.
+            // Never publish the old checkpoint after a different owner or tab took over.
+            if (!CanPublish()) return;
             var summary = data.Summary;
             var amounts = data.Amounts;
             SetStatus("СМР документа: " + Money.Format(summary.SmrContract) +
@@ -484,7 +495,24 @@ public partial class CostSummaryPane : UserControl
                 "   ·   Итого розница: " + Money.Format(amounts.DocumentSell) +
                 "   ·   Маржа: " + Money.Format(amounts.Margin) +
                 (summary.Notes.Count > 0 ? "   ·   " + string.Join("; ", summary.Notes) : ""));
+            if (!CanPublish()) return;
+            _cachedCostSnapshot = data;
+            _publishedCostTab = activeTab;
+            _revision = data.Revision;
+            _needsReloadAfterAttach = false;
             CostTabs.IsEnabled = true;
+            if (!CanPublish())
+            {
+                // A tab change while enabling was deferred by _loadingCosts.
+                // Revoke only our checkpoint; the next load handles the new tab.
+                if (selectedChanged && _attached && generation == _loadGeneration)
+                {
+                    _revision = "";
+                    _cachedCostSnapshot = null;
+                    _publishedCostTab = -1;
+                }
+                return;
+            }
             StartupTrace.Mark("cost_snapshot_bind_end");
         }
         catch (Exception ex)
