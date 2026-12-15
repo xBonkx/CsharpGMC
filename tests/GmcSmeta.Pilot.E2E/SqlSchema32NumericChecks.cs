@@ -370,6 +370,44 @@ internal static class SqlSchema32NumericChecks
             "Departed or substituted group member caused a partial numeric write.");
         SetIdentity(kpIds[0],tag+" Ё","шт");
         SetIdentity(kpIds[2],tag+" Е","шт");
+
+        // The same material group can change the customer price, not the plan.
+        // Keep the exact native value/formula, group ownership and inclusion
+        // for the original edit, a rejected stale edit and own undo/redo.
+        var materialSales=logicalGroupRows.Select(position=>SqlScopedNumericCell.From(
+            Read(position,SqlPositionNumericField.SalePrice))).ToArray();
+        var materialSaleProof=SqlCostGroupOriginal.FromOwnedMaterials(materialSales,tag+" Ё","шт");
+        SqlPurchasePriceKeyCommand MakeMaterialSale(string input, Guid writerSession) =>
+            SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce,materialSales,Guid.NewGuid(),writerSession,
+                logicalGroupRows.ToDictionary(position=>position,_=>input),Guid.NewGuid(),
+                materialSaleProof,requireInEstimate:true);
+        var materialSale=MakeMaterialSale("74.25",session);
+        var materialSaleAck=Applied(materialSale);
+        foreach(var position in logicalGroupRows) Value(position,SqlPositionNumericField.SalePrice,74.25d);
+        Check(Execute(MakeMaterialSale("75",peer)).State==SqlWriteExecutionState.Rejected,
+            "Stale displayed customer price overwrote a confirmed material group.");
+        foreach(var position in logicalGroupRows) Value(position,SqlPositionNumericField.SalePrice,74.25d);
+        var materialSaleUndo=materialSale.CreateInverse(session,materialSaleAck,Guid.NewGuid());
+        var materialSaleUndoAck=Applied(materialSaleUndo);
+        Check(logicalGroupRows.Select(position=>SqlScopedNumericCell.From(Read(position,SqlPositionNumericField.SalePrice)))
+            .Zip(materialSales).All(pair=>pair.First.Value.Equals(pair.Second.Value) &&
+                pair.First.FormulaEvidence.Equals(pair.Second.FormulaEvidence)),
+            "Customer price inverse lost the native material value or formula.");
+        var materialSaleRedo=materialSaleUndo.CreateInverse(session,materialSaleUndoAck,Guid.NewGuid());
+        var materialSaleRedoAck=Applied(materialSaleRedo);
+        foreach(var position in logicalGroupRows) Value(position,SqlPositionNumericField.SalePrice,74.25d);
+        Applied(materialSaleRedo.CreateInverse(session,materialSaleRedoAck,Guid.NewGuid()));
+        SetIdentity(kpIds[2],tag+" Ё","шт");
+        Check(Execute(MakeMaterialSale("75",session)).State==SqlWriteExecutionState.Rejected,
+            "Customer price group accepted an undisplayed entering material.");
+        SetIdentity(kpIds[2],tag+" Е","шт");
+        Check(logicalGroupRows.Select(position=>SqlScopedNumericCell.From(Read(position,SqlPositionNumericField.SalePrice)))
+            .Zip(materialSales).All(pair=>pair.First.Value.Equals(pair.Second.Value) &&
+                pair.First.FormulaEvidence.Equals(pair.Second.FormulaEvidence)) &&
+            logicalGroupRows.Select(position=>SqlScopedNumericCell.From(Read(position,SqlPositionNumericField.PurchasePrice)))
+            .Zip(materialOriginals).All(pair=>pair.First.Value.Equals(pair.Second.Value) &&
+                pair.First.FormulaEvidence.Equals(pair.Second.FormulaEvidence)),
+            "Customer price history or rejection changed a material value, formula or purchase plan.");
         // Summary planning values are native scalars, including NULL, and
         // use the same normalized full selector rather than a partial ID list.
         var summaryPlanning = logicalGroupRows.Select(position => SqlScopedNumericCell.From(
