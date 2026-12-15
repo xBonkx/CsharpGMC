@@ -80,6 +80,18 @@ public sealed class KsWorkspaceReuseSourceTests
         Assert.Contains("_pendingScopedGroup=null;", scoped[refused..reconcile]);
         Assert.Contains("throw new InvalidOperationException", scoped[refused..reconcile]);
         Assert.Contains("if(ack.UnknownCommit) result=null;", scoped);
+        Assert.True(scoped.IndexOf("reservation?.DiscardIfUnused();", enqueue, StringComparison.Ordinal) <
+            scoped.IndexOf("if(reservation is null || !reservation.HasQueueAdmission)", enqueue, StringComparison.Ordinal));
+        var immediateRecovery = scoped[drain..scoped.IndexOf("private void RememberConfirmedGroup(", drain, StringComparison.Ordinal)];
+        Assert.Contains("var queriedJournal=result is not {HasConsistentEvidence:true}", immediateRecovery);
+        Assert.Contains("!SqlWriteReceipt.IsConfirmed(_groupSession,command.Intent,result)", immediateRecovery);
+        Assert.Contains("if(queriedJournal)", immediateRecovery);
+        Assert.Contains("if(result is {HasConsistentEvidence:true} &&", immediateRecovery);
+        Assert.Contains("!queriedJournal && result.State==SqlWriteExecutionState.Rejected", immediateRecovery);
+        var retry = scoped[scoped.IndexOf("private async Task RecoverScopedGroupAsync()", StringComparison.Ordinal)..];
+        Assert.Contains("result is {HasConsistentEvidence:true,State:SqlWriteExecutionState.ConfirmedFenced}", retry);
+        Assert.DoesNotContain("SqlWriteExecutionState.Rejected", retry);
+        Assert.DoesNotContain("EnqueueScoped", retry);
         Assert.Contains("!ReferenceEquals(previousBasis,_scopedBasis)", scoped);
         Assert.Contains("RememberConfirmedGroup(command,result)", scoped);
         Assert.Contains("RememberConfirmedGroup((SqlKsGroupCommand)pending.Adapter,result)", scoped);
