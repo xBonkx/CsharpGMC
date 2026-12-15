@@ -27,6 +27,36 @@ public sealed class RestComponentFormulaReadbackTests
             SqlServerStages.RequireFinalRestVerification(0, rootsUnchanged: false));
     }
     [Fact]
+    public void ScopedLifecycleVerifiesRestAfterParentMoneyEvenIfRestDidNotWrite()
+    {
+        const string relative = "src/GmcSmeta.Core/Db/SqlServerStages.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var stagesPath = Path.Combine(root!.FullName, relative);
+        var stages = File.ReadAllText(stagesPath);
+        var start = stages.IndexOf("internal static void RefreshStageGroup", StringComparison.Ordinal);
+        var end = stages.IndexOf("// All allocations and derived amounts/rest", StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var group = stages[start..end];
+        var scoped = group.IndexOf("if (verifyMoney)", StringComparison.Ordinal);
+        var parent = group.IndexOf("afterRestMoney: () => SyncParentMoney(conn, tx, fullId) is not null", StringComparison.Ordinal);
+        var exit = group.IndexOf("return;", StringComparison.Ordinal);
+        var legacy = group.IndexOf("SyncParentMoney(conn, tx, fullId);", StringComparison.Ordinal);
+        Assert.True(scoped >= 0 && parent > scoped && exit > parent && legacy > exit);
+        Assert.Contains("RepairAndConfirmRestRefresh(conn, tx, fullId, restId, rows, actual, afterRestMoney)", stages);
+
+        var proof = File.ReadAllText(Path.ChangeExtension(stagesPath, ".RestReadback.cs"));
+        var refresh = proof.IndexOf("var wroteMoney = RefreshMoney", StringComparison.Ordinal);
+        var outer = proof.IndexOf("var wroteParentMoney = afterRestMoney?.Invoke() == true;", StringComparison.Ordinal);
+        var needsProof = proof.IndexOf("if (repairs.Count != 0 || wroteMoney || wroteParentMoney)", StringComparison.Ordinal);
+        var verify = proof.IndexOf("Scan(confirm: true);", StringComparison.Ordinal);
+        Assert.True(refresh >= 0 && outer > refresh && needsProof > outer && verify > needsProof);
+        Assert.Equal(1, proof.Split("afterRestMoney?.Invoke()").Length - 1);
+        Assert.Equal(1, proof.Split("Scan(confirm: true);").Length - 1);
+    }
+
+    [Fact]
     public void RootInputProofUsesNativeQuantityAndRatesRatherThanDisplayedAmounts()
     {
         var original = new SqlServerStages.RestMoneyInputs(7d, 12d, null);

@@ -165,7 +165,8 @@ public sealed class EstimateMutationGateCompletionSourceTests
         var flush = insert.IndexOf("await FlushDraftEditsUnderLockAsync", StringComparison.Ordinal);
         Assert.True(reserve >= 0 && wait > reserve && pinned > wait && baseline > pinned &&
             send > baseline && receipt > send && map > receipt && flush > map);
-        Assert.Contains("baseline is null || baseline.ContractId != _contractId", insert);
+        Assert.Contains("_contractId != contractId", insert[wait..baseline]);
+        Assert.Contains("baseline is null || baseline.ContractId != contractId", insert[baseline..send]);
         Assert.Contains("insertDispatched && !insertReceiptReceived", insert);
         var delete = Source("EstimateView.DraftDelete.cs");
         Assert.Contains("realIds, revision, baseline", delete);

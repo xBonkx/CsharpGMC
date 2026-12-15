@@ -12,7 +12,7 @@ public static partial class SqlServerStages
     // Unknown links and user-owned auxiliary data must never be discarded.
     private static int RepairAndConfirmRestRefresh(SqlConnection conn, SqlTransaction tx,
         long fullId, long restId, IReadOnlyList<StageTableRow> rows,
-        IReadOnlyDictionary<long, StageExistingRowReader.Row> actual)
+        IReadOnlyDictionary<long, StageExistingRowReader.Row> actual, Func<bool>? afterRestMoney)
     {
         var sourceRows = rows.Where(r => actual.ContainsKey(r.SrcId)).ToDictionary(r => r.SrcId);
         var roots = new Dictionary<long, RestMoneyInputs>();
@@ -27,10 +27,12 @@ public static partial class SqlServerStages
             SyncStageChildren(conn, tx, restId, source, root.Id, system, row.Qty,
                 StageAllocationCommandPolicy.ComputedRest(row.Rest), commitmentChecked: true, exactNativeQuantity: true);
         }
-        // The amounts must be calculated from repaired rows. The last read
-        // must then see both writes, including any trigger side effects.
+        // Keep the original write order: component repair, rest money,
+        // then (for lifecycle only) parent money. Prove the rest graph
+        // after any of these writes and their trigger side effects.
         var wroteMoney = RefreshMoney(conn, tx, fullId, restId, verify: true);
-        if (repairs.Count != 0 || wroteMoney)
+        var wroteParentMoney = afterRestMoney?.Invoke() == true;
+        if (repairs.Count != 0 || wroteMoney || wroteParentMoney)
             Scan(confirm: true);
         return repairs.Count;
 

@@ -1045,7 +1045,15 @@ public static partial class SqlServerStages
         IReadOnlyList<StageTableRow>? distribution = null)
     {
         if (RestDoc(conn, tx, fullId) is long restId)
-            SyncRestCore(conn, tx, fullId, restId, verifyMoney: verifyMoney, distribution: distribution);
+        {
+            if (verifyMoney)
+            {
+                SyncRestCore(conn, tx, fullId, restId, verifyMoney: true, distribution: distribution,
+                    afterRestMoney: () => SyncParentMoney(conn, tx, fullId) is not null);
+                return;
+            }
+            SyncRestCore(conn, tx, fullId, restId, distribution: distribution);
+        }
         SyncParentMoney(conn, tx, fullId);
     }
 
@@ -1060,7 +1068,8 @@ public static partial class SqlServerStages
     }
 
     private static int SyncRestCore(SqlConnection conn, SqlTransaction tx, long fullId, long restId,
-        bool verifyMoney = false, IReadOnlyList<StageTableRow>? distribution = null)
+        bool verifyMoney = false, IReadOnlyList<StageTableRow>? distribution = null,
+        Func<bool>? afterRestMoney = null)
     {
         RequireRestNotUsedInActs(conn, tx, restId);
         var changed = 0;
@@ -1142,7 +1151,7 @@ public static partial class SqlServerStages
             }
             if (actual.Count != expectedCount)
                 throw new InvalidDataException("Не подтверждён состав остатка.");
-            changed += RepairAndConfirmRestRefresh(conn, tx, fullId, restId, rows, actual);
+            changed += RepairAndConfirmRestRefresh(conn, tx, fullId, restId, rows, actual, afterRestMoney);
         }
         else RefreshMoney(conn, tx, fullId, restId);
         return changed;

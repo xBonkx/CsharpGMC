@@ -387,15 +387,8 @@ public sealed class SqlWriteReceiptTests
     [Fact]
     public void NativeWitnessComparesLongTextExactlyIncludingFinalChunkAndNull()
     {
-        using var table = new System.Data.DataTable();
-        table.Columns.Add("text", typeof(string));
         var text = new string('Ж', SqlNativeValueWitness.TextChunkChars * 3) + "😀 ";
-        table.Rows.Add(text);
-        table.Rows.Add(text[..^1] + "X");
-        table.Rows.Add("");
-        table.Rows.Add(DBNull.Value);
-        table.Rows.Add(text + new string('x', 8192));
-        using var reader = table.CreateDataReader();
+        using var reader = new ChunkedTextReader(text, text[..^1] + "X", "", null, text + new string('x', 8192));
         var witness = new SqlNativeValueWitness();
         Assert.True(reader.Read());
         Assert.True(witness.Matches(reader, 0, SqlWriteValue.From(text)));
@@ -430,6 +423,53 @@ public sealed class SqlWriteReceiptTests
         Assert.False(witness.Matches(reader, 1, SqlWriteValue.From(42)));
         Assert.True(witness.Matches(reader, 2, SqlWriteValue.From(date)));
         Assert.False(witness.Matches(reader, 2, SqlWriteValue.From(DateTime.SpecifyKind(date, DateTimeKind.Utc))));
+    }
+
+    // DataTableReader.GetChars expects char[], not a string column. Model
+    // the forward reader contract explicitly without adding a database.
+    private sealed class ChunkedTextReader(params string?[] values) : System.Data.Common.DbDataReader
+    {
+        private int row = -1;
+        public override bool Read() => ++row < values.Length;
+        public override bool IsDBNull(int ordinal) => values[row] is null;
+        public override Type GetFieldType(int ordinal) => typeof(string);
+        public override long GetChars(int ordinal, long offset, char[]? buffer, int start, int count)
+        {
+            var value = values[row] ?? throw new InvalidOperationException();
+            if (buffer is null) return value.Length;
+            Assert.InRange(count, 1, SqlNativeValueWitness.TextChunkChars);
+            // Readers may return fewer characters than requested.
+            var length = Math.Min(67, Math.Min(count, value.Length - (int)offset));
+            value.AsSpan((int)offset, length).CopyTo(buffer.AsSpan(start));
+            return length;
+        }
+        public override int FieldCount => 1;
+        public override int Depth => 0;
+        public override bool HasRows => values.Length > 0;
+        public override bool IsClosed => false;
+        public override int RecordsAffected => -1;
+        public override bool NextResult() => false;
+        public override string GetName(int ordinal) => "text";
+        public override int GetOrdinal(string name) => name == "text" ? 0 : throw new IndexOutOfRangeException();
+        public override string GetDataTypeName(int ordinal) => "nvarchar";
+        public override object this[int ordinal] => GetValue(ordinal);
+        public override object this[string name] => GetValue(GetOrdinal(name));
+        public override object GetValue(int ordinal) => throw new NotSupportedException();
+        public override int GetValues(object[] target) => throw new NotSupportedException();
+        public override string GetString(int ordinal) => throw new NotSupportedException();
+        public override bool GetBoolean(int ordinal) => throw new NotSupportedException();
+        public override byte GetByte(int ordinal) => throw new NotSupportedException();
+        public override long GetBytes(int ordinal, long offset, byte[]? buffer, int start, int count) => throw new NotSupportedException();
+        public override char GetChar(int ordinal) => throw new NotSupportedException();
+        public override Guid GetGuid(int ordinal) => throw new NotSupportedException();
+        public override short GetInt16(int ordinal) => throw new NotSupportedException();
+        public override int GetInt32(int ordinal) => throw new NotSupportedException();
+        public override long GetInt64(int ordinal) => throw new NotSupportedException();
+        public override float GetFloat(int ordinal) => throw new NotSupportedException();
+        public override double GetDouble(int ordinal) => throw new NotSupportedException();
+        public override decimal GetDecimal(int ordinal) => throw new NotSupportedException();
+        public override DateTime GetDateTime(int ordinal) => throw new NotSupportedException();
+        public override System.Collections.IEnumerator GetEnumerator() => throw new NotSupportedException();
     }
 
 }
