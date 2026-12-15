@@ -7,6 +7,11 @@ namespace GmcSmeta.Core.Db;
 public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
 {
     public const int MaxPositions = 32;
+    // Palette-only expansion: 64 rows * at most 12 DML parameters + 4
+    // batch parameters < 2100. The canonical scope plan still enforces the
+    // separate 998 domain-lock budget; no split or broad-lock fallback.
+    internal const int MaxEstimateColorPositions = 64;
+    internal bool IsEstimateColorSelection { get; }
     public const string CommandKind = "position_notes";
     private readonly SqlNoteWriteBaseline[] originals;
     public string Kind { get; }
@@ -20,20 +25,28 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     public SqlNoteWriteBatchAdapter(IEnumerable<SqlNoteWriteBaseline> originals) : this(originals, CommandKind) { }
 
     internal SqlNoteWriteBatchAdapter(IEnumerable<SqlNoteWriteBaseline> originals, string kind, bool exactHistory = false,
-        SqlCostGroupOriginal? displayGroup = null)
+        SqlCostGroupOriginal? displayGroup = null, bool estimateColorSelection = false)
     {
         ArgumentNullException.ThrowIfNull(originals);
-        this.originals = originals.Take(MaxPositions + 1).ToArray();
-        if (this.originals.Length is < 1 or > MaxPositions || this.originals.Any(o => o is null) ||
+        var limit = estimateColorSelection ? MaxEstimateColorPositions : MaxPositions;
+        this.originals = originals.Take(limit + 1).ToArray();
+        if (this.originals.Length < 1 || this.originals.Length > limit || this.originals.Any(o => o is null) ||
             this.originals.Select(o => o.PositionId).Distinct().Count() != this.originals.Length ||
             this.originals.Select(o => o.ProtocolEpoch).Distinct().Count() != 1)
             throw new ArgumentException("One to 32 distinct note originals in one protocol epoch required.", nameof(originals));
         if (this.originals.Any(o => o.Schema32Fixture != (kind == SqlSchema32NoteCommand.CommandKind)))
             throw new ArgumentException("Schema32 fixture originals require the dedicated note kind.", nameof(originals));
         field = this.originals[0].Field;
+        IsEstimateColorSelection = estimateColorSelection;
+        if (estimateColorSelection && (field != "cost_color" ||
+            kind != SqlSchema32NoteCommand.CommandKind ||
+            this.originals.Select(o => o.ContractId).Distinct().Count() != 1 ||
+            displayGroup is not null && !displayGroup.IsOwnedEstimateColor) ||
+            !estimateColorSelection && displayGroup?.IsOwnedEstimateColor == true)
+            throw new ArgumentException("Only the owned estimate palette may use the extended color selection.");
         var expanded = this.originals[0].EstimateScalarOnly;
         if (this.originals.Any(o => o.EstimateScalarOnly != expanded) ||
-            expanded && (displayGroup is not null ||
+            expanded && (displayGroup is not null && !estimateColorSelection ||
                 field == "note" && this.originals.Length != 1 ||
                 field == "cost_color" && this.originals.Select(o => o.ContractId).Distinct().Count() != 1))
             throw new ArgumentException("Expanded estimate scalar admission requires one exact owner/field route.");
@@ -44,7 +57,8 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         Array.Sort(this.originals, (a, b) => a.PositionId.CompareTo(b.PositionId));
         Kind = kind;
         this.exactHistory = exactHistory;
-        displayGroup?.RequireOwnedMaterialNotes(this.originals);
+        if (estimateColorSelection) displayGroup?.RequireOwnedEstimateColors(this.originals);
+        else displayGroup?.RequireOwnedMaterialNotes(this.originals);
         DisplayGroup = displayGroup;
     }
 
@@ -169,6 +183,6 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         SqlWriteIntent intent)
     {
         RequireIntent(intent);
-        return SqlNoteWriteSql.Apply(connection, transaction, intent, originals);
+        return SqlNoteWriteSql.Apply(connection, transaction, intent, originals, IsEstimateColorSelection);
     }
 }

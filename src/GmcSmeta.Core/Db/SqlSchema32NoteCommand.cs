@@ -65,6 +65,30 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
         return new(nonce, adapter, adapter.CreateIntent(operation, session, inputs, atomicGroupId));
     }
 
+    // Only the explicit KP palette may exceed the old 32-row text budget.
+    // The same adapter, exact group proof, journal and transaction are used
+    // even for one selected row with a whole-system selector.
+    internal static SqlSchema32NoteCommand CreateEstimateColor(string nonce,
+        IReadOnlyList<SqlNoteWriteBaseline> originals, Guid operation, Guid session, string color,
+        Guid atomicGroupId, IEnumerable<string> groupKeys, IEnumerable<long> systemIds)
+    {
+        if (!Guid.TryParseExact(nonce, "N", out _) || atomicGroupId == Guid.Empty)
+            throw new InvalidOperationException("Exact owned estimate color identity required.");
+        if (originals.Count is < 1 or > SqlNoteWriteBatchAdapter.MaxEstimateColorPositions ||
+            originals.Any(row => row is null || row.Field != "cost_color"))
+            throw new ArgumentException("Exact bounded estimate color originals required.");
+        var keys = groupKeys.Take(SqlNoteWriteBatchAdapter.MaxEstimateColorPositions + 1).ToArray();
+        var systems = systemIds.Take(SqlNoteWriteBatchAdapter.MaxEstimateColorPositions + 1).ToArray();
+        if (keys.Length + systems.Length > SqlNoteWriteBatchAdapter.MaxEstimateColorPositions)
+            throw new ArgumentException("Estimate color selector budget exceeded.");
+        var display = keys.Length + systems.Length == 0 ? null :
+            SqlCostGroupOriginal.FromOwnedEstimateColorSelection(originals, keys, systems);
+        var adapter = new SqlNoteWriteBatchAdapter(originals, CommandKind,
+            displayGroup: display, estimateColorSelection: true);
+        return new(nonce, adapter, adapter.CreateIntent(operation, session,
+            originals.ToDictionary(row => row.PositionId, _ => color), atomicGroupId));
+    }
+
     // A single note may be a constituent of a larger explicitly atomic
     // mixed paste. Keep the public homogeneous group minimum unchanged.
     internal static SqlSchema32NoteCommand CreateMixedPart(string nonce,
@@ -89,7 +113,8 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
     {
         var step = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, confirmed, allowUnchanged);
         var ownAfter = _implementation.AdvanceConfirmed(Intent, confirmed);
-        var adapter = new SqlNoteWriteBatchAdapter(ownAfter, CommandKind, exactHistory: true, displayGroup: _implementation.DisplayGroup);
+        var adapter = new SqlNoteWriteBatchAdapter(ownAfter, CommandKind, exactHistory: true,
+            displayGroup: _implementation.DisplayGroup, estimateColorSelection: _implementation.IsEstimateColorSelection);
         return new(Nonce, adapter, step.CreateInverse(operation, CommandKind));
     }
 

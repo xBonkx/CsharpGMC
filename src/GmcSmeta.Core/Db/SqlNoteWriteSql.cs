@@ -8,11 +8,14 @@ namespace GmcSmeta.Core.Db;
 internal static class SqlNoteWriteSql
 {
     internal static SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction,
-        SqlWriteIntent intent, IReadOnlyList<SqlNoteWriteBaseline> originals)
+        SqlWriteIntent intent, IReadOnlyList<SqlNoteWriteBaseline> originals, bool estimateColorSelection = false)
     {
-        if (originals.Count is < 1 or > SqlNoteWriteBatchAdapter.MaxPositions || originals.Count != intent.Changes.Count)
+        var limit = estimateColorSelection ? SqlNoteWriteBatchAdapter.MaxEstimateColorPositions : SqlNoteWriteBatchAdapter.MaxPositions;
+        if (originals.Count < 1 || originals.Count > limit || originals.Count != intent.Changes.Count)
             throw new ArgumentException("Exact bounded note group required.");
         var field = SqlNoteWriteBaseline.RequireTextField(originals[0].Field, originals[0].Schema32Fixture);
+        if (estimateColorSelection && (field != "cost_color" || !originals[0].Schema32Fixture))
+            throw new ArgumentException("Exact owned estimate color group required.");
         var membership = originals[0].Schema32Fixture ? " AND ISNULL(p.out_of_kp,0)=0" : "";
         using var command = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
         var sql = new StringBuilder($"""

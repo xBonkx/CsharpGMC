@@ -28,6 +28,12 @@ public sealed class EstimateContextSelectionSourceTests
         Assert.DoesNotContain("if (_scopedReadNonce is not null)", guard);
         Assert.Contains("EstimateWriteStateCurrent() && !GridEditInteraction.HasActiveCellEditor(EstimateGrid)", guard);
         Assert.Contains("ScopedColorReady(snapshot, ids)", guard);
+        Assert.Contains("selection.Where(row => row.IsGroup).Select(row => row.GroupKey)", guard);
+        Assert.Contains("selection.Where(row => row.IsSystem && !row.IsTypeHeader)", guard);
+        Assert.Contains("SaveScopedColorAsync(snapshot, ids, color, groupKeys, systemIds)", guard);
+        var owner = Source("EstimateView.ScopedCells.cs");
+        Assert.Contains("SqlNoteWriteBatchAdapter.MaxEstimateColorPositions", owner);
+        Assert.Contains("SqlSchema32NoteCommand.CreateEstimateColor(nonce, rows, operation, _scopedSession,", owner);
         Assert.Contains(": CanAppendImport(revision) && !HasUnsettledCacheWrites", guard);
         Assert.Contains("if (!CanApply()) return;", guard);
         Assert.Contains("}, CanApply);", guard);

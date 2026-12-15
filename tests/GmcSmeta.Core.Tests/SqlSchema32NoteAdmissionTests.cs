@@ -56,7 +56,8 @@ public sealed class SqlSchema32NoteAdmissionTests
             Assert.Equal(field, SqlNoteWriteBaseline.RequireTextField(field, true));
             Assert.Throws<ArgumentException>(() => SqlNoteWriteBaseline.RequireTextField(field, false));
         }
-        Assert.Throws<ArgumentException>(() => SqlNoteWriteBaseline.RequireTextField("name", true));
+        Assert.Equal("name", SqlNoteWriteBaseline.RequireTextField("name", true));
+        Assert.False(SqlNoteWriteBaseline.IsEstimateScalarField("name"));
         Assert.Throws<ArgumentException>(() => SqlNoteWriteBaseline.RequireTextField("cost_color]--", true));
         SqlServerCostOperations.RequireCostFormatting("cost_color", "#E8F0FE");
         SqlServerCostOperations.RequireCostFormatting("cost_color", "");
@@ -110,6 +111,11 @@ public sealed class SqlSchema32NoteAdmissionTests
         Assert.Throws<ArgumentException>(() => SqlSchema32NoteCommand.CreateGroup(
             Nonce, TooMany(), operation, session, inputs, Guid.NewGuid()));
         Assert.Equal(SqlNoteWriteBatchAdapter.MaxPositions + 1, count);
+        Assert.Equal(64, SqlNoteWriteBatchAdapter.MaxEstimateColorPositions);
+        Assert.Throws<ArgumentException>(() => SqlSchema32NoteCommand.CreateEstimateColor(
+            Nonce, new SqlNoteWriteBaseline[65], operation, session, "", Guid.NewGuid(), [], []));
+        Assert.Throws<ArgumentException>(() => SqlSchema32NoteCommand.CreateEstimateColor(
+            Nonce, [], operation, session, "", Guid.NewGuid(), [], []));
     }
 
     [Fact]

@@ -504,10 +504,11 @@ public partial class EstimateView
     private bool ScopedColorReady(EstimateDocument snapshot, IReadOnlyList<long> ids) =>
         !snapshot.Locked && ScopedEstimateReady(snapshot) && _visibleEstimateMode == "estimate" &&
         !_inlineStagesOn && _scopedCells is { } originals &&
-        ids.Count is >= 1 and <= SqlNoteWriteBatchAdapter.MaxPositions &&
+        ids.Count is >= 1 and <= SqlNoteWriteBatchAdapter.MaxEstimateColorPositions &&
         ids.All(id => originals.AdditionalText.ContainsKey((id, "cost_color")));
 
-    private async Task SaveScopedColorAsync(EstimateDocument snapshot, IReadOnlyList<long> ids, string color)
+    private async Task SaveScopedColorAsync(EstimateDocument snapshot, IReadOnlyList<long> ids, string color,
+        IReadOnlyList<string> groupKeys, IReadOnlyList<long> systemIds)
     {
         try
         {
@@ -515,10 +516,8 @@ public partial class EstimateView
                 throw new SqlWriteDependencyException("Недоступен точный пакет цвета S-01.");
             var rows = ids.Select(id => originals.AdditionalText[(id, "cost_color")]).ToArray();
             var operation = Guid.NewGuid();
-            var command = rows.Length == 1
-                ? SqlSchema32NoteCommand.Create(nonce, rows[0], operation, _scopedSession, color)
-                : SqlSchema32NoteCommand.CreateGroup(nonce, rows, operation, _scopedSession,
-                    ids.ToDictionary(id => id, _ => color), Guid.NewGuid());
+            var command = SqlSchema32NoteCommand.CreateEstimateColor(nonce, rows, operation, _scopedSession,
+                color, Guid.NewGuid(), groupKeys, systemIds);
             await SubmitScopedCellAsync(SqlWriteExecutor.Prepare(command.Intent, command), ids, "Цвет строк", "cost_color", color);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }

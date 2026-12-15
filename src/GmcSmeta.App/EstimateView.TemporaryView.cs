@@ -464,6 +464,10 @@ public partial class EstimateView
         var nonce = _scopedReadNonce;
         var cursor = _scopedCursor;
         var originals = _scopedCells;
+        var groupKeys = selection.Where(row => row.IsGroup).Select(row => row.GroupKey)
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        var systemIds = selection.Where(row => row.IsSystem && !row.IsTypeHeader)
+            .Select(row => (long)row.Source.SystemId).Distinct().Order().ToArray();
         // A palette belongs to the displayed protocol and its exact originals.
         // Do not turn a stale scoped menu into a legacy mutation (or vice versa).
         bool Current() => !_detached && !_doc.IsStage && ReferenceEquals(snapshot, _estimate) &&
@@ -474,6 +478,7 @@ public partial class EstimateView
         bool CanApply() => ids.Length > 0 && Current() &&
             (nonce is not null
                 ? EstimateWriteStateCurrent() && !GridEditInteraction.HasActiveCellEditor(EstimateGrid) &&
+                    groupKeys.Length + systemIds.Length <= SqlNoteWriteBatchAdapter.MaxEstimateColorPositions &&
                     ScopedColorReady(snapshot, ids)
                 : CanAppendImport(revision) && !HasUnsettledCacheWrites);
         FillRowColorItems(items, async color =>
@@ -481,7 +486,7 @@ public partial class EstimateView
             if (!CanApply()) return;
             if (nonce is not null)
             {
-                await SaveScopedColorAsync(snapshot, ids, color);
+                await SaveScopedColorAsync(snapshot, ids, color, groupKeys, systemIds);
                 return;
             }
             var baseline = _cellWriteBaselineRevision == revision &&
