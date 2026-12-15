@@ -265,6 +265,29 @@ public sealed class SqlSchema32NoteAdmissionTests
         Assert.False(SqlWriteProtocolAdmission.IsFixture32Kind("fixture32_unreviewed"));
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("bad")]
+    [InlineData("00000000000000000000000000000000")]
+    [InlineData("ABCDEF0123456789ABCDEF0123456789")]
+    [InlineData(" abcdef0123456789abcdef0123456789")]
+    public void ExplicitOwnedRecoveryRejectsInvalidIdentityBeforeConnectionParsing(string? nonce)
+    {
+        // Invalid connection syntax makes unintended ordinary transport selection
+        // observable without touching a SQL server, even for an ordinary intent.
+        const string invalidConnection = "not a connection string";
+        foreach (var kind in new[] { SqlNoteWriteAdapter.CommandKind, SqlSchema32NoteCommand.CommandKind })
+            Assert.Throws<InvalidOperationException>(() =>
+                SqlWriteExecutor.ReconcileOwnedSchema32(invalidConnection, nonce!, Intent(kind)));
+
+        using var command = new SqlCommand();
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWriteProtocolAdmission.AppendEnter(command, Intent(SqlSchema32NoteCommand.CommandKind),
+                schema32FixtureNonce: nonce));
+        Assert.DoesNotContain("sp_set_session_context", command.CommandText);
+    }
+
     [Fact]
     public void ReconcileAndAdminRoutesRejectWrongKindsAndNonOwnedTargetsBeforeNetwork()
     {

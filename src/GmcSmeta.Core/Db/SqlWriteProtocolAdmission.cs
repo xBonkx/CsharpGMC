@@ -45,7 +45,7 @@ internal static class SqlWriteProtocolAdmission
         {
             if (!IsFixture32Kind(intent.Kind) ||
                 (intent.Kind == SqlMixedCellWriteCommand.FixtureKind) != (requiredKinds is not null) ||
-                !Guid.TryParseExact(schema32FixtureNonce, "N", out _))
+                !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(schema32FixtureNonce))
                 throw new InvalidOperationException("Only an exact reviewed fixture32 kind may enter this route.");
             // The executor already checked actual fixture provenance before
             // journal lookup. Check the reviewed schema and manifest here, too.
@@ -218,7 +218,7 @@ internal static class SqlWriteProtocolAdmission
     {
         if (!Fixture32.TryGetValue(kind, out var nonceFor)) return null;
         var nonce = nonceFor(adapter);
-        if (!Guid.TryParseExact(nonce, "N", out _))
+        if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce))
             throw new ArgumentException("Schema32 fixture kind requires its exact owned adapter.", nameof(adapter));
         return nonce;
     }

@@ -127,8 +127,14 @@ public static class SqlWriteExecutor
     public static SqlWriteExecutionResult Reconcile(string connectionString, SqlWriteIntent intent) =>
         ReconcileCore(connectionString, intent, null);
 
-    internal static SqlWriteExecutionResult ReconcileOwnedSchema32(string connectionString, string nonce, SqlWriteIntent intent) =>
-        ReconcileCore(connectionString, intent, nonce);
+    internal static SqlWriteExecutionResult ReconcileOwnedSchema32(string connectionString, string nonce, SqlWriteIntent intent)
+    {
+        // A missing nonce is not the ordinary recovery selector. Refuse before
+        // parsing the connection or looking up/fencing an operation.
+        if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce))
+            throw new InvalidOperationException("Schema32 fixture reconciliation requires exact owned route.");
+        return ReconcileCore(connectionString, intent, nonce);
+    }
 
     private static SqlWriteExecutionResult ReconcileCore(string connectionString, SqlWriteIntent intent, string? schema32FixtureNonce)
     {
