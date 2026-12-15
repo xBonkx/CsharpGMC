@@ -1,4 +1,5 @@
 using System.Data;
+using System.Xml.Linq;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -8,7 +9,8 @@ internal sealed partial class SqlActExtraCommand
 {
     // Only the changed dependent rows need the additional SQL witness.
     // The original graph already contains every native line of this act.
-    private const int MaxFormulaDeletionRows=128;
+    private const int InlineFormulaEvidenceRows=128;
+    private const int MaxFormulaDeletionRows=EstimateDragPlan.MaxPositions;
 
     internal sealed record FormulaDeletionEdit(Line Before,Position Position,decimal Quantity,Position? AfterPosition)
     {
@@ -73,19 +75,33 @@ internal sealed partial class SqlActExtraCommand
         ORDER BY sh.id;
         """;
 
-    private static FormulaDeletionEvidence ReadFormulaEvidence(SqlConnection conn,SqlTransaction tx,
+    internal static FormulaDeletionEvidence ReadFormulaEvidence(SqlConnection conn,SqlTransaction tx,
         SqlActChargeOriginal header,IReadOnlyList<Line> lines,IReadOnlyDictionary<long,long>? extraSystems,
         CancellationToken token,IReadOnlySet<long>? ordinarySources=null)
     {
         if(lines.Count is <1 or >MaxFormulaDeletionRows || lines.Select(l=>l.PositionId).Distinct().Count()!=lines.Count ||
             lines.Select(l=>l.Id).Distinct().Count()!=lines.Count)
             throw new SqlWriteDependencyException("Состав зависимых формул превышает допустимый пакет.");
-        var keys=string.Join(",",lines.Select((_,i)=>"@p"+i));
-        var lineKeys=string.Join(",",lines.Select((_,i)=>"@l"+i));
-        var extraKeys=string.Join(",",lines.Select((line,i)=>(line,i))
-            .Where(item=>extraSystems?.ContainsKey(item.line.PositionId)??!ordinarySources!.Contains(item.line.PositionId))
-            .Select(item=>"@p"+item.i));
-        using var cmd=new SqlCommand($$"""
+        var extraIds=lines.Where(line=>extraSystems?.ContainsKey(line.PositionId)??!ordinarySources!.Contains(line.PositionId))
+            .Select(line=>line.PositionId).ToHashSet();
+        var wide=lines.Count>InlineFormulaEvidenceRows;
+        var keys=wide?"SELECT pos FROM @formulaIds":string.Join(",",lines.Select((_,i)=>"@p"+i));
+        var lineKeys=wide?"SELECT line FROM @formulaIds":string.Join(",",lines.Select((_,i)=>"@l"+i));
+        var extraKeys=extraIds.Count==0?"":wide?"SELECT pos FROM @formulaIds WHERE extra=1":
+            string.Join(",",lines.Select((line,i)=>(line,i))
+                .Where(item=>extraIds.Contains(item.line.PositionId)).Select(item=>"@p"+item.i));
+        // Large explicit sets need a parameter-bounded witness too. SQL
+        // Server 2012 XML + a local table variable avoid temp/schema DDL,
+        // new connections and a separate transaction for each selection.
+        var input=wide?"""
+            SET NOCOUNT ON;
+            DECLARE @formulaIds TABLE(pos bigint PRIMARY KEY,line bigint NOT NULL UNIQUE,extra bit NOT NULL);
+            INSERT @formulaIds(pos,line,extra)
+            SELECT n.value('(@p)[1]','bigint'),n.value('(@l)[1]','bigint'),n.value('(@e)[1]','bit')
+            FROM @formulaKeys.nodes('/keys/k') AS k(n);
+            IF @@ROWCOUNT<>@formulaCount THROW 51007,'Formula evidence selection incomplete',1;
+            """:"";
+        using var cmd=new SqlCommand(input+$$"""
             {{UnknownLinksSql}}
             SELECT @unknownLinks;
             WITH peerAmounts AS (
@@ -106,11 +122,20 @@ internal sealed partial class SqlActExtraCommand
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=header.ActId;
         cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=header.Identity.ContractId;
         cmd.Parameters.Add("@maxOriginalRowsPlusOne",SqlDbType.Int).Value=MaxOriginalRows+1;
-        for(var i=0;i<lines.Count;i++)
+        if(wide)
         {
-            cmd.Parameters.Add("@p"+i,SqlDbType.BigInt).Value=lines[i].PositionId;
-            cmd.Parameters.Add("@l"+i,SqlDbType.BigInt).Value=lines[i].Id;
+            var xml=new XElement("keys",lines.Select(line=>new XElement("k",
+                new XAttribute("p",line.PositionId),new XAttribute("l",line.Id),
+                new XAttribute("e",extraIds.Contains(line.PositionId)?1:0))));
+            cmd.Parameters.Add("@formulaKeys",SqlDbType.Xml).Value=xml.ToString(SaveOptions.DisableFormatting);
+            cmd.Parameters.Add("@formulaCount",SqlDbType.Int).Value=lines.Count;
         }
+        else
+            for(var i=0;i<lines.Count;i++)
+            {
+                cmd.Parameters.Add("@p"+i,SqlDbType.BigInt).Value=lines[i].PositionId;
+                cmd.Parameters.Add("@l"+i,SqlDbType.BigInt).Value=lines[i].Id;
+            }
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
         if(!reader.Read() || reader.GetBoolean(0) || reader.Read() || !reader.NextResult())
