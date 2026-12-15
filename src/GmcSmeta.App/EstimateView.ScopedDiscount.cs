@@ -217,6 +217,8 @@ public partial class EstimateView
     {
         if (original is null || original.ContractId != _contractId ||
             original.ProtocolEpoch != _scopedCursor?.ProtocolEpoch) return false;
+        if (original.CanUseStageMoneyArticle(article) &&
+            _scopedFeedKinds?.Contains(SqlStageTargetCommand.FixtureKind) == true) return true;
         try { original.RequireEditable([article]); return true; }
         catch (SqlWriteDependencyException) { return false; }
     }
@@ -229,7 +231,30 @@ public partial class EstimateView
             if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
                 !SqlTotalsArticlePolicy.TryFind(field, out var article) || !ScopedArticleAvailable(original, article))
                 throw new InvalidOperationException("Статья недоступна: обновите документ S-01.");
-            var command = SqlTotalsArticleCommand.CreateOwnedSchema32(_scopedReadNonce!, original!,
+            if (original!.CanUseStageMoneyArticle(article))
+            {
+                var nonce = _scopedReadNonce!;
+                var cursor = _scopedCursor;
+                var contract = _contractId;
+                var mode = _visibleEstimateMode;
+                var connection = _sqlConnectionString;
+                bool Current() => ScopedEstimateReady(estimate) && _contractId == contract &&
+                    _sqlConnectionString == connection && _scopedReadNonce == nonce &&
+                    ReferenceEquals(cursor, _scopedCursor) && _visibleEstimateMode == mode &&
+                    ReferenceEquals(original, mode == "totals" ? _scopedTotalsGridOriginal : _scopedArticleOriginal);
+                if (!Current()) throw new SqlWriteDependencyException("Исходный снимок этапа изменился.");
+                // Only acquire the full group when the user actually edits a
+                // derived amount. Compare native displayed inputs, not a
+                // global feed version; the parent proof is transaction-local.
+                var stage = await SqlStageTargetCommand.CaptureOwnedMoneyAsync(connection, nonce,
+                    original.LegalOwner!.StageOf!.Value, contract);
+                if (!Current()) throw new SqlWriteDependencyException("Исходный снимок этапа изменился.");
+                var grouped = SqlStageTargetCommand.CreateDirectArticleOwnedSchema32(nonce, stage, original,
+                    article, value, Guid.NewGuid(), _scopedSession);
+                await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(grouped.Intent, grouped), caption, field, input);
+                return;
+            }
+            var command = SqlTotalsArticleCommand.CreateOwnedSchema32(_scopedReadNonce!, original,
                 Guid.NewGuid(), _scopedSession, new Dictionary<SqlTotalsArticle, decimal?> { [article] = value });
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command), caption, field, input);
         }
