@@ -172,8 +172,10 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     // normal sheet rounds doubles to six decimals and is not sufficient for
     // an irreversible removal. Stream through the shared bounded codec.
     internal static string ReadNativeDeletionLines(SqlConnection conn,SqlTransaction tx,long actId,int expectedCount,
-        CancellationToken token=default,long? agreementId=null)
+        CancellationToken token=default,long? agreementId=null,int? expectedPeerActs=null)
     {
+        if(expectedPeerActs.HasValue && !agreementId.HasValue)
+            throw new ArgumentException("Creation peer headers require an agreement scope.");
         using var cmd=new SqlCommand(agreementId.HasValue ? """
             SELECT l.id,l.position_id,l.qty,l.qty_formula,l.price,l.work_price,l.act_id
             FROM dbo.act_lines l JOIN dbo.acts a ON a.id=l.act_id
@@ -183,6 +185,19 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             SELECT id,position_id,qty,qty_formula,price,work_price
             FROM dbo.act_lines WHERE act_id=@act ORDER BY id
             """,conn,tx);
+        // Creation must also preserve the native peer headers: rounded overview
+        // money and normalized strings cannot prove their exact persistence.
+        // Add a result set to the existing structural read, not another round trip.
+        if(expectedPeerActs.HasValue)
+            cmd.CommandText+="""
+                ;
+                SELECT a.id,a.contract_id,a.number,a.[date],a.period_from,a.period_to,a.signed,
+                    a.ds_no,a.ds_date,a.ds_extra,a.smr_amount,a.transport_amount,a.pnr_amount,
+                    a.rows_exact,a.gross_adjustment_cents,a.note,a.smr_by_system,a.created_at,
+                    a.discount_percent,a.discount_override,a.manual_total_cents,a.section_amounts_json
+                FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
+                WHERE c.agreement_id=@agreement AND c.kind IN (N'main',N'dop') AND a.id<>@act ORDER BY a.id
+                """;
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
         if(agreementId.HasValue) cmd.Parameters.Add("@agreement",SqlDbType.BigInt).Value=agreementId.Value;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
@@ -209,6 +224,24 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                     for(var column=2;column<6;column++)
                         SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(reader.IsDBNull(column)?null:reader.GetValue(column)));
                     if(agreementId.HasValue) writer.Write(SqlInteger.ReadInt64(reader,6));
+                }
+                if(expectedPeerActs is int expectedHeaders)
+                {
+                    if(count!=expectedCount || !reader.NextResult() || reader.FieldCount!=22)
+                        throw new SqlWriteDependencyException("Изменился исходный состав соседних КС-2.");
+                    SqlWriteBinaryCodec.Text(writer,"act-creation-peer-headers-v1");
+                    writer.Write(expectedHeaders);
+                    var headers=0;
+                    while(reader.Read())
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if(++headers>expectedHeaders)
+                            throw new SqlWriteDependencyException("Изменился исходный состав соседних КС-2.");
+                        for(var column=0;column<reader.FieldCount;column++)
+                            SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(reader.IsDBNull(column)?null:reader.GetValue(column)));
+                    }
+                    if(headers!=expectedHeaders)
+                        throw new SqlWriteDependencyException("Изменился исходный состав соседних КС-2.");
                 }
             });
             if(count!=expectedCount || reader.NextResult())
@@ -333,7 +366,9 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             // quantities, formulas and historical prices unchanged. Reuse the
             // bounded streaming native witness from deletion, inside this write only.
             var peerLineCount=current.Scope.Acts.Sum(a=>a.Lines);
-            var peerLines=ReadNativeDeletionLines(conn,tx,0,peerLineCount,agreementId:creation.AgreementId);
+            var peerActs=current.Scope.Acts.Count;
+            var peerLines=ReadNativeDeletionLines(conn,tx,0,peerLineCount,agreementId:creation.AgreementId,
+                expectedPeerActs:peerActs);
             var id=SqlServerActs.ApplyCreate(conn,tx,creation.ContractId,true,period,current.Scope,intent.OperationId);
             // The final legal projection (after creation and audit triggers)
             // replaces the old conditional membership check and detail read.
@@ -358,8 +393,9 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 createdHeader.Identity.DiscountOverride || createdHeader.Identity.ManualTotalCents!=-1 ||
                 createdHeader.Identity.SectionJson.Length!=0 || createdHeader.Identity.SmrBySystem)
                 throw new InvalidDataException("Новая КС не унаследовала точные исходные суммы и скидку договора.");
-            if(peerLines!=ReadNativeDeletionLines(conn,tx,id,peerLineCount,agreementId:creation.AgreementId))
-                throw new SqlWriteDependencyException("Создание КС-2 изменило точные строки соседних актов.");
+            if(peerLines!=ReadNativeDeletionLines(conn,tx,id,peerLineCount,agreementId:creation.AgreementId,
+                expectedPeerActs:peerActs))
+                throw new SqlWriteDependencyException("Создание КС-2 изменило точные строки или реквизиты соседних актов.");
             // Native numbering may create a new natural group, but must
             // never pull a new act into an existing saved group, remove or
             // modify a previous act, even when no explicit groups exist.
