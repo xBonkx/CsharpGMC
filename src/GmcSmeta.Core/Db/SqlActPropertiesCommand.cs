@@ -204,13 +204,18 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         {
             var legalAfter=SqlServerKsContractScope.Read(conn,h.ContractId,32,transaction:tx,requireOverview:true);
             KsExplicitGroups.RequireSignedHistoryUnchanged(legal,legalAfter);
+            // Only the edited native header may change. Group overlays and
+            // stored-order ranks are projections of the separately checked ledger.
+            static SqlServerActs.ActInfo NativeAct(SqlServerActs.ActInfo a)=>a with {
+                ExplicitKs3Group=null,ExplicitKs3Date=null,Ks3OrderGroup=null,Ks3OrderIndex=null };
+            var expectedStorage=groupPlan is null ? legal.Storage : legal.Storage! with { Ledger=proposedLedger };
             if(legalAfter.LegalAgreementId!=h.AgreementId ||
                 !legalAfter.Documents.SequenceEqual(legal.Documents) ||
-                !legalAfter.Acts.Select(a=>a.Id).ToHashSet().SetEquals(legal.Acts.Select(a=>a.Id)) ||
-                groupPlan is not null && (!legalAfter.Acts.Any(a=>a.Id==n.ActId && a.ContractId==h.ContractId &&
-                    KsWorkspaceProjection.GroupKey(a)==edit.GroupTransfer!.To) ||
-                    legalAfter.Storage?.Ledger!=proposedLedger) ||
-                groupPlan is null && legalAfter.Storage!=legal.Storage)
+                !legalAfter.Acts.Where(a=>a.Id!=n.ActId).Select(NativeAct).OrderBy(a=>a.Id).SequenceEqual(
+                    legal.Acts.Where(a=>a.Id!=n.ActId).Select(NativeAct).OrderBy(a=>a.Id)) ||
+                legalAfter.Storage!=expectedStorage ||
+                groupPlan is not null && !legalAfter.Acts.Any(a=>a.Id==n.ActId && a.ContractId==h.ContractId &&
+                    KsWorkspaceProjection.GroupKey(a)==edit.GroupTransfer!.To))
                 throw new SqlWriteDependencyException("Изменился юридический состав КС-3 после записи реквизитов.");
         }
         var witnessed=actualEdit with { Number=readback.Identity.ActNumber,Date=readback.Identity.Date,
