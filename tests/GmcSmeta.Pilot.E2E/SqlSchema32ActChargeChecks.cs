@@ -1726,71 +1726,79 @@ internal static class SqlSchema32ActChargeChecks
         var literalRedoAck=ExtraApplied(literalRedo);
         Check(ExtraBasis().Lines.Single(l=>l.PositionId==extraId).Formula=="=1+1","Literal extra redo failed.");
         ExtraApplied(literalRedo.CreateInverse(session,literalRedoAck,Guid.NewGuid()));
-        SqlActExtraCommand.Original LinkedExtraQuantityBasis()=>Await(
-            SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId,sectionId,captureQuantityGraph:true));
-        var linkedSourceBefore=LinkedExtraQuantityBasis();
-        var linkedSourceStale=SqlActExtraCommand.SetQuantity(nonce,linkedSourceBefore,extraId,0m,
-            Guid.NewGuid(),session,"@"+annexMissing+"+3");
-        var linkedSourceChange=Quantity(Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(
-            cs,nonce,linked[1],extraActId,[annexMissing])),1m,peer);
-        var linkedSourceAck=LinkedApply(linkedSourceChange);
-        Check(ExtraWrite(linkedSourceStale).State==SqlWriteExecutionState.Rejected,
-            "Linked extra accepted changed source quantity.");
-        LinkedApply(linkedSourceChange.CreateInverse(peer,linkedSourceAck,Guid.NewGuid()));
-        var linkedPrivateBefore=LinkedExtraQuantityBasis();
-        Check(linkedPrivateBefore.Digest==linkedSourceBefore.Digest,"Linked source restoration changed baseline.");
+        SqlActQuantityCommand.Original ExtraEditGraph(long id)=>Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(
+            cs,nonce,linked[1],extraActId,annexRoots,fullFormulaScope:true,extraTarget:id));
+        string ExtraGraphDigest(SqlActQuantityCommand.Original graph)=>SqlActSignatureCommand.Digest(new
+            {graph.Rows,graph.OtherLines,graph.FixedExtras,graph.LinkedExtraEvidence,graph.PositionalSmr});
+        SqlActQuantityCommand EditGraphExtra(SqlActQuantityCommand.Original graph,long id,string formula,Guid owner)=>
+            Formula(graph,owner,new SqlServerActs.ActQuantityEdit(id,0m,formula,false));
+        var linkedPrivateBefore=ExtraEditGraph(extraId);
         var linkedPrivateFormula="@"+annexMissing+"+3";
-        var linkedPrivate=SqlActExtraCommand.SetQuantity(nonce,linkedPrivateBefore,extraId,0m,
-            Guid.NewGuid(),session,linkedPrivateFormula);
-        var linkedPrivateStale=SqlActExtraCommand.SetQuantity(nonce,linkedPrivateBefore,extraId,0m,
-            Guid.NewGuid(),peer,"@"+annexMissing+"*0+4");
-        Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,linkedPrivateBefore,extraId,0m,
-            Guid.NewGuid(),session,"@"+secondExtraId+"+3"));
-        var linkedPrivateAck=ExtraApplied(linkedPrivate);
-        var linkedPrivateAfter=LinkedExtraQuantityBasis();
-        Check(linkedPrivateAfter.Positions.Single(p=>p.Id==extraId).Qty==3d &&
-            linkedPrivateAfter.Lines.Single(l=>l.PositionId==extraId) is {Qty:3d} privateLine &&
-            privateLine.Formula==linkedPrivateFormula &&
-            privateLine.Id==linkedPrivateBefore.Lines.Single(l=>l.PositionId==extraId).Id &&
-            linkedPrivateAfter.PeerLines.SequenceEqual(linkedPrivateBefore.PeerLines) &&
-            ExtraWrite(linkedPrivateStale).State==SqlWriteExecutionState.Rejected,
-            "Linked private extra quantity, identity or stale fence failed.");
-        // A subsequent ordinary KP edit must update the dependent extra in
-        // the same receipt and restore both source and aggregate on undo.
-        var linkedPrivateGraph=ExtraGraph();
-        var linkedSourceEdit=Formula(linkedPrivateGraph,session,
-            new SqlServerActs.ActQuantityEdit(annexMissing,1m,"",false));
+        var linkedPrivateStale=EditGraphExtra(linkedPrivateBefore,extraId,linkedPrivateFormula,peer);
+        var linkedSourceChange=Quantity(Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(
+            cs,nonce,linked[1],extraActId,[annexMissing])),1m,session);
+        var linkedSourceAck=LinkedApply(linkedSourceChange);
+        Check(SqlWriteExecutor.Execute(cs,linkedPrivateStale.Intent,linkedPrivateStale).State==SqlWriteExecutionState.Rejected,
+            "Linked extra accepted changed source quantity.");
+        LinkedApply(linkedSourceChange.CreateInverse(session,linkedSourceAck,Guid.NewGuid()));
+        Check(ExtraGraphDigest(ExtraEditGraph(extraId))==ExtraGraphDigest(linkedPrivateBefore),"Linked source restoration changed baseline.");
+        try
+        {
+            _=EditGraphExtra(linkedPrivateBefore,extraId,"@"+secondExtraId+"+3",session);
+            throw new Exception("Extra formula accepted another extra as source.");
+        }
+        catch(InvalidOperationException) { }
+        var linkedPrivate=EditGraphExtra(linkedPrivateBefore,extraId,linkedPrivateFormula,session);
+        var linkedPrivateAck=LinkedApply(linkedPrivate);
+        var linkedPrivateAfter=ExtraEditGraph(extraId);
+        var privateLine=linkedPrivateAfter.FixedExtras.Single(l=>l.PositionId==extraId);
+        Check(privateLine.Quantity.Equals(SqlWriteValue.From(3d)) && privateLine.Formula==linkedPrivateFormula &&
+            privateLine.LineId==linkedPrivateBefore.FixedExtras.Single(l=>l.PositionId==extraId).LineId &&
+            linkedPrivateAfter.LinkedExtraEvidence!.Positions.Single(p=>p.Id==extraId).Qty==3d &&
+            linkedPrivateAck.Receipt!.Changes.Any(c=>c.Target.Field=="qty_formula" && c.Target.Id==privateLine.LineId),
+            "Linked private extra formula or exact identity failed.");
+        var linkedSourceEdit=Formula(ExtraGraph(),session,new SqlServerActs.ActQuantityEdit(annexMissing,1m,"",false));
         var linkedSourceEditAck=LinkedApply(linkedSourceEdit);
-        var linkedPrivateRecalculated=LinkedExtraQuantityBasis();
-        Check(linkedPrivateRecalculated.Positions.Single(p=>p.Id==extraId).Qty==4d &&
-            linkedPrivateRecalculated.Lines.Single(l=>l.PositionId==extraId) is {Qty:4d,Formula:var recalculatedFormula} &&
-            recalculatedFormula==linkedPrivateFormula &&
+        var linkedPrivateRecalculated=ExtraEditGraph(extraId);
+        Check(linkedPrivateRecalculated.FixedExtras.Single(l=>l.PositionId==extraId).Quantity.Equals(SqlWriteValue.From(4d)) &&
+            linkedPrivateRecalculated.LinkedExtraEvidence!.Positions.Single(p=>p.Id==extraId).Qty==4d &&
             linkedSourceEditAck.Receipt!.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.Position &&
                 c.Target.Id==extraId && c.Target.Field=="qty" && c.After.Equals(SqlWriteValue.From(4d))),
             "Ordinary source edit did not atomically recalculate its dependent extra.");
         var linkedSourceInverse=linkedSourceEdit.CreateInverse(session,linkedSourceEditAck,Guid.NewGuid());
         var linkedSourceInverseAck=LinkedApply(linkedSourceInverse);
-        Check(LinkedExtraQuantityBasis().Digest==linkedPrivateAfter.Digest,
+        Check(ExtraGraphDigest(ExtraEditGraph(extraId))==ExtraGraphDigest(linkedPrivateAfter),
             "Ordinary source inverse did not restore the linked extra.");
         var linkedSourceRedo=linkedSourceInverse.CreateInverse(session,linkedSourceInverseAck,Guid.NewGuid());
         var linkedSourceRedoAck=LinkedApply(linkedSourceRedo);
-        Check(LinkedExtraQuantityBasis().Digest==linkedPrivateRecalculated.Digest,
+        Check(ExtraGraphDigest(ExtraEditGraph(extraId))==ExtraGraphDigest(linkedPrivateRecalculated),
             "Ordinary source redo did not restore the dependent quantity.");
         LinkedApply(linkedSourceRedo.CreateInverse(session,linkedSourceRedoAck,Guid.NewGuid()));
         var linkedPrivateUndo=linkedPrivate.CreateInverse(session,linkedPrivateAck,Guid.NewGuid());
-        var linkedPrivateUndoAck=ExtraApplied(linkedPrivateUndo);
-        Check(LinkedExtraQuantityBasis().Digest==linkedPrivateBefore.Digest,"Linked extra undo lost native baseline.");
+        var linkedPrivateUndoAck=LinkedApply(linkedPrivateUndo);
+        Check(ExtraGraphDigest(ExtraEditGraph(extraId))==ExtraGraphDigest(linkedPrivateBefore),"Linked extra undo lost native baseline.");
         var linkedPrivateRedo=linkedPrivateUndo.CreateInverse(session,linkedPrivateUndoAck,Guid.NewGuid());
-        var linkedPrivateRedoAck=ExtraApplied(linkedPrivateRedo);
-        Check(LinkedExtraQuantityBasis().Digest==linkedPrivateAfter.Digest,"Linked extra redo lost native result.");
-        ExtraApplied(linkedPrivateRedo.CreateInverse(session,linkedPrivateRedoAck,Guid.NewGuid()));
-        var linkedZeroSheet=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
-            SqlServerActs.ActSheet(conn,extraActId,linked[1],ct,transaction:tx),default));
-        var linkedZeroBasis=Await(SqlActExtraCommand.CaptureForSheetAsync(cs,nonce,linked[1],extraActId,
-            sectionId,linkedZeroSheet,linkedPrivateBefore.Header.Identity.Epoch,captureQuantityGraph:true,
-            quantityGraphTarget:extraId,quantityGraphFormula:"@"+annexMissing+"*0"));
-        Check(linkedZeroBasis.LinkedDeletionTarget==extraId && linkedZeroBasis.QuantitySources is null,
-            "Linked zero did not select the existing deletion route.");
+        var linkedPrivateRedoAck=LinkedApply(linkedPrivateRedo);
+        Check(ExtraGraphDigest(ExtraEditGraph(extraId))==ExtraGraphDigest(linkedPrivateAfter),"Linked extra redo lost native result.");
+        LinkedApply(linkedPrivateRedo.CreateInverse(session,linkedPrivateRedoAck,Guid.NewGuid()));
+        // Positive linked formula whose source becomes zero removes only the
+        // dependent private extra, including its globally checked identity.
+        var zeroGraphExtra=AddExtra("R03 linked zero probe",session);
+        var zeroGraphId=Await(zeroGraphExtra.ReadConfirmedCreatedIdAsync(cs,session,ExtraApplied(zeroGraphExtra)));
+        var zeroSource=Formula(ExtraGraph(),session,new SqlServerActs.ActQuantityEdit(annexMissing,1m,"",false));
+        LinkedApply(zeroSource);
+        var zeroFormula=EditGraphExtra(ExtraEditGraph(zeroGraphId),zeroGraphId,"@"+annexMissing,session);
+        LinkedApply(zeroFormula);
+        var zeroBefore=ExtraGraph();
+        var zeroLineId=zeroBefore.FixedExtras.Single(l=>l.PositionId==zeroGraphId).LineId;
+        var zeroSourceEdit=Formula(zeroBefore,session,new SqlServerActs.ActQuantityEdit(annexMissing,0m,"",false));
+        var zeroSourceAck=LinkedApply(zeroSourceEdit);
+        Check(zeroSourceEdit.IsStructural && ExtraGraph().FixedExtras.All(l=>l.PositionId!=zeroGraphId) &&
+            zeroSourceAck.Receipt!.Changes.Any(c=>c.Target.Id==zeroLineId && c.Target.Field=="line_exists" &&
+                c.After.Equals(SqlWriteValue.From(false))) &&
+            zeroSourceAck.Receipt.Changes.Any(c=>c.Target.Id==zeroGraphId && c.Target.Field=="extra_exists" &&
+                c.After.Equals(SqlWriteValue.From(false))),
+            "Zero source did not prove dependent extra deletion in the same receipt.");
         // Positional SMR includes native work on fixed extras, even though
         // the ordinary graph never changes their membership or amounts.
         SqlActExtraCommand.Original PosExtraBasis()=>Await(SqlActExtraCommand.CaptureOwnedSchema32Async(
@@ -2052,33 +2060,31 @@ internal static class SqlSchema32ActChargeChecks
         var sharedQtyRedoAck=ExtraApplied(sharedQtyRedo);
         Check(ExtraBasis().Digest==sharedQtyAfter.Digest,"Shared quantity redo did not restore its own change.");
         ExtraApplied(sharedQtyRedo.CreateInverse(session,sharedQtyRedoAck,Guid.NewGuid()));
-        var linkedSharedBefore=LinkedExtraQuantityBasis();
+        var linkedSharedBefore=ExtraEditGraph(sharedId);
         var linkedSharedFormula="@"+annexMissing+"+4.125";
-        var linkedShared=SqlActExtraCommand.SetQuantity(nonce,linkedSharedBefore,sharedId,0m,
-            Guid.NewGuid(),session,linkedSharedFormula);
-        var linkedSharedAck=ExtraApplied(linkedShared);
-        var linkedSharedAfter=LinkedExtraQuantityBasis();
-        Check(linkedSharedAfter.Positions.Single(p=>p.Id==sharedId).Qty==7.125d &&
-            linkedSharedAfter.Lines.Single(l=>l.PositionId==sharedId) is {Qty:4.125d} sharedLine &&
-            sharedLine.Formula==linkedSharedFormula &&
-            linkedSharedAfter.PeerLines.SequenceEqual(linkedSharedBefore.PeerLines),
+        var linkedShared=EditGraphExtra(linkedSharedBefore,sharedId,linkedSharedFormula,session);
+        var linkedSharedAck=LinkedApply(linkedShared);
+        var linkedSharedAfter=ExtraEditGraph(sharedId);
+        Check(linkedSharedAfter.LinkedExtraEvidence!.Positions.Single(p=>p.Id==sharedId).Qty==7.125d &&
+            linkedSharedAfter.FixedExtras.Single(l=>l.PositionId==sharedId).Quantity.Equals(SqlWriteValue.From(4.125d)) &&
+            linkedSharedAfter.LinkedExtraEvidence.Peers.SequenceEqual(linkedSharedBefore.LinkedExtraEvidence!.Peers),
             "Linked shared formula changed the signed peer or aggregate.");
         var sharedSourceEdit=Formula(ExtraGraph(),session,new SqlServerActs.ActQuantityEdit(annexMissing,1m,"",false));
         var sharedSourceAck=LinkedApply(sharedSourceEdit);
-        var sharedSourceAfter=LinkedExtraQuantityBasis();
-        Check(sharedSourceAfter.Positions.Single(p=>p.Id==sharedId).Qty==8.125d &&
-            sharedSourceAfter.Lines.Single(l=>l.PositionId==sharedId).Qty==5.125d &&
-            sharedSourceAfter.PeerLines.SequenceEqual(linkedSharedBefore.PeerLines),
+        var sharedSourceAfter=ExtraEditGraph(sharedId);
+        Check(sharedSourceAfter.LinkedExtraEvidence!.Positions.Single(p=>p.Id==sharedId).Qty==8.125d &&
+            sharedSourceAfter.FixedExtras.Single(l=>l.PositionId==sharedId).Quantity.Equals(SqlWriteValue.From(5.125d)) &&
+            sharedSourceAfter.LinkedExtraEvidence.Peers.SequenceEqual(linkedSharedBefore.LinkedExtraEvidence.Peers),
             "Ordinary source edit changed signed shared extra evidence.");
         LinkedApply(sharedSourceEdit.CreateInverse(session,sharedSourceAck,Guid.NewGuid()));
-        Check(LinkedExtraQuantityBasis().Digest==linkedSharedAfter.Digest,"Shared source inverse failed.");
+        Check(ExtraGraphDigest(ExtraEditGraph(sharedId))==ExtraGraphDigest(linkedSharedAfter),"Shared source inverse failed.");
         var linkedSharedUndo=linkedShared.CreateInverse(session,linkedSharedAck,Guid.NewGuid());
-        var linkedSharedUndoAck=ExtraApplied(linkedSharedUndo);
-        Check(LinkedExtraQuantityBasis().Digest==linkedSharedBefore.Digest,"Linked shared undo failed.");
+        var linkedSharedUndoAck=LinkedApply(linkedSharedUndo);
+        Check(ExtraGraphDigest(ExtraEditGraph(sharedId))==ExtraGraphDigest(linkedSharedBefore),"Linked shared undo failed.");
         var linkedSharedRedo=linkedSharedUndo.CreateInverse(session,linkedSharedUndoAck,Guid.NewGuid());
-        var linkedSharedRedoAck=ExtraApplied(linkedSharedRedo);
-        Check(LinkedExtraQuantityBasis().Digest==linkedSharedAfter.Digest,"Linked shared redo failed.");
-        ExtraApplied(linkedSharedRedo.CreateInverse(session,linkedSharedRedoAck,Guid.NewGuid()));
+        var linkedSharedRedoAck=LinkedApply(linkedSharedRedo);
+        Check(ExtraGraphDigest(ExtraEditGraph(sharedId))==ExtraGraphDigest(linkedSharedAfter),"Linked shared redo failed.");
+        LinkedApply(linkedSharedRedo.CreateInverse(session,linkedSharedRedoAck,Guid.NewGuid()));
         var inconsistentShared=sharedBasis with {Positions=sharedBasis.Positions.Select(p=>
             p.Id==sharedId?p with {Qty=p.Qty+1d}:p).ToArray()};
         Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,inconsistentShared,sharedId,4m,Guid.NewGuid(),session));
