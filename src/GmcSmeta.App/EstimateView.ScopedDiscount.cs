@@ -111,31 +111,20 @@ public partial class EstimateView
             SqlTotalsArticleOriginal? articles = null;
             SqlSmrModeOriginal? mode = null;
             var articlesAdmitted = enabled.Contains(SqlTotalsArticleCommand.FixtureKind);
-            // Reuse the identity returned with the canonical safe-mode proof.
-            // Legal and staged documents never acquire the KP-only mode writer.
-            if (metadata.Kind == "kp" && !metadata.IsStage && !metadata.StageRest)
-            {
-                if (enabled.Contains(SqlSmrModeCommand.FixtureKind))
-                    try { mode = SqlSmrModeOriginal.Read(conn, tx, _contractId, ct, schema32Fixture: true); }
-                    catch (Exception ex) when (ex is SqlWriteDependencyException or FormatException or OverflowException)
-                    { /* unsafe mode switch remains unavailable */ }
-                var transportReadback = pending?.Adapter is SqlTotalsArticleCommand &&
-                    pending.Intent.Changes.Any(change => change.Target.Field == "transport_note");
-                if (mode is not null && !transportReadback) articles = mode.Identity;
-                else if (articlesAdmitted || pending?.Adapter is SqlTotalsArticleCommand or SqlSmrModeCommand)
-                    try { articles = SqlTotalsArticleOriginal.Read(conn, tx, _contractId, ct,
-                        schema32Fixture: true, includeTransportNote: transportReadback); }
-                    catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
-            }
-            else if ((metadata.Kind is "main" or "dop") && !metadata.IsStage && !metadata.StageRest &&
-                (articlesAdmitted || pending?.Adapter is SqlTotalsArticleCommand))
-            {
-                var transportReadback = pending?.Adapter is SqlTotalsArticleCommand &&
-                    pending.Intent.Changes.Any(change => change.Target.Field == "transport_note");
-                try { articles = SqlTotalsArticleOriginal.Read(conn, tx, _contractId, ct,
-                    schema32Fixture: true, includeTransportNote: transportReadback, legalDocument: true); }
-                catch (SqlWriteDependencyException) { /* unsupported legal groups stay read-only */ }
-            }
+            // Reuse the safe-mode identity only for the existing independent KP
+            // capability. All direct financial owners share one capture path.
+            if (metadata.Kind == "kp" && !metadata.IsStage && !metadata.StageRest &&
+                !document.MoneyFromStages && enabled.Contains(SqlSmrModeCommand.FixtureKind))
+                try { mode = SqlSmrModeOriginal.Read(conn, tx, _contractId, ct, schema32Fixture: true); }
+                catch (Exception ex) when (ex is SqlWriteDependencyException or FormatException or OverflowException)
+                { /* unsafe mode switch remains unavailable */ }
+            var transportReadback = pending?.Adapter is SqlTotalsArticleCommand &&
+                pending.Intent.Changes.Any(change => change.Target.Field == "transport_note");
+            if (mode is not null && !transportReadback) articles = mode.Identity;
+            else if (!metadata.StageRest && (articlesAdmitted || pending?.Adapter is SqlTotalsArticleCommand or SqlSmrModeCommand))
+                try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, _contractId, metadata.Kind, ct,
+                    includeTransportNote: transportReadback, stageGroupHint: metadata.IsStage || document.MoneyFromStages); }
+                catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
             // Section identity is independent of financial eligibility and
             // is captured in this same displayed Snapshot, including legal
             // contracts and their draft acts; never grant a money writer.
