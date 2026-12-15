@@ -176,7 +176,7 @@ internal static class PilotExcelScheduleParity
             catch (System.Data.DBConcurrencyException ex) when (ex.Message.Contains("Исходный состав КП изменился")) { }
             PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.positions WHERE system_id=@id",
                     ("@id", replacementId)) == 0 && p.Revision() == snapshot.Revision &&
-                !SqlServerExcelExistingUpdate.WasCommitted(p.PilotConnection, contract, plan.OperationId),
+                !SqlServerExcelExistingUpdate.WasCommitted(p.PilotConnection, contract, plan.OperationId()),
                 "Rejected stale plan left a position, receipt or revision change");
         }
         finally { File.Delete(file); }
