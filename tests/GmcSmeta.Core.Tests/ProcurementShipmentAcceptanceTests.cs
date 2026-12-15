@@ -49,6 +49,13 @@ public sealed class ProcurementShipmentAcceptanceTests
         Assert.Contains("ShipmentExcelForms.Create(ReadPrint())", shared);
         Assert.Contains("ShipmentPdfForms.Create(ReadPrint())", shared);
         Assert.Contains("attachment == _attachmentGeneration", shared);
+        Assert.Contains("load == _loadGeneration", shared);
+        Assert.Contains("ReferenceEquals(displayed, _objectSnapshot?.Cursor)", shared);
+        Assert.Contains("ReferenceEquals(displayed, _scopedShipmentCursor)", shared);
+        Assert.Contains("Func<bool>? publishGuard = nonce is null ? null : CurrentExport;", shared);
+        Assert.Contains("ShipmentPdfForms.Create(ReadPrint()), isCurrent: publishGuard", shared);
+        Assert.Contains("ShipmentExcelForms.Create(ReadPrint()), default, isCurrent: publishGuard", shared);
+        Assert.Contains("if (saved && CurrentExport())", shared);
         var owned = Slice(source, "internal static Snapshot ReadOwnedOnWorker", "private static Snapshot ReadCore");
         Assert.Contains("RunOwnedSchema32OnWorker", owned);
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", owned);
