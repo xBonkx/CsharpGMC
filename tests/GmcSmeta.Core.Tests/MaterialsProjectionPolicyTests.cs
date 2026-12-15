@@ -215,15 +215,46 @@ public sealed class MaterialsProjectionPolicyTests
         Assert.Equal(new[] { "a", "A", "B", "" }, groups.Select(g => g.Supplier));
         Assert.Equal(new long[] { 3, 5 }, groups[0].Members.Select(p => p.Id));
         Assert.Equal(140m, groups[0].Cost);
+
+        // Independent legacy oracle: stable case-folded sort, exact native
+        // group membership and sum, including repeated IDs and zero actuals.
+        string[] names = ["", "B", "a", "A", "Б", "б", " A", "a "];
+        var input = Enumerable.Range(0, 2500).Select(i => P(i % 1250,
+            supplier: names[i % names.Length], qty: i % 3 - 1,
+            plan: i % 7 == 0 ? null : 30m, fact: i % 5 == 0 ? 0m : null)).ToArray();
+        var expected = input.GroupBy(p => p.Supplier)
+            .OrderBy(g => g.Key == "" ? 1 : 0)
+            .ThenBy(g => g.Key.ToLowerInvariant(), StringComparer.Ordinal).ToArray();
+        var actual = MaterialsProjection.SupplierGroups(input).ToArray();
+        Assert.Equal(expected.Select(g => g.Key), actual.Select(g => g.Supplier));
+        for (var i = 0; i < expected.Length; i++)
+        {
+            Assert.Equal(expected[i].AsEnumerable(), actual[i].Members.AsEnumerable());
+            Assert.Equal(expected[i].Sum(p => (p.UnitCost ?? 0m) * p.Qty), actual[i].Cost);
+        }
+        Assert.Equal(input.Length, actual.Sum(g => g.Members.Count));
+        Assert.Empty(MaterialsProjection.SupplierGroups(Array.Empty<CostMaterialsPosition>()));
     }
 
     [Fact]
     public void SystemLabelsUseDirectParentAndMissingParentFallback()
     {
-        var labels = MaterialsProjection.SystemLabels(new (long, string, bool, long?)[]
-        { (1, "A", false, null), (2, "B", true, 1), (3, "C", true, 99) });
+        var systems = new (long Id, string Name, bool IsSub, long? ParentId)[]
+        { (2, "B", true, 1), (3, "C", true, 99), (1, "A", false, null), (4, "D", true, 2) };
+        var labels = MaterialsProjection.SystemLabels(systems);
         Assert.Equal("A > B", labels[2]);
         Assert.Equal("C", labels[3]);
+        Assert.Equal("B > D", labels[4]);
+        // A non-list enumerable is materialized just once, like the old route.
+        var enumerations = 0;
+        IEnumerable<(long Id, string Name, bool IsSub, long? ParentId)> EnumerateOnce()
+        {
+            Assert.Equal(1, ++enumerations);
+            foreach (var system in systems) yield return system;
+        }
+        Assert.Equal(labels.ToArray(), MaterialsProjection.SystemLabels(EnumerateOnce()).ToArray());
+        Assert.Equal(1, enumerations);
+        Assert.Throws<ArgumentException>(() => MaterialsProjection.SystemLabels(systems.Concat(systems)));
     }
 
     [Fact]
