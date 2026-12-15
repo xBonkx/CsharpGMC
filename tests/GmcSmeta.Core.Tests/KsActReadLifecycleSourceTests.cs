@@ -64,7 +64,7 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("_scopedActFeedCursor.IsCompletedContinuationOf(cursor)",historyMethod);
         Assert.Contains("SqlWriteReceipt.IsConfirmed(_scopedSession,step.Command.Intent,step.Result)",historyMethod);
         Assert.Contains("step.Command.Intent.ProtocolEpoch!=cursor.ProtocolEpoch",historyMethod);
-        Assert.Contains("CanRetainScopedActExtraHistory(extra,result)",scoped);
+        Assert.Contains("CanRetainScopedActExtraHistory(candidateExtra,result)",scoped);
         Assert.Contains("extra.CreateInverse(_scopedSession,result,Guid.NewGuid())",scoped);
         Assert.Contains("current.IsCompletedContinuationOf(pending.Cursor)", scoped);
         Assert.Contains("current.IsCompletedContinuationOf(previousHistory)", scoped);
