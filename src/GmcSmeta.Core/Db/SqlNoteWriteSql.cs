@@ -89,9 +89,9 @@ internal static class SqlNoteWriteSql
         // OUTPUT is pre-trigger evidence. Only the deleted value belongs in
         // the witness table; confirm the persisted target after UPDATE and
         // audit triggers in the same transaction, including no-op members.
-        var estimateNoteOnly = originals[0].EstimateNoteOnly;
-        if (estimateNoteOnly)
-            sql.AppendLine(SqlPlainPositionRead.EstimateNoteReceiptSql());
+        var estimateScalarOnly = originals[0].EstimateScalarOnly;
+        if (estimateScalarOnly)
+            sql.AppendLine(SqlPlainPositionRead.EstimateScalarReceiptSql(field));
         else
         {
             var actualJoin = SqlPlainPositionWriteIdentity.FinalJoin(originals[0].Schema32Fixture,
@@ -105,25 +105,27 @@ internal static class SqlNoteWriteSql
 
         IEnumerable<SqlWriteAppliedChange> Actual()
         {
-            if (estimateNoteOnly)
+            if (estimateScalarOnly)
             {
-                var original = originals.Single(); // only a single-cell note can use this route
-                if (reader.Read())
+                var budget = new SqlFeedProjectionBudget();
+                var index = 0;
+                while (reader.Read())
                 {
-                    if (reader.GetInt32(10) != 0) throw new InvalidDataException("Unexpected note receipt ordinal.");
-                    var budget = new SqlFeedProjectionBudget();
-                    var actual = SqlPlainPositionRead.ReadEstimateNoteOriginal(reader,
-                        original.ContractId, original.PositionId, budget);
+                    if (index >= originals.Count || reader.GetInt32(10) != index)
+                        throw new InvalidDataException("Unexpected scalar receipt ordinal.");
+                    var original = originals[index];
+                    var change = intent.Changes[index++];
+                    var actual = SqlPlainPositionRead.ReadEstimateScalarOriginal(reader,
+                        original.ContractId, original.PositionId, budget, field);
                     if (!SqlPlainPositionRead.SameIdentity(original, actual))
                         throw new InvalidOperationException("Incomplete actual receipt.");
-                    var ordinal = SqlPlainPositionRead.EstimateNoteBeforeOrdinal;
+                    var ordinal = SqlPlainPositionRead.EstimateScalarBeforeOrdinal;
                     budget.Charge(reader, ordinal);
-                    var change = intent.Changes.Single();
                     if (!witness.Matches(reader, ordinal, change.Expected) || !change.Desired.Equals(actual.OriginalNote))
                         throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
                     yield return new(change.Target, change.Expected, change.Desired);
                 }
-                if (reader.Read()) throw new InvalidDataException("Ambiguous note receipt.");
+                if (index != originals.Count) throw new InvalidOperationException("Incomplete actual receipt.");
             }
             else
             {

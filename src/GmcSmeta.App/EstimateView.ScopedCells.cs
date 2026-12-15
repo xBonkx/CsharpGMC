@@ -277,7 +277,7 @@ public partial class EstimateView
     // Reuse the bounded reader and keep only logical numeric keys, not raw maps.
     private static ScopedCells? ReadScopedCells(SqlConnection conn, SqlTransaction tx, string nonce,
         int contractId, EstimateDocument? document, CancellationToken token, bool includeCostNote = false,
-        Guid? expectedEpoch = null, bool noteOnly = false)
+        Guid? expectedEpoch = null, bool noteOnly = false, bool includeEstimateColor = false)
     {
         if (document is null || noteOnly && document.Locked) return null;
         return ReadScopedCellsForIds(conn, tx, nonce, contractId,
@@ -288,13 +288,15 @@ public partial class EstimateView
             includeEstimateFields: !document.Locked, includeCostNote: includeCostNote, expectedEpoch: expectedEpoch,
             maxRows: EstimateDragPlan.MaxPositions,
             estimateNoteIds: document.Locked ? null : document.Rows
-                .Where(r => !r.IsSystem && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id));
+                .Where(r => !r.IsSystem && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id),
+            includeEstimateColor: includeEstimateColor && !document.Locked);
     }
 
     private static ScopedCells? ReadScopedCellsForIds(SqlConnection conn, SqlTransaction tx, string nonce,
         int contractId, IEnumerable<long> candidates, SqlPositionFeedFields fields, CancellationToken token,
         bool includeEstimateFields = false, bool includeCostNote = false, Guid? expectedEpoch = null,
-        int maxRows = SqlFeedSnapshot.MaxLargeRows, IEnumerable<long>? estimateNoteIds = null)
+        int maxRows = SqlFeedSnapshot.MaxLargeRows, IEnumerable<long>? estimateNoteIds = null,
+        bool includeEstimateColor = false)
     {
         if (maxRows is < 1 or > EstimateDragPlan.MaxPositions) throw new ArgumentOutOfRangeException(nameof(maxRows));
         if (estimateNoteIds is not null && (!includeEstimateFields || expectedEpoch is null))
@@ -356,7 +358,7 @@ public partial class EstimateView
                     token.ThrowIfCancellationRequested();
                     foreach (var note in SqlPlainPositionRead.ReadSchema32Notes(conn, tx,
                         chunk.Select(id => ((long)contractId, id)).ToArray(), token, budget,
-                        estimateNoteOnly: true, allowIneligible: true))
+                        estimateScalarOnly: true, allowIneligible: true))
                     {
                         if (note.ProtocolEpoch != expectedEpoch)
                             throw new SqlWriteDependencyException("Изменилось поколение исходных примечаний S-01.");
@@ -366,6 +368,34 @@ public partial class EstimateView
             }
         }
         catch (SqlWriteDependencyException) { return null; } // no partial publication
+        // On a linked/legal KP or one containing components, the strict
+        // numeric projection cannot prove every selectable color target.
+        // Capture one uniform owner-aware color route for the entire palette,
+        // in the same Snapshot and remaining shared text budget. Do not mix
+        // narrow/expanded color originals in a single atomic selection.
+        if (includeEstimateColor && noteAdmitted &&
+            noteIds.Any(id => !additionalText.ContainsKey((id, "cost_color"))))
+        {
+            var colors = new Dictionary<long, SqlNoteWriteBaseline>();
+            try
+            {
+                foreach (var chunk in noteIds.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                {
+                    token.ThrowIfCancellationRequested();
+                    foreach (var color in SqlPlainPositionRead.ReadSchema32Notes(conn, tx,
+                        chunk.Select(id => ((long)contractId, id)).ToArray(), token, budget,
+                        field: "cost_color", estimateScalarOnly: true, allowIneligible: true))
+                    {
+                        if (color.ProtocolEpoch != expectedEpoch)
+                            throw new SqlWriteDependencyException("Изменилось поколение исходных цветов S-01.");
+                        colors.Add(color.PositionId, color);
+                    }
+                }
+                foreach (var id in noteIds) additionalText.Remove((id, "cost_color"));
+                foreach (var color in colors.Values) additionalText.Add((color.PositionId, color.Field), color);
+            }
+            catch (SqlWriteDependencyException) { /* retain the original narrow projection; no partial color publication */ }
+        }
         return new(notes, numbers, additionalText);
     }
 

@@ -18,7 +18,7 @@ public sealed class SqlScopedNumericCell
     internal SqlScopedNumericCell(SqlNoteWriteBaseline identity, SqlPositionNumericField field,
         SqlWriteValue value, SqlWriteValue formula)
     {
-        if (identity.EstimateNoteOnly)
+        if (identity.EstimateScalarOnly)
             throw new ArgumentException("A customer-note-only original cannot authorize a numeric cell.");
         Identity = identity.WithConfirmedValue(SqlWriteValue.From(null));
         Field = field;

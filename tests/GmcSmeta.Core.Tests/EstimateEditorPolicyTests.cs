@@ -138,7 +138,7 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("!TryFinishScopedEstimateEditorForReadback()", reload);
         Assert.Contains("estimateNoteIds: document.Locked ? null", owner);
         Assert.Contains("noteIds.Where(id => !notes.ContainsKey(id)).Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)", owner);
-        Assert.Contains("estimateNoteOnly: true, allowIneligible: true", owner);
+        Assert.Contains("estimateScalarOnly: true, allowIneligible: true", owner);
         Assert.Contains("note.ProtocolEpoch != expectedEpoch", owner);
         Assert.Contains("((row.IsSub || row.IsAreaSummary) && field != \"note\")", owner);
         // Additional note originals must enter only the note dictionary;
@@ -150,6 +150,9 @@ public sealed class EstimateEditorPolicyTests
         Assert.DoesNotContain("numbers.Add", owner[noteOnly..endNote]);
         Assert.DoesNotContain("additionalText.Add", owner[noteOnly..endNote]);
         Assert.Contains("noteOnly: metadata.Kind != \"kp\" || metadata.IsStage", financial);
+        Assert.Contains("includeEstimateColor: !metadata.IsStage", financial);
+        Assert.Contains("field: \"cost_color\", estimateScalarOnly: true, allowIneligible: true", owner);
+        Assert.Contains("foreach (var id in noteIds) additionalText.Remove((id, \"cost_color\"));", owner);
         Assert.Contains("noteOnly ? Array.Empty<long>()", owner);
         Assert.Contains("noteOnly ? SqlPositionFeedFields.Note", owner);
         Assert.Contains("(!_inlineStagesOn || field == \"note\" && ScopedInlineNoteReady)", owner);

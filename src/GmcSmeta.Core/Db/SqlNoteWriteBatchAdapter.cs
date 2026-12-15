@@ -31,9 +31,12 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         if (this.originals.Any(o => o.Schema32Fixture != (kind == SqlSchema32NoteCommand.CommandKind)))
             throw new ArgumentException("Schema32 fixture originals require the dedicated note kind.", nameof(originals));
         field = this.originals[0].Field;
-        if (this.originals.Any(o => o.EstimateNoteOnly) &&
-            (this.originals.Length != 1 || field != "note" || displayGroup is not null))
-            throw new ArgumentException("Expanded estimate note admission is single-cell only.");
+        var expanded = this.originals[0].EstimateScalarOnly;
+        if (this.originals.Any(o => o.EstimateScalarOnly != expanded) ||
+            expanded && (displayGroup is not null ||
+                field == "note" && this.originals.Length != 1 ||
+                field == "cost_color" && this.originals.Select(o => o.ContractId).Distinct().Count() != 1))
+            throw new ArgumentException("Expanded estimate scalar admission requires one exact owner/field route.");
         if (this.originals.Any(o => o.Field != field))
             throw new ArgumentException("A text group requires one exact field.");
         if ((field is "name" or "unit") && (this.originals.Length != 1 || displayGroup is not null))
@@ -136,7 +139,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         var targets = originals.Select(o => (o.ContractId, o.PositionId)).ToArray();
         var current = originals[0].Schema32Fixture
             ? SqlPlainPositionRead.ReadSchema32Notes(connection, transaction, targets, field: field,
-                estimateNoteOnly: originals[0].EstimateNoteOnly)
+                estimateScalarOnly: originals[0].EstimateScalarOnly)
             : SqlNoteWriteBaseline.ReadCurrentMany(connection, transaction, targets);
         // Check the whole group's dependencies before classifying a field conflict as isolated.
         for (var index = 0; index < originals.Length; index++)
