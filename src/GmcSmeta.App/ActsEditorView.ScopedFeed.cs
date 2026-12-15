@@ -68,7 +68,7 @@ public partial class ActsEditorView
             var loaded = await ReadOwnedActSnapshotAsync(connection, nonce, contract, id, id > 0,
                 _scopedEditable, token, probeCursor: canReuse ? observed ?? displayed : null,
                 probeKinds: canReuse ? _scopedActFeedKinds : null, linked: _ownedLinkedAct,
-                ownerCursor: observed ?? displayed);
+                ownerCursor: observed ?? displayed ?? _scopedActLaunchCursor);
             if (!Current()) return;
             if (loaded.ReusePublished)
             {
