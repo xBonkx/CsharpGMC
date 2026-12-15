@@ -61,10 +61,12 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     // Other acts' existing lines participate in the ordinary remaining-KP
     // calculation, irrespective of signature. Retain their exact identity
     // and native quantity, not merely a potentially equal rounded sum.
-    private const int MaxOtherLines = 4096; // bounded exact evidence, independent of lock count
+    // Each peer contributes three explicit expectations. The common codec
+    // also checks the combined intent count and encoded payload size.
+    private const int MaxOtherLines = SqlWriteBinaryCodec.MaxItems/3;
     internal sealed record OtherLine(long LineId,long ActId,long PositionId,SqlWriteValue Quantity,
         SqlWriteValue? HistoricalPrice=null,SqlWriteValue? HistoricalWorkPrice=null,SqlWriteValue? Formula=null);
-    private const int MaxFixedExtras=64;
+    private const int MaxFixedExtras=EstimateDragPlan.MaxPositions;
     internal sealed record FixedExtra(long LineId,long PositionId,SqlWriteValue Quantity,SqlWriteValue Price,SqlWriteValue WorkPrice,
         string Formula="");
     // A linked graph is admitted only with the entire ordinary root set.
@@ -72,7 +74,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     // Keep the actual domain lock plan within the common SQL budget;
     // ordinary group limits no longer depend on the legacy typing burst.
     internal const int MaxSelectionRows = 72;
-    internal const int MaxFormulaRows = 96;
+    internal const int FineGrainedFormulaRows = 96;
+    internal const int MaxFormulaRows = EstimateDragPlan.MaxPositions;
     internal sealed record Original(SqlActChargeOriginal Header, Row[] Rows, OtherLine[] OtherLines,
         bool FullFormulaScope = false, SqlWriteValue? PositionalSmr = null,FixedExtra[]? ExtraLines = null)
     {
@@ -139,6 +142,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     private readonly Original original;
     private readonly FullRestOriginal? fullRest;
     private readonly SqlWriteScopePlan scope;
+    private readonly bool wholeContractScope;
 
     private SqlActQuantityCommand(string nonce, Original original, SqlWriteIntent intent,FullRestOriginal? fullRest=null)
     {
@@ -150,6 +154,35 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             original.FixedExtras.Any(line=>selected.Contains(line.PositionId)) ||
             original.FixedExtras.Select(line=>line.PositionId).Distinct().Count()!=original.FixedExtras.Count)
             throw new SqlWriteDependencyException("Fixed extras outside the reviewed graph.");
+
+        // A whole graph already depends on every ordinary root and its
+        // peers. For large graphs use the existing legal contract fence
+        // (same as full-rest and section order), not thousands of redundant
+        // descendant application locks. Small edits keep row independence.
+        wholeContractScope=original.FullFormulaScope &&
+            (original.Rows.Length>FineGrainedFormulaRows ||
+                (long)original.Rows.Length*8+original.FixedExtras.Count*10>
+                    SqlWriteScopeLocks.MaxDomainRequests-64);
+        if(wholeContractScope)
+        {
+            static bool Descendant(SqlWriteTarget target)=>
+                target.Entity is SqlWriteEntity.Position or SqlWriteEntity.ActLine ||
+                target.Entity==SqlWriteEntity.Act && target.Field.StartsWith("position_",StringComparison.Ordinal);
+            var contract=original.Header.Identity.ContractId;
+            var act=original.Header.ActId;
+            scope=new(SqlActChargeCommand.SharedScopeRequests(original.Header)
+                .Concat(new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Structure,SqlWriteScopeRole.Membership}
+                    .Select(role=>new SqlWriteScopeRequest(new(SqlWriteEntity.Contract,contract,role),SqlWriteLockMode.Exclusive)))
+                .Append(new(new(SqlWriteEntity.Act,act,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive))
+                .Append(new(new(SqlWriteEntity.Act,act,SqlWriteScopeRole.Aggregate,"quantity_graph"),SqlWriteLockMode.Exclusive))
+                .Concat(intent.Expectations.Where(e=>!Descendant(e.Target))
+                    .Select(e=>SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared)))
+                .Concat(intent.Changes.Where(c=>!Descendant(c.Target))
+                    .Select(c=>SqlPlainPositionRead.FieldScope(c.Target,SqlWriteLockMode.Exclusive))));
+            if(scope.Requests.Count>SqlWriteScopeLocks.MaxDomainRequests)
+                throw new SqlWriteDependencyException("Complete KS graph exceeds the transaction scope budget.");
+            return;
+        }
 
         // All admitted quantity mutations take the same exclusive Position
         // Aggregate, including inserts/deletes in another act. Contract
@@ -236,12 +269,13 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     }
 
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long contractId, long actId,
-        long[] ids, CancellationToken token = default,bool fullFormulaScope=false)
+        long[] ids, CancellationToken token = default,bool fullFormulaScope=false,bool captureUnselectedCharges=false)
     {
         // Direct ordinary non-positional quantities do not read extra
-        // amounts. Full graphs capture fixed native extras in ReadRows.
-        var header=SqlActChargeOriginal.Read(conn,tx,contractId,actId,SqlActChargeField.Pnr,token,
-            requireUnstaged:true,allowExtras:true);
+        // amounts. A large graph holds the exclusive legal fence and also
+        // captures independent charges for exact post-DML verification.
+        var header=SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,[SqlActChargeField.Pnr],token,
+            requireUnstaged:true,allowExtras:true,captureUnselected:captureUnselectedCharges).Single();
         return ReadRows(conn,tx,header,ids,token,fullFormulaScope);
     }
 
@@ -279,12 +313,20 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
         cmd.Parameters.Add("@full",SqlDbType.Bit).Value=fullFormulaScope;
         cmd.Parameters.Add("@count",SqlDbType.Int).Value=ids.Length;
-        var names = ids.Select((id,i) =>
+        // A complete graph is selected by contract membership itself.
+        // Exact count and ID-set comparison below reject extra/missing roots;
+        // no large IN list or SQL Server's 2100-parameter limit.
+        var names = fullFormulaScope ? Array.Empty<string>() : ids.Select((id,i) =>
         {
             var name = "@pos" + i;
             cmd.Parameters.Add(name, SqlDbType.BigInt).Value = id;
             return name;
         }).ToArray();
+        var selectedPredicate=fullFormulaScope ? "" : " AND p.id IN ("+string.Join(",",names)+")";
+        var peerPredicate=fullFormulaScope
+            ? " AND EXISTS(SELECT 1 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id"+
+              " WHERE p.id=al.position_id AND sy.contract_id=@cid AND p.parent_id IS NULL AND p.out_of_kp=0)"
+            : " AND al.position_id IN ("+string.Join(",",names)+")";
         cmd.CommandText = """
             SELECT al.id,p.id,p.system_id,al.qty,p.qty,p.price,ISNULL(p.work_price,0),
                    al.price,al.work_price,al.qty_formula
@@ -300,12 +342,10 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 WHERE root_system.contract_id=@cid AND root.parent_id IS NULL AND root.out_of_kp=0))
               AND NOT EXISTS(SELECT 1 FROM sys.foreign_keys WHERE referenced_object_id=OBJECT_ID(N'dbo.act_lines'))
               AND (SELECT COUNT(*) FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.act_lines'))=7
-              AND p.id IN (
-            """ + string.Join(",",names) + ") ORDER BY p.id; " +
+            """ + selectedPredicate + " ORDER BY p.id; " +
             "SELECT TOP (" + (MaxOtherLines + 1) + ") al.id,al.act_id,al.position_id,al.qty,al.price,al.work_price,al.qty_formula " +
             "FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id " +
-            "WHERE a.contract_id=@cid AND a.id<>@act AND al.position_id IN (" +
-            string.Join(",",names) + ") ORDER BY al.id;" +
+            "WHERE a.contract_id=@cid AND a.id<>@act" + peerPredicate + " ORDER BY al.id;" +
             (fullFormulaScope ? " SELECT TOP ("+(MaxFixedExtras+1)+") al.id,al.position_id,al.qty,al.price,al.work_price,al.qty_formula"+
                 " FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id"+
                 " WHERE al.act_id=@act AND p.out_of_kp=1 ORDER BY al.position_id,al.id;" : "") +
@@ -644,7 +684,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         RequireIntent(intent);
         var header=original.Header;
         var ids=original.Rows.Select(row=>row.PositionId).ToArray();
-        var current=Read(conn,tx,header.Identity.ContractId,header.ActId,ids,fullFormulaScope:original.FullFormulaScope);
+        var current=Read(conn,tx,header.Identity.ContractId,header.ActId,ids,fullFormulaScope:original.FullFormulaScope,
+            captureUnselectedCharges:wholeContractScope);
         if(current.Header.Identity!=header.Identity || !current.OtherLines.SequenceEqual(original.OtherLines) ||
             !current.FixedExtras.SequenceEqual(original.FixedExtras) ||
             !Equals(current.PositionalSmr,original.PositionalSmr))
@@ -740,7 +781,20 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // peer act header again while holding this act's SQL write locks.
         var afterHeader=SqlActChargeOriginal.ReadGroup(conn,tx,header.Identity.ContractId,header.ActId,
             [SqlActChargeField.Pnr],requireUnstaged:true,currentInTransaction:current.Header,
-            allowExtras:true).Single();
+            allowExtras:true,captureUnselected:wholeContractScope).Single();
+        if(wholeContractScope)
+        {
+            SqlWriteValue ExpectedCharge(SqlActChargeField field,SqlWriteValue before)
+            {
+                var target=new SqlWriteTarget(SqlWriteEntity.Act,header.ActId,SqlActChargeOriginal.Column(field));
+                return changesByTarget.TryGetValue(target,out var change)?change.Desired:before;
+            }
+            var unselected=SqlActChargeOriginal.UnselectedFields([SqlActChargeField.Pnr]);
+            if(!afterHeader.Value.Equals(ExpectedCharge(SqlActChargeField.Pnr,current.Header.Value)) ||
+                !afterHeader.UnselectedAmounts.SequenceEqual(unselected.Select((field,i)=>
+                    ExpectedCharge(field,current.Header.UnselectedAmounts[i]))))
+                throw new InvalidDataException("Quantity graph changed an unjournaled financial amount.");
+        }
         var after=ReadRows(conn,tx,afterHeader,ids,default,original.FullFormulaScope);
         if(after.Header.Identity!=header.Identity || !after.OtherLines.SequenceEqual(current.OtherLines) ||
             !after.FixedExtras.SequenceEqual(current.FixedExtras) ||
