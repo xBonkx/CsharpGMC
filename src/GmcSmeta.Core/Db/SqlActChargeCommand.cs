@@ -526,13 +526,14 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         return new(intent,ApplySelected(conn,tx,originals,intent));
     }
 
-    internal bool RequiresTerminalGraph => originals[0].Identity.SpecialForm is not null;
+    internal bool RequiresTerminalGraph => originals[0].Identity.SpecialForm is not null ||
+        originals[0].Identity.BaseContractId.HasValue;
 
     internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
         RequireIntent(intent);
         if(!RequiresTerminalGraph)
-            throw new InvalidOperationException("The terminal graph is only for special-form charges.");
+            throw new InvalidOperationException("The terminal graph is only for special-form or linked charges.");
         SqlWriteReceipt? receipt=null;
         ApplySelectedCore(conn,tx,originals,intent,actual=>
         {
@@ -571,6 +572,18 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         if(changed.Count==0)
         {
             record?.Invoke(actual);
+            // A linked no-op still writes a journal receipt. Verify the selected
+            // amounts and legal owner after that DML, without acquiring a write
+            // lock on unrelated charge fields or reloading historical lines.
+            if(linked && record is not null)
+            {
+                var verified=SqlActChargeOriginal.ReadGroup(conn,tx,original.Identity.ContractId,original.ActId,
+                    originals.Select(o=>o.Field),allowExtras:originals.All(o=>o.AllowExtras),
+                    allowSpecialForms:allowSpecialForms);
+                if(verified.Any(row=>!row.Identity.SameNative(original.Identity) ||
+                    !row.Value.Equals(actual.Single(change=>change.Target==Target(row)).After)))
+                    throw new InvalidDataException("Изменились привязка или фактические суммы КС приложения.");
+            }
             return actual;
         }
 
@@ -650,7 +663,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         // DELETED above pins the real predecessor under the physical UPDATE,
         // not an earlier read that can race an independent charge write.
         reader.Close();
-        // Special-form acknowledgement is provisional until the exact existing
+        // Special-form and linked acknowledgement is provisional until the exact existing
         // readback passes after all journal DML, inside the same transaction.
         record?.Invoke(actual);
         var persisted=SqlActChargeOriginal.ReadGroup(conn,tx,original.Identity.ContractId,original.ActId,
