@@ -51,7 +51,28 @@ public sealed class DestructiveCommandScopeSourceTests
         var write = lifecycle.IndexOf("SqlServerActs.ApplyDelete", StringComparison.Ordinal);
         var verify = lifecycle.IndexOf("extraCascade.VerifyAfter(extrasAfter)", StringComparison.Ordinal);
         Assert.True(write >= 0 && verify > write);
+        Assert.Contains("displayedCursor:target.ScopedCursor", scopedUi);
+        Assert.Contains("finally { _openingScopedDeletion=false; }", scopedUi);
+        Assert.Contains("ReferenceEquals(basis,_scopedInputs?.Deletion)", scopedUi);
+        var capture=Source("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
+        Assert.Contains("captureDeletion:false",capture);
+        Assert.Contains("SqlActLifecycleCommand.CaptureDeletionEvidence(conn,tx,original,token)",capture);
+        Assert.Contains("DeletionLinesDigest=ReadNativeDeletionLines",lifecycle);
+        Assert.Contains("current.Header.UnselectedAmounts.SequenceEqual(h.UnselectedAmounts)",lifecycle);
+        Assert.Contains("SELECT id,position_id,qty,qty_formula,price,work_price",lifecycle);
+        Assert.Contains("SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(reader.IsDBNull(column)?null:reader.GetValue(column)))",lifecycle);
+        var native=lifecycle.IndexOf("deletion.DeletionLinesDigest!=ReadNativeDeletionLines",StringComparison.Ordinal);
+        var final=lifecycle.IndexOf("VerifyDraftDeletion(plan,h.ActId,after)",write,StringComparison.Ordinal);
+        var receipt=lifecycle.IndexOf("return new(intent,applied);",final,StringComparison.Ordinal);
+        Assert.True(native>=0 && write>native && final>write && receipt>final);
+        Assert.Contains("after.Acts.Select(NativeAct)",lifecycle);
+        Assert.Contains("after.Storage!.Ledger : after.Storage!.Order",lifecycle);
+        var group=Source("GmcSmeta.Core/Db/SqlServerKsExplicitGroups.cs");
+        Assert.Contains("RemoveMembership:false",group);
+        Assert.Contains("if(plan.RemoveMembership) WriteMeta",group);
+        Assert.Contains("if(verifyAfter)",group);
         var sql = Source("GmcSmeta.Core/Db/SqlServerActs.cs");
+        Assert.Contains("verifyAfter:expectedLines is null",sql);
         // Check the specific routes rather than counting unrelated guards added to other writers.
         var delete = sql.IndexOf("public static SqlServerDatabase.SaveResult Delete(", StringComparison.Ordinal);
         var setQty = sql.IndexOf("public static SqlServerDatabase.SaveResult SetQty(", delete, StringComparison.Ordinal);
