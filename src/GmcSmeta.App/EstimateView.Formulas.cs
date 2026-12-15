@@ -104,9 +104,11 @@ public partial class EstimateView
     private void EstimateFormula_PreviewTextInput(object sender, TextCompositionEventArgs e)
     {
         if (e.Text != "=" || !EstimateGrid.IsKeyboardFocusWithin ||
-            Keyboard.FocusedElement is TextBox || _formulaEditor is not null ||
+            Keyboard.FocusedElement is TextBox || _formulaEditor is not null || _scopedFormulaEdit is not null ||
             EstimateGrid.CurrentCell.Column is not { } column || !IsEstimateFormulaColumn(column)) return;
-        if (!EstimateGrid.BeginEdit(e) || _formulaEditor is not { } editor) return;
+        if (!EstimateGrid.BeginEdit(e)) return;
+        var editor = _formulaEditor ?? _scopedFormulaEdit?.Editor;
+        if (editor is null) return;
         editor.Text = "=";
         editor.CaretIndex = 1;
         editor.Focus();
@@ -211,6 +213,7 @@ public partial class EstimateView
     private bool ResolveEstimateFormulaEdit(DataGridCellEditEndingEventArgs e, out bool unchanged)
     {
         unchanged = false;
+        TextBox? scopedEditor = null;
         var field = Field(e.Column);
         var scoped = e.Row.Item is EditableEstimateRow { IsPendingInsert: false } &&
             !_inlineStageColumns.Contains(e.Column) && IsEstimateFormulaColumn(e.Column) &&
@@ -244,8 +247,13 @@ public partial class EstimateView
                 pinned.Editor.SetCurrentValue(TextBox.TextProperty, pinned.DisplayInput);
                 return true;
             }
+            scopedEditor = pinned.Editor;
         }
-        if (_formulaEditor is not { } editor || !ReferenceEquals(e.Column, _formulaColumn)) return true;
+        // Virtual groups deliberately have no numbered-pick editor, but their
+        // explicitly entered arithmetic must use the same resolver. Otherwise
+        // an expression such as =5 is parsed as a literal and clears the formula.
+        var editor = scopedEditor ?? _formulaEditor;
+        if (editor is null || (!scoped && !ReferenceEquals(e.Column, _formulaColumn))) return true;
         if (editor.Text.TrimStart().StartsWith("="))
         {
             var stage = _inlineStageColumns.Contains(e.Column);
