@@ -227,10 +227,11 @@ public static partial class SqlServerStages
     /// <summary>СМР/транспорт/ПНР этапа пропорционально материалам (stages.refresh_money);
     /// «по поз.» и «процент» считают сами; этап с «Суммой по договору» сохраняет свои суммы.</summary>
     private static bool RefreshMoney(SqlConnection conn, SqlTransaction tx, long fullId, long stageId,
-        bool verify = false)
+        bool verify = false, List<StageMoneyRefresh>? deferred = null)
     {
         var plans = ReadStageMoneyRefresh(conn, tx, fullId, [stageId]);
-        ApplyStageMoneyRefresh(conn, tx, fullId, plans, verify);
+        ApplyStageMoneyRefresh(conn, tx, fullId, plans, verify && deferred is null);
+        if (verify) deferred?.AddRange(plans);
         return plans.Count != 0;
     }
 
@@ -422,6 +423,34 @@ public static partial class SqlServerStages
         }
         if (seenSystems.Count != systems.Values.Sum(a => a.Count) || reader.NextResult())
             throw new InvalidDataException("Нет полного результата СМР разделов.");
+    }
+
+    // Only the planned proportional refresh may change native group money.
+    internal static void RequireAllocationMoney(long fullId, IReadOnlySet<long> touched,
+        IReadOnlyList<SqlStageTargetCommand.StageMoney> before, IReadOnlyList<SqlStageTargetCommand.StageMoney> after,
+        IReadOnlyList<StageMoneyRefresh> plans)
+    {
+        var parent = before.Single(s => s.Id == fullId);
+        var signed = before.Any(s => s.Id != fullId && !s.Rest && s.Target.Value is not null);
+        var expectedIds = before.Where(s => !signed && s.Id != fullId && s.Target.Value is null &&
+            (!s.Locked || s.Rest) && (touched.Contains(s.Id) || s.Rest)).Select(s => s.Id).ToHashSet();
+        if (plans.Count != expectedIds.Count || !expectedIds.SetEquals(plans.Select(p => p.StageId)))
+            throw new InvalidDataException("Не подтверждён состав денежного пересчёта этапов.");
+        var byId = plans.ToDictionary(p => p.StageId);
+        var expected = new List<SqlStageTargetCommand.StageMoney>(before.Count);
+        foreach (var row in before)
+        {
+            if (!byId.TryGetValue(row.Id, out var plan)) { expected.Add(row); continue; }
+            if (!plan.Header.FullMode.Equals(parent.Mode) || !plan.Header.FullSmr.Equals(parent.Smr) ||
+                !plan.Header.FullTransport.Equals(parent.Transport) || !plan.Header.FullPnr.Equals(parent.Pnr) ||
+                !plan.Header.Mode.Equals(row.Mode) || !plan.Header.Percent.Equals(row.Percent) ||
+                !plan.Header.Smr.Equals(row.Smr) || plan.Smr.HasValue != (parent.Mode.Value is "sum"))
+                throw new InvalidDataException("Изменились исходные денежные данные при распределении этапов.");
+            expected.Add(row with { Smr = plan.Smr is double smr ? SqlWriteValue.From(smr) : row.Smr,
+                Transport = SqlWriteValue.From(plan.Transport), Pnr = SqlWriteValue.From(plan.Pnr) });
+        }
+        if (!after.SequenceEqual(expected))
+            throw new InvalidDataException("Распределение изменило непредусмотренные денежные данные этапов или полного КП.");
     }
 
     private static string AddStageMoneyIds(SqlCommand command, long[] ids)
