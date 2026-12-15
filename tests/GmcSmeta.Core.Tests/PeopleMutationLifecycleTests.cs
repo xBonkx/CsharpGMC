@@ -63,6 +63,14 @@ public sealed class PeopleMutationLifecycleTests
         Assert.NotNull(root);
         var sql = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerPeopleAccess.cs"));
         Assert.Contains("if (!IsSameReadRevision(expected, rev))", sql);
+        Assert.Equal(6, sql.Split("SqlDmlCount.Execute(cmd) != 1", StringSplitOptions.None).Length - 1);
+        var import = sql[sql.IndexOf("public PeopleImportResult Import(", StringComparison.Ordinal)..];
+        import = import[..import.IndexOf("private static void Bulk(", StringComparison.Ordinal)];
+        Assert.Equal(2, import.Split("SqlDmlCount.Execute(update) != 1", StringSplitOptions.None).Length - 1);
+        Assert.True(import.IndexOf("SqlDmlCount.Execute(update) != 1", StringComparison.Ordinal) <
+            import.IndexOf("existingP++;", StringComparison.Ordinal));
+        Assert.True(import.LastIndexOf("SqlDmlCount.Execute(update) != 1", StringComparison.Ordinal) <
+            import.IndexOf("existingC++;", StringComparison.Ordinal));
         var register = sql[sql.IndexOf("public (long Id, string Revision) RegisterExport(", StringComparison.Ordinal)..];
         var revision = register.IndexOf("CheckRevision(conn, tx, expectedRevision)", StringComparison.Ordinal);
         var receipt = register.IndexOf("!MatchesExportReceipt(", StringComparison.Ordinal);
