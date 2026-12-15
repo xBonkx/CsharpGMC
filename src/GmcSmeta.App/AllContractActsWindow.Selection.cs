@@ -72,7 +72,7 @@ public partial class AllContractActsWindow
 
     internal sealed record OwnedReadOnlyActTarget(string Connection, string Nonce, long AgreementId,
         int OverviewDocumentId, SqlWriteFeedCursor Cursor, SqlServerActs.ActInfo Act,
-        IReadOnlyList<SqlServerKsPrintData.Line>? ReportLines = null);
+        IReadOnlyList<SqlServerKsPrintData.Line>? ReportLines = null, SqlWriteFeedCursor? ReadFloor = null);
 
     // Keep an owned navigation consumer separate from the legacy event. It
     // must re-admit the exact agreement/act in its own authoritative Snapshot.
@@ -80,13 +80,14 @@ public partial class AllContractActsWindow
 
     private bool TryOpenOwnedAct(SqlServerActs.ActInfo requested,
         SqlWriteFeedCursor? shownReportCursor = null, string? shownGroup = null,
-        IReadOnlyList<SqlServerKsPrintData.Line>? shownReportLines = null)
+        IReadOnlyList<SqlServerKsPrintData.Line>? shownReportLines = null, SqlWriteFeedCursor? printCursor = null)
     {
         if (!CanUseTree || _scopedNonce is not { } nonce ||
             _scopedCursor is not { IsPartial: false } cursor ||
             _scope is not { LegalAgreementId: long agreement } scope ||
             !ReferenceEquals(scope, _scopedBasis?.Scope) ||
-            shownReportCursor is not null && !ReferenceEquals(cursor, shownReportCursor) ||
+            shownReportCursor is not null && (!ReferenceEquals(cursor, shownReportCursor) ||
+                printCursor?.IsCompletedContinuationOf(shownReportCursor) != true) ||
             !scope.Documents.Any(d => d.Id == requested.ContractId) ||
             scope.Acts.SingleOrDefault(a => a.Id == requested.Id && a.ContractId == requested.ContractId)
                 is not { } act ||
@@ -100,7 +101,9 @@ public partial class AllContractActsWindow
             return false;
         try
         {
-            if (!open(new(_connectionString, nonce, agreement, _contractId, cursor, act, shownReportLines))) return false;
+            var floor = RequiredOverviewCursor(cursor, _scopedOverviewFeedCursor, printCursor);
+            if (floor?.IsCompletedContinuationOf(cursor) != true) return false;
+            if (!open(new(_connectionString, nonce, agreement, _contractId, cursor, act, shownReportLines, floor))) return false;
         }
         catch (Exception ex)
         {
