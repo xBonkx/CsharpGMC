@@ -11,6 +11,8 @@ internal static class SqlEmptyObjectAgreementCreate
     internal sealed record Created(long Id,long ObjectId,string NativeDigest);
     internal static SqlWriteScopePlan Scope(long objectId)=>new([
         new(new(SqlWriteEntity.Object,objectId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
+        // The owned original contains the exact object name and form.
+        new(new(SqlWriteEntity.Object,objectId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
         new(new(SqlWriteEntity.Object,objectId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive)]);
 
     internal static long Apply(SqlConnection conn,SqlTransaction tx,long objectId,SqlServerAgreements.Values raw)
