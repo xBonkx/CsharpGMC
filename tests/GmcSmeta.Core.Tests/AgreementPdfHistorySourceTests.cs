@@ -38,7 +38,7 @@ public sealed class AgreementPdfHistorySourceTests
         var ui = ReadSource("src/GmcSmeta.App/AgreementCardView.Legal.cs");
         Assert.Contains("AgreementPdfVersionDialog.Choose",ui);
         Assert.Contains("VerifySelected(_connection",ui);
-        Assert.Contains("selected is null || !IsLoaded || !ReferenceEquals(snapshot, _snapshot)",ui);
+        Assert.Contains("selected is null || !CardSnapshotCurrent(visit, snapshot)",ui);
         Assert.Contains("SqlServerAgreementFiles.PublishOwnedSchema32",ui);
         Assert.Contains("SqlServerAgreementFiles.VerifySelectedOwnedSchema32Async",ui);
         Assert.Contains("reservation = _pdfOrder.Reserve();",ui);
@@ -62,7 +62,10 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("unresolved.Published.Path",ui);
         var host=ReadSource("src/GmcSmeta.App/AgreementCardView.xaml.cs");
         Assert.Contains("SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async",host);
-        Assert.Contains("_scopedNonce is not null || _saving",host);
+        Assert.Contains("LegacyCardCurrent() => _scopedNonce is null && IsLoaded",host);
+        var edit=host[host.IndexOf("private void EditDocument_Click",StringComparison.Ordinal)..
+            host.IndexOf("private void Back_Click",StringComparison.Ordinal)];
+        Assert.Contains("if (!LegacyCardCurrent() || _saving || _loadingCard",edit);
         Assert.Contains("_pendingPdf is not null",host);
         Assert.Contains("ShowOwnedPdfCard",host);
         Assert.Contains("validateReadback?.Invoke(snapshot)",host);
@@ -204,16 +207,58 @@ public sealed class AgreementPdfHistorySourceTests
         var host=ReadSource("src/GmcSmeta.App/AgreementCardView.xaml.cs");
         var ui=ReadSource("src/GmcSmeta.App/AgreementCardView.Legal.cs");
         Assert.Contains("_pendingPdfResult is null || validateReadback is null",host);
-        Assert.Contains("Dispatcher.InvokeAsync(() => SubmitPdfAsync(command))",ui);
+        Assert.Contains("Dispatcher.InvokeAsync(() => SubmitPdfAsync(command, visit, snapshot))",ui);
         Assert.Contains("await queue.EnqueueScoped(prepared, reservation)",ui);
         Assert.Contains("await queue.SealScopedAndDrainAsync()",ui);
         Assert.Contains("_pendingPdfResult = result; // keep exact receipt until readback",ui);
         Assert.Contains("var result = _pendingPdfResult ?? await Task.Run",ui);
-        Assert.Contains("if (await LoadCard(legalId, verify) && IsLoaded)",ui);
+        Assert.Contains("if (await LoadCard(legalId, verify) && CardVisitCurrent(visit))",ui);
         Assert.Contains("if (confirmed) ClearPendingPdf();",ui);
         Assert.Contains("ConfirmedPdfReadbackStatus(verdict, pending.Published.Path)",ui);
         Assert.Contains("Повторите сверку записи PDF",ui);
         Assert.DoesNotContain("File.Delete",ui);
+    }
+
+    [Fact]
+    public void PdfModalPinsOriginalVisitAndSnapshotUntilDispatchOrPublication()
+    {
+        var ui=ReadSource("src/GmcSmeta.App/AgreementCardView.Legal.cs");
+        Assert.Contains("CardVisitCurrent(visit) && ReferenceEquals(snapshot, _snapshot)",ui);
+        var add=ui[ui.IndexOf("private async void LegalPdf_Add",StringComparison.Ordinal)..
+            ui.IndexOf("private async Task<SqlWriteExecutionResult> SubmitPdfAsync",StringComparison.Ordinal)];
+        var stages=new[]
+        {
+            "var visit = _cardVisit;",
+            "dialog.ShowDialog(Window.GetWindow(this))",
+            "if (!CardSnapshotCurrent(visit, snapshot)",
+            "Fields.IsEnabled = SaveButton.IsEnabled = false;",
+            "if (!CardSnapshotCurrent(visit, snapshot)) return;",
+            "SubmitPdfAsync(command, visit, snapshot)",
+            "SqlWriteReceipt.IsConfirmed(_pdfSession, pending.Intent, result)",
+            "if (!CardVisitCurrent(visit)) return;",
+            "await LoadCard(legal.Id, verify) && CardVisitCurrent(visit)",
+            "ClearPendingPdf();"
+        };
+        var next=0;
+        foreach(var stage in stages)
+        {
+            var index=add.IndexOf(stage,next,StringComparison.Ordinal);
+            Assert.True(index>=0,stage);
+            next=index+stage.Length;
+        }
+        var submit=ui[ui.IndexOf("private async Task<SqlWriteExecutionResult> SubmitPdfAsync",StringComparison.Ordinal)..
+            ui.IndexOf("private void UpdatePdfRecovery",StringComparison.Ordinal)];
+        Assert.True(submit.IndexOf("!CardSnapshotCurrent(visit, snapshot)",StringComparison.Ordinal)<
+            submit.IndexOf("SqlWriteExecutor.Prepare",StringComparison.Ordinal));
+        var open=ui[ui.IndexOf("private async void LegalPdf_Open",StringComparison.Ordinal)..
+            ui.IndexOf("private void LegalCompany_Changed",StringComparison.Ordinal)];
+        Assert.Contains("if (CardSnapshotCurrent(visit, snapshot))\n                System.Diagnostics.Process.Start",open.Replace("\r\n","\n"));
+        Assert.Contains("Fields.IsEnabled = true;\n                    if (CardSnapshotCurrent(visit, snapshot))",open.Replace("\r\n","\n"));
+        var recovery=ui[ui.IndexOf("private async void RecoverPdf_Click",StringComparison.Ordinal)..
+            ui.IndexOf("private static string ConfirmedPdfReadbackStatus",StringComparison.Ordinal)];
+        Assert.True(recovery.IndexOf("if (confirmed) _pendingPdfResult = result;",StringComparison.Ordinal)<
+            recovery.IndexOf("if (!CardVisitCurrent(visit)) return;",recovery.IndexOf("if (confirmed) _pendingPdfResult = result;",StringComparison.Ordinal),StringComparison.Ordinal));
+        Assert.DoesNotContain("EnqueueScoped",recovery);
     }
 
     [Fact]
