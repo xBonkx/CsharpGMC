@@ -664,9 +664,9 @@ public partial class MainWindow
                 // avoids a database-wide navigation read or meta.rev.
                 var owned = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
                 {
-                    var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
-                    if (sourceCursor is null || cursor.ProtocolEpoch != sourceCursor.ProtocolEpoch)
-                        throw new SqlWriteDependencyException("Изменился протокол S-01.");
+                    if (sourceCursor is null)
+                        throw new SqlWriteDependencyException("Нет исходного снимка S-01.");
+                    var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, sourceCursor);
                     return Workspace.ReadScopedObjectNavigation(conn, tx, objectId, stageId, cursor, ct);
                 }, default);
                 if (!Current()) return;
