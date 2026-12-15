@@ -42,6 +42,27 @@ public sealed class SqlWriteExecutorPolicyTests
             "Server=localhost;Database=GmcSmetaProd;Integrated Security=True", Intent(Guid.NewGuid()), new PolicyAdapter()));
     }
 
+    [Theory]
+    [InlineData(false, false, false, true, SqlWriteExecutionState.Rejected, false)]
+    [InlineData(false, true, false, true, SqlWriteExecutionState.Unconfirmed, false)]
+    [InlineData(true, false, false, true, SqlWriteExecutionState.Unconfirmed, false)]
+    [InlineData(true, true, false, true, SqlWriteExecutionState.Unconfirmed, false)]
+    [InlineData(false, false, true, false, SqlWriteExecutionState.Unconfirmed, true)]
+    [InlineData(false, true, true, false, SqlWriteExecutionState.Unconfirmed, true)]
+    [InlineData(true, false, true, false, SqlWriteExecutionState.Unconfirmed, true)]
+    [InlineData(true, true, true, false, SqlWriteExecutionState.Unconfirmed, true)]
+    [InlineData(false, false, false, false, SqlWriteExecutionState.Unconfirmed, true)]
+    [InlineData(false, true, false, false, SqlWriteExecutionState.Unconfirmed, true)]
+    [InlineData(true, false, false, false, SqlWriteExecutionState.Unconfirmed, true)]
+    [InlineData(true, true, false, false, SqlWriteExecutionState.Unconfirmed, true)]
+    public void FailureClassificationRetiresOnlyUncertainTransactions(bool reconciling, bool priorOutcomeUnknown,
+        bool commitStarted, bool rollbackConfirmed, SqlWriteExecutionState expectedState, bool expectedRetirement)
+    {
+        var result = SqlWriteExecutor.ClassifyFailure(reconciling, priorOutcomeUnknown, commitStarted, rollbackConfirmed);
+        Assert.Equal(expectedState, result.State);
+        Assert.Equal(expectedRetirement, result.RetireConnection);
+    }
+
     [Fact]
     public void FailingCleanupDiagnosticsCannotEscapeTheExecutor()
     {
