@@ -36,6 +36,11 @@ public sealed class ProcurementOwnedSheetPreviewSourceTests
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)",ownedSql);
         Assert.Contains("ownedSnapshot: true",ownedSql);
         Assert.Contains("INCLUDE_NULL_VALUES",ownedSql);
+        var blocked=ownedSql.IndexOf("if (decisions.Any(d => d.State == \"BLOCKED\"))",StringComparison.Ordinal);
+        Assert.True(blocked>=0 && blocked<ownedSql.IndexOf("var names = decisions.Where",StringComparison.Ordinal));
+        var blockedReturn=ownedSql[blocked..ownedSql.IndexOf("var names = decisions.Where",StringComparison.Ordinal)];
+        Assert.Contains("Array.AsReadOnly(targets), [], \"\")",blockedReturn);
+        Assert.DoesNotContain("ReadOwnedSheetNativeProof(",blockedReturn);
         Assert.Contains("OUTER APPLY (SELECT TOP (2) s.id FROM dbo.suppliers",ownedSql);
         Assert.Contains("found[ordinal].HasValue",ownedSql);
         Assert.Contains("found.Any(id=>id is not >0)",ownedSql);

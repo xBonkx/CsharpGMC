@@ -74,6 +74,23 @@ internal static class SqlSchema32InvoiceImportChecks
             return (Cursor:cursor,Rows:rows);
         },default));
         Check(seed.Rows.Count==2,"Need exactly two existing procurement rows.");
+        // A missing explicit ID must remain a row-level blocking diagnostic;
+        // it must not enter the native proof query or authorize the valid row.
+        var malformed=new[]{seed.Rows[0],seed.Rows[1] with { PositionId=long.MaxValue }};
+        var beforePreview=Snapshot();
+        var blockedPreview=Await(SqlServerProcurement.PreviewOwnedSheetAsync(cs,nonce,contract,malformed,seed.Cursor,default));
+        Check(blockedPreview.Decisions.Count==2 &&
+            blockedPreview.Decisions[0].State=="READY" &&
+            blockedPreview.Decisions[1] is { State:"BLOCKED",PositionId:long.MaxValue } &&
+            blockedPreview.Targets.Count==1 && blockedPreview.Targets[0].Id==seed.Rows[0].PositionId &&
+            blockedPreview.NativeTargetProof=="" && Snapshot()==beforePreview,
+            "Missing explicit ID must produce a blocked preview without a writable proof.");
+        try
+        {
+            _=SqlServerProcurement.RequireOwnedInvoiceInputs(blockedPreview);
+            throw new InvalidOperationException("Blocked preview admitted a partial import.");
+        }
+        catch(SqlWriteDependencyException) { }
         var preview=Await(SqlServerProcurement.PreviewOwnedSheetAsync(cs,nonce,contract,seed.Rows,seed.Cursor,default));
         SqlServerProcurement.OwnedSheetInvoiceWrite Prepare()=>Await(SqlServerProcurement.PrepareOwnedSheetInvoicesAsync(
             cs,nonce,preview,Guid.NewGuid(),session,Guid.NewGuid()));

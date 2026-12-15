@@ -58,6 +58,20 @@ internal static class ProcurementSheetImportPlacementChecks
         sheet.Cell(6,2).FormulaA1="101";
         RejectPositionId("формулой");
 
+        sheet.Cell(6,2).Value="101";
+        sheet.Cell(6,4).Value="";
+        RejectPositionId("наименование");
+        sheet.Cell(6,4).Value="Воздуховод";
+        // Only completely empty recognised input cells may be skipped.
+        sheet.Cell(7,7).Value="Не пропускать";
+        try
+        {
+            _=ProcurementPane.ParseProcurementSheet(sheet);
+            throw new InvalidOperationException("A partially populated workbook row was silently skipped.");
+        }
+        catch(FormatException ex) when(ex.Message.Contains("Строка 7:",StringComparison.Ordinal) &&
+            ex.Message.Contains("наименование",StringComparison.Ordinal)) { }
+
         void RejectPositionId(string reason)
         {
             try { _=ProcurementPane.ParseProcurementSheet(sheet); }
