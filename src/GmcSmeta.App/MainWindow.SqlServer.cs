@@ -696,6 +696,7 @@ public partial class MainWindow
             string.IsNullOrWhiteSpace(expectedRevision) || !sourceCurrent() ||
             !ReferenceEquals(PageHost.Content, source)) return;
         var nonce = source.ScopedNonce;
+        if (nonce != ScopedShellNonce) return;
         var sourceCursor = source.ScopedCursor;
         if (nonce is not null && (stageCursor?.IsCompletedContinuationOf(sourceCursor) != true ||
             !source.CanOpenOwnedFiles(connection, nonce))) return;
@@ -705,7 +706,7 @@ public partial class MainWindow
         bool Current() => !_startupClosed && _ready && request == _stageNavigationRequest &&
             navigation == _estimateOpenGeneration && dataGeneration == _navigationDataGeneration &&
             connection == _sqlConnectionString && ReferenceEquals(PageHost.Content, source) &&
-            source.ScopedNonce == nonce && source.ScopedCursor == sourceCursor && sourceCurrent();
+            nonce == ScopedShellNonce && source.ScopedNonce == nonce && source.ScopedCursor == sourceCursor && sourceCurrent();
         try
         {
             if (nonce is not null)
