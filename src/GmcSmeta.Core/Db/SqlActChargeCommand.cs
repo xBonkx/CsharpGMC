@@ -19,6 +19,11 @@ internal sealed class SqlActChargeOriginal
         double ContractDiscount=0d,double Discount=0d,bool DiscountOverride=false,
         long ManualTotalCents=-1,string SectionJson="",bool SmrBySystem=false,FormEvidence? SpecialForm=null)
     {
+        // The existing SQL header predicate proves this operand. Keep the
+        // old serialized header shape for other adapters; charge/quantity
+        // intents explicitly bind the newly admitted nonzero operand.
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal long GrossAdjustmentCents { get; init; }
         // Record equality alone considers +0 and -0 equal. Match the exact
         // native scalar contract used for expectations and receipts.
         internal bool SameNative(Scope other) => this==other &&
@@ -179,9 +184,10 @@ internal sealed class SqlActChargeOriginal
     // Keep an eligible scalar available when a different native amount
     // cannot be edited or reversed; all header/legal checks still apply.
     internal static SqlActChargeOriginal[] ReadEditable(SqlConnection conn,SqlTransaction tx,long contractId,
-        long actId,IEnumerable<SqlActChargeField> fields,CancellationToken token=default) =>
-        ReadGroupCore(conn,tx,contractId,actId,fields,token,requireUnstaged:false,expectedSigned:false,
-            currentInTransaction:null,allowExtras:true,captureUnselected:false,independentEditors:true,allowSpecialForms:true);
+        long actId,IEnumerable<SqlActChargeField> fields,CancellationToken token=default,long expectedGrossAdjustmentCents=0) =>
+        ReadGroupCore(conn,tx,contractId,actId,fields,token,requireUnstaged:expectedGrossAdjustmentCents!=0,expectedSigned:false,
+            currentInTransaction:null,allowExtras:true,captureUnselected:false,independentEditors:true,allowSpecialForms:true,
+            expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,allowAdjustedSpecialForms:expectedGrossAdjustmentCents!=0);
 
     internal static SqlActChargeOriginal[] ReadGroup(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
         IEnumerable<SqlActChargeField> fields,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false,
@@ -276,7 +282,8 @@ internal sealed class SqlActChargeOriginal
             var financial=16+selection.Length;
             scope=scope with { ContractDiscount=reader.GetDouble(financial),Discount=reader.GetDouble(financial+1),
                 DiscountOverride=reader.GetBoolean(financial+2),ManualTotalCents=SqlInteger.ReadInt64(reader,financial+3),
-                SectionJson=reader.GetString(financial+4),SmrBySystem=reader.GetBoolean(financial+5) };
+                SectionJson=reader.GetString(financial+4),SmrBySystem=reader.GetBoolean(financial+5),
+                GrossAdjustmentCents=expectedGrossAdjustmentCents };
             if(allowSpecialForms && scope.Form.Length!=0)
             {
                 var tag=financial+6+unselected.Length;
@@ -286,6 +293,8 @@ internal sealed class SqlActChargeOriginal
                 scope=scope with { SpecialForm=RequireSpecialForm(scope.Form,SqlInteger.ReadInt64(reader,tag),
                     reader.GetString(tag+1),reader.GetString(tag+2),reader.GetDouble(tag+3),reader.GetBoolean(tag+4)) };
             }
+            if(independentEditors && expectedGrossAdjustmentCents!=0 && scope.SpecialForm is null)
+                throw new SqlWriteDependencyException("Нет проверенной особой формы корректировки КС.");
             var nativeLineCount=captureNativeLineCount?
                 (int?)SqlInteger.ReadInt32(reader,financial+6+unselected.Length+(allowSpecialForms?5:0)):null;
             if(!double.IsFinite(scope.ContractDiscount) || !double.IsFinite(scope.Discount) ||
@@ -365,9 +374,12 @@ internal sealed class SqlActChargeOriginal
         return resultCount==result.Length? result : result[..resultCount];
     }
 
-    internal IEnumerable<SqlWriteExpectation> Dependencies()
+    internal IEnumerable<SqlWriteExpectation> Dependencies(bool bindGrossAdjustment=false)
     {
         var s=Identity;
+        // Zero remains the implicit, exact SQL predicate of existing intents.
+        if(bindGrossAdjustment && s.GrossAdjustmentCents!=0)
+            yield return new(new(SqlWriteEntity.Act,ActId,"gross_adjustment_cents"),SqlWriteValue.From(s.GrossAdjustmentCents));
         yield return new(new(SqlWriteEntity.Object,s.ObjectId,"archived"),SqlWriteValue.From(false));
         yield return new(new(SqlWriteEntity.Agreement,s.AgreementId,"object_id"),SqlWriteValue.From(s.ObjectId));
         yield return new(new(SqlWriteEntity.Agreement,s.AgreementId,"archived"),SqlWriteValue.From(false));
@@ -421,6 +433,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
     public string Kind=>FixtureKind;
     private readonly SqlActChargeOriginal[] originals;
     private readonly SqlWriteScopePlan scope;
+    internal long ReceiptGrossAdjustmentCents=>originals[0].Identity.GrossAdjustmentCents;
 
     private SqlActChargeCommand(string nonce,SqlActChargeOriginal[] originals,SqlWriteIntent intent)
     {
@@ -491,7 +504,8 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         Guid operation,Guid session,Guid? group)
     {
         if(!Guid.TryParseExact(nonce,"N",out _)) throw new InvalidOperationException("Exact owned fixture nonce required.");
-        if(edits.Any(e=>e.Original is null || e.Original.Identity.Signed) ||
+        if(edits.Any(e=>e.Original is null || e.Original.Identity.Signed ||
+                e.Original.Identity.GrossAdjustmentCents!=0 && e.Original.Identity.SpecialForm is null) ||
             edits.Any(e=>e.Original.ActId!=edits[0].Original.ActId ||
                 !e.Original.Identity.SameNative(edits[0].Original.Identity)) ||
             edits.Select(e=>e.Original.Field).Distinct().Count()!=edits.Length)
@@ -499,7 +513,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         var originals=edits.Select(e=>e.Original).ToArray();
         return new(nonce,originals,new(operation,session,FixtureKind,
             edits.Select(e=>new SqlWriteChange(Target(e.Original),e.Original.Value,SqlActChargeOriginal.Prepare(e.Amount))),
-            originals[0].Dependencies(),group,originals[0].Identity.Epoch));
+            originals[0].Dependencies(bindGrossAdjustment:true),group,originals[0].Identity.Epoch));
     }
 
     internal static SqlWriteTarget Target(SqlActChargeOriginal original) =>
@@ -554,9 +568,11 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         var original=originals[0];
         var linked=original.Identity.BaseContractId.HasValue;
         var allowSpecialForms=original.Identity.SpecialForm is not null;
+        var grossAdjustment=original.Identity.GrossAdjustmentCents;
         var current=SqlActChargeOriginal.ReadGroup(conn,tx,original.Identity.ContractId,original.ActId,
             originals.Select(o=>o.Field),allowExtras:originals.All(o=>o.AllowExtras),allowSpecialForms:allowSpecialForms,
-            captureNativeLineCount:allowSpecialForms);
+            captureNativeLineCount:allowSpecialForms,requireUnstaged:grossAdjustment!=0,
+            expectedGrossAdjustmentCents:grossAdjustment,allowAdjustedSpecialForms:grossAdjustment!=0);
         if(current.Any(o=>!o.Identity.SameNative(original.Identity)))
             throw new SqlWriteDependencyException("Act or legal identity changed.");
         var actual=new List<SqlWriteAppliedChange>(originals.Length);
@@ -575,11 +591,12 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             // A linked no-op still writes a journal receipt. Verify the selected
             // amounts and legal owner after that DML, without acquiring a write
             // lock on unrelated charge fields or reloading historical lines.
-            if(linked && record is not null)
+            if((linked || allowSpecialForms) && record is not null)
             {
                 var verified=SqlActChargeOriginal.ReadGroup(conn,tx,original.Identity.ContractId,original.ActId,
                     originals.Select(o=>o.Field),allowExtras:originals.All(o=>o.AllowExtras),
-                    allowSpecialForms:allowSpecialForms);
+                    allowSpecialForms:allowSpecialForms,requireUnstaged:grossAdjustment!=0,
+                    expectedGrossAdjustmentCents:grossAdjustment,allowAdjustedSpecialForms:grossAdjustment!=0);
                 if(verified.Any(row=>!row.Identity.SameNative(original.Identity) ||
                     !row.Value.Equals(actual.Single(change=>change.Target==Target(row)).After)))
                     throw new InvalidDataException("Изменились привязка или фактические суммы КС приложения.");
@@ -668,7 +685,8 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         record?.Invoke(actual);
         var persisted=SqlActChargeOriginal.ReadGroup(conn,tx,original.Identity.ContractId,original.ActId,
             originals.Select(o=>o.Field),allowExtras:originals.All(o=>o.AllowExtras),captureUnselected:true,
-            allowSpecialForms:allowSpecialForms);
+            allowSpecialForms:allowSpecialForms,requireUnstaged:grossAdjustment!=0,
+            expectedGrossAdjustmentCents:grossAdjustment,allowAdjustedSpecialForms:grossAdjustment!=0);
         foreach(var row in persisted)
         {
             var receipt=actual.Single(change=>change.Target==Target(row));

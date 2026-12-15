@@ -254,6 +254,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     }
 
     private readonly Original original;
+    internal long ReceiptGrossAdjustmentCents=>original.Header.Identity.GrossAdjustmentCents;
     private readonly FullRestOriginal? fullRest;
     private readonly SqlActExtraCommand.FormulaDeletionPlan? extraPlan;
     private readonly SqlWriteScopePlan scope;
@@ -462,7 +463,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                     SqlActSignatureCommand.Digest(displayed))
                 throw new SqlWriteDependencyException("Отображаемая КС изменилась. Обновите её перед правкой.");
             var ids=displayed.Positions.Where(p=>!p.OutOfKp).Select(p=>p.PositionId).ToArray();
-            var current=Read(conn,tx,contractId,actId,ids,ct,fullFormulaScope:true);
+            var current=Read(conn,tx,contractId,actId,ids,ct,fullFormulaScope:true,
+                expectedGrossAdjustmentCents:displayedGraph.Header.Identity.GrossAdjustmentCents);
             RequireDisplayedGraph(displayedGraph,current);
             // The already captured linked evidence is sufficient when all
             // selected extras belong to it. Otherwise extend that evidence
@@ -559,7 +561,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
 
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long contractId, long actId,
         long[] ids, CancellationToken token = default,bool fullFormulaScope=false,IReadOnlyCollection<long>? extraTargets=null,
-        bool captureUnselectedCharges=false,bool captureRestMoney=false)
+        bool captureUnselectedCharges=false,bool captureRestMoney=false,long expectedGrossAdjustmentCents=0)
     {
         // Only a graph write holding the exclusive legal fence needs the
         // extra charge witness. Ordinary independent edits keep their scope.
@@ -568,7 +570,11 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // the header; the same evidence is fenced and compared before/after DML.
         var header=SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,[SqlActChargeField.Pnr],token,
             requireUnstaged:true,allowExtras:true,captureUnselected:captureUnselectedCharges,
-            allowSpecialForms:true).Single();
+            allowSpecialForms:true,expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
+            allowAdjustedSpecialForms:expectedGrossAdjustmentCents!=0).Single();
+        if(expectedGrossAdjustmentCents!=0 &&
+            (!fullFormulaScope || header.Identity.SpecialForm is null || header.Identity.SmrMode!="pos"))
+            throw new SqlWriteDependencyException("Корректировка требует полного графа позиционной СМР особой формы.");
         return ReadRows(conn,tx,header,ids,token,fullFormulaScope,extraTargets:extraTargets,captureRestMoney:captureRestMoney);
     }
 
@@ -846,7 +852,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
 
     private static IEnumerable<SqlWriteExpectation> Dependencies(Original original)
     {
-        foreach(var dependency in original.Header.Dependencies()) yield return dependency;
+        foreach(var dependency in original.Header.Dependencies(bindGrossAdjustment:true)) yield return dependency;
         if(original.FullFormulaScope)
             yield return new(new(SqlWriteEntity.Act,original.Header.ActId,"quantity_fixed_extras"),
                 SqlWriteValue.From(SqlActSignatureCommand.Digest(original.FixedExtras)));
@@ -1121,7 +1127,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var captureCharges=extraPlan is not null || fullRest is not null || wholeContractScope || RequiresTerminalGraph;
         var current=Read(conn,tx,header.Identity.ContractId,header.ActId,ids,fullFormulaScope:original.FullFormulaScope,
             extraTargets:original.LinkedExtraEvidence?.Positions.Select(p=>p.Id).ToArray(),
-            captureUnselectedCharges:captureCharges,captureRestMoney:fullRest is not null);
+            captureUnselectedCharges:captureCharges,captureRestMoney:fullRest is not null,
+            expectedGrossAdjustmentCents:header.Identity.GrossAdjustmentCents);
         if(!current.Header.Identity.SameNative(header.Identity) || !current.OtherLines.SequenceEqual(original.OtherLines) ||
             !current.FixedExtras.SequenceEqual(original.FixedExtras) ||
             !SqlActExtraCommand.SameFormulaEvidence(current.LinkedExtraEvidence,original.LinkedExtraEvidence) ||
@@ -1240,7 +1247,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // peer act header again while holding this act's SQL write locks.
         var afterHeader=SqlActChargeOriginal.ReadGroup(conn,tx,header.Identity.ContractId,header.ActId,
             [SqlActChargeField.Pnr],requireUnstaged:true,currentInTransaction:current.Header,
-            allowExtras:true,captureUnselected:captureCharges,allowSpecialForms:true).Single();
+            allowExtras:true,captureUnselected:captureCharges,allowSpecialForms:true,
+            expectedGrossAdjustmentCents:header.Identity.GrossAdjustmentCents,
+            allowAdjustedSpecialForms:header.Identity.GrossAdjustmentCents!=0).Single();
         if(captureCharges)
         {
             SqlWriteValue ExpectedCharge(SqlActChargeField field,SqlWriteValue before)
