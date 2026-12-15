@@ -283,6 +283,58 @@ internal static class SqlSchema32FinancialSnapshotChecks
             "Formula-only event recalculated monetary snapshot.");
         Pass("s1_schema32_financial_formula_only_reuses_amounts_and_totals");
 
+        // One client-price edit must update financial projections on its own,
+        // not only as part of a mixed page. Its own inverse and redo must
+        // reproduce canonical totals without changing another position.
+        var priceBefore=snapshot;
+        var priceOriginal=SqlPurchasePriceOriginal.CaptureOwnedSchema32(cs,nonce,
+            [((long)contract,target)],SqlPositionNumericField.SalePrice)[0];
+        var priceEdit=SqlPurchasePriceKeyCommand.CreateOwnedSchema32(nonce,priceOriginal,
+            Guid.NewGuid(),session,"63.25-1");
+        SqlWriteExecutionResult ExecutePrice(SqlPurchasePriceKeyCommand command)
+        {
+            var result=SqlWriteExecutor.Execute(cs,command.Intent,command);
+            Check(SqlWriteReceipt.IsConfirmed(session,command.Intent,result),
+                "Single client-price write or inverse lacks exact own receipt.");
+            Check(Publish().ClientCalculation==SqlClientCalculation.ExactDelta,
+                "Single client-price write or inverse did not use exact financial delta.");
+            return result;
+        }
+        void CheckClientPrice(decimal expected)
+        {
+            var actual=snapshot.Summary.Rows.Single(r=>r.Id==target);
+            var prior=priceBefore.Summary.Rows.Single(r=>r.Id==target);
+            Check(actual.UPrice==expected && actual.MSell==decimal.Round(prior.Qty*expected,2) &&
+                actual.Qty==prior.Qty && actual.UCost==prior.UCost &&
+                actual.WCost==prior.WCost && actual.WSell==prior.WSell &&
+                ReferenceEquals(priceBefore.Summary.Rows.Single(r=>r.Id==second),
+                    snapshot.Summary.Rows.Single(r=>r.Id==second)),
+                "Single client-price edit lost its row contribution or changed an independent row.");
+        }
+        void CheckOriginalClientPrice()
+        {
+            CheckClientPrice(priceBefore.Summary.Rows.Single(r=>r.Id==target).UPrice);
+            var restored=SqlPurchasePriceOriginal.CaptureOwnedSchema32(cs,nonce,
+                [((long)contract,target)],SqlPositionNumericField.SalePrice)[0];
+            Check(restored.Price.Equals(priceOriginal.Price) &&
+                restored.FormulaEvidence.Equals(priceOriginal.FormulaEvidence) &&
+                snapshot.Summary.DocumentTotals==priceBefore.Summary.DocumentTotals &&
+                snapshot.Amounts.Amounts==priceBefore.Amounts.Amounts &&
+                snapshot.Totals.Lines.SequenceEqual(priceBefore.Totals.Lines) &&
+                (snapshot.Totals with { Lines=priceBefore.Totals.Lines })==priceBefore.Totals,
+                "Own client-price inverse did not restore native original and financial totals.");
+        }
+        var priceResult=ExecutePrice(priceEdit);
+        CheckClientPrice(62.25m);
+        var priceUndo=priceEdit.CreateInverse(session,priceResult,Guid.NewGuid());
+        var priceUndoResult=ExecutePrice(priceUndo);
+        CheckOriginalClientPrice();
+        var priceRedo=priceUndo.CreateInverse(session,priceUndoResult,Guid.NewGuid());
+        var priceRedoResult=ExecutePrice(priceRedo);
+        CheckClientPrice(62.25m);
+        _=ExecutePrice(priceRedo.CreateInverse(session,priceRedoResult,Guid.NewGuid()));
+        CheckOriginalClientPrice();
+
         Numeric(target,SqlPositionNumericField.SalePrice,"100000000000",peer);
         Check(Publish().ClientCalculation==SqlClientCalculation.FullNumericRead && !snapshot.HasExactClientBasis,
             "Out-of-proof contribution used incremental sum.");
