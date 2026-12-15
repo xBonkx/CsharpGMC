@@ -1,6 +1,6 @@
 15.12.2026 — **IN PROGRESS / ЗАНЯТО: R34.03 — s01-chat-fix-terminal-2155 (main)**; область: Fix в SqlServerShipments.cs, RequireFixedShipmentTerminal в WholeScope.cs, ShipmentFixAtomicSourceTests; не RemoveRows/Unfix и не движение вне ведомости.
 
-15.12.2026 — IN PROGRESS / CLAIM: R63.06 — s01-chat-service-entry-audit-2156; ветка main, область: штатные входы справочников, вложений, корзины, служебных записей (App/Core), статический аудит отсутствия обхода. Не резервировать чужие writer-маршруты.
+15.12.2026 — R63.06 PARTIAL / RELEASED (s01-chat-service-entry-audit-2156): на актуальном main другой агент s01-chat-service-entry-2156 занял тот же маршрут в R-ID TODO, появился коммит b645b3b3. Проверены входы People/Trash/Attachments и Core legacy admission; потенциальный gap повторного UI-допуска PeopleView.MutateAsync после await перед Task.Run и привязка retained PeopleView к исходному connection. Код не опубликован (atomic action failed; main проверен), статус не повышен. Передано владельцу активного маршрута; рабочая БД/версия/релиз не изменены. Context7 quota exhausted, сборка/SQL/WPF не выполнялись.
 
 15.12.2026 — R34.02/R34.04 PARTIAL / RELEASED (s01-chat-shipment-absence-2142): [PR #163 merged](https://github.com/xBonkx/CsharpGMC/pull/163) — global physical ID absence после всех записей в том же SQL batch, 16/16 статических сверок, 2/2 merged blobs, 6 новых неподтверждённых xUnit cases. Scoped writer/FIFO/receipt/readback/Undo и живой стенд открыты; SDK/SQL/WPF не запускались. Claim снят. [R-ID](docs/S1_REMAINING_STEPS_20261214.md).
 
