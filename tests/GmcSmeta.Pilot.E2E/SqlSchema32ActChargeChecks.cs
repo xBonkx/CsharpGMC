@@ -1726,6 +1726,39 @@ internal static class SqlSchema32ActChargeChecks
         var literalRedoAck=ExtraApplied(literalRedo);
         Check(ExtraBasis().Lines.Single(l=>l.PositionId==extraId).Formula=="=1+1","Literal extra redo failed.");
         ExtraApplied(literalRedo.CreateInverse(session,literalRedoAck,Guid.NewGuid()));
+        SqlActExtraCommand.Original LinkedExtraQuantityBasis()=>Await(
+            SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId,sectionId,captureQuantityGraph:true));
+        var linkedPrivateBefore=LinkedExtraQuantityBasis();
+        var linkedPrivateFormula="@"+annexMissing+"*0+3";
+        var linkedPrivate=SqlActExtraCommand.SetQuantity(nonce,linkedPrivateBefore,extraId,0m,
+            Guid.NewGuid(),session,linkedPrivateFormula);
+        var linkedPrivateStale=SqlActExtraCommand.SetQuantity(nonce,linkedPrivateBefore,extraId,0m,
+            Guid.NewGuid(),peer,"@"+annexMissing+"*0+4");
+        Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,linkedPrivateBefore,extraId,0m,
+            Guid.NewGuid(),session,"@"+secondExtraId+"+3"));
+        var linkedPrivateAck=ExtraApplied(linkedPrivate);
+        var linkedPrivateAfter=LinkedExtraQuantityBasis();
+        Check(linkedPrivateAfter.Positions.Single(p=>p.Id==extraId).Qty==3d &&
+            linkedPrivateAfter.Lines.Single(l=>l.PositionId==extraId) is {Qty:3d} privateLine &&
+            privateLine.Formula==linkedPrivateFormula &&
+            privateLine.Id==linkedPrivateBefore.Lines.Single(l=>l.PositionId==extraId).Id &&
+            linkedPrivateAfter.PeerLines.SequenceEqual(linkedPrivateBefore.PeerLines) &&
+            ExtraWrite(linkedPrivateStale).State==SqlWriteExecutionState.Rejected,
+            "Linked private extra quantity, identity or stale fence failed.");
+        var linkedPrivateUndo=linkedPrivate.CreateInverse(session,linkedPrivateAck,Guid.NewGuid());
+        var linkedPrivateUndoAck=ExtraApplied(linkedPrivateUndo);
+        Check(LinkedExtraQuantityBasis().Digest==linkedPrivateBefore.Digest,"Linked extra undo lost native baseline.");
+        var linkedPrivateRedo=linkedPrivateUndo.CreateInverse(session,linkedPrivateUndoAck,Guid.NewGuid());
+        var linkedPrivateRedoAck=ExtraApplied(linkedPrivateRedo);
+        Check(LinkedExtraQuantityBasis().Digest==linkedPrivateAfter.Digest,"Linked extra redo lost native result.");
+        ExtraApplied(linkedPrivateRedo.CreateInverse(session,linkedPrivateRedoAck,Guid.NewGuid()));
+        var linkedZeroSheet=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            SqlServerActs.ActSheet(conn,extraActId,linked[1],ct,transaction:tx),default));
+        var linkedZeroBasis=Await(SqlActExtraCommand.CaptureForSheetAsync(cs,nonce,linked[1],extraActId,
+            sectionId,linkedZeroSheet,linkedPrivateBefore.Header.Identity.Epoch,captureQuantityGraph:true,
+            quantityGraphTarget:extraId,quantityGraphFormula:"@"+annexMissing+"*0"));
+        Check(linkedZeroBasis.LinkedDeletionTarget==extraId && linkedZeroBasis.QuantitySources is null,
+            "Linked zero did not select the existing deletion route.");
         // Positional SMR includes native work on fixed extras, even though
         // the ordinary graph never changes their membership or amounts.
         SqlActExtraCommand.Original PosExtraBasis()=>Await(SqlActExtraCommand.CaptureOwnedSchema32Async(
@@ -1987,6 +2020,24 @@ internal static class SqlSchema32ActChargeChecks
         var sharedQtyRedoAck=ExtraApplied(sharedQtyRedo);
         Check(ExtraBasis().Digest==sharedQtyAfter.Digest,"Shared quantity redo did not restore its own change.");
         ExtraApplied(sharedQtyRedo.CreateInverse(session,sharedQtyRedoAck,Guid.NewGuid()));
+        var linkedSharedBefore=LinkedExtraQuantityBasis();
+        var linkedSharedFormula="@"+annexMissing+"*0+4.125";
+        var linkedShared=SqlActExtraCommand.SetQuantity(nonce,linkedSharedBefore,sharedId,0m,
+            Guid.NewGuid(),session,linkedSharedFormula);
+        var linkedSharedAck=ExtraApplied(linkedShared);
+        var linkedSharedAfter=LinkedExtraQuantityBasis();
+        Check(linkedSharedAfter.Positions.Single(p=>p.Id==sharedId).Qty==7.125d &&
+            linkedSharedAfter.Lines.Single(l=>l.PositionId==sharedId) is {Qty:4.125d} sharedLine &&
+            sharedLine.Formula==linkedSharedFormula &&
+            linkedSharedAfter.PeerLines.SequenceEqual(linkedSharedBefore.PeerLines),
+            "Linked shared formula changed the signed peer or aggregate.");
+        var linkedSharedUndo=linkedShared.CreateInverse(session,linkedSharedAck,Guid.NewGuid());
+        var linkedSharedUndoAck=ExtraApplied(linkedSharedUndo);
+        Check(LinkedExtraQuantityBasis().Digest==linkedSharedBefore.Digest,"Linked shared undo failed.");
+        var linkedSharedRedo=linkedSharedUndo.CreateInverse(session,linkedSharedUndoAck,Guid.NewGuid());
+        var linkedSharedRedoAck=ExtraApplied(linkedSharedRedo);
+        Check(LinkedExtraQuantityBasis().Digest==linkedSharedAfter.Digest,"Linked shared redo failed.");
+        ExtraApplied(linkedSharedRedo.CreateInverse(session,linkedSharedRedoAck,Guid.NewGuid()));
         var inconsistentShared=sharedBasis with {Positions=sharedBasis.Positions.Select(p=>
             p.Id==sharedId?p with {Qty=p.Qty+1d}:p).ToArray()};
         Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,inconsistentShared,sharedId,4m,Guid.NewGuid(),session));
