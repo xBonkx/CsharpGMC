@@ -187,4 +187,88 @@ public sealed class SqlActExtraDeleteQuantityTests
             c.Target.Id == 31 && c.Target.Field == "qty_formula" &&
             Equals(c.Desired.Value, "=2+2.0000001"));
     }
+
+    [Fact]
+    public void SharedExtraPositiveFormulaPlanPreservesSignedPeersAndRecomputesAggregate()
+    {
+        var shared = Shared with
+        {
+            Id = 40, Order = 0, Qty = 12.75d, Price = 15d, Shared = true, RemainingQty = 8.625d, SystemId = 5
+        };
+        var own = Own with { Id = 41, PositionId = 40, Qty = 4.125d, Formula = "=3+1.125" };
+        var signedPeer = new SqlActExtraCommand.PeerLine(11, 1, true, new(61, 40, 6.125d, "=6+0.125", 15d, 0d));
+        var plainPeer = new SqlActExtraCommand.PeerLine(12, 1, false, new(62, 40, 2.5d, "", 15d, 0d));
+        var evidence = new SqlActExtraCommand.FormulaDeletionEvidence(
+            [shared], [signedPeer, plainPeer], [41], null);
+        var plan = SqlActExtraCommand.BuildFormulaPlan([own], new HashSet<long> { 50 },
+            [(40, 4.75m, "=4.75", true)], evidence);
+        var edit = Assert.Single(plan.Edits);
+        Assert.Equal(40, edit.Position.Id);
+        Assert.Equal("=4.75", edit.DesiredFormula);
+        var afterPosition = Assert.IsType<SqlActExtraCommand.Position>(plan.ExpectedPosition(shared));
+        Assert.True(afterPosition.Shared);
+        Assert.Equal(13.375d, afterPosition.Qty);
+        Assert.Equal(8.625d, afterPosition.RemainingQty);
+        var afterLine = Assert.IsType<SqlActExtraCommand.Line>(plan.ExpectedLine(own));
+        Assert.Equal(4.75d, afterLine.Qty);
+        Assert.Equal("=4.75", afterLine.Formula);
+        var changes = plan.Changes().ToArray();
+        Assert.Equal(3, changes.Length);
+        Assert.DoesNotContain(changes, c => c.Target.Entity == SqlWriteEntity.ActLine &&
+            c.Target.Id is 61 or 62);
+        var after = new SqlActExtraCommand.FormulaDeletionEvidence(
+            [shared with { Qty = 13.375d }], [signedPeer, plainPeer], [41], null);
+        plan.RequireAfter(after);
+        Assert.Throws<InvalidDataException>(() => plan.RequireAfter(after with
+        {
+            Peers = [signedPeer with { Signed = false }, plainPeer]
+        }));
+        Assert.Throws<InvalidDataException>(() => plan.RequireAfter(after with
+        {
+            Peers = [signedPeer with { Line = signedPeer.Line with { Qty = 6.126d } }, plainPeer]
+        }));
+        Assert.Throws<InvalidDataException>(() => plan.RequireAfter(after with
+        {
+            Peers = [signedPeer with { Line = signedPeer.Line with { Formula = "=6+0.126" } }, plainPeer]
+        }));
+    }
+
+    [Fact]
+    public void SharedExtraLinkedFormulaPlanPreservesOtherActsAndOwnInverse()
+    {
+        var before = Shared with
+        {
+            Id = 50, Order = 0, Qty = 7.125d, Price = 15d, Shared = true, RemainingQty = 3d, SystemId = 7
+        };
+        var own = Own with { Id = 51, PositionId = 50, Qty = 4.125d, Formula = "@99*0+4.125" };
+        var peer = new SqlActExtraCommand.PeerLine(21, 1, true, new(71, 50, 3d, "=3", 15d, 0d));
+        var sources = new HashSet<long> { 99 };
+        var evidence = new SqlActExtraCommand.FormulaDeletionEvidence([before], [peer], [51], null);
+        var plan = SqlActExtraCommand.BuildFormulaPlan([own], sources,
+            [(50, 4.75m, "@99*0+4.75", true)], evidence);
+        var afterPosition = Assert.IsType<SqlActExtraCommand.Position>(plan.ExpectedPosition(before));
+        var afterLine = Assert.IsType<SqlActExtraCommand.Line>(plan.ExpectedLine(own));
+        Assert.Equal(7.75d, afterPosition.Qty);
+        Assert.Equal(4.75d, afterLine.Qty);
+        Assert.Equal("@99*0+4.75", afterLine.Formula);
+        Assert.Throws<SqlWriteDependencyException>(() => SqlActExtraCommand.BuildFormulaPlan([own], sources,
+            [(50, 4.75m, "@98*0+4.75", true)], evidence));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlActExtraCommand.BuildFormulaPlan([own], sources,
+            [(50, 4.75m, "@99*0+4.75", true)], evidence with { Positions = [before with { Qty = 7.5d }] }));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlActExtraCommand.BuildFormulaPlan([own], sources,
+            [(50, 4.75m, "@99*0+4.75", true)], evidence,
+            restoredPrivateAggregates: new Dictionary<long, double> { [50] = 7.5d }));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlActExtraCommand.BuildFormulaPlan([own], sources,
+            [(50, 4.75m, "=4+0.8", true)], evidence));
+        var afterOwn = own with { Qty = 4.75d, Formula = "@99*0+4.75" };
+        var afterShared = before with { Qty = 7.75d };
+        var undo = SqlActExtraCommand.BuildFormulaPlan([afterOwn], sources,
+            [(50, 4.125m, "@99*0+4.125", true)],
+            new SqlActExtraCommand.FormulaDeletionEvidence([afterShared], [peer], [51], null));
+        Assert.Equal(7.125d, undo.ExpectedPosition(afterShared)!.Qty);
+        var restored = Assert.IsType<SqlActExtraCommand.Line>(undo.ExpectedLine(afterOwn));
+        Assert.Equal(4.125d, restored.Qty);
+        Assert.Equal("@99*0+4.125", restored.Formula);
+        undo.RequireAfter(new SqlActExtraCommand.FormulaDeletionEvidence([before], [peer], [51], null));
+    }
 }

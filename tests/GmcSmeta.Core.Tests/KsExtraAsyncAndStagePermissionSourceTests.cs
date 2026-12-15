@@ -96,6 +96,47 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
     }
 
     [Fact]
+    public void SharedExtraQuantityAndFormulaRoutePreservesOtherActsAndUsesOwnInverse()
+    {
+        var scoped = Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
+        var start = scoped.IndexOf("private async Task CommitScopedExtraQuantityAsync(", StringComparison.Ordinal);
+        var end = scoped.IndexOf("private SqlWritePreparedCommand PrepareScopedQuantities(", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var method = scoped[start..end];
+        Assert.Contains("var linked=parsed.Formula.Contains('@') ||", method);
+        Assert.Contains("sheet.Positions.Any(p=>p.LineFormula?.Contains('@')==true);", method);
+        Assert.Contains("if(linked && displayedGraph is not null)", method);
+        Assert.Contains("target.ActId,sheet,displayedGraph,target.ScopedCursor!.ProtocolEpoch,[row.PositionId]);", method);
+        Assert.Contains("SqlActQuantityCommand.CreateFormulaOwnedSchema32(target.ScopedNonce!,graph,", method);
+        Assert.Contains("var basis=await ReadScopedExtraAsync(target,sheet,row.SystemId,", method);
+        Assert.Contains("var command=SqlActExtraCommand.SetQuantity(target.ScopedNonce!,basis,row.PositionId,", method);
+        var extra = Read("GmcSmeta.Core/Db/SqlActExtraCommand.cs");
+        Assert.Contains("var peers=original.PeerLines.Where(peer=>peer.Line.PositionId==positionId).ToArray();", extra);
+        Assert.Contains("RequireExactDeletionQuantity(p,line,peers,linkedReferencesVerified:true);", extra);
+        Assert.Contains("var newTotal=RoundNativeTotal(peers.Select(peer=>peer.Line.Qty).Append(this.qty));", extra);
+        Assert.Contains("if(shared || peers.Length!=0 || native!=this.qty)", extra);
+        Assert.Contains("!SameNativeSequence(current.PeerLines,original.PeerLines,SameNative) ||", extra);
+        Assert.Contains("!SameNativeSequence(after.PeerLines,current.PeerLines,SameNative) ||", extra);
+        Assert.Contains("if(!SameNative(saved,old with {Qty=expectedPositionQty}) || !SameNative(line,oldLine with {Qty=qty,Formula=quantityFormula}))", extra);
+        Assert.Contains("nativeInverseAggregate:original.Positions.Single(p=>p.Id==positionId).Qty", extra);
+        var graph = Read("GmcSmeta.Core/Db/SqlActExtraCommand.FormulaDeletion.cs");
+        Assert.Contains("RequireExactDeletionQuantity(position,own,others,linkedReferencesVerified:true,", graph);
+        Assert.Contains("RoundNativeTotal(others.Select(p=>p.Line.Qty).Append((double)update.Qty))", graph);
+        Assert.Contains("if(position.Shared || others.Length!=0 || update.Qty<=0.000001m ||", graph);
+        Assert.Contains("!SameNativeSequence(after.Peers,Evidence.Peers,SameNative) ||", graph);
+        var quantity = Read("GmcSmeta.Core/Db/SqlActQuantityCommand.cs");
+        Assert.Contains("SqlActExtraCommand.ReadFormulaEvidence(conn,tx,header,linked,", quantity);
+        Assert.Contains("SqlActExtraCommand.BuildFormulaPlan(original.EvidenceExtras.Select(l=>l.NativeLine).ToArray(),", quantity);
+        Assert.Contains("SqlServerActs.ApplyExistingFormulaLineCore(conn,tx,header.ActId,edit.Before.Id,", quantity);
+        Assert.Contains("extraPlan.RequireAfter(after.LinkedExtraEvidence??throw new InvalidDataException(\"Missing dependent extra readback.\"));", quantity);
+        Assert.Contains("edit.RestoredPrivateAggregate);", quantity);
+        var serverActs = Read("GmcSmeta.Core/Db/SqlServerActs.cs");
+        Assert.Contains("restoredPrivateAggregate??(double)TotalLinesFor(conn,tx,positionId)", serverActs);
+        Assert.Contains("AND (SELECT COUNT_BIG(*) FROM dbo.act_lines WHERE position_id=@id)=1", serverActs);
+        Assert.Contains("AND EXISTS(SELECT 1 FROM dbo.act_lines WHERE position_id=@id AND qty=@q)", serverActs);
+    }
+
+    [Fact]
     public void ScopedExtraOriginalReadsUseOneOverflowRowAndRejectIncompleteEvidence()
     {
         var code = Read("GmcSmeta.Core/Db/SqlActExtraCommand.cs");
