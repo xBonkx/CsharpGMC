@@ -45,7 +45,8 @@ internal sealed class SqlWriteQueueMode
         // Only a coherent terminal result can leave the dispatch boundary.
         // Never expose a foreign or incomplete receipt as a confirmed outcome
         // alongside an unknown-COMMIT flag, even to a caller inspecting only Result.
-        if (result is null || !result.HasConsistentEvidence)
+        if (result is null || !result.HasConsistentEvidence ||
+            result.Conflict is { } conflict && !conflict.MatchesIntent(command.Intent))
             result = new(SqlWriteExecutionState.Unconfirmed, errorType: "InvalidExecutionResult");
         policy.Observe(command, result);
         if (result.State == SqlWriteExecutionState.ConfirmedApplied)
