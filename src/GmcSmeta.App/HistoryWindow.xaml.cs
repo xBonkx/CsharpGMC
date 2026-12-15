@@ -26,19 +26,23 @@ public partial class HistoryWindow : Window
     private bool _historyLoaded;
     private CancellationTokenSource? _loadCancellation;
     private readonly Func<bool>? _scopedContextCurrent;
+    private readonly Func<SqlWriteFeedCursor?>? _scopedCursor;
 
     public HistoryWindow(string connectionString, long? contractId = null)
-        : this(connectionString, contractId, null, null, null) { }
+        : this(connectionString, contractId, null, null, null, null) { }
 
     internal HistoryWindow(string connectionString, long? contractId, string? nonce,
-        SqlWriteFeedCursor? displayed, Func<bool>? scopedContextCurrent)
+        SqlWriteFeedCursor? displayed, Func<bool>? scopedContextCurrent, Func<SqlWriteFeedCursor?>? scopedCursor)
     {
         if (nonce is not null)
         {
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, nonce);
             ArgumentNullException.ThrowIfNull(scopedContextCurrent);
+            ArgumentNullException.ThrowIfNull(scopedCursor);
+            if (displayed is not { IsPartial: false }) throw new ArgumentException("Exact history cursor required.", nameof(displayed));
         }
         _scopedContextCurrent = scopedContextCurrent;
+        _scopedCursor = scopedCursor;
         _searchTimer = GridSearchDebounce.Create(ApplyFilter, () => _historyLoaded && IsLoaded);
         InitializeComponent();
 
@@ -54,6 +58,16 @@ public partial class HistoryWindow : Window
         string? nonce, SqlWriteFeedCursor? displayed)
     {
         if (_historyLoaded || _loadCancellation is not null || !CheckHistoryContext()) return;
+        if (nonce is not null)
+        {
+            var live = _scopedCursor?.Invoke();
+            if (live?.IsCompletedContinuationOf(displayed) != true)
+            {
+                SubtitleText.Text = "Контекст документа изменился. Откройте историю повторно.";
+                return;
+            }
+            displayed = live;
+        }
         using var cancellation = new CancellationTokenSource();
         _loadCancellation = cancellation;
         var token = cancellation.Token;
@@ -61,12 +75,12 @@ public partial class HistoryWindow : Window
         {
             var snapshot = await Task.Run(() =>
             {
-                var data = nonce is not null
+                var (data, cursor) = nonce is not null
                     ? SqlServerHistory.ReadOwnedSchema32OnWorker(connectionString, nonce, contractId, displayed, token: token)
-                    : SqlServerHistory.ReadSnapshot(connectionString, contractId, token: token);
+                    : (SqlServerHistory.ReadSnapshot(connectionString, contractId, token: token), (SqlWriteFeedCursor?)null);
                 var scope = data.Scope;
                 if (contractId.HasValue && scope is null)
-                    return (Scope: scope, Rows: Array.Empty<Row>());
+                    return (Scope: scope, Rows: Array.Empty<Row>(), Cursor: cursor);
                 var prefixes = scope is null ? Array.Empty<string>() : new[]
                 {
                     $"{scope.Title} / ",
@@ -80,10 +94,16 @@ public partial class HistoryWindow : Window
                     token.ThrowIfCancellationRequested();
                     rows[i] = new Row(entries[i], prefixes);
                 }
-                return (Scope: scope, Rows: rows);
+                return (Scope: scope, Rows: rows, Cursor: cursor);
             }, token);
             if (token.IsCancellationRequested || !IsLoaded) return;
             if (!CheckHistoryContext()) return;
+            if (nonce is not null && (snapshot.Cursor?.IsCompletedContinuationOf(displayed) != true ||
+                !snapshot.Cursor.IsCompletedContinuationOf(_scopedCursor?.Invoke())))
+            {
+                SubtitleText.Text = "Контекст документа изменился. Откройте историю повторно.";
+                return;
+            }
             var scope = snapshot.Scope;
             if (contractId.HasValue && scope is null)
             {
