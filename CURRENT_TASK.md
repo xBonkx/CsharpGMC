@@ -1,3 +1,5 @@
+15.12.2026 — IN PROGRESS / CLAIM: R25.02 — s01-r2502-clear-supplier-1215-2222 (main; existing Materials/Procurement supplier clear paths, exact native NULL, receipt/readback/own inverse; no unrelated price or group changes).
+
 15.12.2026 — IN PROGRESS / CLAIM: R03.04 — s01-r0304-focus-1215 (main; shared extra quantity/formula ordinary route, SqlActQuantityCommand.cs, SqlActExtraCommand.cs, SqlActExtraCommand.FormulaDeletion.cs, SqlSchema32ActChargeChecks.cs, existing extra Act source/unit tests and docs; no private R03.03, no special/stage forms R06/R07, no UI redesign).
 
 15.12.2026 — GRID-UNIFY-01.02/.03 PARTIAL: Вставка в отсоединённом предпросмотре закупок проверяет ту же привязку и отсутствие нового редактора после commit текущей ячейки. После refresh восстанавливает точный якорь и выделение общего fence вместо Clear; при rebind/reset во время выделения устаревшие действия прекращаются. SQL и writers не менялись. RED новой source-регрессии, затем 69/69 адресных xUnit; App.Checks cross-target Release 99 предупреждений, 0 ошибок. WPF smoke добавлен и собран, фактическое исполнение WPF/SQL не проводилось. [Подробности](docs/GRID_UNIFY_TODO_20261213.md).
