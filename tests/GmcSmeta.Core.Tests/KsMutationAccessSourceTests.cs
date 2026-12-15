@@ -2,10 +2,10 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class KsMutationAccessSourceTests
 {
-    private static string Source(string name)
+    private static string Source(string name, string project = "GmcSmeta.App")
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
-        var path = Path.Combine("src", "GmcSmeta.App", name);
+        var path = Path.Combine("src", project, name);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, path)))
             root = root.Parent;
         Assert.NotNull(root);
@@ -92,6 +92,14 @@ public sealed class KsMutationAccessSourceTests
         var read=create.IndexOf("CaptureCreationAsync(cs,nonce,cid,cursor)",commit,StringComparison.Ordinal);
         Assert.True(capture>=0 && commit>capture && read>commit);
         Assert.Contains("finally { _openingScopedCreation=false; }",create);
+        var lifecycle=Source("Db/SqlActLifecycleCommand.cs", "GmcSmeta.Core");
+        var peerBefore=lifecycle.IndexOf("ReadNativeDeletionLines(conn,tx,0,peerLineCount,agreementId:creation.AgreementId)",StringComparison.Ordinal);
+        var insert=lifecycle.IndexOf("SqlServerActs.ApplyCreate",peerBefore,StringComparison.Ordinal);
+        var peerAfter=lifecycle.IndexOf("ReadNativeDeletionLines(conn,tx,id,peerLineCount,agreementId:creation.AgreementId)",insert,StringComparison.Ordinal);
+        Assert.True(peerBefore>=0 && insert>peerBefore && peerAfter>insert);
+        Assert.Contains("writer.Write(agreementId.HasValue?0L:actId)",lifecycle);
+        Assert.Contains("AND c.kind IN (N'main',N'dop') AND a.id<>@act",lifecycle);
+        Assert.Contains("created.Total!=0m || created.Ks3Net!=0m || created.Vat!=0m",lifecycle);
         var tree=Source("AllContractActsWindow.Selection.cs");
         Assert.Contains("return new(scope,document,cursor)",tree);
         Assert.Contains("ReferenceEquals(target.Cursor,_scopedCursor)",tree);
