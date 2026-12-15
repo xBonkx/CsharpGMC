@@ -76,5 +76,41 @@ public sealed class ContextMenuOpeningIoSourceTests
         Assert.Contains("if(!WorkspaceModules.PtoAvailable) { InitializePtoMenu(); return; }", pto);
         Assert.Contains("PtoUserSettings.Enabled=PtoModeToggle.IsChecked", pto);
         Assert.Contains("PtoModeVisibility=PtoMenuItem.Visibility=", pto);
+        // Hiding a command is not sufficient: direct and card handlers must
+        // still reach an availability guard before constructing the window.
+        var modules = Source("WorkspaceModules.cs");
+        foreach (var feature in new[] { "Pto", "Passports", "Metal" })
+            Assert.Contains($"public static bool {feature}Available => false;", modules);
+        Assert.True(action.IndexOf("(pto && (!WorkspaceModules.PtoAvailable", StringComparison.Ordinal) <
+                    action.IndexOf("new PtoWindow(", StringComparison.Ordinal));
+        var cardStart = code.IndexOf("private void CardPto_Click(", StringComparison.Ordinal);
+        var cardEnd = code.IndexOf("private bool CardDocumentCurrent(", cardStart, StringComparison.Ordinal);
+        Assert.True(cardStart >= 0 && cardEnd > cardStart);
+        Assert.Contains("OpenContractDocuments(doc, true)", code[cardStart..cardEnd]);
+        var ptoLaunch = pto.IndexOf("private void Pto_Click(", StringComparison.Ordinal);
+        Assert.True(ptoLaunch >= 0);
+        var ptoBody = pto[ptoLaunch..];
+        Assert.Contains("if(!WorkspaceModules.PtoAvailable)return;", ptoBody);
+        Assert.True(ptoBody.IndexOf("if(!WorkspaceModules.PtoAvailable)return;", StringComparison.Ordinal) <
+                    ptoBody.IndexOf("new PtoWindow(", StringComparison.Ordinal));
+        var objectTools = Source("MainWindow.Passports.cs");
+        Assert.Contains("if (!WorkspaceModules.PassportsAvailable) return;", objectTools);
+        Assert.True(objectTools.IndexOf("if (!WorkspaceModules.PassportsAvailable) return;", StringComparison.Ordinal) <
+                    objectTools.IndexOf("new PassportsWindow(", StringComparison.Ordinal));
+        Assert.Contains("if (WorkspaceModules.PtoAvailable && PtoUserSettings.Enabled)", objectTools);
+        Assert.True(objectTools.IndexOf("if (WorkspaceModules.PtoAvailable && PtoUserSettings.Enabled)", StringComparison.Ordinal) <
+                    objectTools.IndexOf("new PtoWindow(", StringComparison.Ordinal));
+        Assert.Contains("if (WorkspaceModules.PassportsAvailable && mode != NavigationMode.Contracts)", code);
+        var metal = Source("MainWindow.Metal.cs");
+        Assert.Contains("if (!WorkspaceModules.MetalAvailable) return;", metal);
+        foreach (var launch in new[] { "new MetalRegisterWindow(", "new MetalWarehouseWindow(" })
+        {
+            Assert.Contains(launch, metal);
+            Assert.True(metal.IndexOf("if (!WorkspaceModules.MetalAvailable) return;", StringComparison.Ordinal) <
+                        metal.IndexOf(launch, StringComparison.Ordinal));
+        }
+        // These are active independent services, not deferred PTO/metal/passports.
+        foreach (var service in new[] { "new LettersWindow(", "new PeopleWindow(", "new OrdersWindow(" })
+            Assert.Contains(service, objectTools);
     }
 }
