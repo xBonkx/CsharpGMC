@@ -19,14 +19,81 @@ public sealed class AgreementCardReadRoundtripSourceTests
         var cancel = card.IndexOf("page._ordinaryScopedCardRead?.Cancel();", StringComparison.Ordinal);
         Assert.True(closed >= 0 && cancel > closed);
         Assert.Contains("page._ownedModalClosed = true;", card[closed..cancel]);
-        Assert.Contains("if (ordinaryScopedRead && _ownedModalClosed) return false;", card);
+        Assert.Contains("IsLoaded && !_ownedModalClosed", card);
+        Assert.Contains("if (!CardVisitCurrent(visit) || _loadingCard", card);
         var load = card[card.IndexOf("private async Task<bool> LoadCard", StringComparison.Ordinal)..];
         Assert.True(load.IndexOf("try", StringComparison.Ordinal) < load.IndexOf("Fields.IsEnabled = SaveButton.IsEnabled = false;", StringComparison.Ordinal));
         Assert.Contains("_scopedNonce is not null && validateReadback is null && readScopedCard is null", card);
         Assert.Contains("token: readToken, displayed: _scopedLaunchCursor", card);
-        Assert.Contains("if (readToken.IsCancellationRequested || !IsLoaded", card);
+        Assert.Contains("!readToken.IsCancellationRequested && CardVisitCurrent(visit)", card);
         Assert.Contains("catch (OperationCanceledException) when (readToken.IsCancellationRequested)", card);
         Assert.Contains("_ordinaryScopedCardRead = null;", card);
+    }
+
+
+    [Fact]
+    public void CardPublicationPinsVisitAcrossAwaitAndReentrantBindingAndKeepsPendingReceipts()
+    {
+        var card = Source("AgreementCardView.xaml.cs", "GmcSmeta.App");
+        Assert.Contains("Unloaded += (_, _) => ++_cardVisit;", card);
+        Assert.Contains("_cardVisit == visit", card);
+        var load = card[card.IndexOf("private async Task<bool> LoadCard", StringComparison.Ordinal)..
+            card.IndexOf("private void SetSelectionOnly", StringComparison.Ordinal)];
+        var stages = new[]
+        {
+            "var visit = _cardVisit;",
+            "if (!CardVisitCurrent(visit)",
+            "bool Current()",
+            "Fields.IsEnabled = SaveButton.IsEnabled = false;",
+            "if (!Current()) return false;",
+            "await SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async",
+            "if (!Current()) return false;",
+            "validateReadback?.Invoke(snapshot);",
+            "if (!Current()) return false;",
+            "_snapshot = snapshot;",
+            "SourceGrid.ItemsSource = snapshot.Documents;",
+            "if (!Current()) return false;",
+            "TagBox.SelectedValue = p.Form;",
+            "if (!Current()) return false;",
+            "InitializeLegal(snapshot);",
+            "if (!Current()) return false;",
+            "SetSelectionOnly(snapshot.RequiresLegalSelection);",
+            "if (!Current()) return false;",
+            "Fields.IsEnabled = true;",
+            "if (!Current()) return false;",
+            "SaveButton.IsEnabled = LegacyCardCurrent()",
+            "if (!Current()) return false;",
+            "published = Current();",
+            "if (!published)",
+            "_snapshot = null;",
+            "_ownedLegalCreateBasis = null;",
+            "Fields.IsEnabled = SaveButton.IsEnabled = false;",
+            "_loadingCard = false;"
+        };
+        var next = 0;
+        foreach (var stage in stages)
+        {
+            var found = load.IndexOf(stage, next, StringComparison.Ordinal);
+            Assert.True(found >= 0, stage);
+            next = found + stage.Length;
+        }
+        Assert.DoesNotContain("ClearPendingPdf", load);
+        Assert.DoesNotContain("_ownedLegalCreatePending = null", load);
+        Assert.DoesNotContain("_pendingPdfResult = null", load);
+    }
+
+    [Fact]
+    public void LegacyCardDoesNotPublishSaveOrFolderFromAnEarlierVisit()
+    {
+        var card = Source("AgreementCardView.xaml.cs", "GmcSmeta.App");
+        var save = card[card.IndexOf("private async void Save_Click", StringComparison.Ordinal)..
+            card.IndexOf("private bool HasUnsavedChanges", StringComparison.Ordinal)];
+        Assert.Contains("var visit = _cardVisit;", save);
+        Assert.Contains("!CardVisitCurrent(visit) || !ReferenceEquals(snapshot, _snapshot)", save);
+        Assert.Contains("if (!CardVisitCurrent(visit)) return;\n        if (await LoadCard(savedLegalId))", save.Replace("\r\n", "\n"));
+        Assert.Contains("if (CardVisitCurrent(visit)) Saved?.Invoke();", save);
+        Assert.Contains("dialog.ShowDialog(Window.GetWindow(this)) == true && CardVisitCurrent(visit)", card);
+        Assert.Contains("ReferenceEquals(snapshot, _snapshot) && !_saving && !_loadingCard", card);
     }
 
     [Fact]

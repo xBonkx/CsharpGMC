@@ -20,6 +20,9 @@ public partial class AgreementCardView : UserControl
     private bool _loadingCard;
     private CancellationTokenSource? _ordinaryScopedCardRead;
     private bool _ownedModalClosed;
+    private long _cardVisit;
+    private bool CardVisitCurrent(long visit) => _cardVisit == visit &&
+        (_scopedNonce is null ? LegacyCardCurrent() : IsLoaded && !_ownedModalClosed);
     private bool HasPendingOwnedCardOutcome =>
         _saving || _pendingPdf is not null || _ownedLegalCreatePending is not null;
     public event Action? BackRequested;
@@ -41,6 +44,7 @@ public partial class AgreementCardView : UserControl
         _initialLegalId = legalId;
         InitializeComponent();
         Loaded += LoadOnce;
+        Unloaded += (_, _) => ++_cardVisit;
     }
 
     // Isolated fixture entry until the ordinary card writer/startup is ported.
@@ -83,28 +87,33 @@ public partial class AgreementCardView : UserControl
         Action<SqlServerWorkspace.AgreementCardSnapshot>? validateReadback = null,
         Func<Task<SqlServerWorkspace.AgreementCardSnapshot>>? readScopedCard = null)
     {
-        if ((_scopedNonce is null && !LegacyCardCurrent()) || _loadingCard || (_pendingPdf is not null &&
+        var visit = _cardVisit;
+        if (!CardVisitCurrent(visit) || _loadingCard || (_pendingPdf is not null &&
             (_pendingPdfResult is null || validateReadback is null))) return false;
         // A modal close can abandon ordinary reads, not mandatory post-write verification.
         var ordinaryScopedRead = _scopedNonce is not null && validateReadback is null && readScopedCard is null;
-        if (ordinaryScopedRead && _ownedModalClosed) return false;
         using var ordinaryRead = ordinaryScopedRead ? new CancellationTokenSource() : null;
         _loadingCard = true;
         _ordinaryScopedCardRead = ordinaryRead;
         var readToken = ordinaryRead?.Token ?? CancellationToken.None;
+        bool Current() => !readToken.IsCancellationRequested && CardVisitCurrent(visit);
+        var published = false;
         try
         {
             _snapshot = null; // never retain writable stale identity after failed load
+            _ownedLegalCreateBasis = null;
             Fields.IsEnabled = SaveButton.IsEnabled = false;
             StatusText.Text = "Загрузка реквизитов…";
+            if (!Current()) return false;
             readToken.ThrowIfCancellationRequested();
             var snapshot = _scopedNonce is { } nonce
                 ? (readScopedCard is null
                     ? await SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async(_connection, nonce, _objectId, legalId, token: readToken, displayed: _scopedLaunchCursor)
                     : await readScopedCard())
                 : await Task.Run(() => SqlServerWorkspace.ReadAgreementCard(_connection, _objectId, legalId));
-            if (readToken.IsCancellationRequested || !IsLoaded || (_scopedNonce is null && !LegacyCardCurrent())) return false;
+            if (!Current()) return false;
             validateReadback?.Invoke(snapshot);
+            if (!Current()) return false;
             _ownedLegalCreateBasis = snapshot.OwnedLegalCreateBasis;
             _ownedLegalCreateDraft = false;
             _snapshot = snapshot;
@@ -119,6 +128,7 @@ public partial class AgreementCardView : UserControl
                 ? "Единые реквизиты не подтверждены. Проверьте номера, даты, подрядчиков и основания ДС в списке ниже."
                 : "Общие номер, дата и подрядчик подтверждены реквизитами приложений.";
             SourceGrid.ItemsSource = snapshot.Documents;
+            if (!Current()) return false;
             SourceExpander.IsExpanded = agreement is null;
             SourceExpander.Visibility = snapshot.Documents.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
             if (snapshot.Documents.Count == 0 && !snapshot.LegalEnabled)
@@ -130,6 +140,7 @@ public partial class AgreementCardView : UserControl
             NoteBox.Text = p.Note;
             TagBox.ItemsSource = snapshot.Tags;
             TagBox.SelectedValue = p.Form;
+            if (!Current()) return false;
             CustomerFullBox.Text = v.CustomerFull;
             SiteFullBox.Text = v.SiteFull;
             CustOrgBox.Text = v.CustomerOrganization;
@@ -141,31 +152,49 @@ public partial class AgreementCardView : UserControl
             SecondNameBox.Text = v.SecondName;
             WorkTitleBox.Text = v.WorkTitle;
             WorksStartBox.Text = v.WorksStart;
+            if (!Current()) return false;
             InitializeLegal(snapshot);
-            Fields.IsEnabled = true;
-            SaveButton.IsEnabled = LegacyCardCurrent() && !snapshot.RequiresLegalSelection;
+            if (!Current()) return false;
+            // Bind the read-only policy before the page can accept input again.
             SetSelectionOnly(snapshot.RequiresLegalSelection);
+            if (!Current()) return false;
+            Fields.IsEnabled = true;
+            if (!Current()) return false;
+            SaveButton.IsEnabled = LegacyCardCurrent() && !snapshot.RequiresLegalSelection;
+            if (!Current()) return false;
             StatusText.Text = snapshot.RequiresLegalSelection
                 ? "Выберите юридический договор или явно создайте новый. Сохранение пока недоступно."
                 : _scopedNonce is not null ? (_ownedLegalCreateBasis is not null
                     ? "Тестовый режим S-01: можно создать первый юридический договор."
                     : "Тестовый режим S-01: регистрация и открытие PDF; реквизиты только для чтения.")
                 : "Изменения вступят в силу после сохранения. Переход на другую карточку отменяет несохранённые правки.";
-            return true;
+            published = Current();
+            return published;
         }
         catch (OperationCanceledException) when (readToken.IsCancellationRequested) { return false; }
         catch (Exception ex)
         {
-            if (readToken.IsCancellationRequested) return false;
-            _snapshot = null;
-            Fields.IsEnabled = SaveButton.IsEnabled = false;
-            if (IsLoaded) StatusText.Text = "Не удалось загрузить: " + ex.Message;
+            if (Current()) StatusText.Text = "Не удалось загрузить: " + ex.Message;
             return false;
         }
         finally
         {
-            _ordinaryScopedCardRead = null;
-            _loadingCard = false;
+            try
+            {
+                if (!published)
+                {
+                    // A reentrant UI event can invalidate the visit during binding.
+                    // Revoke only the unaccepted display; pending receipts are retained.
+                    _snapshot = null;
+                    _ownedLegalCreateBasis = null;
+                    Fields.IsEnabled = SaveButton.IsEnabled = false;
+                }
+            }
+            finally
+            {
+                _ordinaryScopedCardRead = null;
+                _loadingCard = false;
+            }
         }
     }
 
@@ -218,7 +247,8 @@ public partial class AgreementCardView : UserControl
             if (_ownedLegalCreateDraft && _ownedLegalCreatePending is null) await RunOwnedLegalCreateAsync();
             return;
         }
-        if (!LegacyCardCurrent() || _saving || _loadingCard || _snapshot is not { } snapshot || snapshot.RequiresLegalSelection || !SaveButton.IsEnabled) return;
+        var visit = _cardVisit;
+        if (!CardVisitCurrent(visit) || _saving || _loadingCard || _snapshot is not { } snapshot || snapshot.RequiresLegalSelection || !SaveButton.IsEnabled) return;
         var properties = ReadProperties();
         var print = ReadPrint(snapshot.Print);
         var legal = ReadLegal(print);
@@ -235,29 +265,29 @@ public partial class AgreementCardView : UserControl
         long? savedLegalId;
         try
         {
-            if (!LegacyCardCurrent() || !ReferenceEquals(snapshot, _snapshot)) return;
+            if (!CardVisitCurrent(visit) || !ReferenceEquals(snapshot, _snapshot)) return;
             savedLegalId = await Task.Run(() => SqlServerWorkspace.SaveAgreementCard(_connection, _objectId, properties, print, snapshot.Revision, legal, snapshot));
         }
         catch (System.Data.DBConcurrencyException ex)
         {
             // Keep the submitted values visible; do not load over them or retry
             // against a newly substituted revision.
-            if (IsLoaded) StatusText.Text = "Реквизиты не сохранены: " + ex.Message + " Введённые данные оставлены на экране.";
+            if (CardVisitCurrent(visit)) StatusText.Text = "Реквизиты не сохранены: " + ex.Message + " Введённые данные оставлены на экране.";
             return;
         }
         catch (Exception ex)
         {
-            if (IsLoaded) StatusText.Text = "Сохранение не подтверждено: " + ex.Message + ". Вернитесь к карточке и откройте реквизиты заново.";
+            if (CardVisitCurrent(visit)) StatusText.Text = "Сохранение не подтверждено: " + ex.Message + ". Вернитесь к карточке и откройте реквизиты заново.";
             return;
         }
         finally { _saving = false; }
         // Read the exact saved identity, including a newly inserted legal card.
-        if (!LegacyCardCurrent()) return;
+        if (!CardVisitCurrent(visit)) return;
         if (await LoadCard(savedLegalId))
         {
-            if (LegacyCardCurrent()) Saved?.Invoke();
+            if (CardVisitCurrent(visit)) Saved?.Invoke();
         }
-        else if (IsLoaded)
+        else if (CardVisitCurrent(visit))
             StatusText.Text = "Реквизиты сохранены, но перечитывание не удалось. Откройте карточку заново.";
     }
 
@@ -266,7 +296,7 @@ public partial class AgreementCardView : UserControl
 
     private void EditDocument_Click(object sender, RoutedEventArgs e)
     {
-        if (_scopedNonce is not null || _saving || _loadingCard || _snapshot is null || sender is not Button { DataContext: SqlServerWorkspace.AgreementCardDocument { CanEdit: true } source }) return;
+        if (!LegacyCardCurrent() || _saving || _loadingCard || _snapshot is null || sender is not Button { DataContext: SqlServerWorkspace.AgreementCardDocument { CanEdit: true } source }) return;
         if (HasUnsavedChanges())
         {
             StatusText.Text = "Сначала сохраните общие реквизиты или вернитесь к карточке без сохранения.";
@@ -277,19 +307,23 @@ public partial class AgreementCardView : UserControl
 
     private void Back_Click(object sender, RoutedEventArgs e)
     {
-        if (_saving || _loadingCard || _pendingPdf is not null) return;
+        var visit = _cardVisit;
+        if (!CardVisitCurrent(visit) || _saving || _loadingCard || _pendingPdf is not null) return;
         if (_scopedNonce is null && HasUnsavedChanges() &&
             MessageBox.Show(Window.GetWindow(this), "Вернуться без сохранения изменений?", "Реквизиты",
                 MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-        BackRequested?.Invoke();
+        if (CardVisitCurrent(visit)) BackRequested?.Invoke();
     }
 
     private void Browse_Click(object sender, RoutedEventArgs e)
     {
-        if (_scopedNonce is not null || _snapshot is not { RequiresLegalSelection: false } || _saving || _loadingCard) return;
+        var visit = _cardVisit;
+        if (!LegacyCardCurrent() || _snapshot is not { RequiresLegalSelection: false } snapshot || _saving || _loadingCard) return;
         var dialog = new OpenFolderDialog { Title = "Папка документов", Multiselect = false };
         if (System.IO.Path.IsPathFullyQualified(FolderBox.Text) && !FolderBox.Text.StartsWith(@"\\"))
             dialog.InitialDirectory = FolderBox.Text;
-        if (dialog.ShowDialog(Window.GetWindow(this)) == true) FolderBox.Text = dialog.FolderName;
+        if (dialog.ShowDialog(Window.GetWindow(this)) == true && CardVisitCurrent(visit) &&
+            ReferenceEquals(snapshot, _snapshot) && !_saving && !_loadingCard)
+            FolderBox.Text = dialog.FolderName;
     }
 }
