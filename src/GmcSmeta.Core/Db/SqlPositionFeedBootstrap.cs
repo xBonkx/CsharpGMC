@@ -162,7 +162,7 @@ internal static class SqlFeedSnapshot
         return CaptureSchema32ReadCursor(conn, tx, token, displayed, out _);
     }
 
-    private static SqlWriteFeedCursor CaptureSchema32ReadCursor(SqlConnection conn, SqlTransaction tx,
+    internal static SqlWriteFeedCursor CaptureSchema32ReadCursor(SqlConnection conn, SqlTransaction tx,
         CancellationToken token, SqlWriteFeedCursor? displayed, out long minimum)
     {
         var current=SqlWriteNotificationFeed.CaptureCursor(conn,tx,out minimum,token,requireCompleteGuardCoverage:true);
