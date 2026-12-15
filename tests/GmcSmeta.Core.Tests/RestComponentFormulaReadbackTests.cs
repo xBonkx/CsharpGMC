@@ -50,6 +50,9 @@ public sealed class RestComponentFormulaReadbackTests
         Assert.Contains("saved.Id != expectedId", stages);
         Assert.Contains("!MatchesNativeStageChildQuantity(saved.NativeQuantity, (double)wanted)", stages);
         Assert.Contains("var affected = SqlDmlCount.Execute(update);", stages);
+        Assert.Contains("RequireNoAllocationCascade(conn, tx, rowId, capturePhysicalIds: true)", stages);
+        Assert.Contains("VerifyScopedRemovedAllocationRows(conn, tx, removedRows!);", stages);
+        Assert.Contains("VerifyScopedRemovedAllocationSections(conn, tx, removedSections!);", stages);
 
         var proof = File.ReadAllText(Path.ChangeExtension(stagesPath, ".RestReadback.cs"));
         var refresh = proof.IndexOf("var wroteMoney = RefreshMoney", StringComparison.Ordinal);

@@ -580,7 +580,7 @@ public static partial class SqlServerStages
 
     // Scoped deletion must not sweep unrelated empty sections. Only the
     // affected, still-empty, uncustomized derived section may be pruned.
-    private static void DropScopedEmptySystem(SqlConnection conn, SqlTransaction tx, long fullId,
+    private static bool DropScopedEmptySystem(SqlConnection conn, SqlTransaction tx, long fullId,
         long stageId, long systemId)
     {
         using var cmd = new SqlCommand("""
@@ -596,8 +596,10 @@ public static partial class SqlServerStages
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
         cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
         cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = systemId;
-        if (SqlDmlCount.Execute(cmd) is < 0 or > 1)
+        var affected = SqlDmlCount.Execute(cmd);
+        if (affected is < 0 or > 1)
             throw new DBConcurrencyException("Не подтверждён состав удаляемых разделов.");
+        return affected == 1;
     }
 
     // ---------------------------------------------------------------- таблица и остаток
@@ -1101,6 +1103,8 @@ public static partial class SqlServerStages
         var fieldSync = new List<(long Destination, long Source)>(250);
         var emptied = verifyMoney ? new HashSet<long>() : null;
         var createdRoots = verifyMoney ? new Dictionary<long, long>() : null;
+        var removedRows = verifyMoney ? new HashSet<long>() : null;
+        var removedSections = verifyMoney ? new List<long>() : null;
         foreach (var row in rows)
         {
             var want = StageAllocationCommandPolicy.ComputedRest(row.Rest);
@@ -1165,7 +1169,8 @@ public static partial class SqlServerStages
         if (emptied is not null)
         {
             foreach (var systemId in emptied.OrderBy(id => id))
-                DropScopedEmptySystem(conn, tx, fullId, restId, systemId);
+                if (DropScopedEmptySystem(conn, tx, fullId, restId, systemId))
+                    removedSections!.Add(systemId);
         }
         else if (changed > 0) DropEmptySystems(conn, tx, restId);
         if (verifyMoney)
@@ -1189,15 +1194,23 @@ public static partial class SqlServerStages
             if (actual.Count != expectedCount)
                 throw new InvalidDataException("Не подтверждён состав остатка.");
             changed += RepairAndConfirmRestRefresh(conn, tx, fullId, restId, rows, actual, afterRestMoney);
+            VerifyScopedRemovedAllocationRows(conn, tx, removedRows!);
+            VerifyScopedRemovedAllocationSections(conn, tx, removedSections!);
         }
         else RefreshMoney(conn, tx, fullId, restId);
         return changed;
 
         void DropRestRow(long rowId)
         {
-            var proof = verifyMoney ? RequireNoAllocationCascade(conn, tx, rowId) : null;
+            var proof = verifyMoney ? RequireNoAllocationCascade(conn, tx, rowId, capturePhysicalIds: true) : null;
+            if (proof is not null)
+            {
+                foreach (var id in proof.PhysicalIds!)
+                    if (removedRows!.Count >= SqlWriteBinaryCodec.MaxItems || !removedRows.Add(id))
+                        throw new SqlWriteDependencyException("Состав удаления остатка превышает допустимый пакет или неоднозначен.");
+                emptied!.Add(proof.SystemId);
+            }
             DropStageRow(conn, tx, rowId, proof);
-            if (proof is not null) emptied!.Add(proof.SystemId);
         }
     }
 

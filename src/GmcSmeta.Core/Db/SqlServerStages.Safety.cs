@@ -138,9 +138,10 @@ public static partial class SqlServerStages
     // A structural scoped allocation may not delete another person's
     // uncommitted procurement/issue data. The legacy cascade remains behind
     // its original document guard until its exact structural receipt exists.
-    private sealed record ScopedRemoval(long SystemId, int Children);
+    private sealed record ScopedRemoval(long SystemId, int Children, long[]? PhysicalIds = null);
 
-    private static ScopedRemoval RequireNoAllocationCascade(SqlConnection conn, SqlTransaction tx, long rowId)
+    private static ScopedRemoval RequireNoAllocationCascade(SqlConnection conn, SqlTransaction tx, long rowId,
+        bool capturePhysicalIds = false)
     {
         using var cmd = new SqlCommand("SELECT root.system_id,(SELECT COUNT(*) FROM dbo.positions WHERE parent_id=@id), " +
             "CASE WHEN EXISTS(SELECT 1 FROM dbo.procurement WHERE position_id IN " +
@@ -151,12 +152,32 @@ public static partial class SqlServerStages
             "AND child.system_id<>root.system_id) OR EXISTS(SELECT 1 FROM dbo.positions child " +
             "WHERE child.parent_id IN (SELECT id FROM dbo.positions WHERE parent_id=@id)) " +
             "THEN 1 ELSE 0 END FROM dbo.positions root WHERE root.id=@id AND root.parent_id IS NULL", conn, tx);
+        if (capturePhysicalIds)
+            cmd.CommandText += "; SELECT id FROM dbo.positions WHERE id=@id OR parent_id=@id ORDER BY id;";
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = rowId;
         using var reader = cmd.ExecuteReader();
         if (!reader.Read() || reader.GetInt32(2) != 0)
             throw new SqlWriteDependencyException("У позиции этапа есть связанные закупки, выдачи или внешние ссылки; удаление требует отдельного подтверждения.");
         var proof = new ScopedRemoval(SqlInteger.ReadInt64(reader, 0), reader.GetInt32(1));
-        if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Неоднозначный состав удаляемой позиции.");
+        if (reader.Read()) throw new InvalidDataException("Неоднозначный состав удаляемой позиции.");
+        if (capturePhysicalIds)
+        {
+            if (!reader.NextResult() || reader.FieldCount != 1 || reader.GetName(0) != "id" ||
+                proof.Children < 0 || proof.Children >= SqlWriteBinaryCodec.MaxItems)
+                throw new InvalidDataException("Не подтверждён состав удаляемых строк остатка.");
+            var ids = new List<long>();
+            while (reader.Read())
+            {
+                var id = SqlInteger.ReadInt64(reader, 0);
+                if (id <= 0 || ids.Count > proof.Children || ids.Count != 0 && id <= ids[^1])
+                    throw new InvalidDataException("Неоднозначный ID удаляемой строки остатка.");
+                ids.Add(id);
+            }
+            if (ids.Count != proof.Children + 1 || !ids.Contains(rowId))
+                throw new InvalidDataException("Не подтверждён состав удаляемых строк остатка.");
+            proof = proof with { PhysicalIds = ids.ToArray() };
+        }
+        if (reader.NextResult()) throw new InvalidDataException("Неоднозначный состав удаляемой позиции.");
         return proof;
     }
 
