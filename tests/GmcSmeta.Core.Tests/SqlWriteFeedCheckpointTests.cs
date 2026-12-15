@@ -101,6 +101,21 @@ public sealed class SqlWriteFeedCheckpointTests
             SHA256.HashData(impossible.AsSpan(0, 73)).CopyTo(impossible, 73);
             Assert.Throws<InvalidDataException>(() => SqlWriteFeedCheckpointCodec.Decode(impossible));
         }
+        // Reject noncanonical continuation fields even if a damaged image has
+        // a matching checksum. The offsets are the historical v1 wire layout.
+        foreach (var original in new[] {
+            new SqlWriteFeedCursor(epoch, 10, 2, 123),
+            new SqlWriteFeedCursor(epoch, 10, 2, 123, 20, 15, op) })
+        {
+            var invalidFlag = SqlWriteFeedCheckpointCodec.Encode(original);
+            invalidFlag[40] = 2;
+            SHA256.HashData(invalidFlag.AsSpan(0, 73)).CopyTo(invalidFlag, 73);
+            Assert.Throws<InvalidDataException>(() => SqlWriteFeedCheckpointCodec.Decode(invalidFlag));
+            var invalidAfter = SqlWriteFeedCheckpointCodec.Encode(original);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(invalidAfter.AsSpan(49, 8), 11L + (original.IsPartial ? 10L : 0L));
+            SHA256.HashData(invalidAfter.AsSpan(0, 73)).CopyTo(invalidAfter, 73);
+            Assert.Throws<InvalidDataException>(() => SqlWriteFeedCheckpointCodec.Decode(invalidAfter));
+        }
         // Equal or newer complete watermark in the same journal is reusable.
         var previous = new SqlWriteFeedCursor(epoch, 10, 2, 123);
         Assert.True(previous.IsCompletedContinuationOf(previous));
