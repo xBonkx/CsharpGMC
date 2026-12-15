@@ -518,6 +518,57 @@ internal static class SqlSchema32FinancialFieldsChecks
         }
         Check(Transport().TransportNote!.Equals(transportOriginal.TransportNote),"Faulted manual cost changed transport note.");
         AV(SqlTotalsArticle.TransportCost,120d);
+
+        // The Materials dialog owns cost, customer amount and calculation note
+        // together. The supplier projection is bound to the initial request,
+        // not to its historical inverse.
+        IReadOnlyList<SqlServerCostOperations.SupplierCost> Suppliers(int doc) =>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+                (conn,tx,ct)=>SqlServerCostOperations.ReadSupplierCosts(conn,tx,doc,false,ct),default)
+                .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        SqlTotalsArticleCommand Calculator(SqlTotalsArticleOriginal basis,decimal? cost,decimal sale,string note,
+            IReadOnlyList<SqlServerCostOperations.SupplierCost> suppliers) =>
+            SqlTotalsArticleCommand.CreateOwnedTransport(nonce,basis,Guid.NewGuid(),session,cost,sale,note,suppliers,Guid.NewGuid());
+        var calculatorBasis=Transport();
+        var suppliers=Suppliers(contract);
+        const string calculatedNote="{\"sup\":[],\"pct\":5,\"base\":2500,\"sum\":125}";
+        var staleSupplier=Calculator(calculatorBasis,125m,205m,calculatedNote,
+            suppliers.Append(new SqlServerCostOperations.SupplierCost("stale supplier fixture",1m,1,0,false)).ToArray());
+        Check(Execute(staleSupplier.Intent,staleSupplier).State==SqlWriteExecutionState.Rejected &&
+            calculatorBasis.SameTransportEvidence(Transport()),"Stale supplier calculation partially wrote transport.");
+        var calculated=Calculator(calculatorBasis,125m,205m,calculatedNote,suppliers);
+        var calculatedAck=SaveA(calculated);
+        Check(calculatedAck.Receipt?.Changes.Count==3 &&
+            Transport().TransportNote!.Equals(SqlWriteValue.From(calculatedNote)), "Calculator receipt lost a field.");
+        AV(SqlTotalsArticle.TransportCost,125d);
+        AV(SqlTotalsArticle.TransportAmount,205d);
+        var calculatedUndo=calculated.CreateInverse(session,calculatedAck,Guid.NewGuid());
+        Check(!calculatedUndo.Intent.Expectations.Any(e=>e.Target==calculatorBasis.TransportSupplierBasisTarget),
+            "Historical inverse attempted to recalculate supplier purchases.");
+        SetP(SqlProcurementField.Note,"peer during transport history");
+        var calculatedUndone=SaveA(calculatedUndo);
+        Check(calculatorBasis.SameTransportEvidence(Transport()),"Transport undo lost native before values.");
+        PV(SqlProcurementField.Note,"peer during transport history");
+        var calculatedRedo=calculatedUndo.CreateInverse(session,calculatedUndone,Guid.NewGuid());
+        var calculatedRedone=SaveA(calculatedRedo);
+        AV(SqlTotalsArticle.TransportCost,125d);
+        AV(SqlTotalsArticle.TransportAmount,205d);
+        Check(Transport().TransportNote!.Equals(SqlWriteValue.From(calculatedNote)),"Transport redo lost note.");
+        SaveA(calculatedRedo.CreateInverse(session,calculatedRedone,Guid.NewGuid()));
+        Check(calculatorBasis.SameTransportEvidence(Transport()),"Transport reset lost original.");
+
+        var signedCalculatorBasis=Transport(signedContract);
+        var signedSale=signedCalculatorBasis.Value(SqlTotalsArticle.TransportAmount).Value is double rawSale
+            ? Convert.ToDecimal(rawSale) : 0m;
+        Refuse<SqlWriteDependencyException>(()=>Calculator(signedCalculatorBasis,43m,signedSale+1m,"",[]));
+        var signedCalculator=Calculator(signedCalculatorBasis,43m,signedSale,"",[]);
+        var signedCalculatorAck=SaveA(signedCalculator);
+        AV(SqlTotalsArticle.TransportCost,43d,signedContract);
+        AV(SqlTotalsArticle.TransportAmount,signedCalculatorBasis.Value(SqlTotalsArticle.TransportAmount).Value,signedContract);
+        SaveA(signedCalculator.CreateInverse(session,signedCalculatorAck,Guid.NewGuid()));
+        Check(signedCalculatorBasis.SameTransportEvidence(Transport(signedContract)),
+            "Signed calculator inverse changed customer amount or native note.");
+
         Pass("s1_schema32_summary_transport_cost_note_exact_history_signed_and_post_audit_rollback");
 
         var articleBoot=SqlTotalsArticleFeed.CaptureOwnedSchema32Async(cs,nonce,contract,SqlPositionFeedFields.ContractTotalsArticles)
