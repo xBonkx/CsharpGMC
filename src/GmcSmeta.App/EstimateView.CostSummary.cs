@@ -241,6 +241,12 @@ public partial class EstimateView
         var connection = _sqlConnectionString;
         var nonce = _scopedReadNonce;
         var displayed = _scopedCursor;
+        var observed = _summaryFeedObserved;
+        var visit = _summaryFeedVisit;
+        var document = _estimate;
+        if (nonce is not null && (_visibleEstimateMode != "summary" || displayed is not { IsPartial: false })) return;
+        if (nonce is not null && ReferenceEquals(_scopedEstimatePollOwner, SummaryPanel))
+            _scopedEstimatePollCancellation?.Cancel();
         var locked = _estimate?.Locked != false;
         var publishedBaseline = nonce is null ? CapturePublishedCostBaseline(expected, force) : null;
         var ownRevision = _costSummaryData is not null && _summaryCellBaseline is not null &&
@@ -271,6 +277,8 @@ public partial class EstimateView
                     var scopedData = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connection, nonce, (conn, tx, ct) =>
                     {
                         var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct, displayed);
+                        if (observed is not null && !checkpoint.Cursor.IsCompletedContinuationOf(observed))
+                            throw new SqlWriteDependencyException("Изменилось поколение истории сводной S-01.");
                         var owned = ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint.Cursor, checkpoint.EnabledKinds, ct);
                         return (owned.Data, Owned: owned, Cursor: checkpoint.Cursor, Kinds: checkpoint.EnabledKinds);
                     }, token);
@@ -305,6 +313,8 @@ public partial class EstimateView
             if (nonce is not null)
             {
                 if (_visibleEstimateMode != "summary" || expected != _serverRevision ||
+                    visit != _summaryFeedVisit || !ReferenceEquals(document, _estimate) ||
+                    !ReferenceEquals(observed, _summaryFeedObserved) ||
                     !ReferenceEquals(displayed, _scopedCursor) ||
                     snapshot.Cursor?.IsCompletedContinuationOf(displayed) != true ||
                     Volatile.Read(ref _pendingWrites) != 0 || HasGridEdit(SummaryGrid)) return;
