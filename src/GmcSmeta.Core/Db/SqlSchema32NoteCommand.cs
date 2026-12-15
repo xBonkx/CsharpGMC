@@ -13,6 +13,7 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
     internal SqlWriteIntent Intent { get; }
     internal bool IsEstimateColorSelection => _implementation.IsEstimateColorSelection;
     private readonly SqlNoteWriteBatchAdapter _implementation;
+    private readonly SqlWriteScopePlan _scope;
     public string Kind => CommandKind;
 
     private SqlSchema32NoteCommand(string nonce, SqlNoteWriteBatchAdapter implementation,
@@ -22,7 +23,7 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
         _implementation = implementation;
         Intent = intent;
         // Exact dependencies, target set and original values must still match.
-        _implementation.PrepareScope(intent);
+        _scope = _implementation.PrepareScope(intent);
     }
 
     internal static IReadOnlyList<SqlNoteWriteBaseline> CaptureOwned(string cs, string nonce,
@@ -131,7 +132,7 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
     {
         RequireExact(intent);
-        return _implementation.PrepareScope(intent);
+        return _scope;
     }
 
     public void Validate(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)

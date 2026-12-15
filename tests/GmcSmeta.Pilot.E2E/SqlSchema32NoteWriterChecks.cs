@@ -1148,10 +1148,17 @@ internal static class SqlSchema32NoteWriterChecks
             "Color inverse did not preserve original SQL values, note or revision.");
         // One explicit palette operation above 32: no transaction split.
         // Capture every native value in the same Snapshot used for the selection.
-        var largeColorIds = Enumerable.Range(100, 64).Select(i => row+i).ToArray();
+        // 300 rows cross both the inline DML threshold and 256-row
+        // native validation boundary without introducing a second commit.
+        var largeColorIds = Enumerable.Range(0, 301).Where(i => i != 210).Select(i => row+i).ToArray();
         SqlNoteWriteBaseline[] LargeColors() => SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
-            (connection,transaction,token) => SqlPlainPositionRead.ReadSchema32Notes(connection,transaction,
-                largeColorIds.Select(id => ((long)contract,id)).ToArray(),token,field:"cost_color").ToArray(),
+            (connection,transaction,token) =>
+            {
+                var budget = new SqlFeedProjectionBudget();
+                return largeColorIds.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)
+                    .SelectMany(ids => SqlPlainPositionRead.ReadSchema32Notes(connection,transaction,
+                        ids.Select(id => ((long)contract,id)).ToArray(),token,budget,field:"cost_color")).ToArray();
+            },
             default).GetAwaiter().GetResult();
         // A narrow material color capture may legitimately describe a signed
         // KP, but cannot authorize the distinct unsigned estimate palette.
@@ -1170,26 +1177,28 @@ internal static class SqlSchema32NoteWriterChecks
         SqlSchema32NoteCommand LargePalette(SqlNoteWriteBaseline[] selected,string color) =>
             SqlSchema32NoteCommand.CreateEstimateColor(nonce,selected,Guid.NewGuid(),session,color,Guid.NewGuid(),[],[]);
         var largePaint=LargePalette(largeColorOriginals,"#E8F0FE");
-        _=SqlWriteExecutor.Prepare(largePaint.Intent,largePaint);
+        var largePrepared=SqlWriteExecutor.Prepare(largePaint.Intent,largePaint);
+        Check(largePrepared.DomainScope.Requests.Count>SqlWriteScopeLocks.MaxDomainRequests &&
+            largePrepared.DomainScope.IsEstimateColorSelection,"Large palette did not use exact expanded scopes.");
         var largePaintAck=Execute(largePaint);
         Check(SqlWriteReceipt.IsConfirmed(session,largePaint.Intent,largePaintAck) &&
-            largePaintAck.Receipt!.Changes.Count==64 &&
+            largePaintAck.Receipt!.Changes.Count==largeColorIds.Length &&
             LargeColors().All(o=>Equals(o.OriginalNote.Value,"#E8F0FE")),
-            "64-row estimate palette lost atomic members.");
+            "large estimate palette lost atomic members.");
         var largeClear=LargePalette(LargeColors(),"");
-        var largePeer=Make(LargeColors()[63],peer,"#ABCDEF");
+        var largePeer=Make(LargeColors()[^1],peer,"#ABCDEF");
         var largePeerAck=Execute(largePeer);
         Check(SqlWriteReceipt.IsConfirmed(peer,largePeer.Intent,largePeerAck) &&
             Execute(largeClear).State==SqlWriteExecutionState.Rejected &&
-            LargeColors().Take(63).All(o=>Equals(o.OriginalNote.Value,"#E8F0FE")),
-            "Stale 64-row palette partially changed its selection.");
+            LargeColors().Take(largeColorIds.Length-1).All(o=>Equals(o.OriginalNote.Value,"#E8F0FE")),
+            "Stale large palette partially changed its selection.");
         var largePeerUndo=largePeer.CreateInverse(peer,largePeerAck,Guid.NewGuid());
         Check(SqlWriteReceipt.IsConfirmed(peer,largePeerUndo.Intent,Execute(largePeerUndo)),
-            "64-row palette peer inverse failed.");
+            "large palette peer inverse failed.");
         var largePaintUndo=largePaint.CreateInverse(session,largePaintAck,Guid.NewGuid());
         Check(SqlWriteReceipt.IsConfirmed(session,largePaintUndo.Intent,Execute(largePaintUndo)) &&
             LargeColors().Select(o=>o.OriginalNote).SequenceEqual(largeColorOriginals.Select(o=>o.OriginalNote)),
-            "64-row palette inverse lost native originals.");
+            "large palette inverse lost native originals.");
         Pass("s1_schema32_color_atomic_clear_history_peer_guard");
 
         // Materials use a distinct SQL column from the customer's note.

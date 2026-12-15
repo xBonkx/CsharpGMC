@@ -94,8 +94,19 @@ public sealed class SqlCostGroupOriginal
             materialGroupIds = Array.AsReadOnly(selectedGroupIds!);
         }
         var evidence = colorKeys is not null
-            ? JsonSerializer.Serialize(new { Mode, EstimateColor = true, Ids = ids,
-                GroupIds = materialGroupIds, Keys = colorKeys, Systems = colorSystems })
+            ? "estimate_color_v1:" + SqlWriteFingerprint.ComputeEvidence(writer =>
+            {
+                // Canonical, bounded binary proof avoids escaping/allocating
+                // thousands of identity strings in a single JSON scalar.
+                writer.Write(ids.Length);
+                foreach (var id in ids) writer.Write(id);
+                writer.Write(materialGroupIds!.Count);
+                foreach (var id in materialGroupIds) writer.Write(id);
+                writer.Write(colorKeys.Length);
+                foreach (var key in colorKeys) SqlWriteBinaryCodec.Text(writer, key);
+                writer.Write(colorSystems!.Length);
+                foreach (var system in colorSystems) writer.Write(system);
+            })
             : selectedMaterialKeys is null
             ? JsonSerializer.Serialize(new { Mode, SystemId, Name, Unit, Supplier, Ids = ids })
             : JsonSerializer.Serialize(new
@@ -326,15 +337,21 @@ public sealed class SqlCostGroupOriginal
             throw new ArgumentException("Exact bounded estimate palette selectors required.");
         var keySet = keys.ToHashSet(StringComparer.Ordinal);
         var systemSet = systems.ToHashSet();
-        var groupedIds = rows.Where(row => row.ParentId is null &&
-                (systemSet.Contains(row.SystemId) || keySet.Contains(EstimateGroups.Key(
-                    row.Name.Value as string, row.Unit.Value as string))))
-            .Select(row => row.PositionId).Order().ToArray();
-        if (keys.Any(key => !rows.Any(row => row.ParentId is null &&
-            EstimateGroups.Key(row.Name.Value as string, row.Unit.Value as string) == key)))
+        var matchedKeys = new HashSet<string>(StringComparer.Ordinal);
+        var groupedIds = new List<long>();
+        foreach (var row in rows)
+        {
+            if (row.ParentId is not null) continue;
+            var keyMatched = keySet.Count != 0 &&
+                keySet.Contains(EstimateGroups.Key(row.Name.Value as string, row.Unit.Value as string));
+            if (keyMatched) matchedKeys.Add(EstimateGroups.Key(row.Name.Value as string, row.Unit.Value as string));
+            if (keyMatched || systemSet.Contains(row.SystemId)) groupedIds.Add(row.PositionId);
+        }
+        groupedIds.Sort();
+        if (!matchedKeys.SetEquals(keySet))
             throw new SqlWriteDependencyException("Displayed estimate color group is missing original members.");
         var result = new SqlCostGroupOriginal(rows[0].ContractId, SqlCostGroupMode.EstimateSame, null,
-            null, null, null, rows.Select(row => row.PositionId), selectedGroupIds: groupedIds,
+            null, null, null, rows.Select(row => row.PositionId), selectedGroupIds: groupedIds.ToArray(),
             colorKeys: keys, colorSystems: systems) { ProtocolEpoch = rows[0].ProtocolEpoch };
         result.RequireOwnedEstimateColors(rows);
         return result;
@@ -355,7 +372,8 @@ public sealed class SqlCostGroupOriginal
     internal bool Matches(long system, string? name, string? unit, string? supplier)
     {
         if (estimateColorKeys is not null)
-            return estimateColorSystems!.Contains(system) || estimateColorKeys.Contains(EstimateGroups.Key(name, unit));
+            return estimateColorSystems!.Contains(system) ||
+                estimateColorKeys.Count != 0 && estimateColorKeys.Contains(EstimateGroups.Key(name, unit));
         if (materialKeys is not null) return materialKeys.Contains(MaterialsMerge.IdentityKey(name, unit));
         if (Mode == SqlCostGroupMode.EstimateSame) return EstimateGroups.Key(name, unit) == estimateKey;
         if (Mode == SqlCostGroupMode.EstimateCatalog) return Catalog.Key(name, unit) == estimateKey;

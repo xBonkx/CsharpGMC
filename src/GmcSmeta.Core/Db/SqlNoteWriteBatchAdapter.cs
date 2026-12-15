@@ -7,10 +7,10 @@ namespace GmcSmeta.Core.Db;
 public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
 {
     public const int MaxPositions = 32;
-    // Palette-only expansion: 64 rows * at most 12 DML parameters + 4
-    // batch parameters < 2100. The canonical scope plan still enforces the
-    // separate 998 domain-lock budget; no split or broad-lock fallback.
-    internal const int MaxEstimateColorPositions = 64;
+    // Owned-palette candidate for a realistic 2500-row estimate. The exact
+    // compact lock plan, payload budget, bounded validation reads and bulk
+    // staging remain separate limits; no split transaction or broad lock.
+    internal const int MaxEstimateColorPositions = 2500;
     internal bool IsEstimateColorSelection { get; }
     public const string CommandKind = "position_notes";
     private readonly SqlNoteWriteBaseline[] originals;
@@ -33,7 +33,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         if (this.originals.Length < 1 || this.originals.Length > limit || this.originals.Any(o => o is null) ||
             this.originals.Select(o => o.PositionId).Distinct().Count() != this.originals.Length ||
             this.originals.Select(o => o.ProtocolEpoch).Distinct().Count() != 1)
-            throw new ArgumentException("One to 32 distinct note originals in one protocol epoch required.", nameof(originals));
+            throw new ArgumentException("Exact distinct bounded text originals in one protocol epoch required.", nameof(originals));
         if (this.originals.Any(o => o.Schema32Fixture != (kind == SqlSchema32NoteCommand.CommandKind)))
             throw new ArgumentException("Schema32 fixture originals require the dedicated note kind.", nameof(originals));
         field = this.originals[0].Field;
@@ -107,8 +107,11 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         if (intent.Changes.Count != originals.Length || intent.Changes.Any(c =>
             c.Target.Entity != SqlWriteEntity.Position || c.Target.Field != field || c.Desired.Value is not (null or string)))
             throw new ArgumentException("Exact note group required.", nameof(intent));
-        if (originals.Any(o => !intent.Changes.Any(c => c.Target.Id == o.PositionId)))
-            throw new ArgumentException("Exact note target set required.", nameof(intent));
+        // Both immutable collections are sorted by position ID. A large
+        // palette must not rescan all intent targets for every original.
+        for (var index = 0; index < originals.Length; index++)
+            if (intent.Changes[index].Target.Id != originals[index].PositionId)
+                throw new ArgumentException("Exact note target set required.", nameof(intent));
         var canonical = exactHistory
             ? CreateExactIntent(intent.OperationId, intent.ClientSessionId,
                 intent.Changes.ToDictionary(c => c.Target.Id, c => c.Desired), intent.AtomicGroupId)
@@ -151,32 +154,46 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     {
         RequireIntent(intent);
         DisplayGroup?.RequireCurrent(connection, transaction);
-        var targets = originals.Select(o => (o.ContractId, o.PositionId)).ToArray();
-        var current = originals[0].Schema32Fixture
-            ? SqlPlainPositionRead.ReadSchema32Notes(connection, transaction, targets, field: field,
-                estimateScalarOnly: originals[0].EstimateScalarOnly, requireUnsignedColor: IsEstimateColorSelection)
-            : SqlNoteWriteBaseline.ReadCurrentMany(connection, transaction, targets);
-        // Check the whole group's dependencies before classifying a field conflict as isolated.
-        for (var index = 0; index < originals.Length; index++)
-        {
-            var before = originals[index];
-            var now = current[index];
-            if (!SqlPlainPositionRead.SameIdentity(before, now))
-                throw new SqlWriteDependencyException("Note identity, ownership or protocol changed after the displayed original.");
-        }
+        // Physical reads are bounded by the existing 256-target projection.
+        // All run under the same caller-owned transaction and exact locks,
+        // with one text budget. Never execute DML between validation chunks.
+        var budget = new SqlFeedProjectionBudget();
         var firstConflict = -1;
+        SqlWriteValue? firstCurrent = null;
         var conflictCount = 0;
-        for (var index = 0; index < originals.Length; index++)
+        var offset = 0;
+        foreach (var chunk in originals.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
         {
-            if (current[index].OriginalNote.Equals(originals[index].OriginalNote)) continue;
-            if (firstConflict < 0) firstConflict = index;
-            conflictCount++;
+            var targets = chunk.Select(o => (o.ContractId, o.PositionId)).ToArray();
+            var current = originals[0].Schema32Fixture
+                ? SqlPlainPositionRead.ReadSchema32Notes(connection, transaction, targets, budget: budget, field: field,
+                    estimateScalarOnly: originals[0].EstimateScalarOnly, requireUnsignedColor: IsEstimateColorSelection)
+                : SqlNoteWriteBaseline.ReadCurrentMany(connection, transaction, targets);
+            if (current.Count != chunk.Length)
+                throw new SqlWriteDependencyException("Incomplete text original validation.");
+            for (var index = 0; index < chunk.Length; index++)
+            {
+                var before = chunk[index];
+                var now = current[index];
+                if (!SqlPlainPositionRead.SameIdentity(before, now))
+                    throw new SqlWriteDependencyException("Note identity, ownership or protocol changed after the displayed original.");
+                if (now.OriginalNote.Equals(before.OriginalNote)) continue;
+                if (firstConflict < 0)
+                {
+                    firstConflict = offset + index;
+                    firstCurrent = now.OriginalNote;
+                }
+                conflictCount++;
+            }
+            offset += chunk.Length;
         }
+        // Only classify a field conflict after the entire group's dependency
+        // proof, including the last chunk, has succeeded.
         if (firstConflict >= 0)
         {
             var index = firstConflict;
             throw new SqlWriteConflictException(new(intent.Changes[index].Target, originals[index].OriginalNote,
-                current[index].OriginalNote, intent.Changes[index].Desired, Isolated: conflictCount == 1));
+                firstCurrent!, intent.Changes[index].Desired, Isolated: conflictCount == 1));
         }
     }
 
