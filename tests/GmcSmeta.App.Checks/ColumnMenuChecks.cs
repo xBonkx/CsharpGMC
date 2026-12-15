@@ -164,6 +164,20 @@ internal static class ColumnMenuChecks
             TableColumnMenu.ApplyVisibilityChanges(new[] { (batchItem, (DataGridColumn)batchColumn) },
                 _ => true, column => column.Visibility = Visibility.Collapsed);
             Require(!batchItem.IsChecked, "Accepted batch must reflect actual column state.");
+            var secondBatchColumn = new DataGridTextColumn { Visibility = Visibility.Collapsed };
+            var secondBatchItem = new MenuItem { IsCheckable = true };
+            bool currentBatch = true;
+            var completed = TableColumnMenu.ApplyVisibilityChanges(
+                new[] { (batchItem, (DataGridColumn)batchColumn), (secondBatchItem, (DataGridColumn)secondBatchColumn) },
+                _ => true, column =>
+                {
+                    column.Visibility = Visibility.Visible;
+                    currentBatch = false; // synchronous change of profile during the first setter
+                }, () => currentBatch);
+            Require(!completed && !batchItem.IsChecked &&
+                secondBatchColumn.Visibility == Visibility.Collapsed && !secondBatchItem.IsChecked,
+                "Invalidated batch applied a later column or updated the stale menu.");
+
             var adapterColumn = new DataGridTextColumn { Header = "Поле" };
             var allowed = true;
             var applied = 0;

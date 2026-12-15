@@ -226,15 +226,19 @@ public static class TableColumnMenu
 
     // Both profile adapters apply domain-specific visibility changes, then
     // refresh the menu from the actual column state (including rejected changes).
-    internal static void ApplyVisibilityChanges(
+    internal static bool ApplyVisibilityChanges(
         IEnumerable<(MenuItem Item, DataGridColumn Column)> targets,
-        Func<DataGridColumn, bool> allowed, Action<DataGridColumn> apply)
+        Func<DataGridColumn, bool> allowed, Action<DataGridColumn> apply, Func<bool>? current = null)
     {
         foreach (var (item, column) in targets)
         {
+            if (current?.Invoke() == false) return false;
             if (allowed(column)) apply(column);
+            // A Visibility callback can synchronously bind a different profile.
+            if (current?.Invoke() == false) return false;
             item.IsChecked = column.Visibility == Visibility.Visible;
         }
+        return current?.Invoke() != false;
     }
 
     internal enum LayoutCommand { ShowAll, ResetVisibility, ResetWidths, ResetOrder }
@@ -587,7 +591,7 @@ public static class TableColumnMenu
                     visible =>
                     {
                         entry.Column.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-                        SaveVisibility(new[] { entry });
+                        if (Current()) SaveVisibility(new[] { entry });
                     });
                 items.Add((entry, item));
             }
@@ -595,20 +599,20 @@ public static class TableColumnMenu
             AddLayoutCommand(menu, LayoutCommand.ShowAll, Current, () =>
             {
                 var editable = items.Where(x => !x.Entry.Protected).ToArray();
-                ApplyVisibilityChanges(editable.Select(x => (x.Item, x.Entry.Column)),
-                    _ => true, column => column.Visibility = Visibility.Visible);
+                if (!ApplyVisibilityChanges(editable.Select(x => (x.Item, x.Entry.Column)),
+                    _ => true, column => column.Visibility = Visibility.Visible, Current)) return;
                 SaveVisibility(editable.Select(x => x.Entry));
             });
             AddLayoutCommand(menu, LayoutCommand.ResetVisibility, Current, () =>
             {
                 // Restore only the visibility profile. Do not expose mode columns
                 // or touch widths/order; protected columns stay visible.
-                ApplyVisibilityChanges(items.Where(x => !x.Entry.Protected && !GetDefaultHidden(x.Entry.Column))
+                if (!ApplyVisibilityChanges(items.Where(x => !x.Entry.Protected && !GetDefaultHidden(x.Entry.Column))
                     .Select(x => (x.Item, x.Entry.Column)), _ => true,
-                    column => column.Visibility = Visibility.Visible);
-                ApplyVisibilityChanges(items.Where(x => !x.Entry.Protected && GetDefaultHidden(x.Entry.Column))
+                    column => column.Visibility = Visibility.Visible, Current)) return;
+                if (!ApplyVisibilityChanges(items.Where(x => !x.Entry.Protected && GetDefaultHidden(x.Entry.Column))
                     .Select(x => (x.Item, x.Entry.Column)), CanHide,
-                    column => column.Visibility = Visibility.Collapsed);
+                    column => column.Visibility = Visibility.Collapsed, Current)) return;
                 Save(prefs => { prefs.Hidden.Clear(); prefs.Shown.Clear(); });
                 RequestSummaryFit();
             });

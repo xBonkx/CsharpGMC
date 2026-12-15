@@ -142,6 +142,23 @@ public sealed class ColumnMenuCoverageTests
     }
 
     [Fact]
+    public void OrdinaryVisibilityCommandsRecheckProfileAfterSynchronousColumnChange()
+    {
+        var common = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "TableColumnMenu.cs"));
+        var apply = common[common.IndexOf("ApplyVisibilityChanges(", StringComparison.Ordinal)..
+            common.IndexOf("internal enum LayoutCommand", StringComparison.Ordinal)];
+        var mutate = apply.IndexOf("if (allowed(column)) apply(column);", StringComparison.Ordinal);
+        Assert.True(mutate >= 0);
+        Assert.Contains("if (current?.Invoke() == false) return false;", apply[..mutate]);
+        Assert.Contains("if (current?.Invoke() == false) return false;", apply[mutate..]);
+        var menu = common[common.IndexOf("internal bool Populate(", StringComparison.Ordinal)..
+            common.IndexOf("private void SaveVisibility(", StringComparison.Ordinal)];
+        Assert.Contains("if (Current()) SaveVisibility(new[] { entry });", menu);
+        Assert.Contains("column => column.Visibility = Visibility.Visible, Current))", menu);
+        Assert.Contains("column => column.Visibility = Visibility.Collapsed, Current))", menu);
+    }
+
+    [Fact]
     public void ProgrammaticallyCreatedTablesHaveExplicitColumnLayoutRoutes()
     {
         var app = AppResourceSource.AppDirectory();
