@@ -82,10 +82,11 @@ public static class SqlServerDirector
             // requires a fresh projection in this same admitted Snapshot.
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
                 probeCursor: cachedDay == day ? cachedCursor : null, probeKinds: cachedKinds);
-            if (displayed is not null)
-                SqlWorkspaceStartupAdmission.RequireEpoch(displayed.ProtocolEpoch, checkpoint.Cursor.ProtocolEpoch);
-            var reuse = checkpoint.Unchanged &&
-                (displayed is null || checkpoint.Cursor.IsCompletedContinuationOf(displayed));
+            // A full reread must not adopt a partial, foreign or older journal either.
+            if (checkpoint.Cursor.IsPartial ||
+                (displayed is not null && !checkpoint.Cursor.IsCompletedContinuationOf(displayed)))
+                throw new SqlWriteDependencyException("Изменилась история журнала сводки S-01.");
+            var reuse = checkpoint.Unchanged;
             var rows = reuse ? Array.Empty<DirectorRow>() : ReadRows(conn, mode, day, ct, tx);
             if (day != DateTime.Today)
                 throw new InvalidOperationException("Дата изменилась во время загрузки сводки.");
@@ -102,14 +103,17 @@ public static class SqlServerDirector
         var objects = new List<(long Id, string Name)>();
         var kpOnly = mode == "kp";
         var legalEnabled = !kpOnly && SqlServerAgreements.Enabled(conn, transaction, token);
-        var contracts = new Dictionary<long, List<(long Id, int Order, string Kind, int? StageOf, long? LegalId)>>();
+        var contracts = new Dictionary<long, List<(long Id, long? LegalId)>>();
         using (var read = new SqlCommand(
             "SELECT id,name FROM dbo.objects WHERE archived=0 ORDER BY name;" +
             "SELECT c.id,c.object_id,c.[order],c.kind,c.stage_of," +
             (legalEnabled ? "a.id " : "CAST(NULL AS bigint) ") +
             "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id " +
             (legalEnabled ? "LEFT JOIN dbo.agreements a ON a.id=c.agreement_id AND a.object_id=c.object_id AND a.archived=0 " : "") +
-            "WHERE o.archived=0 ORDER BY c.[order],c.id;", conn, transaction))
+            "WHERE o.archived=0 AND " +
+            (kpOnly ? "(c.kind=N'kp' OR c.kind IS NULL) AND c.stage_of IS NULL " :
+                "c.kind IN (N'main',N'dop') ") +
+            "ORDER BY c.[order],c.id;", conn, transaction))
         using (var cancellation = SqlReadCancellation.Register(read, token))
         using (var r = SqlReadCancellation.ExecuteReader(read, token))
         {
@@ -123,29 +127,30 @@ public static class SqlServerDirector
             while (r.Read())
             {
                 token.ThrowIfCancellationRequested();
+                // SQL is only a prefilter: database collation may be less strict
+                // than the original ordinal C# kind comparison.
+                var kind = r.IsDBNull(3) ? "kp" : r.GetString(3);
+                if (kpOnly ? kind != "kp" || !r.IsDBNull(4) : kind is not ("main" or "dop"))
+                    continue;
                 var objectId = SqlInteger.ReadInt64(r, 1);
                 if (!contracts.TryGetValue(objectId, out var list))
-                    contracts[objectId] = list = new List<(long, int, string, int?, long?)>();
-                list.Add((
-                    SqlInteger.ReadInt64(r, 0),
-                    SqlInteger.ReadInt32(r, 2),
-                    r.IsDBNull(3) ? "kp" : r.GetString(3),
-                    r.IsDBNull(4) ? null : SqlInteger.ReadInt32(r, 4),
+                    contracts[objectId] = list = new List<(long, long?)>();
+                // The result is already ordered by native order, then unique id.
+                // Keep only the latest eligible KP per object as rows arrive.
+                if (kpOnly) list.Clear();
+                list.Add((SqlInteger.ReadInt64(r, 0),
                     r.IsDBNull(5) ? null : SqlInteger.ReadInt64(r, 5)));
             }
         }
 
         token.ThrowIfCancellationRequested();
-        var scopes = objects.Select(o =>
+        var scopes = new List<(long Id, string Name, List<(long Id, long? LegalId)> Docs)>();
+        foreach (var o in objects)
         {
             token.ThrowIfCancellationRequested();
-            var candidates = contracts.GetValueOrDefault(o.Id) ?? new();
-            var docs = kpOnly
-                ? candidates.Where(c => c.Kind == "kp" && c.StageOf is null)
-                    .OrderBy(c => c.Order).ThenBy(c => c.Id).TakeLast(1).ToList()
-                : candidates.Where(c => c.Kind is "main" or "dop").ToList();
-            return (o.Id, o.Name, Docs: docs);
-        }).Where(o => o.Docs.Count > 0).ToList();
+            if (contracts.TryGetValue(o.Id, out var docs))
+                scopes.Add((o.Id, o.Name, docs));
+        }
         if (scopes.Count == 0) return Array.Empty<DirectorRow>();
         var selected = scopes.SelectMany(o => o.Docs).Select(d => d.Id).Distinct().ToArray();
         var finance = FinanceReader.ReadSelected(conn, selected.Select(id => checked((int)id)), out var totals, token,
