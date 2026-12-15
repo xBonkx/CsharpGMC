@@ -235,29 +235,43 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             if(current.Epoch!=creation.Epoch || current.Digest!=creation.Digest ||
                 !SqlServerKsContractScope.MatchesGroupWrite(creation.Scope,current.Scope))
                 throw new SqlWriteDependencyException("Состав КС изменился после выбора периода.");
+            var numbering=current.Scope.Acts.Select(a=>a with { ExplicitKs3Group=null,ExplicitKs3Date=null,
+                Ks3OrderGroup=null,Ks3OrderIndex=null }).ToArray();
+            var local=numbering.Where(a=>a.ContractId==creation.ContractId).ToArray();
+            var expectedNumber=KsActNumbering.AvoidExplicitGroup(
+                KsActNumbering.NextNumber(local,numbering,numbering.Any(a=>a.ContractId!=creation.ContractId)),
+                numbering,current.Scope.ExplicitGroups);
+            var previous=local.LastOrDefault();
             var id=SqlServerActs.ApplyCreate(conn,tx,creation.ContractId,true,period,current.Scope,intent.OperationId);
-            var created=SqlServerActs.ReadDetails(conn,id,transaction:tx,rehearsalSchema:32);
-            if(created.ContractId!=creation.ContractId || created.Signed || created.Date!=period!.Date ||
+            // The final legal projection (after creation and audit triggers)
+            // replaces the old conditional membership check and detail read.
+            var after=SqlServerKsContractScope.Read(conn,creation.ContractId,32,transaction:tx,requireOverview:true);
+            var created=after.Acts.SingleOrDefault(a=>a.Id==id);
+            if(created is null || created.ContractId!=creation.ContractId || created.Signed ||
+                created.Number!=expectedNumber || created.Date!=period!.Date ||
                 created.PeriodFrom!=period.From || created.PeriodTo!=period.To ||
-                created.Smr!=0m || created.Transport!=0m || created.Pnr!=0m ||
+                created.Lines!=0 || created.Materials!=0m || created.Smr!=0m ||
+                created.Transport!=0m || created.Pnr!=0m || created.GrossAdjustmentCents!=0 || created.RowsExact ||
+                created.DsNo!=(previous?.DsNo??"") || created.DsDate!=(previous?.DsDate??"") ||
+                created.DsExtra!=(previous?.DsExtra??"") ||
                 ReadCreatedId(conn,tx,creation.ContractId,intent.OperationId,requireAct:true)!=id)
                 throw new InvalidDataException("Новая КС не соответствует подтверждённой операции.");
-            var createdHeader=SqlActChargeOriginal.Read(conn,tx,creation.ContractId,id,SqlActChargeField.Pnr,requireUnstaged:true);
-            if(createdHeader.Identity.Discount!=current.ContractDiscount || createdHeader.Identity.ContractDiscount!=current.ContractDiscount ||
+            var createdHeader=SqlActChargeOriginal.ReadGroup(conn,tx,creation.ContractId,id,[SqlActChargeField.Pnr],
+                requireUnstaged:true,captureUnselected:true).Single();
+            if(!createdHeader.Value.Equals(SqlWriteValue.From(0d)) ||
+                createdHeader.UnselectedAmounts.Any(amount=>!amount.Equals(SqlWriteValue.From(0d))) ||
+                createdHeader.Identity.Discount!=current.ContractDiscount ||
+                createdHeader.Identity.ContractDiscount!=current.ContractDiscount ||
                 createdHeader.Identity.DiscountOverride || createdHeader.Identity.ManualTotalCents!=-1 ||
                 createdHeader.Identity.SectionJson.Length!=0 || createdHeader.Identity.SmrBySystem)
-                throw new InvalidDataException("Новая КС не унаследовала скидку договора.");
+                throw new InvalidDataException("Новая КС не унаследовала точные исходные суммы и скидку договора.");
             // Native numbering may create a new natural group, but must
-            // never pull a new act into an existing saved group.
-            if(current.Scope.ExplicitGroups.Groups.Length>0)
-            {
-                var after=SqlServerKsContractScope.Read(conn,creation.ContractId,32,transaction:tx,
-                    requireOverview:true,membershipOnly:true);
-                if(after.LegalAgreementId!=current.AgreementId || after.Storage!=current.Scope.Storage ||
-                    after.ExplicitGroups.Contains(id) ||
-                    !after.Acts.Select(a=>a.Id).ToHashSet().SetEquals(current.Scope.Acts.Select(a=>a.Id).Append(id)))
-                    throw new InvalidDataException("Создание КС изменило сохранённый состав КС-3.");
-            }
+            // never pull a new act into an existing saved group, remove or
+            // modify a previous act, even when no explicit groups exist.
+            if(after.Storage!=current.Scope.Storage || after.ExplicitGroups.Contains(id) ||
+                !SqlServerKsContractScope.MatchesGroupWrite(current.Scope,
+                    after with { Acts=after.Acts.Where(a=>a.Id!=id).ToArray() }))
+                throw new InvalidDataException("Создание КС изменило предыдущий состав или суммы КС-3.");
         }
         else
         {
