@@ -1,3 +1,5 @@
+15.12.2026 — R52.04 PARTIAL: [PR #188](https://github.com/xBonkx/CsharpGMC/pull/188) — native owner/nullability, exact datetime2 and enforced single-column disk-based metadata/service identities in existing schema review; no SQL command or DDL added. 19 source checks, 24 synthetic DDL matches, 53 JS model cases; build/xUnit/restored-copy SQL/WPF unavailable. [Критерии и остаток](S1_REMAINING_STEPS_20261214.md).
+
 16.12.2026, 07:00-HOLD — S-01 PARTIAL: R07.04, R11.06. Подтверждённая граница допуска исторических цен и связанных итогов. [Проверки](S1_REMAINING_STEPS_20261214.md#s01-check-1612-07-00-hold).
 
 15.12.2026 — R49.02 PARTIAL: [PR #185](https://github.com/xBonkx/CsharpGMC/pull/185) — exact native metadata proof after journal INSERT, same transaction and SQL command count, direct bypass rejected. 15/15 source checks, 5/5 main blobs; build/xUnit/live SQL/WPF unavailable. [Критерии и остаток](S1_REMAINING_STEPS_20261214.md).
