@@ -38,41 +38,50 @@ public static partial class SqlServerShipments
     // Affected-row counts do not prove the final ledger: the audit and
     // other statements may run triggers. Read the full owned shipment once
     // within the existing serializable transaction, after all writes.
+    internal sealed record FixedShipmentLineExpectation(long LineId, long Line, long Movement,
+        SqlWriteValue Note, long SystemId, long ContractId);
+
     private static void RequireFixedShipmentTerminal(SqlConnection conn, SqlTransaction tx,
-        long shipmentId, long objectId, IReadOnlyDictionary<long, (long Line, long Movement)> expected)
+        long shipmentId, long objectId, IReadOnlyDictionary<long, FixedShipmentLineExpectation> expected,
+        DateTime date, string doc, string recipient, string user)
     {
         using var cmd = new SqlCommand("""
-            SELECT sh.object_id,sh.fixed FROM dbo.shipments sh
+            SELECT sh.object_id,sh.fixed,sh.fixed_at,sh.fixed_by FROM dbo.shipments sh
             JOIN dbo.objects o ON o.id=sh.object_id
             WHERE sh.id=@id AND ISNULL(o.archived,0)=0;
             SELECT sl.position_id,sl.qty,
-                CASE WHEN c.object_id=@object AND c.kind IN (N'main',N'dop') THEN 1 ELSE 0 END
+                CASE WHEN c.object_id=@object AND c.kind IN (N'main',N'dop') THEN 1 ELSE 0 END,
+                sl.id,sl.note,p.system_id,sy.contract_id
             FROM dbo.shipment_lines sl
             LEFT JOIN dbo.positions p ON p.id=sl.position_id
             LEFT JOIN dbo.systems sy ON sy.id=p.system_id
             LEFT JOIN dbo.contracts c ON c.id=sy.contract_id
             WHERE sl.shipment_id=@id;
-            SELECT position_id,kind,qty FROM dbo.movements WHERE shipment_id=@id;
+            SELECT position_id,kind,qty,[date],doc,note,[user] FROM dbo.movements WHERE shipment_id=@id;
             """, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = shipmentId;
         cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
         using var reader = cmd.ExecuteReader();
-        RequireFixedShipmentTerminal(reader, objectId, expected);
+        RequireFixedShipmentTerminal(reader, objectId, expected, date, doc, recipient, user);
     }
 
     internal static void RequireFixedShipmentTerminal(DbDataReader reader, long objectId,
-        IReadOnlyDictionary<long, (long Line, long Movement)> expected)
+        IReadOnlyDictionary<long, FixedShipmentLineExpectation> expected,
+        DateTime date, string doc, string recipient, string user)
     {
         const string mismatch = "Ведомость или её движения изменились при проведении. Проведение отменено.";
-        if (expected.Count == 0 || reader.FieldCount != 2 || !reader.Read() ||
+        static bool TextEquals(DbDataReader row, int ordinal, string value) =>
+            !row.IsDBNull(ordinal) && string.Equals(row.GetString(ordinal), value, StringComparison.Ordinal);
+        if (expected.Count == 0 || reader.FieldCount != 4 || !reader.Read() ||
             SqlInteger.ReadInt64(reader, 0) != objectId || !SqlFlag.Read(reader, 1) ||
+            reader.IsDBNull(2) || !TextEquals(reader, 3, user) ||
             reader.Read() || !reader.NextResult())
             throw new DBConcurrencyException(mismatch);
 
         var seen = new HashSet<long>();
         void ReadLedger(bool movements)
         {
-            if (reader.FieldCount != 3) throw new DBConcurrencyException(mismatch);
+            if (reader.FieldCount != 7) throw new DBConcurrencyException(mismatch);
             var qty = movements ? 2 : 1;
             while (reader.Read())
             {
@@ -81,6 +90,17 @@ public static partial class SqlServerShipments
                     (movements ? reader.IsDBNull(1) || reader.GetString(1) != "out" : !SqlFlag.Read(reader, 2)) ||
                     reader.IsDBNull(qty) ||
                     BitConverter.DoubleToInt64Bits(reader.GetDouble(qty)) != (movements ? native.Movement : native.Line))
+                    throw new DBConcurrencyException(mismatch);
+                if (movements)
+                {
+                    if (reader.IsDBNull(3) || reader.GetDateTime(3) != date.Date ||
+                        !TextEquals(reader, 4, doc) || !TextEquals(reader, 5, recipient) || !TextEquals(reader, 6, user))
+                        throw new DBConcurrencyException(mismatch);
+                }
+                else if (SqlInteger.ReadInt64(reader, 3) != native.LineId ||
+                    !native.Note.Equals(SqlWriteValue.From(reader.IsDBNull(4) ? null : reader.GetValue(4))) ||
+                    reader.IsDBNull(5) || SqlInteger.ReadInt64(reader, 5) != native.SystemId ||
+                    reader.IsDBNull(6) || SqlInteger.ReadInt64(reader, 6) != native.ContractId)
                     throw new DBConcurrencyException(mismatch);
             }
             if (seen.Count != expected.Count) throw new DBConcurrencyException(mismatch);

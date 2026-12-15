@@ -834,16 +834,23 @@ public static partial class SqlServerShipments
                 return SqlServerDatabase.SaveResult.Fail("У черновика уже есть движения. Проведение остановлено.", rev);
         }
         var doc = TitleOf(number);
-        var lines = new List<(long PositionId, decimal Qty, double NativeQty)>();
+        var user = ChangeLog.CurrentUser;
+        var lines = new List<(long PositionId, decimal Qty, double NativeQty, long LineId, SqlWriteValue Note, long SystemId, long ContractId)>();
         using (var read = new SqlCommand(
-            "SELECT position_id, qty FROM dbo.shipment_lines WHERE shipment_id=@id", conn, tx))
+            "SELECT sl.position_id,sl.qty,sl.id,sl.note,p.system_id,sy.contract_id " +
+            "FROM dbo.shipment_lines sl LEFT JOIN dbo.positions p ON p.id=sl.position_id " +
+            "LEFT JOIN dbo.systems sy ON sy.id=p.system_id WHERE sl.shipment_id=@id", conn, tx))
         {
             read.Parameters.AddWithValue("@id", shipmentId);
             using var r = read.ExecuteReader();
             while (r.Read())
             {
                 var native = Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture);
-                lines.Add((SqlInteger.ReadInt64(r, 0), Money.FromDouble(native), native));
+                if (r.IsDBNull(4) || r.IsDBNull(5))
+                    return SqlServerDatabase.SaveResult.Fail("В ведомости есть позиция без действующей системы или договора.", rev);
+                lines.Add((SqlInteger.ReadInt64(r, 0), Money.FromDouble(native), native,
+                    SqlInteger.ReadInt64(r, 2), SqlWriteValue.From(r.IsDBNull(3) ? null : r.GetValue(3)),
+                    SqlInteger.ReadInt64(r, 4), SqlInteger.ReadInt64(r, 5)));
             }
         }
         if (lines.Count == 0)
@@ -868,12 +875,15 @@ public static partial class SqlServerShipments
         // Preserve the raw draft quantity separately from the legacy
         // decimal-to-FLOAT parameter actually used for the movement.
         var expected = lines.ToDictionary(row => row.PositionId, row =>
-            (BitConverter.DoubleToInt64Bits(row.NativeQty), BitConverter.DoubleToInt64Bits((double)row.Qty)));
+            new FixedShipmentLineExpectation(row.LineId, BitConverter.DoubleToInt64Bits(row.NativeQty),
+                BitConverter.DoubleToInt64Bits((double)row.Qty), row.Note, row.SystemId, row.ContractId));
         foreach (var chunk in lines.Chunk(64))
         {
             using var batch = new SqlBatch(conn, tx);
-            foreach (var (positionId, qty, _) in chunk)
+            foreach (var row in chunk)
             {
+                var positionId = row.PositionId;
+                var qty = row.Qty;
                 // Fix historically uses TitleOf(number) and the captured date (including
                 // its NULL fallback), not the metadata of the direct-issue insert.
                 var insert = new SqlBatchCommand(
@@ -884,7 +894,7 @@ public static partial class SqlServerShipments
                 insert.Parameters.Add(new SqlParameter("@date", SqlDbType.DateTime2) { Value = date });
                 insert.Parameters.Add(new SqlParameter("@doc", SqlDbType.NVarChar, -1) { Value = doc });
                 insert.Parameters.Add(new SqlParameter("@note", SqlDbType.NVarChar, -1) { Value = recipient });
-                insert.Parameters.Add(new SqlParameter("@user", SqlDbType.NVarChar, 255) { Value = ChangeLog.CurrentUser });
+                insert.Parameters.Add(new SqlParameter("@user", SqlDbType.NVarChar, 255) { Value = user });
                 insert.Parameters.Add(new SqlParameter("@shipment", SqlDbType.BigInt) { Value = shipmentId });
                 batch.BatchCommands.Add(insert);
             }
@@ -894,7 +904,7 @@ public static partial class SqlServerShipments
         using (var mark = new SqlCommand(
             "UPDATE dbo.shipments SET fixed=1, fixed_at=SYSDATETIME(), fixed_by=@user WHERE id=@id AND object_id=@object AND fixed=0", conn, tx))
         {
-            mark.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
+            mark.Parameters.AddWithValue("@user", user);
             mark.Parameters.AddWithValue("@id", shipmentId);
             mark.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
             if (SqlDmlCount.Execute(mark) != 1)
@@ -905,7 +915,7 @@ public static partial class SqlServerShipments
             "VALUES (@ts,@user,N'shipment',@id,N'fix',@details,@object)", conn, tx))
         {
             log.Parameters.AddWithValue("@ts", DateTime.Now);
-            log.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
+            log.Parameters.AddWithValue("@user", user);
             log.Parameters.AddWithValue("@id", shipmentId);
             log.Parameters.AddWithValue("@details", $"{objectName}: {doc}, строк {lines.Count}");
             log.Parameters.AddWithValue("@object", objectId);
@@ -913,7 +923,7 @@ public static partial class SqlServerShipments
                 throw new DBConcurrencyException("Не удалось записать проведение ведомости в журнал.");
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
-        RequireFixedShipmentTerminal(conn, tx, shipmentId, objectId, expected);
+        RequireFixedShipmentTerminal(conn, tx, shipmentId, objectId, expected, date, doc, recipient, user);
         tx.Commit();
         return new SqlServerDatabase.SaveResult(true, null, updated)
             { MergedConcurrentChanges = expectedRevision != rev };
