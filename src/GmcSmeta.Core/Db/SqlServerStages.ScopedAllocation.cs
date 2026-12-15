@@ -68,9 +68,9 @@ public static partial class SqlServerStages
                 parent_id bigint NULL, stage_src bigint NOT NULL, stage_id bigint NOT NULL,
                 source_system bigint NOT NULL);
             INSERT @members
-            SELECT n.value('@id','bigint'),n.value('@system','bigint'),
-                NULLIF(n.value('@parent','bigint'),0),n.value('@source','bigint'),
-                n.value('@stage','bigint'),n.value('@sourceSystem','bigint')
+            SELECT n.value('(@id)[1]','bigint'),n.value('(@system)[1]','bigint'),
+                NULLIF(n.value('(@parent)[1]','bigint'),0),n.value('(@source)[1]','bigint'),
+                n.value('(@stage)[1]','bigint'),n.value('(@sourceSystem)[1]','bigint')
             FROM @allocationRows.nodes('/rows/r') AS x(n);
             IF (SELECT COUNT(*) FROM @members)<>@expected
                 THROW 51007,'Unexpected stage deletion membership',1;
@@ -174,7 +174,7 @@ public static partial class SqlServerStages
         using var cmd = new SqlCommand($"""
             SET NOCOUNT ON;
             DECLARE @ids TABLE(id bigint PRIMARY KEY);
-            INSERT @ids SELECT n.value('@id','bigint') FROM @deletedRows.nodes('/rows/r') AS x(n);
+            INSERT @ids SELECT n.value('(@id)[1]','bigint') FROM @deletedRows.nodes('/rows/r') AS x(n);
             IF (SELECT COUNT(*) FROM @ids)<>@expected
                 THROW 51007,'Unexpected stage deletion readback membership',1;
             SELECT CASE WHEN
