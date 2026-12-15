@@ -44,6 +44,17 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     private static decimal Amount(SqlWriteValue value) =>
         value.Value is double number ? Money.FromDouble(number) : 0m;
 
+    // Linked formula output can contain twelve decimals. Keep the actual
+    // SQL FLOAT for receipt/inverse; only the calculator's next input uses
+    // the legacy six-decimal conversion.
+    private static decimal NativeAmount(SqlWriteValue value)
+    {
+        if(value.Value is not double number || !double.IsFinite(number) || number<0d ||
+            number>(double)NumberText.MaxNumber || (double)(decimal)number!=number)
+            throw new SqlWriteDependencyException("Native linked extra quantity cannot be restored exactly.");
+        return (decimal)number;
+    }
+
     // Other acts' existing lines participate in the ordinary remaining-KP
     // calculation, irrespective of signature. Retain their exact identity
     // and native quantity, not merely a potentially equal rounded sum.
@@ -154,7 +165,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             foreach(var extra in original.LinkedExtras)
             {
                 if(changes.TryGetValue(new(SqlWriteEntity.ActLine,extra.LineId,"qty"),out var qty))
-                    updates.Add((extra.PositionId,Amount(qty.Desired),extra.Formula,false));
+                    updates.Add((extra.PositionId,NativeAmount(qty.Desired),extra.Formula,false));
                 else if(changes.ContainsKey(new(SqlWriteEntity.ActLine,extra.LineId,"line_exists")))
                     updates.Add((extra.PositionId,0m,extra.Formula,false));
             }
@@ -461,7 +472,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                     foreach(var line in linked)
                         ActQuantityFormulas.RequireAllowedStoredReferences(line.Formula,sources);
                     _=SqlActExtraCommand.BuildFormulaPlan(linked,sources,linked.Select(l=>
-                        (l.PositionId,Money.FromDouble(l.Qty),l.Formula,false)).ToArray(),evidence,token);
+                        (l.PositionId,NativeAmount(SqlWriteValue.From(l.Qty)),l.Formula,false)).ToArray(),evidence,token);
                 }
                 catch(Exception ex) when(ex is not SqlWriteDependencyException &&
                     ex is (InvalidOperationException or FormatException or ArgumentException or OverflowException))
@@ -608,7 +619,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var lines=original.Rows.Where(row=>row.Quantity.Value is not null).ToDictionary(row=>row.PositionId,
             row=>(QtyFormula:row.Formula,Qty:Amount(row.Quantity)));
 
-        foreach(var extra in original.LinkedExtras)
+        var linkedExtras=original.LinkedExtras.ToDictionary(l=>l.PositionId);
+        var extraQuantities=new Dictionary<long,decimal>();
+        foreach(var extra in linkedExtras.Values)
             lines.Add(extra.PositionId,(extra.Formula,Amount(extra.Quantity)));
 
         // Validate existing reference ownership as well as edited references.
@@ -635,6 +648,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                     byId.TryGetValue(pid,out var row) && ActQuantityPolicy.ExceedsKp(
                         newQty,Amount(row.Limit),closed.GetValueOrDefault(pid),old))
                     throw new ArgumentOutOfRangeException(nameof(edits),"Formula quantity exceeds remaining KP balance.");
+                if(linkedExtras.ContainsKey(pid))
+                    extraQuantities[pid]=newQty;
                 if(newQty<=0.000001m) lines.Remove(pid);
                 else lines[pid]=(formula,Money.FromDouble((double)newQty));
             }
@@ -647,9 +662,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             new(row.FormulaTarget,SqlWriteValue.From(row.Formula),
                 SqlWriteValue.From(lines.TryGetValue(row.PositionId,out var planned) ? planned.QtyFormula : ""))
         }).Concat(original.Rows.SelectMany(row=>row.HistoricalChanges(DesiredQuantity(row)))).ToList();
-        var extraUpdates=original.LinkedExtras.Select(line=>(line.PositionId,
-            Qty:lines.GetValueOrDefault(line.PositionId).Qty,line.Formula,FromEdit:false))
-            .Where(update=>update.Qty!=Amount(original.LinkedExtras.Single(l=>l.PositionId==update.PositionId).Quantity)).ToArray();
+        var extraUpdates=extraQuantities.Select(pair=>(PositionId:pair.Key,Qty:pair.Value,
+            Formula:linkedExtras[pair.Key].Formula,FromEdit:false))
+            .Where(update=>(double)update.Qty!=(double)linkedExtras[update.PositionId].Quantity.Value!).ToArray();
         var plannedExtras=extraUpdates.Length==0 ? null : SqlActExtraCommand.BuildFormulaPlan(
             original.LinkedExtras.Select(l=>l.NativeLine).ToArray(),sources,extraUpdates,
             original.LinkedExtraEvidence??throw new SqlWriteDependencyException("Missing linked extra evidence."));
