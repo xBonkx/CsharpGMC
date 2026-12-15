@@ -114,6 +114,7 @@ public sealed class CatalogSnapshotLifecycleTests
         Assert.Contains("ReadPriceHistory(conn,tx,displayed.Id,ct)",owned);
         Assert.DoesNotContain("Revision(",owned);
         Assert.Contains("_writablePilot = ownedNonce is null",catalog);
+        Assert.Contains("_catalogRouteCurrent=routeCurrent ?? (() => MainWindow.LegacyServiceAdmissionCurrent(this, connectionString));", catalog);
         Assert.Contains("CatalogOwnedPageAsync(",catalog);
         Assert.Contains("CatalogOwnedHistoryAsync(",catalog);
         Assert.Contains("_catalogRouteCurrent() && revision",catalog);
