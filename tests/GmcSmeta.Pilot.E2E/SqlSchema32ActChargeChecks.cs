@@ -1072,13 +1072,13 @@ internal static class SqlSchema32ActChargeChecks
             {
                 // A foreign physical line with zero work does not change the
                 // rounded SMR. It must still be rejected by complete membership.
-                using var foreign=new SqlCommand("""
+                using var hiddenLineInsert=new SqlCommand("""
                     INSERT dbo.act_lines(act_id,position_id,qty,qty_formula,price,work_price)
                     VALUES(@act,@foreign,1,N'',0,0);
                     """,conn,tx);
-                foreign.Parameters.Add("@act",SqlDbType.BigInt).Value=positionalAct;
-                foreign.Parameters.Add("@foreign",SqlDbType.BigInt).Value=positions.Single();
-                foreign.ExecuteNonQuery();
+                hiddenLineInsert.Parameters.Add("@act",SqlDbType.BigInt).Value=positionalAct;
+                hiddenLineInsert.Parameters.Add("@foreign",SqlDbType.BigInt).Value=positions.Single();
+                hiddenLineInsert.ExecuteNonQuery();
                 var refused=false;
                 try { _=SpecialGraph(); }
                 catch(SqlWriteDependencyException ex) when(ex.Message=="Incomplete native special-form work graph.")
@@ -2587,14 +2587,14 @@ internal static class SqlSchema32ActChargeChecks
             foreach(var position in new[]{posRow.PositionId,positionalExtraId})
             foreach(var field in new[]{"price","work_price"})
             {
-                using var change=new SqlCommand(
+                using var rateChange=new SqlCommand(
                     $"UPDATE dbo.act_lines SET {field}={field}+1 WHERE act_id=@act AND position_id=@pos;",conn,tx);
-                change.Parameters.Add("@act",SqlDbType.BigInt).Value=positionalAct;
-                change.Parameters.Add("@pos",SqlDbType.BigInt).Value=position;
-                Check(change.ExecuteNonQuery()==1,"Missing rollback-only historical rate row.");
+                rateChange.Parameters.Add("@act",SqlDbType.BigInt).Value=positionalAct;
+                rateChange.Parameters.Add("@pos",SqlDbType.BigInt).Value=position;
+                Check(rateChange.ExecuteNonQuery()==1,"Missing rollback-only historical rate row.");
                 Check(!Matches(),"A changed historical rate matched the exact quantity receipt.");
-                change.CommandText=$"UPDATE dbo.act_lines SET {field}={field}-1 WHERE act_id=@act AND position_id=@pos;";
-                Check(change.ExecuteNonQuery()==1 && Matches(),"Restored native rate did not match the receipt.");
+                rateChange.CommandText=$"UPDATE dbo.act_lines SET {field}={field}-1 WHERE act_id=@act AND position_id=@pos;";
+                Check(rateChange.ExecuteNonQuery()==1 && Matches(),"Restored native rate did not match the receipt.");
             }
             tx.Rollback();
         }

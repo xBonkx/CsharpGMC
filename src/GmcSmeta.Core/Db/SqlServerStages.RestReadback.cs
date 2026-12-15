@@ -21,7 +21,7 @@ public static partial class SqlServerStages
         SqlConnection conn, SqlTransaction tx, long fullId, long restId,
         IReadOnlyList<StageTableRow> rows, out RestComponentRefreshPlan plan)
     {
-        using var cmd = new SqlCommand(StageExistingRowReader.ReadStageSql + ";" + $"""
+        using var cmd = new SqlCommand(StageExistingRowReader.ReadStageSql + ";" + $$"""
             WITH rest_roots AS (
                 SELECT p.id,p.stage_src FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
                 WHERE sy.contract_id=@stage AND p.stage_src IS NOT NULL AND p.parent_id IS NULL AND p.out_of_kp=0)

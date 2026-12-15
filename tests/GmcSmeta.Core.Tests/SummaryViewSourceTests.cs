@@ -70,6 +70,22 @@ public sealed class SummaryViewSourceTests
     }
 
     [Fact]
+    public void OwnedSummaryInlineRechecksTheFrozenPublicationBeforeFifoAdmission()
+    {
+        var summary = SummarySource("EstimateView.CostSummary.cs");
+        Assert.Contains("ownerBeforeAdmission: () => ScopedSummaryInlineAdmissionCurrent(edit)", summary);
+        Assert.Contains("ownerBeforeAdmission: ownerBeforeAdmission", SummarySource("EstimateView.ScopedCells.cs"));
+        var check = summary[summary.IndexOf("private bool ScopedSummaryInlineAdmissionCurrent", StringComparison.Ordinal)..
+            summary.IndexOf("private static string? SummaryInlineText", StringComparison.Ordinal)];
+        Assert.Contains("ScopedSummaryInlinePublicationCurrent(edit, edit.Row, edit.Column)", check);
+        Assert.Contains("SummaryGrid.Items.Contains(edit.Row)", check);
+        Assert.Contains("ReferenceEquals(edit.NumericOriginals, _scopedSummaryNumbers)", check);
+        Assert.Contains("ReferenceEquals(edit.Articles, _scopedSummaryArticles)", check);
+        Assert.Contains("ReferenceEquals(edit.Data, _costSummaryData)", check);
+        Assert.DoesNotContain("SummarySnapshotReady", check); // Handoff itself sets the pending flag.
+    }
+
+    [Fact]
     public void OwnedSummaryNameRequiresTheSameDirectNativeProofAndPinsItsOwnField()
     {
         var source = SummarySource("EstimateView.CostSummary.cs");
@@ -81,7 +97,7 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("edit.IdentityTextField == ScopedSummaryIdentityTextField(SummaryColumnKey(column))", source);
         Assert.Contains("original.WithProjectedIdentityText(field)", source);
         Assert.Contains("PrepareScopedSummaryIdentityText(originalEdit, text)", source);
-        Assert.Contains("_ = SubmitScopedCellAsync(prepared, ids, row.Name, field, text);", source);
+        Assert.Contains("_ = SubmitScopedCellAsync(prepared, ids, row.Name, field, text,", source);
     }
 
     [Fact]
@@ -104,7 +120,7 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("ReferenceEquals(edit.IdentityTextOriginal, ScopedSummaryIdentityTextOriginal(row))", source);
         Assert.Contains("identityTextField is not null && identityTextOriginal is null", source);
         Assert.Contains("originalEdit?.IdentityTextField ?? (column == \"markup\"", source);
-        Assert.Contains("_ = SubmitScopedCellAsync(prepared, ids, row.Name, field, text);", source);
+        Assert.Contains("_ = SubmitScopedCellAsync(prepared, ids, row.Name, field, text,", source);
     }
 
     [Fact]
@@ -375,18 +391,20 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("!ReferenceEquals(grid.ItemsSource, source)", source);
         Assert.Contains("!ReferenceEquals(row.Item, item)", source);
         Assert.Contains("GridSelectionScope.CaptureVisibleCells<object>(grid)", source);
-        Assert.Contains("foreach (var (key, selectedColumn) in selectedCells)", source);
-        Assert.Contains("!grid.Columns.Contains(selectedColumn)", source);
-        Assert.Contains("!candidates.TryGetValue(key, out var item)", source);
+        Assert.Contains("GridSelectionScope.RestoreResolvedCells(grid, cells, IsCurrent, target)", source);
+        Assert.Contains("GridSelectionScope.RestoreResolvedRows(grid, rows, null, restored, column, IsCurrent)", source);
+        var selectedRestore = source.IndexOf("bool selectionRestored;", StringComparison.Ordinal);
+        var abort = source.IndexOf("if (!selectionRestored) return;", StringComparison.Ordinal);
+        var scroll = source.IndexOf("if (CanScroll())", StringComparison.Ordinal);
+        Assert.True(selectedRestore >= 0 && abort > selectedRestore && scroll > abort);
         var generation = source.IndexOf("var generation = _loadGeneration;", StringComparison.Ordinal);
         var rebind = source.IndexOf("grid.ItemsSource = source;", StringComparison.Ordinal);
         Assert.True(generation >= 0 && rebind > generation);
         Assert.Contains("if (!hadSource || !IsCurrent()) return;", source);
         Assert.Contains("generation != _loadGeneration", source);
         Assert.Contains("!GridEditInteraction.HasPendingEdit(grid) && !GridEditInteraction.HasActiveCellEditor(grid)", source);
-        Assert.Contains("if (!IsCurrent()) return;\n                if (selected.Contains(key)", source);
-        Assert.Contains("if (!IsCurrent()) return;\n                if (key is null", source);
-        Assert.Contains("if (!IsCurrent()) return;\n            if (currentKey is not null", source);
+        Assert.Contains("grid.SelectionUnit != selectionUnit", source);
+        Assert.Contains("!GridSelectionScope.IsCurrentRow(grid, item)", source);
         var horizontal = source.IndexOf("target.ScrollToHorizontalOffset(horizontal);", StringComparison.Ordinal);
         var vertical = source.IndexOf("target.ScrollToVerticalOffset(vertical);", StringComparison.Ordinal);
         var realize = source.IndexOf("grid.ScrollIntoView(item);", StringComparison.Ordinal);

@@ -49,6 +49,10 @@ public sealed class StageProportionalTerminalTests
         Assert.Contains("SELECT contract_id,id,stage_sys_src,smr_amount FROM dbo.systems", refresh);
         Assert.Contains("expectedSystem != ReadStageSystemMoneyWitness(reader, 2)", refresh);
         Assert.Contains("byStage.Value.Count", refresh);
+        Assert.Contains("systems.Add(fullId, source ??", refresh);
+        Assert.Contains("names + \",@full\"", refresh);
+        var systemMoney = File.ReadAllText(Path.Combine(path, "SqlServerStages.SystemMoney.cs"));
+        Assert.Contains("terminal?[fullId].Add(id, ReadStageSystemMoneyWitness(reader, 2));", systemMoney);
         var target = File.ReadAllText(Path.Combine(path, "SqlStageTargetCommand.cs"));
         Assert.Contains("terminal.Count != finance.Systems.Count", target);
         Assert.Contains("if (systems.TryGetValue(system.Id, out var amount))", target);

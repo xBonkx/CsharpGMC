@@ -185,6 +185,27 @@ public partial class EstimateView
             SetStatus("Исходный текст S-01 изменился. Отмените ввод и повторите после сверки.", true);
             return;
         }
+        // A refresh, signature or conflict may arrive between begin and commit.
+        // Area input was prepared from a specific native nullable FLOAT. Never
+        // use an independently refreshed original to authorize that old input.
+        if ((_scopedAreaEdit is not null || (_scopedReadNonce is not null && field == "area_manual" &&
+                row is { IsPendingInsert: false } && !_inlineStageColumns.Contains(e.Column))) &&
+            (row is not { IsPendingInsert: false, IsSystem: false, IsTypeHeader: false } ||
+             field != "area_manual" || _inlineStageColumns.Contains(e.Column) || editor is null ||
+             _scopedAreaEdit is not { } pinned || !ReferenceEquals(pinned.Row, row) ||
+             !ReferenceEquals(pinned.Column, e.Column) || !ReferenceEquals(pinned.Editor, editor) ||
+             pinned.Nonce != _scopedReadNonce || pinned.Connection != _sqlConnectionString ||
+             pinned.Contract != _contractId || pinned.Session != _scopedSession ||
+             pinned.Cursor is not { IsPartial: false } || !ReferenceEquals(pinned.Cursor, _scopedCursor) ||
+             pinned.Original is null ||
+             _scopedCells is not { } currentArea ||
+             !currentArea.Numbers.TryGetValue((row.Id, field), out var currentOriginal) ||
+             !ReferenceEquals(pinned.Original, currentOriginal)))
+        {
+            e.Cancel = true;
+            SetStatus("Исходная площадь S-01 изменилась. Отмените ввод и повторите после сверки.", true);
+            return;
+        }
         if (row is null || row.IsSystem) return;
         if (!ResolveEstimateFormulaEdit(e, out var formulaUnchanged, out var scopedFormulaInput)) { e.Cancel = true; return; }
         if (_inlineStageColumns.Contains(e.Column))
@@ -202,24 +223,6 @@ public partial class EstimateView
         if (row.IsPendingInsert)
         {
             if (!CommitPendingInsertCell(row, field, input)) e.Cancel = true;
-            return;
-        }
-        // A refresh, signature or conflict may arrive between begin and commit.
-        // Area input was prepared from a specific native nullable FLOAT. Never
-        // use an independently refreshed original to authorize that old input.
-        if (field == "area_manual" && (_scopedAreaEdit is not null || _scopedReadNonce is not null) &&
-            (_scopedAreaEdit is not { } pinned || !ReferenceEquals(pinned.Row, row) ||
-             !ReferenceEquals(pinned.Column, e.Column) || !ReferenceEquals(pinned.Editor, editor) ||
-             pinned.Nonce != _scopedReadNonce || pinned.Connection != _sqlConnectionString ||
-             pinned.Contract != _contractId || pinned.Session != _scopedSession ||
-             pinned.Cursor is not { IsPartial: false } || !ReferenceEquals(pinned.Cursor, _scopedCursor) ||
-             pinned.Original is null ||
-             _scopedCells is not { } currentArea ||
-             !currentArea.Numbers.TryGetValue((row.Id, field), out var currentOriginal) ||
-             !ReferenceEquals(pinned.Original, currentOriginal)))
-        {
-            e.Cancel = true;
-            SetStatus("Исходная площадь S-01 изменилась. Отмените ввод и повторите после сверки.", true);
             return;
         }
         if (!CanEditEstimateCell(row, field))

@@ -27,6 +27,10 @@ public sealed class SqlCopiedPositionMapTests
         Assert.Contains("SELECT p.qty,p.price,p.purchase_price,p.work_price",boundary);
         Assert.Contains("stray.[order]=@at+m.idx AND stray.id<>m.id",boundary);
         Assert.Contains("ownChild.id IS NULL",boundary);
+        foreach (var column in new[]{"num","basis","extra_json","cost_note","cost_color"})
+            Assert.Contains($"p.{column} IS NOT NULL AND DATALENGTH(p.{column})=0",boundary);
+        foreach (var column in new[]{"area_manual","work_sell","work_cost"})
+            Assert.Contains($"p.{column} IS NULL",boundary);
         foreach (var column in new[]{"name","unit","note","formulas"})
         {
             Assert.Contains($"DATALENGTH(expected.{column}),CONVERT(varbinary(max),expected.{column})",boundary);
@@ -37,6 +41,22 @@ public sealed class SqlCopiedPositionMapTests
         Assert.Contains("CREATE TABLE #made (idx INT PRIMARY KEY, id BIGINT NOT NULL",copy);
         Assert.Contains("CREATE TABLE #made_kids (idx INT PRIMARY KEY, id BIGINT NOT NULL",copy);
         Assert.Contains("SELECT m.idx,m.id",copy);
+    }
+
+    [Fact]
+    public void InvalidFinalChildCatalogKeyOfFullSizeCopyIsRejectedBeforeConnection()
+    {
+        var child = new CopiedChild("Деталь", "шт", 1, "");
+        var children = Enumerable.Repeat(child, PastedPositions.MaxRows - 1).ToArray();
+        var rows = new[] { new CopiedRow("Позиция", "шт", 1, 0, null, "", "", children) };
+        Assert.Null(SqlServerDatabase.ValidateCopiedRows(rows));
+
+        children[^1] = child with { Name = new string('я', 601) };
+        Assert.NotNull(SqlServerDatabase.ValidateCopiedRows(rows));
+        var result = SqlServerDatabase.InsertCopiedRows("not-a-connection", 1, 1, null, rows, "revision");
+        Assert.False(result.Saved);
+        Assert.Empty(result.InsertedPositionIds);
+        Assert.Equal("revision", result.Revision);
     }
 
     [Fact]

@@ -29,6 +29,7 @@ public sealed class SqlCostGroupOriginal
     private readonly string? estimateKey;
     private readonly bool ownedMaterials;
     private readonly bool ownedMaterialsUnsigned;
+    internal bool IsOwnedMaterials => ownedMaterials;
     internal bool IsOwnedSummary { get; }
     private readonly bool ownedSummaryUnsigned;
     private readonly HashSet<(string Name, string Unit)>? materialKeys;
@@ -644,7 +645,7 @@ public sealed class SqlCostGroupOriginal
     }
 
     // Reuse the same native membership query for pre-DML admission and the
-    // terminal result of a grouped markup, under the caller's transaction.
+    // terminal result of a grouped numeric mutation, under the caller's transaction.
     internal string BindCurrent(SqlCommand cmd)
     {
         var connection = cmd.Connection;

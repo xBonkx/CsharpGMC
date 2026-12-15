@@ -548,7 +548,9 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         }
         if (firstConflict is not null)
             throw new SqlWriteConflictException(firstConflict with { Isolated = conflicts == 1 });
+        var verifyMaterialsPriceGroup =
+            Field == SqlPositionNumericField.PurchasePrice && displayGroup?.IsOwnedMaterials == true;
         return SqlPurchasePriceWriteSql.ApplyPhysical(connection, transaction, Intent, edits, logicalKey: true,
-            markupGroup: markup ? displayGroup : null);
+            terminalGroup: markup || verifyMaterialsPriceGroup ? displayGroup : null);
     }
 }

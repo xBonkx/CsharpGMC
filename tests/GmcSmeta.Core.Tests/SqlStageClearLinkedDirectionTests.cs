@@ -20,11 +20,30 @@ public sealed class SqlStageClearLinkedDirectionTests
         Assert.Contains("WHERE target.contract_id=@stage", projection);
         Assert.Contains("SELECT TOP (@limit) kind,id,position_id,owner_id", projection);
         Assert.Contains("SqlWriteBinaryCodec.MaxItems + 1", projection);
+        Assert.Contains("SELECT id,parent_id,stage_sys_src,[order] FROM dbo.systems", projection);
+        Assert.Contains("sections.Add(new(id, OptionalId(1), OptionalId(2), SqlInteger.ReadInt32(reader, 3)));", projection);
         var apply = source[source.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal)
             ..source.IndexOf("var receipt = new SqlWriteReceipt(intent, applied);", StringComparison.Ordinal)];
         var dml = apply.IndexOf("ApplyScopedAllocations", StringComparison.Ordinal);
         Assert.InRange(apply.IndexOf("ReadClearMembership", StringComparison.Ordinal), 0, dml - 1);
         Assert.True(apply.LastIndexOf("ReadClearMembership", StringComparison.Ordinal) > dml);
+    }
+
+    [Fact]
+    public void WholeClearAndInverseRejectCollateralSectionReordering()
+    {
+        var retainedSection = new SqlStageAllocationCommand.ClearSection(40, null, 2, Order: 2);
+        var independentEmptySection = new SqlStageAllocationCommand.ClearSection(41, 40, null, Order: 0);
+        var removedPosition = new SqlStageAllocationCommand.ClearPosition(40, 40, null, 3, false);
+        var before = new SqlStageAllocationCommand.ClearMembership([removedPosition], [retainedSection, independentEmptySection]);
+        var cleared = before with { Positions = [] };
+        Assert.True(SqlStageAllocationCommand.MatchesClearMembership(before, cleared, [40]));
+        var reorderedSections = new[] { retainedSection, independentEmptySection with { Order = 1 } };
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(before,
+            cleared with { Sections = reorderedSections }, [40]));
+        Assert.True(SqlStageAllocationCommand.MatchesClearMembership(cleared, before, [], [40]));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(cleared,
+            before with { Sections = reorderedSections }, [], [40]));
     }
 
     [Fact]

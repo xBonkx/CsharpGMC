@@ -34,7 +34,7 @@ internal static class SqlPurchasePriceWriteSql
 
     internal static SqlWriteReceipt ApplyPhysical(SqlConnection connection, SqlTransaction transaction,
         SqlWriteIntent intent, IReadOnlyList<SqlPurchasePricePhysicalEdit> edits, bool logicalKey,
-        SqlCostGroupOriginal? markupGroup = null)
+        SqlCostGroupOriginal? terminalGroup = null)
     {
         if (edits.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions)
             throw new ArgumentException("Exact bounded numeric group required.");
@@ -50,9 +50,11 @@ internal static class SqlPurchasePriceWriteSql
         var column = SqlPositionNumericPolicy.Column(field);
         var markup = edits[0].Original.MarkupCost is not null;
         if (edits.Any(edit => (edit.Original.MarkupCost is not null) != markup) ||
-            markup && field != SqlPositionNumericField.WorkSell ||
-            markupGroup is not null && (!markup || !logicalKey))
+            markup && field != SqlPositionNumericField.WorkSell)
             throw new ArgumentException("Exact homogeneous markup cost evidence required.");
+        if (terminalGroup is not null && (!logicalKey ||
+            !markup && (field != SqlPositionNumericField.PurchasePrice || !terminalGroup.IsOwnedMaterials)))
+            throw new ArgumentException("Exact grouped numeric membership evidence required.");
         var exactBefore = hasFormula ? ExactBeforeTemplate.Replace("{{column}}", column) :
             "((p.[" + column + "]=r.bp) OR (p.[" + column + "] IS NULL AND r.bp IS NULL))";
         if (markup) exactBefore += " AND (p.work_cost=r.bc OR (p.work_cost IS NULL AND r.bc IS NULL))";
@@ -192,11 +194,11 @@ internal static class SqlPurchasePriceWriteSql
         else if (componentNumeric)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.CostTextReceiptEligibility);
         sql.AppendLine(" ORDER BY a.id;");
-        // A grouped markup must still have its exact full membership after
+        // A grouped markup or owned Materials price edit must retain its full membership after
         // business and audit triggers. Reuse the preflight query/decoder as a
         // second result in this batch, rather than a new SQL round trip.
-        var verifyMarkupGroup = markupGroup is not null && changedCount > 0;
-        if (verifyMarkupGroup) sql.AppendLine(markupGroup!.BindCurrent(cmd));
+        var verifyTerminalGroup = terminalGroup is not null && changedCount > 0;
+        if (verifyTerminalGroup) sql.AppendLine(terminalGroup!.BindCurrent(cmd));
         cmd.CommandText = sql.ToString();
         using var reader = cmd.ExecuteReader();
         var witness = new SqlNativeValueWitness(bufferedSqlText: true);
@@ -245,10 +247,10 @@ internal static class SqlPurchasePriceWriteSql
                 yield return new(new(SqlWriteEntity.Position, id, column), beforePrice, afterPrice);
             }
             if (index != edits.Count) throw new InvalidDataException("Unexpected numeric evidence.");
-            if (verifyMarkupGroup)
+            if (verifyTerminalGroup)
             {
-                if (!reader.NextResult()) throw new InvalidDataException("Missing terminal markup membership.");
-                markupGroup!.ReadCurrentResult(reader);
+                if (!reader.NextResult()) throw new InvalidDataException("Missing terminal numeric group membership.");
+                terminalGroup!.ReadCurrentResult(reader);
             }
             else if (reader.NextResult()) throw new InvalidDataException("Unexpected numeric evidence.");
         }

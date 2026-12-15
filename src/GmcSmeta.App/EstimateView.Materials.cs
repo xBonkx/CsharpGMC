@@ -1505,7 +1505,12 @@ public partial class EstimateView
             if (ScopedMaterialsSelection("cost_color", colorIds) is null) colorIds = [];
         }
         var scopedRequest = scoped && ids.Count > 0 && ScopedMaterialsRequestReady;
-        var scopedSupplier = scoped && ScopedMaterialsSelection("supplier", ids.Order().ToArray()) is not null;
+        var supplierIds = scoped ? ScopedMaterialsSupplierSelectedIds() : [];
+        var scopedSupplier = scoped && ScopedMaterialsSupplierActionSelection(supplierIds) is not null;
+        var supplierClearOnly = scopedSupplier && _scopedMaterialsSupplier is { } menuSupplierBasis &&
+            ScopedMaterialsSupplierClearOnly(menuSupplierBasis, supplierIds);
+        var supplierCurrent = scopedSupplier || scoped && clearField?.Field == "supplier"
+            ? CaptureScopedMaterialsSupplierContext() : null;
         if ((scoped || ids.Count == 0) && clearIds.Length == 0 && colorIds.Length == 0 && !scopedRequest && !scopedSupplier)
         {
             e.Handled = true;
@@ -1525,12 +1530,12 @@ public partial class EstimateView
             connection == _sqlConnectionString &&
             ContextMenuTarget.MenuScopeCurrent(MaterialsGrid, selection, hit) &&
             MaterialsSelectedIds().OrderBy(id => id).SequenceEqual(selectedIds);
-        void Add(string header, RoutedEventHandler handler, string glyph)
+        void Add(string header, RoutedEventHandler handler, string glyph, Func<bool>? extraGuard = null)
         {
             var item = ContextMenuIcons.Create(header, glyph);
             item.Click += (sender, args) =>
             {
-                if (CanExecute()) handler(sender, args);
+                if (CanExecute() && extraGuard?.Invoke() != false) handler(sender, args);
                 else SetStatus("Выбор или данные изменились. Откройте меню снова.", true);
             };
             menu.Items.Add(item);
@@ -1542,7 +1547,8 @@ public partial class EstimateView
                 !MaterialsLocked || clear.Field is not ("price" or "cost_price"), "Backspace");
             item.Click += async (_, _) =>
             {
-                if (CanExecute() && GridSelectionScope.ContainsCell(MaterialsGrid, cell) && MaterialsClearIds(clear.Field, cell.Column).SequenceEqual(clearIds))
+                if (CanExecute() && GridSelectionScope.ContainsCell(MaterialsGrid, cell) && MaterialsClearIds(clear.Field, cell.Column).SequenceEqual(clearIds) &&
+                    (clear.Field != "supplier" || supplierCurrent?.Invoke() != false))
                     await ClearMaterialsAsync(clear.Field, clear.Label, clearIds, revision, cell.Column);
                 else SetStatus("Выбор или данные изменились. Откройте меню снова.", true);
             };
@@ -1560,8 +1566,9 @@ public partial class EstimateView
         else if (scopedRequest || scopedSupplier)
         {
             if (menu.Items.Count > 0) menu.Items.Add(new Separator());
-            if (scopedSupplier) Add(ids.Count > 1 ? $"Поставщик для выделенных… ({ids.Count})" : "Поставщик для выделенных…",
-                MaterialsSupplier_Click, "Building");
+            if (scopedSupplier) Add(supplierClearOnly ? "Очистить поставщика для выделенных…" :
+                supplierIds.Length > 1 ? $"Поставщик для выделенных… ({supplierIds.Length})" : "Поставщик для выделенных…",
+                MaterialsSupplier_Click, "Building", supplierCurrent);
             if (scopedRequest) Add("Заявка поставщику…", MaterialsRequest_Click, "File");
         }
         if (colorIds.Length > 0)
@@ -1585,7 +1592,7 @@ public partial class EstimateView
         _ => null
     };
 
-    private long[] MaterialsClearIds(string field, DataGridColumn column) => MaterialsEditPolicy.ClearIds(field,
+    private long[] MaterialsClearIds(string field, DataGridColumn? column) => MaterialsEditPolicy.ClearIds(field,
         GridSelectionScope.Rows(MaterialsGrid, column).OfType<MaterialsRow>().Select(SelectionRow));
 
     private async void MaterialsGrid_PreviewKeyDown(object sender, KeyEventArgs e)
@@ -1606,7 +1613,7 @@ public partial class EstimateView
     }
 
     private async Task ClearMaterialsAsync(string field, string label, long[] ids, string revision,
-        DataGridColumn column)
+        DataGridColumn? column)
     {
         var contractId = _contractId;
         var connectionString = _sqlConnectionString;

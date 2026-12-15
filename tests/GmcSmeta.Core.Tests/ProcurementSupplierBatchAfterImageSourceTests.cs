@@ -10,7 +10,15 @@ public sealed class ProcurementSupplierBatchAfterImageSourceTests
         while (root is not null && !File.Exists(Path.Combine(root.FullName, relativePath))) root = root.Parent;
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root!.FullName, relativePath));
-        var apply = source[source.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal)..];
+        var entryStart = source.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal);
+        var journalStart = source.IndexOf("internal SqlWriteReceipt ApplyAndRecord(", StringComparison.Ordinal);
+        var coreStart = source.IndexOf("private SqlWriteReceipt ApplyCore(", StringComparison.Ordinal);
+        Assert.True(entryStart >= 0 && journalStart > entryStart && coreStart > journalStart);
+        Assert.Contains("return ApplyCore(connection, transaction, intent);", source[entryStart..journalStart]);
+        Assert.Contains("var receipt = ApplyCore(connection, transaction, intent);", source[journalStart..coreStart]);
+
+        // The invoice-only post-journal proof is distinct from the shared supplier DML checks.
+        var apply = source[coreStart..];
         var write = apply.IndexOf("SqlProcurementFieldSql.Apply(connection, transaction, intent, originals)", StringComparison.Ordinal);
         var gate = apply.IndexOf("if (materialSupplier)", StringComparison.Ordinal);
         var proof = apply.IndexOf("ReadRequestReceiptValues(connection, transaction, ContractId, default)", StringComparison.Ordinal);

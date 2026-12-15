@@ -68,7 +68,7 @@ public sealed class CostSummaryReadCancellationSourceTests
     [InlineData("CostSummaryPane.Materials.cs", "GridSearchDebounce.Create(ReloadMaterialView,")]
     [InlineData("EstimateView.CostSummary.cs", "if (_summarySearchDirty) SummaryRebuild();")]
     [InlineData("EstimateView.Materials.cs", "if (_materialsSearchDirty) MaterialsApplyViewFilter();")]
-    [InlineData("EstimateView.Materials.cs", "visible?.Contains(row) == true")]
+    [InlineData("EstimateView.Materials.cs", "if (!GridSelectionScope.RestoreResolvedCells(grid, selected, IsCurrent, currentCell)) return;")]
     [InlineData("CostSummaryPane.xaml.cs", "activeTab == 1 && expenses is null")]
     [InlineData("CostSummaryPane.xaml.cs", "activeTab == 3 && totals is null")]
     [InlineData("CostSummaryPane.xaml.cs", "activeTab == 0 && materials is null")]
