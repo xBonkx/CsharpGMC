@@ -269,7 +269,7 @@ internal static class SqlPlainPositionRead
                 (SqlProcurementFieldPolicy.CompanionColumn(field) is string companion ? "pr.[" + companion + "]" : "CAST(NULL AS nvarchar(16))") +
                 (field == SqlProcurementField.Supplier ? ",(SELECT s.name FROM dbo.suppliers s WHERE s.id=pr.supplier_id)" :
                     schema32Fixture ? ",CAST(NULL AS nvarchar(255))" : "") +
-                (schema32Fixture ? ProcurementOwnerColumns : ""))
+                (schema32Fixture ? ProcurementOwnerColumns + ProcurementBaseColumns : ""))
             .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
         return ReadCore(conn, tx, targets, template, project, null);
     }
@@ -292,17 +292,52 @@ internal static class SqlPlainPositionRead
               AND parent.parent_id IS NULL AND parent.stage_src IS NULL))
         AND NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id
             AND (child.system_id<>p.system_id OR p.parent_id IS NOT NULL))
-        AND NOT EXISTS(SELECT 1 FROM dbo.positions linked WHERE linked.stage_src=p.id)
+        -- Existing source procurement is independent of stage quantities.
+        -- Require every copy to be a genuine child of this full document,
+        -- with the same system and root/component source mapping.
+        AND NOT EXISTS(SELECT 1 FROM dbo.positions linked
+            WHERE linked.stage_src=p.id AND NOT EXISTS(
+                SELECT 1 FROM dbo.systems dest JOIN dbo.contracts d ON d.id=dest.contract_id
+                WHERE dest.id=linked.system_id AND dest.stage_sys_src=p.system_id
+                  AND ((sy.parent_id IS NULL AND dest.parent_id IS NULL) OR EXISTS(
+                      SELECT 1 FROM dbo.systems root
+                      WHERE root.id=dest.parent_id AND root.contract_id=d.id
+                        AND root.stage_sys_src=sy.parent_id))
+                  AND d.stage_of=c.id AND d.object_id=c.object_id AND d.kind=N'kp'
+                  AND d.base_contract_id IS NULL AND DATALENGTH(d.annex_number)=0
+                  AND (d.company_id=c.company_id OR (d.company_id IS NULL AND c.company_id IS NULL))
+                  AND (d.agreement_id=c.agreement_id OR (d.agreement_id IS NULL AND EXISTS(
+                      SELECT 1 FROM dbo.agreement_migration_links ml
+                      WHERE ml.document_id=c.id AND ml.agreement_id=c.agreement_id)))
+                  AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
+                      WHERE ml.document_id=d.id AND (d.agreement_id IS NULL OR ml.agreement_id<>d.agreement_id))
+                  AND ISNULL(linked.out_of_kp,0)=0 AND ISNULL(p.out_of_kp,0)=0
+                  AND ((p.parent_id IS NULL AND linked.parent_id IS NULL) OR EXISTS(
+                      SELECT 1 FROM dbo.positions parent
+                      WHERE parent.id=linked.parent_id AND parent.system_id=linked.system_id
+                        AND parent.stage_src=p.parent_id AND parent.parent_id IS NULL))))
+        AND NOT EXISTS(SELECT 1 FROM dbo.positions linked JOIN dbo.systems dest ON dest.id=linked.system_id
+            WHERE linked.stage_src=p.id GROUP BY dest.contract_id HAVING COUNT(*)>1)
         AND g.id IS NOT NULL AND g.object_id=c.object_id AND g.archived=0
-        AND (c.company_id=g.company_id OR (c.company_id IS NULL AND g.company_id IS NULL))
-        AND DATALENGTH(c.number)>0 AND c.form IS NOT NULL AND c.annex_number IS NOT NULL
-        AND ((c.kind=N'main' AND c.base_contract_id IS NULL AND DATALENGTH(c.annex_number)=0)
-          OR (c.kind=N'dop' AND b.kind=N'main' AND b.object_id=c.object_id
-              AND b.agreement_id=g.id AND b.base_contract_id IS NULL AND b.stage_of IS NULL
-              AND b.stage_rest=0 AND DATALENGTH(b.number)>0 AND DATALENGTH(b.annex_number)=0
-              AND (b.company_id=g.company_id OR (b.company_id IS NULL AND g.company_id IS NULL))))
-        AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.agreement_id=g.id
-            AND d.kind=N'main' AND d.id<>COALESCE(b.id,c.id))
+        AND (c.company_id=g.company_id OR (c.company_id IS NULL AND g.company_id IS NULL)
+            OR EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
+                WHERE ml.document_id=c.id AND ml.agreement_id=g.id))
+        -- AGR10 explicitly preserves multiple applications and blank old
+        -- numbers. Never infer an agreement or a missing DS base by number.
+        AND c.number IS NOT NULL AND c.form IS NOT NULL AND c.annex_number IS NOT NULL
+        AND ((c.kind=N'main' AND c.base_contract_id IS NULL)
+          OR (c.kind=N'dop' AND (
+              (c.base_contract_id IS NULL AND EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
+                  WHERE ml.document_id=c.id AND ml.agreement_id=g.id))
+              OR (b.object_id=c.object_id AND b.base_contract_id IS NULL AND b.stage_of IS NULL
+                  AND b.stage_rest=0 AND b.number IS NOT NULL AND b.annex_number IS NOT NULL
+                  AND ((b.kind=N'main' AND b.agreement_id=g.id AND
+                        (b.company_id=g.company_id OR (b.company_id IS NULL AND g.company_id IS NULL)
+                         OR EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
+                             WHERE ml.document_id=b.id AND ml.agreement_id=g.id)))
+                    OR (b.kind=N'kp' AND (b.agreement_id IS NULL OR b.agreement_id=g.id)
+                        AND EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
+                            WHERE ml.document_id=c.id AND ml.agreement_id=g.id)))))))
         AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
             WHERE ml.document_id IN(c.id,b.id) AND ml.agreement_id<>g.id)
         AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key] IN
@@ -314,6 +349,10 @@ internal static class SqlPlainPositionRead
 
     private const string ProcurementOwnerColumns = ",c.kind,c.company_id,c.agreement_id," +
         "c.base_contract_id,c.annex_number,CONVERT(varchar(16),g.row_version,2),c.number,b.number,p.parent_id,p.out_of_kp";
+
+    // Keep the existing owner/detail ordinals stable. The native base
+    // columns follow the optional screen fields in both readers.
+    private const string ProcurementBaseColumns = ",b.kind,b.agreement_id,b.company_id";
 
     private static readonly string OwnedProcurementTemplate = WithProcurementRow(CandidateSql
         .Replace(PlainEligibility, "AND ((1=1 " + PlainEligibility +
@@ -358,7 +397,7 @@ internal static class SqlPlainPositionRead
                 ,CASE WHEN (requested.mask & 16777216)<>0 THEN pr.responsible END
                 ,CASE WHEN (requested.mask & 33554432)<>0 THEN pr.direct_to_site END
                 ,CASE WHEN (requested.mask & 67108864)<>0 THEN pr.paid_date END
-                """ : ""))
+                """ : "") + (schema32Fixture ? ProcurementBaseColumns : ""))
             .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
         return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),
             template, project, targets.Select(t => (int)t.Fields).ToArray(), token, allowIneligible);

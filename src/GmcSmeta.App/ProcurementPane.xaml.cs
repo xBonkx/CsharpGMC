@@ -896,10 +896,13 @@ public partial class ProcurementPane : UserControl
             "stage" => row.StageChoice,
             "order_ref" => row.OrderRef,
             "note" => row.Note,
+            "cost_price" => row.CostPrice,
+            "due_date" => row.DueDate,
             _ => ""
         };
         _buyEditSnapshot = new BuyEditSnapshot(row, e.Column, field, _revision,
-            _attachmentGeneration, _reloadGeneration, original.Trim(), row.CostValue, row.DueOn?.Date, row.Stage, scopedOriginal);
+            _attachmentGeneration, _reloadGeneration, scopedOriginal is null ? original.Trim() : original,
+            row.CostValue, row.DueOn?.Date, row.Stage, scopedOriginal);
     }
 
     private static T? FindVisualChild<T>(DependencyObject root) where T : DependencyObject
@@ -937,15 +940,49 @@ public partial class ProcurementPane : UserControl
 
         // DataGridTemplateColumn uses ComboBox for stage codes, while other
         // editable columns use text. The SQL backend accepts stable codes.
-        var input = e.EditingElement switch
+        var rawInput = e.EditingElement switch
         {
-            TextBox box => box.Text.Trim(),
-            ComboBox choice => choice.SelectedValue?.ToString()?.Trim(),
-            ContentPresenter presenter => FindVisualChild<ComboBox>(presenter)?.SelectedValue?.ToString()?.Trim()
-                ?? FindVisualChild<TextBox>(presenter)?.Text.Trim(),
+            TextBox box => box.Text,
+            ComboBox choice => choice.SelectedValue?.ToString(),
+            ContentPresenter presenter => FindVisualChild<ComboBox>(presenter)?.SelectedValue?.ToString()
+                ?? FindVisualChild<TextBox>(presenter)?.Text,
             _ => null,
         };
-        if (input is null) { e.Cancel = true; return; }
+        if (rawInput is null) { e.Cancel = true; return; }
+        var input = rawInput.Trim();
+
+        // The owned route must not use the rounded decimal/string preview
+        // as its SQL equality test. A no-op is the original visible input;
+        // every explicit change is compared to the captured native value.
+        if (_scopedBuyNonce is not null)
+        {
+            if (original.ScopedOriginal is not { } exact ||
+                !TryGetScopedBuyOriginal(row, field, out var current) || !ReferenceEquals(exact, current))
+            { e.Cancel = true; return; }
+            try
+            {
+                var sameInput = string.Equals(original.Text, rawInput, StringComparison.Ordinal) ||
+                    field == "note" && string.Equals(original.Text.ReplaceLineEndings("\n"),
+                        rawInput.ReplaceLineEndings("\n"), StringComparison.Ordinal);
+                var changed = !sameInput && (exact.Field == SqlProcurementField.Supplier
+                    ? !string.Equals(original.Text.Trim(), input, StringComparison.Ordinal)
+                    : SqlProcurementFieldPolicy.HasChangedScreenInput(exact.Field, exact.Value,
+                        original.Text, rawInput, _snapshotDay));
+                if (changed && field == "stage" && !StageOptions.Any(s => s.Code == input))
+                    throw new ArgumentException("Неизвестный этап закупки: " + input);
+                if (changed && !TrySubmitScopedBuyCell(exact, rawInput))
+                { e.Cancel = true; return; }
+            }
+            catch (Exception ex)
+            {
+                e.Cancel = true;
+                SetStatus("Неверная правка: " + ex.Message);
+                return;
+            }
+            _buyEditSnapshot = null;
+            _buyEditorElement = null;
+            return;
+        }
 
         decimal? cost = null;
         DateTime? due = null;
@@ -987,19 +1024,6 @@ public partial class ProcurementPane : UserControl
         };
         if (unchanged)
         {
-            _buyEditSnapshot = null;
-            _buyEditorElement = null;
-            return;
-        }
-        if (_scopedBuyNonce is not null)
-        {
-            if (original.ScopedOriginal is not { } exact ||
-                !TryGetScopedBuyOriginal(row, field, out var current) || !ReferenceEquals(exact, current) ||
-                !TrySubmitScopedBuyCell(exact, input))
-            {
-                e.Cancel = true;
-                return;
-            }
             _buyEditSnapshot = null;
             _buyEditorElement = null;
             return;
