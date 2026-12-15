@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Xml.Linq;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -75,6 +76,19 @@ public static partial class SqlServerStages
     internal static bool ScopedRootQuantityChanges(SqlWriteValue before, decimal requested) =>
         !before.Equals(SqlWriteValue.From((double)requested));
 
+    // The batch is not confirmed by its first scalar: consume the exact
+    // named result, its only row and the end of the provider batch.
+    internal static bool ReadScopedAllocationProof(DbDataReader reader)
+    {
+        if (reader.FieldCount != 1 || reader.GetName(0) != "gmc_stage_proof" ||
+            reader.GetFieldType(0) != typeof(int) || !reader.Read() || reader.IsDBNull(0))
+            throw new InvalidDataException("Missing exact stage allocation proof.");
+        var value = reader.GetInt32(0);
+        if (value is not (0 or 1) || reader.Read() || reader.NextResult())
+            throw new InvalidDataException("Unexpected stage allocation proof.");
+        return value == 1;
+    }
+
     // Only the confirmed inverse may supply this plan. Delete the exact
     // formerly absent canonical sections leaf-first, never sweep a stage.
     private static void PruneOwnedAllocationSections(SqlConnection conn, SqlTransaction tx,
@@ -134,7 +148,7 @@ public static partial class SqlServerStages
                 IF @@ROWCOUNT<>@wanted THROW 51007,'Owned section deletion incomplete',1;
                 SET @depth=@depth-1;
             END;
-            SELECT CAST(1 AS int);
+            SELECT CAST(1 AS int) AS gmc_stage_proof;
             """, conn, tx);
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
         cmd.Parameters.Add("@expected", SqlDbType.Int).Value = sections.Count;
@@ -143,7 +157,8 @@ public static partial class SqlServerStages
                 new XAttribute("stage", s.StageId), new XAttribute("parent", s.Section.ParentId ?? 0),
                 new XAttribute("depth", s.Depth), new XAttribute("hasAmount", s.Section.Smr.HasValue ? 1 : 0),
                 new XAttribute("amount", s.Section.Smr ?? 0d)))).ToString(SaveOptions.DisableFormatting);
-        if (SqlInteger.RequireInt32(cmd.ExecuteScalar()) != 1)
+        using var reader = cmd.ExecuteReader();
+        if (!ReadScopedAllocationProof(reader))
             throw new SqlWriteDependencyException("Не подтверждено удаление собственных разделов.");
     }
 
@@ -159,15 +174,21 @@ public static partial class SqlServerStages
             SET NOCOUNT ON;
             DECLARE @ids TABLE(id bigint PRIMARY KEY);
             INSERT @ids SELECT n.value('(@id)[1]','bigint') FROM @deletedRows.nodes('/rows/r') AS x(n);
+            IF (SELECT COUNT(*) FROM @ids)<>@expected
+                THROW 51007,'Unexpected section deletion readback membership',1;
             SELECT CASE WHEN
                 EXISTS(SELECT 1 FROM dbo.systems s{hint} JOIN @ids d ON d.id=s.id OR d.id=s.parent_id OR d.id=s.stage_sys_src) OR
                 EXISTS(SELECT 1 FROM dbo.positions p{hint} JOIN @ids d ON d.id=p.system_id)
-                THEN 0 ELSE 1 END;
+                THEN 0 ELSE 1 END AS gmc_stage_proof;
             """, conn, tx);
         cmd.Parameters.Add("@deletedRows", SqlDbType.Xml).Value = new XElement("rows", ids.Select(id =>
             new XElement("r", new XAttribute("id", id)))).ToString(SaveOptions.DisableFormatting);
+        cmd.Parameters.Add("@expected", SqlDbType.Int).Value = ids.Count;
         using var cancel = SqlReadCancellation.Register(cmd, token);
-        if (SqlInteger.RequireInt32(SqlReadCancellation.Scalar(cmd, token)) != 1)
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        var confirmed = ReadScopedAllocationProof(reader);
+        token.ThrowIfCancellationRequested();
+        if (!confirmed)
             throw new SqlWriteDependencyException("Собственный удалённый раздел или ссылки ещё существуют.");
     }
 
@@ -224,10 +245,11 @@ public static partial class SqlServerStages
                 WHERE m.parent_id IS NULL AND p.parent_id IS NULL
                   AND p.system_id=m.system_id AND p.stage_src=m.stage_src AND p.out_of_kp=0;
             IF @@ROWCOUNT<>(@expected-@children) THROW 51007,'Stage root membership changed',1;
-            SELECT CAST(1 AS int);
+            SELECT CAST(1 AS int) AS gmc_stage_proof;
             """, conn, tx);
         if (!BindScopedAllocationRemoval(cmd, edits)) return;
-        if (SqlInteger.RequireInt32(cmd.ExecuteScalar()) != 1)
+        using var reader = cmd.ExecuteReader();
+        if (!ReadScopedAllocationProof(reader))
             throw new SqlWriteDependencyException("Не подтверждён состав удалённых строк этапов.");
     }
 
@@ -297,14 +319,17 @@ public static partial class SqlServerStages
                 EXISTS(SELECT 1 FROM dbo.procurement p{hint} JOIN @ids d ON d.id=p.position_id) OR
                 EXISTS(SELECT 1 FROM dbo.movements p{hint} JOIN @ids d ON d.id=p.position_id) OR
                 EXISTS(SELECT 1 FROM dbo.shipment_lines p{hint} JOIN @ids d ON d.id=p.position_id)
-                THEN 0 ELSE 1 END;
+                THEN 0 ELSE 1 END AS gmc_stage_proof;
             """, conn, tx);
         cmd.Parameters.Add("@deletedRows", SqlDbType.Xml).Value =
             new XElement("rows", ids.Select(id => new XElement("r", new XAttribute("id", id))))
                 .ToString(SaveOptions.DisableFormatting);
         cmd.Parameters.Add("@expected", SqlDbType.Int).Value = ids.Count;
         using var cancel = SqlReadCancellation.Register(cmd, token);
-        if (SqlInteger.RequireInt32(SqlReadCancellation.Scalar(cmd, token)) != 1)
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        var confirmed = ReadScopedAllocationProof(reader);
+        token.ThrowIfCancellationRequested();
+        if (!confirmed)
             throw new SqlWriteDependencyException("Удалённые строки этапа или связанные записи ещё существуют.");
     }
 }
