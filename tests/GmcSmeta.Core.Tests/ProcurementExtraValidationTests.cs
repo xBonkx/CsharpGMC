@@ -77,6 +77,38 @@ public sealed class ProcurementExtraValidationTests
     }
 
     [Fact]
+    public void GeneratedExtraIdentityRequiresOneNamedPositiveBigintAndNoExtraResults()
+    {
+        static System.Data.DataTable Result(string name, Type type, params object[] values)
+        {
+            var table = new System.Data.DataTable();
+            table.Columns.Add(name, type);
+            foreach (var value in values) table.Rows.Add(value);
+            return table;
+        }
+        using var valid = Result("id", typeof(long), 17L).CreateDataReader();
+        Assert.Equal(17L, SqlServerProcurement.ReadExtraInsertedId(valid));
+        foreach (var invalid in new[]
+        {
+            Result("wrong", typeof(long), 17L),
+            Result("id", typeof(int), 17),
+            Result("id", typeof(long)),
+            Result("id", typeof(long), DBNull.Value),
+            Result("id", typeof(long), 0L),
+            Result("id", typeof(long), 17L, 18L)
+        })
+        {
+            using var reader = invalid.CreateDataReader();
+            Assert.Throws<System.Data.DBConcurrencyException>(() => SqlServerProcurement.ReadExtraInsertedId(reader));
+        }
+        using var extraResult = new System.Data.DataTableReader(new[]
+        {
+            Result("id", typeof(long), 17L), Result("id", typeof(long), 18L)
+        });
+        Assert.Throws<System.Data.DBConcurrencyException>(() => SqlServerProcurement.ReadExtraInsertedId(extraResult));
+    }
+
+    [Fact]
     public void InvalidExtraCannotCauseProductionSqlConnection()
     {
         var save = SqlServerProcurement.AddExtra("Server=invalid;Database=Production",
