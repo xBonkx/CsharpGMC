@@ -50,6 +50,9 @@ internal sealed class SqlPositionIndentCommand : ISqlWriteAdapter
             SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind),null);
     }
 
+    internal bool MatchesReadbackScope(SqlPositionOrderOriginal current) =>
+        original.MatchesReadbackScope(current, Intent.Changes.Single(c=>c.Target.Field=="parent_id"));
+
     private void RequireIntent(SqlWriteIntent intent)
     {
         if(intent.RequestFingerprint!=Intent.RequestFingerprint)
