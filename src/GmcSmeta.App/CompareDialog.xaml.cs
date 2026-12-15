@@ -35,6 +35,7 @@ public partial class CompareDialog : Window
     private long _requestGeneration;
     private long _renderGeneration;
     private bool _displayReady;
+    private Func<bool>? _initialPublicationCurrent;
 
     public CompareDialog(string connectionString, int contractId, IReadOnlyList<(int Id, string Title)> docs)
         : this(connectionString, contractId, docs, null, 0, null, null, null) { }
@@ -114,6 +115,7 @@ public partial class CompareDialog : Window
         if (_closed || _publishingExport) return;
         var generation = ++_requestGeneration;
         _displayReady = false;
+        _initialPublicationCurrent = null;
         bool CurrentRequest() => !_closed && generation == _requestGeneration;
         _loadCancellation?.Cancel();
         _exportCancellation?.Cancel();
@@ -188,6 +190,7 @@ public partial class CompareDialog : Window
                 if (CurrentRequest()) InvalidateDisplayedScope(generation);
                 return;
             }
+            _initialPublicationCurrent = PublicationCurrent;
             _displayedCursor = snapshot.Cursor; // observed floor also constrains a reentrant refresh
             _result = snapshot.Result;
             _display = snapshot.Display;
@@ -212,7 +215,11 @@ public partial class CompareDialog : Window
         }
         finally
         {
-            if (ReferenceEquals(_loadCancellation, cancellation)) _loadCancellation = null;
+            if (ReferenceEquals(_loadCancellation, cancellation))
+            {
+                _initialPublicationCurrent = null;
+                _loadCancellation = null;
+            }
         }
     }
 
@@ -255,8 +262,10 @@ public partial class CompareDialog : Window
         var request = _requestGeneration;
         var render = ++_renderGeneration;
         if (!RequireCurrentDisplayedScope() || _display is not { } display) return;
+        var initial = _initialPublicationCurrent;
         bool Current() => request == _requestGeneration && render == _renderGeneration &&
-            ReferenceEquals(_display, display) && RequireCurrentDisplayedScope();
+            ReferenceEquals(_display, display) && RequireCurrentDisplayedScope() && (initial?.Invoke() ?? true);
+        if (!Current()) return;
         TileMatValue.Text = display.Materials;
         if (!Current()) return;
         TileSmrValue.Text = display.Smr;

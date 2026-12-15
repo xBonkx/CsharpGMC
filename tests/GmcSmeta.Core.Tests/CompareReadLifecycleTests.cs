@@ -41,7 +41,8 @@ public sealed class CompareReadLifecycleTests
         Assert.Contains("!ReferenceEquals(_loadCancellation, cancellation)", source);
         Assert.Contains("var generation = ++_requestGeneration;", source);
         Assert.Contains("request == _requestGeneration && render == _renderGeneration", source);
-        Assert.Contains("ReferenceEquals(_display, display) && RequireCurrentDisplayedScope()", source);
+        Assert.Contains("ReferenceEquals(_display, display) && RequireCurrentDisplayedScope() && (initial?.Invoke() ?? true)", source);
+        Assert.Contains("_initialPublicationCurrent = PublicationCurrent;", source);
         Assert.Contains("if (!PublicationCurrent() || !ReferenceEquals(_result, snapshot.Result))", source);
         Assert.Contains("_result = null;", source);
         Assert.Contains("ExportButton.IsEnabled = false;", source);
