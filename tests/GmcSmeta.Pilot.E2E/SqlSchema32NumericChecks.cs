@@ -456,7 +456,7 @@ internal static class SqlSchema32NumericChecks
         // Markup owns work_sell, but the displayed work_cost remains an exact
         // read-only dependency, including SQL NULL and every member's identity.
         var markupSeeds=logicalGroupRows.Select((position,index)=>Make(
-            Read(position,SqlPositionNumericField.WorkCost),index==0 ? "100" : "")).ToArray();
+            Read(position,SqlPositionNumericField.WorkCost),index==0 ? "2.625" : "")).ToArray();
         var markupSeedAcks=markupSeeds.Select(Applied).ToArray();
         var markupPairs=logicalGroupRows.Select(position=>(
             Sell:SqlScopedNumericCell.From(Read(position,SqlPositionNumericField.WorkSell)),
@@ -476,23 +476,25 @@ internal static class SqlSchema32NumericChecks
             .SequenceEqual(markupPairs.Select(pair=>pair.Sell.Value)),"Rejected markup changed a target.");
         Applied(peerMarkupCost.CreateInverse(peer,peerMarkupAck,Guid.NewGuid()));
         // Fault after business/audit DML must not silently change a source.
-        // Force a real sell update even if the fixture already has 120.
+        // Force a real sell update even if the fixture already has 5.25.
         var markupFault=SqlPurchasePriceKeyCommand.CreateOwnedLogicalMarkup(nonce,markupPairs,Guid.NewGuid(),
-            session,markupPairs[0].Sell.Value.Equals(SqlWriteValue.From(121d)) ? 22m : 21m,Guid.NewGuid(),markupSelector);
+            session,markupPairs[0].Sell.Value.Equals(SqlWriteValue.From(5.25d)) ? 300m : 100m,Guid.NewGuid(),markupSelector);
         RejectPostTrigger(markupFault.Intent,markupFault,"""
             CREATE TRIGGER dbo.s1_fixture_markup_after_audit ON dbo.change_log AFTER INSERT AS
             BEGIN
                 SET NOCOUNT ON;
                 UPDATE p SET work_cost=999 FROM dbo.positions p JOIN inserted i ON i.entity_id=p.id
-                WHERE i.entity=N'position' AND p.work_cost=100;
+                WHERE i.entity=N'position' AND p.work_cost=2.625;
             END;
             """,ex=>ex is InvalidDataException && ex.Message=="Physical numeric evidence mismatch.");
         Check(logicalGroupRows.Select(position=>Read(position,SqlPositionNumericField.WorkCost).Price)
             .SequenceEqual(markupPairs.Select(pair=>pair.Cost.Value)) &&
             logicalGroupRows.Select(position=>Read(position,SqlPositionNumericField.WorkSell).Price)
                 .SequenceEqual(markupPairs.Select(pair=>pair.Sell.Value)), "Faulted markup was not rolled back.");
+        // Both exact binary midpoints exercise Python ties-to-even (SQL ROUND differs).
         // Choose a non-no-op result so the exact inverse is always available.
-        var markupPercent=markupPairs[0].Sell.Value.Equals(SqlWriteValue.From(120d)) ? 21m : 20m;
+        var markupPercent=markupPairs[0].Sell.Value.Equals(SqlWriteValue.From(2.62d)) ? 200m : 0m;
+        var roundedMarkup=markupPercent==0m ? 2.62d : 7.88d;
         var summaryMarkup=SqlPurchasePriceKeyCommand.CreateOwnedLogicalMarkup(nonce,markupPairs,Guid.NewGuid(),
             session,markupPercent,Guid.NewGuid(),markupSelector);
         var summaryMarkupAck=Applied(summaryMarkup);
@@ -502,7 +504,7 @@ internal static class SqlSchema32NumericChecks
                 .ToDictionary(cell => (cell.PositionId,SqlPositionNumericPolicy.Column(cell.Field)));
         Check(summaryMarkup.MatchesOwnedReadback(summaryMarkupAck.Receipt!,MarkupReadback()),
             "Summary markup native readback rejected its own exact values.");
-        Value(logicalGroupRows[0],SqlPositionNumericField.WorkSell,(double)(100m+markupPercent));
+        Value(logicalGroupRows[0],SqlPositionNumericField.WorkSell,roundedMarkup);
         Check(Read(logicalGroupRows[1],SqlPositionNumericField.WorkSell).Price.Equals(markupPairs[1].Sell.Value),
             "Markup modified a NULL-cost target.");
         var summaryMarkupUndo=summaryMarkup.CreateInverse(session,summaryMarkupAck,Guid.NewGuid());
@@ -518,9 +520,17 @@ internal static class SqlSchema32NumericChecks
         Check(!summaryMarkup.MatchesOwnedReadback(summaryMarkupAck.Receipt!,MarkupReadback()),
             "Summary markup readback accepted a renamed native owner.");
         SetIdentity(logicalGroupRows[0],tag+" Ё","шт");
-        Applied(summaryMarkup.CreateInverse(session,summaryMarkupAck,Guid.NewGuid()));
+        var roundedUndoAck=Applied(summaryMarkupUndo);
         Check(logicalGroupRows.Select(position=>Read(position,SqlPositionNumericField.WorkSell).Price)
             .SequenceEqual(markupPairs.Select(pair=>pair.Sell.Value)), "Markup inverse lost native sell values.");
+        var roundedRedo=summaryMarkupUndo.CreateInverse(session,roundedUndoAck,Guid.NewGuid());
+        var roundedRedoAck=Applied(roundedRedo);
+        Value(logicalGroupRows[0],SqlPositionNumericField.WorkSell,roundedMarkup);
+        Check(Read(logicalGroupRows[1],SqlPositionNumericField.WorkSell).Price.Equals(markupPairs[1].Sell.Value),
+            "Markup redo modified a NULL-cost target.");
+        Applied(roundedRedo.CreateInverse(session,roundedRedoAck,Guid.NewGuid()));
+        Check(logicalGroupRows.Select(position=>Read(position,SqlPositionNumericField.WorkSell).Price)
+            .SequenceEqual(markupPairs.Select(pair=>pair.Sell.Value)), "Markup redo cleanup lost native sell values.");
         for(var i=0;i<markupSeeds.Length;i++)
             if(markupSeedAcks[i].Receipt!.Changes.Any(change=>!change.Before.Equals(change.After)))
                 Applied(markupSeeds[i].CreateInverse(session,markupSeedAcks[i],Guid.NewGuid()));
