@@ -1,4 +1,3 @@
-using System.Data;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -14,7 +13,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     internal SqlWriteIntent Intent { get; }
     public string Kind=>FixtureKind;
     internal sealed record Native(bool Override,long Cents,double Percent,double ContractRate,
-        double Smr,double Transport,bool BySystem,string Json);
+        double Smr,double Transport,bool BySystem,string Json,double Pnr);
     internal sealed record Original(SqlActChargeOriginal.Scope Identity,long ActId,Native Values,string Projection);
     internal sealed record SectionOriginal(Original Basis,SqlServerActs.Schema31Sections Sections,string Digest);
     private readonly Original original;
@@ -57,25 +56,26 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
              C("smr_by_system",before.BySystem,after.BySystem),C("section_amounts_json",before.Json,after.Json)];
     }
 
-    private static Native ReadNative(SqlConnection conn,SqlTransaction tx,long contract,long act,CancellationToken token=default)
+    // The existing charge projection carries exact legal identity and all
+    // three native amounts in one row. Do not separately read the same act
+    // or omit the unchanged PNR when adjusting discounts or allocations.
+    private static (SqlActChargeOriginal.Scope Identity,Native Values) ReadBasis(
+        SqlConnection conn,SqlTransaction tx,long contract,long act,CancellationToken token=default)
     {
-        using var cmd=new SqlCommand("SELECT a.discount_override,a.manual_total_cents,a.discount_percent,c.discount_percent,"+
-            "a.smr_amount,a.transport_amount,a.smr_by_system,a.section_amounts_json FROM dbo.acts a JOIN dbo.contracts c "+
-            "ON c.id=a.contract_id WHERE a.id=@act AND c.id=@cid AND a.signed=0",conn,tx);
-        cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=act;
-        cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contract;
-        using var cancel=SqlReadCancellation.Register(cmd,token);
-        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
-        if(!reader.Read() || Enumerable.Range(0,8).Any(reader.IsDBNull))
-            throw new SqlWriteDependencyException("Нет точных финансовых реквизитов КС.");
-        var n=new Native(reader.GetBoolean(0),SqlInteger.ReadInt64(reader,1),reader.GetDouble(2),reader.GetDouble(3),
-            reader.GetDouble(4),reader.GetDouble(5),reader.GetBoolean(6),reader.GetString(7));
-        if(reader.Read() || reader.NextResult() || !double.IsFinite(n.Percent) || n.Percent is <0 or >100 ||
-            !double.IsFinite(n.ContractRate) || n.ContractRate is <0 or >100 ||
-            !double.IsFinite(n.Smr) || n.Smr is <0 or >1e12 || !double.IsFinite(n.Transport) || n.Transport is <0 or >1e12 ||
-            n.Cents < -1 || n.Cents>100000000000000L)
-            throw new SqlWriteDependencyException("Некорректные финансовые реквизиты КС.");
-        return n;
+        var header=SqlActChargeOriginal.ReadGroup(conn,tx,contract,act,[SqlActChargeField.Pnr],token,
+            requireUnstaged:true,captureUnselected:true).Single();
+        var h=header.Identity;
+        var fields=SqlActChargeOriginal.UnselectedFields([SqlActChargeField.Pnr]);
+        double Amount(SqlActChargeField field)
+        {
+            var value=field==SqlActChargeField.Pnr ? header.Value : header.UnselectedAmounts[Array.IndexOf(fields,field)];
+            if(value.Value is not double amount || !double.IsFinite(amount) || amount is <0 or >1e12)
+                throw new SqlWriteDependencyException("Некорректные финансовые реквизиты КС.");
+            return amount;
+        }
+        return (h,new(h.DiscountOverride,h.ManualTotalCents,h.Discount,h.ContractDiscount,
+            Amount(SqlActChargeField.Smr),Amount(SqlActChargeField.Transport),h.SmrBySystem,h.SectionJson,
+            Amount(SqlActChargeField.Pnr)));
     }
 
     internal static Original FromProjection(SqlConnection conn,SqlTransaction tx,long contract,long act,
@@ -84,9 +84,8 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         if(info.Id!=act || info.ContractId!=contract || details.Id!=act || details.ContractId!=contract ||
             details.Signed || details.ContractLocked || !details.SupportsAdjustment)
             throw new SqlWriteDependencyException("Корректировка КС недоступна.");
-        var header=SqlActChargeOriginal.Read(conn,tx,contract,act,SqlActChargeField.Pnr,token,
-            requireUnstaged:true);
-        return new(header.Identity,act,ReadNative(conn,tx,contract,act,token),
+        var basis=ReadBasis(conn,tx,contract,act,token);
+        return new(basis.Identity,act,basis.Values,
             SqlActSignatureCommand.ProjectionDigest(info,details,sheet));
     }
 
@@ -134,7 +133,8 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         RequireIntent(intent);
         var h=original.Identity; var act=original.ActId;
         var current=Read(conn,tx,h.ContractId,act);
-        if(current!=original) throw new SqlWriteDependencyException("Суммы или реквизиты КС изменились после проверки.");
+        if(current!=original || !MatchesNative(original.Values,current.Values))
+            throw new SqlWriteDependencyException("Суммы или реквизиты КС изменились после проверки.");
         var n=current.Values;
         if(discount is not null)
         {
@@ -151,15 +151,37 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
             if(validated.Json!=allocation.Json || !SqlServerActs.ApplySections(conn,tx,snapshot,validated))
                 throw new SqlWriteDependencyException("Разбивка не подтверждена.");
         }
-        var actual=ReadNative(conn,tx,h.ContractId,act);
+        // DML/audit triggers can change an untargeted legal field or amount.
+        // Confirm the same legal basis, allowing only the intended native
+        // changes, before producing the transactional receipt.
+        var persisted=ReadBasis(conn,tx,h.ContractId,act);
+        var actual=persisted.Values;
+        RequirePersistedIdentity(h,desired,persisted.Identity);
         RequirePersistedAdjustment(desired,actual);
         return new(intent,Changes(act,n,actual,discount is not null)
             .Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
     }
 
+    internal static void RequirePersistedIdentity(SqlActChargeOriginal.Scope original,Native desired,
+        SqlActChargeOriginal.Scope actual)
+    {
+        var expected=original with { DiscountOverride=desired.Override,ManualTotalCents=desired.Cents,
+            Discount=desired.Percent,SmrBySystem=desired.BySystem,SectionJson=desired.Json };
+        if(actual!=expected)
+            throw new InvalidDataException("При сохранении корректировки изменилась юридическая принадлежность или реквизиты КС.");
+    }
+
+    private static bool MatchesNative(Native expected,Native actual) =>
+        expected==actual &&
+        SqlWriteValue.From(expected.Percent).Equals(SqlWriteValue.From(actual.Percent)) &&
+        SqlWriteValue.From(expected.ContractRate).Equals(SqlWriteValue.From(actual.ContractRate)) &&
+        SqlWriteValue.From(expected.Smr).Equals(SqlWriteValue.From(actual.Smr)) &&
+        SqlWriteValue.From(expected.Transport).Equals(SqlWriteValue.From(actual.Transport)) &&
+        SqlWriteValue.From(expected.Pnr).Equals(SqlWriteValue.From(actual.Pnr));
+
     internal static void RequirePersistedAdjustment(Native desired,Native actual)
     {
-        if(actual!=desired)
+        if(!MatchesNative(desired,actual))
             throw new InvalidDataException("Сохранённые суммы или разбивка КС не совпали с подтверждённым расчётом.");
     }
 }
