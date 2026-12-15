@@ -232,8 +232,11 @@ internal static class SqlSchema32StructuralChecks
         {
             AdmitFixtureDrift(setup,tx,SqlSystemSmrTransferCommand.FixtureKind,contract);
             using var insert=new SqlCommand("""
+                SET NOCOUNT ON;
+                DECLARE @actual TABLE(id bigint PRIMARY KEY);
                 INSERT dbo.systems(contract_id,name,[order],smr_amount)
-                    OUTPUT inserted.id VALUES(@doc,N'S1 direct unpriced system',999,NULL);
+                    OUTPUT inserted.id INTO @actual VALUES(@doc,N'S1 direct unpriced system',999,NULL);
+                SELECT id FROM @actual;
                 """,setup,tx);
             insert.Parameters.Add("@doc",SqlDbType.BigInt).Value=contract;
             unpricedSystem=Convert.ToInt64(insert.ExecuteScalar());
