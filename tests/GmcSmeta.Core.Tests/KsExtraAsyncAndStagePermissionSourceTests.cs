@@ -61,8 +61,10 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("SqlActExtraCommand extra => PrepareInverse(extra.CreateInverse", scoped);
         Assert.Contains("SubmitScopedExtraAsync(SqlActExtraCommand.Add",
             Read("GmcSmeta.App/ActsEditorView.MoreCommands.cs"));
-        Assert.Contains("SubmitScopedExtraAsync(SqlActExtraCommand.Move",
-            Read("GmcSmeta.App/ActsEditorView.ExtraMenu.cs"));
+        var move = Read("GmcSmeta.App/ActsEditorView.ExtraMenu.cs");
+        Assert.Contains("SubmitScopedExtraAsync(SqlActExtraCommand.Move", move);
+        Assert.Contains("ReadScopedExtraAsync(scopedTarget,displayed,row.SystemId,protectedEditTarget:row.PositionId)", move);
+        Assert.Contains("allowProtectedLinks:action is Action.Delete or Action.Edit or Action.Move", extra);
     }
 
     [Fact]
@@ -235,7 +237,8 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("UpdateExtraLineCore(conn,tx", extra);
         Assert.Contains("cloneOperation.HasValue?row.NativeQuantity:(double)row.Quantity", extra);
         var scopedExtra = Read("GmcSmeta.Core/Db/SqlActExtraCommand.cs");
-        Assert.Contains("RequireExactDeletionQuantity(p,line,original.PeerLines,linkedReferencesVerified:true)", scopedExtra);
+        Assert.Contains("RequireExactDeletionQuantity(p,line,original.PeerLines,linkedReferencesVerified:true,", scopedExtra);
+        Assert.Contains("retainProtectedReferences:p.RetainOnDelete", scopedExtra);
         Assert.DoesNotContain("(double)Money.FromDouble(line.Qty)!=line.Qty", scopedExtra);
         Assert.Contains("DeleteExtraLineCore(conn,tx", extra);
         Assert.Contains("AddExtraLineCore(conn, tx", Read("GmcSmeta.Core/Db/SqlServerActs.cs"));

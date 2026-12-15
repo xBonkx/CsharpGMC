@@ -3118,6 +3118,28 @@ internal static class SqlSchema32ActChargeChecks
         Refuse(()=>LinkedDeleteBasis(retainedId));
         RetainedFixtureSql("UPDATE dbo.positions SET stage_src=NULL WHERE parent_id=@pos;");
         retainedBasis=LinkedDeleteBasis(retainedId);
+        var protectedOrderAnchor=CreateMovementProbe("R03 protected order anchor");
+        var protectedMoveBefore=ProtectedEditBasis(retainedId);
+        Refuse(()=>SqlActExtraCommand.Move(nonce,ExtraBasis(),retainedId,0,protectedOrderAnchor,false,Guid.NewGuid(),session));
+        var protectedMove=SqlActExtraCommand.Move(nonce,protectedMoveBefore,retainedId,0,protectedOrderAnchor,false,
+            Guid.NewGuid(),session);
+        var protectedMoveAck=ExtraApplied(protectedMove);
+        var protectedMoveAfter=ProtectedEditBasis(retainedId);
+        Check(protectedMoveAfter.ProtectedDeletion==protectedMoveBefore.ProtectedDeletion &&
+            protectedMoveAfter.Positions.Single(p=>p.Id==retainedId).Order>
+                protectedMoveAfter.Positions.Single(p=>p.Id==protectedOrderAnchor).Order &&
+            protectedMoveAfter.Lines.SequenceEqual(protectedMoveBefore.Lines) &&
+            protectedMoveAfter.PeerLines.SequenceEqual(protectedMoveBefore.PeerLines),
+            "Protected private move changed dependent rows or another act.");
+        var protectedMoveUndo=protectedMove.CreateInverse(session,protectedMoveAck,Guid.NewGuid());
+        var protectedMoveUndoAck=ExtraApplied(protectedMoveUndo);
+        Check(ProtectedEditBasis(retainedId).Digest==protectedMoveBefore.Digest,"Protected move inverse lost native evidence.");
+        var protectedMoveRedo=protectedMoveUndo.CreateInverse(session,protectedMoveUndoAck,Guid.NewGuid());
+        var protectedMoveRedoAck=ExtraApplied(protectedMoveRedo);
+        Check(ProtectedEditBasis(retainedId).Digest==protectedMoveAfter.Digest,"Protected move redo lost native evidence.");
+        ExtraApplied(protectedMoveRedo.CreateInverse(session,protectedMoveRedoAck,Guid.NewGuid()));
+        ExtraApplied(SqlActExtraCommand.Delete(nonce,ExtraBasis(),protectedOrderAnchor,Guid.NewGuid(),session));
+        retainedBasis=LinkedDeleteBasis(retainedId);
         var protectedEditBefore=ProtectedEditBasis(retainedId);
         var protectedEdit=SqlActExtraCommand.Edit(nonce,protectedEditBefore,retainedId,
             "R03 protected edited","компл",16m,Guid.NewGuid(),session);

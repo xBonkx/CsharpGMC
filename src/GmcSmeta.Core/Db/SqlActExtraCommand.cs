@@ -86,7 +86,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         if(original.LinkedDeletionTarget is long deletionTarget &&
             (action!=Action.Delete || deletionTarget!=positionId))
             throw new SqlWriteDependencyException("Оригинал связан с удалением другой доппозиции.");
-        if(original.ProtectedEditTarget is long editTarget && (action!=Action.Edit || editTarget!=positionId))
+        if(original.ProtectedEditTarget is long editTarget && (action is not (Action.Edit or Action.Move) || editTarget!=positionId))
             throw new SqlWriteDependencyException("Оригинал связан с редактированием другой доппозиции.");
         FixtureNonce=nonce; this.original=original; this.action=action; this.positionId=positionId;
         this.name=nativeInverse.HasValue?name:name.Trim(); this.unit=nativeInverse.HasValue?unit:unit.Trim();
@@ -116,7 +116,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         }
         else
         {
-            var p=RequirePosition(original,positionId,allowProtectedLinks:action is Action.Delete or Action.Edit);
+            var p=RequirePosition(original,positionId,allowProtectedLinks:action is Action.Delete or Action.Edit or Action.Move);
             var line=original.Lines.Single(l=>l.PositionId==positionId);
             shared=p.Shared;
             retainProtected=action==Action.Delete && p.RetainOnDelete;
@@ -921,7 +921,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         }
         else
         {
-            _=RequirePosition(current,id,allowProtectedLinks:action is Action.Delete or Action.Edit);
+            _=RequirePosition(current,id,allowProtectedLinks:action is Action.Delete or Action.Edit or Action.Move);
             if(action==Action.Edit)
             {
                 id=SqlServerActs.UpdateExtraLineCore(conn,tx,h.ActId,id,name,unit,requestedPrice,h.Identity.ContractId,

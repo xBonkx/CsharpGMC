@@ -70,7 +70,7 @@ public partial class ActsEditorView
         if(scoped)
         {
             if(scopedTarget is null || displayed is null) return;
-            try { basis=await ReadScopedExtraAsync(scopedTarget,displayed,row.SystemId); }
+            try { basis=await ReadScopedExtraAsync(scopedTarget,displayed,row.SystemId,protectedEditTarget:row.PositionId); }
             catch(Exception ex) { SetStatus("Доппозиция: "+ex.Message,true); return; }
             if(!menuCurrent()) return;
         }
