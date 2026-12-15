@@ -199,6 +199,40 @@ public sealed class PeopleMutationLifecycleTests
     }
 
     [Fact]
+    public void RemovedDirectoryIdsAreRecheckedAgainstListAndOrderHistoryAfterRevision()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        var path = Path.Combine("src", "GmcSmeta.Core", "Db", "SqlServerPeopleAccess.cs");
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, path))) root = root.Parent;
+        Assert.NotNull(root);
+        var sql = File.ReadAllText(Path.Combine(root!.FullName, path));
+        var start = sql.IndexOf("public (string Revision, int Deleted, int Deactivated) DeleteOrDeactivateBatch(", StringComparison.Ordinal);
+        var end = sql.IndexOf("private static bool DeleteOrDeactivateCore(", start, StringComparison.Ordinal);
+        var batch = sql[start..end];
+        var bump = batch.IndexOf("var rev = Bump(conn, tx);", StringComparison.Ordinal);
+        var rows = batch.IndexOf("VerifyDirectoryMutation(conn, tx, person, selected, removed: removed)", StringComparison.Ordinal);
+        var refs = batch.IndexOf("removed.Count != 0 && HasDirectoryReferences(conn, tx, person, removed)", StringComparison.Ordinal);
+        var reject = batch.IndexOf("throw new DBConcurrencyException", refs, StringComparison.Ordinal);
+        var commit = batch.IndexOf("tx.Commit();", StringComparison.Ordinal);
+        Assert.True(bump >= 0 && rows > bump && refs > rows && reject > refs && commit > reject);
+        Assert.Contains("var used = HasDirectoryReferences(conn, tx, person, [id]);", sql);
+        var queryStart = sql.IndexOf("private static bool HasDirectoryReferences(", end, StringComparison.Ordinal);
+        var queryEnd = sql.IndexOf("public PeopleImportResult Import(", queryStart, StringComparison.Ordinal);
+        var query = sql[queryStart..queryEnd];
+        Assert.Contains("OPENJSON(@ids) WITH (id bigint 'strict $.id')", query);
+        Assert.Contains("JOIN refs ON refs.id=wanted.id", query);
+        Assert.Contains("person ? \"$.people\" : \"$.cars\"", query);
+        Assert.Contains("person ? \"$.People\" : \"$.Cars\"", query);
+        Assert.Contains("WITH (person_id BIGINT '$.id')", query);
+        Assert.Contains("WITH (person_id BIGINT '$.Id')", query);
+        Assert.Contains("'$.person_id'", query);
+        Assert.Contains("'$.PersonId'", query);
+        Assert.Contains("WHERE @person=1 AND a.kind=N'order'", query);
+        Assert.Contains("JsonSerializer.Serialize(ids.Select(id => new { id }))", query);
+        Assert.Equal(1, query.Split("check.ExecuteScalar()", StringSplitOptions.None).Length - 1);
+    }
+
+    [Fact]
     public void AccessExportRetainsValidationAndUnknownRegistrationGuard()
     {
         var code=Source();
