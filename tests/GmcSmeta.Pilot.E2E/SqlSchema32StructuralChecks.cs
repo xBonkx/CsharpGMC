@@ -755,6 +755,29 @@ internal static class SqlSchema32StructuralChecks
             (conn,tx,ct)=>directTransport.ReadReceiptValues(conn,tx,ct),default));
         Check(directTransportAck.Receipt!.Changes.All(c=>directReadback.TryGetValue(c.Target,out var v)&&v.Equals(c.After)),
             "Direct stage receipt failed exact parent readback.");
+        Check(directParent.Money.Stages.All(s=>s.Mode.Value is "sum"),
+            "Missing sum-only stage readback fixture.");
+        using(var sumConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var sumDrift=sumConn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(sumConn,sumDrift,SqlStageTargetCommand.FixtureKind,stages[1].Full);
+            using var change=new SqlCommand("UPDATE dbo.contracts SET pnr_amount=ISNULL(pnr_amount,0)+10 WHERE id=@rest;",sumConn,sumDrift);
+            change.Parameters.Add("@rest",SqlDbType.BigInt).Value=stages[3].Stage;
+            Check(SqlDmlCount.Execute(change)==1,"Missing independent stage article fixture.");
+            var independentReadback=directTransport.ReadReceiptValues(sumConn,sumDrift,default);
+            Check(directTransportAck.Receipt!.Changes.All(c=>independentReadback[c.Target].Equals(c.After)),
+                "Independent sibling PNR invalidated the stage money receipt.");
+            change.CommandText="UPDATE dbo.contracts SET smr_amount=ISNULL(smr_amount,0)+10 WHERE id=@rest;";
+            Check(SqlDmlCount.Execute(change)==1,"Missing sum-only sibling drift fixture.");
+            try
+            {
+                _=directTransport.ReadReceiptValues(sumConn,sumDrift,default);
+                throw new InvalidOperationException("Sum-only readback accepted stale derived parent money.");
+            }
+            catch(SqlWriteDependencyException ex) when(ex.Message=="Денежные итоги полного КП не совпадают с расчётом этапов.") { }
+            finally { sumDrift.Rollback(); }
+        }
+        Check(StageMoneyBasis().Digest==directParent.Digest,"Rollback-only sum drift escaped its transaction.");
         var directTransportUndo=directTransport.CreateInverse(session,directTransportAck,Guid.NewGuid());
         var directTransportUndoAck=Applied(directTransportUndo.Intent,directTransportUndo);
         var directTransportRedo=directTransportUndo.CreateInverse(session,directTransportUndoAck,Guid.NewGuid());
