@@ -573,7 +573,7 @@ END;
     internal static bool HasExactLetterAfterImage(DbDataReader reader) =>
         reader.FieldCount == 1 && reader.GetName(0) == "letter_after_image" &&
         reader.GetFieldType(0) == typeof(bool) && reader.Read() && !reader.IsDBNull(0) &&
-        reader.GetBoolean(0) && !reader.Read() && !reader.NextResult();
+        SqlFlag.Read(reader, 0) && !reader.Read() && !reader.NextResult();
 
     private static void VerifySendingAfterImage(SqlConnection conn, SqlTransaction tx, Guid id,
         LetterSending sent, DateTime sentDay)

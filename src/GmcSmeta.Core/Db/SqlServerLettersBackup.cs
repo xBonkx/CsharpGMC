@@ -72,7 +72,7 @@ public static class SqlServerLettersBackup
             history = ReadHistory(r);
             if (!r.NextResult()) throw new InvalidDataException("Отсутствует опись выпусков в снимке.");
             while (r.Read())
-                releases.Add(new ReleaseRecord(r.GetGuid(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetBoolean(4)));
+                releases.Add(new ReleaseRecord(r.GetGuid(0), r.GetString(1), r.GetString(2), r.GetString(3), SqlFlag.Read(r, 4)));
         }
         tx.Commit();
         return new ArchiveSnapshot(letters, history, releases);
