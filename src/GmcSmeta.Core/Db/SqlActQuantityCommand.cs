@@ -190,7 +190,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             acts.Count>64 || acts.Any(a=>a.ContractId!=h.Identity.ContractId) ||
             acts.Select(a=>a.Id).Distinct().Count()!=acts.Count || acts.Count(a=>a.Id==h.ActId)!=1 ||
             !selected.Select(c=>c.Field).SequenceEqual(expected) ||
-            selected.Any(c=>c.Identity!=h.Identity || c.ActId!=h.ActId))
+            selected.Any(c=>!c.Identity.SameNative(h.Identity) || c.ActId!=h.ActId))
             throw new SqlWriteDependencyException("Complete reviewed full-rest balance required.");
         return new(totals.Smr,totals.Transport,totals.Pnr,
             acts.Where(a=>a.Id!=h.ActId).OrderBy(a=>a.Id)
@@ -393,7 +393,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     internal static void RequireDisplayedGraph(Original displayed,Original current)
     {
         if(!displayed.FullFormulaScope || !current.FullFormulaScope ||
-            displayed.Header.ActId!=current.Header.ActId || displayed.Header.Identity!=current.Header.Identity ||
+            displayed.Header.ActId!=current.Header.ActId || !displayed.Header.Identity.SameNative(current.Header.Identity) ||
             !SameNativeRows(displayed.Rows,current.Rows) ||
             !displayed.OtherLines.SequenceEqual(current.OtherLines) ||
             !displayed.FixedExtras.SequenceEqual(current.FixedExtras) ||
@@ -410,7 +410,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         SqlActExtraCommand.Original current)
     {
         if(displayedGraph is not null &&
-            (displayedGraph.Header.Identity!=current.Header.Identity || displayedGraph.Header.ActId!=current.Header.ActId))
+            (!displayedGraph.Header.Identity.SameNative(current.Header.Identity) || displayedGraph.Header.ActId!=current.Header.ActId))
             throw new SqlWriteDependencyException("Изменился исходный акт доппозиции.");
         var ids=displayed.Positions.Where(p=>p.LineId.HasValue).ToDictionary(p=>p.PositionId);
         if(current.Lines.Count!=ids.Count || current.Lines.Any(line=>!ids.TryGetValue(line.PositionId,out var row) ||
@@ -918,29 +918,30 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     internal SqlActQuantityCommand CreateInverse(Guid owner,SqlWriteExecutionResult result,Guid operation)
     {
         if(IsStructural) throw new InvalidOperationException("Удаление зависимой доппозиции меняет ID; требуется отдельное восстановление.");
-        var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
-        var applied=receipt.Changes.ToDictionary(change=>change.Target);
+        // The inverse already contains the exact confirmed postimage in Expected.
+        // Validate once and refuse a no-op/reused identity before rebuilding the graph.
+        var inverse=SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind);
+        var postimage=inverse.Changes.ToDictionary(change=>change.Target,change=>change.Expected);
         var next=original with { Rows=original.Rows.Select(row=>row with
         {
-            Quantity=applied[row.Target].After,
+            Quantity=postimage[row.Target],
             Formula=original.FullFormulaScope
-                ? (string)applied[row.FormulaTarget].After.Value! : row.Formula,
-            HistoricalPrice=applied.TryGetValue(row.HistoricalPriceTarget,out var price)
-                ? (double?)price.After.Value : row.HistoricalPrice,
-            HistoricalWorkPrice=applied.TryGetValue(row.HistoricalWorkTarget,out var work)
-                ? (double?)work.After.Value : row.HistoricalWorkPrice
+                ? (string)postimage[row.FormulaTarget].Value! : row.Formula,
+            HistoricalPrice=postimage.TryGetValue(row.HistoricalPriceTarget,out var price)
+                ? (double?)price.Value : row.HistoricalPrice,
+            HistoricalWorkPrice=postimage.TryGetValue(row.HistoricalWorkTarget,out var work)
+                ? (double?)work.Value : row.HistoricalWorkPrice
         }).ToArray(),
             PositionalSmr=original.PositionalSmr is null ? null :
-                applied[original.SmrTarget].After,
+                postimage[original.SmrTarget],
             ExtraLines=original.FullFormulaScope ? ExpectedExtras(original,extraPlan) : null,
             LinkedExtraEvidence=ExpectedExtraEvidence(original,extraPlan)
         };
         var nextRest=fullRest is null ? null : fullRest with
         {
             Charges=fullRest.Charges.Select(c=>c.Advance(
-                applied[SqlActChargeCommand.Target(c)].After)).ToArray()
+                postimage[SqlActChargeCommand.Target(c)])).ToArray()
         };
-        var inverse=SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind);
         if(extraPlan is not null)
         {
             // The common inverse preserves unrelated dependencies. Advance
@@ -969,7 +970,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var current=Read(conn,tx,header.Identity.ContractId,header.ActId,ids,fullFormulaScope:original.FullFormulaScope,
             extraTargets:original.LinkedExtraEvidence?.Positions.Select(p=>p.Id).ToArray(),
             captureUnselectedCharges:captureCharges);
-        if(current.Header.Identity!=header.Identity || !current.OtherLines.SequenceEqual(original.OtherLines) ||
+        if(!current.Header.Identity.SameNative(header.Identity) || !current.OtherLines.SequenceEqual(original.OtherLines) ||
             !current.FixedExtras.SequenceEqual(original.FixedExtras) ||
             SqlActSignatureCommand.Digest(current.LinkedExtraEvidence)!=SqlActSignatureCommand.Digest(original.LinkedExtraEvidence) ||
             !Equals(current.PositionalSmr,original.PositionalSmr))
@@ -1094,7 +1095,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         }
         var after=ReadRows(conn,tx,afterHeader,ids,default,original.FullFormulaScope,
             priorExtraGraph:current.LinkedExtraEvidence is null ? null : current);
-        if(after.Header.Identity!=header.Identity || !after.OtherLines.SequenceEqual(current.OtherLines) ||
+        if(!after.Header.Identity.SameNative(header.Identity) || !after.OtherLines.SequenceEqual(current.OtherLines) ||
             !after.FixedExtras.SequenceEqual(ExpectedExtras(current,extraPlan)) ||
             after.Rows.Any(row=>!row.SameNative(expectedRows[row.PositionId])))
             throw new InvalidDataException("Quantity batch changed an unjournaled dependency.");
