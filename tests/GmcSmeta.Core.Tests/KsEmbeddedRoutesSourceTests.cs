@@ -106,11 +106,14 @@ public sealed class KsEmbeddedRoutesSourceTests
         var legacy = tree.IndexOf("ActRequested is not", StringComparison.Ordinal);
         Assert.True(owned >= 0 && legacy > owned);
         Assert.Contains("return;", tree[owned..legacy]);
-        Assert.Contains("(requested, lines) => TryOpenOwnedAct(requested, cursor, key, lines)", overview);
+        Assert.Contains("(requested, lines, printCursor) => TryOpenOwnedAct(requested, cursor, key, lines, printCursor)", overview);
 
         var navigation = Source("AllContractActsWindow.Selection.cs");
         Assert.Contains("_scopedCursor is not { IsPartial: false } cursor", navigation);
         Assert.Contains("!ReferenceEquals(cursor, shownReportCursor)", navigation);
+        Assert.Contains("printCursor?.IsCompletedContinuationOf(shownReportCursor) != true", navigation);
+        Assert.Contains("RequiredOverviewCursor(cursor, _scopedOverviewFeedCursor, printCursor)", navigation);
+        Assert.Contains("floor?.IsCompletedContinuationOf(cursor) != true", navigation);
         Assert.Contains("!ReferenceEquals(scope, _scopedBasis?.Scope)", navigation);
         Assert.Contains("a.Id == requested.Id && a.ContractId == requested.ContractId", navigation);
         Assert.Contains("g.Key == shownGroup", navigation);
@@ -122,7 +125,11 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("if (_scopedNonce is not null || report.IsScopedReadOnly", navigation);
 
         var report = Source("KsGroupReportWindow.xaml.cs");
-        Assert.Contains("if (OpenOwnedReadOnlyAct?.Invoke(act, package.LinesFor(act.Id)) != true && !_closed)", report);
+        Assert.Contains("package.ReadCursor is not { IsPartial:false } printCursor", report);
+        Assert.Contains("OpenOwnedReadOnlyAct?.Invoke(act, package.LinesFor(act.Id), printCursor)", report);
+        Assert.Contains("IsScopedReadOnly && package.ReadCursor is not { IsPartial:false }", report);
+        Assert.True(report.IndexOf("PreviousGrid.ItemsSource=r.Previous;", StringComparison.Ordinal) <
+            report.IndexOf("_package=package;", StringComparison.Ordinal));
         Assert.Contains("Откройте КС-3 заново из актуального списка", report);
         Assert.Contains("GroupActionsButton.IsEnabled = !IsScopedReadOnly", report);
         Assert.Contains("cursor.IsPartial || contractId<=0", report);
@@ -222,6 +229,9 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("overview.CanMutate = () => false", host);
         Assert.Contains("!report.IsScopedReadOnly", host);
         Assert.Contains("!ReferenceEquals(target.Cursor, overview.ScopedOverviewCursor)", host);
+        Assert.Contains("var targetFloor = target.ReadFloor ?? target.Cursor;", host);
+        Assert.Contains("!targetFloor.IsCompletedContinuationOf(target.Cursor)", host);
+        Assert.Contains("targetFloor.IsCompletedContinuationOf(launchFloor)", host);
         Assert.Contains("StaleTarget() || !EmbeddedEditor.TryCommitWorkspaceNavigation() || StaleTarget()", host);
         Assert.Contains("editor.BindOwnedLinkedSchema32ReadOnlyAsync", host);
         Assert.Contains("target.OverviewDocumentId, target.AgreementId, target.Act, readFloor, target.ReportLines", host);
