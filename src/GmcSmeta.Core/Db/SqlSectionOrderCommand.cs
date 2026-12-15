@@ -175,19 +175,21 @@ internal sealed class SqlSectionOrderOriginal
               WHERE a.contract_id=c.id AND (a.signed<>0 OR c.kind=N'kp'))
         """ + "\n" + OwnedStructureGraphSql;
 
-    // Procurement-only deletion removes an independent, unallocated extra
-    // with no act/movement/shipment links. Draft acts do not make that row
-    // part of the estimate. A stage's signed target is read as exact native
-    // evidence, not changed; signed KS and locked/archived owners remain
-    // forbidden. The normal structure query above is deliberately unchanged.
+    // Only the independent extra-deletion adapter opts into local signed
+    // acts. It must prove their exact retained native content and ordering
+    // before DML and after the journal INSERT. All other structural readers
+    // still use the original signed-act and graph guards.
     internal static readonly string IndependentExtraDeleteIdentitySql = "SELECT " + OwnedIdentityColumns +
-        ",c.stage_sum " + OwnedIdentityFrom + """
+        ",c.stage_sum,CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.acts a " +
+        "WHERE a.contract_id=c.id AND a.signed<>0) THEN 1 ELSE 0 END) AS has_signed_acts " +
+        OwnedIdentityFrom + """
           AND c.locked=0
-          AND NOT EXISTS(SELECT 1 FROM dbo.acts a
-              WHERE a.contract_id=c.id AND a.signed<>0)
-        """ + "\n" + OwnedStructureGraphSql;
+        """ + "\n" + OwnedStructureGraphBeforeAct + OwnedStructureGraphAfterAct;
 
-    private const string OwnedStructureGraphSql = """
+    private const string OwnedStructureGraphSql =
+        OwnedStructureGraphBeforeAct + " OR a.signed<>0" + OwnedStructureGraphAfterAct;
+
+    private const string OwnedStructureGraphBeforeAct = """
           AND NOT EXISTS(SELECT 1 FROM dbo.systems sy
               LEFT JOIN dbo.systems src ON src.id=sy.stage_sys_src
               LEFT JOIN dbo.systems parent ON parent.id=sy.parent_id
@@ -212,7 +214,11 @@ internal sealed class SqlSectionOrderOriginal
                     JOIN dbo.contracts d ON d.id=dest.contract_id WHERE linked.stage_src=p.id
                     AND (d.stage_of IS NULL OR d.stage_of<>c.id OR dest.stage_sys_src IS NULL OR dest.stage_sys_src<>sy.id))
                 OR EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
-                    WHERE al.position_id=p.id AND (a.contract_id<>c.id OR a.signed<>0))))
+                    WHERE al.position_id=p.id AND (a.contract_id<>c.id
+        """;
+
+    private const string OwnedStructureGraphAfterAct = """
+        ))))
           -- Stage acts print their own sections, never the source KP's names
           -- or order. Admit local lines, but reject cross-owner references
           -- in either direction throughout the affected parent/stage group.
