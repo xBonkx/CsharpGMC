@@ -48,33 +48,47 @@ internal static class SqlSchema32ContractHeaderChecks
         Enable(true);
         try
         {
-            var disturbed = Create(owner, "S-01 R41.02 post-audit rollback", original.Row.Display.Note);
-            var prepared = SqlWriteExecutor.Prepare(disturbed.Intent, disturbed);
-            using (var fault = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+            foreach (var journalFault in new[] { false, true })
             {
-                SqlWriteClientAdmission.RequireOwnedFixture(conn, fault, nonce);
-                var prior = SqlWritePreparation.Read(conn, fault, prepared.ExecutionScope, prepared.Intent,
-                    admitMissing: true, schema32FixtureNonce: nonce);
-                Check(prior.State == SqlWriteJournalState.NotRecorded, "Fresh fault intent already had a receipt.");
-                var idLiteral = contract.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                using var trigger = new SqlCommand($"""
-                    CREATE TRIGGER dbo.s1_fixture_contract_header_after_audit ON dbo.change_log AFTER INSERT AS
-                    BEGIN
-                        SET NOCOUNT ON;
-                        UPDATE c SET annex_number=N'invalid late annex'
-                            FROM dbo.contracts c WHERE c.id={idLiteral}
-                            AND EXISTS(SELECT 1 FROM inserted i WHERE i.contract_id=c.id AND i.entity=N'contract');
-                    END;
-                    """, conn, fault);
-                trigger.ExecuteNonQuery();
-                var refused = false;
-                try
+                var disturbed = Create(owner, "S-01 R41.02 post-audit rollback", original.Row.Display.Note);
+                var prepared = SqlWriteExecutor.Prepare(disturbed.Intent, disturbed);
+                using (var fault = conn.BeginTransaction(IsolationLevel.ReadCommitted))
                 {
-                    _ = disturbed.Apply(conn, fault, disturbed.Intent);
+                    SqlWriteClientAdmission.RequireOwnedFixture(conn, fault, nonce);
+                    var prior = SqlWritePreparation.Read(conn, fault, prepared.ExecutionScope, prepared.Intent,
+                        admitMissing: true, schema32FixtureNonce: nonce);
+                    Check(prior.State == SqlWriteJournalState.NotRecorded, "Fresh fault intent already had a receipt.");
+                    var idLiteral = contract.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    using var trigger = new SqlCommand(journalFault ? $"""
+                        CREATE TRIGGER dbo.s1_fixture_contract_header_after_journal ON dbo.gmc_write_operations AFTER INSERT AS
+                        BEGIN
+                            SET NOCOUNT ON;
+                            UPDATE c SET annex_number=N'invalid late annex'
+                                FROM dbo.contracts c WHERE c.id={idLiteral}
+                                AND EXISTS(SELECT 1 FROM inserted i WHERE i.operation_id='{disturbed.Intent.OperationId:D}');
+                        END;
+                        """ : $"""
+                        CREATE TRIGGER dbo.s1_fixture_contract_header_after_audit ON dbo.change_log AFTER INSERT AS
+                        BEGIN
+                            SET NOCOUNT ON;
+                            UPDATE c SET annex_number=N'invalid late annex'
+                                FROM dbo.contracts c WHERE c.id={idLiteral}
+                                AND EXISTS(SELECT 1 FROM inserted i WHERE i.contract_id=c.id AND i.entity=N'contract');
+                        END;
+                        """, conn, fault);
+                    trigger.ExecuteNonQuery();
+                    var refused = false;
+                    try
+                    {
+                        _ = disturbed.ApplyAndRecord(conn, fault, disturbed.Intent);
+                    }
+                    catch (SqlWriteDependencyException) { refused = true; }
+                    finally { fault.Rollback(); }
+                    using var journal = new SqlCommand("SELECT COUNT(*) FROM dbo.gmc_write_operations WHERE operation_id=@operation", conn);
+                    journal.Parameters.Add("@operation", SqlDbType.UniqueIdentifier).Value = disturbed.Intent.OperationId;
+                    Check(refused && Capture() == original && (int)journal.ExecuteScalar()! == 0,
+                        "Post-audit or post-journal annex drift escaped exact rollback.");
                 }
-                catch (SqlWriteDependencyException) { refused = true; }
-                finally { fault.Rollback(); }
-                Check(refused && Capture() == original, "Post-audit annex drift escaped exact rollback.");
             }
             var nameReceipt = Apply(first, owner, out var firstResult);
             Check(SqlWriteReceipt.IsConfirmed(owner, first.Intent,

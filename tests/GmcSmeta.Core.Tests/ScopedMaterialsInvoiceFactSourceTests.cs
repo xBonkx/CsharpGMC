@@ -9,7 +9,12 @@ public sealed class ScopedMaterialsInvoiceFactSourceTests
         var fact = Source("App/EstimateView.Materials.InvoiceFact.cs");
         var feed = Source("App/EstimateView.ScopedMaterialsFeed.cs");
         Assert.Contains("\"Факт по счёту\" => \"cost_price\"", grid);
-        Assert.Contains("!ReferenceEquals(editor.InvoiceFactBasis, _scopedMaterialsInvoiceFact)", grid);
+        var submit = grid[grid.IndexOf("private bool TrySubmitScopedMaterialsCell(", StringComparison.Ordinal)..
+            grid.IndexOf("if (input == editor.Input", StringComparison.Ordinal)];
+        Assert.Contains("editor.Visit != _materialsFeedVisit || !ReferenceEquals(editor.Snapshot, _materialsData) ||", submit);
+        Assert.Contains("editor.Field is \"cost_price\" or \"material_fact_markup\"", submit);
+        Assert.Contains("!ReferenceEquals(editor.InvoiceFactBasis, _scopedMaterialsInvoiceFact)", submit);
+        Assert.Contains("!ReferenceEquals(editor.SupplierBasis, _scopedMaterialsSupplier)", submit);
         Assert.Contains("PrepareScopedMaterialsInvoiceFact(nonce, ids, value)", grid);
         var supplier = Source("App/EstimateView.Materials.Supplier.cs");
         Assert.Contains("ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token)", feed);

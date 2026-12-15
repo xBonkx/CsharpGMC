@@ -208,16 +208,18 @@ public sealed class ScopedMaterialsFeedSourceTests
     }
 
     [Fact]
-    public void PurchasePlanEditorRequiresOriginalVisitAndSnapshot()
+    public void AllScopedMaterialsEditorsRequireOriginalVisitAndSnapshot()
     {
         var route = Source("EstimateView.Materials.cs");
-        var begin = route[route.IndexOf("_scopedMaterialsEditor = new(", StringComparison.Ordinal)..];
-        Assert.Contains("field == \"purchase_price\" ? new ScopedMaterialsPurchaseOwner(_materialsFeedVisit, _materialsData!) : null", begin);
+        var begin = route[route.IndexOf("_scopedMaterialsEditor = new(", StringComparison.Ordinal)..
+            route.IndexOf("if (!MaterialsCellReady", StringComparison.Ordinal)];
+        Assert.Contains("_materialsFeedVisit, _materialsData!);", begin);
         var submit = route[route.IndexOf("private bool TrySubmitScopedMaterialsCell(", StringComparison.Ordinal)..
             route.IndexOf("private SqlWritePreparedCommand PrepareScopedMaterialsEdit(", StringComparison.Ordinal)];
-        var guard = submit.IndexOf("editor.Field == \"purchase_price\" && (editor.PurchaseOwner is not { } purchaseOwner ||", StringComparison.Ordinal);
+        var guard = submit.IndexOf("editor.Visit != _materialsFeedVisit || !ReferenceEquals(editor.Snapshot, _materialsData) ||", StringComparison.Ordinal);
         Assert.True(guard >= 0);
-        Assert.Contains("purchaseOwner.Visit != _materialsFeedVisit || !ReferenceEquals(purchaseOwner.Snapshot, _materialsData)", submit);
+        Assert.True(guard < submit.IndexOf("if (input == editor.Input", StringComparison.Ordinal));
+        Assert.True(guard < submit.IndexOf("MaterialsEditPolicy.Validate(", StringComparison.Ordinal));
         Assert.True(guard < submit.IndexOf("PrepareScopedMaterialsEdit(originals", StringComparison.Ordinal));
     }
 

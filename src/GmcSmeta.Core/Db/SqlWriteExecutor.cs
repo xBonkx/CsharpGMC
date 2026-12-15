@@ -107,6 +107,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(signature.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlActAdjustmentCommand adjustment)
                 return (SqlWriteJournalResult.Recorded(adjustment.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlServerWorkspace.SqlContractHeaderCommand header)
+                return (SqlWriteJournalResult.Recorded(header.ApplyAndRecord(conn, tx, intent)), false);
             var receipt = adapter.Apply(conn, tx, intent);
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
             if (adapter is SqlServerProcurement.OwnedExtraDelete deletion)

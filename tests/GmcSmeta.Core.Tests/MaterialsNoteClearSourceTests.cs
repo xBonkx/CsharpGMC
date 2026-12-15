@@ -15,10 +15,8 @@ public sealed class MaterialsNoteClearSourceTests
         var commit = source.Split("private bool TrySubmitScopedMaterialsCell", StringSplitOptions.None)[1]
             .Split("if (input == editor.Input", StringSplitOptions.None)[0];
 
-        Assert.Contains("field == \"cost_note\" ? new ScopedMaterialsNoteOwner(_materialsFeedVisit, _materialsData!) : null", begin);
-        Assert.Contains("editor.Field == \"cost_note\" &&", commit);
-        Assert.Contains("noteOwner.Visit != _materialsFeedVisit", commit);
-        Assert.Contains("!ReferenceEquals(noteOwner.Snapshot, _materialsData)", commit);
+        Assert.Contains("_materialsFeedVisit, _materialsData!);", begin);
+        Assert.Contains("editor.Visit != _materialsFeedVisit || !ReferenceEquals(editor.Snapshot, _materialsData) ||", commit);
         Assert.Contains("editor.Cursor != _scopedMaterialsCursor", commit);
     }
 

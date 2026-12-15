@@ -17,6 +17,28 @@ public sealed class SqlContractHeaderCommandTests
         Command.Create(Guid.NewGuid().ToString("N"), basis, properties, Guid.NewGuid(), Guid.NewGuid());
 
     [Fact]
+    public void Executor_places_single_exact_header_proof_after_provisional_journal_record()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        string Source(string file) => File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", file));
+        var executor = Source("SqlWriteExecutor.cs");
+        var dispatch = executor.IndexOf("header.ApplyAndRecord(conn, tx, intent)", StringComparison.Ordinal);
+        Assert.True(dispatch >= 0 && dispatch < executor.IndexOf("var receipt = adapter.Apply(", StringComparison.Ordinal));
+        var source = Source("SqlServerWorkspace.ContractHeaderCommand.cs");
+        var audit = source.IndexOf("Log(conn, tx,", StringComparison.Ordinal);
+        var journal = source.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", StringComparison.Ordinal);
+        var proof = source.IndexOf("var after = Read(conn, tx,", StringComparison.Ordinal);
+        var publish = source.IndexOf("return receipt;", StringComparison.Ordinal);
+        Assert.True(audit >= 0 && audit < journal && journal < proof && proof < publish);
+        Assert.DoesNotContain("Read(conn, tx,", source[audit..journal]);
+        Assert.Contains("after.Identity != before.Identity || after.Controls != before.Controls", source[proof..publish]);
+        Assert.Contains("ReadField(before, field)", source[proof..publish]);
+    }
+
+    [Fact]
     public void Normalized_round_trip_of_name_and_null_note_is_not_a_write() =>
         Assert.Null(Create(Original(" КП "), new(Name: "КП")));
 

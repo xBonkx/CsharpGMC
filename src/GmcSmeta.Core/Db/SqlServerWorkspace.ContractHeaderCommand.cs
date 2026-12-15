@@ -144,7 +144,13 @@ public static partial class SqlServerWorkspace
             _ => throw new ArgumentException("Unexpected contract header field.", nameof(field))
         });
 
-        public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+        public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+            ApplyCore(conn, tx, intent, record: false);
+
+        internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+            ApplyCore(conn, tx, intent, record: true);
+
+        private SqlWriteReceipt ApplyCore(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent, bool record)
         {
             RequireExact(intent);
             var before = Read(conn, tx, original.Id, original.Identity.ObjectId, original.Epoch, true, default);
@@ -162,6 +168,12 @@ public static partial class SqlServerWorkspace
                 string.Join("; ", intent.Changes.Select(c =>
                     $"{c.Target.Field}: «{c.Expected.Value ?? ""}» → «{c.Desired.Value ?? ""}»")),
                 original.Id, original.Identity.ObjectId);
+            // The journal payload is provisional until the exact native readback
+            // also sees any effects of the journal's INSERT triggers.
+            var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c =>
+                new SqlWriteAppliedChange(c.Target, ReadField(before, c.Target.Field), c.Desired)));
+            if (record)
+                SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
             var after = Read(conn, tx, original.Id, original.Identity.ObjectId, original.Epoch, true, default);
             if (after.Identity != before.Identity || after.Controls != before.Controls ||
                 (after.Row.Display with { Name = before.Row.Display.Name, Note = before.Row.Display.Note }) != before.Row.Display ||
@@ -169,8 +181,7 @@ public static partial class SqlServerWorkspace
                 !ReadField(after, field).Equals(intent.Changes.SingleOrDefault(c => c.Target.Field == field)?.Desired ??
                     ReadField(before, field))))
                 throw new DBConcurrencyException("Проверка реквизитов КП после записи не совпала. Изменения отменены.");
-            return new(intent, intent.Changes.Select(c =>
-                new SqlWriteAppliedChange(c.Target, ReadField(before, c.Target.Field), ReadField(after, c.Target.Field))));
+            return receipt;
         }
     }
 }
