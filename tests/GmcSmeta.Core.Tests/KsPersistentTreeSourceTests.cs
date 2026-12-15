@@ -118,7 +118,9 @@ public sealed class KsPersistentTreeSourceTests
         var overview=Source("AllContractActsWindow.xaml.cs");
         var refresh=overview[overview.IndexOf("private async Task RefreshActsAsync",StringComparison.Ordinal)..];
         Assert.Contains("var requiredCursor = RequiredOverviewCursor(displayedCursor,observedCursor,launchCursor);",refresh);
-        Assert.Contains("!ReferenceEquals(launchCursor,OwnedLaunchCursor?.Invoke())",refresh);
+        Assert.Contains("ReferenceEquals(launchCursor, OwnedLaunchCursor?.Invoke())",refresh);
+        Assert.Contains("ReferenceEquals(_readCancellation, cancellation)",refresh);
+        Assert.Contains("if (!RequestCurrent()) return;",refresh);
         Assert.Contains("!next.IsCompletedContinuationOf(launchCursor)",refresh);
         Assert.Contains("ReadScopedOverviewAsync(nonce,token,requiredCursor:requiredCursor)",refresh);
         Assert.Contains("!next.IsCompletedContinuationOf(displayedCursor)",refresh);
