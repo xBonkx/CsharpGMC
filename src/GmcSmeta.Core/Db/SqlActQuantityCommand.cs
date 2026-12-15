@@ -303,12 +303,13 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         },token);
 
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long contractId, long actId,
-        long[] ids, CancellationToken token = default,bool fullFormulaScope=false,IReadOnlyCollection<long>? extraTargets=null)
+        long[] ids, CancellationToken token = default,bool fullFormulaScope=false,IReadOnlyCollection<long>? extraTargets=null,
+        bool captureUnselectedCharges=false)
     {
-        // Direct ordinary non-positional quantities do not read extra
-        // amounts. Full graphs capture fixed native extras in ReadRows.
-        var header=SqlActChargeOriginal.Read(conn,tx,contractId,actId,SqlActChargeField.Pnr,token,
-            requireUnstaged:true,allowExtras:true);
+        // Only a graph write holding the exclusive legal fence needs the
+        // extra charge witness. Ordinary independent edits keep their scope.
+        var header=SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,[SqlActChargeField.Pnr],token,
+            requireUnstaged:true,allowExtras:true,captureUnselected:captureUnselectedCharges).Single();
         return ReadRows(conn,tx,header,ids,token,fullFormulaScope,extraTargets:extraTargets);
     }
 
@@ -794,8 +795,10 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         RequireIntent(intent);
         var header=original.Header;
         var ids=original.Rows.Select(row=>row.PositionId).ToArray();
+        var captureCharges=extraPlan is not null || fullRest is not null;
         var current=Read(conn,tx,header.Identity.ContractId,header.ActId,ids,fullFormulaScope:original.FullFormulaScope,
-            extraTargets:original.LinkedExtraEvidence?.Positions.Select(p=>p.Id).ToArray());
+            extraTargets:original.LinkedExtraEvidence?.Positions.Select(p=>p.Id).ToArray(),
+            captureUnselectedCharges:captureCharges);
         if(current.Header.Identity!=header.Identity || !current.OtherLines.SequenceEqual(original.OtherLines) ||
             !current.FixedExtras.SequenceEqual(original.FixedExtras) ||
             SqlActSignatureCommand.Digest(current.LinkedExtraEvidence)!=SqlActSignatureCommand.Digest(original.LinkedExtraEvidence) ||
@@ -905,7 +908,20 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // peer act header again while holding this act's SQL write locks.
         var afterHeader=SqlActChargeOriginal.ReadGroup(conn,tx,header.Identity.ContractId,header.ActId,
             [SqlActChargeField.Pnr],requireUnstaged:true,currentInTransaction:current.Header,
-            allowExtras:true).Single();
+            allowExtras:true,captureUnselected:captureCharges).Single();
+        if(captureCharges)
+        {
+            SqlWriteValue ExpectedCharge(SqlActChargeField field,SqlWriteValue before)
+            {
+                var target=new SqlWriteTarget(SqlWriteEntity.Act,header.ActId,SqlActChargeOriginal.Column(field));
+                return changesByTarget.TryGetValue(target,out var change)?change.Desired:before;
+            }
+            var unselected=SqlActChargeOriginal.UnselectedFields([SqlActChargeField.Pnr]);
+            if(!afterHeader.Value.Equals(ExpectedCharge(SqlActChargeField.Pnr,current.Header.Value)) ||
+                !afterHeader.UnselectedAmounts.SequenceEqual(unselected.Select((field,i)=>
+                    ExpectedCharge(field,current.Header.UnselectedAmounts[i]))))
+                throw new InvalidDataException("Quantity graph changed an unjournaled financial amount.");
+        }
         var after=ReadRows(conn,tx,afterHeader,ids,default,original.FullFormulaScope,
             priorExtraGraph:current.LinkedExtraEvidence is null ? null : current);
         if(after.Header.Identity!=header.Identity || !after.OtherLines.SequenceEqual(current.OtherLines) ||
