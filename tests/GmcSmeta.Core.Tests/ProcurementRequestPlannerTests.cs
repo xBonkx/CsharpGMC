@@ -166,4 +166,24 @@ public sealed class ProcurementRequestPlannerTests
         Assert.Throws<SqlWriteDependencyException>(()=>SqlSupplierRequestProof.Capture(row with {RequestValues=null}));
     }
 
+
+    [Fact]
+    public void MaterialsRequestCapturesOnlyPotentiallyMarkableFullGroups()
+    {
+        SqlServerProcurement.BuyRow Candidate(long id,string supplier,string status="none") =>
+            Row(id,"Клапан",2m,10m,supplier,status:status) with { ProcurementId=id+1000 };
+        var data=Enumerable.Range(1,33).Select(i=>Candidate(i,"Большой",i<=2?"none":"ordered"))
+            .Concat(Enumerable.Range(101,33).Select(i=>Candidate(i,"Все новые")))
+            .Concat(new[]{Candidate(201,"Малый"),Candidate(202,"Малый","ordered"),
+                Candidate(203,"Малый") with { ParentPositionId=201 },Candidate(204,"Малый") with { OutOfKp=true }})
+            .ToArray();
+        var report=new ProcurementRequestPlanner.ReportSnapshot(new("Объект","","КП",""),
+            data,new HashSet<long>{203},"1",new Dictionary<long,string>(),"");
+        Assert.Equal(new long[]{1,2,201,202},ProcurementRequestPlanner.RequestCandidateIds(report));
+        // Missing/unsupported rows must still count toward the full group.
+        var oversized=data.Where(r=>r.Supplier=="Все новые").Select(r=>r.PositionId==101
+            ? r with {ProcurementId=null} : r).ToArray();
+        Assert.Empty(ProcurementRequestPlanner.RequestCandidateIds(report with {Rows=oversized}));
+    }
+
 }
