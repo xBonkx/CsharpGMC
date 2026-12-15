@@ -88,6 +88,7 @@ internal static class PilotExcelScheduleParity
         PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id AND p.price=123 AND p.purchase_price=45", ("@id", pricedSaved.ContractIds.Single())) == 1,
             "Explicit Excel prices were altered");
         CheckMappedBatch(p, conn, pricedSaved.ContractIds.Single());
+        CheckRecreatedEmptySection(p, conn, pricedSaved.ContractIds.Single());
         var count = PilotRunner.Long(conn, "SELECT COUNT(*) FROM dbo.contracts");
         PilotRunner.Execute(conn, "CREATE TRIGGER dbo.qa_excel_mode_failure ON dbo.contracts AFTER UPDATE AS BEGIN IF UPDATE(m2_mode) THROW 51000,'QA collapse failure',1; END");
         try
@@ -135,6 +136,50 @@ internal static class PilotExcelScheduleParity
                 p.Revision() == oldRevision, "Rejected final area graph left a partial Excel import");
         }
         finally { PilotRunner.Execute(conn, "DROP TRIGGER dbo.qa_excel_area_after_image"); }
+    }
+
+    private static void CheckRecreatedEmptySection(PilotRunner p, SqlConnection conn, long contract)
+    {
+        const string sectionName = "QA composition target";
+        var section = SqlServerDatabase.AddSection(p.PilotConnection, contract, sectionName, false, null, p.Revision());
+        PilotRunner.Check(section.Saved && section.SystemId.HasValue, "Empty section fixture: " + section.Error);
+        var originalId = section.SystemId!.Value;
+        var snapshot = SqlServerExcelExistingUpdate.Read(p.PilotConnection, contract);
+        var file = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(file, "QA replaced empty section");
+            var incoming = new ExcelExistingSourceRow(1, null, sectionName, "", "", "QA new position",
+                "шт", 1, 10, null, null, "", 123, null);
+            var plan = ExcelExistingUpdatePlan.Build(contract, snapshot.Revision,
+                SqlServerExcelExistingUpdate.FileFingerprint(file), snapshot.Rows, [incoming],
+                snapshot.UniqueSystems, snapshot.Protected, "recreated-section",
+                additionBlocker: snapshot.AdditionBlocker, composition: snapshot.Composition);
+            var difference = plan.Differences.Single(d => d.Source is not null);
+            PilotRunner.Check(difference.SafeToApply, "Empty section insertion selectable: " + difference.Explanation);
+            difference.Apply = true;
+            // Deliberately bypass the legacy revision in the owned QA database.
+            var replacementId = PilotRunner.Long(conn, """
+                SET NOCOUNT ON;
+                DECLARE @ord int=(SELECT [order] FROM dbo.systems WHERE id=@old AND contract_id=@contract);
+                DELETE dbo.systems WHERE id=@old AND contract_id=@contract;
+                INSERT dbo.systems(contract_id,name,[order],parent_id,smr_amount,heading,source_num,stage_sys_src)
+                OUTPUT inserted.id VALUES(@contract,@name,@ord,NULL,NULL,N'',N'',NULL);
+                """, ("@old", originalId), ("@contract", contract), ("@name", sectionName));
+            PilotRunner.Check(replacementId != originalId && p.Revision() == snapshot.Revision,
+                "Fixture must replace the physical section without changing meta.rev");
+            try
+            {
+                SqlServerExcelExistingUpdate.Apply(p.PilotConnection, file, plan);
+                throw new InvalidOperationException("Recreated empty section accepted stale Excel plan");
+            }
+            catch (System.Data.DBConcurrencyException ex) when (ex.Message.Contains("Исходный состав КП изменился")) { }
+            PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.positions WHERE system_id=@id",
+                    ("@id", replacementId)) == 0 && p.Revision() == snapshot.Revision &&
+                !SqlServerExcelExistingUpdate.WasCommitted(p.PilotConnection, contract, plan.OperationId),
+                "Rejected stale plan left a position, receipt or revision change");
+        }
+        finally { File.Delete(file); }
     }
 
     private static void CheckMappedBatch(PilotRunner p, SqlConnection conn, long appendTarget)
