@@ -94,6 +94,9 @@ internal static partial class Program
         var faultRevision = Revision(connection);
         var faultMoves = Count(connection, "SELECT COUNT_BIG(*) FROM dbo.movements");
         var faultAudit = Count(connection, "SELECT COUNT_BIG(*) FROM dbo.change_log");
+        const string targetNameProof =
+            "SELECT CONVERT(varchar(max),CONVERT(varbinary(max),name),2) FROM dbo.positions WHERE id=2";
+        var faultTargetName = Scalar(connection, targetNameProof);
         Execute(connection, """
             CREATE TRIGGER dbo.qa_movement_insert_mismatch ON dbo.movements AFTER INSERT AS
             BEGIN
@@ -101,24 +104,31 @@ internal static partial class Program
                 UPDATE m SET note=N'tampered'
                 FROM dbo.movements m JOIN inserted i ON i.id=m.id
                 WHERE i.position_id=2 AND i.doc=N'QA-FAULT-INSERT';
+                UPDATE p SET name=p.name+N' '
+                FROM dbo.positions p JOIN inserted i ON i.position_id=p.id
+                WHERE i.position_id=2 AND i.doc=N'QA-FAULT-TARGET';
             END;
             """);
         try
         {
-            var refused = false;
-            try
+            foreach (var faultDoc in new[] { "QA-FAULT-INSERT", "QA-FAULT-TARGET" })
             {
-                var result = SqlServerProcurement.AddMovements(connection, 1, batch, "in",
-                    null, "QA-FAULT-INSERT", "", faultRevision);
-                refused = !result.Saved;
+                var refused = false;
+                try
+                {
+                    var result = SqlServerProcurement.AddMovements(connection, 1, batch, "in",
+                        null, faultDoc, "", faultRevision);
+                    refused = !result.Saved;
+                }
+                catch (SqlException ex) when (ex.Number == 51007 &&
+                    ex.Message.Contains("Independent movement batch readback mismatch", StringComparison.Ordinal))
+                { refused = true; }
+                Check(refused && Revision(connection) == faultRevision &&
+                    Count(connection, "SELECT COUNT_BIG(*) FROM dbo.movements") == faultMoves &&
+                    Count(connection, "SELECT COUNT_BIG(*) FROM dbo.change_log") == faultAudit &&
+                    Equals(faultTargetName, Scalar(connection, targetNameProof)),
+                    "Movement insert after-image failure left a committed prefix, target change or audit");
             }
-            catch (SqlException ex) when (ex.Number == 51007 &&
-                ex.Message.Contains("Independent movement batch readback mismatch", StringComparison.Ordinal))
-            { refused = true; }
-            Check(refused && Revision(connection) == faultRevision &&
-                Count(connection, "SELECT COUNT_BIG(*) FROM dbo.movements") == faultMoves &&
-                Count(connection, "SELECT COUNT_BIG(*) FROM dbo.change_log") == faultAudit,
-                "Movement insert after-image failure left a committed prefix or audit");
         }
         finally { Execute(connection, "DROP TRIGGER dbo.qa_movement_insert_mismatch"); }
 
