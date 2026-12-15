@@ -86,7 +86,7 @@ public partial class ProcurementPane
             StartupTrace.Sample("procurement_delta_hidden_plan", replacements.Count, display.Count);
             return true;
         }
-        PublishBuyDisplayChange(() =>
+        PublishBuyDisplayChange(view, () =>
         {
             foreach (var (slot, row) in visibleChanges)
                 display[slot] = row;
@@ -113,8 +113,8 @@ public partial class ProcurementPane
         // The planner mutates group captions on reused row objects. Compare
         // detached keys (including header title/number), not the mutated rows.
         var keys = display.Select(BuyDisplayKey.Of).ToArray();
-        var canReplace = _buyDisplay is not null &&
-            BuyGrid.ItemsSource is ListCollectionView currentView &&
+        var currentView = BuyGrid.ItemsSource as ListCollectionView;
+        var canReplace = _buyDisplay is not null && currentView is not null &&
             ReferenceEquals(currentView.SourceCollection, _buyDisplay) &&
             _buyDisplayGrouped == grouped && _buyDisplay.Count == display.Count &&
             _buyDisplayKeys.SequenceEqual(keys);
@@ -126,47 +126,73 @@ public partial class ProcurementPane
         if (canReplace && SameBuyRowReferences(_buyDisplay!, display))
             return;
 
-        PublishBuyDisplayChange(() =>
+        var target = canReplace ? _buyDisplay! : new ObservableCollection<ProcurementPreviewRow>(display);
+        var view = canReplace ? currentView! : new ListCollectionView(target);
+        if (!canReplace && grouped)
+            view.GroupDescriptions.Add(new PropertyGroupDescription(nameof(ProcurementPreviewRow.GroupLabel)));
+
+        PublishBuyDisplayChange(view, () =>
         {
             if (canReplace)
             {
                 for (var i = 0; i < display.Count; i++)
-                    if (!ReferenceEquals(_buyDisplay![i], display[i]))
-                        _buyDisplay[i] = display[i];
+                    if (!ReferenceEquals(target[i], display[i]))
+                        target[i] = display[i];
             }
             else
             {
-                _buyDisplay = new ObservableCollection<ProcurementPreviewRow>(display);
+                // Publish plan metadata before the synchronous ItemsSource events.
+                _buyDisplay = target;
                 _buyDisplayGrouped = grouped;
-                var view = new ListCollectionView(_buyDisplay);
-                if (grouped)
-                    view.GroupDescriptions.Add(new PropertyGroupDescription(nameof(ProcurementPreviewRow.GroupLabel)));
+                _buyDisplayKeys = keys;
+                _buyVisibleIndex = GridRowSequence.UniqueIndices(keys, key => key.Id);
                 BuyGrid.ItemsSource = view;
             }
-            _buyDisplayKeys = keys;
-            if (!canReplace) _buyVisibleIndex = GridRowSequence.UniqueIndices(keys, key => key.Id);
         });
     }
 
     // Both sparse and structural publication use the same selection/viewport
     // lifecycle. Do not construct another full display merely to restore state.
-    private void PublishBuyDisplayChange(Action publish)
+    private void PublishBuyDisplayChange(ListCollectionView expectedView, Action publish)
     {
         var state = GridSelectionScope.CaptureState<ProcurementPreviewRow>(BuyGrid, row => row.PositionId);
         var viewport = GridViewportOffsets.Capture(BuyGrid) ?? new GridViewportOffsets(0, 0);
+        var generation = ++_buyViewportGeneration;
+        var attachment = _attachmentGeneration;
+        var reload = _reloadGeneration;
+        // The existing report visit counter also fences hide/show without unload.
+        var visit = _controlExportVisibilityGeneration;
+        bool CurrentView() => IsLoaded && BuyReadAdmissionCurrent &&
+            generation == _buyViewportGeneration && attachment == _attachmentGeneration &&
+            reload == _reloadGeneration && visit == _controlExportVisibilityGeneration &&
+            ReferenceEquals(BuyGrid.ItemsSource, expectedView) &&
+            ReferenceEquals(expectedView.SourceCollection, _buyDisplay) &&
+            !GridEditInteraction.HasPendingEdit(BuyGrid) && !GridEditInteraction.HasActiveCellEditor(BuyGrid);
+
+        var wasRestoring = _restoringBuySelection;
         _restoringBuySelection = true;
         try
         {
             publish();
-            GridSelectionScope.RestoreCellsAndCurrent(BuyGrid, BuyGrid.Items.OfType<ProcurementPreviewRow>(),
-                state.Cells, row => row.PositionId, state.CurrentId, state.Column);
+            if (CurrentView())
+                GridSelectionScope.RestoreKeyedCellsAndCurrent(BuyGrid, expectedView.OfType<ProcurementPreviewRow>(),
+                    state.Cells, row => row.PositionId,
+                    state.CurrentId is { } id && state.Column is { } column ? (id, column) : null,
+                    isCurrent: CurrentView);
         }
-        finally { _restoringBuySelection = false; }
-        var generation = ++_buyViewportGeneration;
-        var source = BuyGrid.ItemsSource;
-        PublishBuySelection();
-        if (generation == _buyViewportGeneration && ReferenceEquals(BuyGrid.ItemsSource, source))
-            viewport.RestoreDeferred(BuyGrid, () => IsLoaded && generation == _buyViewportGeneration);
+        finally { _restoringBuySelection = wasRestoring; }
+
+        if (!CurrentView()) return;
+        // A nested current publication must not clear its caller's suppression.
+        // Publish its live selection once the outer synchronous event has unwound.
+        if (wasRestoring)
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            {
+                if (CurrentView()) PublishBuySelection();
+            }));
+        else PublishBuySelection();
+        if (CurrentView())
+            viewport.RestoreDeferred(BuyGrid, () => IsVisible && CurrentView());
     }
 
 
