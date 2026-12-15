@@ -26,7 +26,14 @@ public static class StageBatchPlanner
     /// </summary>
     public static IReadOnlyList<Change> Plan(
         IReadOnlyCollection<Snapshot> rows, IReadOnlyCollection<long> selected,
-        int stageCount, Action action, int targetIndex = -1)
+        int stageCount, Action action, int targetIndex = -1) =>
+        Plan(rows, selected, stageCount, action, targetIndex, null);
+
+    // The scoped caller can check its existing whole-intent budget before
+    // each change is added. Legacy preview uses the same planner without it.
+    internal static IReadOnlyList<Change> Plan(
+        IReadOnlyCollection<Snapshot> rows, IReadOnlyCollection<long> selected,
+        int stageCount, Action action, int targetIndex, System.Action<long>? beforeChange)
     {
         ArgumentNullException.ThrowIfNull(rows);
         ArgumentNullException.ThrowIfNull(selected);
@@ -46,6 +53,11 @@ public static class StageBatchPlanner
             throw new InvalidOperationException("Состав выделенных строк изменился. Обнови смету.");
 
         var changes = new List<Change>();
+        void AddChange(long id, int index, decimal before, decimal after)
+        {
+            beforeChange?.Invoke(id);
+            changes.Add(new Change(id, index, before, after));
+        }
         foreach (var id in selected.OrderBy(x => x))
         {
             var row = all[id];
@@ -62,7 +74,7 @@ public static class StageBatchPlanner
                 if (updated > NumberText.MaxNumber)
                     throw new InvalidOperationException("Количество выходит за допустимый предел.");
                 if (updated - current > Eps)
-                    changes.Add(new Change(id, targetIndex, current, updated));
+                    AddChange(id, targetIndex, current, updated);
             }
             else
             {
@@ -70,7 +82,7 @@ public static class StageBatchPlanner
                 {
                     var current = row.PerStage[i];
                     if (current > Eps)
-                        changes.Add(new Change(id, i, current, 0m));
+                        AddChange(id, i, current, 0m);
                 }
             }
         }

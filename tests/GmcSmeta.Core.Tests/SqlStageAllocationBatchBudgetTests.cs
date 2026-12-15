@@ -99,6 +99,12 @@ public sealed class SqlStageAllocationBatchBudgetTests
             [(full, sourceSection)] = sourceLeaf, [(full, ancestor)] = sourceRoot
         };
         var beforePath = new SqlStageAllocationCommand.Original(group, [stage], [row], false, paths);
+        var overBudget = beforePath with
+        {
+            Rows = [row with { Source = Enumerable.Repeat(parent,SqlWriteBinaryCodec.MaxItems/2).ToArray() }]
+        };
+        Assert.Throws<SqlWriteDependencyException>(() => SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce, overBudget,
+            StageBatchPlanner.Action.PutRemaining, stage, operation, session));
         var ownerPlan = SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce, beforePath,
             StageBatchPlanner.Action.PutRemaining, stage, operation, session)!;
         Assert.Contains(ownerPlan.PrepareScope(ownerPlan.Intent).Requests,
