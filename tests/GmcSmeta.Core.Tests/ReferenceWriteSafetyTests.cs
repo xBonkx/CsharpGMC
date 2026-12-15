@@ -104,7 +104,13 @@ public sealed class ReferenceWriteSafetyTests
         var delete = write.IndexOf("DELETE dbo.companies OUTPUT DELETED.id INTO @removed WHERE id=@id", StringComparison.Ordinal);
         Assert.True(check >= 0 && delete > check);
         Assert.Contains("ApplyCompanyDelete(conn,tx,id)", write);
-        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.companies WHERE id=@id)", write);
+        var companyDelete = write[delete..write.IndexOf("public static long SaveTag", delete, StringComparison.Ordinal)];
+        Assert.Contains("SELECT COUNT_BIG(*) FROM @removed WHERE id=@id", companyDelete);
+        Assert.Contains("OR EXISTS(SELECT 1 FROM dbo.companies WHERE id=@id)", companyDelete);
+        Assert.Contains("OR EXISTS(SELECT 1 FROM dbo.contracts WHERE company_id=@id)", companyDelete);
+        Assert.Contains("agreementsEnabled ? \" OR EXISTS(SELECT 1 FROM dbo.agreements WHERE company_id=@id)\"", companyDelete);
+        Assert.Contains("SqlDmlCount.Execute(cmd, postcondition) != 1", companyDelete);
+        Assert.DoesNotContain("cmd.ExecuteScalar()", companyDelete);
         var saveStart=write.IndexOf("internal static long ApplyCompanySave",StringComparison.Ordinal);
         var saveEnd=write.IndexOf("public static void DeleteCompany",saveStart,StringComparison.Ordinal);
         Assert.True(saveStart>=0 && saveEnd>saveStart);

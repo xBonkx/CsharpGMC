@@ -108,7 +108,8 @@ public static class SqlServerWorkspaceReferenceWrites
         }
         // Legal agreements can exist without any annex and still own the
         // company reference. Archived agreements are historical references too.
-        if (SqlServerAgreements.Enabled(conn, tx))
+        var agreementsEnabled = SqlServerAgreements.Enabled(conn, tx);
+        if (agreementsEnabled)
         {
             using var check = new SqlCommand(
                 "SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.agreements WITH (UPDLOCK,HOLDLOCK) WHERE company_id=@id) THEN 1 ELSE 0 END", conn, tx);
@@ -120,10 +121,17 @@ public static class SqlServerWorkspaceReferenceWrites
             SET NOCOUNT ON;
             DECLARE @removed TABLE(id bigint NOT NULL);
             DELETE dbo.companies OUTPUT DELETED.id INTO @removed WHERE id=@id;
-            SELECT COUNT_BIG(*) FROM @removed WHERE id=@id AND NOT EXISTS(SELECT 1 FROM dbo.companies WHERE id=@id);
             """,conn,tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-        if (SqlInteger.RequireInt64(cmd.ExecuteScalar()) != 1)
+        // OUTPUT precedes AFTER triggers. Confirm the deleted physical ID and
+        // absence of both kinds of references in the same drained DML batch.
+        var postcondition = """
+            IF (SELECT COUNT_BIG(*) FROM @removed WHERE id=@id)<>1
+                OR EXISTS(SELECT 1 FROM dbo.companies WHERE id=@id)
+                OR EXISTS(SELECT 1 FROM dbo.contracts WHERE company_id=@id)
+            """ + (agreementsEnabled ? " OR EXISTS(SELECT 1 FROM dbo.agreements WHERE company_id=@id)" : "") +
+            " THROW 51005,'Company deletion or reference postcondition failed',1;";
+        if (SqlDmlCount.Execute(cmd, postcondition) != 1)
             throw new DBConcurrencyException("SQL не подтвердил удаление организации.");
     }
 
