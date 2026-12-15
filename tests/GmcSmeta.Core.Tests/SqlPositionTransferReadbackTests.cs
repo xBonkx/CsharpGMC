@@ -22,6 +22,16 @@ public sealed class SqlPositionTransferReadbackTests
         Assert.Contains("throw new SqlWriteDependencyException",readback);
     }
 
+    [Fact]
+    public void TransferRejectsOversizedDisplayedMembershipWithoutTruncation()
+    {
+        const int contract=41;
+        var identity=new SqlSectionIdentity(contract,8,Guid.NewGuid(),"","kp",null,null,null,"",null,null,null,false,true);
+        var rows=Enumerable.Range(1,EstimateDragPlan.MaxPositions+1)
+            .Select(i=>new Position(i+100,10,null,i,false)).ToArray();
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlPositionTransferOriginal.FromDisplayed(identity,Project(contract,rows)));
+    }
+
     [Theory]
     [InlineData("exact")]
     [InlineData("peer-price-and-name")]

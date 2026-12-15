@@ -42,7 +42,7 @@ public static class SqlServerExcelAppend
         CancellationToken cancellationToken)
     {
         if (blocks is null || blocks.Count == 0) throw new ArgumentException("Нет выбранных блоков Excel.");
-        if (blocks.Sum(b => b.PositionCount) > 100_000)
+        if (blocks.Sum(b => (long)b.PositionCount) > 100_000)
             throw new ArgumentException("Слишком много позиций в одном импорте.");
         foreach (var b in blocks) SqlServerExcelPositionBatch.ValidateBlock(b, cancellationToken);
         // A sheet may contain several estimates; retain the established row-span key.
@@ -81,11 +81,21 @@ public static class SqlServerExcelAppend
               WHERE contract_id=@contract AND entity=N'contract' AND action=N'excel_append'", conn, tx))
         {
             already.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            var signatures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            using (var reader = already.ExecuteReader())
-                while (reader.Read()) signatures.Add(reader.IsDBNull(0) ? "" : reader.GetString(0));
-            if (keys.Any(signatures.Contains))
-                throw new InvalidOperationException("Этот Excel-блок уже был добавлен в данное КП.");
+            // Retain only the submitted keys, not every historical append.
+            // Keep the existing ordinal-ignore-case comparison (not SQL collation).
+            var signatures = keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var maxLength = signatures.Max(s => s.Length);
+            using var cancellation = SqlReadCancellation.Register(already, cancellationToken);
+            using var reader = SqlReadCancellation.ExecuteReader(already, cancellationToken);
+            while (reader.Read())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                // An ordinal-ignore-case equal string must have the same UTF-16 length.
+                // Avoid materializing unrelated oversized audit details.
+                if (reader.IsDBNull(0) ? signatures.Contains("") :
+                    reader.GetChars(0, 0, null, 0, 0) <= maxLength && signatures.Contains(reader.GetString(0)))
+                    throw new InvalidOperationException("Этот Excel-блок уже был добавлен в данное КП.");
+            }
         }
 
         SqlServerExcelPositionBatch.CreateStaging(conn, tx);

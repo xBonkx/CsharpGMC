@@ -15,8 +15,10 @@ internal sealed class SqlPositionTransferOriginal
         IEnumerable<SqlSectionOrderOriginal.Entry> sections, IEnumerable<Row> rows)
     {
         Identity = identity;
-        Sections = Array.AsReadOnly(sections.OrderBy(e => e.Id).ToArray());
-        Rows = Array.AsReadOnly(rows.OrderBy(e => e.Id).ToArray());
+        // Keep the first excess entry as a rejection witness, never truncate
+        // a graph to its admissible prefix. Bound before sorting/enumerating.
+        Sections = Array.AsReadOnly(sections.Take(SqlSectionOrderOriginal.MaxSections + 1).OrderBy(e => e.Id).ToArray());
+        Rows = Array.AsReadOnly(rows.Take(EstimateDragPlan.MaxPositions + 1).OrderBy(e => e.Id).ToArray());
         SqlSectionOrderOriginal.RequireTree(Sections);
         if (!identity.Schema32Fixture || identity.Locked || identity.Kind != "kp" ||
             identity.StageOf is not null || identity.AgreementId is not null ||
@@ -35,13 +37,14 @@ internal sealed class SqlPositionTransferOriginal
     internal static SqlPositionTransferOriginal FromDisplayed(SqlSectionIdentity identity, EstimateDocument document)
     {
         var sections = SqlSectionOrderOriginal.FromDisplayed(identity, document);
-        if (document.NativePositionOrders is not { } native || native.Count != document.Positions ||
+        if (document.NativePositionOrders is not { } native || native.Count is < 1 or > EstimateDragPlan.MaxPositions ||
+            native.Count != document.Positions ||
             native.Count != document.PositionsInOrder.Count || document.MoneyFromStages)
             throw new SqlWriteDependencyException("Complete displayed native position membership required.");
         var result = new SqlPositionTransferOriginal(identity, sections.Entries, native.Select(p =>
             p.Value.Order is int order ? new Row(p.Key, p.Value.SystemId, p.Value.ParentId, order, p.Value.StageSource, p.Value.Outside)
                 : throw new SqlWriteDependencyException("Native position order is missing.")));
-        var displayed = document.Rows.Where(e => !e.IsSystem).ToArray();
+        var displayed = document.Rows.Where(e => !e.IsSystem).Take(EstimateDragPlan.MaxPositions + 1).ToArray();
         if (displayed.Length != result.Rows.Count) throw new SqlWriteDependencyException("Displayed membership is incomplete.");
         var byId = result.Rows.ToDictionary(e => e.Id);
         var displayedBySystem = displayed.ToLookup(e => (long)e.SystemId);
@@ -78,6 +81,8 @@ internal sealed class SqlPositionTransferOriginal
         while (reader.Read())
         {
             token.ThrowIfCancellationRequested();
+            if (sections.Count >= SqlSectionOrderOriginal.MaxSections)
+                throw new SqlWriteDependencyException("Exact transfer section budget exceeded.");
             sections.Add(new(SqlInteger.ReadInt64(reader, 0), reader.IsDBNull(1) ? null : SqlInteger.ReadInt64(reader, 1),
                 SqlInteger.ReadInt32(reader, 2), reader.IsDBNull(3) ? null : SqlInteger.ReadInt64(reader, 3)));
         }
@@ -86,6 +91,8 @@ internal sealed class SqlPositionTransferOriginal
         while (reader.Read())
         {
             token.ThrowIfCancellationRequested();
+            if (rows.Count >= EstimateDragPlan.MaxPositions)
+                throw new SqlWriteDependencyException("Exact transfer position budget exceeded.");
             rows.Add(new(SqlInteger.ReadInt64(reader, 0), SqlInteger.ReadInt64(reader, 1),
                 reader.IsDBNull(2) ? null : SqlInteger.ReadInt64(reader, 2), SqlInteger.ReadInt32(reader, 3),
                 reader.IsDBNull(4) ? null : SqlInteger.ReadInt64(reader, 4), reader.IsDBNull(5) ? null : SqlFlag.Read(reader, 5)));

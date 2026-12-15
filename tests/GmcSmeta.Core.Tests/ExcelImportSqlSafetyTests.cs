@@ -40,6 +40,15 @@ public sealed class ExcelImportSqlSafetyTests
         Assert.True(append.IndexOf("DocumentWriteReceipt(", StringComparison.Ordinal) <
             append.IndexOf("tx.Commit();", StringComparison.Ordinal));
         Assert.DoesNotContain("SqlServerDatabase.Revision(conn)", append);
+        Assert.Contains("blocks.Sum(b => (long)b.PositionCount)", append);
+        var duplicate = append[append.IndexOf("using (var already", StringComparison.Ordinal)..
+            append.IndexOf("SqlServerExcelPositionBatch.CreateStaging", StringComparison.Ordinal)];
+        Assert.Contains("keys.ToHashSet(StringComparer.OrdinalIgnoreCase)", duplicate);
+        Assert.Contains("SqlReadCancellation.Register(already, cancellationToken)", duplicate);
+        Assert.Contains("reader.GetChars(0, 0, null, 0, 0) <= maxLength", duplicate);
+        Assert.Contains("signatures.Contains(reader.GetString(0))", duplicate);
+        Assert.DoesNotContain("signatures.Add(", duplicate);
+        Assert.Contains("UPDLOCK,HOLDLOCK", duplicate);
         var paste = File.ReadAllText(Path.Combine(db, "SqlServerPaste.cs"));
         var replace = paste[paste.IndexOf("public static SaveResult ReplaceRows(", StringComparison.Ordinal)..
             paste.IndexOf("private static Dictionary<long, long> ReadReplaceTargetSections", StringComparison.Ordinal)];
