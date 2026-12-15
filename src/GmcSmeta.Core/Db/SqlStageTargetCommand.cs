@@ -234,10 +234,11 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
 
     internal static NativeMoney ReadNative(SqlConnection conn, SqlTransaction tx,
         SqlStageRenameCommand.Original h, CancellationToken token, bool expectStage = true) =>
-        ReadNative(conn, tx, h.FullId, h.StageId, token, expectStage);
+        ReadNative(conn, tx, h.FullId, h.StageId, token, expectStage, h);
 
     internal static NativeMoney ReadNative(SqlConnection conn, SqlTransaction tx,
-        long fullId, long stageId, CancellationToken token, bool expectStage = true)
+        long fullId, long stageId, CancellationToken token, bool expectStage = true,
+        SqlStageRenameCommand.Original? expectedOwner = null)
     {
         using var cmd = new SqlCommand("""
             SELECT smr_mode,smr_amount,transport_amount,
@@ -247,7 +248,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
                         JOIN dbo.positions p ON p.id=al.position_id
                         JOIN dbo.systems sy ON sy.id=p.system_id
                         WHERE sy.contract_id IN (@full,@stage))
-                    THEN 1 ELSE 0 END,pnr_amount,smr_percent
+                    THEN 1 ELSE 0 END,pnr_amount,smr_percent,object_id,agreement_id,company_id
             FROM dbo.contracts WHERE id=@full;
             SELECT s.id,s.stage_rest,s.locked,s.form,s.stage_sum,s.smr_mode,s.smr_percent,s.smr_amount,s.transport_amount,s.pnr_amount,
                 CASE WHEN s.object_id=f.object_id AND s.kind=N'kp' AND s.base_contract_id IS NULL
@@ -269,6 +270,10 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         var mode = ReadMoneyText(reader, 0); var smr = ReadMoneyNumber(reader, 1); var transport = ReadMoneyNumber(reader, 2);
         var protectedDocuments = reader.GetInt32(3) != 0;
         var pnr = ReadMoneyNumber(reader, 4); var percent = ReadMoneyNumber(reader, 5);
+        long? NullableId(int i) => reader.IsDBNull(i) ? null : SqlInteger.ReadInt64(reader, i);
+        if (expectedOwner is { } owner && (NullableId(6) != owner.ObjectId ||
+            NullableId(7) != owner.AgreementId || NullableId(8) != owner.CompanyId))
+            throw new SqlWriteDependencyException("Изменилась принадлежность полного КП после записи этапа.");
         if (reader.Read() || !reader.NextResult())
             throw new SqlWriteDependencyException("Неоднозначный состав полного КП.");
         var rows = new List<StageMoney>();
