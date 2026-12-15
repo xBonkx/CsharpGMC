@@ -23,9 +23,10 @@ public static partial class SqlServerStages
         var objectId = ObjectOfContract(conn, tx, fullId);
         // Return/clear remove linked rows but preserve their sections. For
         // this homogeneous bulk shape prove the entire physical deletion set
-        // before any DML, then use one set-based child/root delete. Mixed
-        // inverse and inline pruning retain the existing SetQtyCore route.
-        var bulkRemoval = edits.All(e => !e.Input.Inline && e.Input.Quantity <= 0m);
+        // before any DML, then use one set-based child/root delete. Inline
+        // and mixed inverses reuse that exact deletion, with inline pruning
+        // restricted to the affected derived section.
+        var bulkRemoval = edits.All(e => !e.Input.Inline && SqlStageAllocationCommand.Removes(e.Input));
         if (bulkRemoval)
             DeleteScopedAllocationBatch(conn, tx, edits);
         foreach (var edit in edits)
@@ -34,27 +35,27 @@ public static partial class SqlServerStages
             var stageId = input.StageId;
             var root = edit.Current.Source[0];
             var prior = edit.Current.Destination(stageId).FirstOrDefault();
-            var removes = input.Quantity <= (input.Inline ? (decimal)Eps : 0m);
-            ScopedRemoval? removal = null;
-            if (removes && prior is null) continue;
-            if (removes && !bulkRemoval)
+            if (SqlStageAllocationCommand.Removes(input))
             {
-                removal = RequireNoAllocationCascade(conn, tx, prior!.Id);
-                if (removal.SystemId != prior!.SystemId ||
-                    removal.Children != edit.Current.Destination(stageId).Count - 1)
-                    throw new SqlWriteDependencyException("Состав удаляемой позиции этапа изменился.");
+                if (prior is null) continue;
+                if (!bulkRemoval)
+                {
+                    DeleteScopedAllocationBatch(conn, tx, [edit]);
+                    if (input.Inline)
+                        DropScopedEmptySystem(conn, tx, fullId, stageId, prior.SystemId);
+                }
             }
-            if (!bulkRemoval)
+            else
             {
                 // A native FLOAT change must pass the commitment guard even
                 // if the displayed difference is <= the legacy epsilon.
                 // This graph was reread and matched under the same scopes.
-                var commitmentChecked = prior is not null && !removes &&
+                var commitmentChecked = prior is not null &&
                     ScopedRootQuantityChanges(prior.Quantity, input.Quantity);
                 if (commitmentChecked)
                     RequireStageUncommitted(conn, tx, prior!.Id);
                 SetQtyCore(conn, tx, stageId, fullId, root.Id, root.SystemId, root.DisplayQuantity,
-                    input.Quantity, prior?.Id, input.Formula, input.Inline, removal,
+                    input.Quantity, prior?.Id, input.Formula, input.Inline,
                     scopedCommitmentChecked: commitmentChecked);
             }
             audit.Add((root.Id, $"Распределение: {names[stageId]} / {prior?.DisplayQuantity ?? 0m:0.######} → {input.Quantity:0.######}"));
@@ -263,8 +264,8 @@ public static partial class SqlServerStages
         var children = 0;
         foreach (var edit in edits)
         {
-            if (edit.Input.Inline || edit.Input.Quantity > 0m)
-                throw new SqlWriteDependencyException("Требуется пакет возврата или очистки этапа.");
+            if (!SqlStageAllocationCommand.Removes(edit.Input))
+                throw new SqlWriteDependencyException("Требуется точное удаление распределения этапа.");
             var rows = edit.Current.Destination(edit.Input.StageId);
             if (rows.Count == 0) continue;
             var root = rows[0];
