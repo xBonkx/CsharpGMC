@@ -412,6 +412,61 @@ internal static class SqlSchema32StructuralChecks
             dialogBasis.Money.Transport==3m && dialogBasis.Money.Materials==6m &&
             dialogBasis.Systems.Count==1 && dialogBasis.Systems[0].Name=="S1 stage system",
             "Stage dialog did not use the exact scoped money snapshot.");
+        // Direct internal articles belong to individual documents, not the
+        // parent client-money aggregate. Use the existing stage group after
+        // the first allocated target and retain signed internal cost policy.
+        SqlTotalsArticleOriginal StageArticles(long id)=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,id,"kp",ct,
+                includeTransportNote:true,stageGroupHint:true),default));
+        SqlTotalsArticleCommand StageExpense(SqlTotalsArticleOriginal basis,SqlTotalsArticle article,decimal? value,Guid owner)=>
+            SqlTotalsArticleCommand.CreateOwnedSchema32(nonce,basis,Guid.NewGuid(),owner,
+                new Dictionary<SqlTotalsArticle,decimal?>{[article]=value});
+        var stageCostBasis=StageArticles(stages[1].Stage);
+        var fullCostBasis=StageArticles(stages[1].Full);
+        var signedCostBasis=StageArticles(stages[2].Stage);
+        Check(stageCostBasis.StageGroup && fullCostBasis.StageGroup &&
+            stageCostBasis.LegalOwner?.StageOf==stages[1].Full &&
+            fullCostBasis.LegalOwner?.StageOf is null &&
+            signedCostBasis.Locked.Value is true,"Stage direct expense ownership or signature policy is not exact.");
+        try { _=StageArticles(stages[3].Stage); throw new Exception("Automatic rest cost editor admitted."); }
+        catch(SqlWriteDependencyException) { }
+        foreach(var basis in new[]{stageCostBasis,fullCostBasis,signedCostBasis})
+        foreach(var article in SqlTotalsArticlePolicy.Articles.Where(SqlTotalsArticlePolicy.IsClient))
+        {
+            try { _=StageExpense(basis,article,100m,session); throw new Exception("Stage derived client article admitted as independent scalar."); }
+            catch(SqlWriteDependencyException) { }
+        }
+        var stageCost=StageExpense(stageCostBasis,SqlTotalsArticle.PnrCost,42.5m,session);
+        var fullCost=StageExpense(fullCostBasis,SqlTotalsArticle.PnrCost,17.5m,peer);
+        var signedCost=StageExpense(signedCostBasis,SqlTotalsArticle.ReserveCost,23m,peer);
+        Check(!stageCost.PrepareScope(stageCost.Intent).ConflictsWith(fullCost.PrepareScope(fullCost.Intent)) &&
+            !stageCost.PrepareScope(stageCost.Intent).ConflictsWith(signedCost.PrepareScope(signedCost.Intent)),
+            "Independent stage expenses acquired an exclusive group scope.");
+        var fullCostAck=Applied(fullCost.Intent,fullCost);
+        var signedCostAck=Applied(signedCost.Intent,signedCost);
+        var stageCostAck=Applied(stageCost.Intent,stageCost);
+        Check(StageArticles(stages[1].Stage).Value(SqlTotalsArticle.PnrCost).Equals(SqlWriteValue.From(42.5d)) &&
+            StageArticles(stages[1].Full).Value(SqlTotalsArticle.PnrCost).Equals(SqlWriteValue.From(17.5d)) &&
+            StageArticles(stages[2].Stage).Value(SqlTotalsArticle.ReserveCost).Equals(SqlWriteValue.From(23d)) &&
+            StageMoneyBasis().Digest==dialogBasis.Original.Digest,
+            "Stage expense changed another document or a derived client-money aggregate.");
+        var stageCostUndo=stageCost.CreateInverse(session,stageCostAck,Guid.NewGuid());
+        var stageCostUndoAck=Applied(stageCostUndo.Intent,stageCostUndo);
+        Check(StageArticles(stages[1].Stage).Value(SqlTotalsArticle.PnrCost).Equals(stageCostBasis.Value(SqlTotalsArticle.PnrCost)) &&
+            StageArticles(stages[1].Full).Value(SqlTotalsArticle.PnrCost).Equals(SqlWriteValue.From(17.5d)),
+            "Stage expense inverse overwrote the parent's expense.");
+        var stageCostRedo=stageCostUndo.CreateInverse(session,stageCostUndoAck,Guid.NewGuid());
+        var stageCostRedoAck=Applied(stageCostRedo.Intent,stageCostRedo);
+        var stageCostReset=stageCostRedo.CreateInverse(session,stageCostRedoAck,Guid.NewGuid());
+        Applied(stageCostReset.Intent,stageCostReset);
+        var fullCostReset=fullCost.CreateInverse(peer,fullCostAck,Guid.NewGuid());
+        Applied(fullCostReset.Intent,fullCostReset);
+        var signedCostReset=signedCost.CreateInverse(peer,signedCostAck,Guid.NewGuid());
+        Applied(signedCostReset.Intent,signedCostReset);
+        Check(StageArticles(stages[1].Stage).Value(SqlTotalsArticle.PnrCost).Equals(stageCostBasis.Value(SqlTotalsArticle.PnrCost)) &&
+            StageArticles(stages[1].Full).Value(SqlTotalsArticle.PnrCost).Equals(fullCostBasis.Value(SqlTotalsArticle.PnrCost)) &&
+            StageArticles(stages[2].Stage).Value(SqlTotalsArticle.ReserveCost).Equals(signedCostBasis.Value(SqlTotalsArticle.ReserveCost)) &&
+            StageMoneyBasis().Digest==dialogBasis.Original.Digest,"Stage expense history did not restore native values.");
         var explicitBasis=dialogBasis.Original;
         var explicitMoney=SqlStageTargetCommand.CreateMoneyOwnedSchema32(nonce,explicitBasis,41.25m,8.75m,null,Guid.NewGuid(),session);
         var staleMoney=SetStageMoney(99m,99m,peer);
