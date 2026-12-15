@@ -9,7 +9,8 @@ public class PeopleWindow : Window
 
     public PeopleWindow(string connectionString, long? objectId = null)
     {
-        _view = new PeopleView(connectionString, objectId);
+        _view = new PeopleView(connectionString, objectId, legacyAdmission: () =>
+            MainWindow.LegacyServiceAdmissionCurrent(this, connectionString));
         Title = _view.Title;
         Width = 1200;
         Height = 760;

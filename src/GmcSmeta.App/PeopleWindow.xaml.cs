@@ -692,8 +692,10 @@ public partial class PeopleView : UserControl
     private async void Orders_Click(object sender, RoutedEventArgs e) => await RunAsync(async () =>
     {
         if (!_objectId.HasValue) return;
-        var child = new OrdersWindow(_db, _objectId.Value) { Owner = OwnerWindow };
+        if (!LegacyAdmissionCurrent) return;
+        var child = new OrdersWindow(_db, _objectId.Value, () => !_closed && LegacyAdmissionCurrent) { Owner = OwnerWindow };
         child.ShowDialog();
+        if (_closed || !LegacyAdmissionCurrent) return;
         _revision = "";
         var id = _objectId.Value;
         _site = await Task.Run(() => _db.Site(id));

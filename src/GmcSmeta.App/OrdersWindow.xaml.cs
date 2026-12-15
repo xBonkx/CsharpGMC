@@ -17,6 +17,8 @@ public partial class OrdersWindow : Window
     private CancellationTokenSource? _initialCancellation;
     private CancellationTokenSource? _historyOpenCancellation;
     private bool _closed;
+    private Func<bool> _legacyAdmission = () => false;
+    private bool LegacyAdmissionCurrent => !_closed && _legacyAdmission();
     private readonly long _objectId;
     private readonly long? _documentId;
     private AccessSite _site = null!;
@@ -43,10 +45,16 @@ public partial class OrdersWindow : Window
     private sealed record OrderHistoryItem(AccessHistory History, string Label);
 
     public OrdersWindow(string connectionString, long objectId, long? documentId = null)
-        : this(token => new SqlServerPeopleAccess(connectionString, token), objectId, documentId) { }
+        : this(token => new SqlServerPeopleAccess(connectionString, token), objectId, documentId)
+    {
+        _legacyAdmission = () => MainWindow.LegacyServiceAdmissionCurrent(this, connectionString);
+    }
 
-    public OrdersWindow(SqlServerPeopleAccess database, long objectId)
-        : this(_ => database, objectId, null) { }
+    public OrdersWindow(SqlServerPeopleAccess database, long objectId, Func<bool> legacyAdmission)
+        : this(_ => database, objectId, null)
+    {
+        _legacyAdmission = legacyAdmission ?? throw new ArgumentNullException(nameof(legacyAdmission));
+    }
 
     private OrdersWindow(Func<CancellationToken, SqlServerPeopleAccess> createDatabase, long objectId, long? documentId)
     {
@@ -58,6 +66,7 @@ public partial class OrdersWindow : Window
         ObjectName.Text = "Загрузка данных объекта и приказов…";
         Loaded += async (_, _) => await InitializeAsync(createDatabase);
         Closing += (_, e) => { if (_issuing) e.Cancel = true; };
+        ReferenceWindowOperation.ProtectOwnerCloseWhile(this, () => _issuing);
         Closed += (_, _) =>
         {
             _closed = true;
@@ -69,6 +78,7 @@ public partial class OrdersWindow : Window
     private async Task InitializeAsync(Func<CancellationToken, SqlServerPeopleAccess> createDatabase)
     {
         if (_closed || !_initializing || _initialCancellation is not null) return;
+        if (!LegacyAdmissionCurrent) { Close(); return; }
         using var cancellation = new CancellationTokenSource();
         _initialCancellation = cancellation;
         var token = cancellation.Token;
@@ -105,6 +115,7 @@ public partial class OrdersWindow : Window
                     Templates: templates, LastResponsible: lastResponsible);
             }, token);
             if (_closed || token.IsCancellationRequested) return;
+            if (!LegacyAdmissionCurrent) { Close(); return; }
             _db = snapshot.Db;
             _site = snapshot.Site;
             _people = snapshot.People;
@@ -310,6 +321,7 @@ public partial class OrdersWindow : Window
     private async void Make_Click(object sender, RoutedEventArgs e)
     {
         if (_closed || _initializing || string.IsNullOrWhiteSpace(_revision)) return;
+        if (!LegacyAdmissionCurrent) { Error("Допуск к записи приказов изменился. Откройте окно заново."); return; }
         if (_historyOpenCancellation is not null) return;
         if (_issuing) return;
         if (_folderActionBusy) return;
@@ -338,6 +350,7 @@ public partial class OrdersWindow : Window
         {
             // No cancellation after dispatch: generated files and SQL registration
             // must reach a known outcome, even on a slow network.
+            if (!LegacyAdmissionCurrent) throw new InvalidOperationException("Допуск к записи приказов изменился.");
             var result = await Task.Run(() => OrderIssueService.Issue(_db, request));
             if (!result.Registered)
             {
@@ -373,7 +386,7 @@ public partial class OrdersWindow : Window
             _issuing = false;
             OrderContent.IsEnabled = true;
             CloseButton.IsEnabled = true;
-            MakeButton.IsEnabled = !_registrationUncertain && _revision.Length > 0 && _people.Count > 0;
+            MakeButton.IsEnabled = !_registrationUncertain && _revision.Length > 0 && _people.Count > 0 && LegacyAdmissionCurrent;
         }
     }
     private void Error(string message) =>

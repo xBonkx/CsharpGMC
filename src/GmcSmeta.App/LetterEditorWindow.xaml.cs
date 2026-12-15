@@ -22,6 +22,12 @@ public partial class LetterEditorWindow : Window
     private bool _loading;
     private bool _commitUncertain, _busy, _closed, _closeApproved, _revisionConflict;
     private long _numberRequest;
+    private bool LegacyAdmissionCurrent => !_closed && MainWindow.LegacyServiceAdmissionCurrent(this, _connectionString);
+    private void RequireLegacyAdmission()
+    {
+        if (!LegacyAdmissionCurrent)
+            throw new InvalidOperationException("Допуск к записи письма изменился. Откройте окно заново.");
+    }
 
     private void MarkCommitUncertain(LetterCommitUncertainException ex, string? recovery = null)
     {
@@ -39,6 +45,7 @@ public partial class LetterEditorWindow : Window
         _connectionString = connectionString;
         LoadLetter();
         Closed += (_, _) => { _closed = true; _numberRequest++; };
+        ReferenceWindowOperation.ProtectOwnerCloseWhile(this, () => _busy);
         PreviewKeyDown += async (_, args) =>
         {
             if (args.Key == Key.S && Keyboard.Modifiers == ModifierKeys.Control)
@@ -101,6 +108,7 @@ public partial class LetterEditorWindow : Window
         if (_commitUncertain || _revisionConflict) return false;
         try
         {
+            RequireLegacyAdmission();
             if (_letter.Sent is null)
             {
                 _letter.Date = DateBox.Text.Trim();
@@ -114,6 +122,7 @@ public partial class LetterEditorWindow : Window
                 _letter.UseScan = ScanMode.IsChecked == true;
                 _letter.Body = LettersPdf.SaveBody(BodyBox.Document);
             }
+            RequireLegacyAdmission();
             await Task.Run(() => _archive.Sql.Save(_letter));
             _loading = true;
             NumberBox.Text = _letter.Number;
@@ -300,7 +309,11 @@ public partial class LetterEditorWindow : Window
         if (dlg.ShowDialog(this) != true) return;
         foreach (var path in dlg.FileNames)
         {
-            try { await RunStaAsync(() => _archive.AddFile(_letter, path, kind)); }
+            try
+            {
+                RequireLegacyAdmission();
+                await RunStaAsync(() => _archive.AddFile(_letter, path, kind));
+            }
             catch (LetterCommitUncertainException ex) { MarkCommitUncertain(ex); break; }
             catch (Exception ex) { MessageBox.Show(this, ex.Message, "Вложение"); if (ex is DBConcurrencyException) { _revisionConflict = true; break; } }
         }
@@ -367,7 +380,11 @@ public partial class LetterEditorWindow : Window
     => await RunAsync(async () =>
     {
         if (!await TrySaveAsync()) return;
-        try { OpenPath(await RunStaAsync(() => _archive.Preview(_letter))); }
+        try
+        {
+            RequireLegacyAdmission();
+            OpenPath(await RunStaAsync(() => _archive.Preview(_letter)));
+        }
         catch (LetterCommitUncertainException ex) { MarkCommitUncertain(ex); }
         catch (Exception ex) { if (ex is DBConcurrencyException) _revisionConflict = true; MessageBox.Show(this, ex.Message, "Предпросмотр PDF"); }
     });
@@ -378,6 +395,7 @@ public partial class LetterEditorWindow : Window
         try
         {
             var combine = CombineBox.IsChecked == true;
+            RequireLegacyAdmission();
             var folder = await RunStaAsync(() => _archive.Build(_letter, combine));
             RefreshFiles();
             OpenPath(folder);
@@ -436,6 +454,7 @@ public partial class LetterEditorWindow : Window
             var sentDate = date.Text.Trim();
             var sentChannel = channel.SelectedItem?.ToString() ?? "";
             var sentDestination = destination.Text.Trim();
+            RequireLegacyAdmission();
             await Task.Run(() => _archive.Sql.MarkSent(_letter, sentDate, sentChannel, sentDestination, release));
             LoadLetter();
         }
@@ -523,7 +542,7 @@ public partial class LetterEditorWindow : Window
         if (_busy) { e.Cancel = true; return; }
         if (_closeApproved) return;
         e.Cancel = true;
-        if (_commitUncertain || _revisionConflict)
+        if (_commitUncertain || _revisionConflict || !LegacyAdmissionCurrent)
         {
             if (MessageBox.Show(this, "Закрыть без повторной записи? Проверьте историю письма.",
                 "Письмо", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
@@ -541,7 +560,7 @@ public partial class LetterEditorWindow : Window
     private async Task RunAsync(Func<Task> action, bool allowReadOnly = false)
     {
         if (_busy || _closed) return;
-        if (!allowReadOnly && (_commitUncertain || _revisionConflict))
+        if (!allowReadOnly && (_commitUncertain || _revisionConflict || !LegacyAdmissionCurrent))
         {
             MessageBox.Show(this, "Запись заблокирована. Откройте письмо заново после проверки истории.", "Письмо");
             return;

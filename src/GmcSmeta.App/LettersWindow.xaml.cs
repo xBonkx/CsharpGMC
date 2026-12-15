@@ -20,6 +20,12 @@ public partial class LettersWindow : Window
     private readonly GridSearchDebounce _searchTimer;
     private bool _closed, _busy, _reading, _refreshRequested, _ready;
     private long _generation;
+    private bool LegacyAdmissionCurrent => !_closed && MainWindow.LegacyServiceAdmissionCurrent(this, _connectionString);
+    private void RequireLegacyAdmission()
+    {
+        if (!LegacyAdmissionCurrent)
+            throw new InvalidOperationException("Допуск к архиву писем изменился. Откройте окно заново.");
+    }
     private CancellationTokenSource? _listReadCancellation;
     private static readonly string SettingsFile = Path.Combine(
         GmcSmeta.Core.Demo.DemoMode.ApplicationData,
@@ -66,6 +72,7 @@ public partial class LettersWindow : Window
         SetControls();
         ArchivePath.Text = "Подключение к архиву писем…";
         Loaded += InitializeAsync;
+        ReferenceWindowOperation.ProtectOwnerCloseWhile(this, () => _busy);
     }
 
     private async void InitializeAsync(object sender, RoutedEventArgs e)
@@ -75,6 +82,7 @@ public partial class LettersWindow : Window
         SetControls();
         try
         {
+            RequireLegacyAdmission();
             _archive = await Task.Run(() => new LettersArchive(_connectionString, SavedRoot()));
         }
         catch (Exception error)
@@ -91,7 +99,7 @@ public partial class LettersWindow : Window
 
     private void SetControls()
     {
-        ActionPanel.IsEnabled = LetterList.IsEnabled = _ready && !_busy;
+        ActionPanel.IsEnabled = LetterList.IsEnabled = _ready && !_busy && LegacyAdmissionCurrent;
         SearchBox.IsEnabled = StatusFilter.IsEnabled = RefreshButton.IsEnabled = !_busy && _archive is not null;
     }
 
@@ -197,6 +205,7 @@ public partial class LettersWindow : Window
     private async Task RunActionAsync(Func<LettersArchive, Task> action)
     {
         if (_closed || _busy || !_ready || _archive is not { } archive) return;
+        if (!LegacyAdmissionCurrent) { SetControls(); return; }
         _busy = true;
         _ready = false;
         SetControls();
@@ -212,8 +221,11 @@ public partial class LettersWindow : Window
         }
     }
 
-    private void Edit(LettersArchive archive, LetterDocument letter) =>
+    private void Edit(LettersArchive archive, LetterDocument letter)
+    {
+        RequireLegacyAdmission();
         new LetterEditorWindow(archive, letter, _connectionString) { Owner = this }.ShowDialog();
+    }
 
     private async void New_Click(object sender, RoutedEventArgs e) => await RunActionAsync(async archive =>
     {
@@ -224,6 +236,7 @@ public partial class LettersWindow : Window
                 _contractContext?.Id, _contractContext?.Title ?? "");
             doc.Recipient = _objectContext.Customer;
         }
+        RequireLegacyAdmission();
         await Task.Run(() => archive.Sql.Save(doc, validateContext: _objectContext is not null,
             useAgreementRecipient: _contractContext is not null));
         Edit(archive, doc);
@@ -247,6 +260,7 @@ public partial class LettersWindow : Window
             if (!ReferenceEquals(archive, _archive) || !ReferenceEquals(Selected(), source) ||
                 current.Id != source.Id || current.Revision != source.Revision || !Belongs(current))
                 throw new System.Data.DBConcurrencyException("Исходное письмо изменилось. Повторите выбор.");
+            RequireLegacyAdmission();
             var copy = await Task.Run(() => archive.Sql.Create(current));
             Edit(archive, copy);
         }
@@ -291,6 +305,7 @@ public partial class LettersWindow : Window
         ModalFormKeyboard.Configure(picker, list, cancel, list, attach, cancel);
         if (picker.ShowDialog() != true || list.SelectedIndex < 0) return;
         var chosen = choices[list.SelectedIndex];
+        RequireLegacyAdmission();
         await Task.Run(() =>
         {
             var current = archive.Sql.Get(chosen.Id);
@@ -313,6 +328,7 @@ public partial class LettersWindow : Window
                 "В архиве уже есть вложения или выпуски. Переключение папки без их переноса " +
                 "сделает файлы недоступными. Выберите сетевой архив до добавления писем " +
                 "или выполните согласованную миграцию всех файлов.");
+        RequireLegacyAdmission();
         var replacement = await Task.Run(() => new LettersArchive(_connectionString, target));
         _archive = replacement;
         await Task.Run(() => PersistRoot(replacement.Root));
@@ -341,6 +357,7 @@ public partial class LettersWindow : Window
         if (folder.ShowDialog(this) != true) return;
         // Never replace data already present in SQL Server or an existing file archive.
         var destination = folder.FolderName;
+        RequireLegacyAdmission();
         var restored = await Task.Run(() => LettersArchive.RestoreBackup(_connectionString, backupPath, destination));
         _archive = restored;
         await Task.Run(() => PersistRoot(restored.Root));

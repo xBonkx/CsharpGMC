@@ -12,6 +12,21 @@ public partial class MainWindow
     private bool SqlWritesEnabled => ScopedShellNonce is null && _serverConn is not null &&
         SqlSchemaCompatibility.IsWritablePilot(_serverConn.Database, _serverConn.DataSource);
 
+    // Modal and compatibility service hosts use the same live shell admission.
+    // Call only on the owning Dispatcher, before handing work to a worker.
+    internal static bool LegacyServiceAdmissionCurrent(Window window, string connection)
+    {
+        window.Dispatcher.VerifyAccess();
+        for (Window? owner = window; owner is not null; owner = owner.Owner)
+            if (owner is MainWindow shell)
+                return shell.LegacyServiceConnectionCurrent(connection);
+        return Application.Current?.MainWindow is not MainWindow main ||
+            main.LegacyServiceConnectionCurrent(connection);
+    }
+
+    private bool LegacyServiceConnectionCurrent(string connection) =>
+        !_startupClosed && SqlWritesEnabled && connection == _sqlConnectionString;
+
     // Inherit only an explicitly admitted owned editor. Once inherited, the
     // shell cannot silently route subsequent object/document actions to legacy.
     // R62/R63 will supply the initial binding at application startup.
