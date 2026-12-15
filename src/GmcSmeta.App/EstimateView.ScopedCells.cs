@@ -263,12 +263,14 @@ public partial class EstimateView
     // Reuse the bounded reader and keep only logical numeric keys, not raw maps.
     private static ScopedCells? ReadScopedCells(SqlConnection conn, SqlTransaction tx, string nonce,
         int contractId, EstimateDocument? document, CancellationToken token, bool includeCostNote = false,
-        Guid? expectedEpoch = null)
+        Guid? expectedEpoch = null, bool noteOnly = false)
     {
-        if (document is null) return null;
+        if (document is null || noteOnly && document.Locked) return null;
         return ReadScopedCellsForIds(conn, tx, nonce, contractId,
-            document.Rows.Where(r => !r.IsSystem && !r.IsSub && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id),
-            document.Locked ? SqlPositionFeedFields.PurchasePrice : SqlPositionFeedFields.Note | SqlPositionFeedFields.FormulaNumeric, token,
+            noteOnly ? Array.Empty<long>() : document.Rows
+                .Where(r => !r.IsSystem && !r.IsSub && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id),
+            noteOnly ? SqlPositionFeedFields.Note : document.Locked ? SqlPositionFeedFields.PurchasePrice :
+                SqlPositionFeedFields.Note | SqlPositionFeedFields.FormulaNumeric, token,
             includeEstimateFields: !document.Locked, includeCostNote: includeCostNote, expectedEpoch: expectedEpoch,
             maxRows: EstimateDragPlan.MaxPositions,
             estimateNoteIds: document.Locked ? null : document.Rows
