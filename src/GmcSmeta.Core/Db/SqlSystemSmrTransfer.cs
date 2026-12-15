@@ -64,6 +64,13 @@ internal static class SqlSystemSmrTransfer
               THEN 1 ELSE 0 END;
             """;
         var identitySql = SqlTotalsArticleOriginal.ReadSql(schema32Fixture, includeTransportNote);
+        // Keep the transaction's native article preimage stable for the
+        // post-audit check without an exclusive contract applock. Other
+        // direct system writers can share this exact contract-row lock.
+        // Snapshot previews/readback keep their ordinary nonlocking semantics.
+        if (directSystemId is not null && tx.IsolationLevel == IsolationLevel.ReadCommitted)
+            identitySql = identitySql.Replace("FROM dbo.contracts c JOIN",
+                "FROM dbo.contracts c WITH (HOLDLOCK) JOIN", StringComparison.Ordinal);
         using var cmd = new SqlCommand((scoped ? identitySql + dependencies : "") +
             (directSystemId is null ? ReadSql : DirectSql), conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
