@@ -547,9 +547,10 @@ public static partial class SqlServerShipments
         if (!IsIssuablePosition(conn, tx, objectId, positionId))
             return SqlServerDatabase.SaveResult.Fail("Позиция не относится к выдаваемым материалам объекта.", rev);
 
-        var lineNow = LineQty(conn, tx, shipmentId, positionId);
-        CheckLinkedLine(conn, tx, shipmentId, positionId, fixedList, lineNow);
-        var leftToIssue = ShipmentQuantityPolicy.AvailableForChange(QtyByKp(conn, tx, positionId),
+        var lineNow = LineQty(conn, tx, shipmentId, positionId, out var lineId);
+        var movementId = CheckLinkedLine(conn, tx, shipmentId, positionId, fixedList, lineNow);
+        var source = ReadSetQtyBalanceSource(conn, tx, positionId);
+        var leftToIssue = ShipmentQuantityPolicy.AvailableForChange(source.Quantity,
             IssuedOf(conn, positionId, tx), fixedList ? lineNow : 0m);
         if (ShipmentQuantityPolicy.ExceedsRemaining(leftToIssue, qty) && !allowOver)
             return SqlServerDatabase.SaveResult.Fail($"Осталось выдать {leftToIssue:0.######}", rev);
@@ -563,11 +564,13 @@ public static partial class SqlServerShipments
         else if (lineNow == 0m)
         {
             using var insert = new SqlCommand(
-                "INSERT dbo.shipment_lines (shipment_id,position_id,qty) VALUES (@sid,@pid,@q)", conn, tx);
+                "DECLARE @created TABLE(id bigint NOT NULL); " +
+                "INSERT dbo.shipment_lines (shipment_id,position_id,qty) " +
+                "OUTPUT INSERTED.id INTO @created VALUES (@sid,@pid,@q); SELECT id FROM @created;", conn, tx);
             insert.Parameters.AddWithValue("@sid", shipmentId);
             insert.Parameters.AddWithValue("@pid", positionId);
             insert.Parameters.AddWithValue("@q", (double)qty);
-            insert.ExecuteNonQuery();
+            lineId = ReadSetQtyCreatedId(insert);
         }
         else
         {
@@ -578,7 +581,7 @@ public static partial class SqlServerShipments
             update.Parameters.AddWithValue("@pid", positionId);
             update.ExecuteNonQuery();
         }
-        if (fixedList) SyncFixedLine(conn, tx, shipmentId, positionId, Math.Max(qty, 0m));
+        if (fixedList) movementId = SyncFixedLine(conn, tx, shipmentId, positionId, Math.Max(qty, 0m), movementId);
         if (fixedList && Math.Abs(old - qty) > Eps)
         {
             var positionName = PositionName(conn, tx, positionId);
@@ -596,6 +599,8 @@ public static partial class SqlServerShipments
             }
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        RequireSetQtyTerminal(conn, tx, shipmentId, positionId, objectId, fixedList, source,
+            qty <= Eps ? null : BitConverter.DoubleToInt64Bits((double)qty), lineId, movementId);
         tx.Commit();
         return new SqlServerDatabase.SaveResult(true, null, updated)
             { MergedConcurrentChanges = expectedRevision != rev };
@@ -1249,46 +1254,42 @@ public static partial class SqlServerShipments
         return quantities;
     }
 
-    internal static decimal LineQty(SqlConnection conn, SqlTransaction tx, long shipmentId, long positionId)
+    internal static decimal LineQty(SqlConnection conn, SqlTransaction tx, long shipmentId, long positionId, out long lineId)
     {
         using var cmd = new SqlCommand(
-            "SELECT qty FROM dbo.shipment_lines WHERE shipment_id=@sid AND position_id=@pid", conn, tx);
+            "SELECT qty,id FROM dbo.shipment_lines WHERE shipment_id=@sid AND position_id=@pid", conn, tx);
         cmd.Parameters.AddWithValue("@sid", shipmentId);
         cmd.Parameters.AddWithValue("@pid", positionId);
         using var reader = cmd.ExecuteReader();
-        if (!reader.Read()) return 0m;
+        if (!reader.Read()) { lineId = 0; return 0m; }
         var qty = reader.IsDBNull(0) ? 0m : Money.FromDouble(Convert.ToDouble(reader.GetValue(0), CultureInfo.InvariantCulture));
-        if (reader.Read() || qty <= Eps)
+        lineId = SqlInteger.ReadInt64(reader, 1);
+        if (reader.Read() || qty <= Eps || lineId <= 0)
             throw new InvalidOperationException("Повторные строки или неверное количество ведомости.");
         return qty;
     }
 
-    internal static void CheckLinkedLine(SqlConnection conn, SqlTransaction tx, long shipmentId,
+    internal static long CheckLinkedLine(SqlConnection conn, SqlTransaction tx, long shipmentId,
         long positionId, bool fixedList, decimal oldQty)
     {
         using var cmd = new SqlCommand(
-            "SELECT kind,qty FROM dbo.movements WHERE shipment_id=@sid AND position_id=@pid", conn, tx);
+            "SELECT kind,qty,id FROM dbo.movements WHERE shipment_id=@sid AND position_id=@pid", conn, tx);
         cmd.Parameters.Add("@sid", SqlDbType.BigInt).Value = shipmentId;
         cmd.Parameters.Add("@pid", SqlDbType.BigInt).Value = positionId;
         using var reader = cmd.ExecuteReader();
         var expectsMovement = fixedList && oldQty > Eps;
         if (!reader.Read())
         {
-            if (!expectsMovement) return;
+            if (!expectsMovement) return 0;
         }
         else if (expectsMovement && !reader.IsDBNull(0) && reader.GetString(0) == "out" &&
             !reader.IsDBNull(1) &&
-            Math.Abs(Money.FromDouble(Convert.ToDouble(reader.GetValue(1), CultureInfo.InvariantCulture)) - oldQty) <= Eps &&
-            !reader.Read()) return;
+            Math.Abs(Money.FromDouble(Convert.ToDouble(reader.GetValue(1), CultureInfo.InvariantCulture)) - oldQty) <= Eps)
+        {
+            var id = SqlInteger.ReadInt64(reader, 2);
+            if (id > 0 && !reader.Read()) return id;
+        }
         throw new InvalidOperationException("Строка ведомости не соответствует движениям. Изменение отменено; требуется сверка.");
-    }
-
-    private static decimal QtyByKp(SqlConnection conn, SqlTransaction tx, long positionId)
-    {
-        using var cmd = new SqlCommand("SELECT qty FROM dbo.positions WHERE id=@id", conn, tx);
-        cmd.Parameters.AddWithValue("@id", positionId);
-        var value = cmd.ExecuteScalar();
-        return value is null or DBNull ? 0m : Money.FromDouble(Convert.ToDouble(value, CultureInfo.InvariantCulture));
     }
 
     private static string PositionName(SqlConnection conn, SqlTransaction tx, long positionId)
@@ -1300,8 +1301,8 @@ public static partial class SqlServerShipments
 
     /// <summary>Фиксированная ведомость держит закупку в соответствии: движение «выдано»
     /// следует за строкой (shipments._sync_line).</summary>
-    internal static void SyncFixedLine(SqlConnection conn, SqlTransaction tx, long shipmentId,
-        long positionId, decimal qty)
+    internal static long SyncFixedLine(SqlConnection conn, SqlTransaction tx, long shipmentId,
+        long positionId, decimal qty, long movementId)
     {
         // Keep the original movement identity and author on quantity edits (Python _sync_line).
         if (qty <= Eps)
@@ -1311,7 +1312,7 @@ public static partial class SqlServerShipments
             delete.Parameters.AddWithValue("@sid", shipmentId);
             delete.Parameters.AddWithValue("@pid", positionId);
             delete.ExecuteNonQuery();
-            return;
+            return movementId;
         }
         using (var update = new SqlCommand(
             "UPDATE dbo.movements SET qty=@qty WHERE shipment_id=@sid AND position_id=@pid AND kind=N'out'", conn, tx))
@@ -1319,21 +1320,22 @@ public static partial class SqlServerShipments
             update.Parameters.AddWithValue("@sid", shipmentId);
             update.Parameters.AddWithValue("@pid", positionId);
             update.Parameters.AddWithValue("@qty", (double)qty);
-            var affected = update.ExecuteNonQuery();
-            if (affected == 1) return;
-            if (affected != 0) throw new InvalidOperationException("Обнаружены повторные движения ведомости.");
+            var affected = SqlDmlCount.Execute(update);
+            if (affected == 1 && movementId > 0) return movementId;
+            if (affected != 0 || movementId != 0) throw new InvalidOperationException("Обнаружены повторные движения ведомости.");
         }
         using (var insert = new SqlCommand(
+            "DECLARE @created TABLE(id bigint NOT NULL); " +
             "INSERT dbo.movements (position_id,kind,qty,[date],doc,note,[user],shipment_id) " +
+            "OUTPUT INSERTED.id INTO @created " +
             "SELECT @pid,N'out',@qty,sh.[date],N'Ведомость № '+sh.number,ISNULL(sh.recipient,N'')," +
-            "@user,sh.id FROM dbo.shipments sh WHERE sh.id=@sid", conn, tx))
+            "@user,sh.id FROM dbo.shipments sh WHERE sh.id=@sid; SELECT id FROM @created;", conn, tx))
         {
             insert.Parameters.AddWithValue("@pid", positionId);
             insert.Parameters.AddWithValue("@qty", (double)qty);
             insert.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
             insert.Parameters.AddWithValue("@sid", shipmentId);
-            if (insert.ExecuteNonQuery() != 1)
-                throw new InvalidOperationException("Не удалось синхронизировать движение ведомости.");
+            return ReadSetQtyCreatedId(insert);
         }
     }
 

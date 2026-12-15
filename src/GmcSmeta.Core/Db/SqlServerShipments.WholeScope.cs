@@ -2,6 +2,7 @@ using System.Data;
 using System.Data.Common;
 using System.Globalization;
 using System.Text;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -115,6 +116,116 @@ public static partial class SqlServerShipments
         if (!reader.NextResult()) throw new DBConcurrencyException(mismatch);
         ReadLedger(movements: true);
         if (reader.NextResult()) throw new DBConcurrencyException(mismatch);
+    }
+
+    internal sealed record SetQtyBalanceSource(long SystemId, long ContractId, long? ParentId, long? QuantityBits)
+    {
+        public decimal Quantity => QuantityBits is long bits ? Money.FromDouble(BitConverter.Int64BitsToDouble(bits)) : 0m;
+    }
+
+    private const string SetQtyMismatch = "Количество выдачи или её движение изменилось. Операция отменена.";
+    private const string SetQtySourceColumns = "p.system_id,s.contract_id,p.parent_id,p.qty";
+    private const string SetQtySourceFrom = """
+         FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
+         JOIN dbo.contracts c ON c.id=s.contract_id
+         LEFT JOIN dbo.positions parent ON parent.id=p.parent_id AND parent.system_id=p.system_id
+        """;
+
+    private static SetQtyBalanceSource ReadSetQtyBalanceSource(SqlConnection conn, SqlTransaction tx, long positionId)
+    {
+        using var cmd = new SqlCommand("SELECT " + SetQtySourceColumns + SetQtySourceFrom + " WHERE p.id=@pid;", conn, tx);
+        cmd.Parameters.Add("@pid", SqlDbType.BigInt).Value = positionId;
+        using var reader = cmd.ExecuteReader();
+        if (!reader.Read()) throw new DBConcurrencyException(SetQtyMismatch);
+        var source = DecodeSetQtySource(reader);
+        if (reader.Read() || reader.NextResult()) throw new DBConcurrencyException(SetQtyMismatch);
+        return source;
+    }
+
+    private static SetQtyBalanceSource DecodeSetQtySource(DbDataReader reader)
+    {
+        return new(SqlInteger.ReadInt64(reader, 0), SqlInteger.ReadInt64(reader, 1),
+            reader.IsDBNull(2) ? null : SqlInteger.ReadInt64(reader, 2),
+            reader.IsDBNull(3) ? null : BitConverter.DoubleToInt64Bits(reader.GetDouble(3)));
+    }
+
+    private static long ReadSetQtyCreatedId(SqlCommand insert)
+    {
+        using var reader = insert.ExecuteReader();
+        if (reader.FieldCount != 1 || reader.GetName(0) != "id" ||
+            reader.GetFieldType(0) != typeof(long) || !reader.Read() || reader.IsDBNull(0))
+            throw new DBConcurrencyException(SetQtyMismatch);
+        var id = reader.GetInt64(0);
+        if (id <= 0 || reader.Read() || reader.NextResult()) throw new DBConcurrencyException(SetQtyMismatch);
+        return id;
+    }
+
+    // One point-target batch after the last write. Probe the old or freshly generated
+    // IDs as well as the pair, so a detached row cannot look like successful deletion.
+    private const string SetQtyTerminalSql =
+        "SELECT " + SetQtySourceColumns + ",CONVERT(bit,sh.fixed),p.name" + SetQtySourceFrom + """
+         JOIN dbo.shipments sh ON sh.object_id=c.object_id
+         JOIN dbo.objects o ON o.id=sh.object_id
+         WHERE sh.id=@sid AND p.id=@pid AND c.object_id=@obj AND ISNULL(o.archived,0)=0
+           AND c.kind IN (N'main',N'dop') AND
+        """ + " " + IssuableHierarchy + ";" + """
+
+        SELECT TOP(2) id,shipment_id,position_id,qty
+        FROM (
+          SELECT id,shipment_id,position_id,qty FROM dbo.shipment_lines WHERE shipment_id=@sid AND position_id=@pid
+          UNION ALL
+          SELECT id,shipment_id,position_id,qty FROM dbo.shipment_lines WHERE id=@line AND (shipment_id<>@sid OR position_id<>@pid)
+        ) AS lines;
+        SELECT TOP(2) id,shipment_id,position_id,qty,kind
+        FROM (
+          SELECT id,shipment_id,position_id,qty,kind FROM dbo.movements WHERE shipment_id=@sid AND position_id=@pid
+          UNION ALL
+          SELECT id,shipment_id,position_id,qty,kind FROM dbo.movements
+          WHERE id=@movement AND (shipment_id IS NULL OR shipment_id<>@sid OR position_id<>@pid)
+        ) AS movements;
+        """;
+
+    private static void RequireSetQtyTerminal(SqlConnection conn, SqlTransaction tx, long shipmentId,
+        long positionId, long objectId, bool fixedList, SetQtyBalanceSource source, long? quantity, long lineId, long movementId)
+    {
+        using var cmd = new SqlCommand(SetQtyTerminalSql, conn, tx);
+        cmd.Parameters.Add("@sid", SqlDbType.BigInt).Value = shipmentId;
+        cmd.Parameters.Add("@pid", SqlDbType.BigInt).Value = positionId;
+        cmd.Parameters.Add("@obj", SqlDbType.BigInt).Value = objectId;
+        cmd.Parameters.Add("@line", SqlDbType.BigInt).Value = lineId;
+        cmd.Parameters.Add("@movement", SqlDbType.BigInt).Value = movementId;
+        using var reader = cmd.ExecuteReader();
+        RequireSetQtyTerminal(reader, shipmentId, positionId, fixedList, source, quantity, lineId, movementId);
+    }
+
+    internal static void RequireSetQtyTerminal(DbDataReader reader, long shipmentId,
+        long positionId, bool fixedList, SetQtyBalanceSource source, long? quantity, long lineId, long movementId)
+    {
+        if (reader.FieldCount != 6 || !reader.Read() || DecodeSetQtySource(reader) != source ||
+            reader.IsDBNull(4) || SqlFlag.Read(reader, 4) != fixedList || reader.IsDBNull(5) ||
+            EstimateStatistics.IsWorkName(reader.GetString(5)) || reader.Read() || !reader.NextResult())
+            throw new DBConcurrencyException(SetQtyMismatch);
+        RequirePairRow(lineId, quantity, movement: false);
+        if (!reader.NextResult()) throw new DBConcurrencyException(SetQtyMismatch);
+        RequirePairRow(movementId, fixedList ? quantity : null, movement: true);
+        if (reader.NextResult()) throw new DBConcurrencyException(SetQtyMismatch);
+
+        void RequirePairRow(long id, long? bits, bool movement)
+        {
+            if (reader.FieldCount != (movement ? 5 : 4)) throw new DBConcurrencyException(SetQtyMismatch);
+            if (bits is null)
+            {
+                if (reader.Read()) throw new DBConcurrencyException(SetQtyMismatch);
+                return;
+            }
+
+            if (id <= 0 || !reader.Read() || SqlInteger.ReadInt64(reader, 0) != id ||
+                reader.IsDBNull(1) || SqlInteger.ReadInt64(reader, 1) != shipmentId ||
+                SqlInteger.ReadInt64(reader, 2) != positionId || reader.IsDBNull(3) ||
+                BitConverter.DoubleToInt64Bits(reader.GetDouble(3)) != bits.Value ||
+                (movement && (reader.IsDBNull(4) || reader.GetString(4) != "out")) || reader.Read())
+                throw new DBConcurrencyException(SetQtyMismatch);
+        }
     }
 
     // The existing serializable removal routes operate on one shipment.
