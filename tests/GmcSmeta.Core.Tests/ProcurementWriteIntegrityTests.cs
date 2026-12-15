@@ -165,13 +165,23 @@ public sealed class ProcurementWriteIntegrityTests
         }
         Assert.Contains("SqlDmlCount.Execute(update)", edit);
         Assert.Contains("SqlDmlCount.Execute(log)", edit);
-        Assert.Contains("ReadMovementMutationOriginal(conn, tx, contractId, positionId, movementId) != expected", edit);
+        Assert.Contains("var actual = ReadMovementMutationOriginal(conn, tx, contractId, positionId, movementId)", edit);
+        Assert.Contains("actual != expected", edit);
+        Assert.Contains("BitConverter.DoubleToInt64Bits(actual.Quantity) != BitConverter.DoubleToInt64Bits(expected.Quantity)", edit);
+        Assert.Contains("DateTime? CreatedAt", source);
+        Assert.Contains("c.object_id,m.created_at", source);
+        Assert.Contains("reader.IsDBNull(12) ? null : reader.GetDateTime(12)", source);
         Assert.Contains("m.doc,m.note,m.[user]", source);
         Assert.Contains("m.shipment_id,p.name,p.system_id,c.object_id", source);
         Assert.Contains("SqlDmlCount.Execute(delete)", remove);
         Assert.Contains("SqlDmlCount.Execute(log)", remove);
         Assert.True(remove.IndexOf("SqlDmlCount.Execute(log)", StringComparison.Ordinal) <
-            remove.IndexOf("SELECT COUNT_BIG(*) FROM dbo.movements WITH (HOLDLOCK) WHERE id=@mid", StringComparison.Ordinal));
+            remove.IndexOf("SELECT p.name,p.system_id,c.object_id", StringComparison.Ordinal));
+        Assert.Contains("NOT EXISTS (SELECT 1 FROM dbo.movements WITH (HOLDLOCK) WHERE id=@mid)", remove);
+        Assert.Contains("movement.PositionName, StringComparison.Ordinal", remove);
+        Assert.Contains("SqlInteger.ReadInt64(reader, 1) != movement.SystemId", remove);
+        Assert.Contains("SqlInteger.ReadInt64(reader, 2) != movement.ObjectId", remove);
+        Assert.Contains("reader.Read() || reader.NextResult()", remove);
     }
 
     [Fact]
