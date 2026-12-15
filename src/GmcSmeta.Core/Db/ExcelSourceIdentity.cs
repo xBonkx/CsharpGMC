@@ -43,13 +43,37 @@ public static class ExcelSourceIdentity
         catch (InvalidOperationException) { return visible; }
     }
 
+    private const string FirstSource = "src";
+    private const string CurrentSource = "excel_source_name";
+    private const string ImportedQuantity = "excel_imported_qty";
+
     public static string Initial(string extra, string source, decimal quantity)
     {
         var data = Object(extra);
-        data["src"] = source;
-        data["excel_source_name"] = source;
-        data["excel_imported_qty"] = quantity.ToString(CultureInfo.InvariantCulture);
+        data[FirstSource] = source;
+        data[CurrentSource] = source;
+        data[ImportedQuantity] = quantity.ToString(CultureInfo.InvariantCulture);
         return data.ToJsonString();
+    }
+
+    internal static string InitialFromCells(Dictionary<string, string> extra, string source, decimal quantity)
+    {
+        // Fresh imports have scalar cell values, not arbitrary JSON. Copy the
+        // ordered fields without first creating and parsing a JSON string.
+        var data = new Dictionary<string, string>(checked(extra.Count + 3), StringComparer.Ordinal);
+        foreach (var (key, value) in extra)
+        {
+            // Keep the original normalization/duplicate rejection on exotic
+            // keys: invalid-surrogate replacements can collide on JSON parse.
+            foreach (var ch in key)
+                if (char.IsSurrogate(ch))
+                    return Initial(JsonSerializer.Serialize(extra), source, quantity);
+            data.Add(key, value);
+        }
+        data[FirstSource] = source;
+        data[CurrentSource] = source;
+        data[ImportedQuantity] = quantity.ToString(CultureInfo.InvariantCulture);
+        return JsonSerializer.Serialize(data);
     }
 
     public static string Applied(string extra, string source, decimal quantity)
