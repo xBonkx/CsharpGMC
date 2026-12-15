@@ -89,7 +89,7 @@ public partial class EstimateView
         _formulaRow = row;
         _formulaColumn = e.Column;
         _formulaStageSnapshot = _inlineStageColumns.Contains(e.Column) ? _inlineStagesData : null;
-        _formulaRevision = _formulaStageSnapshot?.Revision ?? _serverRevision;
+        _formulaRevision = _formulaWasScoped ? null : _formulaStageSnapshot?.Revision ?? _serverRevision;
         var saved = _formulaWasScoped ? "" : SavedEstimateFormula(row, e.Column);
         if (saved.Length != 0 && e.EditingEventArgs is not TextCompositionEventArgs)
         {
@@ -254,16 +254,32 @@ public partial class EstimateView
             var stageCurrent = stage && _formulaStageSnapshot is not null &&
                 ReferenceEquals(_formulaStageSnapshot, _inlineStagesData) &&
                 _formulaRow is { } row && CanEditInlineStage(row, e.Column, out _);
-            // Pure arithmetic uses the exact input; numbered picks still
-            // require a settled projection and are never silently rebased.
-            var cellBurstCurrent = !stage && _formulaPicks.Count == 0 &&
-                _formulaRow is { } cell && field is not null &&
-                _scopedCellBurst is not null && CanEditScopedCell(cell, field);
-            var resolved = EstimateCellFormula.ResolveCommit(editor.Text,
-                _formulaPicks.ToDictionary(p => p.Key, p => p.Value.Value),
-                _formulaRevision, stageCurrent ? _formulaStageSnapshot!.Revision : _serverRevision,
-                _serverConflict || stage && !stageCurrent,
-                stageCurrent || cellBurstCurrent ? 0 : System.Threading.Volatile.Read(ref _pendingWrites), stage);
+            var pending = System.Threading.Volatile.Read(ref _pendingWrites);
+            var values = _formulaPicks.ToDictionary(p => p.Key, p => p.Value.Value);
+            (string? Input, string? Error) resolved;
+            if (scoped)
+            {
+                // The exact editor/cursor/originals were checked above. Picks
+                // become literal constants, not persisted cross-row references.
+                // Keep their displayed projection settled and never substitute
+                // a newer value; pure arithmetic may use the admitted FIFO burst.
+                if (_serverConflict ||
+                    (_formulaPicks.Count != 0 && (_scopedCellBurst is not null || pending != 0 ||
+                        _formulaPicks.Values.Any(pick => pick.Row.IsPendingInsert || !_rows.Contains(pick.Row) ||
+                            ReadEstimateFormulaValue(pick.Row, pick.Column) != pick.Value))) ||
+                    (_formulaPicks.Count == 0 && _scopedCellBurst is null && pending != 0))
+                {
+                    SetStatus("Исходные значения формулы S-01 изменились. Отмените ввод и повторите после сверки.", true);
+                    return false;
+                }
+                resolved = EstimateCellFormula.ResolveInput(editor.Text, values, stage: false);
+            }
+            else
+            {
+                resolved = EstimateCellFormula.ResolveCommit(editor.Text, values,
+                    _formulaRevision, stageCurrent ? _formulaStageSnapshot!.Revision : _serverRevision,
+                    _serverConflict || stage && !stageCurrent, stageCurrent ? 0 : pending, stage);
+            }
             if (resolved.Input is null)
             {
                 SetStatus(resolved.Error!, true);
