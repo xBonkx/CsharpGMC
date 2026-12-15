@@ -6,6 +6,14 @@ const desire=(client,sequence)=>'S-01 R66 pair '+client+':'+sequence;
 const positive=x=>Number.isSafeInteger(x)&&x>0;
 const same=(a,b)=>a.ContractId===b.ContractId&&a.PositionId===b.PositionId;
 function need(ok,msg){if(!ok)throw Error(msg);}
+// Match BenchmarkStatistics: median of the middle two, nearest-rank p95.
+// Sort the exact tick durations, then convert using this arm's own frequency.
+function summarize(ticks,frequency,client){
+  const sorted=ticks.slice().sort((a,b)=>a-b), n=sorted.length;
+  const ms=t=>t*1000/frequency;
+  return {client,samples:n,p50:(ms(sorted[Math.floor((n-1)/2)])+ms(sorted[Math.floor(n/2)]))/2,
+    p95:ms(sorted[Math.ceil(n*0.95)-1]),max:ms(sorted[n-1])};
+}
 function arm(report,mode){
   const pair=report?.PairedNote;
   need(report?.Status==='PASS' && report.FailureType==='' &&
@@ -36,6 +44,7 @@ function arm(report,mode){
     'clients must use different owned documents and positions');
   let priorEnd=0;
   let overlapPairs=0;
+  const durations=[[],[]];
   for(let i=0;i<30;i++){
     const p=pair.Pairs[i], seq=i+1;
     const lanes=[p.Left,p.Right];
@@ -45,21 +54,26 @@ function arm(report,mode){
         e.Original===desire(c,seq-1) && e.Expected===desire(c,seq) && e.Actual===e.Expected &&
         positive(e.RequestStart) && positive(e.RequestEnd) &&
         e.RequestStart>=priorEnd && e.RequestEnd>=e.RequestStart,'unexpected source/write/readback for '+c+':'+seq);
+      durations[c].push(e.RequestEnd-e.RequestStart);
     }
     const overlap=Math.max(p.Left.RequestStart,p.Right.RequestStart)<Math.min(p.Left.RequestEnd,p.Right.RequestEnd);
     need(p.RequestIntervalsOverlap===overlap,'host interval overlap differs from raw evidence');
     overlapPairs+=Number(overlap);
     priorEnd=Math.max(p.Left.RequestEnd,p.Right.RequestEnd);
   }
-  return {targets,overlapPairs};
+  return {targets,overlapPairs,hostCommitCallbackMs:durations.map((ticks,client)=>summarize(ticks,pair.StopwatchFrequency,client))};
 }
 function compare(legacy,scoped){
   const l=arm(legacy,'legacy'),s=arm(scoped,'scoped');
-  need(legacy.SourceSha===scoped.SourceSha && legacy.Nonce!==scoped.Nonce &&
+  need(legacy.SourceSha===scoped.SourceSha && legacy.Nonce!==scoped.Nonce && legacy.Database!==scoped.Database &&
     l.targets.every((t,i)=>same(t,s.targets[i])),'source, owned fixture uniqueness, or native targets differ');
   return {schema:'gmc-s01-owned-two-note-comparison-v1',sourceSha:legacy.SourceSha,measuredPairsPerArm:30,
-    hostRequestOverlapPairs:{legacy:l.overlapPairs,scoped:s.overlapPairs},verifiedPairedBenchmark:false,
-    verifiedSqlTransactionOverlap:false};
+    hostRequestOverlapPairs:{legacy:l.overlapPairs,scoped:s.overlapPairs},
+    hostCommitCallbackMs:{legacy:l.hostCommitCallbackMs,scoped:s.hostCommitCallbackMs},
+    // One arm each, commit callback only: neither an end-to-end comparison nor a budget gate.
+    budgetAssessment:{status:'NOT_EVALUATED',missing:['matched_environment','three_repetitions',
+      'capture_and_readback_timing','provider_phase_counts','ui_and_resource_metrics','physical_sql_overlap']},
+    verifiedPairedBenchmark:false,verifiedSqlTransactionOverlap:false};
 }
 function load(path){
   if(fs.statSync(path).size>16*1024*1024)throw Error('report exceeds 16 MiB');
