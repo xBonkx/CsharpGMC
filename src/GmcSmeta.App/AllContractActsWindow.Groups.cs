@@ -84,9 +84,15 @@ public partial class AllContractActsWindow
         _acceptedReorder = null;
         _treeDragFeedback = KsTreeDragFeedback.Start(ActsTree, FindActTreeItem(id));
         DragDropEffects outcome;
-        try { outcome = DragDrop.DoDragDrop(ActsTree, new DataObject(DragFormat, payload), DragDropEffects.Move); }
+        _treeDragInProgress = true;
+        try
+        {
+            _scopedOverviewPollCancellation?.Cancel();
+            outcome = DragDrop.DoDragDrop(ActsTree, new DataObject(DragFormat, payload), DragDropEffects.Move);
+        }
         finally
         {
+            _treeDragInProgress = false;
             ClearTreeDragMarker();
             _treeDragFeedback?.Dispose();
             _treeDragFeedback = null;
@@ -452,7 +458,7 @@ public partial class AllContractActsWindow
             Add("Сохранить комплект в Excel…", true, () => OpenGroupKs3(key, "excel"));
             Add("Сохранить комплект в PDF…", true, () => OpenGroupKs3(key, "pdf"));
         }
-        menu.IsOpen = true;
+        OpenOverviewMenu(menu);
     }
 
     private void AddMarkedTransferCommands(ContextMenu menu, KsWorkspaceProjection.Ks3Group group,

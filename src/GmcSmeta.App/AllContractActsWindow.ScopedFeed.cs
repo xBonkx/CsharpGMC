@@ -1,4 +1,6 @@
+using System.IO;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
 using GmcSmeta.Core.Db;
@@ -17,6 +19,23 @@ public partial class AllContractActsWindow
     private IReadOnlySet<string>? _scopedOverviewFeedKinds;
     private DispatcherTimer? _scopedOverviewPollTimer;
     private CancellationTokenSource? _scopedOverviewPollCancellation;
+    private ContextMenu? _scopedOverviewMenu;
+    private bool _treeDragInProgress;
+
+    private void OpenOverviewMenu(ContextMenu menu)
+    {
+        if (_scopedNonce is not null)
+        {
+            _scopedOverviewMenu = menu;
+            menu.Closed += (_, _) =>
+            {
+                if (ReferenceEquals(_scopedOverviewMenu, menu)) _scopedOverviewMenu = null;
+            };
+            // Cancel an already running idle observation, not a mandatory readback.
+            _scopedOverviewPollCancellation?.Cancel();
+        }
+        menu.IsOpen = true;
+    }
 
     private void StartScopedOverviewPolling()
     {
@@ -36,12 +55,18 @@ public partial class AllContractActsWindow
     {
         _scopedOverviewPollTimer?.Stop();
         _scopedOverviewPollCancellation?.Cancel();
+        if (_scopedOverviewMenu is { } menu)
+        {
+            _scopedOverviewMenu = null;
+            menu.IsOpen = false;
+        }
     }
 
     private bool CanPollScopedOverview() =>
         _scopedNonce is not null && !_closed && IsLoaded && CanRead && IsEnabled &&
         Window.GetWindow(this) is { IsActive: true } && !_loading && !IsMutating &&
         !_updatingSelection && CanNavigate?.Invoke() != false &&
+        _scopedOverviewMenu is null && !_treeDragInProgress &&
         Mouse.LeftButton == MouseButtonState.Released;
 
     private async Task<OverviewLoad> ReadScopedOverviewAsync(string nonce,CancellationToken token,
@@ -86,7 +111,11 @@ public partial class AllContractActsWindow
             {
                 // Do not suspend a visible KS-3 report or rebuild the tree
                 // for a proven empty/irrelevant window.
-                _scopedOverviewFeedCursor=loaded.Cursor;
+                if (loaded.Cursor is not { IsPartial: false } cursor ||
+                    !cursor.IsCompletedContinuationOf(observed ?? displayed) ||
+                    !ReferenceEquals(loaded.Basis, basis) || loaded.Editable != _scopedGroupEnabled)
+                    throw new InvalidDataException("Неподтверждённое продолжение журнала КС-3.");
+                _scopedOverviewFeedCursor=cursor;
                 return;
             }
             await RefreshActsAsync(allowRevisionHit:false,prefetched: loaded);
@@ -97,6 +126,8 @@ public partial class AllContractActsWindow
             _scopedBasis=null;
             _scopedCursor=null;
             _scopedGroupEnabled=false;
+            _scopedOverviewFeedCursor=null;
+            _scopedOverviewFeedKinds=null;
             OverviewStatus.Text="Не удалось проверить изменения КС-3: "+ex.Message;
             UpdateSelectedButtons();
         }

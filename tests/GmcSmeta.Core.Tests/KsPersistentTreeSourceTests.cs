@@ -87,6 +87,31 @@ public sealed class KsPersistentTreeSourceTests
     }
 
     [Fact]
+    public void ScopedIdleOverviewCannotReplaceTreeDuringMenuOrNativeDrag()
+    {
+        var feed = Source("AllContractActsWindow.ScopedFeed.cs");
+        var groups = Source("AllContractActsWindow.Groups.cs");
+        var acts = Source("AllContractActsWindow.ActCommands.cs");
+        Assert.Contains("OpenOverviewMenu(menu);", groups);
+        Assert.Contains("OpenOverviewMenu(menu);", acts);
+        Assert.Contains("menu.Closed +=", feed);
+        Assert.Contains("if (ReferenceEquals(_scopedOverviewMenu, menu)) _scopedOverviewMenu = null;", feed);
+        Assert.Contains("_scopedOverviewMenu is null && !_treeDragInProgress", feed);
+        var opened = feed.IndexOf("_scopedOverviewMenu = menu;", StringComparison.Ordinal);
+        var cancel = feed.IndexOf("_scopedOverviewPollCancellation?.Cancel();", opened, StringComparison.Ordinal);
+        var show = feed.IndexOf("menu.IsOpen = true;", opened, StringComparison.Ordinal);
+        Assert.True(opened >= 0 && cancel > opened && show > cancel);
+        var drag = groups.IndexOf("_treeDragInProgress = true;", StringComparison.Ordinal);
+        var cancelDrag = groups.IndexOf("_scopedOverviewPollCancellation?.Cancel();", drag, StringComparison.Ordinal);
+        var native = groups.IndexOf("DragDrop.DoDragDrop", drag, StringComparison.Ordinal);
+        var end = groups.IndexOf("_treeDragInProgress = false;", native, StringComparison.Ordinal);
+        Assert.True(drag >= 0 && cancelDrag > drag && native > cancelDrag && end > native);
+        Assert.Contains("!token.IsCancellationRequested && CanPollScopedOverview()", feed);
+        Assert.Contains("!cursor.IsCompletedContinuationOf(observed ?? displayed)", feed);
+        Assert.Contains("!ReferenceEquals(loaded.Basis, basis) || loaded.Editable != _scopedGroupEnabled", feed);
+    }
+
+    [Fact]
     public void MarkedActsAndNavigationHaveIndependentState()
     {
         var selection = Source("AllContractActsWindow.Selection.cs");
