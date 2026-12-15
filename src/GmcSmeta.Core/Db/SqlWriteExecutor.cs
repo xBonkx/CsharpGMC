@@ -79,13 +79,11 @@ public static class SqlWriteExecutor
             adapter is not SqlSectionRenameCommand)
             throw new ArgumentException("Section rename kinds require the exact section adapter.", nameof(adapter));
         var domain = adapter.PrepareScope(intent);
-        if (domain.Requests.Any(r => r.Key == SqlWriteScopeKey.ForProtocol() ||
-            r.Key.Resource.StartsWith("GMC.SqlWrite.v2/00Operation/", StringComparison.Ordinal)))
-            throw new ArgumentException("Domain adapters cannot replace reserved operation/protocol scopes.", nameof(adapter));
-        SqlWriteScopeLocks.RequireDomainBudget(domain);
-        var plan = new SqlWriteScopePlan(domain.Requests.Concat([
-            new(SqlWriteScopeKey.ForOperation(intent.OperationId), SqlWriteLockMode.Exclusive),
-            new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Shared)]));
+        var estimateColorSelection = adapter is SqlSchema32NoteCommand { IsEstimateColorSelection: true } &&
+            fixtureNonce is not null && intent.Changes.All(change => change.Target.Entity == SqlWriteEntity.Position &&
+                change.Target.Field == "cost_color");
+        SqlWriteScopeLocks.RequireDomainBudget(domain, estimateColorSelection);
+        var plan = domain.WithExecutorPrefix(intent.OperationId);
         return new(intent, adapter, domain, plan, fixtureNonce);
     }
 
