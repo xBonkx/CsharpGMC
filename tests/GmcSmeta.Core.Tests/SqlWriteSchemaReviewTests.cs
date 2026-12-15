@@ -66,7 +66,9 @@ public sealed class SqlWriteSchemaReviewTests
     private static ForeignKey[] Composite() =>
     [
         new("contracts","fk","agreement_id","dbo","agreements","id",1,"NO_ACTION","NO_ACTION",false,false),
-        new("contracts","fk","object_id","dbo","agreements","object_id",2,"NO_ACTION","NO_ACTION",false,false)
+        new("contracts","fk","object_id","dbo","agreements","object_id",2,"NO_ACTION","NO_ACTION",false,false),
+        new("attachments","fk_attachment","contract_id","dbo","contracts","id",1,"CASCADE","NO_ACTION",false,false),
+        new("agreement_files","fk_file","agreement_id","dbo","agreements","id",1,"NO_ACTION","NO_ACTION",false,false)
     ];
 
     private static IndexColumn[] Keys() =>
@@ -200,8 +202,12 @@ public sealed class SqlWriteSchemaReviewTests
             }).ToArray();
         var keys = Keys().Where(k=>k.Table!="attachments")
             .Select(k=>k.Index=="uq_key"?k with { Filtered=true }:k).ToArray();
-        var issues = Assess(Healthy(),columns,Composite(),keys,[]);
+        var links = Composite().Select(f=>f.Table=="attachments"?f with { Untrusted=true }:f)
+            .Where(f=>f.Table!="agreement_files").ToArray();
+        var issues = Assess(Healthy(),columns,links,keys,[]);
         Assert.Contains(issues,b=>b.Contains("incompatible column: tags.rules"));
+        Assert.Contains(issues,b=>b.Contains("trusted file ownership FK: attachments.contract_id"));
+        Assert.Contains(issues,b=>b.Contains("trusted file ownership FK: agreement_files.agreement_id"));
         Assert.Contains(issues,b=>b.Contains("incompatible column: change_log.action"));
         Assert.Contains(issues,b=>b.Contains("length/nullability: trash.data"));
         Assert.Contains(issues,b=>b.Contains("length/nullability: attachments.path"));
