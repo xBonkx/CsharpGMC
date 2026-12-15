@@ -49,9 +49,10 @@ public sealed class ProcurementReturnGuardSourceTests
     public void UnknownMovementKindCannotBeEditedOrDeleted()
     {
         var sql = Source("GmcSmeta.Core/Db/SqlServerProcurement.cs");
-        Assert.Contains("movement.Kind is \"in\" or \"out\" or \"back\" or \"back_supplier\"", sql);
-        Assert.Contains("var blocker = MovementDeletionError(movement, positionId);", sql);
+        Assert.Contains("kind is \"in\" or \"out\" or \"back\" or \"back_supplier\"", sql);
+        Assert.Contains("IndependentMovementError(movement?.Id, movement?.PositionId, movement?.Kind", sql);
         var edit = Source("GmcSmeta.Core/Db/SqlServerProcurement.Movements.cs");
         Assert.Contains("AND m.shipment_id IS NULL AND m.kind IN (N'in',N'out',N'back',N'back_supplier')", edit);
+        Assert.Contains("IndependentMovementError(before.Id, before.PositionId, before.Kind, before.ShipmentId", edit);
     }
 }
