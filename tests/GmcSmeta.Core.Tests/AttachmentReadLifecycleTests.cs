@@ -43,7 +43,16 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("SqlWriteReceipt.IsConfirmed(_writeSession", source);
         Assert.Contains("_pendingWrite is not null", source);
         Assert.Contains("RegistrationUnconfirmedException(files, error)", source);
-        Assert.Contains("if (_scopedNonce is null)\n                        SqlServerAttachments.Register", source.Replace("\r\n", "\n"));
+        Assert.Contains("LegacyAdmissionCurrent => _scopedNonce is null && !_closed && !_ownerRevoked", source);
+        Assert.Contains("private bool CanWriteLegacy => LegacyAdmissionCurrent", source);
+        Assert.Contains("if (!await Dispatcher.InvokeAsync(() => LegacyAdmissionCurrent))", source);
+        Assert.Contains("await RequireLegacyAdmissionAsync();\n                        SqlServerAttachments.Register", source.Replace("\r\n", "\n"));
+        Assert.Contains("await RequireLegacyAdmissionAsync();\n                    SqlServerAttachments.SetSigned", source.Replace("\r\n", "\n"));
+        Assert.Contains("await RequireLegacyAdmissionAsync();\n                    SqlServerAttachments.Delete", source.Replace("\r\n", "\n"));
+        Assert.Contains("await RequireLegacyAdmissionAsync();\n                    var confirmed = SqlServerAttachments.Read", source.Replace("\r\n", "\n"));
+        Assert.Contains("if (_scopedNonce is null) await RequireLegacyAdmissionAsync();\n                GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder)", source.Replace("\r\n", "\n"));
+        Assert.Contains("_scopedBasis?.Cursor ?? _scopedLaunchCursor, () => LegacyAdmissionCurrent", source);
+        Assert.Contains("legacyAdmission: validTarget", source);
         Assert.Contains("if (!CanWrite || !ReferenceEquals(original, _scopedBasis)", source);
         var submit = source.IndexOf("private async Task SubmitScopedAsync", StringComparison.Ordinal);
         var retained = source.IndexOf("private static string RetainedAttachmentPaths", submit, StringComparison.Ordinal);
@@ -158,6 +167,8 @@ public sealed class AttachmentReadLifecycleTests
         var main = File.ReadAllText(Path.Combine(app, "MainWindow.xaml.cs"));
         Assert.Contains("await AttachmentWindow.OpenSignedAsync(this, route.Connection, doc.Id, doc.Title, ValidTarget, route.Nonce, route.Cursor)", main);
         Assert.Contains("await AttachmentWindow.OpenSignedAsync(this, route.Connection, doc.Id, doc.Title, () =>", main);
+        Assert.Contains("route.Nonce is null && SqlWritesEnabled && DocumentFileRouteCurrent(route)", main);
+        Assert.Equal(4, main.Split("legacyAdmission: () => LegacyAttachmentCurrent(route, doc)", StringSplitOptions.None).Length - 1);
     }
 
 
