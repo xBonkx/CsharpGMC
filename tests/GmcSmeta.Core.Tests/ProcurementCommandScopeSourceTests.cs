@@ -96,6 +96,9 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("command.AdvanceConfirmed(_scopedBuySession", owner);
         Assert.Contains("SameEvidence", owner);
         Assert.Contains("_pendingScopedBuy is not null) e.Cancel = true;", owner);
+        Assert.Contains("internal bool HasPendingScopedBuyOutcome => _pendingScopedBuy is not null;", owner);
+        Assert.Contains("ReferenceWindowOperation.ProtectOwnerCloseWhile(this, () => pane.HasPendingScopedBuyOutcome",
+            Source("GmcSmeta.App/ProcurementWindow.xaml.cs"));
         Assert.DoesNotContain("SqlServerDatabase.Revision", owner);
         Assert.DoesNotContain("LockRevision", owner);
     }

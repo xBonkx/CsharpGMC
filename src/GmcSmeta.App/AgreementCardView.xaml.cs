@@ -16,6 +16,8 @@ public partial class AgreementCardView : UserControl
     private SqlServerWorkspace.AgreementCardSnapshot? _snapshot;
     private bool _saving;
     private bool _loadingCard;
+    private bool HasPendingOwnedCardOutcome =>
+        _saving || _pendingPdf is not null || _ownedLegalCreatePending is not null;
     public event Action? BackRequested;
     public event Action? Saved;
     public event Action<DocRow>? EditDocumentRequested;
@@ -47,12 +49,15 @@ public partial class AgreementCardView : UserControl
         };
         host.Closing += (_, e) =>
         {
-            if (page._saving || page._pendingPdf is not null || page.OwnedLegalCreateUnresolved)
+            if (page.HasPendingOwnedCardOutcome)
             {
                 e.Cancel = true;
-                page.StatusText.Text = page.OwnedLegalCreateUnresolved ? "Сначала сверьте создание договора." : "Сначала дождитесь или сверьте запись PDF.";
+                page.StatusText.Text = page.OwnedLegalCreateUnresolved ? "Сначала сверьте создание договора." :
+                    page._ownedLegalCreatePending is not null ? "Создание подтверждено. Завершите сверку карточки." :
+                    "Сначала дождитесь или сверьте запись PDF.";
             }
         };
+        ReferenceWindowOperation.ProtectOwnerCloseWhile(host, () => page.HasPendingOwnedCardOutcome);
         page.BackRequested += host.Close;
         host.ShowDialog();
     }

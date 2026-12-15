@@ -208,6 +208,9 @@ public sealed class AttachmentWindow : Window
         DockPanel.SetDock(_grid, Dock.Top);
         root.Children.Add(_grid);
 
+        if (_scopedNonce is not null)
+            ReferenceWindowOperation.ProtectOwnerCloseWhile(this,
+                () => _pendingWrite is not null || _loading && !_allowCloseDuringRead);
         Loaded += async (_, _) => await ReloadAsync(allowClose: true);
         Closing += (_, e) =>
         {
