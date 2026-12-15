@@ -41,6 +41,8 @@
 
 **Локальные расходы этапов и независимый ПНР:** [код 48df2439](https://github.com/xBonkx/CsharpGMC/commit/48df243930ee239ad058ef534074b5ac1310d067). Общие ownership predicates вынесены из structural запроса в `OwnedIdentityFrom`; структурный caller сохраняет подпись/target и проверки дерева, scalar reader не читает весь граф. В группе этапов внутренние расходы независимы, ПНР независим только после первого non-NULL stage_sum и для неподписанного документа без target. СМР/транспорт и пропорциональные суммы должны использовать действующие денежные планы R17/R18, не отдельную прямую запись. Shared lifecycle и native field CAS; остаток read-only. Source/Pilot расширены, сборка/SQL/WPF не выполнялись.
 
+**Клиентские статьи независимого этапа:** [код 17967e6c](https://github.com/xBonkx/CsharpGMC/commit/17967e6c47ed5fc04edbda45a5983e7b18daf9c2). В штатной шапке/Итогах один field sum/percent/transport направляется через existing `SqlStageTargetCommand.CreateDirectArticleOwnedSchema32`, а не scalar UPDATE. При фактической правке читается group proof, сверяются показанные native суммы и owner, прочие деньги/режим сохраняются. Native restore DML/parent aggregation/own receipt inverse общие, percent пишется только по exact intent; исходный parent должен быть согласованным. До первого target, для зависимого полного КП и комбинированного калькулятора маршрут ещё не завершён. Статическая сверка; сборка/SQL/WPF не выполнялись.
+
 ## Очередь, квитанция и собственная отмена — общий маршрут
 
 **Когда:** новый штатный writer должен сохранять порядок действий и поддерживать Undo/Redo без восстановления чужого документа.
