@@ -1,5 +1,8 @@
 15.12.2026 — R52.01–.03: source audit 25 registered adapters, 175/175 статических проверок наличия признаков, раздельно native/group/lifecycle receipts, type/nonce/epoch/fingerprint/shared executor. Отсутствующие owned выдача/движения явно оставлены R33/R34/R63.04, повторная сверка после переноса. [Доказательства](S1_ADAPTER_CONTRACT_AUDIT_20261215.md). Claim снят. R52.04/.05 и общий R52 открыты, реальная schema32/роль, сборка/xUnit/live SQL/WPF не проверены. Product code/рабочая БД/релиз без изменений. Остаток: 50 R-ID до реализации и аудита, 66 всего, 276 микро-ID, 20 проходов R64.
 
+15.12.2026 — R50.06 PARTIAL: [77563706](https://github.com/xBonkx/CsharpGMC/commit/77563706fb60072e80df7d39b66b003793572ce5) — детектор сохраняет 13 проверенных qualified CLI writer calls, включая RestoreOnly; генератор классифицирует WR, не W, без изменения продукта. 13/13 source checks, 12/12 extracted Python logic PASS; полный scanner/SDK/внешний Python/SQL/WPF остаются. [Доказательства](S1_COVERAGE_MATRIX_20261213.md#r5006--исправление-детектора-внешних-cli-writers-15122026).
+
+
 15.12.2026 — R50.06/.07 PARTIAL: [6510de40](https://github.com/xBonkx/CsharpGMC/commit/6510de40c9a6ebb50e6e6b2208e0b6d5b05ee273), [внешний инвентарь](S1_COVERAGE_MATRIX_20261213.md#r500607--внешние-cli-и-граница-исключений-15122026-partial). Проверены 11 CLI входов (5 с записью), обнаружен неучтённый RestoreOnly, три U cross-type writers и активная связь DeleteObject → metal_entries при отключённом модуле. Уточнены Python/CI и X-DEFERRED границы. Полный межтиповой граф, свежий scanner, внешний Python, SQL/WPF и реальные права открыты. Статусы не повышены, продукт/рабочая БД/релиз без изменений.
 
 
