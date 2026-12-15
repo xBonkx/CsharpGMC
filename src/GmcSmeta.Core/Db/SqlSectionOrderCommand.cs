@@ -173,6 +173,21 @@ internal sealed class SqlSectionOrderOriginal
           AND c.locked=0 AND (c.stage_of IS NULL OR c.stage_sum IS NULL)
           AND NOT EXISTS(SELECT 1 FROM dbo.acts a
               WHERE a.contract_id=c.id AND (a.signed<>0 OR c.kind=N'kp'))
+        """ + "\n" + OwnedStructureGraphSql;
+
+    // Procurement-only deletion removes an independent, unallocated extra
+    // with no act/movement/shipment links. Draft acts do not make that row
+    // part of the estimate. A stage's signed target is read as exact native
+    // evidence, not changed; signed KS and locked/archived owners remain
+    // forbidden. The normal structure query above is deliberately unchanged.
+    internal static readonly string IndependentExtraDeleteIdentitySql = "SELECT " + OwnedIdentityColumns +
+        ",c.stage_sum " + OwnedIdentityFrom + """
+          AND c.locked=0
+          AND NOT EXISTS(SELECT 1 FROM dbo.acts a
+              WHERE a.contract_id=c.id AND a.signed<>0)
+        """ + "\n" + OwnedStructureGraphSql;
+
+    private const string OwnedStructureGraphSql = """
           AND NOT EXISTS(SELECT 1 FROM dbo.systems sy
               LEFT JOIN dbo.systems src ON src.id=sy.stage_sys_src
               LEFT JOIN dbo.systems parent ON parent.id=sy.parent_id
