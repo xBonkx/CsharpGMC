@@ -13,12 +13,31 @@ public partial class EstimateView
         var estimate = _estimate ?? throw new InvalidOperationException("Нет полного КП.");
         var revision = _serverRevision;
         var cursor = _scopedCursor ?? throw new InvalidOperationException("Нет курсора S-01.");
+        var observed = _scopedStageObservedCursor;
+        var feed = _scopedFeedCursor;
+        var connection = _sqlConnectionString;
+        var contract = _contractId;
+        var session = _scopedSession;
+        var floor = cursor;
+        foreach (var previous in new[] { observed, feed })
+        {
+            if (previous is null || floor.IsCompletedContinuationOf(previous)) continue;
+            if (!previous.IsCompletedContinuationOf(floor))
+                throw new SqlWriteDependencyException("Изменилось поколение журнала этапов.");
+            floor = previous;
+        }
+        bool Current() => !token.IsCancellationRequested && !_detached && _inlineStagesOn &&
+            _scopedReadNonce == nonce && _sqlConnectionString == connection && _contractId == contract &&
+            _scopedSession == session && ReferenceEquals(estimate, _estimate) && revision == _serverRevision &&
+            ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(observed, _scopedStageObservedCursor) &&
+            ReferenceEquals(feed, _scopedFeedCursor);
         await _inlineStagesReadGate.WaitAsync(token);
         SqlServerStages.ScopedDistribution data;
         try
         {
+            if (!Current()) throw new SqlWriteDependencyException("Контекст этапов изменился.");
             data = await SqlServerStages.CaptureOwnedStageDistributionAsync(
-                _sqlConnectionString, nonce, _contractId, cursor, token);
+                connection, nonce, contract, floor, token);
         }
         finally { _inlineStagesReadGate.Release(); }
         // The stage table is a coherent independent Snapshot. Compare the
@@ -28,7 +47,7 @@ public partial class EstimateView
             token.ThrowIfCancellationRequested();
             var roots = estimate.Rows.Where(r => !r.IsSystem && !r.IsSub && !r.OutOfKp)
                 .ToDictionary(r => (long)r.Id);
-            if (!data.Cursor.IsCompletedContinuationOf(cursor) || roots.Count != data.Rows.Count ||
+            if (!data.Cursor.IsCompletedContinuationOf(floor) || roots.Count != data.Rows.Count ||
                 data.Rows.Any(r => !roots.TryGetValue(r.SrcId, out var root) ||
                     root.SystemId != r.SystemId || root.Qty != r.Qty || root.Price != r.Price ||
                     root.Name != r.Name || root.Unit != r.Unit))
@@ -42,8 +61,7 @@ public partial class EstimateView
                 data.FullMutationProblem, StageQuantityPreview.AllocationAmounts(stages.Count, data.Rows),
                 ScopedCursor: data.Cursor);
         }, token);
-        if (!ReferenceEquals(estimate, _estimate) || revision != _serverRevision ||
-            !ReferenceEquals(cursor, _scopedCursor))
+        if (!Current())
             throw new SqlWriteDependencyException("Полное КП изменилось; обновите документ и распределение.");
         return snapshot;
     }
