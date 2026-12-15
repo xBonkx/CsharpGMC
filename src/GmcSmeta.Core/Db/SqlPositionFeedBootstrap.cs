@@ -94,28 +94,35 @@ internal static class SqlFeedSnapshot
     // use a no-change shortcut for a strict dependent read (displayed).
     // Both cursors are accepted observations of this owner; probeKinds only
     // enables cached projection reuse, never relaxes the journal floor.
+    // retainedDisplayed is the last full projection/history basis when the
+    // owner also has a later no-op observation. Keep its retention proof separate.
     internal static OwnedProjectionCheckpoint CaptureOwnedProjectionCheckpoint(SqlConnection conn,
         SqlTransaction tx, CancellationToken token, SqlWriteFeedCursor? displayed = null,
-        SqlWriteFeedCursor? probeCursor = null, IReadOnlySet<string>? probeKinds = null)
+        SqlWriteFeedCursor? probeCursor = null, IReadOnlySet<string>? probeKinds = null,
+        SqlWriteFeedCursor? retainedDisplayed = null)
     {
         var recoveryBasis = RequireRecoveryBasis(displayed, probeCursor);
+        recoveryBasis = RequireRecoveryBasis(retainedDisplayed, recoveryBasis);
         var historyLost = false;
-        if (displayed is null && probeCursor is not null && probeKinds is not null)
+        if (displayed is null && probeCursor is not null && probeKinds is not null &&
+            ReferenceEquals(recoveryBasis, probeCursor))
         {
-            var page = SqlWriteNotificationFeed.ReadCompleteWindow(conn, tx, probeCursor, token: token);
+            var page = SqlWriteNotificationFeed.ReadCompleteWindow(conn, tx, probeCursor, out var probeMinimum, token: token);
             historyLost = page.RequiresResync && page.Reason != "CompleteWindowBudgetExceeded";
             if (!page.RequiresResync && !page.MoreInWindow && page.Cursor.IsCompletedContinuationOf(probeCursor) &&
                 IsSchema32ReadAdmitted(conn, tx, token))
             {
                 var enabled = ReadEnabledSchema32Kinds(conn, tx, token);
-                return new(page.Cursor, enabled, enabled.SetEquals(probeKinds) &&
+                historyLost |= CannotRetainHistory(page.Cursor, retainedDisplayed, probeMinimum);
+                return new(page.Cursor, enabled, !historyLost && enabled.SetEquals(probeKinds) &&
                     SqlWriteNotificationFeed.CanReuseUnchangedProjection(probeCursor, page, SqlTrashForgetCommand.IsTrashOnlyTarget),
                     historyLost);
             }
         }
         var cursor = CaptureSchema32ReadCursor(conn, tx, token, recoveryBasis, out var minimum);
         historyLost |= CannotRetainHistory(cursor, displayed, minimum) ||
-            CannotRetainHistory(cursor, probeCursor, minimum);
+            CannotRetainHistory(cursor, probeCursor, minimum) ||
+            CannotRetainHistory(cursor, retainedDisplayed, minimum);
         return new(cursor, ReadEnabledSchema32Kinds(conn, tx, token), false, historyLost);
     }
 

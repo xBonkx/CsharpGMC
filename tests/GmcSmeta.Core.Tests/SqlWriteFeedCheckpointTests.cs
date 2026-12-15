@@ -26,6 +26,36 @@ public sealed class SqlWriteFeedCheckpointTests
     }
 
     [Fact]
+    public void ReconnectRejectsIncompatibleRetainedProjectionEvenWithFreshObservation()
+    {
+        var epoch = Guid.NewGuid();
+        var observed = new SqlWriteFeedCursor(epoch, 15, 2, 123);
+        foreach (var retained in new SqlWriteFeedCursor[]
+        {
+            new(Guid.NewGuid(), 10, 2, 123),
+            new(epoch, 10, 3, 123),
+            new(epoch, 10, 2, 124),
+            new(epoch, 10, 2, 123, 20, 12, Guid.NewGuid())
+        })
+        {
+            // Neither the idle probe nor the full-read fallback may replace
+            // an incompatible retained projection with a fresh observation.
+            Assert.Throws<SqlWriteDependencyException>(() =>
+                SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(null!, null!, default,
+                    probeCursor: observed, retainedDisplayed: retained));
+            Assert.Throws<SqlWriteDependencyException>(() =>
+                SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(null!, null!, default,
+                    probeCursor: observed, probeKinds: new HashSet<string>(), retainedDisplayed: retained));
+        }
+        var displayed = new SqlWriteFeedCursor(epoch, 10, 2, 123);
+        var current = new SqlWriteFeedCursor(epoch, 21, 2, 123);
+        Assert.Same(observed, SqlFeedSnapshot.RequireRecoveryBasis(displayed, observed));
+        Assert.False(SqlFeedSnapshot.CannotRetainHistory(current, observed, 11));
+        Assert.True(SqlFeedSnapshot.CannotRetainHistory(current, displayed, 11));
+        Assert.False(SqlFeedSnapshot.CannotRetainHistory(current, displayed, 10));
+    }
+
+    [Fact]
     public void CheckpointPreservesCompletedAndPartialWatermarksAndRejectsDamage()
     {
         var epoch = Guid.Parse("00112233-4455-6677-8899-aabbccddeeff");

@@ -58,6 +58,8 @@ public partial class ActsEditorView
         var generation = _actLoadGeneration;
         var attachment = _exportAttachmentGeneration;
         var displayed = ScopedReadCursor;
+        var history = _scopedHistoryCursor;
+        var retained = displayed ?? history;
         var observed = _scopedActFeedCursor;
         var launch = _scopedActLaunchCursor;
         var editable = _scopedEditable;
@@ -66,6 +68,7 @@ public partial class ActsEditorView
             generation == _actLoadGeneration && attachment == _exportAttachmentGeneration &&
             nonce == _scopedReadNonce && connection == _connectionString && contract == _contractId &&
             id == _actId && ReferenceEquals(displayed, ScopedReadCursor) &&
+            ReferenceEquals(history, _scopedHistoryCursor) &&
             ReferenceEquals(observed, _scopedActFeedCursor) && ReferenceEquals(launch, _scopedActLaunchCursor) &&
             editable == _scopedEditable && ReferenceEquals(linked, _ownedLinkedAct);
         try
@@ -74,7 +77,7 @@ public partial class ActsEditorView
             var loaded = await ReadOwnedActSnapshotAsync(connection, nonce, contract, id, id > 0,
                 editable, token, probeCursor: canReuse ? observed ?? displayed : null,
                 probeKinds: canReuse ? _scopedActFeedKinds : null, linked: linked,
-                ownerCursor: observed ?? displayed ?? launch, requiredDisplayed: displayed, launchCursor: launch,
+                ownerCursor: observed ?? displayed ?? launch, requiredDisplayed: retained, launchCursor: launch,
                 requireLinkedReportProof: linked?.ExpectedReportLines is not null && _publishedActId == 0);
             if (!Current()) return;
             if (loaded.ReusePublished)

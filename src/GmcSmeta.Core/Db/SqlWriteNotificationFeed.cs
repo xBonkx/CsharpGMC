@@ -116,7 +116,8 @@ public static class SqlWriteNotificationFeed
         SqlWriteFeedCursor cursor, int pageSize = 64, CancellationToken token = default, bool requireCompleteGuardCoverage = false)
     {
         if (pageSize is < 1 or > 256) throw new ArgumentOutOfRangeException(nameof(pageSize));
-        return ReadCore(connection, transaction, cursor, pageSize, token, requireCompleteGuardCoverage, completeOnly: false);
+        return ReadCore(connection, transaction, cursor, pageSize, token, requireCompleteGuardCoverage,
+            completeOnly: false, minimum: out _);
     }
 
     internal const int MaxCompleteOperations = 1024;
@@ -134,21 +135,27 @@ public static class SqlWriteNotificationFeed
     // window in one journal command, not N polls/metadata checks. Never expose
     // a partial cursor, even when the byte limit rather than row limit is hit.
     internal static SqlWriteFeedPage ReadCompleteWindow(SqlConnection connection, SqlTransaction transaction,
-        SqlWriteFeedCursor cursor, int maxOperations = MaxCompleteOperations, CancellationToken token = default)
+        SqlWriteFeedCursor cursor, int maxOperations = MaxCompleteOperations, CancellationToken token = default) =>
+        ReadCompleteWindow(connection, transaction, cursor, out _, maxOperations, token);
+
+    // Reuse the retention evidence from the very same feed metadata read.
+    internal static SqlWriteFeedPage ReadCompleteWindow(SqlConnection connection, SqlTransaction transaction,
+        SqlWriteFeedCursor cursor, out long minimum, int maxOperations = MaxCompleteOperations, CancellationToken token = default)
     {
         if (maxOperations is < 1 or > MaxCompleteOperations)
             throw new ArgumentOutOfRangeException(nameof(maxOperations));
         return ReadCore(connection, transaction, cursor, maxOperations, token,
-            requireCompleteGuardCoverage: true, completeOnly: true);
+            requireCompleteGuardCoverage: true, completeOnly: true, minimum: out minimum);
     }
 
     private static SqlWriteFeedPage ReadCore(SqlConnection connection, SqlTransaction transaction,
         SqlWriteFeedCursor cursor, int pageSize, CancellationToken token,
-        bool requireCompleteGuardCoverage, bool completeOnly)
+        bool requireCompleteGuardCoverage, bool completeOnly, out long minimum)
     {
         ArgumentNullException.ThrowIfNull(cursor);
         token.ThrowIfCancellationRequested();
         var metadata = ReadMetadata(connection, transaction, token, requireCompleteGuardCoverage);
+        minimum = metadata.Minimum;
         if (!metadata.Ready) return new(cursor, [], reason: "TrackingOrJournalAdmissionUnavailable");
         if (completeOnly && cursor.IsPartial) return new(cursor, [], reason: "CompleteWindowRequiresCompletedCursor");
         if (cursor.ProtocolEpoch != metadata.Epoch) return new(cursor, [], reason: "ProtocolEpochChanged");
