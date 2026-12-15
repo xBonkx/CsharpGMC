@@ -63,5 +63,7 @@ public sealed class RestComponentFormulaReadbackTests
         Assert.NotEqual(original, original with { Quantity = Math.BitIncrement(7d) });
         Assert.NotEqual(original, original with { Price = Math.BitIncrement(12d) });
         Assert.NotEqual(original, original with { WorkPrice = 0d });
+        Assert.False(SqlServerStages.MatchesNativeStageChildQuantity(Math.BitIncrement(7d), 7d));
+        Assert.False(SqlServerStages.MatchesNativeStageChildQuantity(null, 0d));
     }
 }

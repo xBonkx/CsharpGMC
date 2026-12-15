@@ -55,8 +55,10 @@ public static partial class SqlServerStages
                   AND p.out_of_kp=0 AND (srcsys.id IS NULL OR srcsys.contract_id<>@full
                     OR src.parent_id IS NOT NULL OR src.out_of_kp<>0
                     OR ps.stage_sys_src IS NULL OR ps.stage_sys_src<>src.system_id
-                    OR ISNULL(p.price,0)<>ISNULL(src.price,0)
-                    OR ISNULL(p.work_price,0)<>ISNULL(src.work_price,0))
+                    OR p.name<>src.name OR p.unit<>src.unit OR p.price<>src.price
+                    OR ISNULL(p.purchase_price,0)<>ISNULL(src.purchase_price,0)
+                    OR p.note<>src.note OR ISNULL(p.work_price,0)<>ISNULL(src.work_price,0)
+                    OR ISNULL(p.area_manual,0)<>ISNULL(src.area_manual,0) OR p.num<>src.num)
                 UNION ALL
                 SELECT TOP(1) d.id FROM dbo.positions d
                 JOIN dbo.positions p ON p.id=d.parent_id JOIN dbo.systems ps ON ps.id=p.system_id
@@ -84,6 +86,9 @@ public static partial class SqlServerStages
                     var inputs = new RestMoneyInputs(reader.GetDouble(9),
                         reader.IsDBNull(10) ? null : reader.GetDouble(10),
                         reader.IsDBNull(11) ? null : reader.GetDouble(11));
+                    if (!MatchesNativeStageChildQuantity(inputs.Quantity,
+                        (double)StageAllocationCommandPolicy.ComputedRest(row.Rest)))
+                        throw new InvalidDataException("Не подтверждено точное количество остатка.");
                     if (confirm)
                         rootsUnchanged &= roots.TryGetValue(source, out var original) && inputs == original;
                     else roots.Add(source, inputs);

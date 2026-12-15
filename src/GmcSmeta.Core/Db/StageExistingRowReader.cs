@@ -9,7 +9,7 @@ namespace GmcSmeta.Core.Db;
 /// </summary>
 internal static class StageExistingRowReader
 {
-    internal sealed record Row(long Id, decimal Quantity);
+    internal sealed record Row(long Id, decimal Quantity, double? NativeQuantity = null);
 
     internal const string ReadSql =
         "SELECT TOP(2) p.id,p.qty FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
@@ -21,7 +21,9 @@ internal static class StageExistingRowReader
         cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
         cmd.Parameters.Add("@src", SqlDbType.BigInt).Value = sourceId;
         using var reader = cmd.ExecuteReader();
-        return ReadUnique(reader);
+        var row = ReadUnique(reader);
+        if (reader.NextResult()) throw new InvalidDataException("Unexpected stage row result.");
+        return row;
     }
 
     // Same exact parent-row scope as Read. The caller owns a serializable
@@ -49,6 +51,7 @@ internal static class StageExistingRowReader
             }
             using var reader = cmd.ExecuteReader();
             ReadStageRows(reader, result);
+            if (reader.NextResult()) throw new InvalidDataException("Unexpected stage membership result.");
         }
         if (selectedSources is null) ReadBatch(null);
         else foreach (var chunk in selectedSources.Distinct().Chunk(500)) ReadBatch(chunk);
@@ -68,9 +71,10 @@ internal static class StageExistingRowReader
         {
             var source = SqlInteger.ReadInt64(reader, 0);
             var id = SqlInteger.ReadInt64(reader, 1);
-            var qty = reader.IsDBNull(2) ? 0m :
-                Money.FromDouble(Convert.ToDouble(reader.GetValue(2), CultureInfo.InvariantCulture));
-            if (!result.TryAdd(source, new Row(id, qty)))
+            double? native = reader.IsDBNull(2) ? null :
+                Convert.ToDouble(reader.GetValue(2), CultureInfo.InvariantCulture);
+            var qty = native is double value ? Money.FromDouble(value) : 0m;
+            if (!result.TryAdd(source, new Row(id, qty, native)))
                 throw new InvalidOperationException("Повторяющаяся исходная позиция в этапе. Проверьте распределение.");
         }
     }
@@ -79,10 +83,11 @@ internal static class StageExistingRowReader
     {
         if (!reader.Read()) return null;
         var id = SqlInteger.ReadInt64(reader, 0);
-        var qty = reader.IsDBNull(1) ? 0m :
-            Money.FromDouble(Convert.ToDouble(reader.GetValue(1), CultureInfo.InvariantCulture));
+        double? native = reader.IsDBNull(1) ? null :
+            Convert.ToDouble(reader.GetValue(1), CultureInfo.InvariantCulture);
+        var qty = native is double value ? Money.FromDouble(value) : 0m;
         if (reader.Read())
             throw new InvalidOperationException("Повторяющаяся исходная позиция в этапе. Проверьте распределение.");
-        return new Row(id, qty);
+        return new Row(id, qty, native);
     }
 }

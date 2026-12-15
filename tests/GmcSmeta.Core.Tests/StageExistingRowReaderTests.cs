@@ -30,7 +30,7 @@ public sealed class StageExistingRowReaderTests
         using var table = Table();
         table.Rows.Add(5_000_000_000L, 12.345678d);
         using var reader = table.CreateDataReader();
-        Assert.Equal(new StageExistingRowReader.Row(5_000_000_000L, 12.345678m),
+        Assert.Equal(new StageExistingRowReader.Row(5_000_000_000L, 12.345678m, 12.345678d),
             StageExistingRowReader.ReadUnique(reader));
     }
 
@@ -65,8 +65,10 @@ public sealed class StageExistingRowReaderTests
         var rows = StageExistingRowReader.ReadStageRows(reader);
         Assert.Equal(2, rows.Count);
         Assert.Equal(new StageExistingRowReader.Row(5000000000L, 0m), rows[10L]);
-        Assert.Equal(new StageExistingRowReader.Row(5000000001L, 12.345678m), rows[11L]);
+        Assert.Equal(new StageExistingRowReader.Row(5000000001L, 12.345678m, 12.345678d), rows[11L]);
         Assert.False(rows.ContainsKey(12L));
+        Assert.Null(rows[10L].NativeQuantity);
+        Assert.Equal(12.345678d, rows[11L].NativeQuantity);
     }
 
     [Fact]
