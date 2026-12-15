@@ -55,6 +55,13 @@ public sealed class KsWorkspaceReuseSourceTests
         Assert.Contains("ReplayRefreshRequest();", feed);
 
         var scoped = Source("AllContractActsWindow.ScopedWrites.cs");
+        var attach = scoped.IndexOf("owner.Closing+=ProtectGroupWrite;", StringComparison.Ordinal);
+        var prepare = scoped.IndexOf("var command=await Task.Run(()=>build(basis));", StringComparison.Ordinal);
+        var dispatch = scoped.IndexOf("_pendingScopedGroup=prepared;", StringComparison.Ordinal);
+        Assert.True(attach >= 0 && prepare > attach && dispatch > prepare);
+        Assert.Contains("Window.GetWindow(this) is not { } owner", scoped[..attach]);
+        Assert.Contains("!IsLoaded || !_mutating || !ReferenceEquals(Window.GetWindow(this),owner)", scoped[prepare..dispatch]);
+        Assert.Contains("!ReferenceEquals(scope,_scope) || !HasGroupWriteSnapshot(scope)", scoped[prepare..dispatch]);
         var refused = scoped.IndexOf("else if(!ack.Saved && result is null)", StringComparison.Ordinal);
         var reconcile = scoped.IndexOf("SqlWriteExecutor.ReconcileOwnedSchema32", StringComparison.Ordinal);
         Assert.True(refused >= 0 && reconcile > refused);
