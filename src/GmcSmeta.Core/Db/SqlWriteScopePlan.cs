@@ -123,6 +123,11 @@ public sealed class SqlWriteScopePlan
     public bool ConflictsWith(SqlWriteScopePlan other)
     {
         ArgumentNullException.ThrowIfNull(other);
+        // A single-key check against a large atomic selection needs only a binary lookup.
+        if (Requests.Count == 1)
+            return other.TryGetMode(Requests[0].Key, out var mode) &&
+                (Requests[0].Mode == SqlWriteLockMode.Exclusive || mode == SqlWriteLockMode.Exclusive);
+        if (other.Requests.Count == 1) return other.ConflictsWith(this);
         // Both immutable plans are already normalized and sorted by the same ordinal key.
         var left = 0;
         var right = 0;
