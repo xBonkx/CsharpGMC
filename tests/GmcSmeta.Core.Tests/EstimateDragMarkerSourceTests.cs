@@ -28,7 +28,7 @@ public sealed class EstimateDragMarkerSourceTests
         Assert.Contains("SqlSectionOrderCommand.SupportsReparentOwner(identity)", structure);
         Assert.Contains("await DropScopedOrderAsync(snapshot, source, destination)", drag);
         Assert.Contains("allowCrossSystem: false", drag);
-        Assert.Contains("allowReparent: false", drag);
+        Assert.Contains("allowReparent: ScopedSubsectionReparentReady", drag);
         Assert.Contains("await ApplyScopedOrderAsync(snapshot, selected, step.Preview)", drag);
         Assert.Contains("_dragMarkerLayer?.Remove(_dragMarker)", drag);
         Assert.DoesNotContain("row.BorderThickness =", drag);
