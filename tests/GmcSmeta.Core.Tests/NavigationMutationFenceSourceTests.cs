@@ -46,6 +46,45 @@ public sealed class NavigationMutationFenceSourceTests
     }
 
     [Fact]
+    public void AdmittedShellCannotRemountLegacyOrPublishDelayedForeignProtocolNavigation()
+    {
+        var shell = Source("MainWindow.SqlServer.cs");
+        Assert.Contains("ScopedShellNonce => _ownedShellNonce ??=", shell);
+        Assert.Contains("SqlWritesEnabled => ScopedShellNonce is null", shell);
+        var page = Source("MainWindow.xaml.cs");
+        var mount = page.IndexOf("private void ShowPage(", StringComparison.Ordinal);
+        var pin = page.IndexOf("RetainScopedShellBinding();", mount, StringComparison.Ordinal);
+        var reject = page.IndexOf("if (page is EstimateView estimate && estimate.ScopedNonce != nonce ||", pin, StringComparison.Ordinal);
+        var replace = page.IndexOf("PageHost.Content = page;", reject, StringComparison.Ordinal);
+        Assert.True(mount >= 0 && pin > mount && reject > pin && replace > reject);
+        Assert.Contains("page is DirectorView director && director.OwnedNonce != nonce", page[reject..replace]);
+        Assert.Contains("nonce is not null && page is AgreementCardView", page[reject..replace]);
+        Assert.Contains("throw new InvalidOperationException", page[reject..replace]);
+        var open = page.IndexOf("private async void OpenEstimate(", StringComparison.Ordinal);
+        var owned = page.IndexOf("if (ScopedShellNonce is { } nonce)", open, StringComparison.Ordinal);
+        var cursor = page.IndexOf("if (ScopedShellCursor is null)", owned, StringComparison.Ordinal);
+        var same = page.IndexOf("current.ScopedNonce == nonce", cursor, StringComparison.Ordinal);
+        var cache = page.IndexOf("if (_estimateCache.TryGetValue(contractId, out cached))", same, StringComparison.Ordinal);
+        var resume = page.IndexOf("TryResumePendingCostQueue(doc, cached)", cache, StringComparison.Ordinal);
+        var read = page.IndexOf("SqlServerDatabase.RevisionAsync(conn, token)", resume, StringComparison.Ordinal);
+        var construct = page.IndexOf("new EstimateView(_serverConn, doc, _sqlConnectionString!)", read, StringComparison.Ordinal);
+        Assert.True(open >= 0 && owned > open && cursor > owned && same > cursor &&
+            cache > same && resume > cache && read > resume && construct > read);
+        Assert.Contains("cached.ScopedNonce is not null || ScopedShellNonce is not null", page[cache..resume]);
+        Assert.Contains("if (ScopedShellNonce is not null) return;", page[read..construct]);
+        Assert.Contains("!_startupClosed && ScopedShellNonce is null && cached.ScopedNonce is null", page);
+        var cards = Source("MainWindow.ObjectCards.cs");
+        Assert.Contains("connectionString == _sqlConnectionString && nonce == ScopedShellNonce", cards);
+        var stage = shell[shell.IndexOf("internal async void NavigateToStageEstimate(", StringComparison.Ordinal)..];
+        Assert.Contains("if (nonce != ScopedShellNonce) return;", stage);
+        Assert.Contains("nonce == ScopedShellNonce && source.ScopedNonce == nonce", stage);
+        var nav = Source("MainWindow.Navigation.cs");
+        var reload = nav[nav.IndexOf("private async void ReloadAndSelect(", StringComparison.Ordinal)..];
+        Assert.Contains("bool Current() => nonce == ScopedShellNonce", reload);
+        Assert.Contains("await ReloadNavigationDataAsync(Current);", reload);
+    }
+
+    [Fact]
     public void ObjectDialogsKeepPreConfirmationRevisionAndSafeDefault()
     {
         var code = Source("MainWindow.xaml.cs");
