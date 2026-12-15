@@ -1229,10 +1229,15 @@ public static partial class SqlServerStages
     // The caller must prove admission, ownership and dependent effects.
     private static void SetQtyCore(SqlConnection conn, SqlTransaction tx, long stageId,
         long fullId, long sourceId, long sourceSystemId, decimal sourceQty,
-        decimal qty, long? currentId, string? qtyFormula, bool inlineEdit, ScopedRemoval? removal = null)
+        decimal qty, long? currentId, string? qtyFormula, bool inlineEdit, ScopedRemoval? removal = null,
+        bool? scopedCommitmentChecked = null)
     {
-        var commitmentChecked = false;
-        if (currentId is long protectedRow)
+        // The scoped caller has already compared the native original and
+        // performed the commitment check if the root changes. A false proof
+        // still lets SyncStageChildren check before a real component change.
+        // Legacy callers retain the original quantity-tolerance rule.
+        var commitmentChecked = scopedCommitmentChecked ?? false;
+        if (scopedCommitmentChecked is null && currentId is long protectedRow)
             commitmentChecked = RequireUncommittedQuantity(conn, tx, protectedRow, qty);
 
         if (qty <= (inlineEdit ? (decimal)Eps : 0m))
