@@ -238,6 +238,7 @@ internal static class SqlSchema32SectionOrderChecks
             "Faulted reparent changed linked tree.");
         var reparentAck=Applied(reparent);
         var movedLinked=Capture(linkedContract);
+        Check(reparent.MatchesReadbackScope(movedLinked),"Own reparent readback lost exact structural scope.");
         Check(!reparentAck.AlreadyRecorded && reparentAck.Receipt!.Changes.Count==linkedBasis.Entries.Count+1 &&
             movedLinked.Identity==linkedBasis.Identity &&
             movedLinked.Entries.Single(e=>e.Id==linkedSub).ParentId==linkedTarget,
@@ -247,7 +248,11 @@ internal static class SqlSchema32SectionOrderChecks
             "Stale linked reparent overwrote the new tree.");
         var undoReparent=reparent.CreateInverse(session,reparentAck,Guid.NewGuid());
         var undoReparentAck=Applied(undoReparent);
-        Check(Capture(linkedContract).Entries.SequenceEqual(linkedBasis.Entries),
+        var restoredLinked=Capture(linkedContract);
+        Check(undoReparent.MatchesReadbackScope(restoredLinked) &&
+            !reparent.MatchesReadbackScope(restoredLinked),
+            "Peer parent change with the same membership was accepted as the old reparent.");
+        Check(restoredLinked.Entries.SequenceEqual(linkedBasis.Entries),
             "Linked reparent inverse lost native parent or order.");
         var redoReparent=undoReparent.CreateInverse(session,undoReparentAck,Guid.NewGuid());
         var redoReparentAck=Applied(redoReparent);
