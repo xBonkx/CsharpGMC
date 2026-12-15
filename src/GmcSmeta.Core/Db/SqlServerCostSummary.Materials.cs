@@ -12,7 +12,7 @@ public sealed record CostMaterialsPosition(
     string CostColor, string CostNote, bool Work)
 {
     /// <summary>Закупочная за единицу: факт по счёту, иначе плановый закуп (Position.cost_unit).</summary>
-    public decimal? UnitCost => Fact ?? Plan;
+    public decimal? UnitCost => SqlServerCostSummary.EffectiveUnitCost(Fact, Plan);
     public bool IsAreaSummary { get; init; }
 }
 
