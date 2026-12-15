@@ -53,6 +53,34 @@ public sealed class ExcelImportSqlSafetyTests
     }
 
     [Fact]
+    public void ImportTransactionCoresDoNotOwnRevisionOrCommit()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var db = Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db");
+        foreach (var name in new[] { "SqlServerExcelImport.cs", "SqlServerExcelAppend.cs" })
+        {
+            var source = File.ReadAllText(Path.Combine(db, name));
+            var start = source.IndexOf(name.Contains("Append") ? "internal static void ApplyInTransaction(" :
+                "internal static Applied ApplyInTransaction(", StringComparison.Ordinal);
+            Assert.True(start > 0);
+            var core = source[start..];
+            Assert.DoesNotContain("CheckRevision(", core);
+            Assert.DoesNotContain("LockRevision(", core);
+            Assert.DoesNotContain("BumpRevision(", core);
+            Assert.DoesNotContain("BumpPositionRevision(", core);
+            Assert.DoesNotContain("tx.Commit(", core);
+            Assert.DoesNotContain("BeginTransaction(", core);
+            Assert.Contains("SqlServerExcelPositionBatch.Verify(", core);
+        }
+        var header = File.ReadAllText(Path.Combine(db, "SqlServerExcelImport.Headers.cs"));
+        Assert.Contains("OUTPUT INSERTED.id INTO @made", header);
+        Assert.Contains("BindHeader(command, header);", header);
+        Assert.Contains("Excel document header differs", header);
+    }
+
+    [Fact]
     public void ExistingUpdatePinsPreviewScopeAndPreservesDedicatedUndo()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
