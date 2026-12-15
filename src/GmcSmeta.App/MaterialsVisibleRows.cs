@@ -26,15 +26,18 @@ internal sealed class MaterialsVisibleRows
         bool[] Expansion, List<Row> Rows);
     private FilterCache? _lastUiFilter;
 
-    internal MaterialsVisibleRows(IEnumerable<Row> rows, System.Threading.CancellationToken token = default)
+    internal MaterialsVisibleRows(IReadOnlyList<Row> rows, System.Threading.CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        var entries = new List<Entry>();
-        var indexes = new Dictionary<Row, int>();
+        // All callers already own the ordered row list. Fill the immutable
+        // predicate array directly instead of building and copying a list.
+        _entries = new Entry[rows.Count];
+        var indexes = new Dictionary<Row, int>(_entries.Length);
         var parents = new HashSet<int>();
-        foreach (var row in rows)
+        for (var i = 0; i < _entries.Length; i++)
         {
             token.ThrowIfCancellationRequested();
+            var row = rows[i];
             row.HasChildren = false;
             var parent = -1;
             if (row.Parent is { } p)
@@ -44,13 +47,12 @@ internal sealed class MaterialsVisibleRows
                 p.HasChildren = true;
                 parents.Add(parent);
             }
-            indexes.Add(row, entries.Count);
-            entries.Add(new Entry(row, row.Name, row.SystemLabel, row.Supplier, parent,
-                row.SystemId, row.IsSystemHeader, row.IsGroup, row.NoCostFlag, row.NoPriceFlag));
+            indexes.Add(row, i);
+            _entries[i] = new Entry(row, row.Name, row.SystemLabel, row.Supplier, parent,
+                row.SystemId, row.IsSystemHeader, row.IsGroup, row.NoCostFlag, row.NoPriceFlag);
         }
-        _entries = entries.ToArray();
         _parentIndices = parents.ToArray();
-        _sourceRows = rows as IReadOnlyList<Row>;
+        _sourceRows = rows;
         _indexes = indexes;
         _unfilteredEligible = new bool[_entries.Length];
         for (var i = _entries.Length - 1; i >= 0; i--)
