@@ -4,6 +4,9 @@
 
 Перед применением сверить указанный код с актуальным main и условиями своей задачи. Ниже зафиксированы решения, найденные в исходниках; последние структурные изменения **не проверены сборкой, тестами или SQL/WPF-запуском** по прямому указанию владельца. Наличие записи не означает готовность S-01 к переключению.
 
+**Закупки: передача FIFO до первого await (R53.03):** `SubmitScopedBuyPrepared` проверяет complete displayed/observed cursor и session/epoch/loaded owner, устанавливает pending/Closing guard, затем синхронно резервирует и передаёт ticket в существующий `ContractCellSaveQueue`; физический SQL по-прежнему на worker. При ошибке до передачи освобождать только `DiscardIfUnused`, возвращать false и сохранять editor; немедленный доказанный отказ не требует journal reconciliation. После transfer только FIFO владеет ticket, `FinishScopedBuyQueueAsync` закрывает очередь после завершения. Recovery принимает только сохранённый pending, не резервирует и не отправляет DML повторно. [Код](https://github.com/xBonkx/CsharpGMC/commit/f3ae8a00925c89502db002933d8a0172329bc9cd); статическая сверка, SQL/WPF не проверены, scoped writer выдачи остаётся отдельной задачей.
+
+
 ## Сводка руководителя: фильтр кандидатов до финансовой проекции
 
 Для R61.07 SQL prefilter оставляет только кандидатов нужного режима, но не заменяет точную C# проверку kind: collation может быть нечувствительна к регистру/пробелам, NULL kind исторически означает КП. При SQL ORDER BY native order, id последнее допустимое КП выбирается потоково без второго списка; договоры сохраняют прежний порядок. Проверка полного продолжения cursor обязательна до любой owned проекции, даже при полном reread; сохранить один Snapshot (Context7 SQL Server). `SqlServerDirector.ReadRows/ReadOwned`, существующие DirectorReadLifecycleTests/PilotDirectorMovementCases. Статическая сверка; сборка, runtime и замеры не выполнялись. См. R61.07.
