@@ -45,7 +45,7 @@ public partial class EstimateView
 
     private void BeginScopedTextEdit(DataGridPreparingCellForEditEventArgs e)
     {
-        _scopedTextEdit = null;
+        EndScopedTextEdit();
         _scopedTextEditStarted = false;
         var field = Field(e.Column);
         if (!IsEstimateTextField(field) || _inlineStageColumns.Contains(e.Column) ||
@@ -57,12 +57,20 @@ public partial class EstimateView
             FindTextBox(e.EditingElement) is not { } editor) return;
         _scopedTextEdit = new(row, e.Column, editor, nonce, _sqlConnectionString, _contractId,
             _scopedSession, cursor, original, editor.Text, e.EditingEventArgs is not TextCompositionEventArgs);
+        editor.Unloaded += ScopedTextEditor_Unloaded;
+    }
+
+    private void ScopedTextEditor_Unloaded(object sender, RoutedEventArgs e)
+    {
+        if (ReferenceEquals(sender, _scopedTextEdit?.Editor)) EndScopedTextEdit();
     }
 
     private void EndScopedTextEdit()
     {
+        if (_scopedTextEdit is { } textEdit) textEdit.Editor.Unloaded -= ScopedTextEditor_Unloaded;
         _scopedTextEdit = null;
-        _scopedTextEditStarted = false;
+        // Keep the entry mode until the next PreparingCellForEdit. An
+        // unloaded editor must not acquire permission to use legacy saving.
     }
 
     private void EstimateGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
