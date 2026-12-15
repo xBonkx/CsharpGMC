@@ -33,7 +33,7 @@ public sealed class AttachmentReadLifecycleTests
         Assert.DoesNotContain("foreach (var row in rows) _rows.Add(row)", source);
         Assert.Contains("finally { await ReloadAsync(); }", source);
         Assert.Contains("private bool CanWrite => _scopedNonce is null ? CanWriteLegacy", source);
-        Assert.Contains("SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token)", source);
+        Assert.Contains("SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, _scopedLaunchCursor)", source);
         Assert.Contains("ReferenceEquals(original, _scopedBasis)", source);
         Assert.Contains("SqlAttachmentRegisterCommand.CreateOwnedSchema32", source);
         Assert.Contains("queue.EnqueueScoped(prepared, _writeOrder.Reserve())", source);
