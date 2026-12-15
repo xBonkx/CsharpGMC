@@ -1,4 +1,7 @@
+using System.Data;
+using System.Xml.Linq;
 using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
 using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
@@ -51,6 +54,31 @@ public sealed class SqlStageAllocationBatchBudgetTests
         Assert.NotEqual(baseline, Fingerprint(22, 21, "before", "before"));
         Assert.NotEqual(baseline, Fingerprint(20, 22, "before", "before"));
         Assert.Equal(baseline, Fingerprint(20, 21, "after", "after"));
+
+        var input = new SqlStageAllocationCommand.Input(stage, source, 10m, Inline: false);
+        var replacement = row with
+        {
+            Destinations = new Dictionary<long, IReadOnlyList<SqlStageAllocationCommand.Node>>
+                { [stage] = [allocated with { Id = 99 }] }
+        };
+        var moved = row with
+        {
+            Destinations = new Dictionary<long, IReadOnlyList<SqlStageAllocationCommand.Node>>
+                { [stage] = [allocated with { SystemId = 99 }] }
+        };
+        var absentRow = row with
+        {
+            Destinations = new Dictionary<long, IReadOnlyList<SqlStageAllocationCommand.Node>>(),
+            Allocations = []
+        };
+        Assert.True(SqlStageAllocationCommand.MatchesReceiptIdentity(row, row, input, row));
+        Assert.False(SqlStageAllocationCommand.MatchesReceiptIdentity(row, replacement, input, row));
+        Assert.False(SqlStageAllocationCommand.MatchesReceiptIdentity(row, moved, input, row));
+        Assert.False(SqlStageAllocationCommand.MatchesReceiptIdentity(row, replacement, input, null));
+        Assert.True(SqlStageAllocationCommand.MatchesReceiptIdentity(absentRow, row, input, null));
+        Assert.False(SqlStageAllocationCommand.MatchesReceiptIdentity(row, absentRow, input, null));
+        Assert.True(SqlStageAllocationCommand.MatchesReceiptIdentity(row, absentRow, input with { Quantity = 0m }, null));
+        Assert.False(SqlStageAllocationCommand.MatchesReceiptIdentity(row, replacement, input with { Quantity = 0m }, null));
 
         // A structural transfer must also preserve physical sections; a
         // new mapping is allowed, and only inline removal may prune it.
@@ -141,5 +169,27 @@ public sealed class SqlStageAllocationBatchBudgetTests
             c.Target.Id == lastChild && c.Target.Field == "stage_2_qty"));
         Assert.Equal(SqlWriteValue.From(2d), finalQuantity.Expected);
         Assert.Equal(SqlWriteValue.From(5d), finalQuantity.Desired);
+
+        var deletions = rows.Select(r => new SqlStageAllocationCommand.Edit(r,
+            new(stage, r.Id, 0m, Inline: false))).ToArray();
+        using var removal = new SqlCommand();
+        Assert.True(SqlServerStages.BindScopedAllocationRemoval(removal, deletions));
+        Assert.Equal(3, removal.Parameters.Count);
+        Assert.Equal(SqlDbType.Xml, removal.Parameters["@allocationRows"].SqlDbType);
+        Assert.Equal(2 * count, Assert.IsType<int>(removal.Parameters["@expected"].Value));
+        Assert.Equal(count, Assert.IsType<int>(removal.Parameters["@children"].Value));
+        var elements = XElement.Parse(Assert.IsType<string>(removal.Parameters["@allocationRows"].Value))
+            .Elements("r").ToArray();
+        Assert.Equal(2 * count, elements.Length);
+        Assert.Equal(2 * count, elements.Select(e => (long)e.Attribute("id")!).Distinct().Count());
+        Assert.Equal(rows[^1].Destination(stage)[1].Id, (long)elements[^1].Attribute("id")!);
+        Assert.Equal(rows[^1].Destination(stage)[0].Id, (long)elements[^1].Attribute("parent")!);
+        Assert.Equal(lastChild, (long)elements[^1].Attribute("source")!);
+        Assert.Equal(sourceSection, (long)elements[^1].Attribute("sourceSystem")!);
+
+        using var invalid = new SqlCommand();
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            SqlServerStages.BindScopedAllocationRemoval(invalid, [deletions[0], deletions[0]]));
+        Assert.Empty(invalid.Parameters);
     }
 }
