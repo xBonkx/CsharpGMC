@@ -23,6 +23,22 @@ public sealed class CostSummaryReadCancellationSourceTests
         Assert.DoesNotContain("summary.TotalSell", code[load..]);
         Assert.Contains("if (token.IsCancellationRequested || !_attached || generation != _loadGeneration) return;", code);
         Assert.Contains("if (ReferenceEquals(_costReadCancellation, cancellation)) _costReadCancellation = null;", code);
+        var method = code[load..code.IndexOf("internal static List<CostSummaryPreviewRow> BuildSummaryPreview", load, StringComparison.Ordinal)];
+        Assert.Contains("CostTabs.IsEnabled = false;\n        if (!_attached || generation != _loadGeneration) return;", method);
+        Assert.Contains("if (token.IsCancellationRequested || !_attached || generation != _loadGeneration) return false;", method);
+        Assert.Contains("if (CostTabs.SelectedIndex != activeTab)", method);
+        Assert.Contains("ReplaceCostRows(MaterialsGrid, data.Materials);\n                        if (!CanPublish()) return;", method);
+        Assert.Contains("ReferenceEquals(MaterialsGrid.ItemsSource, data.Materials)", method);
+        var bind = method.IndexOf("switch (activeTab)", StringComparison.Ordinal);
+        var status = method.IndexOf("SetStatus(\"СМР документа:", StringComparison.Ordinal);
+        var publish = method.IndexOf("_cachedCostSnapshot = data;", StringComparison.Ordinal);
+        var enable = method.IndexOf("CostTabs.IsEnabled = true;", StringComparison.Ordinal);
+        Assert.True(bind >= 0 && status > bind && publish > status && enable > publish);
+        Assert.Contains("if (!CanPublish()) return;", method[bind..status]);
+        Assert.Contains("if (!CanPublish()) return;", method[status..publish]);
+        Assert.Contains("if (!CanPublish())", method[enable..]);
+        Assert.Contains("if (selectedChanged && _attached && generation == _loadGeneration)", method[enable..]);
+        Assert.Contains("if (selectedChanged && _attached) _ = ReloadAsync();", method);
         Assert.Contains("owner.ReloadAsync(); // includes failed/unknown COMMIT; never replay the write", code);
         foreach (var owner in new[] { "EstimateView.CostTotals.cs", "CostSummaryWindow.Totals.cs" })
         {
