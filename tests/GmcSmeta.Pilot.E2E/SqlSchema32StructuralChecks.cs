@@ -270,6 +270,40 @@ internal static class SqlSchema32StructuralChecks
             Transfer().Entries.All(entry=>entry.Id!=unpricedSystem),
             "Direct original lost native amount or unpriced system.");
         var directEdit=DirectEdit(pricedOriginal,31.25m,session);
+        // An independent ordinary system must not hide a foreign act line
+        // or a position-level stage edge behind an unchanged system header.
+        foreach(var link in new[]{"incoming-stage","outgoing-stage","foreign-act"})
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            AdmitFixtureDrift(conn,tx,SqlSystemSmrTransferCommand.FixtureKind,contract);
+            using var seed=new SqlCommand(link switch
+            {
+                "incoming-stage"=>"UPDATE dbo.positions SET stage_src=@source WHERE id=@foreignRow;",
+                "outgoing-stage"=>"UPDATE dbo.positions SET stage_src=@foreignRow WHERE id=@source;",
+                _=>"""
+                    INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed)
+                        VALUES(@foreignContract,N'S1 direct amount foreign act','20261215','20261201','20261215',1);
+                    INSERT dbo.act_lines(act_id,position_id,qty,price,work_price)
+                        VALUES(CONVERT(bigint,SCOPE_IDENTITY()),@source,1,2,3);
+                    """
+            },conn,tx);
+            seed.Parameters.Add("@source",SqlDbType.BigInt).Value=row;
+            seed.Parameters.Add("@foreignRow",SqlDbType.BigInt).Value=foreignRow;
+            seed.Parameters.Add("@foreignContract",SqlDbType.BigInt).Value=foreignContract;
+            seed.ExecuteNonQuery();
+            var unrelated=SqlSystemSmrTransferOriginal.Read(conn,tx,contract,
+                schema32Fixture:true,directSystemId:unpricedSystem);
+            Check(unrelated.Entries.Single().Original.Value is null,"Unrelated direct system was refused.");
+            var refused=false;
+            try { _=directEdit.Apply(conn,tx,directEdit.Intent); }
+            catch(SqlWriteDependencyException ex) when(ex.Message=="Система отсутствует или изменила принадлежность.")
+            { refused=true; }
+            Check(refused,"Direct SMR amount admitted a position-level dependency: "+link);
+            tx.Rollback();
+        }
+        Check(Direct(pricedSystem).Entries.Single().Original.Equals(pricedOriginal.Entries.Single().Original),
+            "Rollback-only position links changed the system amount.");
         var peerEdit=DirectEdit(unpricedOriginal,7.5m,peer);
         Check(directEdit.Intent.Changes.Count==1 &&
             directEdit.Intent.Changes.Single().Target==new SqlWriteTarget(SqlWriteEntity.System,pricedSystem,"smr_amount") &&

@@ -18,7 +18,7 @@ public sealed class SqlSystemSmrTransferTests
     }
 
     [Fact]
-    public void DirectAmountReaderRejectsReverseStageSystemMembership()
+    public void DirectAmountReaderRejectsSystemAndPositionLinksWithoutRequiringAnActOrStageHeader()
     {
         const string relative = "src/GmcSmeta.Core/Db/SqlSystemSmrTransfer.cs";
         DirectoryInfo? root = new(AppContext.BaseDirectory);
@@ -30,6 +30,14 @@ public sealed class SqlSystemSmrTransferTests
             .Split("\"\"\"", StringSplitOptions.None)[1];
         Assert.Contains("sy.stage_sys_src IS NULL", directSql);
         Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.systems linked WHERE linked.stage_sys_src=sy.id)", directSql);
+        Assert.Contains("FROM dbo.positions p WHERE p.system_id=sy.id", directSql);
+        Assert.Contains("p.stage_src IS NOT NULL", directSql);
+        Assert.Contains("FROM dbo.positions linked_position WHERE linked_position.stage_src=p.id", directSql);
+        Assert.Contains("FROM dbo.act_lines al WHERE al.position_id=p.id", directSql);
+        // Do not filter the edges by the referring owner's contract. An
+        // invalid cross-owner reference must not disappear from admission.
+        Assert.DoesNotContain("JOIN dbo.acts", directSql);
+        Assert.DoesNotContain("linked_position.system_id", directSql);
     }
 
     [Fact]
