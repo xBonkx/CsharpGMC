@@ -1049,8 +1049,8 @@ internal static class SqlSchema32StructuralChecks
             Check(drift.ExecuteNonQuery()==1,"Missing owned rest component.");
             tx.Commit();
         }
-        var formulaOnly=Allocation(3m,"=2+1",session);
-        Applied(formulaOnly.Intent,formulaOnly);
+        var repairRestComponent=Allocation(3m,"=2+1",session);
+        Applied(repairRestComponent.Intent,repairRestComponent);
         var repaired=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             using var cmd=new SqlCommand("""
@@ -1061,6 +1061,39 @@ internal static class SqlSchema32StructuralChecks
             return SqlReadCancellation.Scalar(cmd,ct);
         },default));
         Check(Equals(repaired,2.8d),"Existing rest component was not repaired when root quantity stayed unchanged.");
+        // A derived root that differs by one native ULP must also be repaired,
+        // even though its decimal/display quantity still equals the expected rest.
+        (long Id,double Qty) ReadRestRoot()=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT p.id,p.qty FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE sy.contract_id=@rest AND p.parent_id IS NULL AND p.name=N'S1 creation source'
+                """,conn,tx);
+            cmd.Parameters.Add("@rest",SqlDbType.BigInt).Value=restId;
+            using var read=SqlReadCancellation.ExecuteReader(cmd,ct);
+            if(!read.Read()) throw new InvalidDataException("Missing derived rest root.");
+            var value=(SqlInteger.ReadInt64(read,0),read.GetDouble(1));
+            if(read.Read() || read.NextResult()) throw new InvalidDataException("Ambiguous derived rest root.");
+            return value;
+        },default));
+        var restRootBefore=ReadRestRoot();
+        Check(restRootBefore.Qty==7d,"Unexpected rest root fixture quantity.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlStageAllocationCommand.FixtureKind,creationParent);
+            using var drift=new SqlCommand("UPDATE dbo.positions SET qty=@qty WHERE id=@id",conn,tx);
+            drift.Parameters.Add("@qty",SqlDbType.Float).Value=Math.BitIncrement(restRootBefore.Qty);
+            drift.Parameters.Add("@id",SqlDbType.BigInt).Value=restRootBefore.Id;
+            Check(drift.ExecuteNonQuery()==1,"Missing owned rest root.");
+            tx.Commit();
+        }
+        Check(ReadRestRoot().Qty==Math.BitIncrement(restRootBefore.Qty),"Root drift fixture did not persist.");
+        var repairRestRoot=Allocation(3m,"=1+2",session);
+        Applied(repairRestRoot.Intent,repairRestRoot);
+        Check(ReadRestRoot()==restRootBefore,
+            "Hidden native rest quantity drift was not repaired in place.");
+        Pass("s1_schema32_stage_existing_rest_exact_root_and_component_refresh");
         // Malformed derived formulas must reject even if all displayed quantities
         // were already correct. Use an owned-fixture drift, never a business bypass.
         string? ReplaceRestFormula(string? value)
