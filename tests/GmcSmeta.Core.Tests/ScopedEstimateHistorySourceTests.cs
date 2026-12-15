@@ -18,10 +18,15 @@ public sealed class ScopedEstimateHistorySourceTests
         var guard = history[start..end];
         Assert.Contains("estimate.Locked &&", guard);
         Assert.Contains("SqlPositionNumericPolicy.RequiresUnsigned(number.Field)", guard);
+        Assert.Contains("SqlSchema32NoteCommand => steps[^1].Command.Intent.Changes.Any", guard);
+        Assert.Contains("change.Target.Entity != SqlWriteEntity.Position", guard);
+        Assert.Contains("change.Target.Field is not (\"cost_note\" or \"cost_color\")", guard);
         Assert.Contains("SqlTotalsArticleCommand =>", guard);
         Assert.Contains("SqlTotalsArticlePolicy.IsClient(article)", guard);
         Assert.Contains("!ScopedEstimateReady(estimate)", guard);
         Assert.Contains("_scopedCursor is not { IsPartial: false } cursor", guard);
+        Assert.Contains("_scopedFeedCursor?.IsCompletedContinuationOf(cursor) != true", guard);
+        Assert.Contains("SqlWriteReceipt.IsConfirmed(_scopedSession, source, steps[^1].Result)", guard);
         Assert.Contains("var steps = undo ? _scopedUndo : _scopedRedo;", guard);
         Assert.Contains("steps.Count == 0", guard);
         Assert.Contains("var adapter = steps[^1].Command.Adapter;", guard);
@@ -43,6 +48,10 @@ public sealed class ScopedEstimateHistorySourceTests
         Assert.Contains("steps[^1].Command.Intent", guard);
         Assert.Contains("source.ClientSessionId == _scopedSession && source.ProtocolEpoch == cursor.ProtocolEpoch", guard);
         Assert.Contains("if (!ScopedHistoryReady(undo)) return;", history[end..]);
+        var editor = history.IndexOf("HasActiveEstimateEdit() || HasNestedCacheActivity", end, StringComparison.Ordinal);
+        var sourceStep = history.IndexOf("var previous = (undo ? _scopedUndo : _scopedRedo)[^1];", end, StringComparison.Ordinal);
+        var dispatch = history.IndexOf("await SubmitScopedEstimateAsync(prepared", end, StringComparison.Ordinal);
+        Assert.True(editor > end && sourceStep > editor && dispatch > sourceStep);
 
         var recordStart = history.IndexOf("private void RecordScopedFinancialHistory", StringComparison.Ordinal);
         var recordEnd = history.IndexOf("private bool IsScopedHistoryNeutral", recordStart, StringComparison.Ordinal);

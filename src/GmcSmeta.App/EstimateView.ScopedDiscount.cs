@@ -290,20 +290,26 @@ public partial class EstimateView
     private bool ScopedHistoryReady(bool undo)
     {
         if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
-            _scopedCursor is not { IsPartial: false } cursor) return false;
+            _scopedCursor is not { IsPartial: false } cursor ||
+            _scopedFeedCursor?.IsCompletedContinuationOf(cursor) != true) return false;
         var steps = undo ? _scopedUndo : _scopedRedo;
         if (steps.Count == 0) return false;
         // A stage inverse can change the whole allocation or parent money.
         // Do not start it while any local editor owns unsubmitted input or
         // while a stage readback/command still owns the displayed snapshot.
         var adapter = steps[^1].Command.Adapter;
+        if (_scopedFeedKinds?.Contains(adapter.Kind) != true) return false;
         if (IsScopedStageCommand(adapter) &&
-            (!CanTransferDocument || _inlineStageCommandBusy || _stageEditSession is not null ||
-             _scopedFeedKinds?.Contains(adapter.Kind) != true))
+            (!CanTransferDocument || _inlineStageCommandBusy || _stageEditSession is not null))
             return false;
         if (estimate.Locked && (steps[^1].Command.Adapter switch
         {
             SqlPurchasePriceKeyCommand number => SqlPositionNumericPolicy.RequiresUnsigned(number.Field),
+            // Internal material formatting is editable even in signed KP.
+            // Customer notes and the other text fields remain prohibited.
+            SqlSchema32NoteCommand => steps[^1].Command.Intent.Changes.Any(change =>
+                change.Target.Entity != SqlWriteEntity.Position ||
+                change.Target.Field is not ("cost_note" or "cost_color")),
             SqlTotalsArticleCommand => steps[^1].Command.Intent.Changes.Any(change =>
                 change.Target.Field != "transport_note" &&
                 (!SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var article) ||
@@ -315,12 +321,20 @@ public partial class EstimateView
         // Availability, keyboard execution and the asynchronous root history
         // recheck must all use the same local owner and snapshot generation.
         var source = steps[^1].Command.Intent;
-        return source.ClientSessionId == _scopedSession && source.ProtocolEpoch == cursor.ProtocolEpoch;
+        return source.ClientSessionId == _scopedSession && source.ProtocolEpoch == cursor.ProtocolEpoch &&
+            SqlWriteReceipt.IsConfirmed(_scopedSession, source, steps[^1].Result);
     }
 
     private async Task ScopedUndoRedoAsync(bool undo)
     {
         if (!ScopedHistoryReady(undo)) return;
+        // The text editor owns local unsent input. Do not commit or cancel it
+        // implicitly to make room for a database inverse.
+        if (HasActiveEstimateEdit() || HasNestedCacheActivity)
+        {
+            SetStatus("Завершите ввод или обновление перед отменой/повтором.", false);
+            return;
+        }
         var previous = (undo ? _scopedUndo : _scopedRedo)[^1];
         try
         {
