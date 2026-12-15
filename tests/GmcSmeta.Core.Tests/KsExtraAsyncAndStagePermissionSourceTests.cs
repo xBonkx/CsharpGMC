@@ -39,6 +39,10 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("SqlActExtraCommand { IsStructural:true }", scoped);
         Assert.Contains("SqlActQuantityCommand { IsStructural:true }", scoped);
         Assert.Contains("SqlActQuantityCommand.CaptureForExtraSheetAsync", scoped);
+        Assert.Contains("!ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph)",scoped);
+        var quantity=Read("GmcSmeta.Core/Db/SqlActQuantityCommand.cs");
+        Assert.Contains("RequireDisplayedGraph(displayedGraph,current);",quantity);
+        Assert.Contains("!displayed.OtherLines.SequenceEqual(current.OtherLines)",quantity);
         Assert.Contains("SqlActQuantityCommand.CreateFormulaOwnedSchema32(target.ScopedNonce!,graph", scoped);
         Assert.Contains("extra.ReadConfirmedCreatedIdAsync", scoped);
         Assert.Contains("SqlActExtraCommand extra => PrepareInverse(extra.CreateInverse", scoped);
