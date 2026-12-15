@@ -1828,7 +1828,7 @@ public partial class ActsEditorView : UserControl
         if(target.ScopedNonce is not null)
         {
             if(!ScopedExtraCanSubmit) return;
-            try { scopedBasis=await ReadScopedExtraAsync(target,displayed,line.SystemId); }
+            try { scopedBasis=await ReadScopedExtraAsync(target,displayed,line.SystemId,protectedEditTarget:positionId); }
             catch(Exception ex) { SetStatus("Доппозиция: "+ex.Message,true); return; }
             if(menuCurrent?.Invoke()==false) return;
         }

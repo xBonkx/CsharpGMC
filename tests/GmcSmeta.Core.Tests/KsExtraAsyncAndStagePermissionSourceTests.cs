@@ -25,7 +25,13 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("row.PositionId == savedId && row.InAct", method);
         Assert.Contains("Результат сохранения не подтверждён", method);
         Assert.Contains("!GridEditInteraction.TryCommitEditor(ActGrid)", method);
-        Assert.Contains("await ReadScopedExtraAsync(target,displayed,line.SystemId)", method);
+        Assert.Contains("await ReadScopedExtraAsync(target,displayed,line.SystemId,protectedEditTarget:positionId)", method);
+        Assert.Contains("protectedEditTarget:protectedEditTarget", Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs"));
+        var extra = Read("GmcSmeta.Core/Db/SqlActExtraCommand.cs");
+        Assert.Contains("var protectedTarget=linkedDeletionTarget??protectedEditTarget", extra);
+        Assert.Contains("original.ProtectedEditTarget is long editTarget", extra);
+        Assert.Contains("after.ProtectedDeletion!=current.ProtectedDeletion", extra);
+        Assert.Contains("Unsafe=false,RetainOnDelete=false", extra);
         Assert.Contains("SubmitScopedExtraAsync(SqlActExtraCommand.Edit", method);
         var scoped = Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
         Assert.Contains("SqlActExtraCommand=>ScopedExtraCanSubmit", scoped);

@@ -47,7 +47,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     internal sealed record Original(SqlActChargeOriginal Header,long SystemId,string SystemDigest,
         double Smr,double Transport,IReadOnlyList<Position> Positions,IReadOnlyList<Line> Lines,
         IReadOnlyList<PeerLine> PeerLines,long? LinkedDeletionTarget=null,bool RemainingFormulaValuesExact=true,
-        ProtectedDeletionEvidence? ProtectedDeletion=null,FormulaDeletionPlan? FormulaDeletion=null,string DeletionInputFormula="")
+        ProtectedDeletionEvidence? ProtectedDeletion=null,FormulaDeletionPlan? FormulaDeletion=null,string DeletionInputFormula="",
+        long? ProtectedEditTarget=null)
     {
         internal bool HasLinkedExtras {get;init;}
         internal string Digest => SqlActSignatureCommand.Digest(new
@@ -85,6 +86,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         if(original.LinkedDeletionTarget is long deletionTarget &&
             (action!=Action.Delete || deletionTarget!=positionId))
             throw new SqlWriteDependencyException("Оригинал связан с удалением другой доппозиции.");
+        if(original.ProtectedEditTarget is long editTarget && (action!=Action.Edit || editTarget!=positionId))
+            throw new SqlWriteDependencyException("Оригинал связан с редактированием другой доппозиции.");
         FixtureNonce=nonce; this.original=original; this.action=action; this.positionId=positionId;
         this.name=nativeInverse.HasValue?name:name.Trim(); this.unit=nativeInverse.HasValue?unit:unit.Trim();
         this.quantityFormula=quantityFormula;
@@ -113,7 +116,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         }
         else
         {
-            var p=RequirePosition(original,positionId,allowProtectedDeletion:action==Action.Delete);
+            var p=RequirePosition(original,positionId,allowProtectedLinks:action is Action.Delete or Action.Edit);
             var line=original.Lines.Single(l=>l.PositionId==positionId);
             shared=p.Shared;
             retainProtected=action==Action.Delete && p.RetainOnDelete;
@@ -127,7 +130,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                     if(!p.Copyable)
                         throw new SqlWriteDependencyException("Копирование изменённых реквизитов общей доппозиции не подтверждено.");
                     // Detaching this line changes the old aggregate, just as a shared deletion does.
-                    RequireExactDeletionQuantity(p,line,original.PeerLines,linkedReferencesVerified:true);
+                    RequireExactDeletionQuantity(p,line,original.PeerLines,linkedReferencesVerified:true,
+                        retainProtectedReferences:p.RetainOnDelete);
                     changes.Add(new(Pos("qty"),SqlWriteValue.From(p.Qty),SqlWriteValue.From(p.RemainingQty)));
                     changes.Add(new(new(SqlWriteEntity.ActLine,line.Id,"extra_clone"),SqlWriteValue.From(null),SqlWriteValue.From(operation.ToString("N"))));
                     foreach(var (field,value) in new (string,object)[]
@@ -294,10 +298,10 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         ActQuantityInput.MatchesIndependentFormula(line.Formula,line.Qty) ||
         linkedReferencesVerified && line.Formula.Length<=1024 && line.Formula.Contains('@');
 
-    private static Position RequirePosition(Original original,long positionId,bool allowProtectedDeletion=false)
+    private static Position RequirePosition(Original original,long positionId,bool allowProtectedLinks=false)
     {
         var p=original.Positions.SingleOrDefault(p=>p.Id==positionId);
-        var retained=allowProtectedDeletion && original.LinkedDeletionTarget==positionId &&
+        var retained=allowProtectedLinks && (original.LinkedDeletionTarget??original.ProtectedEditTarget)==positionId &&
             p?.RetainOnDelete==true && original.ProtectedDeletion is {Count:>0};
         if(p is null || !p.Extra || !p.Root || p.Unsafe && !retained || original.Lines.Count(l=>l.PositionId==positionId)!=1)
             throw new SqlWriteDependencyException("Доппозиция имеет общие или защищённые зависимости.");
@@ -622,8 +626,11 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
 
     internal static Original Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,long systemId,
         CancellationToken token=default,DeletionProof? deletionProof=null,long? linkedDeletionTarget=null,
-        bool captureFormulaEffects=false,string deletionInputFormula="")
+        bool captureFormulaEffects=false,string deletionInputFormula="",long? protectedEditTarget=null)
     {
+        if(linkedDeletionTarget.HasValue && protectedEditTarget.HasValue)
+            throw new SqlWriteDependencyException("Неоднозначный владелец защищённых ссылок доппозиции.");
+        var protectedTarget=linkedDeletionTarget??protectedEditTarget;
         if(deletionInputFormula.Length!=0 && (!captureFormulaEffects || !linkedDeletionTarget.HasValue ||
             deletionInputFormula.Length>1024 || !deletionInputFormula.Contains('@')))
             throw new SqlWriteDependencyException("Нужна точная формула нулевого ввода.");
@@ -678,10 +685,10 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             cmd.Parameters.Add("@deletedPosition",SqlDbType.BigInt).Value=deletionProof.PositionId;
             cmd.Parameters.Add("@deletedLine",SqlDbType.BigInt).Value=deletionProof.LineId;
         }
-        if(linkedDeletionTarget.HasValue)
+        if(protectedTarget.HasValue)
         {
             cmd.CommandText+=ProtectedDeletionQueries("@retainedPosition");
-            cmd.Parameters.Add("@retainedPosition",SqlDbType.BigInt).Value=linkedDeletionTarget.Value;
+            cmd.Parameters.Add("@retainedPosition",SqlDbType.BigInt).Value=protectedTarget.Value;
         }
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var r=SqlReadCancellation.ExecuteReader(cmd,token);
@@ -718,11 +725,11 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 r.GetInt32(3)!=(deletionProof.RetainProtectedReferences?1:0) || r.Read())
                 throw new InvalidDataException("Глобальное отсутствие удалённой строки или состав оставшихся ссылок не подтверждены.");
         }
-        var protectedDeletion=linkedDeletionTarget.HasValue?ReadProtectedDeletion(r,
-            new Dictionary<long,long>{{linkedDeletionTarget.Value,systemId}},h.Identity.ObjectId,token):null;
+        var protectedDeletion=protectedTarget.HasValue?ReadProtectedDeletion(r,
+            new Dictionary<long,long>{{protectedTarget.Value,systemId}},h.Identity.ObjectId,token):null;
         if(protectedDeletion is not null)
         {
-            var target=positions.SingleOrDefault(p=>p.Id==linkedDeletionTarget.Value);
+            var target=positions.SingleOrDefault(p=>p.Id==protectedTarget.Value);
             if((protectedDeletion.Count>0)!=(target?.RetainOnDelete==true))
                 throw new SqlWriteDependencyException("Состав защищённых ссылок доппозиции не подтверждён.");
         }
@@ -770,18 +777,19 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         var formulaDeletion=dependentUpdates is {Count:>0}
             ? CaptureFormulaDeletion(conn,tx,h,lines,sources,dependentUpdates,token):null;
         return new(h,systemId,systemDigest,smr,transport,positions,lines.AsReadOnly(),peerLines,linkedDeletionTarget,
-            stableRemaining,protectedDeletion,formulaDeletion,deletionInputFormula)
+            stableRemaining,protectedDeletion,formulaDeletion,deletionInputFormula,protectedEditTarget)
             {HasLinkedExtras=lines.Any(l=>l.Formula.Contains('@') && !sources.Contains(l.PositionId))};
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contractId,long actId,long systemId,
-        CancellationToken token=default,long? linkedDeletionTarget=null,bool captureFormulaEffects=false,string deletionInputFormula="")
+        CancellationToken token=default,long? linkedDeletionTarget=null,bool captureFormulaEffects=false,string deletionInputFormula="",long? protectedEditTarget=null)
         =>SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
         (conn,tx,ct)=>
         {
             _=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
             return Read(conn,tx,contractId,actId,systemId,ct,linkedDeletionTarget:linkedDeletionTarget,
-                captureFormulaEffects:captureFormulaEffects,deletionInputFormula:deletionInputFormula);
+                captureFormulaEffects:captureFormulaEffects,deletionInputFormula:deletionInputFormula,
+                protectedEditTarget:protectedEditTarget);
         },token);
 
     // Capture only the section the user is about to edit. The already
@@ -789,7 +797,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     // newer baseline. Native originals and the cursor share this Snapshot.
     internal static Task<Original> CaptureForSheetAsync(string cs,string nonce,long contractId,long actId,
         long systemId,SqlServerActs.ActSheetData displayed,Guid epoch,CancellationToken token=default,
-        long? linkedDeletionTarget=null,bool captureFormulaEffects=false,string deletionInputFormula="")
+        long? linkedDeletionTarget=null,bool captureFormulaEffects=false,string deletionInputFormula="",long? protectedEditTarget=null)
         =>SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             if(SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct).ProtocolEpoch!=epoch)
@@ -798,7 +806,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             if(SqlActSignatureCommand.Digest(sheet)!=SqlActSignatureCommand.Digest(displayed))
                 throw new SqlWriteDependencyException("Отображаемая КС изменилась. Обновите её перед правкой.");
             return Read(conn,tx,contractId,actId,systemId,ct,linkedDeletionTarget:linkedDeletionTarget,
-                captureFormulaEffects:captureFormulaEffects,deletionInputFormula:deletionInputFormula);
+                captureFormulaEffects:captureFormulaEffects,deletionInputFormula:deletionInputFormula,
+                protectedEditTarget:protectedEditTarget);
         },token);
 
     internal static SqlActExtraCommand Add(string nonce,Original original,string name,string unit,decimal qty,decimal price,Guid operation,Guid session)
@@ -896,7 +905,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         var current=Read(conn,tx,h.Identity.ContractId,h.ActId,original.SystemId,
             linkedDeletionTarget:original.LinkedDeletionTarget,
             captureFormulaEffects:original.FormulaDeletion is not null || original.DeletionInputFormula.Length!=0,
-            deletionInputFormula:original.DeletionInputFormula);
+            deletionInputFormula:original.DeletionInputFormula,protectedEditTarget:original.ProtectedEditTarget);
         if(current.Digest!=original.Digest || !SameNativeSequence(current.Positions,original.Positions,SameNative) ||
             !SameNativeSequence(current.Lines,original.Lines,SameNative) ||
             !SameNativeSequence(current.PeerLines,original.PeerLines,SameNative) ||
@@ -912,7 +921,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         }
         else
         {
-            _=RequirePosition(current,id,allowProtectedDeletion:action==Action.Delete);
+            _=RequirePosition(current,id,allowProtectedLinks:action is Action.Delete or Action.Edit);
             if(action==Action.Edit)
             {
                 id=SqlServerActs.UpdateExtraLineCore(conn,tx,h.ActId,id,name,unit,requestedPrice,h.Identity.ContractId,
@@ -952,7 +961,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             SqlWriteReceiptStore.Record(conn,tx,intent,new SqlWriteReceipt(intent,
                 intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
         var after=Read(conn,tx,h.Identity.ContractId,h.ActId,original.SystemId,deletionProof:deletionProof,
-            linkedDeletionTarget:original.LinkedDeletionTarget);
+            linkedDeletionTarget:original.LinkedDeletionTarget,protectedEditTarget:original.ProtectedEditTarget);
         var formulaAfter=formulaDeletion?.VerifyAfter(conn,tx,h);
         var samePositions=action==Action.Move || clone
             ? SameNativeSequence(after.Positions.Where(p=>!clone || p.Id!=id),current.Positions.Select(p=>
@@ -993,7 +1002,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             // number. Other metadata is copied exactly. Recompute the native
             // canonical marker when that number was its sole non-default.
             var expected=clone ? old with {Id=id,Order=checked(old.Order+1),Name=name,Unit=unit,Price=price,
-                Qty=oldLine.Qty,Shared=false,RemainingQty=0d,Number="",CanonicalNew=old.CanonicalClone} :
+                Qty=oldLine.Qty,Shared=false,RemainingQty=0d,Number="",CanonicalNew=old.CanonicalClone,
+                Unsafe=false,RetainOnDelete=false} :
                 shared ? old : old with {Name=name,Unit=unit,Price=price};
             if(!SameNative(saved,expected) || !SameNative(line,oldLine with {PositionId=id,Price=linePrice}))
                 throw new InvalidDataException("Изменение доппозиции не подтверждено.");
@@ -1042,7 +1052,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         SqlActExtraCommand command;
         if(action==Action.Edit && !clone)
         {
-            var p=RequirePosition(original,positionId);
+            var p=RequirePosition(original,positionId,allowProtectedLinks:true);
             var oldLinePrice=original.Lines.Single(l=>l.PositionId==positionId).Price;
             var oldPrice=shared ? oldLinePrice : p.Price;
             command=new(FixtureNonce,after,Action.Edit,positionId,p.Name,p.Unit,0m,0m,operation,owner,

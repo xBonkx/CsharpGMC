@@ -62,7 +62,7 @@ public partial class ActsEditorView
 
     private async Task<SqlActExtraCommand.Original> ReadScopedExtraAsync(ActCommandTarget target,
         SqlServerActs.ActSheetData sheet,long systemId,long? linkedDeletionTarget=null,bool captureFormulaEffects=false,
-        string deletionInputFormula="")
+        string deletionInputFormula="",long? protectedEditTarget=null)
     {
         bool Ready()=>linkedDeletionTarget.HasValue?ScopedExtraDeleteCanSubmit:ScopedExtraCanSubmit;
         if(!Ready() || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet))
@@ -71,7 +71,7 @@ public partial class ActsEditorView
         var basis=await SqlActExtraCommand.CaptureForSheetAsync(target.ConnectionString,target.ScopedNonce!,
             target.ContractId,target.ActId,systemId,sheet,target.ScopedCursor!.ProtocolEpoch,
             linkedDeletionTarget:linkedDeletionTarget,captureFormulaEffects:captureFormulaEffects,
-            deletionInputFormula:deletionInputFormula);
+            deletionInputFormula:deletionInputFormula,protectedEditTarget:protectedEditTarget);
         if(!Ready() || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet) ||
             !ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph))
             throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");

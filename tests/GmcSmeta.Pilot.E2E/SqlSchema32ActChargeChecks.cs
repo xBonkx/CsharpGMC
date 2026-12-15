@@ -2996,7 +2996,24 @@ internal static class SqlSchema32ActChargeChecks
         ExtraApplied(sharedPrice.CreateInverse(session,sharedPriceAck,Guid.NewGuid()));
         ExtraApplied(SqlActExtraCommand.SetQuantity(nonce,ExtraBasis(),sharedId,4.125000123456m,
             Guid.NewGuid(),session,"=4.125000123456"));
-        var cloneBasis=ExtraBasis();
+        void SharedCloneDependency(string sql)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var cmd=new SqlCommand(sql,conn,tx);
+            cmd.Parameters.Add("@pos",SqlDbType.BigInt).Value=sharedId;
+            cmd.ExecuteNonQuery();
+            tx.Commit();
+        }
+        SqlActExtraCommand.Original ProtectedEditBasis(long id)=>Await(SqlActExtraCommand.CaptureOwnedSchema32Async(
+            cs,nonce,linked[1],extraActId,sectionId,protectedEditTarget:id));
+        SharedCloneDependency("INSERT dbo.procurement(position_id,note) VALUES(@pos,N'keep shared clone purchase');");
+        var cloneBasis=ProtectedEditBasis(sharedId);
+        Check(cloneBasis.ProtectedDeletion is {Count:1} &&
+            cloneBasis.Positions.Single(p=>p.Id==sharedId) is {Unsafe:true,RetainOnDelete:true},
+            "Shared clone requires exact protected procurement evidence.");
+        Refuse(()=>SqlActExtraCommand.Edit(nonce,ExtraBasis(),sharedId,"Without proof","шт",14m,Guid.NewGuid(),session));
         var cloneLine=cloneBasis.Lines.Single(l=>l.PositionId==sharedId);
         Refuse(()=>SqlActExtraCommand.Edit(nonce,cloneBasis with {Positions=cloneBasis.Positions.Select(p=>
             p.Id==sharedId?p with {Qty=p.Qty+1d}:p).ToArray()},sharedId,"S1 private extra","шт",14m,Guid.NewGuid(),session));
@@ -3007,8 +3024,10 @@ internal static class SqlSchema32ActChargeChecks
         Check(MatchesActReceipt(sharedClone,sharedClone.Intent,sharedCloneAck,linked[1],extraActId,createdPosition:privateId) &&
             !MatchesActReceipt(sharedClone,sharedClone.Intent,sharedCloneAck,linked[1],extraActId,createdPosition:sharedId),
             "Extra clone receipt lost its exact created identity.");
-        var privateAfter=ExtraBasis();
-        Check(privateId!=sharedId && privateAfter.Positions.Single(p=>p.Id==sharedId).Qty==3d &&
+        var privateAfter=ProtectedEditBasis(sharedId);
+        Check(privateAfter.ProtectedDeletion==cloneBasis.ProtectedDeletion &&
+            privateAfter.Positions.Single(p=>p.Id==privateId) is {Unsafe:false,RetainOnDelete:false} &&
+            privateId!=sharedId && privateAfter.Positions.Single(p=>p.Id==sharedId).Qty==3d &&
             BitConverter.DoubleToInt64Bits(privateAfter.Positions.Single(p=>p.Id==privateId).Qty)==
                 BitConverter.DoubleToInt64Bits(cloneLine.Qty) &&
             privateAfter.Lines.Single(l=>l.PositionId==privateId)==(cloneLine with {PositionId=privateId,Price=14d}) &&
@@ -3019,6 +3038,7 @@ internal static class SqlSchema32ActChargeChecks
             ExtraWrite(staleClone).State==SqlWriteExecutionState.Rejected,
             "Copy-on-write damaged historic extra, rounded its native quantity or accepted a stale clone.");
         ExtraApplied(SqlActExtraCommand.Delete(nonce,LinkedDeleteBasis(privateId),privateId,Guid.NewGuid(),session));
+        SharedCloneDependency("DELETE FROM dbo.procurement WHERE position_id=@pos;");
         // Recreate this draft's shared reference to exercise detach without cascade.
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
@@ -3098,10 +3118,32 @@ internal static class SqlSchema32ActChargeChecks
         Refuse(()=>LinkedDeleteBasis(retainedId));
         RetainedFixtureSql("UPDATE dbo.positions SET stage_src=NULL WHERE parent_id=@pos;");
         retainedBasis=LinkedDeleteBasis(retainedId);
+        var protectedEditBefore=ProtectedEditBasis(retainedId);
+        var protectedEdit=SqlActExtraCommand.Edit(nonce,protectedEditBefore,retainedId,
+            "R03 protected edited","компл",16m,Guid.NewGuid(),session);
+        var staleProtectedEdit=SqlActExtraCommand.Edit(nonce,protectedEditBefore,retainedId,
+            "R03 stale protected edit","шт",17m,Guid.NewGuid(),peer);
+        Refuse(()=>SqlActExtraCommand.Edit(nonce,ExtraBasis(),retainedId,"Without proof","шт",16m,Guid.NewGuid(),session));
+        var protectedEditAck=ExtraApplied(protectedEdit);
+        var protectedEditAfter=ProtectedEditBasis(retainedId);
+        Check(protectedEditAfter.ProtectedDeletion==protectedEditBefore.ProtectedDeletion &&
+            protectedEditAfter.Positions.Single(p=>p.Id==retainedId) is {Name:"R03 protected edited",Unit:"компл",Price:16d} &&
+            protectedEditAfter.Lines.Single(l=>l.PositionId==retainedId).Price==16d,
+            "Protected edit changed a linked native row or lost the requested fields.");
+        var protectedUndo=protectedEdit.CreateInverse(session,protectedEditAck,Guid.NewGuid());
+        var protectedUndoAck=ExtraApplied(protectedUndo);
+        Check(ProtectedEditBasis(retainedId).Digest==protectedEditBefore.Digest,"Protected edit own undo lost evidence.");
+        var protectedRedo=protectedUndo.CreateInverse(session,protectedUndoAck,Guid.NewGuid());
+        var protectedRedoAck=ExtraApplied(protectedRedo);
+        Check(ProtectedEditBasis(retainedId).Digest==protectedEditAfter.Digest,"Protected edit own redo lost evidence.");
+        ExtraApplied(protectedRedo.CreateInverse(session,protectedRedoAck,Guid.NewGuid()));
+        Refuse(()=>SqlActExtraCommand.Delete(nonce,protectedEditBefore,retainedId,Guid.NewGuid(),session));
+        Refuse(()=>SqlActExtraCommand.Edit(nonce,ExtraBasis(),retainedId,"Without proof","шт",16m,Guid.NewGuid(),session));
         Refuse(()=>SqlActExtraCommand.Delete(nonce,ExtraBasis(),retainedId,Guid.NewGuid(),session));
         var retainedStale=SqlActExtraCommand.Delete(nonce,retainedBasis,retainedId,Guid.NewGuid(),session);
         RetainedFixtureSql("UPDATE dbo.procurement SET note=N'peer purchase' WHERE position_id=@pos;");
-        Check(ExtraWrite(retainedStale).State==SqlWriteExecutionState.Rejected,
+        Check(ExtraWrite(retainedStale).State==SqlWriteExecutionState.Rejected &&
+            ExtraWrite(staleProtectedEdit).State==SqlWriteExecutionState.Rejected,
             "Same-count protected reference change was not rejected.");
         retainedBasis=LinkedDeleteBasis(retainedId);
         var staleHeader=SqlActExtraCommand.Delete(nonce,retainedBasis,retainedId,Guid.NewGuid(),session);
