@@ -86,5 +86,78 @@ internal static class SqlSchema32LinkedChargeRollbackChecks
         if(!SqlWriteReceipt.IsConfirmed(session,undo.Intent,inverse) ||
             restored.Identity!=original.Identity || !restored.Value.Equals(original.Value))
             throw new InvalidOperationException("Valid linked charge inverse did not restore the original.");
+
+        // Use the existing linked act with actual historical lines. Change
+        // its form only inside a rollback-only owned fixture transaction;
+        // never modify the shared caller's ordinary scenario permanently.
+        var afterInverseAudits=Audits();
+        foreach(var faultColumn in new[] { "", "qty=qty+0.0000001", "work_price=COALESCE(work_price,0)+0.0000001",
+            "qty_formula=N'=1+0'" })
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            var tag="qa_"+Guid.NewGuid().ToString("N")[..24];
+            using(var setup=new SqlCommand("""
+                INSERT dbo.tags([key],name,rules) VALUES(@tag,N'QA special form',N'{"vat_top":true,"round_rows":true}');
+                UPDATE dbo.contracts SET form=@tag WHERE id=@doc;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing special-form fixture owner',1;
+                SELECT COUNT_BIG(*) FROM dbo.act_lines WHERE act_id=@act;
+                """,conn,tx))
+            {
+                setup.Parameters.Add("@tag",SqlDbType.NVarChar,32).Value=tag;
+                setup.Parameters.Add("@doc",SqlDbType.BigInt).Value=annex;
+                setup.Parameters.Add("@act",SqlDbType.BigInt).Value=act;
+                var count=SqlInteger.RequireInt32(setup.ExecuteScalar());
+                if(count<=0) throw new InvalidOperationException("Special-form historical line fixture is empty.");
+                var beforeLines=SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,count);
+                var basis=SqlActChargeOriginal.Read(conn,tx,annex,act,SqlActChargeField.Pnr,
+                    allowExtras:true,allowSpecialForms:true);
+                if(basis.Identity.SpecialForm?.Key!=tag)
+                    throw new InvalidOperationException("Special-form exact tag not admitted.");
+                var write=SqlActChargeCommand.CreateOwnedSchema32(nonce,basis,Guid.NewGuid(),session,271.25m);
+                var prepared=SqlWriteExecutor.Prepare(write.Intent,write);
+                var journal=SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,prepared.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce);
+                if(journal.State!=SqlWriteJournalState.NotRecorded)
+                    throw new InvalidOperationException("Special-form fault needs a fresh operation.");
+                // Audit happens after the native charge UPDATE. A change to
+                // historical quantity/formula/price can otherwise leave all
+                // selected and neighboring charge amounts exactly correct.
+                if(faultColumn.Length!=0)
+                {
+                    using var poison=new SqlCommand($"""
+                        CREATE TRIGGER dbo.[{name}] ON dbo.change_log AFTER INSERT AS
+                        BEGIN
+                            SET NOCOUNT ON;
+                            IF EXISTS(SELECT 1 FROM inserted WHERE entity=N'act' AND entity_id={target})
+                                UPDATE dbo.act_lines SET {faultColumn} WHERE act_id={target};
+                        END
+                        """,conn,tx);
+                    poison.ExecuteNonQuery();
+                }
+                var refused=false;
+                try
+                {
+                    _=write.Apply(conn,tx,write.Intent);
+                    if(faultColumn.Length==0 &&
+                        (SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,count)!=beforeLines ||
+                         !SqlActChargeOriginal.Read(conn,tx,annex,act,SqlActChargeField.Pnr,
+                             allowExtras:true,allowSpecialForms:true).Value.Equals(SqlWriteValue.From(271.25d))))
+                        throw new InvalidOperationException("Special-form valid control changed historical lines or lost its charge.");
+                }
+                catch(SqlWriteDependencyException ex) when
+                    (ex.Message=="При начислении особой формы изменились исторические строки КС.")
+                { refused=true; }
+                if(refused!=(faultColumn.Length!=0))
+                    throw new InvalidOperationException("Special-form historical line protection failed: "+faultColumn);
+            }
+            tx.Rollback();
+        }
+        var final=Basis();
+        if(!final.Identity.SameNative(original.Identity) || !final.Value.Equals(original.Value) ||
+            !Collateral().Equals(originalTransport) || Audits()!=afterInverseAudits)
+            throw new InvalidOperationException("Rollback-only special-form probes changed the ordinary linked fixture.");
     }
 }
