@@ -15,6 +15,24 @@ public partial class AllContractActsWindow
         SqlKsGroupCommand.Original? Basis, SqlWriteFeedCursor? Cursor, bool Editable,
         IReadOnlySet<string>? EnabledKinds);
 
+    // The embedded KS workspace owns the admitted launch floor; a standalone
+    // overview has no external floor. Do not copy it into a second owner.
+    internal Func<SqlWriteFeedCursor?>? OwnedLaunchCursor { get; set; }
+    private bool CoversOwnedLaunch(SqlWriteFeedCursor? cursor) =>
+        OwnedLaunchCursor is null || OwnedLaunchCursor() is { IsPartial:false } launch &&
+            cursor?.IsCompletedContinuationOf(launch)==true;
+
+    private static SqlWriteFeedCursor? RequiredOverviewCursor(SqlWriteFeedCursor? displayed,
+        SqlWriteFeedCursor? observed, SqlWriteFeedCursor? launch)
+    {
+        var floor=observed??displayed;
+        if(launch is null) return floor;
+        if(launch.IsPartial) throw new SqlWriteDependencyException("Требуется полный исходный курсор КС.");
+        if(floor is null || launch.IsCompletedContinuationOf(floor)) return launch;
+        if(floor.IsCompletedContinuationOf(launch)) return floor;
+        throw new SqlWriteDependencyException("Изменилось поколение рабочего пространства КС.");
+    }
+
     private SqlWriteFeedCursor? _scopedOverviewFeedCursor;
     private IReadOnlySet<string>? _scopedOverviewFeedKinds;
     private DispatcherTimer? _scopedOverviewPollTimer;
@@ -99,14 +117,20 @@ public partial class AllContractActsWindow
         var basis=_scopedBasis;
         var displayed=_scopedCursor;
         var observed=_scopedOverviewFeedCursor;
+        var launch=OwnedLaunchCursor?.Invoke();
         bool Current()=>!token.IsCancellationRequested && CanPollScopedOverview() &&
             version==_requestVersion && selection == _selectionVersion &&
             ReferenceEquals(scope,_scope) && ReferenceEquals(basis, _scopedBasis) &&
-            ReferenceEquals(displayed,_scopedCursor) && ReferenceEquals(observed,_scopedOverviewFeedCursor);
+            ReferenceEquals(displayed,_scopedCursor) && ReferenceEquals(observed,_scopedOverviewFeedCursor) &&
+            ReferenceEquals(launch,OwnedLaunchCursor?.Invoke());
         try
         {
-            var loaded=await ReadScopedOverviewAsync(_scopedNonce!,token,basis,
-                observed??displayed,_scopedOverviewFeedKinds,requiredCursor:observed??displayed);
+            var required=RequiredOverviewCursor(displayed,observed,launch);
+            // A newer workspace floor requires a new displayed basis, even
+            // when the tree's older probe window itself is unchanged.
+            var reuse=launch is null || displayed?.IsCompletedContinuationOf(launch)==true;
+            var loaded=await ReadScopedOverviewAsync(_scopedNonce!,token,reuse ? basis : null,
+                reuse ? observed??displayed : null,reuse ? _scopedOverviewFeedKinds : null,requiredCursor:required);
             if (!Current()) return;
             if (loaded.Groups is null)
             {
