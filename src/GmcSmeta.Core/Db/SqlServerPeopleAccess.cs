@@ -333,19 +333,18 @@ public sealed partial class SqlServerPeopleAccess
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         AppLock(conn, tx);
         CheckRevision(conn, tx, expectedRevision);
-        var keys = new Dictionary<string, (long Id, string Post, string Birth)>();
-        using (var cmd = Command(conn, tx, "SELECT id,fio,post,birth FROM dbo.people WITH (UPDLOCK,HOLDLOCK)"))
+        var keys = new Dictionary<string, long?>(StringComparer.Ordinal);
+        using (var cmd = Command(conn, tx, "SELECT id,fio FROM dbo.people WITH (UPDLOCK,HOLDLOCK)"))
         using (var r = cmd.ExecuteReader())
             while (r.Read())
-                keys.TryAdd(PeopleRules.PersonKey(r.GetString(1)),
-                    (Convert.ToInt64(r.GetValue(0)), r.GetString(2), r.GetString(3)));
-        var plates = new Dictionary<string, long>();
+                TrackImportTarget(keys, PeopleRules.PersonKey(r.GetString(1)), Convert.ToInt64(r.GetValue(0)));
+        var plates = new Dictionary<string, long?>(StringComparer.Ordinal);
         using (var cmd = Command(conn, tx, "SELECT id,plate FROM dbo.cars WITH (UPDLOCK,HOLDLOCK)"))
         using (var r = cmd.ExecuteReader())
             while (r.Read())
             {
                 var k = PeopleRules.PlateKey(r.GetString(1));
-                if (k.Length > 0) plates.TryAdd(k, Convert.ToInt64(r.GetValue(0)));
+                if (k.Length > 0) TrackImportTarget(plates, k, Convert.ToInt64(r.GetValue(0)));
             }
 
         var addPeople = new DataTable();
@@ -374,12 +373,14 @@ public sealed partial class SqlServerPeopleAccess
                 throw new ArgumentException("Слишком длинное поле в Excel.");
             if (keys.TryGetValue(key, out var found))
             {
+                if (found is not long id)
+                    throw new InvalidOperationException("Импорт отменён: в справочнике несколько сотрудников с совпадающим ФИО. Проверьте записи в справочнике.");
                 // Never overwrite an existing manual value.
                 using var update = Command(conn, tx, """
                     UPDATE dbo.people SET active=1,
                     post=CASE WHEN post=N'' THEN @post ELSE post END,
                     birth=CASE WHEN birth=N'' THEN @birth ELSE birth END WHERE id=@id
-                    """, ("@post", post), ("@birth", birth), ("@id", found.Id));
+                    """, ("@post", post), ("@birth", birth), ("@id", id));
                 if (SqlDmlCount.Execute(update) != 1)
                     throw new DBConcurrencyException("Сотрудник больше не существует.");
                 existingP++;
@@ -400,7 +401,9 @@ public sealed partial class SqlServerPeopleAccess
             if (key.Length == 0 || !uniqueCars.Add(key)) continue;
             if (plates.TryGetValue(key, out var found))
             {
-                using var update = Command(conn, tx, "UPDATE dbo.cars SET active=1 WHERE id=@id", ("@id", found));
+                if (found is not long id)
+                    throw new InvalidOperationException("Импорт отменён: в справочнике несколько автомобилей с совпадающим госномером. Проверьте записи в справочнике.");
+                using var update = Command(conn, tx, "UPDATE dbo.cars SET active=1 WHERE id=@id", ("@id", id));
                 if (SqlDmlCount.Execute(update) != 1)
                     throw new DBConcurrencyException("Автомобиль больше не существует.");
                 existingC++;
@@ -414,6 +417,12 @@ public sealed partial class SqlServerPeopleAccess
             Bump(conn, tx);
         tx.Commit();
         return new PeopleImportResult(addPeople.Rows.Count, existingP, addCars.Rows.Count, existingC);
+    }
+
+    private static void TrackImportTarget(Dictionary<string, long?> targets, string key, long id)
+    {
+        // Keep ambiguous keys in the index, but reject only when the workbook references one.
+        if (!targets.TryAdd(key, id)) targets[key] = null;
     }
 
     private static void Bulk(SqlConnection conn, SqlTransaction tx, string table, DataTable data)

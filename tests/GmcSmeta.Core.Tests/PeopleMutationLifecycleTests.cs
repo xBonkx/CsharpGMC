@@ -10,6 +10,33 @@ public sealed class PeopleMutationLifecycleTests
         return File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.App","PeopleWindow.xaml.cs"));
     }
 
+    [Theory]
+    [InlineData("keys", "PeopleRules.PersonKey", "existingP++")]
+    [InlineData("plates", "PeopleRules.PlateKey", "existingC++")]
+    public void PeopleImportNeverUpdatesAnAmbiguousNormalizedTarget(
+        string index, string normalization, string counted)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        var path = Path.Combine("src", "GmcSmeta.Core", "Db", "SqlServerPeopleAccess.cs");
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, path))) root = root.Parent;
+        Assert.NotNull(root);
+        var code = File.ReadAllText(Path.Combine(root!.FullName, path));
+        var import = code[code.IndexOf("public PeopleImportResult Import(", StringComparison.Ordinal)..];
+        import = import[..import.IndexOf("private static void Bulk(", StringComparison.Ordinal)];
+        Assert.Contains(normalization, import);
+        Assert.Contains($"TrackImportTarget({index},", import);
+        Assert.Contains("if (!targets.TryAdd(key, id)) targets[key] = null;", import);
+        var lookup = import.IndexOf($"{index}.TryGetValue(key, out var found)", StringComparison.Ordinal);
+        Assert.True(lookup >= 0);
+        var collision = import.IndexOf("if (found is not long id)", lookup, StringComparison.Ordinal);
+        var update = import.IndexOf("using var update = Command", lookup, StringComparison.Ordinal);
+        var count = import.IndexOf(counted, lookup, StringComparison.Ordinal);
+        Assert.True(lookup < collision && collision < update && update < count);
+        Assert.Contains("throw new InvalidOperationException", import[collision..update]);
+        Assert.Contains("BeginTransaction(IsolationLevel.Serializable)", import);
+        Assert.True(count < import.IndexOf("tx.Commit();", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void MutationsUseCapturedRevisionAndGuardWindowUntilReadback()
     {

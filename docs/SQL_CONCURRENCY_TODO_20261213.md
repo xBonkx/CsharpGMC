@@ -1,3 +1,5 @@
+15.12.2026, 23:30-D — S-01 PARTIAL: R46.03. 92/92 адресных xUnit, 0 пропусков. App.Checks cross-target Release 103 предупреждения, 0 ошибок. Живой SQL/WPF, нагрузка, cutover, выпуск не выполнялись. Context7 quota, официальные Microsoft Learn сверены. [Результаты и остаток](S1_REMAINING_STEPS_20261214.md).
+
 15.12.2026, 23:30-C — S-01 PARTIAL: R25.05, R44.05, R56.04, R31.03, R57.02, R58.04, R41.02. 169/169 адресных xUnit, 0 пропусков. App.Checks cross-target Release 96 предупреждений/0 ошибок на итоговом смешанном составе. Устаревшие source проверки точного допуска Excel/состава Материалов/target выдачи воспроизведены и обновлены, не отключались. Context7 quota, официальные Microsoft Learn сверены. Не выполнялись живые SQL/WPF, нагрузка, cutover, выпуск. [Результаты и остаток](S1_REMAINING_STEPS_20261214.md).
 
 15.12.2026, 23:30-B — S-01 PARTIAL: R38.01, R43.02, R42.01, R40.03. 165/165 адресных xUnit, 0 пропусков. App.Checks Release cross-target 0 ошибок; живые SQL/WPF, нагрузка, cutover и выпуск не выполнялись. Context7 quota, официальные Microsoft Learn сверены. [Результаты и остаток](S1_REMAINING_STEPS_20261214.md).
