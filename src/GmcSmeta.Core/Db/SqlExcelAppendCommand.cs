@@ -227,7 +227,10 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
     public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
 
-    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    SqlWriteReceipt ISqlWriteAdapter.Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+        throw new InvalidOperationException("Excel append requires the executor's terminal journal proof.");
+
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireIntent(intent);
         var id = original.Identity.ContractId;
@@ -238,17 +241,21 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
         var sectionIds = JsonSerializer.Serialize(addedIds);
         var digest = ImportedDigest(conn, tx, id, sectionIds, default, original.RequiresProtectedGraph);
         WriteMarker(conn, tx, sectionIds, digest);
+        var change = intent.Changes.Single();
+        var receipt = new SqlWriteReceipt(intent, [new(change.Target, SqlWriteValue.From(null), SqlWriteValue.From(intent.OperationId.ToString("N")))])
+        {
+            GeneratedIdentity = original.RequiresProtectedGraph ? EncodeProtectedGraph(addedIds, digest) : null
+        };
+        // The digest is provisional until the existing source and graph checks
+        // pass after the journal INSERT (including any trigger effects).
+        SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
         SqlServerExcelPositionBatch.Verify(conn, tx, default);
         if (ReadIndependentIdentity(conn, tx, id, default, out _, probe: false) != original.Identity ||
             ExistingDigest(conn, tx, id, excludeAdded: true, default) != original.Digest ||
             ReadMarker(conn, tx, default, readProtectedProof: false) != (sectionIds, digest) ||
             ImportedDigest(conn, tx, id, sectionIds, default, original.RequiresProtectedGraph) != digest)
             throw new DBConcurrencyException("Добавление Excel изменило исходный документ или квитанцию.");
-        var change = intent.Changes.Single();
-        return new(intent, [new(change.Target, SqlWriteValue.From(null), SqlWriteValue.From(intent.OperationId.ToString("N")))])
-        {
-            GeneratedIdentity = original.RequiresProtectedGraph ? EncodeProtectedGraph(addedIds, digest) : null
-        };
+        return receipt;
     }
 
     private long[] ReadAddedIds(SqlConnection conn, SqlTransaction tx)

@@ -102,6 +102,22 @@ public sealed class ScopedMaterialsFeedSourceTests
     }
 
     [Fact]
+    public void ExplicitMaterialsRecoveryKeepsLastDisplayedHistoryFloorAfterNoOpFeedAdvance()
+    {
+        var route = Source("EstimateView.Materials.cs");
+        var read = route[route.IndexOf("private async Task LoadMaterialsAsync(", StringComparison.Ordinal)..
+            route.IndexOf("private void MaterialsPrepareCache()", StringComparison.Ordinal)];
+        Assert.Contains("var materialsBasis = _materialsFeedBasis;", read);
+        Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(owner, materialsBasis)", read);
+        Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(newestDisplay, observed)", read);
+        Assert.Contains("materialsBasis.Version < owner.Version", read);
+        Assert.Contains("displayed: oldestDisplay, probeCursor: newest", read);
+        Assert.DoesNotContain("probeKinds:", read);
+        var guard = read.IndexOf("!ReferenceEquals(materialsBasis, _materialsFeedBasis)", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && guard < read.IndexOf("PublishScopedMaterialsSnapshot(scoped", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void ReentrantMaterialsBindingCannotAdmitOrRevokeAnotherVisitsEvidence()
     {
         var route = Source("EstimateView.ScopedMaterialsFeed.cs");

@@ -5,6 +5,49 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlWriteSchemaReviewTests
 {
+    [Fact]
+    public void RestoredCopyJsonNamesRequiredPhysicalRangesWithoutClaimingLockProof()
+    {
+        var report = new Report(Healthy(), Columns(), Composite(), Keys(), [], []);
+        using var json = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new { Report = report }));
+        var ranges = json.RootElement.GetProperty("Report").GetProperty("PhysicalRanges");
+        Assert.Equal(6, ranges.GetArrayLength());
+        Assert.Equal(
+            new[] { "positions.parent_id", "positions.stage_src", "act_lines.position_id", "shipment_lines.position_id",
+                "systems.parent_id", "systems.stage_sys_src" },
+            ranges.EnumerateArray().Select(range => range.GetProperty("Table").GetString() + "." + range.GetProperty("Column").GetString()));
+        Assert.All(ranges.EnumerateArray(), range =>
+            Assert.Equal("MissingOrUnusable", range.GetProperty("Status").GetString()));
+    }
+
+    [Theory]
+    [InlineData(true, "MissingOrUnusable")]
+    [InlineData(false, "MetadataVisibilityUnverified")]
+    public void PhysicalRangeEvidenceRequiresEligibleLeadingKeys(bool metadataVisible, string missingStatus)
+    {
+        IndexColumn Index(string name, string column = "parent_id", int ordinal = 1, bool rowstore = true,
+            bool disabled = false, bool filtered = false, bool included = false, bool hypothetical = false) =>
+            new("positions", name, column, ordinal, false, false, disabled, filtered, included)
+                { DiskBasedRowstore = rowstore, Hypothetical = hypothetical };
+
+        IndexColumn[] indexes =
+        [
+            Index("candidate_z"), Index("candidate_a"), Index("candidate_a", "stage_src", ordinal: 2),
+            Index("non_rowstore", rowstore: false), Index("disabled", disabled: true),
+            Index("filtered", filtered: true), Index("included", included: true),
+            Index("hypothetical", hypothetical: true), Index("non_leading", ordinal: 2)
+        ];
+        var report = new Report(Healthy() with { MetadataVisible = metadataVisible }, Columns(), Composite(), indexes, [], []);
+        var parent = report.PhysicalRanges[0];
+        Assert.Equal("CandidateLeadingKeys", parent.Status);
+        Assert.Equal(new[] { "candidate_a", "candidate_z" }, parent.CandidateIndexes);
+        Assert.All(report.PhysicalRanges.Skip(1), range =>
+        {
+            Assert.Equal(missingStatus, range.Status);
+            Assert.Empty(range.CandidateIndexes);
+        });
+    }
+
     private static Header Healthy() => new("16.0.1000.6", 160, 1, true, true, "32", "AGR10-expand-1", false)
         { RuntimeDatabasePrivilegesRestricted = true };
 

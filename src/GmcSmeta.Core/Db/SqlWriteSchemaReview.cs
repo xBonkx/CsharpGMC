@@ -27,11 +27,34 @@ internal static class SqlWriteSchemaReview
     {
         public bool IgnoreDuplicateKey { get; init; }
         public bool Hypothetical { get; init; }
+        public bool DiskBasedRowstore { get; init; }
     }
     internal sealed record Trigger(string Table, string Name, bool Disabled, bool InsteadOf, bool VisibleDefinition);
     internal sealed record Report(Header Environment, IReadOnlyList<Column> Columns,
         IReadOnlyList<ForeignKey> ForeignKeys, IReadOnlyList<IndexColumn> Indexes,
-        IReadOnlyList<Trigger> Triggers, IReadOnlyList<string> Blockers);
+        IReadOnlyList<Trigger> Triggers, IReadOnlyList<string> Blockers)
+    {
+        // Serialized by the restored-copy review tool. Candidate access paths
+        // are metadata evidence only, not a plan or proof of range locking.
+        public IReadOnlyList<PhysicalRange> PhysicalRanges => RangeDependencies.Select(edge =>
+        {
+            var candidates = Indexes.Where(i => i.Table == edge.Table && i.Column == edge.Column &&
+                    i.Ordinal == 1 && !i.Included && i.DiskBasedRowstore && !i.Disabled && !i.Filtered && !i.Hypothetical)
+                .Select(i => i.Index).Distinct(StringComparer.Ordinal).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+            return new PhysicalRange(edge.Table, edge.Column,
+                candidates.Length != 0 ? "CandidateLeadingKeys" :
+                    Environment.MetadataVisible ? "MissingOrUnusable" : "MetadataVisibilityUnverified", candidates);
+        }).ToArray();
+    }
+
+    internal sealed record PhysicalRange(string Table, string Column, string Status, IReadOnlyList<string> CandidateIndexes);
+
+    private static readonly (string Table, string Column)[] RangeDependencies =
+    [
+        ("positions", "parent_id"), ("positions", "stage_src"),
+        ("act_lines", "position_id"), ("shipment_lines", "position_id"),
+        ("systems", "parent_id"), ("systems", "stage_sys_src")
+    ];
 
     // Read-only preflight for accidental old-client bypasses. SQL DML guards
     // are not authorization: ALTER allows trigger suppression/TRUNCATE and
@@ -258,7 +281,8 @@ internal static class SqlWriteSchemaReview
             JOIN sys.tables rt ON rt.object_id=f.referenced_object_id JOIN sys.columns rc ON rc.object_id=rt.object_id AND rc.column_id=fc.referenced_column_id
             WHERE SCHEMA_NAME(t.schema_id)=N'dbo' ORDER BY t.name,f.name,fc.constraint_column_id;
             SELECT TOP(16385) t.name,i.name,c.name,CONVERT(int,ic.key_ordinal),i.is_primary_key,i.is_unique,
-                i.is_disabled,i.has_filter,ic.is_included_column,i.ignore_dup_key,i.is_hypothetical
+                i.is_disabled,i.has_filter,ic.is_included_column,i.ignore_dup_key,i.is_hypothetical,
+                CONVERT(bit,CASE WHEN i.type IN (1,2) AND i.data_space_id>0 THEN 1 ELSE 0 END)
             FROM sys.tables t JOIN sys.indexes i ON i.object_id=t.object_id
             JOIN sys.index_columns ic ON ic.object_id=i.object_id AND ic.index_id=i.index_id
             JOIN sys.columns c ON c.object_id=t.object_id AND c.column_id=ic.column_id
@@ -306,7 +330,7 @@ internal static class SqlWriteSchemaReview
             r.GetString(4),r.GetString(5),r.GetInt32(6),r.GetString(7),r.GetString(8),r.GetBoolean(9),r.GetBoolean(10)));
         var indexes = Read(r => new IndexColumn(r.GetString(0),r.GetString(1),r.GetString(2),r.GetInt32(3),
             r.GetBoolean(4),r.GetBoolean(5),r.GetBoolean(6),r.GetBoolean(7),r.GetBoolean(8))
-            { IgnoreDuplicateKey = r.GetBoolean(9), Hypothetical = r.GetBoolean(10) });
+            { IgnoreDuplicateKey = r.GetBoolean(9), Hypothetical = r.GetBoolean(10), DiskBasedRowstore = r.GetBoolean(11) });
         var triggers = Read(r => new Trigger(r.GetString(0),r.GetString(1),r.GetBoolean(2),r.GetBoolean(3),r.GetBoolean(4)));
         if (reader.NextResult()) throw new InvalidDataException("Unexpected schema metadata set.");
         token.ThrowIfCancellationRequested();

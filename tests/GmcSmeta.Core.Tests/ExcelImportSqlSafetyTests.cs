@@ -148,13 +148,14 @@ public sealed class ExcelImportSqlSafetyTests
         Assert.Contains("excel.ReadReceiptValues(conn, tx, ct)", Read("EstimateView.ScopedStructure.cs"));
         // Marker and ordinary duplicate-import audit keys must agree after DML/audit.
         var adapter = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlExcelAppendCommand.cs"));
-        var apply = adapter.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal);
+        var apply = adapter.IndexOf("internal SqlWriteReceipt ApplyAndRecord(", StringComparison.Ordinal);
         var writeMarker = adapter.IndexOf("WriteMarker(conn, tx, sectionIds, digest);", apply, StringComparison.Ordinal);
-        var proof = adapter.IndexOf("ReadMarker(conn, tx, default, readProtectedProof: false)", writeMarker, StringComparison.Ordinal);
-        var receipt = adapter.IndexOf("return new(intent,", proof, StringComparison.Ordinal);
-        Assert.True(apply >= 0 && writeMarker > apply && proof > writeMarker && receipt > proof);
+        var journal = adapter.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt);", writeMarker, StringComparison.Ordinal);
+        var proof = adapter.IndexOf("ReadMarker(conn, tx, default, readProtectedProof: false)", journal, StringComparison.Ordinal);
+        var receipt = adapter.IndexOf("return receipt;", proof, StringComparison.Ordinal);
+        Assert.True(apply >= 0 && writeMarker > apply && journal > writeMarker && proof > journal && receipt > proof);
         var owner = adapter.IndexOf("ReadIndependentIdentity(conn, tx, id, default, out _, probe: false) != original.Identity", writeMarker, StringComparison.Ordinal);
-        Assert.True(owner > writeMarker && owner < receipt, "Marker-side owner or admission drift must abort the receipt.");
+        Assert.True(owner > journal && owner < receipt, "Journal-side owner or admission drift must abort the receipt.");
         Assert.Contains("ReadIndependentIdentity(conn, tx, contractId, token, out var protectedGraph)", adapter[..apply]);
         var ownerReader = adapter[adapter.IndexOf("private static SqlSectionIdentity ReadIndependentIdentity", StringComparison.Ordinal)..
             adapter.IndexOf("private static string ExistingDigest", StringComparison.Ordinal)];

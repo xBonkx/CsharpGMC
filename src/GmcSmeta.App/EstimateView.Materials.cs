@@ -517,6 +517,7 @@ public partial class EstimateView
             if (readNonce is { } nonce)
             {
                 var owner = _scopedCursor;
+                var materialsBasis = _materialsFeedBasis;
                 var observed = _materialsFeedObserved;
                 var supplierPublication = _materialsSupplierPublication;
                 var displayed = _estimate;
@@ -526,11 +527,14 @@ public partial class EstimateView
                 var stageGroupHint = _doc.IsStage || displayed.MoneyFromStages;
                 var scoped = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
                 {
-                    var recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(owner, observed);
-                    var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct, recoveryBasis);
-                    var cursor = checkpoint.Cursor;
-                    if (observed is not null && !cursor.IsCompletedContinuationOf(observed))
-                        throw new SqlWriteDependencyException("Изменилось поколение истории материалов S-01.");
+                    // A no-op observation advances the forward floor, but does not refresh
+                    // the displayed projection or prove its local Undo history is retained.
+                    var newestDisplay = SqlFeedSnapshot.RequireRecoveryBasis(owner, materialsBasis);
+                    var newest = SqlFeedSnapshot.RequireRecoveryBasis(newestDisplay, observed);
+                    var oldestDisplay = materialsBasis is not null && materialsBasis.Version < owner.Version
+                        ? materialsBasis : owner;
+                    var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
+                        displayed: oldestDisplay, probeCursor: newest);
                     return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint);
                 }, token);
                 // Release the SQL Snapshot before CPU-heavy UI projection.
@@ -543,6 +547,7 @@ public partial class EstimateView
                     _detached || _visibleEstimateMode != "materials" || expected != _serverRevision ||
                     _scopedReadNonce != nonce || visit != _materialsFeedVisit ||
                     !ReferenceEquals(displayed, _estimate) || !ReferenceEquals(owner, _scopedCursor) ||
+                    !ReferenceEquals(materialsBasis, _materialsFeedBasis) ||
                     !ReferenceEquals(observed, _materialsFeedObserved) ||
                     !ReferenceEquals(supplierPublication, _materialsSupplierPublication) ||
                     (supplierPublication is not null && _scopedConfirmedReadback?.Receipt.OperationId == supplierPublication.Receipt.OperationId) ||

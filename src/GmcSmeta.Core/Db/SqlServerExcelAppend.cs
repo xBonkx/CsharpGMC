@@ -61,9 +61,8 @@ public static class SqlServerExcelAppend
         return Array.AsReadOnly(keys);
     }
 
-    // The same DML can be called by the existing revision wrapper or a future
-    // admitted scoped adapter. The caller verifies the staged graph once
-    // after its last write (revision or scoped operation marker) before COMMIT.
+    // Both the legacy revision wrapper and the scoped adapter verify the staged
+    // graph once after their last write (revision or scoped journal), before COMMIT.
     internal static long ApplyInTransaction(SqlConnection conn, SqlTransaction tx, long contractId,
         IReadOnlyList<ExcelImportBlock> blocks, IReadOnlyList<string> keys, CancellationToken cancellationToken)
     {

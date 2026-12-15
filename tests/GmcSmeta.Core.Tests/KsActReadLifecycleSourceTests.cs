@@ -229,8 +229,20 @@ public sealed class KsActReadLifecycleSourceTests
         var retireIntent = write.IndexOf("_scopedPending=null;", confirmed, StringComparison.Ordinal);
         var history = write.IndexOf("_scopedUndo.RemoveAt", StringComparison.Ordinal);
         Assert.True(retireIntent > confirmed && history > retireIntent);
-        Assert.Contains("if(applied)", write);
-        Assert.Contains("if(!unknown) _scopedPending=null;", write);
+        // An exception may retire only this operation. An uncertain outcome must
+        // stay attached to the original intent until explicit journal recovery.
+        var catchStart = write.IndexOf("// An error before submission", retireIntent, StringComparison.Ordinal);
+        Assert.True(catchStart > retireIntent && publication > catchStart);
+        var exceptionPath = write[catchStart..publication];
+        var appliedPath = exceptionPath.IndexOf("if(applied)", StringComparison.Ordinal);
+        var unappliedPath = exceptionPath.IndexOf("else", appliedPath, StringComparison.Ordinal);
+        Assert.True(appliedPath >= 0 && unappliedPath > appliedPath);
+        Assert.Contains("if(ReferenceEquals(_scopedPending,pending)) _scopedPending=null;",
+            exceptionPath[appliedPath..unappliedPath]);
+        var failurePath = exceptionPath[unappliedPath..];
+        Assert.Contains("if(!unknown && ReferenceEquals(_scopedPending,pending)) _scopedPending=null;", failurePath);
+        Assert.Equal(failurePath.IndexOf("_scopedPending=null;", StringComparison.Ordinal),
+            failurePath.LastIndexOf("_scopedPending=null;", StringComparison.Ordinal));
         Assert.Contains("Запись подтверждена SQL. Не повторяйте ввод", write);
         Assert.Contains("SqlActReceiptReadback.Matches(conn,tx,contractId,own.Pending.ActId,",loader);
         Assert.Contains("confirmedReadback:confirmedReadback",loader);

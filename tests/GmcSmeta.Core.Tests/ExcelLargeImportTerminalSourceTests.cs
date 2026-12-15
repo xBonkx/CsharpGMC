@@ -57,19 +57,27 @@ public sealed class ExcelLargeImportTerminalSourceTests
     }
 
     [Fact]
-    public void ScopedAppendStillRunsItsSingleTerminalProofAfterTheOwnMarker()
+    public void ScopedAppendRunsItsSingleTerminalProofAfterTheJournalBeforeCommit()
     {
         var core=Source("SqlServerExcelAppend.cs");
         Assert.DoesNotContain("SqlServerExcelPositionBatch.Verify(",
             core[core.IndexOf("internal static long ApplyInTransaction",StringComparison.Ordinal)..]);
         var owner=Source("SqlExcelAppendCommand.cs");
-        var at=owner.IndexOf("public SqlWriteReceipt Apply(",StringComparison.Ordinal);
+        var at=owner.IndexOf("internal SqlWriteReceipt ApplyAndRecord(",StringComparison.Ordinal);
+        Assert.True(at >= 0, "Scoped Excel append must own the journal-to-terminal-proof ordering.");
         var until=owner.IndexOf("private long[] ReadAddedIds",at,StringComparison.Ordinal);
         var scope=owner[at..until];
         var marker=scope.IndexOf("WriteMarker(conn, tx",StringComparison.Ordinal);
         var verify=scope.IndexOf("SqlServerExcelPositionBatch.Verify(conn, tx",StringComparison.Ordinal);
-        var receipt=scope.IndexOf("return new(intent",StringComparison.Ordinal);
-        Assert.True(marker>=0 && verify>marker && receipt>verify);
+        var journal=scope.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)",StringComparison.Ordinal);
+        var receipt=scope.IndexOf("return receipt;",StringComparison.Ordinal);
+        Assert.True(marker>=0 && journal>marker && verify>journal && receipt>verify);
+        Assert.Equal(2,scope.Split("SqlWriteReceiptStore.Record(",StringSplitOptions.None).Length);
+        Assert.Equal(3,scope.Split("ImportedDigest(",StringSplitOptions.None).Length);
+        var executor=Source("SqlWriteExecutor.cs");
+        var dispatch=executor.IndexOf("append.ApplyAndRecord(conn, tx, intent)",StringComparison.Ordinal);
+        Assert.True(dispatch>=0 && dispatch<executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent)",StringComparison.Ordinal));
+        Assert.True(executor.IndexOf("tx.Commit()",StringComparison.Ordinal)>dispatch);
         Assert.Equal(2,scope.Split("SqlServerExcelPositionBatch.Verify(",StringSplitOptions.None).Length);
     }
 
