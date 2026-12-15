@@ -283,9 +283,11 @@ public partial class MainWindow
                 return;
             }
             _objectHeaderPending=null;
-            var input=command.Intent.Changes.Count==1
+            var input=!command.IsEmptyMode && command.Intent.Changes.Count==1
                 ? " Введённое имя: "+command.Intent.Changes[0].Desired.Value : "";
-            StatusText.Text="Изменение не записано. Откройте свойства заново."+input;
+            StatusText.Text=command.IsEmptyMode
+                ? "Перенос не записан. Обновите список и откройте меню папки заново."
+                : "Изменение не записано. Откройте свойства заново."+input;
             return;
         }
         if(result is null || !SqlWriteReceipt.IsConfirmed(_objectHeaderSession,command.Intent,result))
@@ -301,7 +303,8 @@ public partial class MainWindow
             _openDocumentId is null && CurrentMode!=NavigationMode.Archive;
         bool SameMoveTarget()=>command.IsEmptyMode && SameShell() && pending.NavigationGeneration==_estimateOpenGeneration &&
             !_objectCardTransitionPending && CurrentMode==pending.StartMode;
-        var samePage=SamePage() || SameMoveTarget();
+        bool SameTarget()=>command.IsEmptyMode ? SameMoveTarget() : SamePage();
+        var samePage=SameTarget();
         var current=false;
         SqlWriteFeedCursor? proofCursor=null;
         if(samePage)
@@ -317,17 +320,21 @@ public partial class MainWindow
                 var navigation=matches ? Workspace.ReadScopedObjectNavigation(conn,tx,pending.ObjectId,null,cursor,ct,command.IsEmptyMode ? command.EmptyModeDestination : mode) : null;
                 return (Cursor:cursor,Current:matches,Navigation:navigation);
             },default);
-            if((!SamePage() && !SameMoveTarget()) || CurrentMode!=mode || !read.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
+            if(!SameTarget() || CurrentMode!=mode || !read.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
                 throw new SqlWriteDependencyException("Карточка изменилась во время чтения результата.");
             current=read.Current;
             if(read.Navigation is { } fresh)
             {
                 PublishScopedObjectRows(fresh);
-                RefreshNavigation();
                 SettleOwnedObjectHeaderHistory(pending,result,read.Cursor,current);
                 _objectHeaderPending=null;
                 if(SameMoveTarget()) SelectObjectFromNavigation(fresh.Object,scopedNavigation:fresh);
-                else if(SamePage()) ShowObject(fresh.Object,fresh); // existing owned snapshot path, without a second SQL card read
+                else
+                {
+                    RefreshNavigation();
+                    if(!command.IsEmptyMode)
+                        if(SamePage()) ShowObject(fresh.Object,fresh); // existing owned snapshot path, without a second SQL card read
+                }
                 StatusText.Text="Запись подтверждена и сверена с SQL.";
                 return;
             }
