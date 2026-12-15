@@ -480,7 +480,7 @@ public partial class EstimateView
                     var cursor = checkpoint.Cursor;
                     if (observed is not null && !cursor.IsCompletedContinuationOf(observed))
                         throw new SqlWriteDependencyException("Изменилось поколение истории материалов S-01.");
-                    return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, cursor, checkpoint.EnabledKinds, ct, stageGroupHint);
+                    return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint);
                 }, token);
                 // Release the SQL Snapshot before CPU-heavy UI projection.
                 var prepared = await Task.Run(() =>
