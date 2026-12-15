@@ -14,7 +14,12 @@ internal sealed partial class SqlActExtraCommand
 
     internal sealed record FormulaDeletionEdit(Line Before,Position Position,decimal Quantity,Position? AfterPosition)
     {
-        internal Line? AfterLine=>Quantity<=0.000001m?null:Before with {Qty=(double)Quantity};
+        // Only explicit edits may replace the formula. Existing deletion
+        // plans keep their previous serialized shape and exact native text.
+        internal string? DesiredFormula {get;init;}
+        internal double? RestoredPrivateAggregate {get;init;}
+        internal Line? AfterLine=>Quantity<=0.000001m?null:
+            Before with {Qty=(double)Quantity,Formula=DesiredFormula??Before.Formula};
     }
 
     internal sealed record FormulaDeletionEvidence(IReadOnlyList<Position> Positions,IReadOnlyList<PeerLine> Peers,
@@ -40,7 +45,12 @@ internal sealed partial class SqlActExtraCommand
             foreach(var edit in Edits)
             {
                 if(edit.AfterLine is { } line)
+                {
                     yield return new(new(SqlWriteEntity.ActLine,line.Id,"qty"),SqlWriteValue.From(edit.Before.Qty),SqlWriteValue.From(line.Qty));
+                    if(line.Formula!=edit.Before.Formula)
+                        yield return new(new(SqlWriteEntity.ActLine,line.Id,"qty_formula"),
+                            SqlWriteValue.From(edit.Before.Formula),SqlWriteValue.From(line.Formula));
+                }
                 else
                     yield return new(new(SqlWriteEntity.ActLine,edit.Before.Id,"line_exists"),SqlWriteValue.From(true),SqlWriteValue.From(false));
                 if(edit.Position.Extra)
@@ -54,13 +64,18 @@ internal sealed partial class SqlActExtraCommand
         {
             var after=ReadFormulaEvidence(conn,tx,header,Edits.Select(e=>e.Before).ToArray(),
                 Edits.Where(e=>e.Position.Extra).ToDictionary(e=>e.Position.Id,e=>e.Position.SystemId),default);
+            RequireAfter(after);
+            return after;
+        }
+
+        internal void RequireAfter(FormulaDeletionEvidence after)
+        {
             var expectedPositions=Evidence.Positions.Select(ExpectedPosition).OfType<Position>();
-            var expectedLineIds=Edits.Where(e=>e.AfterLine is not null).Select(e=>e.Before.Id).Order();
+            var expectedLineIds=Evidence.ExistingLineIds.Where(id=>!byLine.TryGetValue(id,out var edit) || edit.AfterLine is not null);
             if(!after.Positions.SequenceEqual(expectedPositions) ||
                 !after.Peers.SequenceEqual(Evidence.Peers) ||
                 !after.ExistingLineIds.SequenceEqual(expectedLineIds) || after.ProtectedLinks!=Evidence.ProtectedLinks)
-                throw new InvalidDataException("Пересчёт при удалении доппозиции изменил непредусмотренные строки или связи.");
-            return after;
+                throw new InvalidDataException("Пересчёт формул изменил непредусмотренные строки или связи.");
         }
     }
 
@@ -168,6 +183,17 @@ internal sealed partial class SqlActExtraCommand
         if(evidence.Positions.Count!=selected.Length ||
             !evidence.ExistingLineIds.SequenceEqual(selected.Select(l=>l.Id).Order()))
             throw new SqlWriteDependencyException("Состав зависимых строк изменился.");
+        return BuildFormulaPlan(lines,sources,updates,evidence,token);
+    }
+
+    // Both zero-input deletion and ordinary quantity graphs use the same
+    // native aggregate, reference and protected-link validation.
+    internal static FormulaDeletionPlan BuildFormulaPlan(IReadOnlyList<Line> lines,IReadOnlySet<long> sources,
+        IReadOnlyList<(long PositionId,decimal Qty,string Formula,bool FromEdit)> updates,
+        FormulaDeletionEvidence evidence,CancellationToken token=default,
+        IReadOnlyDictionary<long,double>? restoredPrivateAggregates=null)
+    {
+        var byPosition=lines.ToDictionary(l=>l.PositionId);
         var positions=evidence.Positions.ToDictionary(p=>p.Id);
         var peers=evidence.Peers.ToLookup(p=>p.Line.PositionId);
         var edits=new List<FormulaDeletionEdit>(updates.Count);
@@ -178,19 +204,28 @@ internal sealed partial class SqlActExtraCommand
             var position=positions[own.PositionId];
             var others=peers[own.PositionId].ToArray();
             if(!position.Root || position.Extra==sources.Contains(position.Id) ||
-                own.Formula!=update.Formula || !double.IsFinite(position.Qty) || !double.IsFinite(own.Qty) || own.Qty<0d ||
+                (own.Formula!=update.Formula && (!update.FromEdit || !position.Extra)) ||
+                update.Formula.Length>1024 || !double.IsFinite(position.Qty) || !double.IsFinite(own.Qty) || own.Qty<0d ||
                 !double.IsFinite(own.Price) || !double.IsFinite(own.WorkPrice) ||
                 update.Qty<0m || update.Qty>NumberText.MaxNumber ||
                 others.Any(p=>!double.IsFinite(p.Line.Qty)||p.Line.Qty<0d||!double.IsFinite(p.Line.Price)||!double.IsFinite(p.Line.WorkPrice)))
                 throw new SqlWriteDependencyException("Неподтверждённый исходный объём формулы.");
             try
             {
+                if(update.FromEdit && update.Qty>0.000001m)
+                {
+                    if(update.Formula.Contains('@'))
+                        ActQuantityFormulas.RequireAllowedStoredReferences(update.Formula,sources);
+                    else if(!ActQuantityInput.MatchesIndependentFormula(update.Formula,(double)update.Qty))
+                        throw new SqlWriteDependencyException("Неточная формула доппозиции.");
+                }
                 foreach(var peer in others.Where(p=>p.Line.Formula.Contains('@')))
                     ActQuantityFormulas.RequireAllowedStoredReferences(peer.Line.Formula,sources);
             }
             catch(Exception ex) when(ex is InvalidOperationException or FormatException or OverflowException)
             { throw new SqlWriteDependencyException("Неподтверждённая формула строки другого акта."); }
             Position? afterPosition=position;
+            double? restoredAggregate=null;
             var remaining=others.Sum(p=>Money.FromDouble(p.Line.Qty));
             if(position.Extra)
             {
@@ -203,10 +238,24 @@ internal sealed partial class SqlActExtraCommand
                     throw new SqlWriteDependencyException("Общий объём доппозиции превышает предел.");
                 afterPosition=update.Qty<=0.000001m && !position.Shared && !position.RetainOnDelete
                     ? null:position with {Qty=(double)afterTotal};
+                // A private extra created by the legacy Add route can have
+                // an exact unrounded native position quantity. Only its own
+                // inverse may restore that value, never a shared aggregate.
+                if(restoredPrivateAggregates?.TryGetValue(position.Id,out var native)==true &&
+                    afterPosition is not null && native!=afterPosition.Qty)
+                {
+                    if(position.Shared || others.Length!=0 || update.Qty<=0.000001m ||
+                        native!=(double)update.Qty)
+                        throw new SqlWriteDependencyException("Исходный частный агрегат не подтверждён.");
+                    restoredAggregate=native;
+                    afterPosition=afterPosition with {Qty=native};
+                }
             }
             else if(ActQuantityPolicy.ExceedsKp(update.Qty,Money.FromDouble(position.Qty),remaining,Money.FromDouble(own.Qty)))
                 throw new SqlWriteDependencyException("Пересчёт формулы превышает остаток КП.");
-            edits.Add(new(own,position,update.Qty,afterPosition));
+            edits.Add(new(own,position,update.Qty,afterPosition)
+                {DesiredFormula=update.FromEdit && update.Formula!=own.Formula ? update.Formula : null,
+                    RestoredPrivateAggregate=restoredAggregate});
         }
         return new(edits.AsReadOnly(),evidence);
     }

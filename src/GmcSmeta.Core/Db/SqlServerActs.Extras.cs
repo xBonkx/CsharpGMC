@@ -303,13 +303,13 @@ public static partial class SqlServerActs
     // input. The adapter proved that formulas cannot reference this extra;
     // no second graph scan or rewrite of unrelated formulas is necessary.
     internal static void SetExtraQuantityCore(SqlConnection conn,SqlTransaction tx,long actId,
-        long positionId,long contractId,decimal qty,string formula)
+        long positionId,long contractId,decimal qty,string formula,double? restoredPrivateAggregate=null)
     {
         var row=RequireExtraCore(conn,tx,actId,positionId,contractId);
         if(qty<=Eps)
             throw new SqlWriteDependencyException("Нужен положительный объём доппозиции.");
         UpdateActLineQuantityCore(conn,tx,actId,positionId,qty,formula);
-        UpdateExtraQuantityTotalCore(conn,tx,positionId);
+        UpdateExtraQuantityTotalCore(conn,tx,positionId,restoredPrivateAggregate);
         SqlServerDatabase.SyncActWork(conn,tx,new[]{actId});
         LogExtra(conn,tx,actId,contractId,"line",
             $"КС-2: объём доппозиции {positionId}: {row.Quantity:0.######} → {qty:0.######}");

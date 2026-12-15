@@ -23,6 +23,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         IReadOnlyList<PeerLine> PeerLines,long? LinkedDeletionTarget=null,bool RemainingFormulaValuesExact=true,
         ProtectedDeletionEvidence? ProtectedDeletion=null,FormulaDeletionPlan? FormulaDeletion=null,string DeletionInputFormula="")
     {
+        internal bool HasLinkedExtras {get;init;}
         internal string Digest => SqlActSignatureCommand.Digest(new
         { Header.Identity,Header.Value,SystemId,SystemDigest,Smr,Transport,Positions,Lines,PeerLines,ProtectedDeletion,FormulaDeletion,DeletionInputFormula });
     }
@@ -35,7 +36,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     private readonly long positionId;
     private readonly string name,unit,quantityFormula;
     private readonly decimal requestedQty,requestedPrice;
-    private readonly double? inverseLinePrice;
+    private readonly double? inverseLinePrice,restoredPrivateAggregate;
     private readonly bool nativeInverseEdit;
     private readonly double qty,price,linePrice;
     private readonly double expectedSmr,expectedPositionQty;
@@ -51,7 +52,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     private SqlActExtraCommand(string nonce,Original original,Action action,long positionId,
         string name,string unit,decimal qty,decimal price,Guid operation,Guid session,
         int direction=0,long? anchorId=null,bool before=false,IReadOnlyDictionary<long,int>? inverseOrder=null,
-        string quantityFormula="",(double Price,double? LinePrice)? nativeInverse=null,bool recalculateDeletion=false)
+        string quantityFormula="",(double Price,double? LinePrice)? nativeInverse=null,bool recalculateDeletion=false,
+        double? nativeInverseAggregate=null)
     {
         if(!Guid.TryParseExact(nonce,"N",out _)) throw new ArgumentException("Exact owned fixture nonce required.");
         if(original.LinkedDeletionTarget is long deletionTarget &&
@@ -62,6 +64,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         this.quantityFormula=quantityFormula;
         requestedQty=qty; requestedPrice=price; this.qty=(double)qty; this.price=nativeInverse?.Price??(double)price;
         nativeInverseEdit=nativeInverse.HasValue;
+        if(nativeInverseAggregate.HasValue && action!=Action.Quantity)
+            throw new ArgumentException("Нативный агрегат допустим только при обратном изменении количества.");
         inverseLinePrice=nativeInverse?.LinePrice; linePrice=inverseLinePrice??this.price;
         if(nativeInverse.HasValue && (action!=Action.Edit ||
             !ValidNativePrice(this.price) || !ValidNativePrice(linePrice)))
@@ -144,27 +148,28 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             {
                 // Positive in-place quantities keep both identities and can
                 // be undone exactly. Zero uses the existing deletion command.
-                if(!ActQuantityInput.MatchesIndependentFormula(line.Formula,line.Qty) ||
+                if(original.HasLinkedExtras || !original.RemainingFormulaValuesExact ||
+                    !ActQuantityInput.MatchesIndependentFormula(line.Formula,line.Qty) ||
                     !ActQuantityInput.MatchesIndependentFormula(quantityFormula,this.qty) ||
-                    qty<=0.000001m || qty>NumberText.MaxNumber ||
-                    Money.FromDouble(this.qty)!=qty || line.Qty<=0.000001d ||
-                    !ExactQuantity(line.Qty))
-                    throw new SqlWriteDependencyException("Объём доппозиции не воспроизводится точно.");
-                // Derive the new aggregate from exact native peer lines, not
-                // from the displayed rounded quantity or the requested delta.
-                // The shared legacy SUM remains authoritative in Apply; any
-                // difference from this planned aggregate rolls back the write.
+                    qty<=0.000001m || qty>NumberText.MaxNumber)
+                    throw new SqlWriteDependencyException("Объём доппозиции требует полного графа или точного исходного значения.");
+                _=SqlActQuantityCommand.NativeAmount(SqlWriteValue.From(this.qty));
+                _=SqlActQuantityCommand.NativeAmount(SqlWriteValue.From(line.Qty));
+                // Reuse the complete graph's native aggregate and peer
+                // checks; no six-decimal conversion of the actual act line.
                 var peers=original.PeerLines.Where(peer=>peer.Line.PositionId==positionId).ToArray();
-                if(shared!=(peers.Length!=0) || peers.Any(peer=>!ExactQuantity(peer.Line.Qty)))
-                    throw new SqlWriteDependencyException("Объёмы других актов не воспроизводятся точно.");
-                var remaining=peers.Sum(peer=>Money.FromDouble(peer.Line.Qty));
-                var oldTotal=remaining+Money.FromDouble(line.Qty);
-                var newTotal=remaining+qty;
-                if(oldTotal>NumberText.MaxNumber || newTotal>NumberText.MaxNumber ||
-                    (double)remaining!=p.RemainingQty || (double)oldTotal!=p.Qty ||
-                    Money.FromDouble((double)oldTotal)!=oldTotal || Money.FromDouble((double)newTotal)!=newTotal)
-                    throw new SqlWriteDependencyException("Общий объём доппозиции не подтверждён.");
+                RequireExactDeletionQuantity(p,line,peers,linkedReferencesVerified:true);
+                var newTotal=RoundNativeTotal(peers.Select(peer=>peer.Line.Qty).Append(this.qty));
+                if(newTotal>NumberText.MaxNumber)
+                    throw new SqlWriteDependencyException("Общий объём доппозиции превышает предел.");
                 expectedPositionQty=(double)newTotal;
+                if(nativeInverseAggregate is double native && native!=expectedPositionQty)
+                {
+                    if(shared || peers.Length!=0 || native!=this.qty)
+                        throw new SqlWriteDependencyException("Исходный частный агрегат не подтверждён.");
+                    restoredPrivateAggregate=native;
+                    expectedPositionQty=native;
+                }
                 changes.Add(new(Pos("qty"),SqlWriteValue.From(p.Qty),SqlWriteValue.From(expectedPositionQty)));
                 changes.Add(new(new(SqlWriteEntity.ActLine,line.Id,"qty"),SqlWriteValue.From(line.Qty),SqlWriteValue.From(this.qty)));
                 changes.Add(new(new(SqlWriteEntity.ActLine,line.Id,"qty_formula"),SqlWriteValue.From(line.Formula),SqlWriteValue.From(quantityFormula)));
@@ -572,9 +577,9 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             LEFT JOIN dbo.acts a ON a.id=l.act_id
             WHERE p.system_id=@system AND p.out_of_kp=1 AND l.act_id<>@act ORDER BY l.id;
             IF @hasDeletionInputFormula=1 OR EXISTS(SELECT 1 FROM dbo.act_lines WHERE act_id=@act AND DATALENGTH(qty_formula)<>0)
-                OR (@allowLinkedDeletion=1 AND EXISTS(
+                OR EXISTS(
                     SELECT 1 FROM dbo.act_lines l JOIN dbo.positions p ON p.id=l.position_id
-                    WHERE p.system_id=@system AND p.out_of_kp=1 AND l.act_id<>@act AND DATALENGTH(l.qty_formula)<>0))
+                    WHERE p.system_id=@system AND p.out_of_kp=1 AND l.act_id<>@act AND CHARINDEX(N'@',l.qty_formula)>0)
                 SELECT TOP(@maxOriginalRowsPlusOne) p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
                 WHERE sy.contract_id=@cid AND p.parent_id IS NULL AND p.out_of_kp=0 ORDER BY p.id;
             ELSE SELECT CONVERT(bigint,NULL) AS id WHERE 1=0;
@@ -583,7 +588,6 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
         cmd.Parameters.Add("@maxOriginalRowsPlusOne",SqlDbType.Int).Value=MaxOriginalRows+1;
         cmd.Parameters.Add("@system",SqlDbType.BigInt).Value=systemId;
-        cmd.Parameters.Add("@allowLinkedDeletion",SqlDbType.Bit).Value=linkedDeletionTarget.HasValue;
         cmd.Parameters.Add("@hasDeletionInputFormula",SqlDbType.Bit).Value=deletionInputFormula.Length!=0;
         if(deletionProof is not null)
         {
@@ -625,7 +629,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             lines.Add(new(SqlInteger.ReadInt64(r,0),SqlInteger.ReadInt64(r,1),r.GetDouble(2),r.GetString(3),r.GetDouble(4),r.GetDouble(5)));
         }
         if(!r.NextResult()) throw new InvalidDataException("Нет состава общих доппозиций.");
-        var peerLines=ReadPeers(r,contractId,token,linkedDeletionTarget.HasValue);
+        var peerLines=ReadPeers(r,contractId,token,allowLinkedFormulas:true);
         if(!r.NextResult()) throw new InvalidDataException("Нет исходных позиций формул КС.");
         var sources=new HashSet<long>();
         while(r.Read())
@@ -652,12 +656,12 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         }
         if(r.NextResult()) throw new InvalidDataException("Unexpected extra original result.");
         r.Close(); // Only an actual stale graph needs the bounded second read.
-        // A linked extra may be a dependent, but never a source. The
-        // explicit deletion route preserves other formulas verbatim; other
-        // extra mutations retain their existing narrow admission.
+        // Name/price/order edits preserve native formulas verbatim. Validate
+        // their source ownership without recalculating other acts. Quantity
+        // edits with linked extras use the complete quantity graph instead.
         if(lines.Any(line=>line.Formula.Length!=0 && !sources.Contains(line.PositionId) &&
-            !DeletionFormulaAllowed(line,linkedDeletionTarget.HasValue)))
-            throw new SqlWriteDependencyException("Связанные формулы доппозиций требуют отдельной проверки.");
+            !DeletionFormulaAllowed(line,linkedReferencesVerified:true)))
+            throw new SqlWriteDependencyException("Недопустимый исходный текст формулы доппозиции.");
         var stableRemaining=true;
         IReadOnlyList<(long PositionId,decimal Qty,string Formula,bool FromEdit)>? dependentUpdates=null;
         try
@@ -670,10 +674,10 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                     pair=>(pair.Value.Qty,pair.Value.QtyFormula)),sources);
                 // Zero-cell input in the legacy formula writer also updates
                 // stale remaining formulas. Do not silently skip that DML.
+                stableRemaining=calculated.All(pair=>pair.Key==linkedDeletionTarget ||
+                    Math.Abs(pair.Value-formulaLines[pair.Key].Qty)<=0.000000000001m);
                 if(linkedDeletionTarget.HasValue)
                 {
-                    stableRemaining=calculated.All(pair=>pair.Key==linkedDeletionTarget.Value ||
-                        Math.Abs(pair.Value-formulaLines[pair.Key].Qty)<=0.000000000001m);
                     if(captureFormulaEffects && (!stableRemaining || deletionInputFormula.Length!=0))
                     {
                         var planned=ActCommandPolicy.PlanFormulaUpdates(formulaLines,sources,
@@ -685,9 +689,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                     }
                 }
             }
-            if(linkedDeletionTarget.HasValue)
-                foreach(var peer in peerLines.Where(p=>p.Line.Formula.Contains('@')))
-                    ActQuantityFormulas.RequireAllowedStoredReferences(peer.Line.Formula,sources);
+            foreach(var peer in peerLines.Where(p=>p.Line.Formula.Contains('@')))
+                ActQuantityFormulas.RequireAllowedStoredReferences(peer.Line.Formula,sources);
         }
         catch(Exception ex) when(ex is not SqlWriteDependencyException &&
             ex is (InvalidOperationException or FormatException or OverflowException or ArgumentException))
@@ -695,7 +698,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         var formulaDeletion=dependentUpdates is {Count:>0}
             ? CaptureFormulaDeletion(conn,tx,h,lines,sources,dependentUpdates,token):null;
         return new(h,systemId,systemDigest,smr,transport,positions,lines.AsReadOnly(),peerLines,linkedDeletionTarget,
-            stableRemaining,protectedDeletion,formulaDeletion,deletionInputFormula);
+            stableRemaining,protectedDeletion,formulaDeletion,deletionInputFormula)
+            {HasLinkedExtras=lines.Any(l=>l.Formula.Contains('@') && !sources.Contains(l.PositionId))};
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contractId,long actId,long systemId,
@@ -803,7 +807,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             linkedDeletionTarget:original.LinkedDeletionTarget,
             captureFormulaEffects:original.FormulaDeletion is not null || original.DeletionInputFormula.Length!=0,
             deletionInputFormula:original.DeletionInputFormula);
-        if(current.Digest!=original.Digest)
+        if(current.Digest!=original.Digest || current.HasLinkedExtras!=original.HasLinkedExtras ||
+            current.RemainingFormulaValuesExact!=original.RemainingFormulaValuesExact)
             throw new SqlWriteDependencyException("КС или выбранный раздел изменились после подтверждения.");
         long id=positionId;
         if(action==Action.Add)
@@ -827,7 +832,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 SqlServerActs.MoveExtraLineCore(conn,tx,h.Identity.ContractId,h.ActId,id,original.SystemId,
                     order!.Select(p=>(p.Key,p.Value)));
             else if(action==Action.Quantity)
-                SqlServerActs.SetExtraQuantityCore(conn,tx,h.ActId,id,h.Identity.ContractId,requestedQty,quantityFormula);
+                SqlServerActs.SetExtraQuantityCore(conn,tx,h.ActId,id,h.Identity.ContractId,requestedQty,quantityFormula,
+                    restoredPrivateAggregate);
             else
             {
                 SqlServerActs.DeleteExtraLineCore(conn,tx,h.ActId,id,h.Identity.ContractId,syncWork:formulaDeletion is null);
@@ -950,7 +956,9 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         else if(action==Action.Quantity)
         {
             var oldLine=original.Lines.Single(l=>l.PositionId==positionId);
-            command=SetQuantity(FixtureNonce,after,positionId,Money.FromDouble(oldLine.Qty),operation,owner,oldLine.Formula);
+            var nativeQty=SqlActQuantityCommand.NativeAmount(SqlWriteValue.From(oldLine.Qty));
+            command=new(FixtureNonce,after,Action.Quantity,positionId,"","",nativeQty,0m,operation,owner,
+                quantityFormula:oldLine.Formula,nativeInverseAggregate:original.Positions.Single(p=>p.Id==positionId).Qty);
         }
         else throw new InvalidOperationException("Создание и удаление доппозиции меняют ID; требуется отдельное восстановление.");
         if(!command.Intent.Changes.SequenceEqual(inverse.Changes))

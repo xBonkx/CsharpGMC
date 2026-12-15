@@ -58,12 +58,15 @@ public partial class ActsEditorView
         bool Ready()=>linkedDeletionTarget.HasValue?ScopedExtraDeleteCanSubmit:ScopedExtraCanSubmit;
         if(!Ready() || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet))
             throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
+        var displayedGraph=_scopedInputs?.FormulaGraph;
         var basis=await SqlActExtraCommand.CaptureForSheetAsync(target.ConnectionString,target.ScopedNonce!,
             target.ContractId,target.ActId,systemId,sheet,target.ScopedCursor!.ProtocolEpoch,
             linkedDeletionTarget:linkedDeletionTarget,captureFormulaEffects:captureFormulaEffects,
             deletionInputFormula:deletionInputFormula);
-        if(!Ready() || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet))
+        if(!Ready() || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet) ||
+            !ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph))
             throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
+        SqlActQuantityCommand.RequireDisplayedExtraLines(displayedGraph,sheet,basis);
         return basis;
     }
 
@@ -130,7 +133,8 @@ public partial class ActsEditorView
         {
             var ids=sheet.Positions.Where(row=>!row.OutOfKp).Select(row=>row.PositionId).ToArray();
             var hasFormula=sheet.Positions.Any(row=>!string.IsNullOrEmpty(row.LineFormula));
-            if(ids.Length is >0 and <=SqlActQuantityCommand.MaxFormulaRows)
+            if(ids.Length<=SqlActQuantityCommand.MaxFormulaRows &&
+                (ids.Length!=0 || sheet.Positions.Any(row=>row.OutOfKp && row.LineQty>0)))
                 try
                 {
                     graph=SqlActQuantityCommand.Read(conn,tx,contractId,actId,ids,token,fullFormulaScope:true);
@@ -158,7 +162,7 @@ public partial class ActsEditorView
                 catch(SqlWriteDependencyException) { /* unsupported header stays read-only */ }
         }
         SqlActQuantityCommand.FullRestOriginal? fullRest=null;
-        if(graph is not null && charges.Count>0)
+        if(graph is {Rows.Length:>0} && charges.Count>0)
             try { fullRest=SqlActQuantityCommand.CaptureFullRest(graph,totals,acts,charges.Values); }
             catch(SqlWriteDependencyException) { /* incomplete balance: do not enable full-rest */ }
         SqlActPropertiesCommand.Native? properties=null;
@@ -174,8 +178,10 @@ public partial class ActsEditorView
         // section only when the corresponding modal command is requested.
         var extraDeletion=!details.Signed && enabled.Contains(SqlActExtraCommand.FixtureKind) &&
             sheet.Form.Length==0 && string.IsNullOrEmpty(details.SectionAmountsJson);
-        var extras=extraDeletion &&
-            !sheet.Positions.Any(p=>p.OutOfKp && p.LineId is not null && p.LineFormula?.Contains('@')==true);
+        // Linked extras no longer disable name/price/order. Their native
+        // formulas are validated on the same captured extra original.
+        var extras=extraDeletion && (graph is not null ||
+            !sheet.Positions.Any(row=>row.OutOfKp && row.LineFormula?.Contains('@')==true));
         return new(charges,quantities,graph,fullRest,signature,deletion,properties,adjustment,extras,extraDeletion);
     }
 
@@ -192,7 +198,8 @@ public partial class ActsEditorView
         ActDiscountMenuItem.IsEnabled=SectionAmountsMenuItem.IsEnabled=available && _scopedInputs?.Adjustment is not null;
         foreach(var kind in Enum.GetValues<ActChargeKind>())
             ChargeEditor(kind).IsEnabled=available && _scopedInputs?.Charges.ContainsKey(kind)==true;
-        CloseVolumesButton.IsEnabled=available && _scopedInputs?.Quantities.Count>0;
+        CloseVolumesButton.IsEnabled=available && (_scopedInputs?.Quantities.Count>0 ||
+            _scopedInputs?.ExtraDeletionEnabled==true && _sheet?.Positions.Any(row=>row.OutOfKp && row.LineQty>0)==true);
         WriteAccessText.Text=admitted && _scopedInputs is { } inputs &&
             (inputs.Signature is not null || available && (inputs.Deletion is not null || inputs.Properties is not null || inputs.Adjustment is not null ||
                 inputs.Charges.Count>0 || inputs.Quantities.Count>0 || inputs.ExtrasEnabled || inputs.ExtraDeletionEnabled))
@@ -284,7 +291,31 @@ public partial class ActsEditorView
                 parsed.Formula==(sheet.Positions.Single(p=>p.PositionId==row.PositionId).LineFormula??"")) return;
             // Finish WPF's current edit before the asynchronous capture. Do
             // not retain an editor that may belong to a newer cell afterward.
+            var displayedGraph=_scopedInputs?.FormulaGraph;
             await Task.Yield();
+            // A linked input (or any existing linked extra) needs the same
+            // complete graph as an ordinary source edit. Capture only the
+            // explicit extra witness not already present in the ordinary load.
+            var linked=parsed.Formula.Contains('@') ||
+                sheet.Positions.Any(p=>p.LineFormula?.Contains('@')==true);
+            if(linked && displayedGraph is not null)
+            {
+                if(!ScopedExtraRowAvailable(row) || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet) ||
+                    !ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph))
+                    throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
+                var graph=await SqlActQuantityCommand.CaptureForExtraSheetAsync(target.ConnectionString,target.ScopedNonce!,
+                    target.ContractId,target.ActId,sheet,displayedGraph,target.ScopedCursor!.ProtocolEpoch,[row.PositionId]);
+                if(!ScopedExtraRowAvailable(row) || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet) ||
+                    !ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph) ||
+                    GridEditInteraction.HasPendingEdit(ActGrid) || ScopedChargeHasPendingInput())
+                    throw new InvalidOperationException("Появился новый ввод или изменился контекст; объём доппозиции не отправлен.");
+                var formulaCommand=SqlActQuantityCommand.CreateFormulaOwnedSchema32(target.ScopedNonce!,graph,
+                    Guid.NewGuid(),_scopedSession,[new(row.PositionId,parsed.Quantity,parsed.Formula,false)],Guid.NewGuid());
+                await BeginScopedActWrite(SqlWriteExecutor.Prepare(formulaCommand.Intent,formulaCommand),row.Name+": "+input);
+                return;
+            }
+            // Keep the existing protected zero route for larger graphs until
+            // their ordinary complete graph is admitted (R05.06).
             var basis=await ReadScopedExtraAsync(target,sheet,row.SystemId,
                 parsed.Quantity<=0.000001m ? row.PositionId : null,captureFormulaEffects:parsed.Quantity<=0.000001m,
                 deletionInputFormula:parsed.Formula.Contains('@')?parsed.Formula:"");
@@ -331,6 +362,47 @@ public partial class ActsEditorView
         var command=SqlActQuantityCommand.CreateOwnedSchema32(_scopedReadNonce!,combined,Guid.NewGuid(),_scopedSession,
             edits.ToDictionary(edit=>edit.PositionId,edit=>edit.Qty),edits.Count>1 ? Guid.NewGuid() : null);
         return SqlWriteExecutor.Prepare(command.Intent,command);
+    }
+
+    // Mixed clear must be a single graph operation, not a series of
+    // individual extra deletions followed by ordinary quantity saves.
+    private bool CanClearScopedSelection(IReadOnlyCollection<KsRowVm> rows)
+    {
+        if(!ScopedCanSubmit || ScopedChargeHasPendingInput()) return false;
+        var active=SelectedPositionStates(rows).Where(row=>row.LineQty!=0m).ToArray();
+        if(active.Length==0) return false;
+        if(active.Length==1 && active[0].OutOfKp) return ScopedExtraDeleteCanSubmit;
+        return active.All(row=>row.OutOfKp ? ScopedExtraDeleteCanSubmit && _scopedInputs!.FormulaGraph is not null :
+            _scopedInputs!.Quantities.ContainsKey(row.PositionId));
+    }
+
+    private async Task ClearScopedMixedAsync(ActCommandTarget target,SqlServerActs.ActSheetData sheet,
+        KsRowVm[] selection,List<(long PositionId,decimal Qty)> edits)
+    {
+        bool Current()=>IsCurrentReadCommand(target) && ReferenceEquals(_sheet,sheet) &&
+            GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(selection) &&
+            CanClearScopedSelection(selection) && _scopedInputs?.FormulaGraph is not null &&
+            KsBatchQuantities.Clear(SelectedPositionStates(selection)).SequenceEqual(edits);
+        try
+        {
+            if(!Current() || !GridEditInteraction.TryCommitEditor(ActGrid) || !Current() ||
+                _scopedInputs?.FormulaGraph is not { } displayedGraph) return;
+            var ids=SelectedPositionStates(selection).Where(row=>row.OutOfKp && row.LineQty!=0m)
+                .Select(row=>row.PositionId).ToArray();
+            if(ids.Length==0) return;
+            var graph=await SqlActQuantityCommand.CaptureForExtraSheetAsync(target.ConnectionString,target.ScopedNonce!,
+                target.ContractId,target.ActId,sheet,displayedGraph,target.ScopedCursor!.ProtocolEpoch,ids);
+            if(!Current() || !ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph) ||
+                GridEditInteraction.HasPendingEdit(ActGrid)) return;
+            var command=SqlActQuantityCommand.CreateFormulaOwnedSchema32(target.ScopedNonce!,graph,
+                Guid.NewGuid(),_scopedSession,edits.Select(edit=>new SqlServerActs.ActQuantityEdit(
+                    edit.PositionId,edit.Qty,"",false)).ToArray(),Guid.NewGuid());
+            if(!Confirm("Удаление строк из КС-2","Убрать выделенные строки из КС-2?") ||
+                !Current() || !ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph) ||
+                GridEditInteraction.HasPendingEdit(ActGrid)) return;
+            await BeginScopedActWrite(SqlWriteExecutor.Prepare(command.Intent,command),"Удаление выделенных строк: "+edits.Count);
+        }
+        catch(Exception ex) { ShowActBatchWarning(ex.Message); }
     }
 
     private async Task SaveScopedBatchAsync(List<(long PositionId,decimal Qty)> edits)
@@ -529,7 +601,8 @@ public partial class ActsEditorView
                 // Signing is an explicit lifecycle barrier, not a cell undo.
                 // Reopen only through the confirmed checkbox, with fresh evidence.
                 if(pending.Command.Adapter is SqlActSignatureCommand or SqlActLifecycleCommand or
-                    SqlActPropertiesCommand { IsStructural:true } or SqlActAdjustmentCommand or SqlActExtraCommand { IsStructural:true })
+                    SqlActPropertiesCommand { IsStructural:true } or SqlActAdjustmentCommand or SqlActExtraCommand { IsStructural:true } or
+                    SqlActQuantityCommand { IsStructural:true })
                 {
                     _scopedUndo.Clear(); _scopedRedo.Clear();
                     if(pending.Command.Adapter is SqlActLifecycleCommand lifecycle)

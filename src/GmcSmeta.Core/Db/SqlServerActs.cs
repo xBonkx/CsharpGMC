@@ -1009,8 +1009,11 @@ public static partial class SqlServerActs
     // Reuse ordinary quantity/cleanup/aggregate DML without a second graph
     // calculation, transaction or positional-SMR synchronization per row.
     internal static void ApplyExistingFormulaLineCore(SqlConnection conn,SqlTransaction tx,long actId,
-        long lineId,long positionId,decimal qty,string formula,bool outOfKp)
+        long lineId,long positionId,decimal qty,string formula,bool outOfKp,double? restoredPrivateAggregate=null)
     {
+        if(restoredPrivateAggregate is double native &&
+            (!outOfKp || qty<=Eps || native!=(double)qty))
+            throw new SqlWriteDependencyException("Нативный агрегат частной доппозиции не подтверждён.");
         if(qty<=Eps)
         {
             DeleteActLineCore(conn,tx,actId,positionId,lineId);
@@ -1019,7 +1022,7 @@ public static partial class SqlServerActs
         else
         {
             UpdateActLineQuantityCore(conn,tx,actId,positionId,qty,formula);
-            if(outOfKp) UpdateExtraQuantityTotalCore(conn,tx,positionId);
+            if(outOfKp) UpdateExtraQuantityTotalCore(conn,tx,positionId,restoredPrivateAggregate);
         }
     }
 
@@ -1035,10 +1038,18 @@ public static partial class SqlServerActs
         if(SqlDmlCount.Execute(update)!=1) throw new DBConcurrencyException("Объём строки КС не подтверждён.");
     }
 
-    private static void UpdateExtraQuantityTotalCore(SqlConnection conn,SqlTransaction tx,long positionId)
+    private static void UpdateExtraQuantityTotalCore(SqlConnection conn,SqlTransaction tx,long positionId,
+        double? restoredPrivateAggregate=null)
     {
-        using var update=new SqlCommand("UPDATE dbo.positions SET qty=@q WHERE id=@id AND out_of_kp=1",conn,tx);
-        update.Parameters.Add("@q",SqlDbType.Float).Value=(double)TotalLinesFor(conn,tx,positionId);
+        // The inverse of a native private Add value can restore the original
+        // unrounded aggregate, but only with its sole exact act line present.
+        // Normal edits still use the legacy rounded SUM.
+        var sql="UPDATE dbo.positions SET qty=@q WHERE id=@id AND out_of_kp=1";
+        if(restoredPrivateAggregate.HasValue)
+            sql+=" AND (SELECT COUNT_BIG(*) FROM dbo.act_lines WHERE position_id=@id)=1"+
+                " AND EXISTS(SELECT 1 FROM dbo.act_lines WHERE position_id=@id AND qty=@q)";
+        using var update=new SqlCommand(sql,conn,tx);
+        update.Parameters.Add("@q",SqlDbType.Float).Value=restoredPrivateAggregate??(double)TotalLinesFor(conn,tx,positionId);
         update.Parameters.Add("@id",SqlDbType.BigInt).Value=positionId;
         if(SqlDmlCount.Execute(update)!=1) throw new DBConcurrencyException("Общий объём доппозиции не подтверждён.");
     }
