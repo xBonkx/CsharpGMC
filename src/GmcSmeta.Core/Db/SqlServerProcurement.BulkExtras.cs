@@ -145,18 +145,19 @@ public static partial class SqlServerProcurement
             return SqlServerDatabase.SaveResult.Fail(
                 "Удаление всей группы отменено: " +
                 string.Join("; ", problems.Select(x => $"#{x.PositionId}: {x.Reason}")), rev);
+        var deletedIds = plan.Select(p => p.Decision.PositionId).ToArray();
         ApplyExtraDeletion(conn, tx, contractId, plan);
-        // Keep the legacy cutoff after its business DML and before its revision bump.
-        if (!ExtraDeletionAbsent(conn, tx, plan.Select(p => p.Decision.PositionId).ToArray(), default))
-            throw new DBConcurrencyException("После удаления остались позиции, закупки или зависимые записи.");
         var next = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        // Verify after the last write, including any effects of revision-update triggers.
+        if (!ExtraDeletionAbsent(conn, tx, deletedIds, default))
+            throw new DBConcurrencyException("После удаления остались позиции, закупки или зависимые записи.");
         tx.Commit();
         return new SqlServerDatabase.SaveResult(true, null, next);
     }
 
     // Shared business DML. The caller owns admission, the exact original
-    // dependency inspection, transaction and terminal proof. Legacy must prove
-    // absence before its revision bump; the owned executor proves it after Record.
+    // dependency inspection, transaction and terminal proof. Legacy proves
+    // absence after its revision bump; the owned executor proves it after Record.
     private static void ApplyExtraDeletion(SqlConnection conn, SqlTransaction tx, int contractId,
         IReadOnlyList<ExtraInspection> plan, IReadOnlyDictionary<long,long>? procurementIds = null)
     {

@@ -296,6 +296,26 @@ public sealed class ExcelImportSqlSafetyTests
     }
 
     [Fact]
+    public void ExistingUpdateUsesExactTerminalQuantityPerSummary()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerExcelExistingUpdate.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var db = Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db");
+        var update = File.ReadAllText(Path.Combine(db, "SqlServerExcelExistingUpdate.cs"));
+        var area = File.ReadAllText(Path.Combine(db, "SqlServerExcelExistingUpdate.AreaAdditions.cs"));
+
+        Assert.Contains("hasAreaMoves ? VerifyAreaAdditionsSql", update);
+        Assert.Contains("verifyMatched: true, hasAreaMoves: hasAreaMoves", update);
+        Assert.Contains("ISNULL((SELECT a.qty FROM #excel_area_summary_after a WHERE a.id=e.id AND e.area_role=2),e.new_qty)", update);
+        Assert.Contains("CONVERT(binary(8),p.qty)<>CONVERT(binary(8),", update);
+        Assert.DoesNotContain("allowSummaryChanges", update);
+        Assert.Contains("a.id=m.parent", area);
+        Assert.Contains("SELECT a.system_id,CONVERT(binary(8),a.qty)", area);
+    }
+
+    [Fact]
     public void MissingSpecificationRowsCannotEnterTheWriteSetEvenWithAValidEdit()
     {
         var original = new ExcelExistingDbRow(1, 7, null, "П1", "", "1", "Клапан", "шт",

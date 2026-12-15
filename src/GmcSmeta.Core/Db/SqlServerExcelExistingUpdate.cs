@@ -81,20 +81,24 @@ public static partial class SqlServerExcelExistingUpdate
     }
 
     private static void VerifyExistingPreserved(SqlConnection conn, SqlTransaction tx,
-        bool verifyMatched = false, bool allowSummaryChanges = false)
+        bool verifyMatched = false, bool hasAreaMoves = false)
     {
         // EXCEPT is NULL-aware. Binary text plus lengths distinguishes case,
         // whitespace and NULL; both directions catch missing/replaced/added procurement.
         // Check the final tables after all business and journal DML, not OUTPUT.
         // Apply also verifies the requested values after the last journal write.
-        // Area additions may legitimately recalculate the summary quantity again.
+        // Only a summary with its own recalculated postimage has a different expectation.
+        // Ordinary additions and moves into other groups do not relax any quantity check.
+        var expectedQuantity = hasAreaMoves
+            ? "ISNULL((SELECT a.qty FROM #excel_area_summary_after a WHERE a.id=e.id AND e.area_role=2),e.new_qty)"
+            : "e.new_qty";
         var matchedDiffers = verifyMatched ? @"
                 OR EXISTS(SELECT 1 FROM #excel_changes e
                     LEFT JOIN dbo.positions p ON p.id=e.id
                     WHERE p.id IS NULL OR p.extra_json IS NULL
                     OR " + ExistingMetadataDiffers("e.new_extra") + @"
-                    OR (" + (allowSummaryChanges ? "e.area_role<>2 AND " : "") + @"
-                        (p.qty IS NULL OR p.qty<>e.new_qty)))" : "";
+                    OR p.qty IS NULL
+                    OR CONVERT(binary(8),p.qty)<>CONVERT(binary(8)," + expectedQuantity + @"))" : "";
         using var verify = new SqlCommand("WITH actual AS (SELECT " + ExistingPreservedProjection + @"
             FROM #excel_preserved e
             JOIN dbo.positions p WITH (HOLDLOCK) ON p.id=e.position_id
@@ -676,7 +680,7 @@ public static partial class SqlServerExcelExistingUpdate
                 throw new DBConcurrencyException("Снимок отката Excel не записан.");
         }
         if (hasExistingPreservedTargets)
-            VerifyExistingPreserved(conn, tx, verifyMatched: true, allowSummaryChanges: adds.Length > 0);
+            VerifyExistingPreserved(conn, tx, verifyMatched: true, hasAreaMoves: hasAreaMoves);
         cancellationToken.ThrowIfCancellationRequested();
         // Do not observe cancellation after this point: an exception from Commit may
         // mean the server committed while the client lost its acknowledgement.

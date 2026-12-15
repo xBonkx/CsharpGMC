@@ -12,6 +12,24 @@ public sealed class SystemCopyTransactionSourceTests
     }
 
     [Fact]
+    public void CopyPublishesRowsOnlyAfterPreparingAndWritingWindowsClipboard()
+    {
+        // A SQL FLOAT quantity and price may each fit decimal while their
+        // product does not. The previous token must never point at new rows.
+        var large = 1_000_000_000_000_000m;
+        Assert.Throws<OverflowException>(() => decimal.Round(large * large, 2));
+        var code = Source("GmcSmeta.App", "EstimateView.Clipboard.cs");
+        var copy = code[code.IndexOf("private void CopySelectedRows()", StringComparison.Ordinal)
+            ..code.IndexOf("private void CopyRows_Click", StringComparison.Ordinal)];
+        var format = copy.IndexOf("decimal.Round(d.Qty * d.Price, 2)", StringComparison.Ordinal);
+        var overflow = copy.IndexOf("catch (OverflowException)", StringComparison.Ordinal);
+        var write = copy.IndexOf("Clipboard.SetDataObject(data, true)", StringComparison.Ordinal);
+        var rows = copy.IndexOf("ClipboardRows.AddRange(picked)", StringComparison.Ordinal);
+        var arm = copy.IndexOf("ClipboardIsOurs = true", StringComparison.Ordinal);
+        Assert.True(format >= 0 && format < overflow && overflow < write && write < rows && rows < arm);
+    }
+
+    [Fact]
     public void CrossDocumentCopyPublishesNativeMapOnlyAfterTerminalVerification()
     {
         var physical = Source("GmcSmeta.Core", "Db/SqlPositionCopy.cs");

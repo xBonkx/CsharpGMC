@@ -71,18 +71,25 @@ public partial class EstimateView
             SetStatus("Выделите строки для копирования", true);
             return;
         }
-        ClipboardRows.Clear();
-        ClipboardRows.AddRange(picked);
-        ClipboardIsOurs = true;
-        var lines = new List<string>();
-        foreach (var d in picked)
+        // Prepare the Windows payload without disturbing the current token/rows.
+        string exported;
+        try
         {
-            lines.Add(string.Join("\t", d.Name, d.Unit, N2(d.Qty), N2(d.Price),
-                N2(decimal.Round(d.Qty * d.Price, 2))));
-            foreach (var ch in d.Children ?? Array.Empty<CopiedChild>())
-                lines.Add(string.Join("\t", "   " + ch.Name, ch.Unit, N2(ch.Qty), "", ""));
+            var lines = new List<string>();
+            foreach (var d in picked)
+            {
+                lines.Add(string.Join("\t", d.Name, d.Unit, N2(d.Qty), N2(d.Price),
+                    N2(decimal.Round(d.Qty * d.Price, 2))));
+                foreach (var ch in d.Children ?? Array.Empty<CopiedChild>())
+                    lines.Add(string.Join("\t", "   " + ch.Name, ch.Unit, N2(ch.Qty), "", ""));
+            }
+            exported = string.Join("\n", lines);
         }
-        var exported = string.Join("\n", lines);
+        catch (OverflowException)
+        {
+            SetStatus("Не удалось скопировать: сумма позиции слишком велика.", true);
+            return;
+        }
         try
         {
             var token = Guid.NewGuid().ToString("N");
@@ -90,9 +97,13 @@ public partial class EstimateView
             data.SetData(DataFormats.UnicodeText, exported);
             data.SetData(ClipboardOwnerFormat, token, false);
             Clipboard.SetDataObject(data, true);
+            var sequence = ClipboardMenuMetadata.Sequence;
+            ClipboardRows.Clear();
+            ClipboardRows.AddRange(picked);
             ClipboardTextAtCopy = exported;
             ClipboardTokenAtCopy = token;
-            ClipboardSequenceAtCopy = ClipboardMenuMetadata.Sequence;
+            ClipboardSequenceAtCopy = sequence;
+            ClipboardIsOurs = true;
         }
         catch
         {

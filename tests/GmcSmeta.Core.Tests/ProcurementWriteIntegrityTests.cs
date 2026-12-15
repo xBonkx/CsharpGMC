@@ -285,10 +285,15 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.Contains("WHERE m.position_id=p.id", source);
         Assert.Contains("WHERE sl.position_id=p.id", source);
         var apply = source.IndexOf("ApplyExtraDeletion(conn, tx, contractId, plan);", StringComparison.Ordinal);
-        var proof = source.IndexOf("ExtraDeletionAbsent(conn, tx, plan.Select(p => p.Decision.PositionId).ToArray(), default)", StringComparison.Ordinal);
+        var ids = source.IndexOf("var deletedIds = plan.Select(p => p.Decision.PositionId).ToArray();", StringComparison.Ordinal);
+        // Keep the witness recognizable on the baseline so it fails specifically on the cutoff.
+        var proof = source.IndexOf("ExtraDeletionAbsent(conn, tx, ", StringComparison.Ordinal);
         var revision = source.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal);
-        Assert.True(source.IndexOf("if (problems.Length > 0)", StringComparison.Ordinal) < apply &&
-            apply < proof && proof < revision && revision < source.IndexOf("tx.Commit();", StringComparison.Ordinal));
+        Assert.True(apply >= 0 && proof >= 0 && revision >= 0 &&
+            source.IndexOf("if (problems.Length > 0)", StringComparison.Ordinal) < apply &&
+            apply < revision && revision < proof && proof < source.IndexOf("tx.Commit();", StringComparison.Ordinal));
+        Assert.True(ids >= 0 && ids < apply);
+        Assert.Contains("ExtraDeletionAbsent(conn, tx, deletedIds, default)", source);
         var shared = source[source.IndexOf("private static void ApplyExtraDeletion(", StringComparison.Ordinal)..];
         Assert.DoesNotContain("LockRevision", shared);
         Assert.DoesNotContain("BumpPositionRevision", shared);
