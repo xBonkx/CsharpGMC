@@ -1,4 +1,5 @@
 using System.Data;
+using GmcSmeta.Core.Demo;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -46,6 +47,14 @@ public static class SqlWriteClientAdmission
         "IF @footprint=0 BEGIN SELECT [value] FROM dbo.meta WITH (UPDLOCK,HOLDLOCK) WHERE [key]=N'rev'; " +
         "END ELSE SELECT @footprint;";
 
+    // A once-admitted owned process must not switch to legacy even if a
+    // reconnect sees a missing protocol footprint or an older schema.
+    internal static void RequireLegacyProcess()
+    {
+        if (DemoMode.OwnedShellActive)
+            throw new InvalidOperationException("Legacy admission is unavailable in the owned S-01 shell.");
+    }
+
     // Independent technical stores already have their own revisions and
     // transaction-local locks. Do not introduce meta.rev into those writers.
     // The protocol lock and absence proof must precede any module DDL/DML.
@@ -53,6 +62,7 @@ public static class SqlWriteClientAdmission
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(transaction);
+        RequireLegacyProcess();
         if (!ReferenceEquals(transaction.Connection, connection) || connection.State != ConnectionState.Open)
             throw new InvalidOperationException("Active legacy write transaction required.");
         using var command = new SqlCommand(LegacyLockedFootprintSql, connection, transaction);
@@ -62,6 +72,7 @@ public static class SqlWriteClientAdmission
 
     internal static string? LockLegacyRevision(SqlConnection connection, SqlTransaction transaction)
     {
+        RequireLegacyProcess();
         using var command = new SqlCommand(LegacyLockedRevisionSql, connection, transaction);
         command.Parameters.Add("@protocol", SqlDbType.NVarChar, 255).Value = SqlWriteScopeKey.ForProtocol().Resource;
         var revision = DecodeLegacyRevision(command.ExecuteScalar());
@@ -72,6 +83,7 @@ public static class SqlWriteClientAdmission
         SqlTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
+        RequireLegacyProcess();
         // Existing serializable previews retain their shared revision lock.
         if (transaction is not null && transaction.IsolationLevel != IsolationLevel.Serializable)
             throw new InvalidOperationException("Legacy preview requires a Serializable transaction.");
@@ -83,6 +95,7 @@ public static class SqlWriteClientAdmission
     internal static async Task<string> ReadLegacyRevisionAsync(SqlConnection connection, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        RequireLegacyProcess();
         using var command = new SqlCommand(LegacyRevisionSql, connection) { CommandTimeout = 5 };
         var value = await command.ExecuteScalarAsync(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
@@ -102,6 +115,7 @@ public static class SqlWriteClientAdmission
     {
         ArgumentNullException.ThrowIfNull(connection);
         token.ThrowIfCancellationRequested();
+        RequireLegacyProcess();
         using var command = new SqlCommand(ProtocolFootprintSql, connection) { CommandTimeout = 5 };
         using var cancellation = SqlReadCancellation.Register(command, token);
         var footprint = command.ExecuteScalar();
@@ -133,6 +147,7 @@ public static class SqlWriteClientAdmission
 
     private static void RequireScopedPilot(SqlConnectionStringBuilder builder)
     {
+        DemoMode.RequireOwnedProcessTarget(builder);
         if (builder.InitialCatalog.StartsWith("GmcSmetaPilot_Cutover", StringComparison.OrdinalIgnoreCase) ||
             !string.IsNullOrEmpty(builder.AttachDBFilename))
             throw new InvalidOperationException("S-1 is not admitted on Cutover or attached databases.");
@@ -173,6 +188,7 @@ public static class SqlWriteClientAdmission
     {
         if (!IsCanonicalOwnedFixtureNonce(nonce))
             throw new InvalidOperationException("Canonical nonzero owned SQL fixture nonce required.");
+        DemoMode.RequireOwnedProcessNonce(nonce);
         // Every owned read/write/recovery owns an explicit local SqlTransaction.
         // Do not enlist in an outer transaction or commit independently of one.
         if (System.Transactions.Transaction.Current is not null)
@@ -210,8 +226,14 @@ public static class SqlWriteClientAdmission
             throw new InvalidOperationException("Active owned fixture transaction required.");
         RequireOwnedFixtureIsolation(tx.IsolationLevel);
         token.ThrowIfCancellationRequested();
-        using var identity = new SqlCommand("SELECT CASE WHEN " + OwnedFixturePredicate +
-            " THEN 1 ELSE 0 END;", conn, tx) { CommandTimeout = 5 };
+        using var identity = new SqlCommand { Connection = conn, Transaction = tx, CommandTimeout = 5 };
+        // Direct original readers also use this Snapshot provenance query.
+        // Do not impose the live generation on ReadCommitted journal lookup:
+        // a previously confirmed terminal receipt remains recoverable.
+        identity.CommandText = "SELECT CASE WHEN " + OwnedFixturePredicate +
+            (tx.IsolationLevel == IsolationLevel.Snapshot
+                ? SqlWriteProtocolAdmission.BindOwnedLaunchGeneration(identity) : "") +
+            " THEN 1 ELSE 0 END;";
         identity.Parameters.Add("@nonce", SqlDbType.NVarChar, 40).Value = nonce;
         using var cancel = SqlReadCancellation.Register(identity, token);
         if (!Equals(identity.ExecuteScalar(), 1))

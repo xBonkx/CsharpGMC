@@ -1,4 +1,5 @@
 using System.Data;
+using GmcSmeta.Core.Demo;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -15,9 +16,33 @@ internal static class SqlWriteProtocolAdmission
     internal static void AppendRequireEpoch(SqlCommand command, SqlWriteIntent intent)
     {
         if (intent.ProtocolEpoch is not Guid epoch) throw new InvalidOperationException("Epoch-bound write intent required.");
-        command.CommandText += "IF NOT EXISTS(SELECT 1 FROM dbo.gmc_write_protocol WHERE id=1 AND protocol_version=2 AND epoch=@epoch) " +
-            "THROW 51006,'Write protocol epoch mismatch',1; ";
+        DemoMode.RequireOwnedProcessEpoch(epoch);
+        command.CommandText += "IF NOT EXISTS(SELECT 1 FROM dbo.gmc_write_protocol WHERE id=1 AND protocol_version=2 AND epoch=@epoch" +
+            BindOwnedLaunchGeneration(command) + ") THROW 51006,'Write protocol epoch mismatch',1; ";
         command.Parameters.Add("@epoch", SqlDbType.UniqueIdentifier).Value = epoch;
+    }
+
+    // Reuse the same generation check inside the existing Snapshot provenance
+    // query and missing-operation admission batch. No extra SQL command and
+    // no check of retention minimum: expired local history is recovered by
+    // the existing full read, but a different journal generation is not.
+    internal static string BindOwnedLaunchGeneration(SqlCommand command)
+    {
+        if (DemoMode.OwnedLaunchCursor is not { } launch) return "";
+        command.Parameters.Add("@s01LaunchEpoch", SqlDbType.UniqueIdentifier).Value = launch.ProtocolEpoch;
+        command.Parameters.Add("@s01LaunchBegin", SqlDbType.BigInt).Value = launch.TrackingStartVersion;
+        command.Parameters.Add("@s01LaunchTable", SqlDbType.Int).Value = launch.JournalTableObjectId;
+        command.Parameters.Add("@s01LaunchFloor", SqlDbType.BigInt).Value = launch.Version;
+        return """
+             AND EXISTS(SELECT 1 FROM dbo.gmc_write_protocol launchProtocol
+                JOIN sys.change_tracking_tables launchTracking
+                  ON launchTracking.object_id=OBJECT_ID(N'dbo.gmc_write_operations',N'U')
+                WHERE launchProtocol.id=1 AND launchProtocol.protocol_version=2
+                  AND launchProtocol.epoch=@s01LaunchEpoch
+                  AND launchTracking.begin_version=@s01LaunchBegin
+                  AND launchTracking.object_id=@s01LaunchTable
+                  AND CHANGE_TRACKING_CURRENT_VERSION()>=@s01LaunchFloor)
+            """;
     }
 
     internal static void Enter(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
@@ -30,6 +55,8 @@ internal static class SqlWriteProtocolAdmission
     internal static void AppendEnter(SqlCommand command, SqlWriteIntent intent, IReadOnlyList<string>? requiredKinds = null,
         string? schema32FixtureNonce = null)
     {
+        if (schema32FixtureNonce is null) SqlWriteClientAdmission.RequireLegacyProcess();
+        else DemoMode.RequireOwnedProcessNonce(schema32FixtureNonce);
         AppendRequireEpoch(command, intent);
         // Ordinary reviewed domain candidates target schema28. Only
         // explicitly reserved kinds with exact owned provenance use the
