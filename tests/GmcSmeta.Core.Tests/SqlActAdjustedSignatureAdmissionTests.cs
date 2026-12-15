@@ -12,6 +12,28 @@ public sealed class SqlActAdjustedSignatureAdmissionTests
     }
 
     [Fact]
+    public void ExecutorRecordsSignatureBeforeExactGraphProof()
+    {
+        var executor = Source("SqlWriteExecutor");
+        var dispatch = executor.IndexOf("adapter is SqlActSignatureCommand signature", StringComparison.Ordinal);
+        Assert.True(dispatch >= 0);
+        var fallback = executor.IndexOf("var receipt = adapter.Apply(", dispatch, StringComparison.Ordinal);
+        Assert.True(fallback > dispatch);
+        Assert.Contains("signature.ApplyAndRecord(conn, tx, intent)", executor[dispatch..fallback]);
+
+        var source = Source("SqlActSignatureCommand");
+        var dml = source.IndexOf("SqlServerActs.ApplySignature(", StringComparison.Ordinal);
+        Assert.True(dml >= 0);
+        var journal = source.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)", dml, StringComparison.Ordinal);
+        var native = source.IndexOf("var after=ReadHeader(", dml, StringComparison.Ordinal);
+        var reviewed = source.IndexOf("ReviewedContentDigest(afterDetails,afterSheet)", dml, StringComparison.Ordinal);
+        var settings = source.IndexOf("!=financialSettings", dml, StringComparison.Ordinal);
+        var published = source.IndexOf("return receipt;", dml, StringComparison.Ordinal);
+        Assert.True(journal > dml && native > journal && reviewed > native &&
+            settings > reviewed && published > settings);
+    }
+
+    [Fact]
     public void SignAndUnsignUseSameExactGrossAdjustmentBeforeReceipt()
     {
         var signature = Source("SqlActSignatureCommand");
@@ -20,7 +42,7 @@ public sealed class SqlActAdjustedSignatureAdmissionTests
         var dml = signature.IndexOf("SqlServerActs.ApplySignature(", StringComparison.Ordinal);
         Assert.True(dml >= 0);
         var after = signature[dml..];
-        Assert.Contains("desired,original.HasExtras,original.GrossAdjustmentCents", after[..after.IndexOf("return new(intent,", StringComparison.Ordinal)]);
+        Assert.Contains("desired,original.HasExtras,original.GrossAdjustmentCents", after[..after.IndexOf("return receipt;", StringComparison.Ordinal)]);
     }
 
     [Fact]
@@ -53,7 +75,7 @@ public sealed class SqlActAdjustedSignatureAdmissionTests
         var draft = postAudit.IndexOf("SqlActAdjustmentCommand.FromProjection(", StringComparison.Ordinal);
         Assert.True(draft > postAudit.IndexOf("after.Identity.SameNative(", StringComparison.Ordinal));
         Assert.Contains("if(!desired && original.RequiresEditableSpecialDraft)", postAudit[..draft]);
-        var receipt = postAudit.IndexOf("return new(intent,", StringComparison.Ordinal);
+        var receipt = postAudit.IndexOf("return receipt;", StringComparison.Ordinal);
         Assert.True(receipt > draft);
         Assert.Contains("RequireEditableDraft(draft,after.Identity)", postAudit[draft..receipt]);
         Assert.Contains("draft.GrossAdjustmentCents!=original.GrossAdjustmentCents", signature);

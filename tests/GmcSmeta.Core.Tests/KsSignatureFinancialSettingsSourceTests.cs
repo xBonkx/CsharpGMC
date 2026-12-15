@@ -17,10 +17,11 @@ public sealed class KsSignatureFinancialSettingsSourceTests
         var write = source.IndexOf("SqlServerActs.ApplySignature(", apply, StringComparison.Ordinal);
         var after = source.IndexOf("ReadNativeFinancialSettings(conn,tx,h.Identity.ContractId,h.ActId)!=financialSettings", apply,
             StringComparison.Ordinal);
-        var receipt = source.IndexOf("return new(intent,", apply, StringComparison.Ordinal);
+        var receipt = source.IndexOf("return receipt;", apply, StringComparison.Ordinal);
         Assert.True(before > apply && write > before && after > write && receipt > after);
         Assert.Contains("SELECT c.vat_rate,a.rows_exact", source);
         Assert.Contains("Signed=desired,Discount=ResultRate(h.Identity,desired)", source[write..receipt]);
+        Assert.Contains("after.Identity.SameNative(expected)", source[write..receipt]);
     }
 
     [Fact]

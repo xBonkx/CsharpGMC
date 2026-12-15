@@ -6,6 +6,25 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlServerClipboardTests
 {
     [Fact]
+    public void CopiedRowReadbackRejectsTriggerCreatedAreaMetadata()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerPaste.cs"));
+        var start = source.IndexOf("private static IReadOnlyList<long> ReadCopiedRowsAtBoundary", StringComparison.Ordinal);
+        var end = source.IndexOf("private static IReadOnlyList<long> ReadBatchInsertedIds", StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var boundary = source[start..end];
+        // Both copy inserts write N''; a trigger could add structural area metadata
+        // without changing the new ID, parent, formulas, or the user's visible fields.
+        Assert.Contains("p.extra_json IS NOT NULL AND DATALENGTH(p.extra_json)=0", boundary);
+        Assert.Contains("source.note,N'',NULL,@at+source.idx", source[..start]);
+        Assert.Contains("p.note,N'',NULL,@at+p.idx", source[..start]);
+    }
+
+    [Fact]
     public void ParseTsv_PlainRowsAndOptionalFields()
     {
         var rows = PastedPositions.Parse("Наименование\tЕд.\tКол-во\tЦена\tЗакупка\tПримечание\r\n" +

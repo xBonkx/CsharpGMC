@@ -197,7 +197,13 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
     public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>RequireIntent(intent);
 
-    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>
+        ApplyCore(conn,tx,intent,record:false);
+
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>
+        ApplyCore(conn,tx,intent,record:true);
+
+    private SqlWriteReceipt ApplyCore(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,bool record)
     {
         RequireIntent(intent);
         var h=original.Header;
@@ -230,15 +236,26 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException(error);
         // Reopening an inherited-rate act deliberately refreshes its
         // discount. Signed history and explicit/manual rates stay immutable.
+        var expected=h.Identity with { Signed=desired,Discount=ResultRate(h.Identity,desired) };
+        var signedTarget=Target(h.ActId);
+        var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(change=>change.Target==signedTarget
+            ? new SqlWriteAppliedChange(change.Target,SqlWriteValue.From(current.Header.Identity.Signed),
+                SqlWriteValue.From(expected.Signed))
+            : new SqlWriteAppliedChange(change.Target,SqlWriteValue.From(current.Header.Identity.Discount),
+                SqlWriteValue.From(expected.Discount))));
+        // This payload is provisional until the exact native postcondition
+        // below succeeds after all journal INSERT trigger effects. Executor
+        // rollback discards both the signature and the journal on failure.
+        if(record) SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
         var after=ReadHeader(conn,tx,h.Identity.ContractId,h.ActId,desired,original.HasExtras,original.GrossAdjustmentCents);
-        if(!after.Identity.SameNative(h.Identity with { Signed=desired,Discount=ResultRate(h.Identity,desired) }) ||
+        if(!after.Identity.SameNative(expected) ||
             !after.Value.Equals(h.Value) || !after.UnselectedAmounts.SequenceEqual(h.UnselectedAmounts) ||
             original.NativeLinesDigest!=SqlActLifecycleCommand.ReadNativeDeletionLines(
                 conn,tx,h.ActId,original.LineCount))
             throw new InvalidDataException("Signature changed an unjournaled dependency.");
         // Native lines alone cannot detect an audit-trigger change to a reviewed
         // estimate row, system, issued quantity or act requisites. Reuse the
-        // ordinary readers under the same transaction before publishing receipt.
+        // ordinary readers under the same transaction, after recording the journal.
         var afterDetails=SqlServerActs.ReadDetails(conn,h.ActId,transaction:tx,rehearsalSchema:32);
         var afterSheet=SqlServerActs.ActSheet(conn,h.ActId,h.Identity.ContractId,
             snapshotForm:after.Identity.Form,transaction:tx);
@@ -257,8 +274,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
                 draftInfo,afterDetails,afterSheet);
             RequireEditableDraft(draft,after.Identity);
         }
-        return new(intent,intent.Changes.Select(change=>new SqlWriteAppliedChange(change.Target,change.Expected,
-            change.Target==Target(h.ActId)?SqlWriteValue.From(after.Identity.Signed):SqlWriteValue.From(after.Identity.Discount))));
+        return receipt;
     }
 
     private void RequireEditableDraft(SqlActAdjustmentCommand.Original draft,SqlActChargeOriginal.Scope expected)

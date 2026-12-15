@@ -211,6 +211,9 @@ public static partial class SqlServerDatabase
             JOIN dbo.catalog_items ci ON ci.id=m.catalog_id AND ci.[key]=expected.[key]
             LEFT JOIN #made parent ON parent.idx=expected.parent_idx
             WHERE p.stage_src IS NULL AND p.source_row IS NULL AND p.out_of_kp=0
+              -- Both copy INSERTs write N''; trigger-created metadata can change
+              -- the position kind (such as an area summary) without changing its ID.
+              AND p.extra_json IS NOT NULL AND DATALENGTH(p.extra_json)=0
               AND ((expected.parent_idx IS NULL AND p.parent_id IS NULL)
                 OR (expected.parent_idx IS NOT NULL AND p.parent_id=parent.id))
               -- Compare against the exact normalized copy batch, including nullable
