@@ -227,6 +227,32 @@ public sealed class SqlActQuantityPeerEvidenceTests
     }
 
     [Fact]
+    public void ReceiptRatesUseFrozenNativeSourcesAndRestoreHistoricalRates()
+    {
+        var row=new SqlActQuantityCommand.Row(7,31,3,
+            SqlWriteValue.From(4d),SqlWriteValue.From(8d),
+            SqlWriteValue.From(15d),SqlWriteValue.From(12d));
+        var desired=new Dictionary<SqlWriteTarget,SqlWriteValue>
+        {
+            [row.Target]=SqlWriteValue.From(5d)
+        };
+        Assert.Equal((row.Price,row.WorkPrice),row.ReceiptRates(desired));
+        var historical=row with {HistoricalPrice=Math.BitIncrement(15d),HistoricalWorkPrice=-0d};
+        var expected=(SqlWriteValue.From(historical.HistoricalPrice),SqlWriteValue.From(historical.HistoricalWorkPrice));
+        Assert.Equal(expected,historical.ReceiptRates(desired));
+        Assert.False(expected.Item2.MatchesNative(0d));
+        desired[row.Target]=SqlWriteValue.From(null);
+        Assert.Equal(((SqlWriteValue?)null,(SqlWriteValue?)null),historical.ReceiptRates(desired));
+        desired[row.Target]=SqlWriteValue.From(4d);
+        desired[row.HistoricalPriceTarget]=expected.Item1;
+        desired[row.HistoricalWorkTarget]=expected.Item2;
+        Assert.Equal(expected,(row with {Quantity=SqlWriteValue.From(null)}).ReceiptRates(desired));
+        desired[row.HistoricalPriceTarget]=SqlWriteValue.From(null);
+        desired[row.HistoricalWorkTarget]=SqlWriteValue.From(null);
+        Assert.Equal((row.Price,row.WorkPrice),row.ReceiptRates(desired));
+    }
+
+    [Fact]
     public void RowHistoricalChangesKeepExactNativeBitsAndClearOnLineDeletion()
     {
         var price = Math.BitIncrement(15d);
