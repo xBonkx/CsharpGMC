@@ -157,15 +157,20 @@ public partial class EstimateView
             _scopedMaterialsCursor is not { } cursor || _scopedCursor is not { } owner ||
             !cursor.IsCompletedContinuationOf(owner) ||
             _materialsFeedObserved?.IsCompletedContinuationOf(cursor) != true ||
-            row.IsSystemHeader || row.IsSub || row.IsWork ||
+            row.IsSystemHeader || row.IsWork ||
+            row.IsSub && field is not ("cost_note" or "cost_color") ||
             MaterialsGrid?.Items.Contains(row) != true || _scopedMaterialsCells is not { } originals)
             return null;
 
         bool Eligible(long id)
         {
             if (id <= 0 || !_materialsById.TryGetValue(id, out var source) ||
-                source.ParentId is not null || source.Work || source.IsAreaSummary) return false;
-            if (field is not ("cost_note" or "cost_color")) return originals.Numbers.ContainsKey((id, field));
+                source.Work || source.IsAreaSummary) return false;
+            if (field is not ("cost_note" or "cost_color"))
+                return source.ParentId is null && originals.Numbers.ContainsKey((id, field));
+            if (source.ParentId is long parent &&
+                (!_materialsById.TryGetValue(parent, out var root) || root.ParentId is not null ||
+                 root.SystemId != source.SystemId)) return false;
             if (!originals.AdditionalText.TryGetValue((id, field), out var original)) return false;
             // Keep SQL NULL distinct in the original and the inverse; only
             // the displayed projection maps NULL to empty text.
@@ -178,6 +183,7 @@ public partial class EstimateView
 
         if (!row.IsGroup)
             return Eligible(row.PositionId) && Equals(row.Source, _materialsById[row.PositionId]) &&
+                row.IsSub == (_materialsById[row.PositionId].ParentId is not null) &&
                 (field != "cost_note" || string.Equals(row.NoteText, _materialsById[row.PositionId].CostNote, StringComparison.Ordinal))
                 ? new[] { row.PositionId } : null;
 
@@ -295,7 +301,9 @@ public partial class EstimateView
             data.Positions.Where(p => p.ParentId is null && !p.Work && !p.IsAreaSummary).Select(p => p.Id),
             data.Locked ? SqlPositionFeedFields.PurchasePrice :
                 SqlPositionFeedFields.Quantity | SqlPositionFeedFields.SalePrice | SqlPositionFeedFields.PurchasePrice,
-            token, includeCostNote: true, expectedEpoch: cursor.ProtocolEpoch);
+            token, includeCostNote: true, expectedEpoch: cursor.ProtocolEpoch,
+            costTextIds: data.Positions.Where(p => p.ParentId is not null && !p.Work && !p.IsAreaSummary)
+                .Select(p => p.Id));
 
     private bool MaterialsWriteContextCurrent => ActiveEstimateWriter() &&
         _visibleEstimateMode == "materials" && !_cellSaveQueue.Blocked &&
