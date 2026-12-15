@@ -123,6 +123,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(extraDeletion.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlActExtraCommand { RequiresTerminalEditMove: true } extraEditMove)
                 return (SqlWriteJournalResult.Recorded(extraEditMove.ApplyAndRecordEditMove(conn, tx, intent)), false);
+            if (adapter is SqlActExtraCommand { RequiresTerminalClone: true } extraClone)
+                return (SqlWriteJournalResult.Recorded(extraClone.ApplyAndRecordClone(conn, tx, intent)), false);
             if (adapter is SqlSmrModeCommand { RequiresTerminalProof: true } smrMode)
                 return (SqlWriteJournalResult.Recorded(smrMode.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlServerWorkspace.SqlObjectHeaderCommand { IsEmptyMode: true } emptyMode)

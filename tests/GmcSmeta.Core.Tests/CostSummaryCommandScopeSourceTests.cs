@@ -207,7 +207,7 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.Contains("transfer.CreateInverse(_scopedSession, previous.Result, operation)", history);
         var nativeRead = Source("Db/SqlSystemSmrTransfer.cs", "GmcSmeta.Core");
         Assert.Contains("if (directSystemId is not null && tx.IsolationLevel == IsolationLevel.ReadCommitted)\n            includeTransportNote = true;", nativeRead.Replace("\r\n", "\n"));
-        Assert.Contains("ReadCurrentResult(reader, contractId, token, schema32Fixture, includeTransportNote)", nativeRead);
+        Assert.Contains("ReadCurrentResult(reader, contractId, token, schema32Fixture,\n                includeTransportNote, legalDocument: legalDirect)", nativeRead.Replace("\r\n", "\n"));
         var writer = Source("Db/SqlSystemSmrTransferCommand.cs", "GmcSmeta.Core");
         var directWrite = writer[writer.IndexOf("private SqlWriteReceipt ApplyDirect", StringComparison.Ordinal)..];
         var audit = directWrite.IndexOf("SqlSmrModeCommand.ApplyModeAndAudit", StringComparison.Ordinal);
