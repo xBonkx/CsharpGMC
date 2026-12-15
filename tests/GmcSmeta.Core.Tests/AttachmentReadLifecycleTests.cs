@@ -36,7 +36,8 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, _scopedLaunchCursor)", source);
         Assert.Contains("ReferenceEquals(original, _scopedBasis)", source);
         Assert.Contains("SqlAttachmentRegisterCommand.CreateOwnedSchema32", source);
-        Assert.Contains("queue.EnqueueScoped(prepared, _writeOrder.Reserve())", source);
+        Assert.Contains("reservation = _writeOrder.Reserve();", source);
+        Assert.Contains("queue.EnqueueScoped(prepared, reservation)", source);
         Assert.Contains("await queue.SealScopedAndDrainAsync()", source);
         Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32", source);
         Assert.Contains("SqlWriteReceipt.IsConfirmed(_writeSession", source);
@@ -47,6 +48,16 @@ public sealed class AttachmentReadLifecycleTests
         var submit = source.IndexOf("private async Task SubmitScopedAsync", StringComparison.Ordinal);
         var retained = source.IndexOf("private static string RetainedAttachmentPaths", submit, StringComparison.Ordinal);
         var recovery = source[submit..retained];
+        var reserve = recovery.IndexOf("reservation = _writeOrder.Reserve();", StringComparison.Ordinal);
+        var enqueue = recovery.IndexOf("queue.EnqueueScoped(prepared, reservation)", StringComparison.Ordinal);
+        var discard = recovery.IndexOf("reservation?.DiscardIfUnused();", StringComparison.Ordinal);
+        var admission = recovery.IndexOf("if (reservation is null || !reservation.HasQueueAdmission)", StringComparison.Ordinal);
+        var clearUnsent = recovery.IndexOf("_pendingWrite = null;", admission, StringComparison.Ordinal);
+        var drain = recovery.IndexOf("finally { await queue.SealScopedAndDrainAsync(); }", StringComparison.Ordinal);
+        Assert.True(reserve >= 0 && enqueue > reserve && discard > enqueue &&
+            admission > discard && clearUnsent > admission && drain > clearUnsent);
+        Assert.Contains("throw;", recovery[clearUnsent..drain]);
+        Assert.DoesNotContain("reservation.Dispose()", recovery);
         var queried = recovery.IndexOf("var queriedJournal = ack.UnknownCommit", StringComparison.Ordinal);
         var reconcile = recovery.IndexOf("if (queriedJournal)", StringComparison.Ordinal);
         var dispose = recovery.IndexOf("AttachmentFileRecovery.Disposition(result, queriedJournal)", StringComparison.Ordinal);
