@@ -129,7 +129,8 @@ public partial class ActsEditorView
                 ? basis.LegalScope is null ? "" : "\nАкт будет исключён из сохранённого порядка КС-3."
                 : $"\nАкт будет удалён из сохранённой КС-3 № {group}.";
             if(extras is not null)
-                membership+=$"\nДоппозиции: {extras.Ids.Count}. Общие позиции останутся в других актах.";
+                membership+=$"\nДоппозиции: {extras.Ids.Count}. Общие позиции останутся в других актах."+
+                    (extras.Positions.Any(p=>p.RetainOnDelete) ? "\nПозиции с закупками, выдачей или комплектующими сохранятся." : "");
             if(!StyledMessageBox.ConfirmDelete(System.Windows.Window.GetWindow(this),"Удаление КС-2",
                 $"Удалить КС-2 № {act.Number} от {act.Date:dd.MM.yyyy}?"+membership+"\n\n"+
                 "Объёмы вернутся в остаток. Восстановление акта не предусмотрено.")) return;
