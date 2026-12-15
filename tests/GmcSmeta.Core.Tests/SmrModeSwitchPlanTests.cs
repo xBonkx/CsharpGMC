@@ -121,14 +121,7 @@ public sealed class SmrModeSwitchPlanTests
     {
         static string Proof(long id, double? qty, double? price, double? sell, string? formula) =>
             SqlWriteFingerprint.ComputeEvidence(w =>
-            {
-                w.Write(id);
-                w.Write(7L);
-                SqlWriteBinaryCodec.Scalar(w, SqlWriteValue.From(qty));
-                SqlWriteBinaryCodec.Scalar(w, SqlWriteValue.From(price));
-                SqlWriteBinaryCodec.Scalar(w, SqlWriteValue.From(sell));
-                SqlWriteBinaryCodec.Scalar(w, SqlWriteValue.From(formula));
-            });
+                SqlServerSmrMode.WriteNativeRootProof(w,id,7L,qty,price,sell,formula));
         var original=Proof(11,2,0,null,"{}");
         Assert.Equal(original,Proof(11,2,0,null,"{}"));
         Assert.NotEqual(original,Proof(12,2,0,null,"{}"));
