@@ -72,7 +72,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             {
                 new(new(SqlWriteEntity.Act,h.ActId,"exists"),SqlWriteValue.From(true),SqlWriteValue.From(false))
             };
-            var dependencies=h.Dependencies().Append(new(SqlActChargeCommand.Target(h),h.Value))
+            var dependencies=h.Dependencies(bindGrossAdjustment:true).Append(new(SqlActChargeCommand.Target(h),h.Value))
                 .Concat(SqlActChargeOriginal.UnselectedFields([h.Field]).Select((field,index)=>
                     new SqlWriteExpectation(new(SqlWriteEntity.Act,h.ActId,SqlActChargeOriginal.Column(field)),
                         h.UnselectedAmounts[index])))
@@ -274,10 +274,8 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     internal static SqlActSignatureCommand.Original CaptureDeletionEvidence(SqlConnection conn,SqlTransaction tx,
         SqlActSignatureCommand.Original original,CancellationToken token=default)
     {
+        RequireDeletionEligibility(original);
         var h=original.Header;
-        if(h.Identity.Signed) throw new SqlWriteDependencyException("Подписанный акт удалить нельзя.");
-        if(original.GrossAdjustmentCents!=0)
-            throw new SqlWriteDependencyException("Удаление акта с ненулевой корректировкой не подключено.");
         var legal=original.LegalScope;
         if(legal is null && SqlServerKsExplicitGroups.ReadActOrder(conn,tx,h.Identity.AgreementId,token)
             .Values.Any(ids=>ids.Contains(h.ActId)))
@@ -286,10 +284,31 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             conn,tx,h.ActId,original.LineCount,token) };
     }
 
+    private static void RequireDeletionEligibility(SqlActSignatureCommand.Original original)
+    {
+        var identity=original.Header.Identity;
+        if(identity.Signed) throw new SqlWriteDependencyException("Подписанный акт удалить нельзя.");
+        if(original.GrossAdjustmentCents!=identity.GrossAdjustmentCents)
+            throw new SqlWriteDependencyException("Нет точной корректировки удаляемого акта.");
+        if(identity.SpecialForm is { } form)
+        {
+            // Use the same exact tag/financial evidence already admitted by the
+            // signature reader. Do not infer eligibility from a form caption.
+            if(SqlActChargeOriginal.RequireSpecialForm(identity.Form,form.Id,form.Key,form.Rules,
+                BitConverter.Int64BitsToDouble(form.VatRateBits),form.RowsExact)!=form)
+                throw new SqlWriteDependencyException("Нет точных правил удаляемой особой формы КС.");
+        }
+        else if(identity.Form.Length!=0 || original.GrossAdjustmentCents!=0)
+            throw new SqlWriteDependencyException("Удаление акта вне проверенного финансового состава не подключено.");
+    }
+
     private static void RequireDeletionOriginal(SqlActSignatureCommand.Original displayed,SqlActSignatureCommand.Original current)
     {
+        RequireDeletionEligibility(current);
         var h=displayed.Header;
-        if(current.Header.Identity!=h.Identity || current.Header.Identity.Signed ||
+        if(!current.Header.Identity.SameNative(h.Identity) || current.Header.ActId!=h.ActId ||
+            current.GrossAdjustmentCents!=displayed.GrossAdjustmentCents ||
+            current.LineCount!=displayed.LineCount ||
             !current.Header.Value.Equals(h.Value) ||
             !current.Header.UnselectedAmounts.SequenceEqual(h.UnselectedAmounts) ||
             current.Digest!=displayed.Digest || current.HasExtras!=displayed.HasExtras)
@@ -315,15 +334,37 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     {
         ArgumentNullException.ThrowIfNull(original);
         if(original.Header.Identity.Signed) throw new ArgumentException("Подписанный акт удалить нельзя.");
-        // Signature admits an exact special form; deletion eligibility is a
-        // separate criterion and stays on the ordinary form route.
-        if(original.Header.Identity.SpecialForm is not null || original.Header.Identity.Form.Length!=0)
-            throw new SqlWriteDependencyException("Удаление КС особой формы пока не подключено.");
+        RequireDeletionEligibility(original);
         if(original.DeletionLinesDigest is null)
             throw new SqlWriteDependencyException("Нет точного исходного состава строк удаляемой КС-2.");
         if(original.HasExtras!=(extraCascade is not null))
             throw new SqlWriteDependencyException("Удаление целого акта с доппозициями требует подтверждённого состава каскада.");
         return new(nonce,null,original,null,operation,session,extraCascade);
+    }
+
+    private static void RequireSurvivingSpecialForm(SqlConnection conn,SqlTransaction tx,
+        SqlActChargeOriginal.Scope identity,SqlActChargeOriginal.FormEvidence expected)
+    {
+        // The act is gone: its rows_exact was checked before DML. The contract
+        // and tag survive, so prove their native form, rules and VAT after
+        // the cascade and audit; rounded legal totals cannot prove this.
+        using var command=new SqlCommand("""
+            SELECT TOP(2) c.form,ft.id,ft.[key],
+                CASE WHEN DATALENGTH(ft.rules)<=@maxTextBytes THEN ft.rules END,c.vat_rate
+            FROM dbo.contracts c
+            LEFT JOIN dbo.tags ft ON DATALENGTH(c.form)>0 AND ft.[key]=c.form
+              AND DATALENGTH(ft.[key])=DATALENGTH(c.form)
+              AND ft.[key] COLLATE Latin1_General_100_BIN2=c.form COLLATE Latin1_General_100_BIN2
+            WHERE c.id=@cid
+            """,conn,tx);
+        command.Parameters.Add("@cid",SqlDbType.BigInt).Value=identity.ContractId;
+        command.Parameters.Add("@maxTextBytes",SqlDbType.Int).Value=SqlWriteBinaryCodec.MaxTextLength * sizeof(char);
+        using var reader=command.ExecuteReader();
+        if(!reader.Read() || Enumerable.Range(0,5).Any(reader.IsDBNull) ||
+            SqlActChargeOriginal.RequireSpecialForm(reader.GetString(0),SqlInteger.ReadInt64(reader,1),
+                reader.GetString(2),reader.GetString(3),reader.GetDouble(4),expected.RowsExact)!=expected ||
+            reader.Read() || reader.NextResult())
+            throw new SqlWriteDependencyException("Удаление КС-2 изменило исходную особую форму, тег или НДС.");
     }
 
     internal static string CreationMarker(Guid operation)=>" [S-01:"+operation.ToString("N")+"]";
@@ -526,6 +567,8 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 if(SqlInteger.RequireInt64(gone.ExecuteScalar())!=0)
                     throw new InvalidDataException("Удаление КС-2 не подтверждено.");
             }
+            if(h.Identity.SpecialForm is { } special)
+                RequireSurvivingSpecialForm(conn,tx,h.Identity,special);
             SqlActExtraCommand.DeletionCascade? extrasAfter=null;
             if(extraCascade is not null)
             {
