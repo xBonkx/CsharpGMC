@@ -99,6 +99,8 @@ public static class SqlWriteExecutor
             adapter.Validate(conn, tx, intent);
             if (adapter is SqlSectionCreateCommand creation)
                 return (SqlWriteJournalResult.Recorded(creation.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlProcurementFieldCommand { IsMaterialInvoiceFact: true } fact)
+                return (SqlWriteJournalResult.Recorded(fact.ApplyAndRecord(conn, tx, intent)), false);
             var receipt = adapter.Apply(conn, tx, intent);
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
             if (adapter is SqlServerProcurement.OwnedExtraDelete deletion)

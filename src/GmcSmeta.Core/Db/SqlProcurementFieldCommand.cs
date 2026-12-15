@@ -517,7 +517,29 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         field == SqlProcurementField.Supplier && fixtureNonce is not null && capturedChoiceCount > 0 &&
         receipt.Changes.Any(change => !change.Before.Equals(change.After));
 
+    internal bool IsMaterialInvoiceFact => materialInvoiceFact;
+
     public SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
+    {
+        if (materialInvoiceFact) throw new InvalidOperationException("Material invoice fact requires terminal journal proof.");
+        return ApplyCore(connection, transaction, intent);
+    }
+
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
+    {
+        if (!materialInvoiceFact) throw new InvalidOperationException("Expected an owned material invoice fact.");
+        var receipt = ApplyCore(connection, transaction, intent);
+        SqlWriteReceiptStore.Record(connection, transaction, intent, receipt);
+
+        // The DML after-image cannot prove eligibility or value after journal triggers.
+        var current = ReadRequestReceiptValues(connection, transaction, ContractId, default);
+        var change = receipt.Changes.Single();
+        if (!current.TryGetValue(change.Target, out var value) || !change.After.Equals(value))
+            throw new SqlWriteDependencyException("Не подтверждён итоговый факт по счёту.");
+        return receipt;
+    }
+
+    private SqlWriteReceipt ApplyCore(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
         RequireIntent(intent);
         var receipt=SqlProcurementFieldSql.Apply(connection, transaction, intent, originals);
@@ -537,15 +559,6 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         }
         else if (RequiresOwnedSupplierReadback(Field, FixtureNonce, receipt, supplierChoices.Length))
             SqlSupplierChoice.RequireCurrent(connection, transaction, supplierChoices);
-        if (materialInvoiceFact)
-        {
-            // Recheck the eligible origin and native scalar after the audit
-            // trigger, not just the procurement UPDATE's scalar after-image.
-            var current = ReadRequestReceiptValues(connection, transaction, ContractId, default);
-            var change = receipt.Changes.Single();
-            if (!current.TryGetValue(change.Target, out var value) || !change.After.Equals(value))
-                throw new SqlWriteDependencyException("Не подтверждён итоговый факт по счёту.");
-        }
         return receipt;
     }
 }

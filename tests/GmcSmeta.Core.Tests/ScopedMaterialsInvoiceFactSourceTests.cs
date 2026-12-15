@@ -38,6 +38,28 @@ public sealed class ScopedMaterialsInvoiceFactSourceTests
     }
 
     [Fact]
+    public void InvoiceFactRequiresTerminalJournalProofOnTheStandaloneExecutor()
+    {
+        var executor = Source("Core/Db/SqlWriteExecutor.cs");
+        Assert.Contains("adapter is SqlProcurementFieldCommand { IsMaterialInvoiceFact: true } fact", executor);
+        Assert.Contains("SqlWriteJournalResult.Recorded(fact.ApplyAndRecord(conn, tx, intent))", executor);
+        var command = Source("Core/Db/SqlProcurementFieldCommand.cs");
+        var direct = command[command.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal)..];
+        var terminal = direct.IndexOf("internal SqlWriteReceipt ApplyAndRecord(", StringComparison.Ordinal);
+        Assert.True(terminal >= 0);
+        Assert.Contains("if (materialInvoiceFact) throw", direct[..terminal]);
+        var end = direct.IndexOf("private SqlWriteReceipt ApplyCore(", StringComparison.Ordinal);
+        Assert.True(end > terminal);
+        var route = direct[terminal..end];
+        var apply = route.IndexOf("ApplyCore(connection, transaction, intent)", StringComparison.Ordinal);
+        var record = route.IndexOf("SqlWriteReceiptStore.Record(connection, transaction, intent, receipt)", StringComparison.Ordinal);
+        var verify = route.IndexOf("ReadRequestReceiptValues(connection, transaction, ContractId, default)", StringComparison.Ordinal);
+        Assert.True(apply >= 0 && apply < record && record < verify);
+        Assert.Single(route.Split("ReadRequestReceiptValues(", StringSplitOptions.None).Skip(1));
+        Assert.Contains("!change.After.Equals(value)", route);
+    }
+
+    [Fact]
     public void SharedSqlProjectionKeepsTheWideSupplierRowButCannotReturnAnIneligibleFact()
     {
         var reader = Source("Core/Db/SqlPlainPositionRead.cs");

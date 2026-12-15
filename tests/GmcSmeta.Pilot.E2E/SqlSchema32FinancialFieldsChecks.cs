@@ -586,6 +586,49 @@ internal static class SqlSchema32FinancialFieldsChecks
         PV(SqlProcurementField.FactCost,123.5d);
         Pass("s1_schema32_procurement_cost_own_history_preserves_note_invoice");
 
+        var materialFactBefore=P(id,SqlProcurementField.FactCost);
+        var materialFactFault=SqlProcurementFieldCommand.CreateOwnedMaterialInvoiceFact(nonce,
+            materialFactBefore,Guid.NewGuid(),session,"124.25");
+        var materialFactPrepared=SqlWriteExecutor.Prepare(materialFactFault.Intent,materialFactFault);
+        using(var factConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var factTx=factConn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(factConn,factTx,nonce);
+            var prior=SqlWritePreparation.Read(factConn,factTx,materialFactPrepared.ExecutionScope,
+                materialFactFault.Intent,admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Material fact fault needs a fresh operation.");
+            materialFactFault.Validate(factConn,factTx,materialFactFault.Intent);
+            using var trigger=new SqlCommand(FormattableString.Invariant($"""
+                CREATE TRIGGER dbo.s1_fixture_material_fact_journal ON dbo.gmc_write_operations AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE dbo.procurement SET cost_price=124.5 WHERE id={materialFactBefore.ProcurementId}
+                        AND EXISTS(SELECT 1 FROM inserted WHERE operation_id='{materialFactFault.Intent.OperationId:D}');
+                END;
+                """),factConn,factTx);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=materialFactFault.ApplyAndRecord(factConn,factTx,materialFactFault.Intent); }
+            catch(SqlWriteDependencyException ex) when(ex.Message=="Не подтверждён итоговый факт по счёту.")
+            {
+                refused=SqlWriteReceiptStore.Lookup(factConn,factTx,materialFactFault.Intent).State==
+                    SqlWriteJournalState.Recorded;
+            }
+            finally { factTx.Rollback(); }
+            Check(refused,"Material fact accepted changed data after the exact journal insert.");
+        }
+        Check(P(id,SqlProcurementField.FactCost).SameEvidence(materialFactBefore),
+            "Faulted material fact changed the original despite rollback.");
+        var materialFactRetry=SaveP(materialFactFault);
+        Check(!materialFactRetry.AlreadyRecorded,"Faulted material fact left a durable receipt.");
+        PV(SqlProcurementField.FactCost,124.25d);
+        SaveP(materialFactFault.CreateInverse(session,materialFactRetry,Guid.NewGuid()));
+        Check(P(id,SqlProcurementField.FactCost).SameEvidence(materialFactBefore),
+            "Material fact inverse failed to restore the original.");
+        PV(SqlProcurementField.Note,"foreign note");
+        PV(SqlProcurementField.InvoiceRef,"INV-1");
+        Pass("s1_schema32_material_fact_journal_fault_rolls_back_exact_receipt");
+
         // A sparse ACK refresh must retain the old whole-document cursor and
         // unaffected originals, even when a peer writes a different row.
         var deltaBasis=SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs,nonce,contract)
