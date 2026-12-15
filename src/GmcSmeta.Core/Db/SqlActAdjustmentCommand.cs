@@ -105,9 +105,12 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     {
         using var cmd=new SqlCommand("""
             SELECT o.name,c.vat_rate,a.rows_exact,a.ds_no,a.ds_date,a.ds_extra,
-                a.note,a.created_at,a.gross_adjustment_cents
+                a.note,a.created_at,a.gross_adjustment_cents,t.id,t.[key],t.rules
             FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
             JOIN dbo.objects o ON o.id=c.object_id
+            LEFT JOIN dbo.tags t ON t.[key]=c.form
+              AND DATALENGTH(t.[key])=DATALENGTH(c.form)
+              AND t.[key] COLLATE Latin1_General_100_BIN2=c.form COLLATE Latin1_General_100_BIN2
             WHERE a.id=@act AND c.id=@cid AND o.id=@object
             """,conn,tx);
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=act;
@@ -115,14 +118,22 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=identity.ObjectId;
         using var cancel=SqlReadCancellation.Register(cmd,token);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
-        if(!reader.Read() || reader.FieldCount!=9 || reader.IsDBNull(0) ||
+        if(!reader.Read() || reader.FieldCount!=12 || reader.IsDBNull(0) ||
             reader.IsDBNull(1) || reader.IsDBNull(2) || !SupportsForm(identity,reader.GetString(0)))
             throw new SqlWriteDependencyException("Нет точных допустимых реквизитов формы КС.");
         var vat=reader.GetDouble(1);
         var rowsExact=reader.GetBoolean(2);
         if(!double.IsFinite(vat) || vat<0d || vat>100d ||
             identity.SpecialForm is { } form &&
-                (form.VatRateBits!=BitConverter.DoubleToInt64Bits(vat) || form.RowsExact!=rowsExact))
+                (form.VatRateBits!=BitConverter.DoubleToInt64Bits(vat) || form.RowsExact!=rowsExact ||
+                 reader.IsDBNull(9) || reader.IsDBNull(10) || reader.IsDBNull(11) ||
+                 form.Id!=SqlInteger.ReadInt64(reader,9) || form.Key!=reader.GetString(10) ||
+                 form.Rules!=reader.GetString(11)) ||
+            identity.Form.Length==0 && !reader.IsDBNull(9) &&
+                !DiscountPolicy.SupportsDiscount(
+                    KsFinancialPolicy.HasRule(reader.IsDBNull(11)?null:reader.GetString(11),"vat_top"),
+                    KsFinancialPolicy.HasRule(reader.IsDBNull(11)?null:reader.GetString(11),"ks_dns"),
+                    identity.Form,reader.GetString(0)))
             throw new SqlWriteDependencyException("Финансовые правила формы КС изменились.");
         string digest;
         try
