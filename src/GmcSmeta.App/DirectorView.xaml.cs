@@ -190,36 +190,48 @@ public partial class DirectorView : UserControl
                 throw new InvalidOperationException("Дата изменилась во время загрузки. Обновите сводку.");
             if (OwnedNonce is not null)
                 _ownedCursor = data.Cursor ?? throw new InvalidOperationException("Нет подтверждённого снимка S-01.");
-            _snapshots[mode] = data;
             // An unchanged feed only advances its checkpoint. No rebinding.
             if (poll && ReferenceEquals(cached?.Rows, data.Rows))
             {
+                _snapshots[mode] = data;
                 StartupTrace.Mark("director_load_end");
                 return;
             }
             var selected = poll ? (DirectorGrid.SelectedItem as DirectorPreviewRow)?.ObjectId : null;
+            // WPF binding and selection changes can synchronously re-enter navigation.
+            // Do not admit exports/open actions or publish a stale generation mid-rebind.
+            _snapshotReady = false;
+            ExportButton.IsEnabled = false;
+            if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
             DirectorGrid.ItemsSource = data.Rows;
+            if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
             if (selected is long id)
                 DirectorGrid.SelectedItem = data.Rows.FirstOrDefault(row => row.ObjectId == id);
+            if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
             TileTotalValue.Text = Money.Format(data.Total);
             TileClosedValue.Text = $"{Money.Format(data.Closed)}  ·  {Pct(data.Total != 0m ? data.Closed / data.Total * 100m : null)}";
             TileExtraValue.Text = data.Out != 0m ? Money.Format(data.Out) : "нет";
             TileEarnedValue.Text = Money.Format(data.Earned);
-            _snapshotReady = true;
-            ExportButton.IsEnabled = _exportCancellation is null;
             LoadStatus.Text = "";
             LoadStatusPanel.Visibility = Visibility.Collapsed;
+            if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
+            _snapshots[mode] = data;
+            _snapshotReady = true;
+            ExportButton.IsEnabled = _exportCancellation is null;
             StartupTrace.Mark("director_load_end");
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
-            if (poll && !CanPublishOwnedPoll()) return;
+            // During a failed rebind readiness is already false; still revoke
+            // the projection rather than silently ignoring a publication failure.
+            if (poll && _snapshotReady && !CanPublishOwnedPoll()) return;
             _snapshots.Remove(mode);
             _snapshotReady = false;
             ExportButton.IsEnabled = false;
             DirectorGrid.ItemsSource = null;
+            if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
             TileTotalValue.Text = TileClosedValue.Text = TileExtraValue.Text = TileEarnedValue.Text = "—";
             LoadStatus.Text = "Не удалось загрузить сводку: " + ex.Message;
             LoadStatusPanel.Visibility = Visibility.Visible;
