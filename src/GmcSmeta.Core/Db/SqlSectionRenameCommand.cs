@@ -220,10 +220,19 @@ public sealed class SqlSectionRenameCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@time", SqlDbType.DateTime2).Value = DateTime.Now;
         cmd.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
         cmd.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = $"«{current.Name}» → «{change.Desired.Value}»; op={intent.OperationId:N}";
-        using var reader = cmd.ExecuteReader();
-        if (!reader.Read()) throw new InvalidDataException("Missing section rename receipt.");
-        var actual = new SqlWriteAppliedChange(change.Target, SqlWriteValue.From(reader.GetString(0)), SqlWriteValue.From(reader.GetString(1)));
-        if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous section rename receipt.");
-        return new(intent, [actual]);
+        SqlWriteValue before;
+        using (var reader = cmd.ExecuteReader())
+        {
+            if (!reader.Read()) throw new InvalidDataException("Missing section rename receipt.");
+            before = SqlWriteValue.From(reader.GetString(0));
+            if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous section rename receipt.");
+        }
+        // OUTPUT inserted precedes AFTER triggers, including the audit's.
+        // Reuse the exact original reader while still in the transaction.
+        var confirmed = SqlSectionRenameOriginal.Read(conn, tx, original.ContractId, original.SystemId,
+            schema32Fixture: FixtureNonce is not null);
+        if (!original.SameScope(confirmed) || !change.Desired.Equals(SqlWriteValue.From(confirmed.Name)))
+            throw new SqlWriteDependencyException("Exact section rename readback failed.");
+        return new(intent, [new(change.Target, before, SqlWriteValue.From(confirmed.Name))]);
     }
 }

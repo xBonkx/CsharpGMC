@@ -337,7 +337,13 @@ internal sealed partial class SqlSectionOrderCommand : ISqlWriteAdapter
         var current=SqlSectionOrderOriginal.Read(conn,tx,original.ContractId);
         if(!original.SameScope(current)) throw new SqlWriteDependencyException("Section membership, parent or order changed.");
         if(intent.Changes.Any(c=>c.Target.Field=="parent_id")) return ApplyReparent(conn,tx,intent);
-        return SqlScopedOrderWrite.Apply(conn,tx,intent,SqlWriteEntity.System,original.ContractId,
+        var receipt=SqlScopedOrderWrite.Apply(conn,tx,intent,SqlWriteEntity.System,original.ContractId,
             original.ContractId,original.Identity.ObjectId);
+        // No-op commands already proved the complete original and ran no DML.
+        // For real writes, prove all native rows including unchanged siblings.
+        if(receipt.Changes.Any(c=>!c.Before.Equals(c.After)) &&
+            !original.Advance(receipt).SameScope(SqlSectionOrderOriginal.Read(conn,tx,original.ContractId)))
+            throw new SqlWriteDependencyException("Exact section order readback failed.");
+        return receipt;
     }
 }

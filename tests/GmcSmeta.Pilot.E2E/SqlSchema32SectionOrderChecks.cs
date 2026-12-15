@@ -126,6 +126,60 @@ internal static class SqlSchema32SectionOrderChecks
         Check(SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,stale.Intent).State==SqlWriteExecutionState.ConfirmedFenced &&
             Execute(stale).State==SqlWriteExecutionState.ConfirmedFenced,"Stale reorder replayed.");
         Pass("s1_schema32_section_order_peer_overlap_refuses_whole_tree_and_fences");
+
+        // Admit normally, then inject an audit trigger only within a rollback-only
+        // owned transaction. Verify the adapter, not rejection by the outer guard.
+        void AuditFault(ISqlWriteAdapter adapter,SqlWriteIntent intent,string body,string expectedError)
+        {
+            var prepared=SqlWriteExecutor.Prepare(intent,adapter);
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            Check(SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,prepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,
+                "Section audit fault requires a fresh admitted operation.");
+            using var trigger=new SqlCommand("CREATE TRIGGER dbo.s1_fixture_section_after_audit ON dbo.change_log AFTER INSERT AS BEGIN SET NOCOUNT ON; "+body+" END;",conn,tx);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=adapter.Apply(conn,tx,intent); }
+            catch(Exception ex) when(ex.Message==expectedError) { refused=true; }
+            finally { tx.Rollback(); }
+            Check(refused,"Section adapter accepted audit mutation.");
+        }
+        var faultBasis=Await(SqlSectionRenameOriginal.CaptureOwnedSchema32Async(cs,nonce,contract,roots[0].Id));
+        var faultRename=SqlSectionRenameCommand.CreateOwnedSchema32(nonce,faultBasis,Guid.NewGuid(),session,"section fault target");
+        var rootLiteral=roots[0].Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        AuditFault(faultRename,faultRename.Intent,
+            $"UPDATE dbo.systems SET name=N'section fault target ' WHERE id={rootLiteral} AND EXISTS(SELECT 1 FROM inserted WHERE entity=N'system' AND action=N'rename' AND entity_id={rootLiteral});",
+            "Exact section rename readback failed.");
+        Check(Await(SqlSectionRenameOriginal.CaptureOwnedSchema32Async(cs,nonce,contract,roots[0].Id)).Name==faultBasis.Name,
+            "Faulted rename changed native name.");
+        var renameRetry=SqlWriteExecutor.Execute(cs,faultRename.Intent,faultRename);
+        Check(SqlWriteReceipt.IsConfirmed(session,faultRename.Intent,renameRetry)&&!renameRetry.AlreadyRecorded,
+            "Faulted rename left a receipt.");
+        var renameUndo=faultRename.CreateInverse(session,renameRetry,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,renameUndo.Intent,SqlWriteExecutor.Execute(cs,renameUndo.Intent,renameUndo)),
+            "Fault rename inverse failed.");
+
+        var faultOrder=Make(Capture(),reordered);
+        var changedTarget=faultOrder.Intent.Changes.First(c=>!c.Expected.Equals(c.Desired)).Target.Id;
+        var changedLiteral=changedTarget.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        AuditFault(faultOrder,faultOrder.Intent,
+            $"UPDATE dbo.systems SET [order]=[order]+100 WHERE id={changedLiteral} AND EXISTS(SELECT 1 FROM inserted WHERE entity=N'system' AND action=N'reorder');",
+            "Actual receipt does not match the exact submitted command.");
+        Check(Capture().Entries.SequenceEqual(before),"Faulted reorder changed original tree.");
+        // A structural dependency can change even if all order targets match.
+        var childLiteral=children[0].Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var otherRootLiteral=roots[1].Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        AuditFault(faultOrder,faultOrder.Intent,
+            $"UPDATE dbo.systems SET parent_id={otherRootLiteral} WHERE id={childLiteral} AND EXISTS(SELECT 1 FROM inserted WHERE entity=N'system' AND action=N'reorder');",
+            "Exact section order readback failed.");
+        Check(Capture().Entries.SequenceEqual(before),"Faulted hierarchy proof changed original tree.");
+        var orderRetry=Applied(faultOrder);
+        Check(!orderRetry.AlreadyRecorded,"Faulted order left a receipt.");
+        Applied(faultOrder.CreateInverse(session,orderRetry,Guid.NewGuid()));
+        Check(Capture().Entries.SequenceEqual(before),"Faulted order inverse lost exact tree.");
+        Pass("s1_schema32_section_rename_and_order_reject_post_audit_mutation");
         // Exercise the new maximum in the same owned fixture, without changing
         // the original four-section layout needed by the position-order scenario.
         var count=SqlSectionOrderOriginal.MaxSections-before.Length;

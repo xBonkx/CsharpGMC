@@ -66,7 +66,7 @@ public partial class EstimateView
                 throw new SqlWriteDependencyException("Раздел изменился. Обновите смету.");
             var prompt = new PromptDialog("Переименовать раздел", "Наименование раздела", original.Name)
                 { Owner = Window.GetWindow(this) };
-            if (prompt.ShowDialog() != true || prompt.Value.Trim() == original.Name) return;
+            if (prompt.ShowDialog() != true || prompt.RawValue == original.Name || prompt.Value == original.Name) return;
             if (!ScopedStructureReady(snapshot, new[] { row }, reorder: false))
                 throw new SqlWriteDependencyException("Выделение или смета изменились.");
             var command = SqlSectionRenameCommand.CreateOwnedSchema32(nonce, original,

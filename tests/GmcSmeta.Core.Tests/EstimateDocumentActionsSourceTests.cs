@@ -185,6 +185,7 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("SqlSectionOrderOriginal.MatchesDisplayedTree", structure);
         Assert.Contains("captureNativeSectionOrders: true", scoped);
         Assert.Contains("SqlSectionRenameOriginal.FromDisplayed(_scopedStructureIdentity!, snapshot", structure);
+        Assert.Contains("prompt.RawValue == original.Name", structure);
         Assert.Contains("SqlSectionOrderOriginal.FromDisplayed(_scopedStructureIdentity!, snapshot)", structure);
         Assert.Contains("structureIdentity = SqlSectionOrderOriginal.ReadOwnedIdentity", scoped);
         Assert.DoesNotContain("!selection[0].IsSystem && _scopedArticleOriginal is null", structure);

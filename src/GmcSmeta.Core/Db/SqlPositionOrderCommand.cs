@@ -218,7 +218,11 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
         RequireIntent(intent);
         if(!original.SameScope(SqlPositionOrderOriginal.Read(conn,tx,original.ContractId,original.SystemId)))
             throw new SqlWriteDependencyException("Position membership, parent or order changed.");
-        return SqlScopedOrderWrite.Apply(conn,tx,intent,SqlWriteEntity.Position,original.SystemId,
+        var receipt=SqlScopedOrderWrite.Apply(conn,tx,intent,SqlWriteEntity.Position,original.SystemId,
             original.ContractId,original.Identity.ObjectId);
+        if(receipt.Changes.Any(c=>!c.Before.Equals(c.After)) &&
+            !original.Advance(receipt).SameScope(SqlPositionOrderOriginal.Read(conn,tx,original.ContractId,original.SystemId)))
+            throw new SqlWriteDependencyException("Exact position order readback failed.");
+        return receipt;
     }
 }

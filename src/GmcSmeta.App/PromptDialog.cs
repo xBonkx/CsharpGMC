@@ -9,6 +9,7 @@ namespace GmcSmeta.App;
 public sealed class PromptDialog : Window
 {
     public string Value => Box.Text.Trim();
+    internal string RawValue => Box.Text;
     private readonly TextBox Box;
 
     internal void EnableSupplierCompletion(IEnumerable<string> names, string? connectionString = null) =>

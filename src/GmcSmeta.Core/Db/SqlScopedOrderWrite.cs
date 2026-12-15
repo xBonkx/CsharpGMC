@@ -23,6 +23,14 @@ internal static class SqlScopedOrderWrite
             SqlWriteEntity.Position => " UPDATE p SET [order]=v.next_order OUTPUT inserted.id,deleted.[order],inserted.[order] INTO @actual FROM dbo.positions p JOIN @v v ON p.id=v.id JOIN dbo.systems sy ON sy.id=p.system_id WHERE p.system_id=@membership AND sy.contract_id=@contract AND p.[order]=v.old_order; ",
             _=>throw new ArgumentOutOfRangeException(nameof(entity))
         };
+        // Only the preimage comes from OUTPUT. Read the actual stored order
+        // after both mutation and audit triggers within the same SQL batch.
+        var actualSql=entity switch
+        {
+            SqlWriteEntity.System => "SELECT a.id,a.before_order,sy.[order] FROM @actual a JOIN dbo.systems sy ON sy.id=a.id WHERE sy.contract_id=@membership ORDER BY a.id;",
+            SqlWriteEntity.Position => "SELECT a.id,a.before_order,p.[order] FROM @actual a JOIN dbo.positions p ON p.id=a.id JOIN dbo.systems sy ON sy.id=p.system_id WHERE p.system_id=@membership AND sy.contract_id=@contract ORDER BY a.id;",
+            _=>throw new ArgumentOutOfRangeException(nameof(entity))
+        };
         var changed=intent.Changes.Where(c=>!c.Expected.Equals(c.Desired)).ToArray();
         if(changed.Length==0) return new(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Expected)));
         using var cmd=new SqlCommand { Connection=conn,Transaction=tx };
@@ -79,8 +87,7 @@ internal static class SqlScopedOrderWrite
             INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
             SELECT @time,@user,@entity,id,N'reorder',CONCAT(before_order,N' -> ',after_order,N'; op=',@op),@contract,@object FROM @actual;
             IF @@ROWCOUNT<>(SELECT COUNT(*) FROM @v) THROW 51007,'Section order audit incomplete',1;
-            SELECT id,before_order,after_order FROM @actual ORDER BY id;
-            """;
+            """ + actualSql;
         cmd.CommandText="SET NOCOUNT ON; "+input+
             (bulk ? mutation.Replace("@v","#scoped_order_values",StringComparison.Ordinal)
                 +" DROP TABLE #scoped_order_values;" : mutation);
