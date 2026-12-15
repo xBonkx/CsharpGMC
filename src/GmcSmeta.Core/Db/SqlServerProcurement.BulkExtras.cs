@@ -196,14 +196,25 @@ public static partial class SqlServerProcurement
                     counts[i * 3 + 1] != 1 || counts[i * 3 + 2] != 1)
                     throw new DBConcurrencyException("Удаление позиции, закупки или запись аудита не подтверждены.");
         }
-        foreach (var systemId in systems)
+        // One deterministic, contract-local renumber instead of one SQL
+        // round trip per system. Unique position IDs break ties within each
+        // system; the existing order and NULL handling are unchanged.
+        var systemIds = ExtraIdList(systems);
+        using (var renumber = new SqlCommand(
+            "WITH ordered AS (SELECT p.id, ROW_NUMBER() OVER(PARTITION BY p.system_id ORDER BY p.[order],p.id)-1 AS n " +
+            "FROM dbo.positions p JOIN dbo.systems sy WITH(HOLDLOCK) ON sy.id=p.system_id " +
+            "WHERE sy.contract_id=@contract AND p.system_id IN (" + systemIds + ")) " +
+            "UPDATE p SET [order]=o.n FROM dbo.positions p JOIN ordered o ON o.id=p.id " +
+            "WHERE p.[order] IS NULL OR p.[order]<>o.n", conn, tx))
         {
-            using var renumber = new SqlCommand(
-                "WITH ordered AS (SELECT id, ROW_NUMBER() OVER(ORDER BY [order],id)-1 AS n " +
-                "FROM dbo.positions WHERE system_id=@sys) UPDATE p SET [order]=o.n " +
-                "FROM dbo.positions p JOIN ordered o ON o.id=p.id WHERE p.[order] IS NULL OR p.[order]<>o.n", conn, tx);
-            renumber.Parameters.Add("@sys", SqlDbType.BigInt).Value = systemId;
-            renumber.ExecuteNonQuery();
+            renumber.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+            renumber.Parameters.Add("@systemCount", SqlDbType.Int).Value = systems.Length;
+            // A trigger must not transfer/delete even an emptied system.
+            // Drain the exact DML result and this postcondition before receipt.
+            SqlDmlCount.Execute(renumber,
+                "IF (SELECT COUNT_BIG(*) FROM dbo.systems WITH(HOLDLOCK) " +
+                "WHERE contract_id=@contract AND id IN (" + systemIds + "))<>@systemCount " +
+                "THROW 51000, N'Изменился владелец системы при удалении закупок.', 1;");
         }
         // Verify absence after all DML, not merely the pre-trigger row counts.
         if (!ExtraDeletionAbsent(conn, tx, plan.Select(p => p.Decision.PositionId).ToArray(), default))
