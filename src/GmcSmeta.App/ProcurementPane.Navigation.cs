@@ -373,7 +373,16 @@ public partial class ProcurementPane
         MenuAction(menu, _pendingScopedBuy is null ? "Обновить" : "Сверить запись закупок", ProcurementRefresh_Click, "Refresh");
         if (_scopedBuyNonce is not null)
         {
-            MenuAction(menu, "Номер счёта…", (_, _) => EditScopedBuyInvoice(), enabled: CanEditScopedBuyInvoice());
+            var invoiceBasis = _scopedBuySnapshot;
+            var invoiceSelection = _scopedBuySelectionVersion;
+            MenuAction(menu, "Номер счёта…", (_, _) =>
+            {
+                if (ReferenceEquals(invoiceBasis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
+                    generation == _reloadGeneration && invoiceSelection == _scopedBuySelectionVersion &&
+                    CurrentBuyingSelection(selected) && CanEditScopedBuyInvoice())
+                    EditScopedBuyInvoice();
+                else SetStatus("Данные или выбор изменились. Откройте меню заново.");
+            }, enabled: CanEditScopedBuyInvoice());
             MenuAction(menu, "Отменить мою правку закупок", (_, _) => RunScopedBuyHistory(true), enabled: CanScopedBuyHistory(true));
             MenuAction(menu, "Повторить мою правку закупок", (_, _) => RunScopedBuyHistory(false), enabled: CanScopedBuyHistory(false));
         }

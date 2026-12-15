@@ -576,6 +576,10 @@ public partial class ProcurementPane : UserControl
     private bool _buySelectionQueued;
     private long _scopedBuySelectionVersion;
     private ProcurementPreviewRow? _detailTarget;
+    private (string Replacement, string Responsible, bool Direct)? _publishedBuyDetailInput;
+
+    private (string Replacement, string Responsible, bool Direct) ReadBuyDetailInput() =>
+        (ReplacementDetail.Text, ResponsibleDetail.Text, DirectDetail.IsChecked == true);
 
     private void BuyGrid_SelectionChanged(object sender, SelectedCellsChangedEventArgs e)
     {
@@ -619,12 +623,14 @@ public partial class ProcurementPane : UserControl
                 ? "Выберите одну строку закупки для просмотра истории."
                 : $"По КП: {row.Qty} {row.Unit} · пришло {row.Received} · выдано {row.Issued}";
         _detailTarget = null;
+        _publishedBuyDetailInput = null;
         if (ReplacementDetail is not null)
         {
             ReplacementDetail.Text = row?.Replacement ?? "";
             ResponsibleDetail.Text = row?.Responsible ?? "";
             DirectDetail.IsChecked = row?.DirectToSite ?? false;
             _detailTarget = row;
+            _publishedBuyDetailInput = row is null ? null : ReadBuyDetailInput();
             ReplacementDetail.IsEnabled = ResponsibleDetail.IsEnabled = DirectDetail.IsEnabled = SaveDetailButton.IsEnabled =
                 _snapshotCanWrite && _buyCellSession is null && row is not null && CurrentBuyingRow(row);
         }

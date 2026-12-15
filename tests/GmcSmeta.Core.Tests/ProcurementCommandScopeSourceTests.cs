@@ -186,6 +186,19 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("CurrentDetailTarget(row)", owner);
         Assert.Contains("ReferenceEquals(exact, current)", owner);
         Assert.Contains("EditScopedBuyInvoice", nav);
+        Assert.Contains("_publishedBuyDetailInput = row is null ? null : ReadBuyDetailInput();", Source("GmcSmeta.App/ProcurementPane.xaml.cs"));
+        Assert.Contains("ReadBuyDetailInput() != published", Source("GmcSmeta.App/ProcurementPane.Loading.cs"));
+        Assert.Contains("SqlProcurementFieldPolicy.HasChangedScreenInput", owner);
+        Assert.Contains("displayedInputs[e.Index], inputs[e.Index], _snapshotDay", owner);
+        var invoiceStart = owner.IndexOf("private void EditScopedBuyInvoice()", StringComparison.Ordinal);
+        var invoiceEnd = owner.IndexOf("private bool CanScopedBuyHistory", invoiceStart, StringComparison.Ordinal);
+        var invoice = owner[invoiceStart..invoiceEnd];
+        Assert.Contains("selectionVersion != _scopedBuySelectionVersion", invoice);
+        Assert.Contains("attachment != _attachmentGeneration", invoice);
+        Assert.Contains("generation != _reloadGeneration", invoice);
+        Assert.Contains("if (dialog.Value == exact.InputText.Trim())", invoice);
+        Assert.Contains("invoiceSelection == _scopedBuySelectionVersion", nav);
+        Assert.Contains("ReferenceEquals(invoiceBasis, _scopedBuySnapshot)", nav);
         // R32: toolbar and context menu use the same exact captured group;
         // the modal due-date prompt cannot silently acquire a new baseline.
         var pane = Source("GmcSmeta.App/ProcurementPane.xaml.cs");

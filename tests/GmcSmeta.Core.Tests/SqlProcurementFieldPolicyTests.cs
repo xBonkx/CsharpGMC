@@ -120,6 +120,18 @@ public sealed class SqlProcurementFieldPolicyTests
         Assert.Throws<ArgumentOutOfRangeException>(() => SqlProcurementFieldPolicy.Column((SqlProcurementField)999));
     }
 
+    [Theory]
+    [InlineData(SqlProcurementField.Replacement, "  existing  ", "  existing  ", "  existing  ", false)]
+    [InlineData(SqlProcurementField.Replacement, "first\nsecond", "first\r\nsecond", "first\r\nsecond", false)]
+    [InlineData(SqlProcurementField.Responsible, "existing", "existing", " existing ", false)]
+    [InlineData(SqlProcurementField.Responsible, "  existing  ", "  existing  ", "", true)]
+    [InlineData(SqlProcurementField.InvoiceRef, "A-10 ", "A-10", "A-10", false)]
+    [InlineData(SqlProcurementField.InvoiceRef, "A-10 ", "A-10", "", true)]
+    public void OnlyEditedScreenFieldsBecomeNativeWrites(SqlProcurementField field, string original,
+        string published, string input, bool expected) =>
+        Assert.Equal(expected, SqlProcurementFieldPolicy.HasChangedScreenInput(field,
+            SqlWriteValue.From(original), published, input, Day));
+
     [Fact]
     public void DetailsUseNativeBitAndExactTextWithoutChangingLegacyFeedMask()
     {
