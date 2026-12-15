@@ -177,6 +177,20 @@ public sealed class MaterialsProjectionPolicyTests
         Assert.Equal(150m, values.Markup);
         Assert.Equal(120m, values.Margin);
         Assert.False(values.MarkupWarn);
+
+        // A confirmed actual zero is not missing, even after a plan edit.
+        var actual = P(2, fact: 0m, plan: 30m);
+        var changedPlan = actual with { Plan = 55m };
+        Assert.Equal(0m, MaterialsProjection.Position(changedPlan).UnitCost);
+        Assert.Equal(0m, MaterialsProjection.Position(changedPlan).CostSum);
+        Assert.False(MaterialsProjection.Position(changedPlan).NoCost);
+        var clearedActual = changedPlan with { Fact = null };
+        Assert.Equal(55m, MaterialsProjection.Position(clearedActual).UnitCost);
+        Assert.Equal(110m, MaterialsProjection.Position(clearedActual).CostSum);
+        Assert.Null(MaterialsProjection.Position(clearedActual with { Plan = null }).UnitCost);
+        Assert.True(MaterialsProjection.Position(clearedActual with { Plan = null }).NoCost);
+        Assert.Equal(actual.Supplier, clearedActual.Supplier);
+        Assert.Equal(30m, actual.Plan);
     }
 
     [Fact]
