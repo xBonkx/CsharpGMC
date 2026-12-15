@@ -553,11 +553,24 @@ internal static class SqlSchema32ActChargeChecks
         Check(SqlWriteExecutor.Execute(cs,historicEdit.Intent,historicEdit).State==SqlWriteExecutionState.Rejected,
             "Stale quantity overwrote native price.");
         SeedQuantityPrices(13.125d,2.875d);
-        var freshHistoricEdit=Quantity(HistoricQuantity(),0.5m,session);
+        const decimal preciseHistoricalQty=0.500000123456m;
+        var freshHistoricEdit=Quantity(HistoricQuantity(),preciseHistoricalQty,session);
         var historicEditAck=Queue(freshHistoricEdit);
-        Check(HistoricQuantity().Rows.Single()==(historic.Rows.Single() with {Quantity=SqlWriteValue.From(0.5d)}),
+        Check(HistoricQuantity().Rows.Single()==(historic.Rows.Single() with {Quantity=SqlWriteValue.From((double)preciseHistoricalQty)}),
             "Quantity edit changed native historical prices.");
-        Queue(freshHistoricEdit.CreateInverse(session,historicEditAck,Guid.NewGuid()));
+        var preciseHistorical=HistoricQuantity();
+        var preciseUndo=freshHistoricEdit.CreateInverse(session,historicEditAck,Guid.NewGuid());
+        var preciseUndoAck=Queue(preciseUndo);
+        Check(HistoricQuantity().Rows.SequenceEqual(historic.Rows),"Precise direct quantity inverse lost native prices.");
+        var preciseRedo=preciseUndo.CreateInverse(session,preciseUndoAck,Guid.NewGuid());
+        Queue(preciseRedo);
+        Check(HistoricQuantity().Rows.SequenceEqual(preciseHistorical.Rows),"Precise direct quantity redo lost native amount.");
+        var preciseDelete=Quantity(HistoricQuantity(),0m,session);
+        var preciseDeleteAck=Queue(preciseDelete);
+        Queue(preciseDelete.CreateInverse(session,preciseDeleteAck,Guid.NewGuid()));
+        Check(HistoricQuantity().Rows.SequenceEqual(preciseHistorical.Rows),"Precise historical deletion inverse lost quantity or prices.");
+        Queue(Quantity(HistoricQuantity(),SqlActQuantityCommand.NativeAmount(historic.Rows.Single().Quantity),session));
+        Check(HistoricQuantity().Rows.SequenceEqual(historic.Rows),"Precise historical fixture restoration failed.");
         var historicDelete=Quantity(HistoricQuantity(),0m,session);
         var historicDeleteAck=Queue(historicDelete);
         Check(HistoricQuantity().Rows.Single().Quantity.Value is null &&
