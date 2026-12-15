@@ -42,6 +42,29 @@ public sealed class CostSummaryPresentationTests
     }
 
     [Fact]
+    public void Build_ReusesFinancialArticleClassificationAndUnroundedTotals()
+    {
+        var fixture = Fixture();
+        var data = fixture with { Extra = new List<(string, decimal, decimal, string)>
+        {
+            ("Монтаж", 0.006m, 0m, "works"),
+            ("Материалы", 0.006m, 0m, "mat"),
+            ("Неизвестный вид", 0.005m, 0m, "WORKS"),
+            ("Транспорт", 0.004m, 0m, "trans")
+        }};
+        var rows = CostSummaryPresentation.Build(data);
+        var total = Assert.Single(rows.Where(r => r.IsTotal));
+        Assert.Equal(data.Amounts.MaterialCost, total.MatCost);
+        Assert.Equal(data.Amounts.WorkCost, total.WorkCost);
+        Assert.Equal(data.Amounts.OtherCost, total.OtherCost);
+        Assert.Equal(data.TotalCost, total.TotalCost);
+        Assert.Equal(data.Amounts.PositionSell, total.TotalSell);
+        var unknown = Assert.Single(rows.Where(r => r.IsExtra && r.Name == "Неизвестный вид"));
+        Assert.Equal(0.005m, unknown.OtherCost);
+        Assert.Equal(0m, unknown.WorkCost);
+    }
+
+    [Fact]
     public void Filter_ProvidesSystemSearchMissingAndFoldingWithoutChangingTotals()
     {
         var all = CostSummaryPresentation.Build(Fixture());

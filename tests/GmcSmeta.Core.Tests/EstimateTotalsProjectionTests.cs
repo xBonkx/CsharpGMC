@@ -125,8 +125,13 @@ public sealed class EstimateTotalsProjectionTests
         var next = SqlServerCostTotals.ApplyFinancialAmounts(before, amounts, observed, 0);
         Assert.Equal(observed.Materials, next.Lines[0].Sell);
         Assert.Equal(observed.Smr, next.Lines[1].Sell);
-        Assert.Equal(123.46m, next.Lines[0].Cost);
-        Assert.Equal(234.57m, next.Lines[1].Cost);
+        Assert.Equal(amounts.MaterialCost, next.Lines[0].Cost);
+        Assert.Equal(amounts.WorkCost, next.Lines[1].Cost);
+        Assert.Equal(amounts.TotalCost, next.Lines.Sum(line => line.Cost ?? 0m));
+        // A separate round of each derived article would turn 373.023 into
+        // 373.03, while Summary displays the unrounded sum as 373.02.
+        Assert.Equal("373,02", Money.Format(amounts.TotalCost));
+        Assert.Equal(Money.Format(amounts.TotalCost), Money.Format(next.Lines.Sum(line => line.Cost ?? 0m)));
         Assert.Equal(observed.Total, next.Total);
         Assert.Equal(vatTop ? decimal.Round(observed.Vat, 2) : 0m, next.Vat);
         Assert.Equal(observed.DiscountPercent, next.DiscountPercent);

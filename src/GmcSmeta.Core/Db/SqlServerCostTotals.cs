@@ -122,8 +122,10 @@ public static class SqlServerCostTotals
         if (before.Lines.Count != 7 || before.Lines[0].Key != "mat" || before.Lines[1].Key != "smr")
             throw new InvalidOperationException("Canonical financial lines required.");
         var lines = before.Lines.ToArray();
-        lines[0] = lines[0] with { Cost = decimal.Round(amounts.MaterialCost, 2), Sell = document.Materials };
-        lines[1] = lines[1] with { Cost = decimal.Round(amounts.WorkCost, 2), Sell = document.Smr };
+        // Carry the same amounts as Summary through the subtotal. Rounding
+        // each derived article here loses fractions before the UI adds them.
+        lines[0] = lines[0] with { Cost = amounts.MaterialCost, Sell = document.Materials };
+        lines[1] = lines[1] with { Cost = amounts.WorkCost, Sell = document.Smr };
         var next = before with
         {
             Lines = lines.SequenceEqual(before.Lines) ? before.Lines : Array.AsReadOnly(lines),
@@ -198,11 +200,12 @@ public static class SqlServerCostTotals
             var vat = DisplayVat(totals, vatTop);
             var total = totals?.Total ?? 0m;
 
-            decimal Round2(decimal v) => decimal.Round(v, 2);
+            // Same unrounded derived articles as ApplyFinancialAmounts;
+            // the display formats money only after summing the articles.
             var lines = new List<CostTotalsLine>
             {
-                new("mat", "Материалы", Round2(matCost), totals?.Materials ?? 0m, false, false),
-                new("smr", "СМР (монтаж)", Round2(smrCost), totals?.Smr ?? 0m, false, smrEditable),
+                new("mat", "Материалы", matCost, totals?.Materials ?? 0m, false, false),
+                new("smr", "СМР (монтаж)", smrCost, totals?.Smr ?? 0m, false, smrEditable),
                 new("pnr", "ПНР (пусконаладка)", CostArticleProjection.DisplayCost(pnrCost), pnrAmount, true, !locked),
                 new("trans", "Транспортные", CostArticleProjection.DisplayCost(transportCost), transportAmount, true, !locked),
                 new("consumables", "Расходные материалы", CostArticleProjection.DisplayCost(consumables), null, true, false),
