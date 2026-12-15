@@ -65,8 +65,9 @@ public sealed class SqlObjectHeaderModalSourceTests
         Assert.True(receipt>=0 && proof>receipt && card>proof && continuation>card && publication>continuation && read>publication);
         Assert.Contains("var navigation=matches ? Workspace.ReadScopedObjectNavigation",terminal);
         Assert.Contains("result??=pending.Confirmed;",terminal);
-        Assert.Contains("!queriedJournal && result.State==SqlWriteExecutionState.Rejected",terminal);
-        Assert.Contains("HasConsistentEvidence:true",terminal);
+        Assert.Contains("SqlWriteReceipt.IsConfirmedNonApplication(_objectHeaderSession,command.Intent,result,journalOnly:queriedJournal)",terminal);
+        Assert.Contains("!SqlWriteReceipt.IsConfirmedNonApplication(_objectHeaderSession,command.Intent,result,journalOnly:false)",terminal);
+        Assert.Contains("ack.RequiresScopedReconciliation(_objectHeaderSession,command.Intent)",file);
         Assert.Contains("PublishScopedObjectRows(fresh)",terminal);
         Assert.Contains("ShowObject(fresh.Object,fresh)",terminal);
         Assert.Contains("await ReloadNavigationDataAsync(SameShell)",terminal);
@@ -114,7 +115,7 @@ public sealed class SqlObjectHeaderModalSourceTests
         var start=file.IndexOf("private async Task ResolveOwnedObjectHeaderAsync(",StringComparison.Ordinal);
         Assert.True(start>=0);
         var settled=file[start..];
-        var direct=settled.IndexOf("!queriedJournal && result.State==SqlWriteExecutionState.Rejected",StringComparison.Ordinal);
+        var direct=settled.IndexOf("SqlWriteReceipt.IsConfirmedNonApplication(_objectHeaderSession,command.Intent,result,journalOnly:queriedJournal)",StringComparison.Ordinal);
         var proof=settled.IndexOf("command.IsRejectedHistoryEvidence(result)",StringComparison.Ordinal);
         var clear=settled.IndexOf("ClearOwnedObjectHeaderHistory(pending);",StringComparison.Ordinal);
         var confirm=settled.IndexOf("_objectHeaderPending=pending with {Confirmed=result};",StringComparison.Ordinal);
