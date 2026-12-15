@@ -333,4 +333,32 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("FROM dbo.movements m\" + hold",sql);
     }
 
+
+    [Fact]
+    public void OwnedProcurementCapacityRetainsSharedAtomicAndProviderBudgets()
+    {
+        Assert.Equal(32,SqlProcurementFieldCommand.PositionLimit(false));
+        Assert.Equal(SqlNoteWriteBaseline.MaxRefreshPositions,SqlProcurementFieldCommand.PositionLimit(true));
+        Assert.InRange(SqlProcurementFieldCommand.MaxOwnedPositions,33,SqlServerProcurement.MaxIncrementalBuyRows);
+        // id, position, before, after, two companion values and audit text;
+        // up to four common parameters. VALUES has at most 1000 input rows.
+        Assert.True(7*SqlProcurementFieldCommand.MaxOwnedPositions+4<2100);
+        Assert.True(SqlProcurementFieldCommand.MaxOwnedPositions<=1000);
+        var command=Source("GmcSmeta.Core/Db/SqlProcurementFieldCommand.cs");
+        Assert.Contains("SqlWriteScopeLocks.RequireDomainBudget(scope);",command);
+        Assert.Contains("rows.Length > PositionLimit(fixtureNonce is not null)",command);
+        Assert.Contains("originals.Take(MaxOwnedPositions + 1)",command);
+        var writer=Source("GmcSmeta.Core/Db/SqlProcurementFieldSql.cs");
+        Assert.Contains("PositionLimit(originals[0].Identity.Schema32Fixture)",writer);
+        Assert.Contains("keys.Count is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions",writer);
+        var original=Source("GmcSmeta.Core/Db/SqlProcurementFieldOriginal.cs");
+        Assert.Contains("SqlNoteWriteBaseline.BoundedTargets(targets)",original);
+        Assert.Contains("targets.Take(SqlProcurementFieldCommand.MaxOwnedPositions + 1)",original);
+        var order=Source("GmcSmeta.Core/Db/SqlMixedCellWriteCommand.cs");
+        Assert.Contains("MaxCells = SqlNoteWriteBatchAdapter.MaxPositions",order);
+        Assert.Contains("r.Length is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions",order);
+        var proof=Source("GmcSmeta.Core/Db/SqlSupplierRequestProof.cs");
+        Assert.Contains("originals.Count is <1 or >SqlProcurementFieldCommand.MaxOwnedPositions",proof);
+    }
+
 }
