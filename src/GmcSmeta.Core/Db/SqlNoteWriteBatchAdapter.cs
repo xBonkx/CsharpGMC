@@ -54,7 +54,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         var expanded = this.originals[0].EstimateScalarOnly;
         if (this.originals.Any(o => o.EstimateScalarOnly != expanded) ||
             expanded && (displayGroup is not null && !displayGroup.IsOwnedEstimateColor ||
-                field == "note" && this.originals.Length != 1 ||
+                field is ("note" or "basis") && this.originals.Length != 1 ||
                 field == "cost_color" && this.originals.Select(o => o.ContractId).Distinct().Count() != 1))
             throw new ArgumentException("Expanded estimate scalar admission requires one exact owner/field route.");
         if (this.originals.Any(o => o.Field != field))

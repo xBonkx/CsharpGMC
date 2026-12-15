@@ -60,6 +60,10 @@ public sealed class SqlSchema32NoteAdmissionTests
         Assert.False(SqlNoteWriteBaseline.IsEstimateScalarField("name"));
         Assert.False(SqlNoteWriteBaseline.IsEstimateScalarField("unit"));
         Assert.True(SqlNoteWriteBaseline.IsEstimateScalarField("cost_color"));
+        Assert.True(SqlNoteWriteBaseline.IsEstimateScalarField("basis"));
+        Assert.True(GmcSmeta.Core.Domain.AreaCellPresentation.IsBasisAllowed("r4", false));
+        Assert.True(GmcSmeta.Core.Domain.AreaCellPresentation.IsBasisAllowed("kp", true));
+        Assert.False(GmcSmeta.Core.Domain.AreaCellPresentation.IsBasisAllowed("kp", false));
         Assert.Throws<ArgumentException>(() => SqlNoteWriteBaseline.RequireTextField("cost_color]--", true));
         SqlServerCostOperations.RequireCostFormatting("cost_color", "#E8F0FE");
         SqlServerCostOperations.RequireCostFormatting("cost_color", "");

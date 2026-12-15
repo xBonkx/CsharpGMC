@@ -114,13 +114,15 @@ internal static class SqlPlainPositionRead
     private const int EstimateScalarOwnerOrdinal = 13;
     internal const int EstimateScalarBeforeOrdinal = EstimateScalarOwnerOrdinal + 15;
 
-    private static string EstimateScalarSql(string targets, string field, string evidence = "")
+    private static string EstimateScalarSql(string targets, string field, string evidence = "", bool lockBasisRule = false)
     {
         if (!SqlNoteWriteBaseline.IsEstimateScalarField(field))
             throw new ArgumentException("Exact estimate scalar field required.", nameof(field));
+        var basisRule = field == "basis" ? ",(SELECT t.rules FROM dbo.tags t" +
+            (lockBasisRule ? " WITH (HOLDLOCK)" : "") + " WHERE t.[key]=c.form)" : "";
         return "SELECT pm.epoch,p.system_id,c.object_id,p.name,p.unit,p.catalog_item_id,p.[" + field +
             "],c.name,sy.name,c.form,requested.ordinal,p.parent_id,p.stage_src," +
-            SqlSectionOrderOriginal.OwnedIdentityColumns + evidence +
+            SqlSectionOrderOriginal.OwnedIdentityColumns + evidence + basisRule +
             " " + EstimateScalarFrom.Replace("{{noteFrom}}", targets, StringComparison.Ordinal) +
             " " + EstimateScalarPositionEligibility +
             (field == "cost_color" ? " AND c.stage_of IS NULL AND p.stage_src IS NULL" : "") +
@@ -133,7 +135,7 @@ internal static class SqlPlainPositionRead
     internal static string EstimateScalarReceiptSql(string field) => EstimateScalarSql(
         "(SELECT q.contract_id,q.id AS position_id,CONVERT(int,ROW_NUMBER() OVER(ORDER BY q.id)-1) AS ordinal," +
         "a.before_value FROM @requested q JOIN @actual a ON a.id=q.id) requested",
-        field, ",requested.before_value");
+        field, ",requested.before_value", lockBasisRule: true);
 
     internal static SqlNoteWriteBaseline ReadEstimateScalarOriginal(SqlDataReader reader, long contractId,
         long positionId, SqlFeedProjectionBudget budget, string field,
@@ -145,6 +147,8 @@ internal static class SqlPlainPositionRead
         // value. Projection callers still materialize the authoritative value.
         if (receipt is { } proof && !proof.Witness.Matches(reader, 6, proof.Expected))
             throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
+        if (field == "basis" && !BasisAllowed(reader, EstimateScalarBeforeOrdinal + (receipt is null ? 0 : 1), budget))
+            throw new SqlWriteDependencyException("У этой формы сметы нет колонки «Обоснование».");
         var owner = SqlSectionIdentity.ReadOwnedRow(reader, contractId, EstimateScalarOwnerOrdinal, budget);
         return new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true,
             field: field, parentOrdinal: 11, estimateScalarOnly: true, noteOwner: owner,
@@ -208,7 +212,8 @@ internal static class SqlPlainPositionRead
         var textBudget = budget ?? new SqlFeedProjectionBudget();
         if (estimateScalarOnly)
             return ReadCore(conn, tx, targets,
-                EstimateScalarSql("(VALUES {{targets}}) requested(contract_id,position_id,ordinal)", field),
+                EstimateScalarSql("(VALUES {{targets}}) requested(contract_id,position_id,ordinal)", field,
+                    lockBasisRule: tx.IsolationLevel == IsolationLevel.ReadCommitted),
                 (reader, contractId, positionId) => ReadEstimateScalarOriginal(reader, contractId, positionId, textBudget, field),
                 null, token, allowIneligible: allowIneligible);
         // Basis eligibility depends on the current form rule. The scoped
@@ -304,10 +309,10 @@ internal static class SqlPlainPositionRead
             field: field, parentOrdinal: 11);
     }
 
-    internal static bool BasisAllowed(SqlDataReader reader, int rulesOrdinal, SqlFeedProjectionBudget budget)
+    internal static bool BasisAllowed(SqlDataReader reader, int rulesOrdinal, SqlFeedProjectionBudget budget, int formOrdinal = 9)
     {
         budget.Charge(reader, rulesOrdinal);
-        return GmcSmeta.Core.Domain.AreaCellPresentation.IsBasisAllowed(reader.IsDBNull(9) ? "" : reader.GetString(9),
+        return GmcSmeta.Core.Domain.AreaCellPresentation.IsBasisAllowed(reader.IsDBNull(formOrdinal) ? "" : reader.GetString(formOrdinal),
             SqlServerDatabase.BasisRule(reader.IsDBNull(rulesOrdinal) ? null : reader.GetString(rulesOrdinal)));
     }
 

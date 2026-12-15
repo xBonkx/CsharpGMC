@@ -36,7 +36,7 @@ public sealed class SqlNoteWriteBaseline
         field == "note" || schema32Fixture && field is ("cost_color" or "cost_note" or "basis" or "name" or "unit")
             ? field : throw new ArgumentException("Unsupported scoped text field.", nameof(field));
 
-    internal static bool IsEstimateScalarField(string field) => field is "note" or "cost_color";
+    internal static bool IsEstimateScalarField(string field) => field is "note" or "cost_color" or "basis";
 
     internal SqlNoteWriteBaseline(SqlDataReader reader, long contractId, long positionId, bool schema32Fixture = false,
         string field = "note", int valueOrdinal = 6, int? parentOrdinal = null, bool estimateScalarOnly = false,

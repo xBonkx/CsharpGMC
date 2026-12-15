@@ -315,7 +315,8 @@ public partial class EstimateView
                 .Where(r => !r.IsSystem && r.IsSub && !r.IsAreaSummary && !r.OutOfKp && r.Id > 0 &&
                     r.ParentPositionId is int parent && ordinaryAreaParents.Contains(parent)).Select(r => (long)r.Id),
             estimateColorIds: !includeEstimateColor || document.Locked ? null : document.Rows
-                .Where(r => !r.IsSystem && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id));
+                .Where(r => !r.IsSystem && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id),
+            includeEstimateBasis: document.BasisAllowed && !document.Locked);
     }
 
     private static ScopedCells? ReadScopedCellsForIds(SqlConnection conn, SqlTransaction tx, string nonce,
@@ -323,7 +324,8 @@ public partial class EstimateView
         bool includeEstimateFields = false, bool includeCostNote = false, Guid? expectedEpoch = null,
         int maxRows = SqlFeedSnapshot.MaxLargeRows, IEnumerable<long>? estimateNoteIds = null,
         IEnumerable<long>? costTextIds = null, IEnumerable<long>? componentNumericIds = null,
-        IEnumerable<long>? estimateColorIds = null, IEnumerable<long>? componentAreaIds = null)
+        IEnumerable<long>? estimateColorIds = null, IEnumerable<long>? componentAreaIds = null,
+        bool includeEstimateBasis = false)
     {
         if (maxRows is < 1 or > EstimateDragPlan.MaxPositions) throw new ArgumentOutOfRangeException(nameof(maxRows));
         if (estimateNoteIds is not null && (!includeEstimateFields || expectedEpoch is null))
@@ -449,6 +451,22 @@ public partial class EstimateView
                     }
                 }
             }
+            // Reuse the displayed Snapshot and only fetch basis values missing
+            // from the ordinary combined projection (including linked rows).
+            if (includeEstimateBasis && noteAdmitted)
+                foreach (var chunk in noteIds.Where(id => !additionalText.ContainsKey((id, "basis")))
+                    .Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                {
+                    token.ThrowIfCancellationRequested();
+                    foreach (var basis in SqlPlainPositionRead.ReadSchema32Notes(conn, tx,
+                        chunk.Select(id => ((long)contractId, id)).ToArray(), token, budget,
+                        field: "basis", estimateScalarOnly: true, allowIneligible: true))
+                    {
+                        if (basis.ProtocolEpoch != expectedEpoch)
+                            throw new SqlWriteDependencyException("Изменилось поколение исходных обоснований S-01.");
+                        additionalText.Add((basis.PositionId, basis.Field), basis);
+                    }
+                }
             // Same bounded component projection and shared text budget.
             // Only explicitly requested child IDs can publish numeric originals.
             if (costAdmitted)
@@ -525,8 +543,8 @@ public partial class EstimateView
         if (_estimate is not { } estimate || estimate.Locked && field != "purchase_price" ||
             !ScopedCellInputReady(estimate, row, field) ||
             _visibleEstimateMode != "estimate" || _scopedCells is not { } originals ||
-            field is null || row.IsSystem || (row.IsSub && field is not ("note" or "area_manual")) ||
-            (row.IsAreaSummary && field != "note") || row.OutOfKp ||
+            field is null || row.IsSystem || (row.IsSub && field is not ("note" or "area_manual" or "basis")) ||
+            (row.IsAreaSummary && field is not ("note" or "basis")) || row.OutOfKp ||
             !(row.IsGroup ? EstimateGrid.Items.Contains(row) : !row.IsVirtual && _rows.Contains(row)) ||
             !EstimateEditorPolicy.CellAllowed(field, row.IsVirtual, row.IsSystem, row.IsSub,
                 row.IsGroup, row.IsAreaSummary, estimate.Locked, estimate.SmrMode == "pos",

@@ -123,7 +123,8 @@ internal static class SqlNoteWriteSql
             if (costText)
                 actualJoin += " " + (requireUnsigned && field == "cost_color"
                     ? SqlPlainPositionRead.EstimateColorReceiptEligibility : SqlPlainPositionRead.CostTextReceiptEligibility);
-            sql.AppendLine($"SELECT a.id,a.before_value,p.[{field}] FROM @actual a {actualJoin} ORDER BY a.id;");
+            var ruleEvidence = field == "basis" ? ",c.form,(SELECT t.rules FROM dbo.tags t WITH (HOLDLOCK) WHERE t.[key]=c.form)" : "";
+            sql.AppendLine($"SELECT a.id,a.before_value,p.[{field}]{ruleEvidence} FROM @actual a {actualJoin} ORDER BY a.id;");
         }
         command.CommandText = bulk
             ? sql.ToString().Replace("@requested", StagedColors, StringComparison.Ordinal) + "\nDROP TABLE " + StagedColors + ";"
@@ -158,6 +159,7 @@ internal static class SqlNoteWriteSql
             }
             else
             {
+                var basisBudget = field == "basis" ? new SqlFeedProjectionBudget() : null;
                 var index = 0;
                 while (reader.Read())
                 {
@@ -171,6 +173,8 @@ internal static class SqlNoteWriteSql
                     if (change.Target != new SqlWriteTarget(SqlWriteEntity.Position, id, field) ||
                         !witness.Matches(reader, 1, change.Expected) || !witness.Matches(reader, 2, change.Desired))
                         throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
+                    if (basisBudget is not null && !SqlPlainPositionRead.BasisAllowed(reader, 4, basisBudget, formOrdinal: 3))
+                        throw new SqlWriteDependencyException("У этой формы сметы нет колонки «Обоснование».");
                     yield return new(change.Target, change.Expected, change.Desired);
                 }
             }
