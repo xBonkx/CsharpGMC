@@ -46,6 +46,8 @@ public sealed class CompareReadLifecycleTests
         Assert.Contains("_result = null;", source);
         Assert.Contains("ExportButton.IsEnabled = false;", source);
         Assert.Contains("ExportButton.IsEnabled = !_exportBusy && _result is not null;", source);
+        Assert.Contains("_displayReady = false;", source);
+        Assert.Contains("_displayReady = true;\n            ExportButton.IsEnabled", source.Replace("\r\n", "\n"));
         Assert.Contains("_displayedPair = (a.Id, b.Id);", source);
         Assert.Contains("_scopedSelectionCurrent?.Invoke(aId, bId) == true", source);
         Assert.Contains("if (!RequireCurrentDisplayedScope() || _display is not { } display) return;", source);
@@ -102,12 +104,13 @@ public sealed class CompareReadLifecycleTests
         Assert.True(guard > stage && publish > guard);
         Assert.Contains("_exportCancellation?.Cancel();", ui);
         Assert.Contains("sheet.Range(5, 6, row - 1, 10)", ui);
-        Assert.Contains("ExportButton.IsEnabled = _result is not null && RequireCurrentDisplayedScope();", ui);
+        Assert.Contains("ExportButton.IsEnabled = _displayReady && _result is not null && RequireCurrentDisplayedScope();", ui);
         var fence = ui.IndexOf("_publishingExport = true;", guard, StringComparison.Ordinal);
         Assert.True(fence > guard && fence < publish);
         var finalGuard = ui.IndexOf("!RequireCurrentDisplayedScope()) return;", fence, StringComparison.Ordinal);
         Assert.True(finalGuard > fence && finalGuard < publish);
-        Assert.Contains("if (!_closed && ReferenceEquals(res, _result) && RequireCurrentDisplayedScope())", ui);
+        Assert.Contains("if (!_closed && _displayReady && ReferenceEquals(res, _result) && RequireCurrentDisplayedScope())", ui);
+        Assert.Contains("if (_closed || _exportBusy || !_displayReady || _result is not", ui);
         Assert.Contains("ComboA.IsEnabled = ComboB.IsEnabled = SwapButton.IsEnabled = false;", ui);
         Assert.Contains("Closing += (_, e) => { if (_publishingExport) e.Cancel = true; };", ui);
         Assert.Contains("if (_closed || _publishingExport) return;", ui);

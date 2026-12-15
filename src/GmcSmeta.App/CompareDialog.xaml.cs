@@ -34,6 +34,7 @@ public partial class CompareDialog : Window
     private bool _closed;
     private long _requestGeneration;
     private long _renderGeneration;
+    private bool _displayReady;
 
     public CompareDialog(string connectionString, int contractId, IReadOnlyList<(int Id, string Title)> docs)
         : this(connectionString, contractId, docs, null, 0, null, null, null) { }
@@ -112,6 +113,7 @@ public partial class CompareDialog : Window
     {
         if (_closed || _publishingExport) return;
         var generation = ++_requestGeneration;
+        _displayReady = false;
         bool CurrentRequest() => !_closed && generation == _requestGeneration;
         _loadCancellation?.Cancel();
         _exportCancellation?.Cancel();
@@ -197,6 +199,7 @@ public partial class CompareDialog : Window
                 InvalidateDisplayedScope(generation);
                 return;
             }
+            _displayReady = true;
             ExportButton.IsEnabled = !_exportBusy && _result is not null;
             if (CurrentRequest() && (!PublicationCurrent() || !ReferenceEquals(_result, snapshot.Result)))
                 InvalidateDisplayedScope(generation);
@@ -229,6 +232,7 @@ public partial class CompareDialog : Window
     {
         bool Current() => !_closed && generation == _requestGeneration;
         if (!Current()) return;
+        _displayReady = false;
         _displayedPair = null;
         _result = null;
         _display = null;
@@ -268,14 +272,14 @@ public partial class CompareDialog : Window
     /// <summary>Export the captured comparison snapshot, not a later combo selection.</summary>
     private async void Export_Click(object sender, RoutedEventArgs e)
     {
-        if (_closed || _exportBusy || _result is not { } res || !RequireCurrentDisplayedScope()) return;
+        if (_closed || _exportBusy || !_displayReady || _result is not { } res || !RequireCurrentDisplayedScope()) return;
         var picker = new SaveFileDialog
         {
             Title = "Сохранить в Excel",
             Filter = "Excel (*.xlsx)|*.xlsx",
             FileName = XlsxExport.SanitizeFileName($"Сравнение — {res.TitleB}")
         };
-        if (picker.ShowDialog(this) != true || _closed || !ReferenceEquals(res, _result) ||
+        if (picker.ShowDialog(this) != true || _closed || !_displayReady || !ReferenceEquals(res, _result) ||
             !RequireCurrentDisplayedScope()) return;
         var path = picker.FileName;
         _exportBusy = true;
@@ -286,7 +290,7 @@ public partial class CompareDialog : Window
         try
         {
             ExportButton.IsEnabled = false;
-            if (_closed || token.IsCancellationRequested || !ReferenceEquals(res, _result) ||
+            if (_closed || token.IsCancellationRequested || !_displayReady || !ReferenceEquals(res, _result) ||
                 !RequireCurrentDisplayedScope()) return;
             prepared = await Task.Run(() => ExportFilePublication.Stage(path, stream =>
             {
@@ -299,18 +303,18 @@ public partial class CompareDialog : Window
                 workbook.SaveAs(stream);
                 token.ThrowIfCancellationRequested();
             }), token);
-            if (_closed || token.IsCancellationRequested || !ReferenceEquals(res, _result) ||
+            if (_closed || token.IsCancellationRequested || !_displayReady || !ReferenceEquals(res, _result) ||
                 !RequireCurrentDisplayedScope()) return;
             // Publication is the commit boundary. Keep the captured comparison
             // and window alive until the potentially slow UNC rename completes.
             _publishingExport = true;
             ComboA.IsEnabled = ComboB.IsEnabled = SwapButton.IsEnabled = false;
-            if (_closed || token.IsCancellationRequested || !ReferenceEquals(res, _result) ||
+            if (_closed || token.IsCancellationRequested || !_displayReady || !ReferenceEquals(res, _result) ||
                 !RequireCurrentDisplayedScope()) return;
             await Task.Run(() => prepared.Publish());
             try
             {
-                if (!_closed && ReferenceEquals(res, _result) && RequireCurrentDisplayedScope())
+                if (!_closed && _displayReady && ReferenceEquals(res, _result) && RequireCurrentDisplayedScope())
                     System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path)
                     { UseShellExecute = true });
             }
@@ -318,7 +322,7 @@ public partial class CompareDialog : Window
         }
         catch (Exception ex)
         {
-            if (!_closed && !token.IsCancellationRequested && ReferenceEquals(res, _result))
+            if (!_closed && !token.IsCancellationRequested && _displayReady && ReferenceEquals(res, _result) && RequireCurrentDisplayedScope())
                 MessageBox.Show(this, ex.Message, "Экспорт", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
@@ -335,7 +339,7 @@ public partial class CompareDialog : Window
                 if (!_closed)
                 {
                     ComboA.IsEnabled = ComboB.IsEnabled = SwapButton.IsEnabled = true;
-                    if (!_closed) ExportButton.IsEnabled = _result is not null && RequireCurrentDisplayedScope();
+                    if (!_closed) ExportButton.IsEnabled = _displayReady && _result is not null && RequireCurrentDisplayedScope();
                 }
             }
         }

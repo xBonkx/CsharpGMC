@@ -67,7 +67,7 @@ public partial class HistoryWindow : Window
             var live = _scopedCursor?.Invoke();
             if (live?.IsCompletedContinuationOf(displayed) != true)
             {
-                SubtitleText.Text = "Контекст документа изменился. Откройте историю повторно.";
+                RevokeHistoryContext();
                 return;
             }
             displayed = live;
