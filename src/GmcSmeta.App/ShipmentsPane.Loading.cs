@@ -76,7 +76,7 @@ public partial class ShipmentsPane
         catch (Exception ex)
         {
             if (!CurrentPoll()) return;
-            // Keep the last displayed rows and epoch, but revoke their read admission.
+            // Keep the last displayed rows and full journal identity, but revoke read admission.
             _needsReloadAfterAttach = true;
             _shipmentSnapshotMayReuse = false;
             ExportExcelButton.IsEnabled = ExportPdfButton.IsEnabled = false;
@@ -162,6 +162,8 @@ public partial class ShipmentsPane
     private async Task<ShipmentSnapshot> ReadScopedShipmentAsync(string nonce, long requestedId,
         SqlWriteFeedCursor? displayed, ObjectSnapshot? cached, bool allowUnchanged, CancellationToken token)
     {
+        if (displayed is not { IsPartial: false })
+            throw new SqlWriteDependencyException("Нет полного исходного снимка выдачи S-01.");
         await _scopedShipmentReadGate.WaitAsync(token);
         try
         {
@@ -178,7 +180,7 @@ public partial class ShipmentsPane
             var day = DateTime.Today;
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
                 probeCursor: cached?.Day == day ? cached.Cursor : null, probeKinds: cached?.EnabledKinds);
-            if (displayed is not null && !checkpoint.Cursor.IsCompletedContinuationOf(displayed))
+            if (!checkpoint.Cursor.IsCompletedContinuationOf(displayed))
                 throw new SqlWriteDependencyException("Поколение журнала выдачи изменилось. Требуется заново открыть исходную сессию S-01.");
             // Reuse object-wide candidates only after proving the whole feed
             // window unchanged. Selected shipment lines still come from this tx.
@@ -376,7 +378,7 @@ public partial class ShipmentsPane
     {
         if (_scopedNonce is not null &&
             (snapshot.Object.Cursor is not { IsPartial: false } incoming ||
-             (_scopedShipmentCursor is not null && !incoming.IsCompletedContinuationOf(_scopedShipmentCursor)) ||
+             !incoming.IsCompletedContinuationOf(_scopedShipmentCursor) ||
              snapshot.Object.Day != DateTime.Today))
             throw new SqlWriteDependencyException("Снимок выдачи устарел. Требуется сверка S-01.");
 
