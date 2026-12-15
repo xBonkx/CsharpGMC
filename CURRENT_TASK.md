@@ -1,3 +1,5 @@
+15.12.2026 — IN PROGRESS / CLAIM: R59.08 — s01-chat-buy-history-2212 (main; ProcurementPane.Loading.cs movement history publication and existing ProcurementReadLifecycleTests only; no movement writer or shared queue).
+
 15.12.2026 — IN PROGRESS / CLAIM: R60.06 — s01-chat-scope-budget-2213 (main; SqlWriteScopeBatch/Locks/Plan and existing scope tests only; no writer or DDL changes).
 
 15.12.2026 — S-01 R59.06 PARTIAL: КС-3/ВОР проверяют scoped owner, immutable package и поколение выбора до публикации файла. [9240be59](https://github.com/xBonkx/CsharpGMC/commit/9240be59b099f708c220686289fb9e7badbcdde9), [b3b56753](https://github.com/xBonkx/CsharpGMC/commit/b3b567531ed3e9e31fe692a5865427c343287fbc); 13 source/256 JS checks, 2/2 main blobs; SDK/xUnit/SQL/WPF не выполнялись. Claim снят. [R-ID](docs/S1_REMAINING_STEPS_20261214.md).
