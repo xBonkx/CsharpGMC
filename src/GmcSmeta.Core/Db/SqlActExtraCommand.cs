@@ -123,8 +123,10 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                     throw new ArgumentException("Раздельная обратная цена допустима только для собственной доппозиции.");
                 if(clone)
                 {
-                    if(!p.Copyable || (double)Money.FromDouble(line.Qty)!=line.Qty)
+                    if(!p.Copyable)
                         throw new SqlWriteDependencyException("Копирование изменённых реквизитов общей доппозиции не подтверждено.");
+                    // Detaching this line changes the old aggregate, just as a shared deletion does.
+                    RequireExactDeletionQuantity(p,line,original.PeerLines,linkedReferencesVerified:true);
                     changes.Add(new(Pos("qty"),SqlWriteValue.From(p.Qty),SqlWriteValue.From(p.RemainingQty)));
                     changes.Add(new(new(SqlWriteEntity.ActLine,line.Id,"extra_clone"),SqlWriteValue.From(null),SqlWriteValue.From(operation.ToString("N"))));
                     foreach(var (field,value) in new (string,object)[]

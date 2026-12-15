@@ -13,7 +13,7 @@ public static partial class SqlServerActs
 {
     private sealed record ExtraContext(long LineId,long ContractId,long SystemId,
         int Order,string Name,string Unit,decimal Quantity,decimal Price,
-        bool Signed,bool Locked);
+        bool Signed,bool Locked,double NativeQuantity);
 
     private static ExtraContext? LoadExtra(SqlConnection conn,SqlTransaction tx,
         long actId,long positionId)
@@ -43,7 +43,7 @@ public static partial class SqlServerActs
             SqlInteger.ReadInt32(r, 3),
             r.IsDBNull(4) ? "" : r.GetString(4),r.IsDBNull(5) ? "" : r.GetString(5),
             D(6),D(7),SqlFlag.Read(r, 8),
-            SqlFlag.Read(r, 9));
+            SqlFlag.Read(r, 9),r.IsDBNull(6)?0d:Convert.ToDouble(r.GetValue(6),CultureInfo.InvariantCulture));
     }
 
     private static bool SharedExtra(SqlConnection conn,SqlTransaction tx,long actId,long positionId)
@@ -182,7 +182,8 @@ public static partial class SqlServerActs
                 clone.Parameters.Add("@old",SqlDbType.BigInt).Value=positionId;
                 clone.Parameters.Add("@name",SqlDbType.NVarChar,-1).Value=name;
                 clone.Parameters.Add("@unit",SqlDbType.NVarChar,32).Value=unit;
-                clone.Parameters.Add("@qty",SqlDbType.Float).Value=(double)row.Quantity;
+                // Scoped clone must preserve the locked act line's native FLOAT, not its display rounding.
+                clone.Parameters.Add("@qty",SqlDbType.Float).Value=cloneOperation.HasValue?row.NativeQuantity:(double)row.Quantity;
                 clone.Parameters.Add("@price",SqlDbType.Float).Value=(double)price;
                 clone.Parameters.Add("@order",SqlDbType.Int).Value=row.Order+1;
                 targetId=SqlInteger.RequireInt64(clone.ExecuteScalar());

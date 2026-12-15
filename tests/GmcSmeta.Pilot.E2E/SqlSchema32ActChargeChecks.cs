@@ -2984,7 +2984,14 @@ internal static class SqlSchema32ActChargeChecks
             sharedPriceAfter.Lines.Single(l=>l.PositionId==sharedId).Price==19d,
             "Shared price changed the signed line.");
         ExtraApplied(sharedPrice.CreateInverse(session,sharedPriceAck,Guid.NewGuid()));
-        var sharedClone=SqlActExtraCommand.Edit(nonce,ExtraBasis(),sharedId,"S1 private extra","шт",14m,Guid.NewGuid(),session);
+        ExtraApplied(SqlActExtraCommand.SetQuantity(nonce,ExtraBasis(),sharedId,4.125000123456m,
+            Guid.NewGuid(),session,"=4.125000123456"));
+        var cloneBasis=ExtraBasis();
+        var cloneLine=cloneBasis.Lines.Single(l=>l.PositionId==sharedId);
+        Refuse(()=>SqlActExtraCommand.Edit(nonce,cloneBasis with {Positions=cloneBasis.Positions.Select(p=>
+            p.Id==sharedId?p with {Qty=p.Qty+1d}:p).ToArray()},sharedId,"S1 private extra","шт",14m,Guid.NewGuid(),session));
+        var sharedClone=SqlActExtraCommand.Edit(nonce,cloneBasis,sharedId,"S1 private extra","шт",14m,Guid.NewGuid(),session);
+        var staleClone=SqlActExtraCommand.Edit(nonce,cloneBasis,sharedId,"Stale clone","шт",14m,Guid.NewGuid(),peer);
         var sharedCloneAck=ExtraApplied(sharedClone);
         var privateId=Await(sharedClone.ReadConfirmedCreatedIdAsync(cs,session,sharedCloneAck));
         Check(MatchesActReceipt(sharedClone,sharedClone.Intent,sharedCloneAck,linked[1],extraActId,createdPosition:privateId) &&
@@ -2992,11 +2999,16 @@ internal static class SqlSchema32ActChargeChecks
             "Extra clone receipt lost its exact created identity.");
         var privateAfter=ExtraBasis();
         Check(privateId!=sharedId && privateAfter.Positions.Single(p=>p.Id==sharedId).Qty==3d &&
-            privateAfter.Positions.Single(p=>p.Id==privateId).Qty==2d &&
-            privateAfter.Positions.Single(p=>p.Id==privateId).Other==sharedBasis.Positions.Single(p=>p.Id==sharedId).Other &&
-            privateAfter.PeerLines.SequenceEqual(sharedBasis.PeerLines),
-            "Copy-on-write damaged historic extra.");
-        ExtraApplied(SqlActExtraCommand.Delete(nonce,ExtraBasis(),privateId,Guid.NewGuid(),session));
+            BitConverter.DoubleToInt64Bits(privateAfter.Positions.Single(p=>p.Id==privateId).Qty)==
+                BitConverter.DoubleToInt64Bits(cloneLine.Qty) &&
+            privateAfter.Lines.Single(l=>l.PositionId==privateId)==(cloneLine with {PositionId=privateId,Price=14d}) &&
+            privateAfter.Positions.Single(p=>p.Id==privateId).Other==cloneBasis.Positions.Single(p=>p.Id==sharedId).Other &&
+            privateAfter.PeerLines.SequenceEqual(cloneBasis.PeerLines) &&
+            sharedCloneAck.Receipt!.Changes.Any(c=>c.Target.Field=="extra_qty" &&
+                c.After.Equals(SqlWriteValue.From(cloneLine.Qty))) &&
+            ExtraWrite(staleClone).State==SqlWriteExecutionState.Rejected,
+            "Copy-on-write damaged historic extra, rounded its native quantity or accepted a stale clone.");
+        ExtraApplied(SqlActExtraCommand.Delete(nonce,LinkedDeleteBasis(privateId),privateId,Guid.NewGuid(),session));
         // Recreate this draft's shared reference to exercise detach without cascade.
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
