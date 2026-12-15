@@ -28,7 +28,7 @@ public partial class EstimateView
             token.ThrowIfCancellationRequested();
             var roots = estimate.Rows.Where(r => !r.IsSystem && !r.IsSub && !r.OutOfKp)
                 .ToDictionary(r => (long)r.Id);
-            if (data.Cursor.ProtocolEpoch != cursor.ProtocolEpoch || roots.Count != data.Rows.Count ||
+            if (!data.Cursor.IsCompletedContinuationOf(cursor) || roots.Count != data.Rows.Count ||
                 data.Rows.Any(r => !roots.TryGetValue(r.SrcId, out var root) ||
                     root.SystemId != r.SystemId || root.Qty != r.Qty || root.Price != r.Price ||
                     root.Name != r.Name || root.Unit != r.Unit))
@@ -52,7 +52,7 @@ public partial class EstimateView
         _estimate is { } estimate && ScopedEstimateReady(estimate) && _inlineStagesOn &&
         _visibleEstimateMode == "estimate" && !_inlineStagesLoading && !_inlineStageCommandBusy &&
         ReferenceEquals(snapshot, _inlineStagesData) && snapshot.ScopedCursor is { } cursor &&
-        cursor.ProtocolEpoch == _scopedCursor?.ProtocolEpoch && snapshot.Revision == _serverRevision &&
+        cursor.IsCompletedContinuationOf(_scopedCursor) && snapshot.Revision == _serverRevision &&
         InlineStageParentEditable(snapshot);
 
     private static bool IsScopedStageCommand(ISqlWriteAdapter adapter) =>
@@ -253,7 +253,7 @@ public partial class EstimateView
             {
                 if (!ScopedStageReady(snapshot)) return;
                 var original = await SqlStageAllocationCommand.CaptureOwnedSelectionAsync(
-                    _sqlConnectionString, nonce, _contractId, [stage.Id], null);
+                    _sqlConnectionString, nonce, _contractId, [stage.Id], null, displayed: snapshot.ScopedCursor);
                 if (_scopedReadNonce != nonce || !ScopedStageReady(snapshot) ||
                     original.Group.Epoch != snapshot.ScopedCursor?.ProtocolEpoch ||
                     !MatchesScopedAllocation(snapshot, original, null) || !MatchesScopedBatchSource(original))
@@ -329,7 +329,7 @@ public partial class EstimateView
                 var edit = session.Waiting.Dequeue();
                 active = edit;
                 var original = await SqlStageAllocationCommand.CaptureOwnedSchema32Async(
-                    connection, nonce, _contractId, edit.StageId, [edit.Before.SrcId]);
+                    connection, nonce, _contractId, edit.StageId, [edit.Before.SrcId], displayed: session.Snapshot.ScopedCursor);
                 // A modal confirmation can run a nested Dispatcher loop while
                 // capture is outstanding. Do not send until it has resolved.
                 await WaitForStageCellConfirmationAsync();
@@ -396,7 +396,7 @@ public partial class EstimateView
         {
             var targets = stageId is long target ? new[] { target } : Array.Empty<long>();
             var original = await SqlStageAllocationCommand.CaptureOwnedSelectionAsync(
-                _sqlConnectionString, nonce, _contractId, targets, selected);
+                _sqlConnectionString, nonce, _contractId, targets, selected, displayed: snapshot.ScopedCursor);
             if (_scopedReadNonce != nonce || !BulkStageAllowed || !ScopedStageReady(snapshot) ||
                 original.Group.Epoch != snapshot.ScopedCursor?.ProtocolEpoch ||
                 !MatchesScopedAllocation(snapshot, original, selected) || !MatchesScopedBatchSource(original) ||

@@ -40,5 +40,13 @@ public sealed class ScopedStageSourceOwnershipTests
         Assert.Contains("!byId.Remove(row.Id, out var n)", scoped);
         Assert.Contains("return byId.Count == 0;", scoped);
         Assert.Equal(2, scoped.Split("!MatchesScopedBatchSource(original)").Length - 1);
+        Assert.Contains("data.Cursor.IsCompletedContinuationOf(cursor)", scoped);
+        Assert.Contains("cursor.IsCompletedContinuationOf(_scopedCursor)", scoped);
+        Assert.Contains("displayed: session.Snapshot.ScopedCursor", scoped);
+        Assert.Equal(2, scoped.Split("displayed: snapshot.ScopedCursor").Length - 1);
+        var queue=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.App","EstimateView.InlineStages.Queue.cs"));
+        Assert.Contains("cursor.IsCompletedContinuationOf(_scopedCursor)",queue);
+        var command=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlStageAllocationCommand.cs"));
+        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)",command);
     }
 }
