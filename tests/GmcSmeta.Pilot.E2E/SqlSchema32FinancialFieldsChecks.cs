@@ -933,7 +933,20 @@ internal static class SqlSchema32FinancialFieldsChecks
         // real runs. Admit an exact owned operation first, then inject inside
         // that isolated rollback-only transaction and test the adapter itself.
         var triggerBasis=A();
-        foreach(var value in new[]{705m,706m})
+        (SqlWriteValue Discount,SqlWriteValue Note) ReadCollateral()=>SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>
+            {
+                using var command=new SqlCommand("SELECT discount_percent,transport_note FROM dbo.contracts WHERE id=@id;",conn,tx);
+                command.Parameters.Add("@id",SqlDbType.BigInt).Value=contract;
+                using var reader=command.ExecuteReader();
+                Check(reader.Read(),"Missing collateral metadata.");
+                var result=(SqlWriteValue.From(reader.IsDBNull(0)?null:reader.GetDouble(0)),
+                    SqlWriteValue.From(reader.IsDBNull(1)?null:reader.GetString(1)));
+                Check(!reader.Read(),"Ambiguous collateral metadata.");
+                return result;
+            },default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var collateralBefore=ReadCollateral();
+        foreach(var value in new[]{705m,706m,707m,708m})
         {
             var disturbed=Article(triggerBasis,SqlTotalsArticle.TransportAmount,value);
             var prepared=SqlWriteExecutor.Prepare(disturbed.Intent,disturbed);
@@ -953,6 +966,10 @@ internal static class SqlSchema32FinancialFieldsChecks
                         FROM dbo.contracts c JOIN inserted i ON i.id=c.id WHERE i.transport_amount=705;
                         UPDATE c SET transport_cost=NULL
                         FROM dbo.contracts c JOIN inserted i ON i.id=c.id WHERE i.transport_amount=706;
+                        UPDATE c SET transport_note=COALESCE(c.transport_note,N'')+N' '
+                        FROM dbo.contracts c JOIN inserted i ON i.id=c.id WHERE i.transport_amount=707;
+                        UPDATE c SET discount_percent=CASE WHEN c.discount_percent=1 THEN 2 ELSE 1 END
+                        FROM dbo.contracts c JOIN inserted i ON i.id=c.id WHERE i.transport_amount=708;
                     END;
                     """,triggerConn,fault);
                 trigger.ExecuteNonQuery();
@@ -961,13 +978,16 @@ internal static class SqlSchema32FinancialFieldsChecks
                 {
                     _=disturbed.Apply(triggerConn,fault,disturbed.Intent);
                 }
-                catch(SqlWriteDependencyException ex) when(ex.Message=="Totals article verification changed a selected or unrelated value.")
+                catch(SqlWriteDependencyException ex) when(ex.Message==(value<=706m
+                    ?"Totals article verification changed a selected or unrelated value."
+                    :"Totals article verification changed unrelated financial metadata."))
                 { refused=true; }
                 finally { fault.Rollback(); }
                 Check(refused,"Article adapter accepted post-trigger native collateral.");
             }
             AV(SqlTotalsArticle.TransportAmount,triggerBasis.Value(SqlTotalsArticle.TransportAmount).Value);
             AV(SqlTotalsArticle.TransportCost,triggerBasis.Value(SqlTotalsArticle.TransportCost).Value);
+            Check(ReadCollateral()==collateralBefore,"Faulted article altered discount or untouched transport note.");
         }
         Pass("s1_schema32_article_rejects_trigger_rewritten_and_collateral_amounts");
 
