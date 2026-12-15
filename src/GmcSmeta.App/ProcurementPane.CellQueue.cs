@@ -216,14 +216,15 @@ public partial class ProcurementPane
                     throw new InvalidOperationException("Контекст закупок изменился.");
                 if (session.Processed < session.Edits.Count || session.PreviewError is not null)
                     continue;
-                if (_buyEditSnapshot is not null)
+                if (_buyEditSnapshot is not null || GridEditInteraction.EditingCellContent(BuyGrid) is not null)
                 {
                     SetStatus("Записи подтверждены. Завершите текущую ячейку для сверки.");
                     await Task.Delay(180); // only while an editor actually blocks publication
                     continue;
                 }
-                if (BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: true } &&
-                    !BuyGrid.CommitEdit(DataGridEditingUnit.Row, true))
+                if ((BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: true } &&
+                    !BuyGrid.CommitEdit(DataGridEditingUnit.Row, true)) ||
+                    GridEditInteraction.HasLayoutBlockingEdit(BuyGrid))
                 {
                     SetStatus("Завершите редактирование строки для сверки.");
                     await Task.Delay(180); // validation blocks row commit; do not spin
@@ -241,7 +242,7 @@ public partial class ProcurementPane
                 bool CheckpointCurrent() => BuyQueueContextCurrent(session) &&
                     session.PreviewError is null &&
                     session.Processed == checkpoint && session.Edits.Count == checkpoint &&
-                    _buyEditSnapshot is null &&
+                    _buyEditSnapshot is null && !GridEditInteraction.HasLayoutBlockingEdit(BuyGrid) &&
                     BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: false };
 
                 bool PermitPublication()

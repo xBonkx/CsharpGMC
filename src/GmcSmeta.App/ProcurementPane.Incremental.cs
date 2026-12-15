@@ -202,7 +202,8 @@ public partial class ProcurementPane
     {
         if (!LegacyBuyAdmissionCurrent || !IsLoaded || _needsReloadAfterAttach || ids.Count == 0 || ids.Count > SqlServerProcurement.MaxIncrementalBuyRows ||
             _snapshotDay != DateTime.Today ||
-            BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false }) return false;
+            BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false } ||
+            GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)) return false;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
         var day = _snapshotDay;
@@ -213,12 +214,14 @@ public partial class ProcurementPane
         if (!LegacyBuyAdmissionCurrent || !IsLoaded || attachment != _attachmentGeneration || generation != _reloadGeneration ||
             rows is null || _snapshotDay != day ||
             !SqlServerProcurement.CanPublishBuyDelta(ids, rows.Select(row => row.PositionId).ToArray(), day, DateTime.Today) ||
-            BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false }) return false;
+            BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false } ||
+            GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)) return false;
         readTiming?.Dispose();
         using var projectionTiming = StartupTrace.Measure("procurement_delta_prepare");
         if (!TryPrepareBuyReplacements(rows, ids.Count, out var replacements)) return false;
         // The inline queue may accept newer edits while SQL reads the checkpoint.
         // The caller can veto publication before we replace even one live row.
+        if (GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)) return false;
         if (permitPublication is not null && !permitPublication()) return false;
         projectionTiming?.Dispose();
         using var bindTiming = StartupTrace.Measure("procurement_delta_bind");
@@ -226,6 +229,8 @@ public partial class ProcurementPane
         try
         {
             PublishBuyReplacements(replacements);
+            if (GridEditInteraction.HasLayoutBlockingEdit(BuyGrid))
+                throw new InvalidOperationException("Не удалось опубликовать сверку закупок: открыт редактор.");
             _revision = revision;
             // A sparse read at the exact acknowledged revision can retain only
             // the evidence supplied by that transaction, never an older snapshot.
@@ -262,6 +267,8 @@ public partial class ProcurementPane
 
     private void PublishBuyReplacements(IReadOnlyList<(int Index, ProcurementPreviewRow Row)> replacements)
     {
+        if (GridEditInteraction.HasLayoutBlockingEdit(BuyGrid))
+            throw new InvalidOperationException("Завершите редактирование строки и обновите закупки.");
         if (!TryReuseBuyPlan(replacements))
         {
             var suppliersChanged = replacements.Any(x => _allRows[x.Index].Supplier != x.Row.Supplier);
@@ -284,7 +291,8 @@ public partial class ProcurementPane
             or SqlServerProcurement.OwnedLinkedNoteCreate) return false;
         if (_applyingBuySnapshot || _scopedBuyNonce is not { } nonce || _scopedBuySnapshot is not { } basis ||
             _scopedBuyHistoryCursor is not { } observed || !IsLoaded || _needsReloadAfterAttach || _snapshotDay != DateTime.Today ||
-            BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false }) return false;
+            BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false } ||
+            GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)) return false;
         var ids = (pending.Command.Adapter switch
         {
             SqlProcurementFieldCommand scalar => scalar.PositionIds,
@@ -302,7 +310,8 @@ public partial class ProcurementPane
             _contractId, ids, observed, _snapshotDay, historyBasis: basis.Cursor);
         if (!IsLoaded || Superseded() ||
             _snapshotDay != DateTime.Today || delta is null ||
-            BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false }) return false;
+            BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false } ||
+            GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)) return false;
         if (delta.HistoryDiscontinuity || !delta.ObservedCursor.IsCompletedContinuationOf(pending.Cursor))
         {
             // Exact own COMMIT is already confirmed; an incompatible journal
@@ -324,7 +333,8 @@ public partial class ProcurementPane
         try
         {
             PublishBuyReplacements(replacements);
-            if (!IsLoaded || Superseded() || _snapshotDay != DateTime.Today) return false;
+            if (!IsLoaded || Superseded() || _snapshotDay != DateTime.Today ||
+                GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)) return false;
             _scopedBuySnapshot = merged;
             _scopedBuyHistoryCursor = delta.ObservedCursor;
             published = true;

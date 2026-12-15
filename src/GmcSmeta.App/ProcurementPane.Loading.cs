@@ -51,7 +51,7 @@ public partial class ProcurementPane
         !_batchBusy && !_controlExportBusy && !_buyFilterPending && (_scopedBuySnapshot is null || !_categoryRefreshPending) &&
         _pendingScopedBuy is null && _ordinaryReloadCancellation is null &&
         _buyEditSnapshot is null && _buyCellSession is null && _historyCancellation is null &&
-        !GridEditInteraction.HasPendingEdit(BuyGrid) && !HasUnsubmittedBuyDetails();
+        !GridEditInteraction.HasLayoutBlockingEdit(BuyGrid) && !HasUnsubmittedBuyDetails();
 
     private bool HasUnsubmittedBuyDetails() =>
         _detailTarget is not null && ReplacementDetail is not null &&
@@ -178,7 +178,7 @@ public partial class ProcurementPane
     private void ResumeVisibleBuyReads()
     {
         StartScopedBuyPolling();
-        if (!IsLoaded || !IsVisible) return;
+        if (!IsLoaded || !IsVisible || GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)) return;
         // Rebind the live selection before resuming the existing reads.
         // This repaint cannot cancel a history read started by the return.
         if (_buySelectionNeedsResume)
@@ -188,7 +188,7 @@ public partial class ProcurementPane
             if (visit != _controlExportVisibilityGeneration || !IsLoaded || !IsVisible) return;
         }
         if (_batchBusy || _ordinaryReloadCancellation is not null ||
-            GridEditInteraction.HasPendingEdit(BuyGrid)) return;
+            GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)) return;
         if (ResumeScopedBuyPending()) return;
         if (_needsReloadAfterAttach)
             _ = TryReloadAsync(requiredReadback: false);
@@ -207,11 +207,26 @@ public partial class ProcurementPane
     {
         if (!BuyReadAdmissionCurrent || !IsLoaded || _pendingScopedBuy is { Result: null }) return false;
         if (_scopedBuyNonce is not null && _applyingBuySnapshot) return false;
-        if (!requiredReadback && (GridEditInteraction.HasPendingEdit(BuyGrid) ||
-            _buyEditSnapshot is not null || _buyCellSession is not null || HasUnsubmittedBuyDetails()))
+        // A confirmed receipt does not authorize destroying a realized editor.
+        // Leave the pending receipt/basis intact until the caller can reconcile.
+        if (GridEditInteraction.EditingCellContent(BuyGrid) is not null ||
+            !requiredReadback && (GridEditInteraction.HasLayoutBlockingEdit(BuyGrid) ||
+                _buyEditSnapshot is not null || _buyCellSession is not null || HasUnsubmittedBuyDetails()))
         {
             if (!preserveStatus) SetStatus("Сначала завершите ввод в закупках.");
             return false;
+        }
+        // A row transaction may survive its committed cell. Finish only an idle
+        // row for mandatory readback; never commit live input to unblock refresh.
+        if (requiredReadback && GridEditInteraction.HasLayoutBlockingEdit(BuyGrid))
+        {
+            var pendingBefore = _pendingScopedBuy;
+            var attachmentBefore = _attachmentGeneration;
+            var reloadBefore = _reloadGeneration;
+            if (_buyEditSnapshot is not null || !GridEditInteraction.FinishIdleRowEdit(BuyGrid) ||
+                GridEditInteraction.HasLayoutBlockingEdit(BuyGrid) || !BuyReadAdmissionCurrent || !IsLoaded ||
+                attachmentBefore != _attachmentGeneration || reloadBefore != _reloadGeneration ||
+                !ReferenceEquals(pendingBefore, _pendingScopedBuy)) return false;
         }
         if (prefetched is null) _scopedBuyPollCancellation?.Cancel();
         var pending = _pendingScopedBuy;
@@ -233,21 +248,22 @@ public partial class ProcurementPane
         var cachedRevision = allowUnchanged && _buySnapshotMayReuse && !_batchBusy &&
             (!_snapshotCanWrite || BuyBaselineAt(_revision) is not null) &&
             !_needsReloadAfterAttach && _snapshotDay == DateTime.Today &&
-            BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: false }
+            BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: false } &&
+            !GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)
             ? _revision : "";
         var cachedDay = _snapshotDay;
         var cachedCanWrite = _snapshotCanWrite;
         var cachedScoped = allowUnchanged && !requiredReadback && !_batchBusy && pending is null &&
             !_needsReloadAfterAttach && _snapshotDay == DateTime.Today &&
-            !GridEditInteraction.HasPendingEdit(BuyGrid) ? _scopedBuySnapshot : null;
+            !GridEditInteraction.HasLayoutBlockingEdit(BuyGrid) ? _scopedBuySnapshot : null;
         var observed = _scopedBuyHistoryCursor;
         var fullCursor = _scopedBuyFullCursor;
         var displayed = observed ?? _scopedBuyLaunchCursor;
         var attachment = _attachmentGeneration;
-        bool ScopedReloadVisitCurrent() => _scopedBuyNonce is null ||
-            !token.IsCancellationRequested && generation == _reloadGeneration &&
-            attachment == _attachmentGeneration && IsLoaded && (requiredReadback || IsVisible) &&
-            ReferenceEquals(pending, _pendingScopedBuy);
+        bool ScopedReloadVisitCurrent() => !GridEditInteraction.HasLayoutBlockingEdit(BuyGrid) &&
+            (_scopedBuyNonce is null || !token.IsCancellationRequested && generation == _reloadGeneration &&
+                attachment == _attachmentGeneration && IsLoaded && (requiredReadback || IsVisible) &&
+                ReferenceEquals(pending, _pendingScopedBuy));
         bool CanPublishScopedReload() => ScopedReloadVisitCurrent() &&
             (_scopedBuyNonce is null || ReferenceEquals(observed, _scopedBuyHistoryCursor) &&
                 ReferenceEquals(fullCursor, _scopedBuyFullCursor));
@@ -283,7 +299,7 @@ public partial class ProcurementPane
             if (refresh?.Delta is { } delta)
             {
                 if (token.IsCancellationRequested || generation != _reloadGeneration || !IsLoaded || !IsVisible) return false;
-                if (GridEditInteraction.HasPendingEdit(BuyGrid) || _pendingScopedBuy is not null ||
+                if (GridEditInteraction.HasLayoutBlockingEdit(BuyGrid) || _pendingScopedBuy is not null ||
                     !requiredReadback && HasUnsubmittedBuyDetails())
                     throw new InvalidOperationException("Завершите редактирование строки и обновите закупки.");
                 var replacements = preparedReplacements;
@@ -320,7 +336,7 @@ public partial class ProcurementPane
                     cachedRevision, cachedDay, token, publishedCanWrite: cachedCanWrite, captureWriteBaseline: true), token)
                 : scoped!.Snapshot;
             if (!BuyReadAdmissionCurrent || token.IsCancellationRequested || generation != _reloadGeneration || !IsLoaded) return false;
-            if (GridEditInteraction.HasPendingEdit(BuyGrid))
+            if (GridEditInteraction.HasLayoutBlockingEdit(BuyGrid))
                 throw new InvalidOperationException("Завершите редактирование строки и обновите закупки.");
             if (snapshot is null)
             {
@@ -333,7 +349,7 @@ public partial class ProcurementPane
                         _connectionString, _contractId, "", null, token, captureWriteBaseline: true), token);
                     if (!BuyReadAdmissionCurrent || token.IsCancellationRequested || generation != _reloadGeneration || !IsLoaded) return false;
                     if (snapshot is null) throw new InvalidOperationException("Не получен снимок закупок.");
-                    if (GridEditInteraction.HasPendingEdit(BuyGrid))
+                    if (GridEditInteraction.HasLayoutBlockingEdit(BuyGrid))
                         throw new InvalidOperationException("Завершите редактирование строки и обновите закупки.");
                 }
                 else
@@ -354,7 +370,7 @@ public partial class ProcurementPane
             if (!BuyReadAdmissionCurrent || token.IsCancellationRequested || generation != _reloadGeneration || !IsLoaded) return false;
             if (accepted.Day != DateTime.Today)
                 throw new InvalidOperationException("Дата изменилась во время загрузки. Обновите закупки.");
-            if (GridEditInteraction.HasPendingEdit(BuyGrid) || !requiredReadback && HasUnsubmittedBuyDetails())
+            if (GridEditInteraction.HasLayoutBlockingEdit(BuyGrid) || !requiredReadback && HasUnsubmittedBuyDetails())
                 throw new InvalidOperationException("Завершите редактирование строки и обновите закупки.");
             // Revalidate after worker projection and before any UI publication.
             // A full reload does not authorize an older/different journal.
