@@ -93,10 +93,13 @@ public partial class EstimateView
         {
             // Even a confirmed no-op cell has native evidence to reconcile.
             // Never replace that mandatory projection with a cursor-only hit.
+            var recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(requiredDisplayed, requiredObserved) ?? _scopedLaunchCursor;
             var mayReuse = pending is null && stageReadbacks.Length == 0 && !hasCellReadbacks &&
-                !string.IsNullOrEmpty(publishedRevision);
+                !string.IsNullOrEmpty(publishedRevision) && probeCursor is not null &&
+                ReferenceEquals(probeCursor, recoveryBasis) && probeKinds is not null;
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
-                probeCursor: mayReuse ? probeCursor : null, probeKinds: probeKinds);
+                displayed: mayReuse ? null : recoveryBasis,
+                probeCursor: mayReuse ? probeCursor : null, probeKinds: mayReuse ? probeKinds : null);
             var cursor = checkpoint.Cursor;
             // A full read (including a fallback after lost feed history) must
             // not regress the last observed cursor merely because reuse is off.

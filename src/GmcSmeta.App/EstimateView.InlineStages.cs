@@ -23,7 +23,8 @@ public partial class EstimateView
         Dictionary<long, decimal> DocumentTotals, string Revision,
         ILookup<long, long> SourcesBySystem, StageAllocationPresentation.Metrics Metrics,
         string? FullMutationProblem, IReadOnlyList<decimal> AllocationAmounts,
-        CellWriteBaseline? WriteBaseline = null, SqlWriteFeedCursor? ScopedCursor = null);
+        CellWriteBaseline? WriteBaseline = null, SqlWriteFeedCursor? ScopedCursor = null,
+        bool FeedHistoryLost = false);
 
     private bool _inlineStagesOn;
     private bool _requestInlineStages;
@@ -235,6 +236,9 @@ public partial class EstimateView
                     _scopedStageObservedCursor is not null && !next.IsCompletedContinuationOf(_scopedStageObservedCursor) ||
                     _scopedFeedCursor is not null && !next.IsCompletedContinuationOf(_scopedFeedCursor))
                     throw new SqlWriteDependencyException("Изменилось поколение журнала этапов.");
+                // The accepted observation survives even if subsequent WPF binding fails.
+                // Discard the old history before advancing beyond a proven retention gap.
+                if (data.FeedHistoryLost) ClearScopedEstimateHistory();
                 _scopedStageObservedCursor = next;
             }
             _inlineStagesData = data;

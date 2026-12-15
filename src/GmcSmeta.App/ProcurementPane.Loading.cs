@@ -12,6 +12,9 @@ namespace GmcSmeta.App;
 public partial class ProcurementPane
 {
     private CancellationTokenSource? _ordinaryReloadCancellation;
+    // Sparse own ACKs advance observation, not the complete list's feed floor.
+    // Keep that floor even when a failed/hidden view releases its projection.
+    private SqlWriteFeedCursor? _scopedBuyFullCursor;
 
     private void RequireBuyLaunchContinuation(SqlWriteFeedCursor cursor)
     {
@@ -87,7 +90,7 @@ public partial class ProcurementPane
                 // No UI rows changed. Leave selection, details, filter and
                 // movement history alone, and advance only the proven cursor.
                 _scopedBuySnapshot = refresh.Snapshot;
-                _scopedBuyHistoryCursor = refresh.Snapshot.Cursor;
+                _scopedBuyFullCursor = _scopedBuyHistoryCursor = refresh.Snapshot.Cursor;
                 return;
             }
             List<(int Index, ProcurementPreviewRow Row)>? replacements = null;
@@ -226,6 +229,7 @@ public partial class ProcurementPane
             !_needsReloadAfterAttach && _snapshotDay == DateTime.Today &&
             !GridEditInteraction.HasPendingEdit(BuyGrid) ? _scopedBuySnapshot : null;
         var observed = _scopedBuyHistoryCursor;
+        var fullCursor = _scopedBuyFullCursor;
         var displayed = observed ?? _scopedBuyLaunchCursor;
         var attachment = _attachmentGeneration;
         bool ScopedReloadVisitCurrent() => _scopedBuyNonce is null ||
@@ -233,7 +237,8 @@ public partial class ProcurementPane
             attachment == _attachmentGeneration && IsLoaded && (requiredReadback || IsVisible) &&
             ReferenceEquals(pending, _pendingScopedBuy);
         bool CanPublishScopedReload() => ScopedReloadVisitCurrent() &&
-            (_scopedBuyNonce is null || ReferenceEquals(observed, _scopedBuyHistoryCursor));
+            (_scopedBuyNonce is null || ReferenceEquals(observed, _scopedBuyHistoryCursor) &&
+                ReferenceEquals(fullCursor, _scopedBuyFullCursor));
         _revision = "";
         _historyRevision = "";
         _scopedBuySnapshot = null;
@@ -253,10 +258,10 @@ public partial class ProcurementPane
                 : null);
             var scoped = refresh?.Snapshot ?? (_scopedBuyNonce is { } nonce
                 ? pending is { Command.Adapter: SqlServerProcurement.OwnedExtraCreate creation, Result: { } confirmed }
-                    ? await SqlServerProcurement.ReadOwnedExtraCreationAsync(_connectionString, nonce, _contractId, creation, confirmed, token, displayed)
+                    ? await SqlServerProcurement.ReadOwnedExtraCreationAsync(_connectionString, nonce, _contractId, creation, confirmed, token, displayed, fullCursor)
                     : pending is { Command.Adapter: SqlServerProcurement.OwnedExtraDelete deletion, Result: { } deleted }
-                        ? await SqlServerProcurement.ReadOwnedExtraDeletionAsync(_connectionString, nonce, _contractId, deletion, deleted, token, displayed)
-                        : await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(_connectionString, nonce, _contractId, token, displayed: displayed)
+                        ? await SqlServerProcurement.ReadOwnedExtraDeletionAsync(_connectionString, nonce, _contractId, deletion, deleted, token, displayed, fullCursor)
+                        : await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(_connectionString, nonce, _contractId, token, displayed: displayed, historyBasis: fullCursor)
                 : null);
             if (!CanPublishScopedReload()) return false;
             if (scoped is not null) RequireBuyLaunchContinuation(scoped.Cursor);
@@ -276,7 +281,7 @@ public partial class ProcurementPane
                         if (replacements.Count != 0) PublishBuyReplacements(replacements);
                         if (!CanPublishScopedReload()) return false;
                         _scopedBuySnapshot = scoped;
-                        _scopedBuyHistoryCursor = scoped.Cursor;
+                        _scopedBuyFullCursor = _scopedBuyHistoryCursor = scoped.Cursor;
                     }
                     finally { _applyingBuySnapshot = false; }
                     if (_categoryRefreshPending) RequestBuyFilter();
@@ -367,12 +372,12 @@ public partial class ProcurementPane
                 _buyWriteBaselineRevision = accepted.Revision;
                 _buySnapshotMayReuse = _scopedBuyNonce is null;
                 _needsReloadAfterAttach = false;
-                if (scoped is not null && !scopedContinuation)
+                if (scoped is not null && (!scopedContinuation || scoped.HistoryLost))
                 {
                     ClearScopedBuyHistory();
                 }
                 _scopedBuySnapshot = scoped;
-                _scopedBuyHistoryCursor = scoped?.Cursor;
+                _scopedBuyFullCursor = _scopedBuyHistoryCursor = scoped?.Cursor;
             }
             finally { _applyingBuySnapshot = false; }
             bindTiming?.Dispose();
@@ -390,7 +395,7 @@ public partial class ProcurementPane
                     BuyGrid.ScrollIntoView(created);
                 }
                 if (!ScopedReloadVisitCurrent() || !ReferenceEquals(scoped, _scopedBuySnapshot)) return false;
-                CompleteScopedBuyReadback(pending, pendingContinuation, matches);
+                CompleteScopedBuyReadback(pending, pendingContinuation && !scoped!.HistoryLost, matches);
             }
             else if (!preserveStatus)
                 FooterText.Text = scoped is null ? "" : scoped.Originals.Count == 0

@@ -107,7 +107,7 @@ public static partial class SqlServerProcurement
 
     internal static Task<ScopedBuySnapshot> ReadOwnedExtraDeletionAsync(string cs, string nonce,
         int contract, OwnedExtraDelete command, SqlWriteExecutionResult result, CancellationToken token = default,
-        SqlWriteFeedCursor? displayed = null)
+        SqlWriteFeedCursor? displayed = null, SqlWriteFeedCursor? historyBasis = null)
     {
         SqlWriteReceipt.RequireConfirmed(command.Intent.ClientSessionId, command.Intent, result);
         if (command.Intent.Changes.Single(c => c.Target.Entity == SqlWriteEntity.Contract).Target.Id != contract ||
@@ -115,7 +115,7 @@ public static partial class SqlServerProcurement
             throw new SqlWriteDependencyException("Квитанция относится к другому договору.");
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
-            var snapshot = CaptureOwnedBuySnapshot(conn, tx, contract, ct, displayed);
+            var snapshot = CaptureOwnedBuySnapshot(conn, tx, contract, ct, displayed, historyBasis);
             return snapshot with { ConfirmedExtraDeletion =
                 (command.Intent.OperationId, command.CaptureConfirmedAbsence(conn, tx, snapshot.Cursor, result, ct)) };
         }, token);

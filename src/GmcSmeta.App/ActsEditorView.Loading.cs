@@ -197,7 +197,13 @@ public partial class ActsEditorView
     {
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
-            var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed,probeCursor,probeKinds);
+            var recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(displayed, ownerCursor ?? probeCursor);
+            recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(requiredDisplayed ?? launchCursor, recoveryBasis);
+            var mayReuse = displayed is null && probeCursor is not null &&
+                ReferenceEquals(probeCursor, recoveryBasis) && probeKinds is not null;
+            var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,
+                displayed: mayReuse ? null : recoveryBasis,
+                probeCursor: mayReuse ? probeCursor : null, probeKinds: mayReuse ? probeKinds : null);
             var cursor=checkpoint.Cursor;
             // A full reread may recover expired feed history, but must not
             // silently attach an existing editor to a different generation.

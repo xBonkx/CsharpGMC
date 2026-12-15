@@ -30,12 +30,15 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("!previous.IsCompletedContinuationOf(floor)",read);
         Assert.Contains("connection, nonce, contract, floor, token",read);
         Assert.Contains("!data.Cursor.IsCompletedContinuationOf(floor)",read);
+        Assert.Contains("ScopedCursor: data.Cursor, FeedHistoryLost: data.HistoryLost", read);
         Assert.Contains("ReferenceEquals(observed, _scopedStageObservedCursor)",read);
         Assert.Contains("ReferenceEquals(feed, _scopedFeedCursor)",read);
         var refresh=inline[inline.IndexOf("private async Task<bool> RefreshInlineStagesAsync()",StringComparison.Ordinal)..];
         var accept=refresh.IndexOf("_scopedStageObservedCursor = next;",StringComparison.Ordinal);
         var publish=refresh.IndexOf("_inlineStagesData = data;",StringComparison.Ordinal);
         Assert.True(accept>=0 && accept<publish);
+        var historyFence=refresh.IndexOf("if (data.FeedHistoryLost) ClearScopedEstimateHistory();",StringComparison.Ordinal);
+        Assert.True(historyFence>=0 && historyFence<accept);
         Assert.Contains("!next.IsCompletedContinuationOf(_scopedStageObservedCursor)",refresh);
         Assert.Contains("!next.IsCompletedContinuationOf(_scopedFeedCursor)",refresh);
         Assert.Contains("ReferenceEquals(data, _inlineStagesData)",refresh);

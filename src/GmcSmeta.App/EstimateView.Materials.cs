@@ -498,7 +498,8 @@ public partial class EstimateView
                 var stageGroupHint = _doc.IsStage || displayed.MoneyFromStages;
                 var scoped = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
                 {
-                    var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct, owner);
+                    var recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(owner, observed);
+                    var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct, recoveryBasis);
                     var cursor = checkpoint.Cursor;
                     if (observed is not null && !cursor.IsCompletedContinuationOf(observed))
                         throw new SqlWriteDependencyException("Изменилось поколение истории материалов S-01.");

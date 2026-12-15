@@ -279,7 +279,8 @@ public partial class EstimateView
                         throw new InvalidOperationException("Сначала обновите документ S-01.");
                     var scopedData = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connection, nonce, (conn, tx, ct) =>
                     {
-                        var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct, displayed);
+                        var recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(displayed, observed);
+                        var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct, recoveryBasis);
                         if (observed is not null && !checkpoint.Cursor.IsCompletedContinuationOf(observed))
                             throw new SqlWriteDependencyException("Изменилось поколение истории сводной S-01.");
                         var owned = ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct);
