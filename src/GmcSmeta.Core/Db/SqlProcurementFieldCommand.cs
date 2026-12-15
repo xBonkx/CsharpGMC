@@ -149,10 +149,19 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         SqlServerProcurement.ScopedBuySnapshot basis, IReadOnlyList<SqlServerProcurement.BuyRow> rows,
         Guid operation, Guid session, Guid group, string requestNumber)
     {
+        if (!basis.ProjectionAdmitted || !basis.WriteScope)
+            throw new SqlWriteDependencyException("Заявка требует точного допустимого пакета закупок.");
+        return CreateOwnedSupplierRequest(nonce, new ProcurementRequestPlanner.OwnedRequestOriginals(
+            basis.ContractId, basis.Cursor, basis.Originals), rows, operation, session, group, requestNumber);
+    }
+
+    internal static SqlProcurementFieldCommand CreateOwnedSupplierRequest(string nonce,
+        ProcurementRequestPlanner.OwnedRequestOriginals basis, IReadOnlyList<SqlServerProcurement.BuyRow> rows,
+        Guid operation, Guid session, Guid group, string requestNumber)
+    {
         RequireNonce(nonce);
         if(group==Guid.Empty || rows.Count is <1 or >MaxPositions ||
-            rows.Select(r=>r.PositionId).Distinct().Count()!=rows.Count ||
-            !basis.ProjectionAdmitted || !basis.WriteScope)
+            rows.Select(r=>r.PositionId).Distinct().Count()!=rows.Count || basis.Cursor.IsPartial)
             throw new SqlWriteDependencyException("Заявка требует точного допустимого пакета закупок.");
         var proof=rows.Select(SqlSupplierRequestProof.Capture).ToArray();
         if(proof.Select(p=>p.Native.SupplierId).Distinct().Count()!=1 ||
@@ -294,6 +303,31 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     }
 
     internal IEnumerable<long> PositionIds => originals.Select(o => o.PositionId);
+    // Only the order fields that this command wrote are read for the
+    // estimate owner's ACK. The SQL-native original still proves ownership.
+    internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadRequestReceiptValues(
+        SqlConnection connection, SqlTransaction transaction, int contractId, CancellationToken token)
+    {
+        if (requestProof.Length == 0 || Field != SqlProcurementField.OrderRef ||
+            ContractId != contractId || FixtureNonce is null)
+            throw new SqlWriteDependencyException("Требуется исходная операция заявки.");
+        token.ThrowIfCancellationRequested();
+        var current = SqlProcurementFieldOriginal.ReadCurrent(connection, transaction,
+            originals.Select(o => (o.ContractId, o.PositionId)).ToArray(), Field, schema32Fixture: true);
+        var actual = new Dictionary<SqlWriteTarget, SqlWriteValue>();
+        for (var i = 0; i < originals.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var before = originals[i];
+            var now = current[i];
+            if (!before.WithConfirmed(now.Value, now.Companion).SameEvidence(now))
+                throw new SqlWriteDependencyException("Изменился исходный состав заявки.");
+            actual.Add(now.Target("order_ref"), now.Value);
+            actual.Add(now.Target("stage"), now.Companion!);
+        }
+        return actual;
+    }
+
     internal (long ProcurementId, long PositionId)[] ReadbackKeys() =>
         originals.Select(o => (o.ProcurementId, o.PositionId)).ToArray();
 
