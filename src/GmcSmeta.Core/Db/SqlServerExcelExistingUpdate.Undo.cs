@@ -200,8 +200,20 @@ public static partial class SqlServerExcelExistingUpdate
         }
         SqlServerWorkspace.BumpRevision(conn, tx);
         string undoneRevision;
-        using (var rev = new SqlCommand(
-            "SELECT [value] FROM dbo.meta WITH (HOLDLOCK) WHERE [key]=N'rev'", conn, tx))
+        // The collateral witness below excludes the two values Undo owns.
+        // Prove those values as stored after the business, audit and revision
+        // writes, in the existing revision readback batch.
+        using (var rev = new SqlCommand("""
+            IF EXISTS (
+                SELECT 1 FROM #excel_undo_qty e LEFT JOIN dbo.positions p ON p.id=e.id
+                WHERE p.id IS NULL OR EXISTS (
+                    SELECT CONVERT(binary(8),p.qty),DATALENGTH(p.extra_json),CONVERT(varbinary(max),p.extra_json)
+                    EXCEPT
+                    SELECT CONVERT(binary(8),e.old_qty),DATALENGTH(e.old_extra),CONVERT(varbinary(max),e.old_extra)
+                )
+            ) THROW 51007,'Excel Undo values differ after DML',1;
+            SELECT [value] FROM dbo.meta WITH (HOLDLOCK) WHERE [key]=N'rev';
+            """, conn, tx) { CommandTimeout = 180 })
             undoneRevision = Convert.ToString(rev.ExecuteScalar(), CultureInfo.InvariantCulture) ??
                 throw new DBConcurrencyException("Не найдена ревизия после Undo.");
         VerifyExistingPreserved(conn, tx);

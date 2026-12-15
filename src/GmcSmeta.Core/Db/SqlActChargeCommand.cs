@@ -559,11 +559,26 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         var indexes=Enumerable.Range(0,columns.Length).ToArray();
         var untouchedFields=SqlActChargeOriginal.UnselectedFields(originals.Select(o=>o.Field));
         var untouchedIndexes=Enumerable.Range(0,untouchedFields.Length).ToArray();
+        // Direct charges do not own the saved DS requisites used by special
+        // forms. Capture the real predecessor in OUTPUT, not from stale UI.
+        var requisites=allowSpecialForms ? new[] { "ds_no", "ds_date", "ds_extra" } : Array.Empty<string>();
+        IEnumerable<string> NativeRequisites(string alias) =>
+            requisites.Select(field=>$"CONVERT(varbinary(max),{alias}.{field}),DATALENGTH({alias}.{field})");
         var declarations=string.Join(",",indexes.Select(i=>$"b{i} float,a{i} float")
-            .Concat(untouchedIndexes.Select(i=>$"u{i} float NULL")));
+            .Concat(untouchedIndexes.Select(i=>$"u{i} float NULL"))
+            .Concat(requisites.Select(field=>$"{field} varbinary(max) NULL,{field}_bytes bigint NULL")));
         var assignments=string.Join(",",indexes.Select(i=>$"{columns[i]}=@next{i}"));
         var output=string.Join(",",columns.Select(column=>$"deleted.{column},inserted.{column}")
-            .Concat(untouchedFields.Select(field=>$"deleted.[{SqlActChargeOriginal.Column(field)}]")));
+            .Concat(untouchedFields.Select(field=>$"deleted.[{SqlActChargeOriginal.Column(field)}]"))
+            .Concat(NativeRequisites("deleted")));
+        // EXCEPT treats two NULLs as equal; bytes plus length also distinguish
+        // empty text, spaces and differences masked by the database collation.
+        var verifyRequisites=requisites.Length==0 ? "" :
+            "IF NOT EXISTS (SELECT 1 FROM dbo.acts a CROSS JOIN @actual orig "+
+            "WHERE a.id=@act AND a.contract_id=@contract AND NOT EXISTS (SELECT "+
+            string.Join(",",NativeRequisites("a"))+" EXCEPT SELECT "+
+            string.Join(",",requisites.Select(field=>$"orig.{field},orig.{field}_bytes"))+
+            ")) THROW 51007,'Special act DS requisites changed',1; ";
         var guards=string.Join(" AND ",indexes.Select(i=>$"CONVERT(binary(8),{columns[i]})=CONVERT(binary(8),@old{i})"));
         var auditValues=string.Join(",",indexes.Select(i=>$"(@time,@user,N'act',@act,N'edit',@details{i},@contract,@object)"));
         using var cmd=new SqlCommand("SET NOCOUNT ON; DECLARE @actual TABLE("+declarations+"); "+
@@ -572,6 +587,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             "IF @@ROWCOUNT<>1 THROW 51007,'Act charge CAS incomplete',1; "+
             "INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id) VALUES "+auditValues+"; "+
             "IF @@ROWCOUNT<>"+changed.Count+" THROW 51007,'Act charge audit incomplete',1; "+
+            verifyRequisites+
             "SELECT "+string.Join(",",indexes.Select(i=>$"b{i},a{i}").Concat(untouchedIndexes.Select(i=>$"u{i}")))+" FROM @actual;",conn,tx);
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=original.ActId;
         cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=original.Identity.ContractId;

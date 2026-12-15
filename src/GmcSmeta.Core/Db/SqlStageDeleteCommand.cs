@@ -109,54 +109,7 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
         SqlConnection conn, SqlTransaction tx, CancellationToken token)
     {
         var h = original.Context.Financial.Identity;
-        // The operation marker identifies the exact committed trash entry,
-        // never the latest deletion of a similarly named stage.
-        var marker = $" | S1:{Intent.OperationId:N}:trash:";
-        long trashId;
-        using (var cmd = new SqlCommand("""
-            SELECT TOP(2) details FROM dbo.change_log
-            WHERE entity=N'contract' AND entity_id=@stage AND action=N'delete'
-              AND CHARINDEX(@marker,details)>0
-              AND EXISTS(SELECT 1 FROM dbo.contracts f JOIN dbo.objects o ON o.id=f.object_id
-                  LEFT JOIN dbo.agreements g ON g.id=f.agreement_id AND g.object_id=f.object_id
-                  WHERE f.id=@full AND f.object_id=@object AND o.archived=0
-                    AND (f.agreement_id=@agreement OR (f.agreement_id IS NULL AND @agreement IS NULL))
-                    AND (f.agreement_id IS NULL OR (g.id IS NOT NULL AND g.archived=0)));
-            """, conn, tx))
-        {
-            cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = h.StageId;
-            cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = h.FullId;
-            cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = h.ObjectId;
-            cmd.Parameters.Add("@agreement", SqlDbType.BigInt).Value = (object?)h.AgreementId ?? DBNull.Value;
-            cmd.Parameters.Add("@marker", SqlDbType.NVarChar, 64).Value = marker;
-            using var cancel = SqlReadCancellation.Register(cmd, token);
-            using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
-            if (!reader.Read() || reader.IsDBNull(0))
-                throw new SqlWriteDependencyException("Не найдена запись удаления этапа.");
-            var details = reader.GetString(0);
-            var index = details.LastIndexOf(marker, StringComparison.Ordinal);
-            if (index < 0 || !long.TryParse(details[(index + marker.Length)..], NumberStyles.None,
-                CultureInfo.InvariantCulture, out trashId) || trashId <= 0 || reader.Read() || reader.NextResult())
-                throw new SqlWriteDependencyException("Неоднозначная запись корзины этапа.");
-        }
-        string digest;
-        using (var cmd = new SqlCommand("SELECT kind,[rows],data FROM dbo.trash WHERE id=@id", conn, tx))
-        {
-            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = trashId;
-            using var cancel = SqlReadCancellation.Register(cmd, token);
-            token.ThrowIfCancellationRequested();
-            using var reader = token.CanBeCanceled
-                ? cmd.ExecuteReaderAsync(CommandBehavior.SequentialAccess, token).GetAwaiter().GetResult()
-                : cmd.ExecuteReader(CommandBehavior.SequentialAccess);
-            if (!reader.Read() || reader.IsDBNull(0) || reader.GetString(0) != "contract" ||
-                reader.IsDBNull(1) || SqlInteger.ReadInt64(reader, 1) != original.Proof.Positions || reader.IsDBNull(2))
-                throw new SqlWriteDependencyException("Снимок удалённого этапа в корзине изменился.");
-            using (var source = reader.GetTextReader(2))
-                digest = SqlServerTrash.DigestPayload(source, token);
-            if (digest != original.Proof.Digest || reader.Read() || reader.NextResult())
-                throw new SqlWriteDependencyException("Снимок удалённого этапа в корзине изменился.");
-            token.ThrowIfCancellationRequested();
-        }
+        var digest = ReadDeletionProof(conn, tx, token);
         var after = SqlStageTargetCommand.ReadNative(conn, tx, h, token, expectStage: false);
         if (refreshParent)
             SqlStageTargetCommand.RequireCanonicalParentMoney(conn, tx, h.FullId, after, token);
@@ -168,6 +121,66 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
             "smr_mode" => after.Mode, "smr_amount" => after.Smr, "transport_amount" => after.Transport,
             _ => throw new InvalidDataException("Unexpected stage deletion receipt target.")
         });
+    }
+
+    private string ReadDeletionProof(SqlConnection conn, SqlTransaction tx, CancellationToken token,
+        long? expectedTrashId = null)
+    {
+        var h = original.Context.Financial.Identity;
+        // The same proof serves Apply and later publication. SQL finds the
+        // trash PK by suffix; managed code still validates that suffix exactly.
+        var marker = $" | S1:{Intent.OperationId:N}:trash:";
+        using var cmd = new SqlCommand("""
+            SELECT TOP(2) l.details,t.id,t.kind,t.[rows],t.data
+            FROM dbo.change_log l
+            CROSS APPLY (VALUES(CHARINDEX(REVERSE(@marker),REVERSE(l.details)))) m(tail)
+            LEFT JOIN dbo.trash t ON t.id=TRY_CONVERT(bigint,RIGHT(l.details,
+                CASE WHEN m.tail BETWEEN 2 AND 20 THEN m.tail-1 ELSE 0 END))
+            WHERE l.entity=N'contract' AND l.entity_id=@stage AND l.action=N'delete'
+              AND l.contract_id=@stage AND l.object_id IS NULL AND m.tail>0
+              AND NOT EXISTS(SELECT 1 FROM dbo.contracts removed WHERE removed.id=@stage)
+              AND EXISTS(SELECT 1 FROM dbo.contracts f JOIN dbo.objects o ON o.id=f.object_id
+                  LEFT JOIN dbo.agreements g ON g.id=f.agreement_id AND g.object_id=f.object_id
+                  WHERE f.id=@full AND f.object_id=@object AND o.archived=0
+                    AND (f.agreement_id=@agreement OR (f.agreement_id IS NULL AND @agreement IS NULL))
+                    AND (f.agreement_id IS NULL OR (g.id IS NOT NULL AND g.archived=0)));
+            """, conn, tx);
+        cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = h.StageId;
+        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = h.FullId;
+        cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = h.ObjectId;
+        cmd.Parameters.Add("@agreement", SqlDbType.BigInt).Value = (object?)h.AgreementId ?? DBNull.Value;
+        cmd.Parameters.Add("@marker", SqlDbType.NVarChar, 64).Value = marker;
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        token.ThrowIfCancellationRequested();
+        using var reader = token.CanBeCanceled
+            ? cmd.ExecuteReaderAsync(CommandBehavior.SequentialAccess, token).GetAwaiter().GetResult()
+            : cmd.ExecuteReader(CommandBehavior.SequentialAccess);
+        return ReadDeletionProofRow(reader, marker, expectedTrashId, original.Proof, token);
+    }
+
+    internal static string ReadDeletionProofRow(System.Data.Common.DbDataReader reader, string marker,
+        long? expectedTrashId, SqlServerTrash.StageDeletionProof proof, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (reader.FieldCount != 5 || !reader.Read() || reader.IsDBNull(0))
+            throw new SqlWriteDependencyException("Не подтверждена запись удаления этапа или его физическое отсутствие.");
+        var details = reader.GetString(0);
+        var index = details.LastIndexOf(marker, StringComparison.Ordinal);
+        if (index < 0 || !long.TryParse(details.AsSpan(index + marker.Length), NumberStyles.None,
+                CultureInfo.InvariantCulture, out var trashId) || trashId <= 0 ||
+            (expectedTrashId.HasValue && expectedTrashId.Value != trashId) ||
+            reader.IsDBNull(1) || SqlInteger.ReadInt64(reader, 1) != trashId)
+            throw new SqlWriteDependencyException("Неоднозначная запись корзины этапа.");
+        if (reader.IsDBNull(2) || reader.GetString(2) != "contract" ||
+            reader.IsDBNull(3) || SqlInteger.ReadInt64(reader, 3) != proof.Positions || reader.IsDBNull(4))
+            throw new SqlWriteDependencyException("Снимок удалённого этапа в корзине изменился.");
+        string digest;
+        using (var data = reader.GetTextReader(4))
+            digest = SqlServerTrash.DigestPayload(data, token);
+        if (digest != proof.Digest || reader.Read() || reader.NextResult())
+            throw new SqlWriteDependencyException("Снимок удалённого этапа в корзине изменился.");
+        token.ThrowIfCancellationRequested();
+        return digest;
     }
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -209,11 +222,12 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
         }
         if (refreshParent)
             SqlStageTargetCommand.RequireCanonicalParentMoney(conn, tx, h.FullId, after, default);
+        var digest = ReadDeletionProof(conn, tx, default, expectedTrashId: trash);
         return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected,
             c.Target.Field switch
             {
                 "stage_exists" => SqlWriteValue.From(after.Stages.Any(s => s.Id == h.StageId)),
-                "stage_trash_snapshot" => SqlWriteValue.From(original.Proof.Digest),
+                "stage_trash_snapshot" => SqlWriteValue.From(digest),
                 "stage_membership" => SqlWriteValue.From(Membership(after.Stages)),
                 "smr_mode" => after.Mode, "smr_amount" => after.Smr, "transport_amount" => after.Transport,
                 _ => throw new InvalidDataException("Unexpected stage deletion receipt target.")

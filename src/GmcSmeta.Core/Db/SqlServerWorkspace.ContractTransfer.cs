@@ -6,23 +6,35 @@ namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerWorkspace
 {
-    public sealed record TransferDocument(long Id,long ObjectId,string Kind,long? StageOf);
+    public sealed record TransferDocument(long Id,long ObjectId,string Kind,long? StageOf)
+    {
+        internal long? BaseContractId { get; init; }
+        internal int? Order { get; init; }
+        internal long? LegalId { get; init; }
+    }
     public sealed record ContractTransferSnapshot(long SourceId,string SourceName,string Revision,IReadOnlyList<long> DocumentIds)
     {
         public string LegalCaption { get; init; } = "";
     }
 
-    private static List<TransferDocument> ReadTransferGroup(SqlConnection conn,SqlTransaction tx,long contractId)
+    private static List<TransferDocument> ReadTransferGroup(SqlConnection conn,SqlTransaction tx,long contractId,
+        bool readLegal = false, bool validate = true)
     {
         using var cmd=new SqlCommand(
-            "SELECT id,object_id,kind,stage_of FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) "+
+            "SELECT id,object_id,kind,stage_of,base_contract_id,[order]" +
+            (readLegal ? ",agreement_id" : "") + " FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) "+
             "WHERE id=@id OR base_contract_id=@id ORDER BY CASE WHEN id=@id THEN 0 ELSE 1 END,[order],id",conn,tx);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;
         using var r=cmd.ExecuteReader();
         var result=new List<TransferDocument>();
         while(r.Read()) result.Add(new(SqlInteger.ReadInt64(r, 0),SqlInteger.ReadInt64(r, 1),
-            r.GetString(2),r.IsDBNull(3)?null:SqlInteger.ReadInt64(r, 3)));
-        ValidateTransferGroup(contractId,result);
+            r.GetString(2),r.IsDBNull(3)?null:SqlInteger.ReadInt64(r, 3))
+        {
+            BaseContractId = r.IsDBNull(4) ? null : SqlInteger.ReadInt64(r, 4),
+            Order = r.IsDBNull(5) ? null : SqlInteger.ReadInt32(r, 5),
+            LegalId = !readLegal || r.IsDBNull(6) ? null : SqlInteger.ReadInt64(r, 6)
+        });
+        if (validate) ValidateTransferGroup(contractId,result);
         return result;
     }
 
@@ -105,6 +117,45 @@ public static partial class SqlServerWorkspace
             { LegalCaption=legal?.Caption??"" };
     }
 
+    internal static void RequireTransferDocumentPostimage(IReadOnlyList<TransferDocument> expected,
+        IReadOnlyList<TransferDocument> actual)
+    {
+        if (!expected.SequenceEqual(actual))
+            throw new DBConcurrencyException("Состав или реквизиты перенесённых документов не подтверждены.");
+    }
+
+    private static void VerifyTransferPostimage(SqlConnection conn, SqlTransaction tx, long contractId,
+        long sourceId, long targetId, long? sourceLegal, long? targetLegal, IReadOnlyList<TransferDocument> expected)
+    {
+        RequireTransferDocumentPostimage(expected, ReadTransferGroup(conn, tx, contractId,
+            readLegal: sourceLegal.HasValue, validate: false));
+
+        const string endpoints = """
+            (SELECT COUNT_BIG(*) FROM dbo.objects o WHERE o.id IN (@source,@target) AND o.archived=0)=2
+            """;
+        const string legal = """
+            AND EXISTS(SELECT 1 FROM dbo.agreements WHERE id=@sourceLegal AND object_id=@source AND archived=0)
+            AND EXISTS(SELECT 1 FROM dbo.agreements WHERE id=@targetLegal AND object_id=@target AND archived=0)
+            AND NOT EXISTS(SELECT 1 FROM dbo.agreements WHERE object_id=@target AND id<>@targetLegal)
+            AND NOT EXISTS(SELECT 1 FROM dbo.contracts WHERE agreement_id=@sourceLegal)
+            AND NOT EXISTS(SELECT 1 FROM dbo.contracts WHERE agreement_id=@targetLegal AND id<>@id
+                AND (base_contract_id IS NULL OR base_contract_id<>@id))
+            """;
+        // Pre-legal installations never reference the optional agreement schema.
+        using var proof = new SqlCommand("SELECT CASE WHEN " + endpoints +
+            (sourceLegal.HasValue ? "\n" + legal : "") + "\nTHEN 1 ELSE 0 END", conn, tx);
+        proof.Parameters.Add("@source", SqlDbType.BigInt).Value = sourceId;
+        proof.Parameters.Add("@target", SqlDbType.BigInt).Value = targetId;
+        if (sourceLegal is long oldLegal)
+        {
+            proof.Parameters.Add("@sourceLegal", SqlDbType.BigInt).Value = oldLegal;
+            proof.Parameters.Add("@targetLegal", SqlDbType.BigInt).Value = (object?)targetLegal ?? DBNull.Value;
+            proof.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+        }
+        if (SqlInteger.RequireInt64(proof.ExecuteScalar()) != 1)
+            throw new DBConcurrencyException("Объекты или юридические связи переноса не подтверждены.");
+    }
+
     public static void TransferContract(string cs,long contractId,long sourceId,long targetId,
         IReadOnlyList<long> expectedIds,string expectedRevision)
     {
@@ -115,7 +166,7 @@ public static partial class SqlServerWorkspace
         CheckRevision(conn,tx,expectedRevision);
         var group=ReadTransferGroup(conn,tx,contractId);
         var ids=group.Select(d=>d.Id).ToHashSet();
-        if(group[0].ObjectId!=sourceId||!ids.SetEquals(expectedIds))
+        if(group[0].ObjectId!=sourceId||ids.Count!=expectedIds.Count||!ids.SetEquals(expectedIds))
             throw new DBConcurrencyException("Объект или состав документов изменился. Откройте перенос заново.");
         var source=ReadObjectName(conn,tx,sourceId);
         var target=ReadObjectName(conn,tx,targetId);
@@ -143,18 +194,34 @@ public static partial class SqlServerWorkspace
         var order=SqlInteger.RequireInt32(max.ExecuteScalar());
         var hasLegal=legal is not null;
         long? targetLegal=legal is not null?SqlServerAgreements.TransferTarget(conn,tx,legal,targetId):null;
+        var expectedPostimage = new List<TransferDocument>(group.Count);
         foreach(var doc in group)
         {
-            using var update=new SqlCommand("UPDATE dbo.contracts SET object_id=@target,[order]=@order"+(hasLegal?",agreement_id=@legal":"")+" WHERE id=@id AND object_id=@source",conn,tx);
-            if(hasLegal) update.Parameters.Add("@legal",SqlDbType.BigInt).Value=targetLegal is long legalId?legalId:DBNull.Value;
+            using var update=new SqlCommand(
+                "UPDATE dbo.contracts SET object_id=@target,[order]=@order"+(hasLegal?",agreement_id=@legal":"")+
+                " WHERE id=@id AND object_id=@source"+
+                " AND ([order]=@oldOrder OR ([order] IS NULL AND @oldOrder IS NULL))"+
+                " AND (base_contract_id=@base OR (base_contract_id IS NULL AND @base IS NULL))"+
+                " AND (stage_of=@stage OR (stage_of IS NULL AND @stage IS NULL))"+
+                (hasLegal ? " AND agreement_id=@sourceLegal" : ""),conn,tx);
+            if (legal is not null)
+            {
+                update.Parameters.Add("@legal",SqlDbType.BigInt).Value=(object?)targetLegal ?? DBNull.Value;
+                update.Parameters.Add("@sourceLegal",SqlDbType.BigInt).Value=legal.Id;
+            }
+            update.Parameters.Add("@oldOrder",SqlDbType.Int).Value=(object?)doc.Order ?? DBNull.Value;
+            update.Parameters.Add("@base",SqlDbType.BigInt).Value=(object?)doc.BaseContractId ?? DBNull.Value;
+            update.Parameters.Add("@stage",SqlDbType.BigInt).Value=(object?)doc.StageOf ?? DBNull.Value;
             update.Parameters.Add("@target",SqlDbType.BigInt).Value=targetId;
             update.Parameters.Add("@source",SqlDbType.BigInt).Value=sourceId;
             update.Parameters.Add("@id",SqlDbType.BigInt).Value=doc.Id;
             update.Parameters.Add("@order",SqlDbType.Int).Value=checked(++order);
             if(update.ExecuteNonQuery()!=1) throw new DBConcurrencyException("Документ изменился при переносе.");
+            expectedPostimage.Add(doc with { ObjectId = targetId, Order = order, LegalId = targetLegal });
             Log(conn,tx,"contract",doc.Id,"move",$"Из «{source.Name}» в «{target.Name}»",doc.Id,targetId);
         }
         BumpRevision(conn,tx);
+        VerifyTransferPostimage(conn, tx, contractId, sourceId, targetId, legal?.Id, targetLegal, expectedPostimage);
         tx.Commit();
     }
 }

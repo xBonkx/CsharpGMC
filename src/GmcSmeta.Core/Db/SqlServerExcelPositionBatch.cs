@@ -104,8 +104,8 @@ internal static class SqlServerExcelPositionBatch
                 unit NVARCHAR(32) NOT NULL, qty FLOAT NOT NULL, price FLOAT NOT NULL,
                 purchase_price FLOAT NULL, work_price FLOAT NULL, note NVARCHAR(MAX) NOT NULL,
                 extra_json NVARCHAR(MAX) NOT NULL, source_row INT NOT NULL);
-              CREATE TABLE #excel_ids (idx INT NOT NULL PRIMARY KEY,id BIGINT NOT NULL UNIQUE);
-              CREATE TABLE #excel_child_ids (idx INT NOT NULL PRIMARY KEY,id BIGINT NOT NULL UNIQUE);
+              CREATE TABLE #excel_ids (idx INT NOT NULL PRIMARY KEY,id BIGINT NOT NULL UNIQUE,catalog_id BIGINT NOT NULL);
+              CREATE TABLE #excel_child_ids (idx INT NOT NULL PRIMARY KEY,id BIGINT NOT NULL UNIQUE,catalog_id BIGINT NOT NULL);
               CREATE TABLE #excel_sections (
                 id BIGINT NOT NULL PRIMARY KEY,contract_id BIGINT NOT NULL,parent_id BIGINT NULL,
                 name NVARCHAR(255) NOT NULL,row_order INT NOT NULL,smr_amount FLOAT NULL,
@@ -213,7 +213,7 @@ internal static class SqlServerExcelPositionBatch
               VALUES (src.system_id,NULL,src.catalog_id,src.num,src.basis,src.name,src.unit,src.qty,
                       src.price,src.purchase_price,src.note,src.extra_json,src.source_row,src.row_order,
                       0,N'',NULL,NULL,src.work_price,N'',N'',NULL,NULL)
-              OUTPUT src.idx,INSERTED.id INTO #excel_ids(idx,id);", conn, tx))
+              OUTPUT src.idx,INSERTED.id,src.catalog_id INTO #excel_ids(idx,id,catalog_id);", conn, tx))
         {
             insertTop.CommandTimeout = 180;
             if (SqlDmlCount.Execute(insertTop) != expectedRoots)
@@ -234,7 +234,7 @@ internal static class SqlServerExcelPositionBatch
               VALUES (src.system_id,src.parent_id,src.catalog_id,src.num,src.basis,src.name,src.unit,src.qty,
                       src.price,src.purchase_price,src.note,src.extra_json,src.source_row,src.row_order,
                       0,N'',NULL,NULL,src.work_price,N'',N'',NULL,NULL)
-              OUTPUT src.idx,INSERTED.id INTO #excel_child_ids(idx,id);", conn, tx))
+              OUTPUT src.idx,INSERTED.id,src.catalog_id INTO #excel_child_ids(idx,id,catalog_id);", conn, tx))
         {
             insertChildren.CommandTimeout = 180;
             if (SqlDmlCount.Execute(insertChildren) != data.Rows.Count - expectedRoots)
@@ -245,6 +245,8 @@ internal static class SqlServerExcelPositionBatch
 
     // OUTPUT identifies rows, but it does not certify their state after triggers.
     // Compare the staged payload in SQL without another workbook-sized client image.
+    // The catalog key must still resolve to the ID actually used by the insert;
+    // a post-trigger lookup alone could bless a replacement catalog identity.
     internal static void Verify(SqlConnection conn, SqlTransaction tx, CancellationToken token,
         bool completeContracts = false)
     {
@@ -324,6 +326,7 @@ internal static class SqlServerExcelPositionBatch
                 LEFT JOIN #excel_area_moves m ON m.id=p.id
                 LEFT JOIN dbo.catalog_items c ON c.[key]=r.catalog_key
                 WHERE sy.id IS NULL OR p.id IS NULL OR p.id<=0 OR c.id IS NULL
+                   OR c.id<>COALESCE(root.catalog_id,child.catalog_id)
                    OR (r.parent_idx IS NULL AND (root.id IS NULL OR child.id IS NOT NULL))
                    OR (r.parent_idx IS NOT NULL AND (parent.id IS NULL OR child.id IS NULL OR root.id IS NOT NULL))
                    OR EXISTS (
@@ -338,7 +341,8 @@ internal static class SqlServerExcelPositionBatch
                             CONVERT(varbinary(max),CONVERT(nvarchar(max),p.note)),DATALENGTH(CONVERT(nvarchar(max),p.note)),
                             CONVERT(varbinary(max),CONVERT(nvarchar(max),p.extra_json)),DATALENGTH(CONVERT(nvarchar(max),p.extra_json))
                      EXCEPT
-                     SELECT COALESCE(m.system_id,r.system_id),COALESCE(m.parent_id,parent.id),c.id,r.row_order,r.source_row,
+                     SELECT COALESCE(m.system_id,r.system_id),COALESCE(m.parent_id,parent.id),COALESCE(root.catalog_id,child.catalog_id),
+                            r.row_order,r.source_row,
                             r.qty,r.price,r.purchase_price,r.work_price,0,
                             NULL,NULL,NULL,NULL,0,0,0,
                             CONVERT(varbinary(max),r.num),DATALENGTH(r.num),

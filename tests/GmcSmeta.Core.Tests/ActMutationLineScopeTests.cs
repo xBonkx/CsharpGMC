@@ -103,6 +103,31 @@ public sealed class ActMutationLineScopeTests
     }
 
     [Fact]
+    public void DirectSpecialChargePreservesNativeDsRequisitesAfterAudit()
+    {
+        const string relative = "src/GmcSmeta.Core/Db/SqlActChargeCommand.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var apply = source.IndexOf("internal static IReadOnlyList<SqlWriteAppliedChange> ApplySelected(",StringComparison.Ordinal);
+        Assert.True(apply>=0);
+        var evidence=source[apply..];
+        Assert.Contains("allowSpecialForms ? new[] { \"ds_no\", \"ds_date\", \"ds_extra\" }",evidence);
+        Assert.Contains("CONVERT(varbinary(max),{alias}.{field}),DATALENGTH({alias}.{field})",evidence);
+        Assert.Contains("NativeRequisites(\"deleted\")",evidence);
+        Assert.Contains("FROM dbo.acts a CROSS JOIN @actual orig",evidence);
+        Assert.Contains("a.id=@act AND a.contract_id=@contract",evidence);
+        Assert.Contains("NativeRequisites(\"a\")",evidence);
+        Assert.Contains("EXCEPT SELECT",evidence);
+        var update=evidence.IndexOf("UPDATE dbo.acts SET",StringComparison.Ordinal);
+        var audit=evidence.IndexOf("INSERT dbo.change_log",StringComparison.Ordinal);
+        var check=evidence.IndexOf("verifyRequisites+",StringComparison.Ordinal);
+        var dmlReceipt=evidence.IndexOf("FROM @actual;",StringComparison.Ordinal);
+        Assert.True(update>=0 && audit>update && check>audit && dmlReceipt>check);
+    }
+
+    [Fact]
     public void DirectSpecialChargePinsExactTagRulesAndFinancialInputs()
     {
         var tag=SqlActChargeOriginal.RequireSpecialForm("dns",7,"dns","{\"vat_top\":true}",20d,true);

@@ -25,6 +25,23 @@ public sealed class ExcelLargeImportTerminalSourceTests
         Assert.Equal(2,route.Split("SqlServerExcelPositionBatch.Verify(",StringSplitOptions.None).Length);
     }
 
+    [Theory]
+    [InlineData("#excel_ids")]
+    [InlineData("#excel_child_ids")]
+    public void TerminalProofUsesTheCatalogIdentityChosenByEachInsert(string map)
+    {
+        var source=Source("SqlServerExcelPositionBatch.cs");
+        Assert.Contains($"CREATE TABLE {map} (idx INT NOT NULL PRIMARY KEY,id BIGINT NOT NULL UNIQUE,catalog_id BIGINT NOT NULL)",source);
+        Assert.Contains($"OUTPUT src.idx,INSERTED.id,src.catalog_id INTO {map}(idx,id,catalog_id)",source);
+
+        var verify=source[source.IndexOf("internal static void Verify(",StringComparison.Ordinal)..];
+        Assert.Contains("LEFT JOIN dbo.catalog_items c ON c.[key]=r.catalog_key",verify);
+        Assert.Contains("c.id<>COALESCE(root.catalog_id,child.catalog_id)",verify);
+        Assert.Contains("SELECT p.system_id,p.parent_id,p.catalog_item_id",verify);
+        Assert.Contains("COALESCE(m.parent_id,parent.id),COALESCE(root.catalog_id,child.catalog_id)",verify);
+        Assert.Contains("THROW 51007,'Excel inserted row differs from source after DML',1",verify);
+    }
+
     [Fact]
     public void ScopedAppendStillRunsItsSingleTerminalProofAfterTheOwnMarker()
     {

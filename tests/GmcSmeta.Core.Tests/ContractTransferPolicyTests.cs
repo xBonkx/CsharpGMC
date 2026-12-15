@@ -50,6 +50,46 @@ public sealed class ContractTransferPolicyTests
         SqlServerAgreements.ValidateTransferDestination(0,false);
 
     [Fact]
+    public void MoveProvesBothSidesAfterAuditAndRevision()
+    {
+        const string relative = "src/GmcSmeta.Core/Db/SqlServerWorkspace.ContractTransfer.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var writer = source.Split("public static void TransferContract(", StringSplitOptions.None)[1];
+        var proof = writer.IndexOf("VerifyTransferPostimage(", StringComparison.Ordinal);
+        Assert.InRange(proof, writer.IndexOf("BumpRevision(conn,tx);", StringComparison.Ordinal) + 1,
+            writer.IndexOf("tx.Commit();", StringComparison.Ordinal) - 1);
+        Assert.Contains("o.id IN (@source,@target)", source);
+        Assert.Contains("WHERE agreement_id=@sourceLegal", source);
+        Assert.Contains("agreement_id=@targetLegal", source);
+    }
+
+    [Fact]
+    public void MovePostimageRejectsChangedOwnersLinksOrderAndMembership()
+    {
+        TransferDocument[] expected = [
+            new(1, 21, "main", null) { Order = 10, LegalId = 50 },
+            new(2, 21, "dop", null) { Order = 11, BaseContractId = 1, LegalId = 50 }
+        ];
+        RequireTransferDocumentPostimage(expected, [.. expected]);
+        var dop = expected[1];
+        TransferDocument[] mutations = [
+            dop with { ObjectId = 20 }, dop with { Kind = "DOP" }, dop with { Order = 12 },
+            dop with { StageOf = 1 }, dop with { BaseContractId = null }, dop with { LegalId = null }
+        ];
+        foreach (var changed in mutations)
+            Assert.Throws<System.Data.DBConcurrencyException>(() =>
+                RequireTransferDocumentPostimage(expected, [expected[0], changed]));
+        Assert.Throws<System.Data.DBConcurrencyException>(() =>
+            RequireTransferDocumentPostimage(expected, [expected[0]]));
+        Assert.Throws<System.Data.DBConcurrencyException>(() =>
+            RequireTransferDocumentPostimage(expected, [.. expected, dop with { Id = 3 }]));
+    }
+
+    [Fact]
     public void ProductionNeverOpened() =>
         Assert.Throws<InvalidOperationException>(()=>DescribeContractTransfer(
             "Server=localhost;Database=GmcSmetaPilot_Cutover_Production;Integrated Security=true",1));

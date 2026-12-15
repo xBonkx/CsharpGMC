@@ -19,6 +19,31 @@ public sealed class ExcelExistingUndoSnapshotTests
             quantities ?? new[] { Quantity(1) }, added ?? Array.Empty<long>());
 
     [Fact]
+    public void UndoProvesTheRestoredQuantityAndMetadataAfterItsJournalAndRevisionWrites()
+    {
+        const string relativePath = "src/GmcSmeta.Core/Db/SqlServerExcelExistingUpdate.Undo.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relativePath))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root.FullName, relativePath));
+        var journal = source.IndexOf("N'excel_undo_v1',@details", StringComparison.Ordinal);
+        var revision = source.IndexOf("BumpRevision(conn, tx)", StringComparison.Ordinal);
+        var proof = source.IndexOf("THROW 51007,'Excel Undo values differ after DML',1", StringComparison.Ordinal);
+        var read = source.IndexOf("SELECT [value] FROM dbo.meta", StringComparison.Ordinal);
+        var verifyCollateral = source.IndexOf("VerifyExistingPreserved(conn, tx)", StringComparison.Ordinal);
+        var commit = source.IndexOf("try { tx.Commit(); }", StringComparison.Ordinal);
+        Assert.True(journal >= 0 && revision > journal && proof > revision && read > proof &&
+            verifyCollateral > read && commit > verifyCollateral);
+        var batch = source[revision..verifyCollateral];
+        Assert.Contains("FROM #excel_undo_qty e LEFT JOIN dbo.positions p ON p.id=e.id", batch);
+        Assert.Contains("WHERE p.id IS NULL OR EXISTS", batch);
+        Assert.Contains("CONVERT(binary(8),p.qty),DATALENGTH(p.extra_json),CONVERT(varbinary(max),p.extra_json)", batch);
+        Assert.Contains("EXCEPT", batch);
+        Assert.Contains("CONVERT(binary(8),e.old_qty),DATALENGTH(e.old_extra),CONVERT(varbinary(max),e.old_extra)", batch);
+        Assert.Single(batch.Split("new SqlCommand(", StringSplitOptions.None).Skip(1));
+    }
+
+    [Fact]
     public void SnapshotRoundTripRetainsPriceFormulaSourceAndRevision()
     {
         var original = Snapshot();
