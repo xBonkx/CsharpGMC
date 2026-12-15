@@ -143,9 +143,10 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
         for (var order = 0; order <= plan.ExistingRows.Count; order++)
         {
             var created = order == plan.InsertionIndex;
-            var existing = created ? null : plan.ExistingRows[order - (order > plan.InsertionIndex ? 1 : 0)];
-            var expectedId = created ? id : existing!.Id;
-            var expectedParent = created ? plan.ParentId : existing!.ParentId;
+            var expected = created ? new SqlServerDatabase.SectionOrderRow(id, plan.ParentId) :
+                plan.ExistingRows[order - (order > plan.InsertionIndex ? 1 : 0)];
+            var expectedId = expected.Id;
+            var expectedParent = expected.ParentId;
             if (expectedId is <= 0 or > int.MaxValue ||
                 !native.TryGetValue((int)expectedId, out var rank) || rank != order ||
                 !displayed.MoveNext() || displayed.Current.SystemId != expectedId ||
