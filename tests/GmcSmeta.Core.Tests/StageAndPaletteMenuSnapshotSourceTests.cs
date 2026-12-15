@@ -88,6 +88,18 @@ public sealed class StageAndPaletteMenuSnapshotSourceTests
         Assert.True(end > start);
         var mutation = code[start..end];
         Assert.Contains("commitmentChecked = RequireUncommittedQuantity(conn, tx, protectedRow, qty);", mutation);
+        Assert.Contains("if (scopedCommitmentChecked is null && currentId is long protectedRow)", mutation);
+        var scoped = Read("GmcSmeta.Core", "Db/SqlServerStages.ScopedAllocation.cs");
+        var exact = scoped.IndexOf("ScopedRootQuantityChanges(prior.Quantity, input.Quantity)", StringComparison.Ordinal);
+        var guard = scoped.IndexOf("RequireStageUncommitted(conn, tx, prior!.Id);", exact, StringComparison.Ordinal);
+        var write = scoped.IndexOf("SetQtyCore(conn, tx, stageId, fullId", guard, StringComparison.Ordinal);
+        Assert.True(exact >= 0 && guard > exact && write > guard);
+        Assert.Contains("scopedCommitmentChecked: commitmentChecked", scoped);
+        Assert.Contains("!before.Equals(SqlWriteValue.From((double)requested))", scoped);
+        var ui = Read("GmcSmeta.App", "EstimateView.InlineStages.cs");
+        Assert.Contains("var sameQuantity = _scopedReadNonce is not null", ui);
+        Assert.Contains("? change.PreviousQuantity == change.Row.PerStage[index]", ui);
+        Assert.Contains("if (sameQuantity && previousFormula == (formula ?? \"\")) return true;", ui);
         Assert.Contains("parentSystem, sourceQty, qty, commitmentChecked);", mutation);
         Assert.Contains("if (current.Quantity == value && current.Formulas == formulas) continue;", code);
         Assert.Contains("RequireStageUncommitted(conn, tx, stageParentId);", code);
