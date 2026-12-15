@@ -141,6 +141,7 @@ public static class SqlWriteExecutor
         SqlConnection? conn = null;
         SqlTransaction? tx = null;
         var commitStarted = false;
+        var retire = false;
         // Until the locked journal lookup proves absence or a foreign identity,
         // even a successful rollback cannot exclude an earlier committed attempt.
         var priorOutcomeUnknown = true;
@@ -171,15 +172,14 @@ public static class SqlWriteExecutor
                 catch { rollbackConfirmed = false; }
             // Only proven absence/foreign identity plus rollback permits rejection.
             // Prefix lock, connection and journal read failures leave the prior outcome unknown.
-            var state = reconciling || priorOutcomeUnknown || commitStarted || !rollbackConfirmed
-                ? SqlWriteExecutionState.Unconfirmed : SqlWriteExecutionState.Rejected;
+            var (state, retireConnection) = ClassifyFailure(reconciling, priorOutcomeUnknown, commitStarted, rollbackConfirmed);
+            retire = retireConnection;
             return new(state, errorType: ex.GetType().Name, sqlErrorNumber: ex is SqlException sql ? sql.Number : null,
                 conflict: state == SqlWriteExecutionState.Rejected && ex is SqlWriteConflictException conflict ? conflict.Conflict : null);
         }
         finally
         {
             // Cleanup cannot turn a received COMMIT ACK into an apparent failed mutation.
-            var retire = false;
             try { tx?.Dispose(); }
             catch
             {
@@ -205,6 +205,17 @@ public static class SqlWriteExecutor
                 catch { TraceCleanupFailure("SQL write connection cleanup incomplete."); }
             }
         }
+    }
+
+    // A failed COMMIT or rollback leaves the transaction/transport state uncertain.
+    // Retire that pool before disposal, even if later cleanup appears successful.
+    // An unknown prior outcome alone does not require retirement after a proven rollback.
+    internal static (SqlWriteExecutionState State, bool RetireConnection) ClassifyFailure(
+        bool reconciling, bool priorOutcomeUnknown, bool commitStarted, bool rollbackConfirmed)
+    {
+        var retire = commitStarted || !rollbackConfirmed;
+        return (reconciling || priorOutcomeUnknown || retire
+            ? SqlWriteExecutionState.Unconfirmed : SqlWriteExecutionState.Rejected, retire);
     }
 
     // A configured diagnostic listener may itself throw. Never let diagnostics
