@@ -132,6 +132,61 @@ internal static class SqlSmrModeChecks
         Applied(Execute(restore));
         Pass("smr_mode_safe_write_receipt_duplicate_undo_redo_preserve_independent_data");
 
+        // A mode-only operation must reject collateral native changes made
+        // by business/audit triggers, even if its own mode receipt is exact.
+        // Install the fault AFTER normal admission, only inside a rollback-only
+        // transaction in the existing owned protocol fixture.
+        SqlSmrModeOriginal ReadCollateral()
+        {
+            using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            var captured = SqlSmrModeOriginal.Read(conn, tx, otherDocument, captureCollateral: true);
+            tx.Rollback();
+            return captured;
+        }
+        foreach (var corruptSystem in new[] { false, true })
+        {
+            var before = ReadCollateral();
+            var attempt = SqlSmrModeCommand.Create(Read(), Guid.NewGuid(), session, "pos");
+            var prepared = SqlWriteExecutor.Prepare(attempt.Intent, attempt);
+            using (var faultConn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, session.ToString("N")))
+            using (var faultTx = faultConn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                try
+                {
+                    var prior = SqlWritePreparation.Read(faultConn, faultTx, prepared.ExecutionScope, attempt.Intent, admitMissing: true);
+                    if (prior.State != SqlWriteJournalState.NotRecorded)
+                        throw new InvalidOperationException("Mode collateral fault requires absent evidence.");
+                    var fault = corruptSystem
+                        ? "UPDATE sy SET smr_amount=ISNULL(sy.smr_amount,0)+1 FROM dbo.systems sy JOIN inserted i ON i.contract_id=sy.contract_id WHERE i.entity=N'contract';"
+                        : "UPDATE c SET discount_percent=ISNULL(c.discount_percent,0)+1 FROM dbo.contracts c JOIN inserted i ON i.contract_id=c.id WHERE i.entity=N'contract';";
+                    using var trigger = new SqlCommand(
+                        "CREATE TRIGGER dbo.s1_fixture_mode_collateral ON dbo.change_log AFTER INSERT AS BEGIN SET NOCOUNT ON; " + fault + " END;",
+                        faultConn, faultTx);
+                    trigger.ExecuteNonQuery();
+                    var refused = false;
+                    try
+                    {
+                        attempt.Validate(faultConn, faultTx, attempt.Intent);
+                        _ = attempt.Apply(faultConn, faultTx, attempt.Intent);
+                    }
+                    catch (SqlWriteDependencyException ex) when (ex.Message ==
+                        "SAFE SMR verification changed native mode or protected financial evidence.")
+                    { refused = true; }
+                    if (!refused) throw new InvalidOperationException("Mode write accepted collateral native financial drift.");
+                }
+                finally
+                {
+                    if (faultTx.Connection is not null) faultTx.Rollback();
+                    SqlWriteProtocolAdmission.Clear(faultConn);
+                }
+            }
+            var restored = ReadCollateral();
+            if (!before.SameEvidence(restored) || !before.SameCollateral(restored) ||
+                restored.Snapshot.CurrentMode != "sum")
+                throw new InvalidOperationException("Rejected mode fault did not restore native evidence.");
+        }
+        Pass("smr_mode_rejects_post_audit_system_amount_and_discount_drift");
+
         var stale = SqlSmrModeCommand.Create(Read(), Guid.NewGuid(), session, "pos");
         Article(SqlTotalsArticle.SmrAmount, 99m);
         var rejection = Execute(stale);
