@@ -155,6 +155,9 @@ public partial class ContractActsWorkspace
                 // the host advances its floor. A busy editor keeps its input.
                 EmbeddedEditor.AdmitOwnedWorkspaceLaunch(connection, nonce, contractId, title, launchCursor);
                 _ownedKs2LaunchCursor = launchCursor;
+                // The tree consumes this same launch floor; a prior displayed
+                // legal scope must not authorize navigation after rebinding.
+                _allActs?.RequestRefresh();
                 if (_ownedProgressCursor is not { } current || !current.IsCompletedContinuationOf(launchCursor))
                 {
                     CancelSummaryRead();
@@ -196,6 +199,7 @@ public partial class ContractActsWorkspace
     {
         var overview = AllContractActsWindow.CreateOwnedSchema32(_connectionString, nonce, _contractId, _title);
         overview.OwnedNavigationOnly = true;
+        overview.OwnedLaunchCursor = () => _ownedKs2LaunchCursor;
         overview.CanReadOverview = () => ReferenceEquals(_allActs, overview) && IsLoaded && IsVisible &&
             ActsPage.IsVisible && !_creatingAct && !_treeCommandPending;
         overview.CanNavigate = () => ReferenceEquals(_allActs, overview) && IsLoaded && IsVisible &&
