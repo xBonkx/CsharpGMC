@@ -16,6 +16,7 @@ internal sealed class ExcelExistingAreaProjection
     private readonly Dictionary<(long System, string Key), Group[]> _groupTargets;
     public IReadOnlyList<ExcelExistingDbRow> Rows { get; }
     public IReadOnlyList<string> InsertionSystems { get; }
+    internal IReadOnlyList<ExcelExistingSectionIdentity> NativeSections { get; init; } = Array.Empty<ExcelExistingSectionIdentity>();
 
     internal ExcelExistingAreaProjection(string mode, IReadOnlyList<ExcelExistingDbRow> raw,
         IReadOnlyDictionary<long, string> systems, IReadOnlyList<string> unique)
