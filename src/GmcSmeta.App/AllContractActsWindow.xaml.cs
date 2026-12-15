@@ -503,7 +503,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 if(memberActId.HasValue && member is null) return false;
                 report=KsGroupReportWindow.CreateOwnedSchema32(_connectionString,nonce,cursor,
                     sourceDocumentId??_contractId,key,member:member);
-                report.OpenOwnedReadOnlyAct = (requested, lines) => TryOpenOwnedAct(requested, cursor, key, lines);
+                report.OpenOwnedReadOnlyAct = (requested, lines, printCursor) => TryOpenOwnedAct(requested, cursor, key, lines, printCursor);
             }
             else report = new KsGroupReportWindow(_connectionString, sourceDocumentId ?? _contractId, key, _scope.Revision,
                 memberActId: memberActId);
