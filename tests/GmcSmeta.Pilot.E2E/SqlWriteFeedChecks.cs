@@ -372,9 +372,10 @@ internal static class SqlWriteFeedChecks
             if (first.RequiresResync || !first.MoreInWindow || !first.Cursor.IsPartial ||
                 first.Notifications.Single().OperationId != valid.OperationId)
                 throw new Exception("Malformed fence lookahead hid a valid page prefix.");
+            var expectedReason = corruption == "operation" ? "InvalidFeedContinuation" : "InvalidTerminalEvidence";
             void RequireRejectedFence(SqlWriteFeedPage page, SqlWriteFeedCursor basis)
             {
-                if (!page.RequiresResync || page.Reason != "InvalidTerminalEvidence" ||
+                if (!page.RequiresResync || page.Reason != expectedReason ||
                     page.MoreInWindow || page.Notifications.Count != 0 || !ReferenceEquals(page.Cursor, basis))
                     throw new Exception("Malformed terminal header advanced the feed cursor.");
             }
