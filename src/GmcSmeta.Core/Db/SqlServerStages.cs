@@ -1157,7 +1157,11 @@ public static partial class SqlServerStages
         var rows = distribution ?? (verifyMoney
             ? ReadStageDistributionCore(conn, fullId, tx, default).Rows : StageTable(conn, fullId, tx).Rows);
         var sourceIds = rows.Select(row => row.SrcId).ToHashSet();
-        var restBySource = StageExistingRowReader.ReadStage(conn, tx, restId);
+        RestComponentRefreshPlan? componentPlan = null;
+        var restBySource = verifyMoney
+            ? ReadRestRootsAndComponents(conn, tx, fullId, restId, rows, out componentPlan)
+            : StageExistingRowReader.ReadStage(conn, tx, restId);
+        Action<long, long>? recordCreated = componentPlan is null ? null : componentPlan.RecordCreated;
         var fieldSync = new List<(long Destination, long Source)>(250);
         var emptied = verifyMoney ? new HashSet<long>() : null;
         var createdRoots = verifyMoney ? new Dictionary<long, long>() : null;
@@ -1172,11 +1176,12 @@ public static partial class SqlServerStages
             {
                 if (want > 0m)
                 {
+                    componentPlan?.Prepare(row.SrcId);
                     var stageSystemId = StageSystemFor(conn, tx, restId, fullId, row.SystemId);
                     var restParent = CopyStageRow(conn, tx, restId, stageSystemId, row.SrcId, (double)want, null);
                     createdRoots?.Add(row.SrcId, restParent);
                     SyncStageChildren(conn, tx, restId, row.SrcId, restParent, stageSystemId, row.Qty, want,
-                        commitmentChecked: true, exactNativeQuantity: verifyMoney);
+                        commitmentChecked: true, exactNativeQuantity: verifyMoney, onCreated: recordCreated);
                     changed++;
                 }
             }
@@ -1196,9 +1201,10 @@ public static partial class SqlServerStages
                 if (verifyMoney)
                 {
                     RequireStageUncommitted(conn, tx, mine.Value);
+                    componentPlan!.Prepare(row.SrcId);
                     SetQtyCore(conn, tx, restId, fullId, row.SrcId, row.SystemId, row.Qty,
                         want, mine.Value, qtyFormula: null, inlineEdit: false,
-                        scopedCommitmentChecked: true, exactNativeQuantity: true);
+                        scopedCommitmentChecked: true, exactNativeQuantity: true, onCreatedComponent: recordCreated);
                 }
                 else SetQtyCore(conn, tx, restId, fullId, row, want, mine.Value);
                 changed++;
@@ -1251,7 +1257,7 @@ public static partial class SqlServerStages
             }
             if (actual.Count != expectedCount)
                 throw new InvalidDataException("Не подтверждён состав остатка.");
-            changed += RepairAndConfirmRestRefresh(conn, tx, fullId, restId, rows, actual, afterRestMoney);
+            changed += RepairAndConfirmRestRefresh(conn, tx, fullId, restId, rows, actual, afterRestMoney, componentPlan!);
             VerifyScopedRemovedAllocationRows(conn, tx, removedRows!);
             VerifyScopedRemovedAllocationSections(conn, tx, removedSections!);
         }
@@ -1339,7 +1345,8 @@ public static partial class SqlServerStages
     private static void SetQtyCore(SqlConnection conn, SqlTransaction tx, long stageId,
         long fullId, long sourceId, long sourceSystemId, decimal sourceQty,
         decimal qty, long? currentId, string? qtyFormula, bool inlineEdit, ScopedRemoval? removal = null,
-        bool? scopedCommitmentChecked = null, bool exactNativeQuantity = false)
+        bool? scopedCommitmentChecked = null, bool exactNativeQuantity = false,
+        Action<long, long>? onCreatedComponent = null)
     {
         // The scoped caller has already compared the native original and
         // performed the commitment check if the root changes. A false proof
@@ -1374,7 +1381,8 @@ public static partial class SqlServerStages
                     throw new DBConcurrencyException("Не подтверждена формула этапа.");
             }
             SyncStageChildren(conn, tx, stageId, sourceId, currentId.Value,
-                stageSystemId, sourceQty, qty, commitmentChecked: true, exactNativeQuantity: exactNativeQuantity);
+                stageSystemId, sourceQty, qty, commitmentChecked: true, exactNativeQuantity: exactNativeQuantity,
+                onCreated: onCreatedComponent);
         }
         else
         {
@@ -1387,7 +1395,7 @@ public static partial class SqlServerStages
                 throw new DBConcurrencyException("Позиция этапа изменилась.");
             var parentSystem = StageSystemFor(conn, tx, stageId, fullId, sourceSystemId);
             SyncStageChildren(conn, tx, stageId, sourceId, currentId.Value,
-                parentSystem, sourceQty, qty, commitmentChecked, exactNativeQuantity);
+                parentSystem, sourceQty, qty, commitmentChecked, exactNativeQuantity, onCreatedComponent);
         }
     }
 
