@@ -19,9 +19,10 @@ public sealed class SqlSmrModeOriginal
     { Identity = identity; Evidence = evidence; }
 
     internal static SqlSmrModeOriginal Read(SqlConnection conn, SqlTransaction tx, long contractId,
-        CancellationToken token = default, bool schema32Fixture = false)
+        CancellationToken token = default, bool schema32Fixture = false, bool captureCollateral = false)
     {
-        var (identity, evidence) = SqlServerSmrMode.ReadScopedEvidence(conn, tx, contractId, token, schema32Fixture);
+        var (identity, evidence) = SqlServerSmrMode.ReadScopedEvidence(conn, tx, contractId, token, schema32Fixture,
+            captureCollateral: captureCollateral);
         if (evidence.ObjectId != identity.ObjectId || !evidence.RawMode.Equals(identity.SmrMode) ||
             !evidence.RawStored.Equals(identity.Value(SqlTotalsArticle.SmrAmount)) ||
             !identity.Locked.Equals(SqlWriteValue.From(evidence.Snapshot.Locked)) ||
@@ -78,7 +79,12 @@ public sealed class SqlSmrModeOriginal
     }
 
     internal bool SameEvidence(SqlSmrModeOriginal other) =>
-        Identity.SameIdentity(other.Identity) && Evidence == other.Evidence;
+        Identity.SameIdentity(other.Identity) &&
+        (Evidence with { NativeCollateralProof = null }) == (other.Evidence with { NativeCollateralProof = null });
+
+    internal bool SameCollateral(SqlSmrModeOriginal other) =>
+        Evidence.NativeCollateralProof is { } proof &&
+        string.Equals(proof, other.Evidence.NativeCollateralProof, StringComparison.Ordinal);
 
     internal SqlSmrModeOriginal WithConfirmedMode(string mode) =>
         new(Identity, Evidence with { RawMode = SqlWriteValue.From(mode),
@@ -162,10 +168,11 @@ public sealed class SqlSmrModeCommand : ISqlWriteAdapter
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireIntent(intent);
-        var current = SqlSmrModeOriginal.Read(conn, tx, original.ContractId, schema32Fixture: FixtureNonce is not null);
+        var change = intent.Changes.Single();
+        var current = SqlSmrModeOriginal.Read(conn, tx, original.ContractId, schema32Fixture: FixtureNonce is not null,
+            captureCollateral: !change.Expected.Equals(change.Desired));
         if (!original.SameEvidence(current))
             throw new SqlWriteDependencyException("Displayed SMR switch evidence changed; refresh preview.");
-        var change = intent.Changes.Single();
         var mode = (string)change.Desired.Value!;
         var plan = current.Preview(mode);
         if (!plan.Allowed) throw new SqlWriteDependencyException(plan.RefusalReason ?? "Unsafe SMR mode switch.");
@@ -177,8 +184,9 @@ public sealed class SqlSmrModeCommand : ISqlWriteAdapter
         // after mode UPDATE and audit, in the same still-protected transaction.
         // Compare with the transaction-local preimage, not the older UI article
         // values, so unrelated committed article changes remain admissible.
-        var final = SqlSmrModeOriginal.Read(conn, tx, original.ContractId, schema32Fixture: FixtureNonce is not null);
-        if (!current.WithConfirmedMode(mode).SameEvidence(final) ||
+        var final = SqlSmrModeOriginal.Read(conn, tx, original.ContractId, schema32Fixture: FixtureNonce is not null,
+            captureCollateral: true);
+        if (!current.WithConfirmedMode(mode).SameEvidence(final) || !current.SameCollateral(final) ||
             !actual.Before.Equals(change.Expected) || !actual.After.Equals(change.Desired) ||
             SqlTotalsArticlePolicy.Articles.Any(article => !current.Identity.Value(article).Equals(final.Identity.Value(article))))
             throw new SqlWriteDependencyException("SAFE SMR verification changed native mode or protected financial evidence.");
