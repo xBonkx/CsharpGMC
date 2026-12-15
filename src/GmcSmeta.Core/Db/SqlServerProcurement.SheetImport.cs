@@ -203,39 +203,57 @@ public static partial class SqlServerProcurement
         var result = new List<SheetCandidate>();
         if(invoiceTargets is not null && (!ownedSnapshot || invoiceTargets.Count is <1 or >MaxOwnedSheetInvoiceRows))
             throw new SqlWriteDependencyException("Недопустимый ограниченный набор счетов.");
-        string[] targetParameters = invoiceTargets is null ? [] : Enumerable.Range(0,invoiceTargets.Count)
-            .Select(i => "@invoiceTarget"+i.ToString(CultureInfo.InvariantCulture)).ToArray();
-        using (var cmd = new SqlCommand(
-            (rowLimit.HasValue ? "SELECT TOP (@rowLimit) " : "SELECT ") + "p.id,sy.name,p.name,p.unit,p.qty,pr.supplier_id,ISNULL(sup.name,N'')," +
-            "ISNULL(pr.stage,N''),ISNULL(pr.order_ref,N''),ISNULL(pr.invoice_ref,N'')," +
-            "COALESCE(pr.cost_price,p.purchase_price),pr.due_date,ISNULL(pr.replacement,N''),ISNULL(pr.note,N'')," +
-            "CASE WHEN "+SheetLinkedSql(protectUntilCommit:false)+" THEN 1 ELSE 0 END AS linked " +
-            "FROM dbo.positions p" + (tx is null || ownedSnapshot ? "" : " WITH (UPDLOCK,HOLDLOCK)") +
-            " JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "LEFT JOIN dbo.procurement pr ON pr.position_id=p.id " +
-            "LEFT JOIN dbo.suppliers sup ON sup.id=pr.supplier_id " +
-            "WHERE sy.contract_id=@contract" +
-            (targetParameters.Length==0 ? "" : " AND p.id IN ("+string.Join(",",targetParameters)+")") +
-            " ORDER BY sy.[order],sy.id,p.[order],p.id", conn, tx))
+        // A bounded read transport is not a business write batch. Every chunk
+        // uses the same caller transaction, and no partial candidate set escapes.
+        void ReadCandidates(IReadOnlyList<long>? batch)
         {
-            if (rowLimit is int max) cmd.Parameters.Add("@rowLimit", SqlDbType.Int).Value = max;
-            for(var i=0;i<targetParameters.Length;i++)
-                cmd.Parameters.Add(targetParameters[i],SqlDbType.BigInt).Value=invoiceTargets![i];
-            cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            using var r = SqlReadCancellation.ExecuteReader(cmd,token);
-            while (r.Read())
+            string[] targetParameters = batch is null ? [] : Enumerable.Range(0,batch.Count)
+                .Select(i => "@invoiceTarget"+i.ToString(CultureInfo.InvariantCulture)).ToArray();
+            using (var cmd = new SqlCommand(
+                (rowLimit.HasValue ? "SELECT TOP (@rowLimit) " : "SELECT ") + "p.id,sy.name,p.name,p.unit,p.qty,pr.supplier_id,ISNULL(sup.name,N'')," +
+                "ISNULL(pr.stage,N''),ISNULL(pr.order_ref,N''),ISNULL(pr.invoice_ref,N'')," +
+                "COALESCE(pr.cost_price,p.purchase_price),pr.due_date,ISNULL(pr.replacement,N''),ISNULL(pr.note,N'')," +
+                "CASE WHEN "+SheetLinkedSql(protectUntilCommit:false)+" THEN 1 ELSE 0 END AS linked " +
+                "FROM dbo.positions p" + (tx is null || ownedSnapshot ? "" : " WITH (UPDLOCK,HOLDLOCK)") +
+                " JOIN dbo.systems sy ON sy.id=p.system_id " +
+                "LEFT JOIN dbo.procurement pr ON pr.position_id=p.id " +
+                "LEFT JOIN dbo.suppliers sup ON sup.id=pr.supplier_id " +
+                "WHERE sy.contract_id=@contract" +
+                (targetParameters.Length==0 ? "" : " AND p.id IN ("+string.Join(",",targetParameters)+")") +
+                " ORDER BY sy.[order],sy.id,p.[order],p.id", conn, tx))
+            {
+                if (rowLimit is int max) cmd.Parameters.Add("@rowLimit", SqlDbType.Int).Value =
+                    batch is null ? max : Math.Min(max, batch.Count + 1);
+                for(var i=0;i<targetParameters.Length;i++)
+                    cmd.Parameters.Add(targetParameters[i],SqlDbType.BigInt).Value=batch![i];
+                cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+                using var r = SqlReadCancellation.ExecuteReader(cmd,token);
+                while (r.Read())
+                {
+                    token.ThrowIfCancellationRequested();
+                    result.Add(new SheetCandidate(
+                        SqlInteger.ReadInt64(r, 0),
+                        r.GetString(1), r.GetString(2), r.GetString(3),
+                        decimal.Round(Convert.ToDecimal(r.GetValue(4), CultureInfo.InvariantCulture), 6),
+                        SqlFlag.Read(r, 14),
+                        r.IsDBNull(5) ? null : SqlInteger.ReadInt64(r, 5),
+                        r.GetString(6), r.GetString(7), r.GetString(8), r.GetString(9),
+                        r.IsDBNull(10) ? null : Convert.ToDecimal(r.GetValue(10), CultureInfo.InvariantCulture),
+                        r.IsDBNull(11) ? null : r.GetDateTime(11),
+                        r.GetString(12), r.GetString(13)));
+                }
+            }
+        }
+        if (invoiceTargets is null) ReadCandidates(null);
+        else
+        {
+            foreach (var batch in invoiceTargets.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
             {
                 token.ThrowIfCancellationRequested();
-                result.Add(new SheetCandidate(
-                    SqlInteger.ReadInt64(r, 0),
-                    r.GetString(1), r.GetString(2), r.GetString(3),
-                    decimal.Round(Convert.ToDecimal(r.GetValue(4), CultureInfo.InvariantCulture), 6),
-                    SqlFlag.Read(r, 14),
-                    r.IsDBNull(5) ? null : SqlInteger.ReadInt64(r, 5),
-                    r.GetString(6), r.GetString(7), r.GetString(8), r.GetString(9),
-                    r.IsDBNull(10) ? null : Convert.ToDecimal(r.GetValue(10), CultureInfo.InvariantCulture),
-                    r.IsDBNull(11) ? null : r.GetDateTime(11),
-                    r.GetString(12), r.GetString(13)));
+                var before = result.Count;
+                ReadCandidates(batch);
+                if (result.Count - before != batch.Length)
+                    throw new SqlWriteDependencyException("Изменился исходный состав счетов импорта.");
             }
         }
         return (locked, result);

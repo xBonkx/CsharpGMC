@@ -45,6 +45,7 @@ public static partial class SqlServerProcurement
             Scope=new(writer.PrepareScope(inner).Requests.Append(
                 new SqlWriteScopeRequest(new(SqlWriteEntity.Contract,contractId,
                     SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive)));
+            SqlWriteScopeLocks.RequireDomainBudget(Scope);
         }
 
         private void RequireIntent(SqlWriteIntent intent)
@@ -150,7 +151,9 @@ public static partial class SqlServerProcurement
             throw new SqlWriteDependencyException("Запись счетов из Excel не допущена; доступен только предпросмотр.");
     }
 
-    private const int MaxOwnedSheetInvoiceRows=32;
+    // Same row bound as preview and the shared owned procurement writer.
+    // The full canonical scope is still bounded before the operation is offered.
+    private const int MaxOwnedSheetInvoiceRows=MaxOwnedSheetRows;
 
     internal static long[] RequireInvoiceCandidateIds(IReadOnlyList<SheetRow> rows,IReadOnlySet<long> admitted)
     {

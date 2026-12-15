@@ -41,15 +41,35 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
         Assert.Throws<SqlWriteDependencyException>(()=>RequireInvoiceCandidateIds(rows,new HashSet<long>{12}));
         Assert.Throws<SqlWriteDependencyException>(()=>RequireInvoiceCandidateIds(
             [rows[0],rows[0]],new HashSet<long>{11,12}));
-        var large=Enumerable.Range(1,33).Select(id=>rows[0] with { PositionId=id }).ToArray();
-        Assert.Throws<SqlWriteDependencyException>(()=>RequireInvoiceCandidateIds(large,
-            large.Select(r=>r.PositionId!.Value).ToHashSet()));
+        var large=Enumerable.Range(1,MaxOwnedSheetRows).Select(id=>rows[0] with { PositionId=id }).ToArray();
+        var allIds=large.Select(r=>r.PositionId!.Value).ToHashSet();
+        Assert.Equal(allIds.OrderBy(id=>id),RequireInvoiceCandidateIds(large,allIds));
+        var overflow=large.Append(rows[0] with { PositionId=MaxOwnedSheetRows+1 }).ToArray();
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireInvoiceCandidateIds(overflow,
+            overflow.Select(r=>r.PositionId!.Value).ToHashSet()));
         var unrelated=targets[0] with { Id=12 };
         Assert.Equal(PlanSheet(rows,targets,false).Single(),
             PlanSheet(rows,[targets[0],unrelated],false).Single());
         Assert.Equal("BLOCKED",PlanSheet(rows,[],false).Single().State);
         Assert.Equal("BLOCKED",PlanSheet(rows,[targets[0] with { Linked=true }],false).Single().State);
         Assert.Equal("BLOCKED",PlanSheet(rows,targets,true).Single().State);
+    }
+
+    [Fact]
+    public void InvoiceInputPlanningUsesSharedRowBoundButNeverDropsAnInvalidRow()
+    {
+        var plan=Plan();
+        var count=SqlProcurementFieldBatch.BulkThreshold;
+        var rows=Enumerable.Range(1,count).Select(id=>plan.Rows[0] with { PositionId=id,InvoiceRef=$"IN-{id}" }).ToArray();
+        var targets=Enumerable.Range(1,count).Select(id=>plan.Targets[0] with { Id=id }).ToArray();
+        var decisions=PlanSheet(rows,targets,false);
+        var large=plan with { Rows=rows,Targets=targets,Decisions=decisions };
+        var inputs=RequireOwnedInvoiceInputs(large);
+        Assert.Equal(count,inputs.Count);
+        Assert.Equal($"IN-{count}",inputs[count]);
+        var invalid=rows.ToArray();
+        invalid[^1]=invalid[^1] with { CostPrice=1m };
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(large with { Rows=invalid }));
     }
 
     [Fact]
