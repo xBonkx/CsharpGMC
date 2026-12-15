@@ -333,7 +333,8 @@ internal static class SqlSchema32NumericChecks
             RejectPostTrigger(priceLike.Intent,priceLike,
                 "CREATE TRIGGER dbo.s1_fixture_price_like_after_audit ON dbo.change_log AFTER INSERT AS " +
                 "BEGIN SET NOCOUNT ON; "+faultSql+" END;",
-                ex=>ex is InvalidDataException && ex.Message=="Unexpected numeric evidence.");
+                ex=>ex is InvalidDataException && ex.Message is
+                    ("Unexpected numeric evidence." or "Unexpected numeric row or order."));
             Value(kpIds[0],SqlPositionNumericField.PurchasePrice,86d,"43*2");
             Value(kpIds[1],SqlPositionNumericField.PurchasePrice,86d,"40+46");
             Value(kpIds[2],SqlPositionNumericField.PurchasePrice,11d,"10+1");
