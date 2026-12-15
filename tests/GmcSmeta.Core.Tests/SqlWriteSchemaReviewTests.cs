@@ -76,7 +76,15 @@ public sealed class SqlWriteSchemaReviewTests
                     ("acts","manual_total_cents") or ("agreements","row_version") => (8,false),
                 ("acts","discount_override") or ("positions","out_of_kp") => (1,false),
                 ("positions","qty") or ("positions","price") or
-                    ("shipment_lines","qty") or ("movements","qty") => (8,false),
+                    ("shipment_lines","qty") or ("movements","qty") or
+                    ("shipment_lines","position_id") or ("movements","position_id") => (8,false),
+                ("positions","source_row") => (8,true),
+                ("positions","num") or ("positions","unit") or ("systems","source_num") or ("contracts","date") => (64,false),
+                ("positions","basis") => (128,false),
+                ("positions","cost_color") => (32,false),
+                ("systems","heading") or ("contracts","name") or ("contracts","ks_site_part") => (510,false),
+                ("contracts","kp_phase") => (48,false),
+                ("contracts","m2_mode") => (16,false),
                 ("positions","purchase_price") or ("positions","work_price") or
                     ("positions","work_cost") or ("positions","work_sell") => (8,true),
                 ("procurement","id") or ("procurement","position_id") => (8,false),
@@ -417,6 +425,51 @@ public sealed class SqlWriteSchemaReviewTests
         Assert.Contains(issues,b=>b.Contains("length/nullability: procurement.order_ref"));
         Assert.Contains(issues,b=>b.Contains("numeric storage: contracts.transport_cost"));
         Assert.Contains(issues,b=>b.Contains("unique procurement position identity"));
+    }
+
+    [Fact]
+    public void NativeRootSystemAndContractHeaderStorageMatchesTheirReviewedWriteSurface()
+    {
+        var report = new Report(Healthy(), Columns(), Composite(), Keys(), [], []);
+        RequireSyntheticInstallShape(report);
+        foreach (var field in new[] { ("systems","heading"), ("positions","source_row"),
+            ("contracts","note"), ("contracts","transport_note") })
+        {
+            var missing = report.Columns.Where(c => (c.Table,c.Name)!=field).ToArray();
+            Assert.Contains("Missing or incompatible column: " + field.Item1 + "." + field.Item2,
+                Assess(report.Environment, missing, report.ForeignKeys, report.Indexes, report.Triggers));
+            Assert.Throws<InvalidOperationException>(() => RequireSyntheticInstallShape(report with { Columns=missing }));
+        }
+
+        foreach (var field in new[] { ("positions","num"), ("positions","basis"), ("positions","name"),
+            ("positions","unit"), ("positions","note"), ("positions","formulas"), ("positions","extra_json"),
+            ("positions","cost_note"), ("positions","cost_color"), ("systems","heading"), ("systems","source_num"),
+            ("contracts","name"), ("contracts","date"), ("contracts","ks_site_part"), ("contracts","kp_phase"),
+            ("contracts","m2_mode"), ("contracts","note"), ("contracts","transport_note") })
+        {
+            var text = Assert.Single(report.Columns.Where(c => (c.Table,c.Name)==field));
+            var truncated = report.Columns.Select(c => c==text
+                ? c with { Length=2 } : c).ToArray();
+            Assert.Contains("Unreviewed text capacity: " + field.Item1 + "." + field.Item2,
+                Assess(report.Environment, truncated, report.ForeignKeys, report.Indexes, report.Triggers));
+            Assert.Throws<InvalidOperationException>(() => RequireSyntheticInstallShape(report with { Columns=truncated }));
+            // The native readers deliberately distinguish historic NULL text
+            // from empty text; this capacity check must not reject nullable text.
+            RequireSyntheticInstallShape(report with { Columns=report.Columns.Select(c => c==text
+                ? c with { Nullable=true } : c).ToArray() });
+        }
+
+        foreach (var field in new[] { ("positions","source_row"), ("positions","area_manual"),
+            ("positions","purchase_price"), ("positions","work_price"), ("positions","work_sell"),
+            ("positions","work_cost"), ("systems","smr_amount"), ("positions","qty"), ("positions","price"),
+            ("shipment_lines","position_id"), ("movements","position_id") })
+        {
+            var native = Assert.Single(report.Columns.Where(c => (c.Table,c.Name)==field));
+            var invalid = report.Columns.Select(c => c==native ? c with { Nullable=!c.Nullable } : c).ToArray();
+            Assert.Contains("Unreviewed length/nullability: " + field.Item1 + "." + field.Item2,
+                Assess(report.Environment, invalid, report.ForeignKeys, report.Indexes, report.Triggers));
+            Assert.Throws<InvalidOperationException>(() => RequireSyntheticInstallShape(report with { Columns=invalid }));
+        }
     }
 
     [Fact]

@@ -145,10 +145,12 @@ internal static class SqlWriteSchemaReview
         ("contracts","locked","bit"), ("contracts","stage_rest","bit"),
         ("contracts","locked_by","nvarchar"), ("contracts","locked_at","datetime2"),
         ("contracts","name","nvarchar"), ("contracts","date","nvarchar"), ("contracts","ks_site_part","nvarchar"),
+        ("contracts","note","nvarchar"), ("contracts","transport_note","nvarchar"),
         ("contracts","kp_phase","nvarchar"), ("contracts","m2_mode","nvarchar"),
         ("contracts","declared_material","float"), ("contracts","declared_total","float"),
         ("companies","id","bigint"), ("companies","name","nvarchar"),
-        ("systems","source_num","nvarchar"), ("positions","catalog_item_id","bigint"),
+        ("systems","source_num","nvarchar"), ("systems","heading","nvarchar"),
+        ("positions","catalog_item_id","bigint"), ("positions","source_row","bigint"),
         ("positions","num","nvarchar"), ("positions","basis","nvarchar"), ("positions","area_manual","float"),
         ("positions","extra_json","nvarchar"),
         ("contracts","smr_mode","nvarchar"), ("contracts","vat_rate","float"),
@@ -443,6 +445,13 @@ internal static class SqlWriteSchemaReview
             ("suppliers","name",510,false), ("contracts","smr_mode",16,false),
             ("systems","name",510,false), ("systems","order",4,false), ("systems","stage_sys_src",8,true),
             ("systems","parent_id",8,true), ("positions","order",4,false),
+            // These native columns are explicitly inserted as NULL for a new
+            // position/system; the same shapes are needed by exact readback.
+            ("systems","smr_amount",8,true), ("positions","source_row",8,true),
+            ("positions","area_manual",8,true), ("positions","purchase_price",8,true),
+            ("positions","work_price",8,true), ("positions","work_sell",8,true), ("positions","work_cost",8,true),
+            ("positions","qty",8,false), ("positions","price",8,false),
+            ("shipment_lines","position_id",8,false), ("movements","position_id",8,false),
             ("acts","id",8,false), ("acts","contract_id",8,false), ("acts","signed",1,false),
             ("acts","number",64,false), ("acts","date",3,true), ("acts","period_from",3,true), ("acts","period_to",3,true),
             ("acts","pnr_amount",8,false), ("acts","transport_amount",8,false), ("acts","smr_amount",8,false),
@@ -488,9 +497,20 @@ internal static class SqlWriteSchemaReview
             ("attachments","added_at"), ("trash","deleted_at"), ("change_log","ts"), ("procurement","updated_at") })
             if (byName.TryGetValue(key, out var time) && time.Scale != 7)
                 blockers.Add("Unreviewed datetime2 precision: " + key.Item1 + "." + key.Item2);
-        foreach (var key in new[] { ("positions","note"), ("positions","formulas") })
-            if (byName.TryGetValue(key, out var column) && column.Length != -1)
-                blockers.Add("Unreviewed text capacity: " + key.Item1 + "." + key.Item2);
+        // Native structural/header readers preserve historical NULL text.
+        // Check its reviewed byte capacity without normalizing nullability.
+        foreach (var key in new (string Table, string Column, int Length)[]
+        {
+            ("positions","note",-1), ("positions","formulas",-1),
+            ("positions","name",-1), ("positions","extra_json",-1), ("positions","cost_note",-1),
+            ("positions","num",64), ("positions","basis",128), ("positions","unit",64), ("positions","cost_color",32),
+            ("systems","heading",510), ("systems","source_num",64),
+            ("contracts","name",510), ("contracts","date",64), ("contracts","ks_site_part",510),
+            ("contracts","kp_phase",48), ("contracts","m2_mode",16),
+            ("contracts","note",-1), ("contracts","transport_note",-1)
+        })
+            if (byName.TryGetValue((key.Table,key.Column), out var column) && column.Length != key.Length)
+                blockers.Add("Unreviewed text capacity: " + key.Table + "." + key.Column);
         // The logical numeric reader and CAS require SQL float(53), not
         // four-byte/low-precision values. No coercion of financial originals.
         var numericFields = new[] { "qty", "price", "purchase_price", "work_price", "work_cost", "work_sell" }
